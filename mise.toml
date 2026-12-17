@@ -1,0 +1,9 @@
+[env]
+# Use the project name derived from the current directory
+PROJECT_NAME = "{{ config_root | basename }}"
+
+[tools]
+go = "1.26.10"
+goreleaser = "2.20.6"
+jactionlint = "2.7.2"
+marksman = "2026-02-08"
