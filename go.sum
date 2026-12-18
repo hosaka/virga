@@ -8,6 +8,10 @@ github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW
 github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/pgzip v1.3.1 h1:IdK548pZJ3DuoYu1oatAlJa2QU/c2lG7pLLjrBMimWQ=
+github.com/klauspost/pgzip v1.3.1/go.mod h1:DMdWSUQyRz9mx+of6yDGZDRNb11murk4TURQugKFtaQ=
 github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab h1:SY302cm1DHnFzvPy0FmfsYpptTinoYgKIk1UspVlPLg=
 github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab/go.mod h1:l3P35zJX8NKDLK3bycNbOQFgo38XgAE1aUWFnCv6dGA=
 github.com/lxc/incus/v7 v7.8.0 h1:J59SRLDaacgK+LbmIVuZD+wlbslKpbNsljfnhwImG3U=
