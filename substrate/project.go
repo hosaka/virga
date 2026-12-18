@@ -1,0 +1,321 @@
+package substrate
+
+import (
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/netip"
+	"strings"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+const (
+	keyPrefix = "user.virga."
+
+	// projectKey names the project a bridge belongs to.
+	projectKey = "user.virga.project"
+)
+
+// Project is a project Virga made, and what it holds.
+type Project struct {
+	host   *Host
+	name   string
+	server incus.InstanceServer
+}
+
+// Bridge is an environment's test LAN.
+type Bridge struct {
+	Name string
+
+	// Gateway is the bridge's address with its prefix, 10.171.0.1/24.
+	Gateway netip.Prefix
+
+	DHCPFrom netip.Addr
+	DHCPTo   netip.Addr
+}
+
+// CreateProject creates a marked project with the given keys.
+func (h *Host) CreateProject(name string, keys map[string]string) (*Project, error) {
+	config := map[string]string{
+		"features.profiles":        "true",
+		"features.storage.volumes": "true",
+		"features.networks":        "false",
+	}
+
+	maps.Copy(config, keys)
+	config[OwnedKey] = "true"
+
+	err := h.server.CreateProject(api.ProjectsPost{
+		Name:       name,
+		ProjectPut: api.ProjectPut{Config: config, Description: "A Virga environment"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating project %s: %w", name, err)
+	}
+
+	return h.project(name), nil
+}
+
+// OpenProject opens a project Virga made.
+func (h *Host) OpenProject(name string) (*Project, error) {
+	project, _, err := h.server.GetProject(name)
+	if err != nil {
+		return nil, fmt.Errorf("project %s: %w", name, err)
+	}
+
+	if project.Config[OwnedKey] != "true" {
+		return nil, notOwned(name)
+	}
+
+	return h.project(name), nil
+}
+
+// DeleteProject deletes a project Virga made with everything in it and its bridges. A missing project is fine.
+func (h *Host) DeleteProject(name string) error {
+	project, _, err := h.server.GetProject(name)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("project %s: %w", name, err)
+	}
+
+	if project.Config[OwnedKey] != "true" {
+		return notOwned(name)
+	}
+
+	p := h.project(name)
+
+	err = p.deleteInstances()
+	if err != nil {
+		return err
+	}
+
+	err = p.deleteVolumes()
+	if err != nil {
+		return err
+	}
+
+	err = p.deleteBridges()
+	if err != nil {
+		return err
+	}
+
+	err = h.server.DeleteProject(name)
+	if err != nil {
+		return fmt.Errorf("deleting project %s: %w", name, err)
+	}
+
+	return nil
+}
+
+func (h *Host) project(name string) *Project {
+	return &Project{host: h, name: name, server: h.server.UseProject(name)}
+}
+
+func notOwned(project string) error {
+	return fmt.Errorf("project %s lacks %s, so Virga didn't make it and won't touch it", project, OwnedKey)
+}
+
+// Name is the project's name.
+func (p *Project) Name() string {
+	return p.name
+}
+
+// Keys are the project's user.virga.* keys.
+func (p *Project) Keys() (map[string]string, error) {
+	project, _, err := p.host.server.GetProject(p.name)
+	if err != nil {
+		return nil, fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	keys := map[string]string{}
+
+	for k, v := range project.Config {
+		if strings.HasPrefix(k, keyPrefix) {
+			keys[k] = v
+		}
+	}
+
+	return keys, nil
+}
+
+// SetKeys sets keys on the project and leaves its other keys as they are.
+func (p *Project) SetKeys(keys map[string]string) error {
+	project, etag, err := p.host.server.GetProject(p.name)
+	if err != nil {
+		return fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	put := project.Writable()
+	maps.Copy(put.Config, keys)
+
+	err = p.host.server.UpdateProject(p.name, put, etag)
+	if err != nil {
+		return fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	return nil
+}
+
+// CreateBridge creates the project's bridge in the default project, marked with the project's name.
+func (p *Project) CreateBridge(b Bridge) error {
+	err := p.host.server.CreateNetwork(api.NetworksPost{
+		Name: b.Name,
+		Type: "bridge",
+		NetworkPut: api.NetworkPut{
+			Config: map[string]string{
+				"ipv4.address":     b.Gateway.String(),
+				"ipv4.nat":         "true",
+				"ipv4.dhcp.ranges": b.DHCPFrom.String() + "-" + b.DHCPTo.String(),
+				"ipv6.address":     "none",
+				"bridge.mtu":       "9000",
+				OwnedKey:           "true",
+				projectKey:         p.name,
+			},
+			Description: "The test LAN of " + p.name,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("creating bridge %s: %w", b.Name, err)
+	}
+
+	return nil
+}
+
+// ImportISO imports an ISO image as a custom volume of the project.
+func (p *Project) ImportISO(pool, volume string, r io.Reader) error {
+	op, err := p.server.CreateStoragePoolVolumeFromISO(pool, incus.StorageVolumeBackupArgs{BackupFile: r, Name: volume})
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		return fmt.Errorf("importing %s into pool %s: %w", volume, pool, err)
+	}
+
+	return nil
+}
+
+// HasVolume tells whether the project has a custom volume on the pool.
+func (p *Project) HasVolume(pool, volume string) (bool, error) {
+	_, _, err := p.server.GetStoragePoolVolume(pool, "custom", volume)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("volume %s on pool %s: %w", volume, pool, err)
+	}
+
+	return true, nil
+}
+
+// DeleteVolume deletes a custom volume of the project. A missing volume is fine.
+func (p *Project) DeleteVolume(pool, volume string) error {
+	err := p.server.DeleteStoragePoolVolume(pool, "custom", volume)
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return fmt.Errorf("deleting volume %s on pool %s: %w", volume, pool, err)
+	}
+
+	return nil
+}
+
+func (p *Project) deleteInstances() error {
+	names, err := p.server.GetInstanceNames(api.InstanceTypeAny)
+	if err != nil {
+		return fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	for _, name := range names {
+		err := p.stop(name, true, 0)
+		if err != nil {
+			return err
+		}
+
+		op, err := p.server.DeleteInstance(name)
+		if err == nil {
+			err = op.Wait()
+		}
+
+		if err != nil {
+			return fmt.Errorf("deleting instance %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
+func (p *Project) deleteVolumes() error {
+	pools, err := p.server.GetStoragePoolNames()
+	if err != nil {
+		return err
+	}
+
+	for _, pool := range pools {
+		volumes, err := p.server.GetStoragePoolVolumes(pool)
+		if err != nil {
+			return fmt.Errorf("volumes on pool %s: %w", pool, err)
+		}
+
+		for _, v := range volumes {
+			if v.Type != "custom" {
+				continue
+			}
+
+			err := p.DeleteVolume(pool, v.Name)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func (p *Project) deleteBridges() error {
+	networks, err := p.host.server.GetNetworks()
+	if err != nil {
+		return err
+	}
+
+	for _, n := range networks {
+		if n.Config[OwnedKey] != "true" || n.Config[projectKey] != p.name {
+			continue
+		}
+
+		err := p.host.server.DeleteNetwork(n.Name)
+		if err != nil {
+			return fmt.Errorf("deleting bridge %s: %w", n.Name, err)
+		}
+	}
+
+	return nil
+}
+
+// stop stops an instance, gracefully within timeout seconds or at once by force. A stopped instance is fine.
+func (p *Project) stop(name string, force bool, timeout int) error {
+	state, _, err := p.server.GetInstanceState(name)
+	if err != nil {
+		return fmt.Errorf("instance %s: %w", name, err)
+	}
+
+	if state.StatusCode == api.Stopped {
+		return nil
+	}
+
+	op, err := p.server.UpdateInstanceState(name, api.InstanceStatePut{Action: "stop", Force: force, Timeout: timeout}, "")
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		return fmt.Errorf("stopping instance %s: %w", name, err)
+	}
+
+	return nil
+}
