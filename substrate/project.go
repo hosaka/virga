@@ -263,7 +263,8 @@ func (p *Project) deleteVolumes() error {
 		}
 
 		for _, v := range volumes {
-			if v.Type != "custom" {
+			// A project without its own volumes is shown the default project's.
+			if v.Type != "custom" || v.Project != p.name {
 				continue
 			}
 
