@@ -1,0 +1,171 @@
+package install
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeMachine stands in for a machine during steps 3 and 4.
+type fakeMachine struct {
+	mu      sync.Mutex
+	name    string
+	console string
+	ready   bool
+	stopped bool
+	journal func(call int) string
+	calls   int
+}
+
+func (f *fakeMachine) Name() string { return f.name }
+
+func (f *fakeMachine) AgentReady() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.ready, nil
+}
+
+func (f *fakeMachine) ConsoleLog() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.console, nil
+}
+
+func (f *fakeMachine) Running() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return !f.stopped, nil
+}
+
+func (f *fakeMachine) Exec(ctx context.Context, _ ...string) (string, error) {
+	f.mu.Lock()
+	f.calls++
+	call := f.calls
+	f.mu.Unlock()
+
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	return f.journal(call), nil
+}
+
+// shortWaits shrinks the deadlines to 200 ms and the intervals to 10 ms for one test.
+func shortWaits(t *testing.T) {
+	t.Helper()
+
+	saved := []time.Duration{agentDeadline, installDeadline, readyDeadline, pollInterval, readyInterval}
+
+	agentDeadline, installDeadline, readyDeadline = 200*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
+	pollInterval, readyInterval = 10*time.Millisecond, 10*time.Millisecond
+
+	t.Cleanup(func() {
+		agentDeadline, installDeadline, readyDeadline, pollInterval, readyInterval = saved[0], saved[1], saved[2], saved[3], saved[4]
+	})
+}
+
+func TestWaitAgentDetectsSecureBoot(t *testing.T) {
+	shortWaits(t)
+
+	m := &fakeMachine{name: "node-1", console: "BdsDxe: starting\r\nUnable to determine SecureBoot state. IncusOS will only boot on UEFI systems.\r\n"}
+	start := time.Now()
+
+	err := waitAgent(context.Background(), m)
+	if !errors.Is(err, ErrSecureBoot) {
+		t.Fatalf("waitAgent = %v, want ErrSecureBoot", err)
+	}
+
+	if !strings.Contains(err.Error(), "node-1") || !strings.Contains(err.Error(), "VIRGA_SECUREBOOT=true") {
+		t.Fatalf("the error doesn't name the node and the setting: %v", err)
+	}
+
+	if time.Since(start) > agentDeadline/2 {
+		t.Fatalf("waitAgent took %s, the deadline is %s", time.Since(start), agentDeadline)
+	}
+}
+
+func TestWaitAgentTimesOutWithTheConsole(t *testing.T) {
+	shortWaits(t)
+
+	m := &fakeMachine{name: "node-1", console: "first line\nsecond line\nthe last line\n"}
+
+	err := waitAgent(context.Background(), m)
+	if err == nil || !strings.Contains(err.Error(), "the last line") || !strings.Contains(err.Error(), "node-1") {
+		t.Fatalf("waitAgent = %v, want a timeout with the console's last line", err)
+	}
+}
+
+func TestWaitAgentReturnsWhenReady(t *testing.T) {
+	shortWaits(t)
+
+	err := waitAgent(context.Background(), &fakeMachine{name: "node-1", ready: true})
+	if err != nil {
+		t.Fatalf("waitAgent: %v", err)
+	}
+}
+
+func TestWaitInstalled(t *testing.T) {
+	shortWaits(t)
+
+	m := &fakeMachine{name: "node-1", journal: func(call int) string {
+		if call < 3 {
+			return "Installing IncusOS\n"
+		}
+
+		return "Installing IncusOS\nIncusOS was successfully installed\n"
+	}}
+
+	err := waitInstalled(context.Background(), m)
+	if err != nil || m.calls != 3 {
+		t.Fatalf("waitInstalled = %v after %d polls, want nil after 3", err, m.calls)
+	}
+}
+
+func TestWaitInstalledFailsWhenTheMachineStops(t *testing.T) {
+	shortWaits(t)
+
+	m := &fakeMachine{name: "node-1", stopped: true, journal: func(int) string { return "" }}
+	start := time.Now()
+
+	err := waitInstalled(context.Background(), m)
+	if err == nil || !strings.Contains(err.Error(), "node-1") {
+		t.Fatalf("waitInstalled = %v, want an error naming node-1", err)
+	}
+
+	if time.Since(start) > 50*time.Millisecond {
+		t.Fatalf("waitInstalled took %s to notice", time.Since(start))
+	}
+}
+
+func TestWaitInstalledHonoursCancel(t *testing.T) {
+	shortWaits(t)
+
+	installDeadline = time.Minute
+	m := &fakeMachine{name: "node-1", journal: func(int) string { return "Installing IncusOS\n" }}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	time.AfterFunc(20*time.Millisecond, cancel)
+
+	start := time.Now()
+
+	err := waitInstalled(ctx, m)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitInstalled = %v, want context.Canceled", err)
+	}
+
+	if time.Since(start) > 120*time.Millisecond {
+		t.Fatalf("waitInstalled took %s after the cancel", time.Since(start)-20*time.Millisecond)
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	if lastLines("a\nb\nc\n", 2) != "b\nc" || lastLines("a", 5) != "a" {
+		t.Fatalf("lastLines = %q, %q", lastLines("a\nb\nc\n", 2), lastLines("a", 5))
+	}
+}
