@@ -1,0 +1,28 @@
+name: reference
+release: ""                # empty: the newest stable when the environment is created
+domain: virga.test
+timezone: UTC
+
+nodes:
+  - name: node-1
+    drives:
+      - name: data         # how pools name it, on every node
+        id: ""             # real hardware: its name under /dev/disk/by-id
+    hardware: {}           # real hardware only: IncusOS's own install and network seeds
+  - name: node-2
+    drives: [{name: data}]
+  - name: node-3
+    drives: [{name: data}]
+
+virtual:                   # VM-only
+  cpu: 2
+  memory: 4GiB
+  root: 50GiB
+  drives: {data: 4GiB}
+
+modules:
+  cluster:                 # typed by the cluster module
+    pools:
+      - name: data
+        driver: zfs
+        drives: [data]     # one drive is zfs-raid0, more need a layout
