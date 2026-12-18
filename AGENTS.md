@@ -32,7 +32,8 @@
  - All branches are expected to pass `just check` and `just test`.
  - Excessive unit tests are generally discouraged.
  - When possible, existing system tests should be extended to cover new features.
- - A full local system test run isn't required prior to contribution, all tests get run in our CI.
+ - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster. Never read or change a real cluster while working on Virga.
+ - System tests need KVM, swtpm and an Incus daemon with a btrfs pool, so they run on the developer's machine. There is no CI for them yet.
 
  # External references
 
@@ -40,4 +41,4 @@ If you need to lookup anything related to Incus/IncusOS inner workings you can u
 - `https://github.com/lxc/incus` - Incus itself, server/client and APIs.
 - `https://github.com/lxc/incus-os` - IncusOS that runs on cluster nodes.
 - `https://github.com/lxc/terraform-provider-incus` - Provider used to manage the Incus.
-- `https://github.com/FuturFusion/operations-center` - Operations Center, a separate service that registers IncusOS servers, builds pre-seeded install images, creates clusters and rolls out updates. Prior art rather for these operations, rather than a dependency or a source of truth about IncusOS.
+- `https://github.com/FuturFusion/operations-center` - Operations Center, a separate service that registers IncusOS servers, builds pre-seeded install images, creates clusters and rolls out updates. Prior art for these operations, rather than a dependency or a source of truth about IncusOS.
