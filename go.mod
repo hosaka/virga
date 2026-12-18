@@ -8,6 +8,7 @@ require (
 	github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab
 	github.com/lxc/incus/v7 v7.8.0
 	go.yaml.in/yaml/v4 v4.0.0
+	golang.org/x/sync v0.25.0
 )
 
 require (
