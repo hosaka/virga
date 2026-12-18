@@ -7,6 +7,13 @@
 
 - Go easy on the semicolons, they are ugly as fuck. Use a comma or a full stop instead to break up parts of a sentence.
 
+# Specs and plans
+
+ - `docs/SPEC.md` is the single specification for what Virga does and `docs/DESIGN.md` is the design it grew from, background only.
+ - Design work that changes what SPEC.md says updates SPEC.md, it doesn't start a separate design doc.
+ - Design docs for a single feature go in `docs/superpowers/specs/` and plans in `docs/superpowers/plans/`, the superpowers defaults.
+ - A plan's `Spec:` names the SPEC.md section it implements.
+
 # Formatting
 
  - `just check` enforces the formatting, linters and every style rule a tool can check. Run it before calling work done.
@@ -30,7 +37,7 @@
  # External references
 
 If you need to lookup anything related to Incus/IncusOS inner workings you can use these repos:
-- `https://github.com/lxc/incus` - Incus itself, server/client and APIs
-- `https://github.com/lxc/incus-os` - Incus OS that runs on cluster nodes
-- `https://github.com/lxc/terraform-provider-incus` - Provider used to manage the Incus
-
+- `https://github.com/lxc/incus` - Incus itself, server/client and APIs.
+- `https://github.com/lxc/incus-os` - IncusOS that runs on cluster nodes.
+- `https://github.com/lxc/terraform-provider-incus` - Provider used to manage the Incus.
+- `https://github.com/FuturFusion/operations-center` - Operations Center, a separate service that registers IncusOS servers, builds pre-seeded install images, creates clusters and rolls out updates. Prior art rather for these operations, rather than a dependency or a source of truth about IncusOS.
