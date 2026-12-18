@@ -14,8 +14,15 @@ The author of a change remains the copyright holder of their code (no copyright 
 
 Separate commits should be used for:
 
-- Documentation (`doc: Update XYZ` for files in `doc/`)
-- API structure (`shared/api: Add XYZ` for changes to `shared/api/`)
-- Go client package (`client: Add XYZ` for changes to `client/`)
-- CLI (`cmd/<command>: Change XYZ` for changes to `cmd/`)
-- Tests (`tests: Add test for XYZ` for changes to `tests/`)
+- Documentation (`docs: Update XYZ` for files in `docs/`)
+- A module (`<module>: Add XYZ` for changes to one of Virga's modules, e.g. `linstor: Check replica sync`)
+- An engine package (`<package>: Change XYZ`, e.g. `substrate: Restore snapshots by layer key`)
+- CLI (`cmd/virga: Add XYZ` for changes to `cmd/virga/`)
+- Tests (`tests: Add test for XYZ` for scenarios and system tests)
+- Dependencies (`go.mod: Update XYZ` for `go.mod` and `go.sum`, nothing else)
+- Tools (`tools: Change XYZ` for `mise.toml`, `justfile`, `prek.toml`, `.golangci.yml` and `test/lint/`)
+- CI (`ci: Change XYZ` for anything related to CI changes)
+
+The prefix is the package path, and a change that spans packages is split into a commit per package where it can be. Generated files never go in the commit that changes the code.
+
+Every commit passes `just check` and `just test` on its own, so the history stays bisectable.

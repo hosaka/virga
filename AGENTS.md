@@ -9,6 +9,8 @@
 
 # Formatting
 
+ - `just check` enforces the formatting, linters and every style rule a tool can check. Run it before calling work done.
+ - `just fmt` fixes the formatting `just check` reports, prefer it to manual editing when fixing check issues.
  - Code comments should be no longer than one line, unless they are required to cover complex unintuitive logic.
  - A comment is **not** a fix for these cases - fix the code instead:
    - The definition name diverges from what the code actually does → rename it.
@@ -16,12 +18,11 @@
    - Comment is growing into a list. "when X, unless Y, otherwise Z" → split the code, do not duplicate what is already written in code.
  - Do not write comments in code that explain what it "used to do" when changing functionality, comments are not a history log. Only describe the current situation.
  - Commit messages should similarly be kept as short and to the point as possible, no need to summarize the whole issue.
- - We don't use the define and test one line `if` syntax, instead splitting definition and testing across two lines.
 
 # Testing / validation
 
  - The commit structure described in `CONTRIBUTING.md` should generally be followed.
- - All branches are expected to pass `go test -v ./...`.
+ - All branches are expected to pass `just check` and `just test`.
  - Excessive unit tests are generally discouraged.
  - When possible, existing system tests should be extended to cover new features.
  - A full local system test run isn't required prior to contribution, all tests get run in our CI.
