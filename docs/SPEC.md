@@ -74,6 +74,8 @@ A virtual cluster needs more of the host:
 | swtpm | Incus starts it for each machine's TPM, which IncusOS requires |
 | a btrfs storage pool on that server: an existing one that is given to Virga, or a loop-backed one Virga creates | a layer is a snapshot of every machine at once. Section 5.2 has the other drivers. |
 | memory for the topology: 4 GiB a node by default | the reference topology takes about 12 GiB |
+| a node reaches the host on the bridge's address, on a port Virga picks | the mirror listens there, section 5.3. The development workstation needed no firewall change for it. |
+| disk for the release store, about 4.3 GB a release | the release's files and its install ISO, decompressed, section 8.2 |
 
 Developed on: Void Linux, kernel 6.18, Incus 7.6, QEMU 11.1, a btrfs pool.
 
@@ -113,7 +115,7 @@ From the start:
 | `go.yaml.in/yaml/v4` | seeds and the topology |
 | `golang.org/x/sync` | parallel installs where one failure cancels the others |
 | `klauspost/pgzip` | decompressing release files |
-| `kdomanski/iso9660` | the seed ISO. BSD-2-Clause. Neither upstream uses it. It writes plain ISO 9660 names, and phase 1 settles whether IncusOS reads them. The fallback is a FAT image with the same label and long file names, written with `diskfs/go-diskfs`, MIT. IncusOS tries a seed device as vfat before iso9660. |
+| `kdomanski/iso9660` | the seed ISO. BSD-2-Clause. Neither upstream uses it. It writes plain ISO 9660 names, lower case with a `;1` version, and IncusOS reads them because Linux mounts the image without the version. Phase 1 installed every node from such an image. |
 
 When a module needs them:
 
@@ -1297,7 +1299,7 @@ modules:
 | Setting | Default | Why |
 |---|---|---|
 | `cpu` | 2 | provisional |
-| `memory` | 4GiB | provisional. It is the minimum upstream documents for IncusOS and what its own tests use. DESIGN.md measured 1.1 to 1.8 GiB in use on a node with LINSTOR and OVN, so phase 1 measures how far down it can go. |
+| `memory` | 4GiB | provisional. It is the minimum upstream documents for IncusOS and what its own tests use. DESIGN.md measured 1.1 to 1.8 GiB in use on a node with LINSTOR and OVN. Phase 1 installed a node with only `incus` at three sizes, release 202612151427, and read `free -m` once it was ready: at 4GiB 3845 MiB total, 509 used, 3336 available. At 3GiB 2837, 513 and 2324. At 2GiB 1832, 405 and 1427. Every size installed and came up ready. The default stays at 4GiB until lowering it is decided with these numbers. |
 | `root` | 50GiB | fixed. IncusOS refuses to install on a smaller disk. |
 | a data drive | 4GiB | provisional |
 
@@ -1472,17 +1474,19 @@ The test then waits until `virga env continue` is run. A test has no stdin to as
 | unit tests | decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
 | system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory | `just system`, on the developer's machine |
 
+Phase 1's system tests run one node at a time, so 4 GiB of memory is enough for them. They use the two newest stable releases, about 1.7 GB of downloads and 8.5 GB in the release store, and take about six minutes once the store holds both.
+
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
 There is no CI for system tests yet. One of the two runners has KVM, reachable from its privileged containers, but no Incus daemon. Until that exists every roadmap phase is proven by a system test run on a workstation, and the phase's entry in section 14 says which tests.
 
 ## 11. Status
 
-Nothing is built yet. Each roadmap phase updates this section when its proof has passed.
+Phase 1 is built. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
-| install | | | |
+| install | | yes, 2026-12-19, releases 202612151427 and 202612070351 | |
 | status | | | |
 | bootstrap, join | | | |
 | poweroff, poweron | | | |
