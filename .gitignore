@@ -32,3 +32,8 @@ go.work.sum
 # .idea/
 # .vscode/
 
+# Agents
+.claude/settings.local.json
+
+# GoReleaser output
+dist/

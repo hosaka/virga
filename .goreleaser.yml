@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+
+version: 2
+
+archives:
+  - id: virga
+    ids:
+      - virga
+    formats:
+      - binary
+    name_template: >-
+      bin.
+      {{- if eq .Os "darwin" }}macos
+      {{- else }}{{ .Os }}{{ end }}.virga.
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "arm64" }}aarch64
+      {{- else }}{{ .Arch }}{{ end }}
+
+builds:
+  - id: virga
+    main: ./cmd/virga
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+checksum:
+  name_template: "checksums.txt"
+
+gitea_urls:
+  api: https://code.hosaka.cc/api/v1
+  download: https://code.hosaka.cc
+
+release:
+  gitea:
+    owner: hosaka
+    name: virga

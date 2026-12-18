@@ -1,0 +1,5 @@
+[default.extend-words]
+arbitre = "arbitre"
+
+[files]
+extend-exclude = ["go.sum"]

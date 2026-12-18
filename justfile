@@ -1,0 +1,43 @@
+#!/usr/bin/env just --justfile
+
+[doc('list recipes (default)')]
+@help:
+    just --list --no-aliases
+
+[arg('args', help='Recipe to show')]
+[doc('show how to call a recipe')]
+[no-exit-message]
+@usage +args:
+    just --usage {{ args }}
+
+[doc('install git hooks')]
+init: (onpath 'prek')
+    prek install
+
+[doc('static analysis (formatting, linters and the style checks)')]
+check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck')
+    #!/usr/bin/env bash
+    set -euo pipefail
+    failed=()
+
+    for script in test/lint/*.sh; do
+      if ! "$script"; then failed+=("$script"); fi
+    done
+
+    if [ "${#failed[@]}" -ne 0 ]; then
+      echo "failed: ${failed[*]}" >&2
+      exit 1
+    fi
+
+[doc('format the Go code the way `just check` expects')]
+fmt: (onpath 'golangci-lint')
+    golangci-lint fmt
+
+[arg('args', help='Passed to go test, e.g. -run TestName')]
+[doc('run the Go tests')]
+test *args: (onpath 'go')
+    go test -v {{ args }} ./...
+
+[private]
+@onpath tool:
+    echo 'using {{ require(tool) }}' > /dev/null
