@@ -1,0 +1,205 @@
+package install
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"sync"
+	"testing"
+
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
+)
+
+// fakeNode answers like a node's IncusOS API behind Incus, enveloped in Incus's response.
+type fakeNode struct {
+	mu       sync.Mutex
+	routes   map[string]any
+	status   int
+	puts     [][]byte
+	peerCert []byte
+}
+
+func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(r.TLS.PeerCertificates) > 0 {
+		f.peerCert = r.TLS.PeerCertificates[0].Raw
+	}
+
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "Incus is starting", "error_code": f.status})
+
+		return
+	}
+
+	if r.Method == http.MethodPut {
+		var b bytes.Buffer
+		_, _ = b.ReadFrom(r.Body)
+		f.puts = append(f.puts, b.Bytes())
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200, "metadata": map[string]any{}})
+
+		return
+	}
+
+	metadata, ok := f.routes[r.URL.Path]
+	if !ok {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status": "Success", "status_code": 200, "metadata": metadata})
+}
+
+func (f *fakeNode) put() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.puts
+}
+
+// testAPI is a nodeAPI pointed at a fake node that requires a client certificate.
+func testAPI(t *testing.T, node *fakeNode) (*nodeAPI, []byte) {
+	t.Helper()
+
+	srv := httptest.NewUnstartedServer(node)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	cert, key, err := incustls.GenerateMemCert(true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := newNodeAPI(netip.MustParseAddr("192.0.2.1"), cert, key)
+	if err != nil {
+		t.Fatalf("newNodeAPI: %v", err)
+	}
+
+	if a.base != "https://192.0.2.1:8443/os" {
+		t.Fatalf("base %s", a.base)
+	}
+
+	a.base = srv.URL + "/os"
+
+	return a, cert
+}
+
+func TestSystem(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": true}},
+	}}
+	a, _ := testAPI(t, node)
+
+	version, ready, err := a.system(context.Background())
+	if err != nil || version != "200" || !ready {
+		t.Fatalf("system() = %q, %v, %v", version, ready, err)
+	}
+}
+
+func TestSystemNotReady(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": false}},
+	}}
+	a, _ := testAPI(t, node)
+
+	_, ready, err := a.system(context.Background())
+	if err != nil || ready {
+		t.Fatalf("system() ready %v, %v", ready, err)
+	}
+
+	node.mu.Lock()
+	node.status = http.StatusServiceUnavailable
+	node.mu.Unlock()
+
+	_, ready, err = a.system(context.Background())
+	if err == nil || ready {
+		t.Fatalf("a 503 gave ready %v, %v", ready, err)
+	}
+}
+
+func TestApplications(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0/applications":       []string{"/1.0/applications/incus"},
+		"/os/1.0/applications/incus": osapi.Application{State: osapi.ApplicationState{Version: "200"}},
+	}}
+	a, _ := testAPI(t, node)
+
+	apps, err := a.applications(context.Background())
+	if err != nil || len(apps) != 1 || apps["incus"] != "200" {
+		t.Fatalf("applications() = %v, %v", apps, err)
+	}
+}
+
+func TestFixFallbackPort(t *testing.T) {
+	listener := osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
+		ListenAddress:             "",
+		Persistent:                false,
+		TrustedClientCertificates: []string{"PEM"},
+	}}
+	node := &fakeNode{routes: map[string]any{"/os/1.0/system/fallback-listener": listener}}
+	a, _ := testAPI(t, node)
+
+	err := a.fixFallbackPort(context.Background(), ":8445")
+	if err != nil {
+		t.Fatalf("fixFallbackPort: %v", err)
+	}
+
+	puts := node.put()
+	if len(puts) != 1 {
+		t.Fatalf("%d PUTs, want 1", len(puts))
+	}
+
+	var sent osapi.SystemFallbackListener
+
+	err = json.Unmarshal(puts[0], &sent)
+	if err != nil {
+		t.Fatalf("PUT body %s: %v", puts[0], err)
+	}
+
+	want := osapi.SystemFallbackListenerConfig{ListenAddress: ":8445", Persistent: false, TrustedClientCertificates: []string{"PEM"}}
+	if sent.Config.ListenAddress != want.ListenAddress || sent.Config.Persistent || !slices.Equal(sent.Config.TrustedClientCertificates, want.TrustedClientCertificates) {
+		t.Fatalf("PUT config %+v, want %+v", sent.Config, want)
+	}
+
+	listener.Config.ListenAddress = ":8445"
+	node.mu.Lock()
+	node.routes["/os/1.0/system/fallback-listener"] = listener
+	node.mu.Unlock()
+
+	err = a.fixFallbackPort(context.Background(), ":8445")
+	if err != nil || len(node.put()) != 1 {
+		t.Fatalf("fixFallbackPort with the port set: %v, %d PUTs", err, len(node.put()))
+	}
+}
+
+func TestClientPresentsItsCertificate(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": true}},
+	}}
+	a, cert := testAPI(t, node)
+
+	_, _, err := a.system(context.Background())
+	if err != nil {
+		t.Fatalf("system: %v", err)
+	}
+
+	block, _ := pem.Decode(cert)
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if block == nil || !bytes.Equal(node.peerCert, block.Bytes) {
+		t.Fatalf("the node saw another certificate than the one given")
+	}
+}
