@@ -3,6 +3,7 @@ module hosaka.cc/virga
 go 1.26.10
 
 require (
+	github.com/kdomanski/iso9660 v0.4.0
 	github.com/klauspost/pgzip v1.3.1
 	github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab
 	github.com/lxc/incus/v7 v7.8.0
