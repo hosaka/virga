@@ -75,3 +75,16 @@ func bridgeIn(name string, subnet netip.Prefix) substrate.Bridge {
 		DHCPTo:   at(254),
 	}
 }
+
+func hasDevice(t *testing.T, r incus.InstanceServer, instance, device string) bool {
+	t.Helper()
+
+	inst, _, err := r.GetInstance(instance)
+	if err != nil {
+		t.Fatalf("raw GetInstance %s: %v", instance, err)
+	}
+
+	_, ok := inst.Devices[device]
+
+	return ok
+}
