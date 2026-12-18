@@ -38,6 +38,11 @@ fmt: (onpath 'golangci-lint')
 test *args: (onpath 'go')
     go test -v {{ args }} ./...
 
+[arg('args', help='Passed to go test, e.g. -run TestName')]
+[doc('run the system tests (needs KVM, swtpm and the `virga` Incus remote)')]
+system *args: (onpath 'go')
+    go test -tags system -count=1 -p 1 -timeout 120m -v {{ args }} ./test/system/...
+
 [private]
 @onpath tool:
     echo 'using {{ require(tool) }}' > /dev/null
