@@ -20,7 +20,7 @@
 
 ## 2. Goals and non-goals
 ### 2.1 Goals
-### 2.3 Non-goals
+### 2.2 Non-goals
 
 ## 3. Supported systems
 ### 3.1 Requirements

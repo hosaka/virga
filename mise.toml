@@ -2,8 +2,12 @@
 # Use the project name derived from the current directory
 PROJECT_NAME = "{{ config_root | basename }}"
 
+[tool_alias]
+# jactionlint since v3, not in the mise registry yet
+arbitre = "github:jdx/arbitre"
+
 [tools]
+arbitre = "3.0.0"
 go = "1.26.10"
 goreleaser = "2.20.6"
-jactionlint = "2.7.2"
 marksman = "2026-02-08"
