@@ -14,6 +14,7 @@ linters:
         - (*os.File).Close
         - os.Remove
         - (*compress/gzip.Writer).Close
+        - (*github.com/klauspost/pgzip.Reader).Close
     revive:
       rules:
         - name: exported
