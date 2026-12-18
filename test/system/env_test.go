@@ -74,11 +74,13 @@ func TestEnvCreateOpenDelete(t *testing.T) {
 	n := name(t)
 
 	s := settings(t)
-	if s.Pool == "" {
-		s.Pool = "virga"
+
+	pool, _, err := h.EnsurePool(s.Pool)
+	if err != nil {
+		t.Fatalf("EnsurePool: %v", err)
 	}
 
-	before := poolConfig(t, s.Pool)
+	before := poolConfig(t, pool)
 
 	created, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
 	if err != nil {

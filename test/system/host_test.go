@@ -106,3 +106,42 @@ func TestUnmarkedProjectIsNotTouched(t *testing.T) {
 		t.Fatalf("the unmarked project is gone: %v", err)
 	}
 }
+
+func TestDeleteProjectLeavesOtherProjectsVolumes(t *testing.T) {
+	h := host(t)
+	r := raw(t)
+	n := name(t)
+	project := "virga-" + n
+	keep := n + "-keep"
+
+	pool, _, err := h.EnsurePool(os.Getenv("VIRGA_POOL"))
+	if err != nil {
+		t.Fatalf("EnsurePool: %v", err)
+	}
+
+	err = r.CreateStoragePoolVolume(pool, api.StorageVolumesPost{Name: keep, Type: "custom"})
+	if err != nil {
+		t.Fatalf("raw CreateStoragePoolVolume: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.DeleteStoragePoolVolume(pool, "custom", keep) })
+
+	// Without its own volumes, the project's volume calls reach the default project's.
+	err = r.CreateProject(api.ProjectsPost{
+		Name:       project,
+		ProjectPut: api.ProjectPut{Config: map[string]string{substrate.OwnedKey: "true", "features.storage.volumes": "false"}},
+	})
+	if err != nil {
+		t.Fatalf("raw CreateProject: %v", err)
+	}
+
+	err = h.DeleteProject(project)
+	if err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+
+	_, _, err = r.GetStoragePoolVolume(pool, "custom", keep)
+	if err != nil {
+		t.Fatalf("the default project's volume %s is gone: %v", keep, err)
+	}
+}
