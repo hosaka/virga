@@ -19,6 +19,9 @@ const (
 // ErrLocked means another process holds the environment's lock.
 var ErrLocked = errors.New("the environment is in use")
 
+// ErrExists means an environment of that name is already on the host.
+var ErrExists = errors.New("the environment already exists")
+
 // ErrSchema means the environment's keys are of a schema this Virga can't read.
 var ErrSchema = errors.New("the environment's schema isn't the one this Virga reads")
 

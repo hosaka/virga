@@ -99,6 +99,15 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		e.Name = s.Topology.Name
 	}
 
+	exists, err := Exists(h, e.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	if exists {
+		return nil, &refusal{fmt.Sprintf("environment %s already exists. Delete it with virga env delete %s, or give another name", e.Name, e.Name), ErrExists}
+	}
+
 	e.Settings.Pool, _, err = h.EnsurePool(s.Settings.Pool)
 	if err != nil {
 		return nil, err
@@ -258,6 +267,16 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 	}
 
 	return e, nil
+}
+
+// Exists is whether the environment's project is on the host. A project of its name that Virga didn't make is an error.
+func Exists(h *substrate.Host, name string) (bool, error) {
+	_, err := h.OpenProject(ProjectName(name))
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
