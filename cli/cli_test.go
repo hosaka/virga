@@ -301,8 +301,8 @@ func TestMissingModule(t *testing.T) {
 
 	for _, args := range [][]string{{"status", "--cluster", "lab"}, {"--help"}} {
 		code, _, stderr := run(t, []module.Module{readsCluster{}}, args...)
-		if code != 1 || !strings.Contains(stderr, "cluster") {
-			t.Fatalf("%v without the cluster module = %d, %q, want 1 naming it", args, code, stderr)
+		if code != 2 || !strings.Contains(stderr, "cluster") {
+			t.Fatalf("%v without the cluster module = %d, %q, want 2 naming it", args, code, stderr)
 		}
 	}
 

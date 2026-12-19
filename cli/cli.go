@@ -51,7 +51,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 
-		return 1
+		return 2
 	}
 
 	a := &app{modules: modules, stdout: stdout, format: formatTable}
