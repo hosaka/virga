@@ -141,8 +141,7 @@ func (r *Run) Diagnose(ctx context.Context, c *model.Cluster) {
 
 // diagnosis prints one line of a diagnosis as it is.
 func (r *Run) diagnosis(line string) {
-	line = oneLine(line)
-	r.print(Event{Kind: "diagnosis", Message: line}, line)
+	r.Say("diagnosis", line)
 }
 
 // diagnoseNode is each Diagnoser module's lines in module order, then, when none was answered on a virtual node, what its machine says.

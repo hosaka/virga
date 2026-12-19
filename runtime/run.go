@@ -151,6 +151,12 @@ func (r *Run) Lines(kind string) io.Writer {
 	return &lineWriter{r: r, kind: kind}
 }
 
+// Say prints text as it is, or in JSON an event of kind with text as its message.
+func (r *Run) Say(kind, text string) {
+	text = oneLine(text)
+	r.print(Event{Kind: kind, Message: text}, text)
+}
+
 // lineWriter makes each line written to it an event.
 type lineWriter struct {
 	r    *Run
