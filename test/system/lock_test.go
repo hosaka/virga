@@ -120,9 +120,12 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Lock of an unlocked environment: %v", err)
 	}
 
-	_, err = env.Delete(h, n)
-	if err != nil {
-		t.Fatalf("Delete while this process holds the lock: %v", err)
+	dead = deadPID(t)
+	setHolder(t, n, fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead))
+
+	takenFrom, err = env.Delete(h, n)
+	if err != nil || takenFrom == nil || takenFrom.PID != dead {
+		t.Fatalf("Delete over the lock of dead pid %d = %+v, %v", dead, takenFrom, err)
 	}
 
 	requireGone(t, n, e.Settings.Pool)
