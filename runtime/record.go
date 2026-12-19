@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"hosaka.cc/virga/model"
@@ -46,9 +45,8 @@ type Record struct {
 	Status    Status            `json:"status"`
 	Failure   string            `json:"failure,omitempty"` // how the last run ended, "" when it's running or done
 	Started   time.Time         `json:"started"`
-	Ended     time.Time         `json:"ended"`          // zero while unfinished
-	Host      string            `json:"host,omitempty"` // of the process running it, "" when none is
-	PID       int               `json:"pid,omitempty"`
+	Ended     time.Time         `json:"ended"` // zero while unfinished
+	Holder                      // zero when no process runs it
 }
 
 // Outcome is one line of a record's log.
@@ -219,19 +217,19 @@ func (s *Records) Unfinished(cluster string) (*Record, error) {
 	return nil, nil
 }
 
-// Abandon gives up the unfinished operation id, and refuses one a live process of this host runs, which would overwrite the status as it ends. A record that ended already stays as it is.
+// Abandon gives up the unfinished operation id, and refuses one the live process of this host that took it runs, which would overwrite the status as it ends. A record that ended already stays as it is.
 func (s *Records) Abandon(id string) error {
 	rec, err := s.Get(id)
 	if err != nil || rec.Status != Unfinished {
 		return err
 	}
 
-	host, err := os.Hostname()
+	_, here, err := holding(rec)
 	if err != nil {
 		return err
 	}
 
-	if rec.Host == host && alive(rec.PID) {
+	if here {
 		return refused(fmt.Sprintf("operation %s is still running, in process %d, which would overwrite the abandon as it ends. Stop that process first", id, rec.PID))
 	}
 
@@ -334,9 +332,4 @@ func (s *Records) appendOutcome(id string, out Outcome) error {
 	}
 
 	return f.Close()
-}
-
-// alive reports whether a process of this host has the PID.
-func alive(pid int) bool {
-	return pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }

@@ -15,6 +15,11 @@ func SetInterval(t *testing.T, d time.Duration) {
 	})
 }
 
+// HolderOf is the holder that process pid of this host is.
+func HolderOf(pid int) (Holder, error) {
+	return holderOf(pid)
+}
+
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.
 func SetPostDeadline(t *testing.T, d time.Duration) {
 	before := postDeadline

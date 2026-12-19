@@ -588,7 +588,7 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 
 	rec, err := r.Records().Get(r.ID)
-	if err != nil || rec.Status != runtime.Unfinished || !strings.Contains(rec.Failure, "boom") || !rec.Ended.IsZero() || rec.Host != "" || rec.PID != 0 {
+	if err != nil || rec.Status != runtime.Unfinished || !strings.Contains(rec.Failure, "boom") || !rec.Ended.IsZero() || rec.Holder != (runtime.Holder{}) {
 		t.Fatalf("Get() = %+v, %v, want it unfinished with the failure boom, no end and no process", rec, err)
 	}
 
@@ -838,6 +838,11 @@ func TestResumeRefuses(t *testing.T) {
 		t.Fatalf("running true: %v", err)
 	}
 
+	holder, err := runtime.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatalf("HolderOf: %v", err)
+	}
+
 	cases := []struct {
 		name   string
 		id     string                    // "" resumes the record's
@@ -852,7 +857,8 @@ func TestResumeRefuses(t *testing.T) {
 		{name: "an abandoned record", edit: func(rec *runtime.Record) { rec.Status = runtime.Abandoned }, want: []string{"abandoned"}},
 		{name: "another cluster", target: "other", want: []string{"lab", "other"}},
 		{name: "another operation", op: "test.other", want: []string{"test.op", "test.other"}},
-		{name: "a process that runs it", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, os.Getppid() }, want: []string{strconv.Itoa(os.Getppid())}},
+		{name: "a process that runs it", edit: func(rec *runtime.Record) { rec.Holder = holder }, want: []string{strconv.Itoa(os.Getpid())}},
+		{name: "another process with its PID", edit: func(rec *runtime.Record) { rec.Holder, rec.Start = holder, holder.Start+1 }},
 		{name: "another host", edit: func(rec *runtime.Record) { rec.Host, rec.PID = "elsewhere", 1 }, want: []string{"elsewhere"}},
 		{name: "a process that exited", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, exited.Process.Pid }},
 		{name: "a module this binary lacks", model: `{"core":{"nodes":{},"members":{}},"gone":{}}`, want: []string{"gone"}},

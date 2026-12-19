@@ -147,21 +147,16 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 	return recorded, nil
 }
 
-// checkHolder refuses a record whose process may still run it: a live one of this host, or any of another.
+// checkHolder refuses a record whose process may still run it: the live one of this host that took it, or any of another.
 func checkHolder(rec Record) error {
-	if rec.Host == "" {
-		return nil
-	}
-
-	host, err := os.Hostname()
-	if err != nil {
-		return err
-	}
+	elsewhere, here, err := holding(rec)
 
 	switch {
-	case rec.Host != host:
+	case err != nil:
+		return err
+	case elsewhere:
 		return refused(fmt.Sprintf("operation %s is held by process %d on %s, which this host can't tell is gone. Resume it there, or give it up with virga operation abandon %s", rec.ID, rec.PID, rec.Host, rec.ID))
-	case alive(rec.PID):
+	case here:
 		return refused(fmt.Sprintf("operation %s is still running, in process %d", rec.ID, rec.PID))
 	}
 
@@ -319,9 +314,9 @@ func (o *operation) begin(c *model.Cluster) error {
 		}
 	}
 
-	host, err := os.Hostname()
+	holder, err := holderOf(os.Getpid())
 	if err != nil {
-		return err
+		return fmt.Errorf("this process: %w", err)
 	}
 
 	first := o.rec == nil
@@ -339,7 +334,7 @@ func (o *operation) begin(c *model.Cluster) error {
 
 	o.rec.Args = append(o.rec.Args, o.q.Intent.JSON())
 	o.rec.Runs = append(o.rec.Runs, o.r.ID)
-	o.rec.Failure, o.rec.Host, o.rec.PID = "", host, os.Getpid()
+	o.rec.Failure, o.rec.Holder = "", holder
 
 	if first {
 		err = o.r.records.create(*o.rec, c)
@@ -375,7 +370,7 @@ func (o *operation) walk(ctx context.Context) error {
 
 // end records how the run ended, done when err is nil, held by no process, and is the operation's error.
 func (o *operation) end(err error) error {
-	o.rec.Host, o.rec.PID = "", 0
+	o.rec.Holder = Holder{}
 
 	if err == nil {
 		o.rec.Status, o.rec.Ended = Done, time.Now().UTC()

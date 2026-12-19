@@ -94,16 +94,27 @@ func TestRecordIsWritten(t *testing.T) {
 	target := lab()
 	target.ID = "env:lab:1"
 
+	var running []runtime.Record
+
 	out, r, err := operateIn(t, state, target, w, runtime.Request{Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("g1", holds)
 		p.Gate("g2", holds)
 		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
 		p.Wait(plan.Wait{Name: "w", Check: is("a"), Deadline: time.Minute})
-		p.Step(plan.Step{Name: "b", Do: w.set("b")})
+		p.Step(plan.Step{Name: "b", Do: func(ctx context.Context, a *plan.Action) error {
+			running, _ = runtime.OpenRecords(state).List()
+
+			return w.set("b")(ctx, a)
+		}})
 		p.Post("p", is("b"))
 	})})
 	if err != nil {
 		t.Fatalf("Operate() = %v, want nil", err)
+	}
+
+	holder, err := runtime.HolderOf(os.Getpid())
+	if err != nil || len(running) != 1 || running[0].Holder != holder {
+		t.Fatalf("while it ran the records were %+v, want one held by this process, %+v, %v", running, holder, err)
 	}
 
 	records, err := r.Records().List()
@@ -114,7 +125,7 @@ func TestRecordIsWritten(t *testing.T) {
 	rec := records[0]
 	if rec.ID != r.ID || rec.Operation != "test.op" || rec.Cluster != "env:lab:1" || rec.Target != "lab" || !rec.Virtual ||
 		rec.Status != runtime.Done || rec.Failure != "" || rec.Ended.IsZero() || len(rec.Args) != 1 || !slices.Equal(rec.Runs, []string{r.ID}) ||
-		rec.Host != "" || rec.PID != 0 {
+		rec.Holder != (runtime.Holder{}) {
 		t.Fatalf("the record is %+v, want %s of test.op on lab, env:lab:1, done, with one run's arguments and no process", rec, r.ID)
 	}
 
@@ -335,23 +346,24 @@ func TestAbandonAndDelete(t *testing.T) {
 		t.Fatalf("Delete() of an unfinished record = %v, want ErrRefused naming virga operation abandon %s", err, id)
 	}
 
-	host, err := os.Hostname()
+	holder, err := runtime.HolderOf(os.Getpid())
 	if err != nil {
-		t.Fatalf("Hostname: %v", err)
+		t.Fatalf("HolderOf: %v", err)
 	}
 
-	editRecord(t, dir, func(rec *runtime.Record) { rec.Host, rec.PID = host, os.Getpid() })
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Holder = holder })
 
 	err = records.Abandon(id)
 	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), strconv.Itoa(os.Getpid())) {
 		t.Fatalf("Abandon() of a record a live process holds = %v, want ErrRefused naming its PID", err)
 	}
 
-	editRecord(t, dir, func(rec *runtime.Record) { rec.Host = "elsewhere" })
+	// The record's holder started another time than the live process with its PID.
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Start++ })
 
 	err = records.Abandon(id)
 	if err != nil {
-		t.Fatalf("Abandon() = %v, want nil", err)
+		t.Fatalf("Abandon() of a record whose PID another process has = %v, want nil", err)
 	}
 
 	rec, err := records.Get(id)
