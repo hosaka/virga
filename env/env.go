@@ -22,9 +22,10 @@ import (
 // EmptySnapshot is the snapshot of a machine before anything is installed.
 const EmptySnapshot = "empty"
 
-const (
-	schemaVersion = "1"
+// Schema is the version of the keys this Virga writes and reads, the environment's user.virga.schema.
+const Schema = "1"
 
+const (
 	keySchema      = "user.virga.schema"
 	keyID          = "user.virga.id"
 	keyTopology    = "user.virga.topology"
@@ -72,11 +73,14 @@ type Env struct {
 
 // Summary is what List reads of an environment.
 type Summary struct {
-	Name, Release, Schema, Subnet string
-	Nodes                         int
+	Name    string `json:"name"`
+	Release string `json:"release"`
+	Schema  string `json:"schema"`
+	Subnet  string `json:"subnet"`
+	Nodes   int    `json:"nodes"`
 
 	// Holder is who holds the lock, nil when it's free.
-	Holder *Holder
+	Holder *Holder `json:"lock"`
 }
 
 // Create makes an environment's project, bridge and machines, each with its empty snapshot. A failure in the bridge or the machines deletes what it made.
@@ -197,7 +201,7 @@ func (e *Env) keys() (map[string]string, error) {
 	}
 
 	return map[string]string{
-		keySchema:      schemaVersion,
+		keySchema:      Schema,
 		keyID:          e.ID,
 		keyTopology:    string(top),
 		keyRelease:     e.Release,
@@ -220,8 +224,8 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 		return nil, err
 	}
 
-	if keys[keySchema] != schemaVersion {
-		return nil, &refusal{fmt.Sprintf("environment %s has schema %s, this Virga reads %s. Delete it with virga env delete %s and create it again", name, keys[keySchema], schemaVersion, name), ErrSchema}
+	if keys[keySchema] != Schema {
+		return nil, &refusal{fmt.Sprintf("environment %s has schema %s, this Virga reads %s. Delete it with virga env delete %s and create it again", name, keys[keySchema], Schema, name), ErrSchema}
 	}
 
 	e := &Env{
@@ -282,7 +286,7 @@ func List(h *substrate.Host) ([]Summary, error) {
 		return nil, err
 	}
 
-	var list []Summary
+	list := []Summary{}
 
 	for _, p := range projects {
 		name, ok := strings.CutPrefix(p.Name(), ProjectName(""))
