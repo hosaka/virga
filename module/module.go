@@ -56,7 +56,7 @@ func Order(modules []Module) ([]Module, error) {
 
 	for _, m := range modules {
 		name := m.Name()
-		if name == "" || name == "core" {
+		if name == "" || name == model.CoreName {
 			return nil, fmt.Errorf("a module can't be named %q", name)
 		}
 

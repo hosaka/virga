@@ -37,14 +37,33 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 	return c, nil
 }
 
-// observeCore reads the core from the first candidate that answers as a cluster member.
-func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
+// Known is the core the target knows before anything is read: what it was given, and a real cluster's entries as nodes named by their address.
+func (t *Target) Known() *model.Cluster {
+	c := t.given()
+
+	for _, entry := range t.Entries {
+		address := hostPort(entry)
+		c.Nodes[address] = model.Node{Address: address}
+	}
+
+	return c
+}
+
+// given is the core the target was given: its topology and an environment's nodes at their addresses.
+func (t *Target) given() *model.Cluster {
 	c := model.New()
 	c.Topology = t.Topology
 
 	for name, address := range t.Addresses {
 		c.Nodes[name] = model.Node{Address: address}
 	}
+
+	return c
+}
+
+// observeCore reads the core from the first candidate that answers as a cluster member.
+func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
+	c := t.given()
 
 	var (
 		reasons       []error
