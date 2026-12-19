@@ -5,6 +5,7 @@ package system
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
@@ -78,6 +80,13 @@ func (c *cliTest) create(t *testing.T) {
 	code, stdout, stderr := c.virga(t, args...)
 	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
 		t.Fatalf("env create = %d, %q, %q, want 0 with node-1's step 8 and the release", code, stdout, stderr)
+	}
+
+	log := newestLog(t)
+	for _, want := range []string{"/1.0/instances", "agent node-1: journalctl", "console node-1: "} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("the log of env create has no line with %q", want)
+		}
 	}
 
 	requireUnlocked(t, c.name)
@@ -285,12 +294,45 @@ func (c *cliTest) fallback(t *testing.T) {
 }
 
 func (c *cliTest) delete(t *testing.T) {
+	id := c.unfinished(t)
+
 	code, stdout, stderr := c.virga(t, "env", "delete", c.name)
-	if code != 0 {
-		t.Fatalf("env delete = %d, %q, %q", code, stdout, stderr)
+	if code != 0 || !strings.Contains(stdout, "abandoned the unfinished operation "+id+", test.fail") {
+		t.Fatalf("env delete = %d, %q, %q, want 0 and operation %s abandoned", code, stdout, stderr, id)
+	}
+
+	rec, err := runtime.OpenRecords("").Get(id)
+	if err != nil || rec.Status != runtime.Abandoned {
+		t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", id, rec, err)
 	}
 
 	requireGone(t, c.name, c.env.Settings.Pool)
+}
+
+// unfinished leaves an unfinished operation on the environment, test.fail, whose one step fails, and returns its id.
+func (c *cliTest) unfinished(t *testing.T) string {
+	t.Helper()
+
+	fail := op.New(op.Spec[struct{}]{Name: "fail", Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		p.Step(plan.Step{Name: "fail", Do: func(context.Context, *plan.Action) error { return plan.Final(errors.New("on purpose")) }})
+	}})
+
+	r, err := runtime.Start(runtime.Options{Target: runtime.ForEnv(c.env), Modules: modules()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = errors.Join(r.Operate(t.Context(), runtime.Request{Name: "test.fail", Intent: fail.With(struct{}{})}), r.Close())
+	if err == nil || !strings.Contains(err.Error(), "on purpose") {
+		t.Fatalf("test.fail = %v, want its step's error", err)
+	}
+
+	rec, err := r.Records().Unfinished(runtime.ForEnv(c.env).ID)
+	if err != nil || rec == nil {
+		t.Fatalf("the environment's unfinished operation is %v, %v, want test.fail's", rec, err)
+	}
+
+	return rec.ID
 }
 
 // virga runs a command line with both modules and the environment's topology, so --env names it, and returns the exit code, stdout and stderr.
@@ -320,6 +362,23 @@ func (c *cliTest) record(t *testing.T, file string) {
 	if err != nil || bytes.Contains(data, []byte("PRIVATE KEY")) {
 		t.Fatalf("the recorded model %s holds a key or can't be read: %v", path, err)
 	}
+}
+
+// newestLog is the log of the newest run under $XDG_STATE_HOME/virga/runs.
+func newestLog(t *testing.T) string {
+	t.Helper()
+
+	runs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*"))
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("the runs are %v, %v, want one at least", runs, err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(slices.Max(runs), "log"))
+	if err != nil {
+		t.Fatalf("the newest run's log: %v", err)
+	}
+
+	return string(data)
 }
 
 // timeout waits on the environment for w, which has to time out, and returns what the run printed.
@@ -427,12 +486,12 @@ func requireLineUnder(t *testing.T, out, head, want string) {
 
 // setState freezes or unfreezes node-1 behind the substrate's back.
 func setState(r incus.InstanceServer, action string) error {
-	op, err := r.UpdateInstanceState("node-1", api.InstanceStatePut{Action: action, Timeout: -1}, "")
+	operation, err := r.UpdateInstanceState("node-1", api.InstanceStatePut{Action: action, Timeout: -1}, "")
 	if err != nil {
 		return err
 	}
 
-	return op.Wait()
+	return operation.Wait()
 }
 
 // poll checks every second until done holds, and fails the test after a minute.
