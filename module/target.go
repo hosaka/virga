@@ -122,6 +122,7 @@ func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer,
 		TLSServerCert:      t.ServerCertificate,
 		InsecureSkipVerify: t.Insecure,
 		SkipGetServer:      true, // asked below, within the probe's deadline
+		SkipGetEvents:      true, // an operation is waited for by its own request, which fails when the server restarts
 	}
 
 	if t.Wrap != nil {
