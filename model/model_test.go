@@ -142,7 +142,7 @@ func TestSecret(t *testing.T) {
 
 	plain := []string{
 		"core.https_address", "storage.linstor.controller_connection", "network.ovn.northbound_connection",
-		"network.ovn.ca_cert", "user.keyboard",
+		"network.ovn.ca_cert", "user.keyboard", "cluster.join_token_expiry", "core.remote_token_expiry",
 	}
 
 	for _, key := range plain {

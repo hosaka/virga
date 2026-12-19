@@ -108,21 +108,16 @@ var hiddenKeys = map[string]bool{
 	"storage.linstor.client_key":      true,
 }
 
-// The words that mark a key's last segment as a secret.
+// The words that mark a key as a secret when they end its last dotted segment.
 var secretWords = []string{"key", "password", "secret", "token"}
 
-// Secret reports whether a config key holds a secret: one Incus hides, or one whose last segment has a secret word.
+// Secret reports whether a config key holds a secret: one Incus hides, or one whose last dotted segment's last _ word is key, password, secret or token.
 func Secret(key string) bool {
 	if hiddenKeys[key] || (strings.HasPrefix(key, "logging.") && strings.HasSuffix(key, ".target.password")) {
 		return true
 	}
 
-	last := key[strings.LastIndex(key, ".")+1:]
-	for _, word := range strings.Split(strings.ToLower(last), "_") {
-		if slices.Contains(secretWords, word) {
-			return true
-		}
-	}
+	last := key[strings.LastIndexAny(key, "._")+1:]
 
-	return false
+	return slices.Contains(secretWords, strings.ToLower(last))
 }
