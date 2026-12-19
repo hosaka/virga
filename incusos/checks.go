@@ -95,6 +95,10 @@ func trusted(s *State, name string, n Node) error {
 		return nil
 	}
 
+	if n.Security.Status == "" {
+		return fmt.Errorf("%s's security state is degraded, and its status doesn't say why", name)
+	}
+
 	issues := strings.Split(n.Security.Status, ", ")
 	if s.Virtual {
 		issues = slices.DeleteFunc(issues, func(issue string) bool { return slices.Contains(virtualIssues, issue) })

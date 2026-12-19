@@ -97,6 +97,7 @@ func TestTrusted(t *testing.T) {
 		{true, false, "using swtpm, Secure Boot is disabled", "Secure Boot is disabled"},
 		{false, true, "system state is fully trusted", ""},
 		{false, false, "using swtpm", "using swtpm"},
+		{false, false, "", "node-1's security state is degraded, and its status doesn't say why"},
 	}
 
 	for _, tc := range cases {

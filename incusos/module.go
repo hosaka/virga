@@ -2,7 +2,6 @@ package incusos
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -88,11 +87,11 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (
 	return s, nil
 }
 
-// DecodePart reads the part from a recorded model.
+// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
 func (Module) DecodePart(data []byte) (any, error) {
 	var s State
 
-	err := json.Unmarshal(data, &s)
+	err := model.UnmarshalStrict(data, &s)
 	if err != nil {
 		return nil, err
 	}
