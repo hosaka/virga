@@ -3,6 +3,7 @@ package incusos_test
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -254,6 +255,32 @@ func TestObserveThroughMember(t *testing.T) {
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
 		t.Fatalf("node-1 is\n%+v\nwant it read whole by the member route\n%+v", s.Nodes["node-1"], want)
+	}
+}
+
+func TestFallbackFromAnEarlierObservation(t *testing.T) {
+	target := newTarget(t, false)
+	node, fallback := fake.NewNode(t), installedNode(t, target)
+	answer(node, "/os/1.0", http.StatusServiceUnavailable, "Incus is starting")
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if got.Unread == "" {
+		t.Fatalf("without an earlier observation node-1 is %+v, want it unread", got)
+	}
+
+	_, port, err := net.SplitHostPort(fallback.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target.Earlier = model.New()
+	target.Earlier.SetPart("incusos", &incusos.State{Nodes: map[string]incusos.Node{
+		"node-1": {Fallback: incusos.Fallback{Address: ":" + port}},
+	}})
+
+	got = incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if got.Unread != "" || got.Route != incusos.RouteFallback || !slices.Contains(fallback.Requests(), "GET /os/1.0") {
+		t.Fatalf("with an earlier observation of its listener on :%s node-1 is %+v and the listener saw %v, want it read by the fallback route", port, got, fallback.Requests())
 	}
 }
 

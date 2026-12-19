@@ -18,8 +18,8 @@ import (
 	"hosaka.cc/virga/module"
 )
 
-// fallbackPort is the port a virtual node's fallback listener is fixed to at install.
-const fallbackPort = "8445"
+// virtualFallbackPort is the port a virtual node's fallback listener is fixed to at install.
+const virtualFallbackPort = "8445"
 
 // journalEntries is how many entries of each journal a diagnosis shows.
 const journalEntries = 20
@@ -211,7 +211,7 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
 
-// endpoint is where node's IncusOS API is reached: by the other members online when it's a member, and on a virtual cluster by its fallback listener.
+// endpoint is where node's IncusOS API is reached: by the other members online when it's a member, and by its fallback listener once its port is known.
 func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	e := Endpoint{Name: node, Address: c.Nodes[node].Address}
 
@@ -225,11 +225,31 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	}
 
 	host, _, err := net.SplitHostPort(e.Address)
-	if t.Virtual && err == nil {
-		e.Fallback = net.JoinHostPort(host, fallbackPort)
+	port := fallbackPort(t, node)
+
+	if err == nil && port != "" {
+		e.Fallback = net.JoinHostPort(host, port)
 	}
 
 	return e
+}
+
+// fallbackPort is the port of node's fallback listener: the one a virtual node's install fixed, or where an earlier observation found a real node's. "" when unknown.
+func fallbackPort(t *module.Target, node string) string {
+	if t.Virtual {
+		return virtualFallbackPort
+	}
+
+	if t.Earlier == nil || !t.Earlier.HasPart(moduleName) {
+		return ""
+	}
+
+	_, port, err := net.SplitHostPort(From(t.Earlier).Nodes[node].Fallback.Address)
+	if err != nil {
+		return ""
+	}
+
+	return port
 }
 
 // observeNode reads the node within RequestTimeout, or records why it couldn't.
