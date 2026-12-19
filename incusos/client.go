@@ -16,6 +16,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
 // Route is a way to a node's IncusOS API.
@@ -74,7 +75,7 @@ func (c *Client) Get(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodGet, path, nil, out)
 }
 
-// Do sends a request and decodes its metadata into out. A GET goes as Get says, any other method by the route that answered last and no other.
+// Do sends a request and decodes its metadata into out. A GET goes as Get says, any other method by the route that answered last and no other. An error status the node answered with is marked with plan.Final.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	ref, err := url.Parse(path)
 	if err != nil {
@@ -176,7 +177,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 			return false, errors.New(status)
 		}
 
-		return true, fmt.Errorf("%s %s: %s", method, ref, status)
+		return true, plan.Final(fmt.Errorf("%s %s: %s", method, ref, status))
 	}
 
 	if decodeErr != nil {
