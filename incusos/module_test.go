@@ -211,6 +211,29 @@ func TestObserveUnreadNode(t *testing.T) {
 	}
 }
 
+func TestObserveThroughMember(t *testing.T) {
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target := newTarget(t, true)
+	stalled, member := fake.Stalled(t), installedNode(t, target).Addr()
+
+	c := model.New()
+	for name, address := range map[string]string{"node-1": stalled, "node-2": member} {
+		c.Nodes[name] = model.Node{Address: address}
+		c.Members[name] = model.Member{Address: address, Status: model.Online}
+	}
+
+	s := observe(t, target, c)
+
+	// node-2 answers every request for node-1 with its own state.
+	want := s.Nodes["node-2"]
+	want.Route = incusos.RouteMember
+
+	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
+		t.Fatalf("node-1 is\n%+v\nwant it read whole by the member route\n%+v", s.Nodes["node-1"], want)
+	}
+}
+
 func TestObserveHalfRead(t *testing.T) {
 	target := newTarget(t, true)
 	node := installedNode(t, target)

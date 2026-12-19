@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,7 +36,7 @@ type Endpoint struct {
 	Fallback string   // host:port of its fallback listener, "" when unknown
 }
 
-// Client reaches one node's IncusOS API by the first route that answers. It is for one goroutine at a time.
+// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time.
 type Client struct {
 	endpoint Endpoint
 	http     *http.Client
@@ -68,12 +69,12 @@ func (c *Client) Route() Route {
 	return c.last.route
 }
 
-// Get decodes the metadata of path, such as "/1.0/system/update", into out, by the first route that answers.
+// Get decodes the metadata of path, such as "/1.0/system/update", into out. It tries the route that answered last first, then the others in order.
 func (c *Client) Get(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodGet, path, nil, out)
 }
 
-// Do sends a request and decodes its metadata into out. A GET goes by the first route that answers, any other method by the route that answered last and no other.
+// Do sends a request and decodes its metadata into out. A GET goes as Get says, any other method by the route that answered last and no other.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	ref, err := url.Parse(path)
 	if err != nil {
@@ -123,7 +124,7 @@ func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out an
 	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, errors.Join(reasons...))
 }
 
-// hops are the node's routes in the order they are tried.
+// hops are the node's routes in the order they are tried: the one that answered last, then the others in order.
 func (c *Client) hops() []hop {
 	hops := []hop{{route: RouteDirect, host: c.endpoint.Address}}
 
@@ -135,7 +136,13 @@ func (c *Client) hops() []hop {
 		hops = append(hops, hop{route: RouteFallback, host: c.endpoint.Fallback})
 	}
 
-	return hops
+	if c.last == nil {
+		return hops
+	}
+
+	last := *c.last
+
+	return append([]hop{last}, slices.DeleteFunc(hops, func(h hop) bool { return h == last })...)
 }
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
