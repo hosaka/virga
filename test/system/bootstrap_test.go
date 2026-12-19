@@ -45,7 +45,8 @@ type bootstrapTest struct {
 	name     string
 	topology *topology.Topology
 	log      *hooked.Log
-	kill     context.CancelFunc // set: a's step at the moment formed cancels the run, once
+	kill     context.CancelFunc // set: a's step at the moment killAt cancels the run, once
+	killAt   string             // a hook's moment, "formed" or "before node-3"
 	env      *env.Env           // set by create
 	killed   string             // the operation the kill left unfinished, set by killed
 }
@@ -70,6 +71,7 @@ func TestBootstrap(t *testing.T) {
 		{"again", b.again},
 		{"hooks", b.hooks},
 		{"founder", b.founder},
+		{"join", b.join},
 		{"settles", b.settles},
 		{"delete", b.delete},
 	}
@@ -169,7 +171,7 @@ func (b *bootstrapTest) dryRun(t *testing.T) {
 
 func (b *bootstrapTest) killedRun(t *testing.T) {
 	before := len(b.log.Lines())
-	b.killed = b.bootstrapKilled(t)
+	b.killed = b.bootstrapKilled(t, "formed")
 
 	code, stdout, stderr := b.virga(t, "operation", "list", "--format", "csv")
 	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == b.killed && r[3] == string(runtime.Unfinished) }) {
@@ -262,7 +264,13 @@ func (b *bootstrapTest) again(t *testing.T) {
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap")
 	if code != 0 || !hasLine(stdout, "step form the cluster on node-1: done already") {
-		t.Fatalf("cluster bootstrap on the cluster = %d, %q, want 0 with the form step done already", code, stderr)
+		t.Fatalf("cluster bootstrap on the cluster = %d, %q, %q, want 0 with the form step done already", code, stdout, stderr)
+	}
+
+	// A first run's record has the run's id.
+	id := doneOperation(stdout)
+	if id == "" {
+		t.Fatalf("cluster bootstrap on the cluster printed %q, want a line operation <id>: done", stdout)
 	}
 
 	for line := range strings.Lines(stdout) {
@@ -274,7 +282,7 @@ func (b *bootstrapTest) again(t *testing.T) {
 		}
 	}
 
-	changes := b.changes(newestLog(t))
+	changes := b.changes(runLog(t, id))
 	if len(changes) > 0 {
 		t.Fatalf("cluster bootstrap on the cluster changed the nodes: %q", changes)
 	}
@@ -300,7 +308,7 @@ func (b *bootstrapTest) founder(t *testing.T) {
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap", "--founder", "node-2")
 	if code != 0 || !hasLine(stdout, "step form the cluster on node-2: done") || !hasLine(stdout, "step join node-1: done") {
-		t.Fatalf("cluster bootstrap --founder node-2 = %d, %q, want 0 with node-2 forming the cluster and node-1 joining", code, stderr)
+		t.Fatalf("cluster bootstrap --founder node-2 = %d, %q, %q, want 0 with node-2 forming the cluster and node-1 joining", code, stdout, stderr)
 	}
 
 	code, stdout, stderr = b.virga(t, "cluster", "healthy")
@@ -311,11 +319,57 @@ func (b *bootstrapTest) founder(t *testing.T) {
 	b.requireClustered(t, "node-2")
 }
 
+// join joins node-3, its drive wiped, to the cluster a bootstrap killed before node-3's storage left.
+func (b *bootstrapTest) join(t *testing.T) {
+	b.restore(t)
+
+	id := b.bootstrapKilled(t, "before node-3")
+
+	code, stdout, stderr := b.virga(t, "operation", "abandon", id)
+	if code != 0 {
+		t.Fatalf("operation abandon %s = %d, %q, %q, want 0", id, code, stdout, stderr)
+	}
+
+	before := projectConfig(t, b.name)
+
+	code, stdout, stderr = b.virga(t, "cluster", "join", "node-3", "--wipe", "node-2:data", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, "--wipe node-2:data") {
+		t.Fatalf("cluster join node-3 --wipe node-2:data --dry-run = %d, %q, %q, want 2 naming --wipe node-2:data", code, stdout, stderr)
+	}
+
+	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
+	if err != nil || rec != nil {
+		t.Fatalf("after the refused join the environment's unfinished operation is %+v, %v, want none", rec, err)
+	}
+
+	if !maps.Equal(projectConfig(t, b.name), before) {
+		t.Fatalf("the refused join changed the environment's keys")
+	}
+
+	code, stdout, stderr = b.virga(t, "cluster", "join", "node-3", "--wipe", "node-3:data")
+	if code != 0 {
+		t.Fatalf("cluster join node-3 --wipe node-3:data = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	for _, line := range []string{"step wipe node-3:data: done", "step create pool data on node-3: done", "step join node-3: done", "post node-3 is an online member: ok"} {
+		if !hasLine(stdout, line) {
+			t.Fatalf("cluster join node-3 --wipe node-3:data printed %q, want the line %q", stdout, line)
+		}
+	}
+
+	code, stdout, stderr = b.virga(t, "cluster", "healthy")
+	if code != 0 {
+		t.Fatalf("cluster healthy = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	b.requireClustered(t, "node-1")
+}
+
 // settles is what a join that fails on its pools leaves in the trust store, and whether the resume's clear step deletes it.
 func (b *bootstrapTest) settles(t *testing.T) {
 	b.restore(t)
 
-	id := b.bootstrapKilled(t)
+	id := b.bootstrapKilled(t, "formed")
 	founder := b.client(t, "node-1")
 	b.failJoin(t, founder)
 
@@ -359,18 +413,18 @@ func (b *bootstrapTest) delete(t *testing.T) {
 	requireGone(t, b.name, b.env.Settings.Pool)
 }
 
-// bootstrapKilled runs cluster bootstrap with the kill armed, which has to leave the operation unfinished, and is its id.
-func (b *bootstrapTest) bootstrapKilled(t *testing.T) string {
+// bootstrapKilled runs cluster bootstrap with the kill armed at moment, which has to leave the operation unfinished, and is its id.
+func (b *bootstrapTest) bootstrapKilled(t *testing.T, moment string) string {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	b.kill = cancel
+	b.kill, b.killAt = cancel, moment
 
 	code, _, stderr := runVirga(ctx, t, b.config(), "cluster", "bootstrap")
 	if b.kill != nil {
-		t.Fatalf("cluster bootstrap = %d, %q, and a's step at the moment formed never ran", code, stderr)
+		t.Fatalf("cluster bootstrap = %d, %q, and a's step at the moment %s never ran", code, stderr, moment)
 	}
 
 	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
@@ -387,9 +441,9 @@ func (b *bootstrapTest) bootstrapKilled(t *testing.T) string {
 	return rec.ID
 }
 
-// onDo is a's step: at the moment formed with the kill armed, it cancels the run and disarms the kill.
+// onDo is a's step: at the moment killAt with the kill armed, it cancels the run and disarms the kill.
 func (b *bootstrapTest) onDo(ctx context.Context, moment string) error {
-	if moment != "formed" || b.kill == nil {
+	if moment != b.killAt || b.kill == nil {
 		return nil
 	}
 
@@ -628,6 +682,20 @@ func (b *bootstrapTest) nodes() []string {
 	}
 
 	return names
+}
+
+// doneOperation is the id in the line operation <id>: done of what a run printed, "" when it has none.
+func doneOperation(stdout string) string {
+	for line := range strings.Lines(stdout) {
+		rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "operation ")
+		id, done := strings.CutSuffix(rest, ": done")
+
+		if ok && done {
+			return id
+		}
+	}
+
+	return ""
 }
 
 // hasLine reports whether text has line as one of its lines.

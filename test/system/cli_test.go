@@ -392,9 +392,16 @@ func newestLog(t *testing.T) string {
 		t.Fatalf("the runs are %v, %v, want one at least", runs, err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(slices.Max(runs), "log"))
+	return runLog(t, filepath.Base(slices.Max(runs)))
+}
+
+// runLog is the log of run id under $XDG_STATE_HOME/virga/runs.
+func runLog(t *testing.T, id string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "log"))
 	if err != nil {
-		t.Fatalf("the newest run's log: %v", err)
+		t.Fatalf("the log of run %s: %v", id, err)
 	}
 
 	return string(data)
