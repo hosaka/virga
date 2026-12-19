@@ -136,7 +136,9 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 
 	err = e.build()
 	if err != nil {
-		return nil, errors.Join(err, Delete(h, e.Name))
+		_, deleteErr := Delete(h, e.Name)
+
+		return nil, errors.Join(err, deleteErr)
 	}
 
 	return e, nil
@@ -254,23 +256,23 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 	return e, nil
 }
 
-// Delete takes an environment's lock, then deletes the environment and everything in it. It never deletes the pool.
-func Delete(h *substrate.Host, name string) error {
+// Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
+func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
 	p, err := h.OpenProject(ProjectName(name))
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		return nil
+		return nil, nil
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	_, err = lock(p, name, "delete")
+	takenFrom, err = lock(p, name, "delete")
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return h.DeleteProject(p.Name())
+	return takenFrom, h.DeleteProject(p.Name())
 }
 
 // List reads the environments on the host by name, from their keys and their lock, so it lists one Open would refuse.

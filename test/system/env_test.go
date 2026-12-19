@@ -115,7 +115,7 @@ func TestEnvCreateOpenDelete(t *testing.T) {
 
 	requireSameEnv(t, created, opened)
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
 		t.Fatalf("the foreign bridge is gone: %v", err)
 	}
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if err != nil {
 		t.Fatalf("Delete after a failed Create: %v", err)
 	}

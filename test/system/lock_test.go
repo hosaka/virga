@@ -86,7 +86,7 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Lock of a lock that holds garbage = %v", err)
 	}
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if !errors.Is(err, env.ErrLocked) {
 		t.Fatalf("Delete of an environment someone else holds = %v", err)
 	}
@@ -120,7 +120,7 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Lock of an unlocked environment: %v", err)
 	}
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if err != nil {
 		t.Fatalf("Delete while this process holds the lock: %v", err)
 	}
