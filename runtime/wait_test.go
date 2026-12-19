@@ -111,6 +111,58 @@ func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
 	}
 }
 
+// cancellable observes until its context is done, then fails with the context's error as incusos and cluster do.
+type cancellable struct {
+	testModule
+}
+
+func (cancellable) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+	<-ctx.Done()
+
+	return nil, ctx.Err()
+}
+
+func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
+	stopped := func() string {
+		n := fake.NewNode(t)
+		n.Stop()
+
+		return n.Addr()
+	}
+
+	stalled := fake.Stalled(t)
+
+	// The module's observation of the environment is cut short, and the core's of the real cluster.
+	cases := []struct {
+		target *module.Target
+		nodes  []string
+	}{
+		{&module.Target{Name: "test", Addresses: map[string]string{"node-1": stopped(), "node-2": stopped()}}, []string{"node-1", "node-2"}},
+		{&module.Target{Name: "test", Entries: []string{"https://" + stalled}}, []string{stalled}},
+	}
+
+	for _, tc := range cases {
+		tc.target.ClientCertificate, tc.target.ClientKey = fake.ClientCertificate(t)
+		tc.target.Insecure = true
+
+		r, out := start(t, runtime.Options{
+			Target:  tc.target,
+			Modules: []module.Module{cancellable{testModule{diagnosis: module.Diagnosis{Lines: []string{"sees nothing"}, Answered: true}}}},
+		})
+
+		err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
+		if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "no observation finished within 300ms") {
+			t.Fatalf("Wait() on %v = %v, want ErrTimeout because no observation finished within 300ms", tc.nodes, err)
+		}
+
+		for _, node := range tc.nodes {
+			if !strings.Contains(out.String(), "\n"+node+":\n  sees nothing\n") || strings.Contains(out.String(), "context deadline exceeded") {
+				t.Fatalf("the wait printed\n%s\nwant the diagnosis of %s and no context error", out, node)
+			}
+		}
+	}
+}
+
 // slowModule takes its time to observe, and its part is node-1's state, unread when the deadline cut the observation short.
 type slowModule struct {
 	testModule

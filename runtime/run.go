@@ -202,13 +202,25 @@ func (r *Run) print(e Event, text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.json {
-		_ = json.NewEncoder(r.out).Encode(e)
-	} else {
-		_, _ = fmt.Fprintln(r.out, text)
+	write(r.out, r.json, e, text)
+	r.writeLog(e.Time, text)
+}
+
+// Say prints text to w as Run.Say does, for a command that starts no run.
+func Say(w io.Writer, asJSON bool, kind, text string) {
+	text = oneLine(text)
+	write(w, asJSON, Event{Time: time.Now().UTC(), Kind: kind, Message: text}, text)
+}
+
+// write prints e as JSON, or else text.
+func write(w io.Writer, asJSON bool, e Event, text string) {
+	if asJSON {
+		_ = json.NewEncoder(w).Encode(e)
+
+		return
 	}
 
-	r.writeLog(e.Time, text)
+	_, _ = fmt.Fprintln(w, text)
 }
 
 // logLines writes lines to the log with one time, each line of them on its own.

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,7 +37,7 @@ type Wait struct {
 	Deadline time.Duration
 }
 
-// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too, and one it cuts short reports only when no whole observation did.
+// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished.
 func (r *Run) Wait(ctx context.Context, w Wait) error {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
@@ -61,6 +60,13 @@ func (r *Run) Wait(ctx context.Context, w Wait) error {
 
 		cut := waitCtx.Err() != nil
 		if cut && whole {
+			break
+		}
+
+		// The error of an observation the deadline cut short is the cut's.
+		if cut && err != nil {
+			report = fmt.Errorf("no observation finished within %s", w.Deadline)
+
 			break
 		}
 
@@ -104,10 +110,15 @@ func (r *Run) Wait(ctx context.Context, w Wait) error {
 	return r.timedOut(ctx, w, last, report)
 }
 
-// timedOut fails a wait whose deadline passed, with the diagnosis of the last model and the last report.
+// timedOut fails a wait whose deadline passed, with the last report and the diagnosis of the last model, or without one of the core the target knows.
 func (r *Run) timedOut(ctx context.Context, w Wait, last *model.Cluster, report error) error {
 	r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: "not within " + w.Deadline.String()})
-	r.Diagnose(ctx, cmp.Or(last, model.New()))
+
+	if last == nil {
+		last = r.target.Known()
+	}
+
+	r.Diagnose(ctx, last)
 	r.event(Event{Kind: "log", Message: filepath.Join(r.Dir, "log")})
 
 	return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
