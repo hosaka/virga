@@ -25,6 +25,9 @@ var ErrExists = errors.New("the environment already exists")
 // ErrSchema means the environment's keys are of a schema this Virga can't read.
 var ErrSchema = errors.New("the environment's schema isn't the one this Virga reads")
 
+// ErrNotFound means the host has no environment of that name.
+var ErrNotFound = errors.New("the environment doesn't exist")
+
 // Holder is the process that holds an environment's lock. Its zero value is a holder that can't be told.
 type Holder struct {
 	Host    string    `json:"host"`
@@ -55,7 +58,7 @@ func (e *Env) Unlock() error {
 
 // ForceUnlock releases an environment's lock whoever holds it, and returns that holder. It is nil when the environment wasn't locked.
 func ForceUnlock(h *substrate.Host, name string) (*Holder, error) {
-	p, err := h.OpenProject(ProjectName(name))
+	p, err := openProject(h, name)
 	if err != nil {
 		return nil, err
 	}

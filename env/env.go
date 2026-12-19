@@ -223,7 +223,7 @@ func (e *Env) keys() (map[string]string, error) {
 
 // Open rebuilds an environment from its project's keys.
 func Open(h *substrate.Host, name string) (*Env, error) {
-	p, err := h.OpenProject(ProjectName(name))
+	p, err := openProject(h, name)
 	if err != nil {
 		return nil, err
 	}
@@ -271,18 +271,28 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 
 // Exists is whether the environment's project is on the host. A project of its name that Virga didn't make is an error.
 func Exists(h *substrate.Host, name string) (bool, error) {
-	_, err := h.OpenProject(ProjectName(name))
-	if api.StatusErrorCheck(err, http.StatusNotFound) {
+	_, err := openProject(h, name)
+	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 
 	return err == nil, err
 }
 
-// Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
-func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
+// openProject opens the environment's project, refusing with ErrNotFound when the host has none of its name.
+func openProject(h *substrate.Host, name string) (*substrate.Project, error) {
 	p, err := h.OpenProject(ProjectName(name))
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil, &refusal{fmt.Sprintf("environment %s doesn't exist. Create it with virga env create %s, or see the environments there are with virga env list", name, name), ErrNotFound}
+	}
+
+	return p, err
+}
+
+// Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
+func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
+	p, err := openProject(h, name)
+	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
 
