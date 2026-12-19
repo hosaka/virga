@@ -120,12 +120,9 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Lock of an unlocked environment: %v", err)
 	}
 
-	dead = deadPID(t)
-	setHolder(t, n, fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead))
-
-	takenFrom, err = env.Delete(h, n)
-	if err != nil || takenFrom == nil || takenFrom.PID != dead {
-		t.Fatalf("Delete over the lock of dead pid %d = %+v, %v", dead, takenFrom, err)
+	_, err = env.Delete(h, n)
+	if err != nil {
+		t.Fatalf("Delete while this process holds the lock: %v", err)
 	}
 
 	requireGone(t, n, e.Settings.Pool)
@@ -182,7 +179,7 @@ func TestEnvSchema(t *testing.T) {
 	h := host(t)
 	n := name(t)
 
-	_, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -221,6 +218,28 @@ func TestEnvSchema(t *testing.T) {
 	if s.Schema != "99" || s.Release != "test" || s.Nodes != 1 || s.Subnet == "" || s.Holder != nil {
 		t.Fatalf("List has %+v", s)
 	}
+
+	here, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dead := deadPID(t)
+
+	err = r.UseProject(env.ProjectName(n)).CreateProfile(api.ProfilesPost{
+		Name:       lockProfile,
+		ProfilePut: api.ProfilePut{Config: map[string]string{holderKey: fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead)}},
+	})
+	if err != nil {
+		t.Fatalf("raw CreateProfile %s: %v", lockProfile, err)
+	}
+
+	takenFrom, err := env.Delete(h, n)
+	if err != nil || takenFrom == nil || takenFrom.PID != dead {
+		t.Fatalf("Delete over the lock of dead pid %d = %+v, %v", dead, takenFrom, err)
+	}
+
+	requireGone(t, n, e.Settings.Pool)
 }
 
 // lockHolder reads the lock's holder behind env's back.
