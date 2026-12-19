@@ -192,7 +192,7 @@ func (c *cliTest) paused(t *testing.T) {
 		}
 	}
 
-	requireLinesUnder(t, out, "console:")
+	requireLineUnder(t, out, "console:", "IncusOS")
 
 	if strings.Contains(out, "journal") {
 		t.Fatalf("the diagnosis of a paused node has a journal")
@@ -274,7 +274,7 @@ func (c *cliTest) fallback(t *testing.T) {
 		t.Fatalf("the diagnosis doesn't say node-1 answers by its fallback listener")
 	}
 
-	requireLinesUnder(t, out, "incus-osd journal:")
+	requireLineUnder(t, out, "incus-osd journal:", "Fallback HTTPS listener started")
 
 	if strings.Contains(out, "console:") {
 		t.Fatalf("the diagnosis of a node that answers has its console")
@@ -397,22 +397,31 @@ func tableRow(table, cell string) []string {
 	return nil
 }
 
-// requireLinesUnder checks that out has the line head, its indent aside, and that a line indented deeper follows it.
-func requireLinesUnder(t *testing.T, out, head string) {
+// requireLineUnder checks that out has the line head, its indent aside, and that a line of the block indented under it holds want.
+func requireLineUnder(t *testing.T, out, head, want string) {
 	t.Helper()
 
 	lines := strings.Split(out, "\n")
 
-	for i, line := range lines[:len(lines)-1] {
-		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
-		next := lines[i+1]
+	for i, line := range lines {
+		if strings.TrimSpace(line) != head {
+			continue
+		}
 
-		if strings.TrimSpace(line) == head && strings.HasPrefix(next, indent+"  ") && strings.TrimSpace(next) != "" {
-			return
+		indent := line[:len(line)-len(strings.TrimLeft(line, " "))] + "  "
+
+		for _, under := range lines[i+1:] {
+			if !strings.HasPrefix(under, indent) {
+				break
+			}
+
+			if strings.Contains(under, want) {
+				return
+			}
 		}
 	}
 
-	t.Fatalf("no line %q with a line under it", head)
+	t.Fatalf("no line holding %q under %q", want, head)
 }
 
 // setState freezes or unfreezes node-1 behind the substrate's back.
