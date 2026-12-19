@@ -302,28 +302,7 @@ func (s *Records) save(rec Record) error {
 		return err
 	}
 
-	dir := filepath.Join(s.dir, rec.ID)
-
-	tmp, err := os.CreateTemp(dir, "."+recordFile+".*")
-	if err != nil {
-		return err
-	}
-
-	defer os.Remove(tmp.Name())
-
-	_, err = tmp.Write(append(data, '\n'))
-	if err != nil {
-		tmp.Close()
-
-		return err
-	}
-
-	err = tmp.Close()
-	if err != nil {
-		return err
-	}
-
-	return os.Rename(tmp.Name(), filepath.Join(dir, recordFile))
+	return replaceFile(filepath.Join(s.dir, rec.ID, recordFile), append(data, '\n'))
 }
 
 // appendOutcome adds out to the log of operation id as one whole line.

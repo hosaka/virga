@@ -19,7 +19,7 @@ import (
 // incusPort is the port of a node's Incus API.
 const incusPort = 8443
 
-// ForEnv is the target of an environment's nodes, each at its own address.
+// ForEnv is the target of an environment's nodes, each at its own address. It is named by the environment's name and id, and keeps on its project.
 func ForEnv(e *env.Env) *module.Target {
 	addresses := map[string]string{}
 	for _, n := range e.Topology.Nodes {
@@ -34,10 +34,12 @@ func ForEnv(e *env.Env) *module.Target {
 		ClientCertificate: string(e.ClientCertificate),
 		ClientKey:         string(e.ClientKey),
 		Insecure:          true,
+		ID:                "env:" + e.Name + ":" + e.ID,
+		Keeper:            e.Keeper(),
 	}
 }
 
-// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing.
+// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It keeps in FileKeeper's files.
 func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 	r, ok := conf.Remotes[remote]
 	if !ok {
@@ -75,6 +77,7 @@ func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 		ClientCertificate: cert,
 		ClientKey:         key,
 		ServerCertificate: string(server),
+		Keeper:            FileKeeper(""),
 	}, nil
 }
 

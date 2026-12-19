@@ -12,6 +12,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/cliconfig"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/internal/fake"
@@ -21,7 +22,14 @@ import (
 )
 
 // answerAsCluster makes the fakes answer as the members of one cluster, node-1 first.
-func answerAsCluster(nodes []*fake.Node) {
+func answerAsCluster(t *testing.T, nodes []*fake.Node) {
+	t.Helper()
+
+	fingerprint, err := incustls.CertFingerprintStr(nodes[0].Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
 	var members []api.ClusterMember
 
 	for i, n := range nodes {
@@ -34,6 +42,7 @@ func answerAsCluster(nodes []*fake.Node) {
 		s.Environment.ServerClustered = true
 		s.Environment.ServerName = fmt.Sprintf("node-%d", i+1)
 		s.Environment.ServerVersion = "7.8"
+		s.Environment.CertificateFingerprint = fingerprint
 
 		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
@@ -57,7 +66,7 @@ func TestForRemote(t *testing.T) {
 	nodes := fake.NewCluster(t, 3)
 	homeCert := fake.NewNode(t).Certificate()
 
-	answerAsCluster(nodes)
+	answerAsCluster(t, nodes)
 	nodes[0].Stop()
 
 	dir := t.TempDir()
@@ -151,10 +160,43 @@ func TestForRemote(t *testing.T) {
 	}
 }
 
+func TestForRemoteKeepsInFiles(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := fake.ClientCertificate(t)
+
+	write(t, filepath.Join(dir, "client.crt"), cert)
+	write(t, filepath.Join(dir, "client.key"), key)
+	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: https://10.0.0.1:8443\n")
+
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	home, err := runtime.ForRemote(conf, "home")
+	if err != nil || home.ID != "" || home.Keeper == nil {
+		t.Fatalf("ForRemote(home) = %+v, %v, want a keeper and no ID", home, err)
+	}
+
+	err = home.Keeper.Save(t.Context(), "f1", "incusos", []byte("{}"))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	_, err = os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "clusters", "f1", "incusos.json"))
+	if err != nil {
+		t.Fatalf("the kept document isn't in the state directory: %v", err)
+	}
+}
+
 func TestForEnv(t *testing.T) {
 	cert, key := fake.ClientCertificate(t)
 	e := &env.Env{
 		Name:              "test",
+		ID:                "1a2b3c4d",
 		Topology:          topology.Reference(),
 		Subnet:            netip.MustParsePrefix("10.171.4.0/24"),
 		ClientCertificate: []byte(cert),
@@ -166,6 +208,10 @@ func TestForEnv(t *testing.T) {
 	if target.Name != "test" || target.Topology != e.Topology || !target.Virtual || !target.Insecure || len(target.Entries) != 0 ||
 		target.ClientCertificate != cert || target.ClientKey != key || target.ServerCertificate != "" {
 		t.Fatalf("ForEnv() = %+v, want the environment's name, topology and certificate, virtual and insecure", target)
+	}
+
+	if target.ID != "env:test:1a2b3c4d" || target.Keeper == nil {
+		t.Fatalf("ForEnv() has the ID %q and the keeper %v, want env:test:1a2b3c4d and the environment's", target.ID, target.Keeper)
 	}
 
 	want := map[string]string{"node-1": "10.171.4.11:8443", "node-2": "10.171.4.12:8443", "node-3": "10.171.4.13:8443"}
