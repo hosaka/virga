@@ -7,50 +7,1679 @@
 3. Supported systems
 4. Toolchain
 5. Architecture
-6. Integration
-7. Configuration
-8. Command line interface
-9. Testing
-10. Status
-11. Limitations
-12. Further work
-13. Appendix
+6. Modules
+7. Integration
+8. Configuration
+9. Command line interface
+10. Testing
+11. Status
+12. Limitations
+13. Further work
+14. Roadmap
+15. Appendix
 
 ## 1. Introduction
 
+Virga is one tool that runs the routine operations on an Incus and IncusOS cluster and tests them on a virtual copy. The name is rain that evaporates before it reaches the ground: your changes fall on a cluster before they reach production or real hardware.
+
+Its engine knows Incus, IncusOS and clusters. Operations are Go modules. Virga ships the basics (bootstrap, join, removing a lost node, OS updates, LINSTOR, OVN), you write the rest for your setup the same way, and anyone can reuse either. A thin adapter in your repository lists the modules and says what is specific to you.
+
+Every operation observes the cluster, decides a plan and only then acts, and the same code runs against a real cluster when one is named and against a virtual one otherwise. The virtual cluster is real IncusOS in virtual machines, built in layers that are cached as snapshots, so a test starts from the lowest layer it needs and rerunning the real procedure is cheap enough that it actually gets done.
+
+`docs/DESIGN.md` is the design this grew from and is background only. Where the two differ this file is right, and section 15.3 lists the differences.
+
+### 1.1 How to read this specification
+
+The spec is written at two depths.
+
+- **Full depth** for everything the reference topology exercises: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, layers, environments, bindings, the CLI and the harness. A builder can plan from these sections without asking.
+- **Contract depth** for LINSTOR, OVN, the seam and the adapter: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
+
+Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
+
 ## 2. Goals and non-goals
+
 ### 2.1 Goals
+
+- **Run the routine operations of a cluster safely:** bootstrap, join, removing a lost node, OS updates, power off and on, status. Every one shows its plan before it changes anything and checks every gate before the first step.
+- **Test those operations on a virtual copy** of the cluster that is described once, for test and production alike.
+- **Find the bugs that manual steps hide.** A configuration that expects one member to found the cluster, a join under the wrong member name, a certificate a failed join left trusted, a rebuilt node's old pool on its drive, a LINSTOR controller newer than its satellites.
+- **Stay extensible in plain Go.** Virga's own modules use the module interface and nothing else, and yours sit next to them.
+- **Keep your infrastructure code the code production runs.** It is fed through one explicit seam, never instrumented.
+- **Serve people and agents with one CLI** that explains itself and never hangs on a question.
+
 ### 2.2 Non-goals
 
+- **Hardware.** GPU firmware, a UPS that stops answering on USB, NVMe quirks. Virga tests what you configure and how you operate it, not what the machine does.
+- **A task runner.** Chores that work on the repository and not on the cluster stay outside: plan and apply, linting, encrypting secrets, scaffolding. A module interface built to observe, decide and act on a cluster is no fit for them.
+- **What runs on the cluster.** Apps and their configuration stay in your infrastructure code.
+- **Backups and restores of your data.** They are too specific to each setup. They are your modules, and the harness checks their outcome.
+- **Testing Incus or IncusOS themselves.** Both have their own test suites.
+- **A daemon.** Virga is a library with one binary on top. A service can come later on the library.
+
 ## 3. Supported systems
+
 ### 3.1 Requirements
-### 3.2 Incus/IncusOS
+
+To run operations on a real cluster, Virga needs only the machine it runs on to reach the cluster, with an Incus remote for it. Linux and macOS, x86_64 and aarch64.
+
+A virtual cluster needs more of the host:
+
+| Needs | Why |
+|---|---|
+| Linux, x86_64 | aarch64 isn't checked yet |
+| `/dev/kvm`, readable and writable | the nodes are KVM virtual machines |
+| an Incus daemon with the QEMU driver and UEFI firmware, under an Incus remote named `virga` | it runs the machines. Section 5.2 says why the remote has that name. |
+| firmware that reports a Secure Boot state | IncusOS doesn't boot without one. Which `security.secureboot` gives it is a host setting, section 5.2. |
+| swtpm | Incus starts it for each machine's TPM, which IncusOS requires |
+| a btrfs storage pool on that server: an existing one that is given to Virga, or a loop-backed one Virga creates | a layer is a snapshot of every machine at once. Section 5.2 has the other drivers. |
+| memory for the topology: 4 GiB a node by default | the reference topology takes about 12 GiB |
+| a node reaches the host on the bridge's address, on a port Virga picks | the mirror listens there, section 5.3. The development workstation needed no firewall change for it. |
+| disk for the release store, about 4.3 GB a release | the release's files and its install ISO, decompressed, section 8.2 |
+
+Developed on: Void Linux, kernel 6.18, Incus 7.6, QEMU 11.1, a btrfs pool.
+
+### 3.2 Incus and IncusOS
+
+| | Supported |
+|---|---|
+| IncusOS | the releases on the `stable` channel that upstream still lists |
+| Incus, on the cluster | the version the IncusOS release ships |
+| Incus, on the host of a virtual cluster | 7.0 or newer |
+| the Incus Go client Virga builds against | `github.com/lxc/incus/v7` |
+
+A cluster that runs Incus on another operating system isn't supported: Virga's modules reach each node through the IncusOS API.
 
 ## 4. Toolchain
+
 ### 4.1 Dependencies
+
+Virga builds on the packages Incus and IncusOS publish and on the libraries they already depend on. Versions are those of Incus's `main` in December 2026. Every dependency has to be compatible with the Apache 2.0 license, which `just check` enforces.
+
+From Incus and IncusOS:
+
+| Package | For Virga |
+|---|---|
+| `lxc/incus/v7/client`, `shared/api` | the host's and the cluster's Incus API: machines, snapshots, exec, files, storage, networks, operations |
+| `shared/cliconfig` | the Incus client's remotes and certificates, for `--cluster` and the `virga` remote |
+| `shared/cmd` | Incus's own table, CSV, JSON and YAML rendering |
+| `shared/tls` | an environment's client certificate |
+| `shared/units`, `shared/osarch`, `shared/termios` | sizes such as `4GiB`, architecture names, whether stdin is a terminal |
+| `lxc/incus-os/incus-osd/api`, with `seed` and `images` | IncusOS's API types, the seeds and the release index. Pinned at the pseudo-version Incus's own `go.mod` pins, so the two agree. |
+
+From the start:
+
+| Module | For Virga |
+|---|---|
+| `spf13/cobra`, `spf13/pflag` | the CLI, behind the engine. Modules never import it. |
+| `go.yaml.in/yaml/v4` | seeds and the topology |
+| `golang.org/x/sync` | parallel installs where one failure cancels the others |
+| `klauspost/pgzip` | decompressing release files |
+| `kdomanski/iso9660` | the seed ISO. BSD-2-Clause. Neither upstream uses it. It writes plain ISO 9660 names, lower case with a `;1` version, and IncusOS reads them because Linux mounts the image without the version. Phase 1 installed every node from such an image. |
+
+When a module needs them:
+
+| Module | For Virga |
+|---|---|
+| `LINBIT/golinstor` v0.66.0 | the linstor module. It is the client Incus's own LINSTOR driver uses. |
+| `hashicorp/hcl/v2` with `hclwrite` | placement edits in the seam |
+| `ovn-kubernetes/libovsdb` v0.9.1 | the ovn module, once reading the databases needs typed rows. Running `ovs-appctl` through exec comes first. |
+
 ### 4.2 Build
+
+- **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
+- **`cmd/virga`** is the binary with Virga's own modules and the reference topology. Until the launcher exists it is the only binary.
+- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, `just test` the unit tests, `just system` the system tests.
+- **Releases** are built by goreleaser for Linux and macOS, statically linked.
+
+The launcher and the build of a repository's `virga/` directory are in section 7.1.
 
 ## 5. Architecture
 
-## 6. Integration
-### 6.1 Virga in your cluster
-### 6.2 Working with your HCL
-### 6.3 Logging and error reporting
+### 5.1 Packages
 
-## 7. Configuration
-### 7.1 What Virga reads and writes
+The engine is a library, and the binary is a thin layer on it. Knowledge flows one way: an adapter imports the engine, modules import the engine and each other's public parts, and the engine imports no module.
 
-## 8. Command line interface
+| Package | What it owns |
+|---|---|
+| `substrate` | the host: projects, machines, volumes, snapshots, the bridge |
+| `release` | the release store and the mirror |
+| `seed` | seeds from IncusOS's types, the seed ISO, the raw install image |
+| `install` | installing a node and telling when it's ready |
+| `topology` | the topology struct and its YAML |
+| `model` | the core model, module parts, checks, recorded models |
+| `plan` | gates, steps, waits, postconditions, notes |
+| `op` | operation specs and their arguments |
+| `module` | the module interface, hooks and the order among modules |
+| `runtime` | running a plan: confirmation, records, resuming, detaching, deadlines and the diagnosis |
+| `env` | environments: the project's keys, the lock, their life cycle |
+| `layer` | keys, manifests and hashing the code |
+| `fault` | faults |
+| `workspace` | the staged copy of your repository and the tools run on it |
+| `harness` | scenarios, bindings, the probe |
+| `cli` | the command tree, formats and help |
+| `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
+| the root package | `virga.Setup` and `virga.Run` |
+| `cmd/virga` | the binary |
 
-## 9. Testing
+A commit's prefix is the package it changes, as CONTRIBUTING.md describes.
 
-## 10. Status
-### 10.1 Checked on real hardware
-### 10.2 Still not checked on real hardware
+### 5.2 The substrate
 
-## 11. Limitations
+The substrate makes the machines a virtual cluster runs on, and nothing else in the engine touches the host. It reaches the host only through the Incus API and never through a host path, so the same code can later drive a remote Incus server.
 
-## 12. Further work
+#### The host is a remote named `virga`
 
-## 13. Appendix
-### 13.N The reference machine
+Virtual clusters are built on the Incus server behind the remote named `virga`, and on no other. Virga never falls back to `local` or to the client's default remote. `local` is where a user's own machines run, and being the default doesn't make it Virga's to build on.
+
+The user says which server Virga may use by adding the remote once:
+
+```
+incus remote add virga unix://
+```
+
+Without it, every command that needs a host refuses and prints that line. The same remote later names a remote Incus server.
+
+#### Virga touches only what it made
+
+On the host, Virga creates a project and a bridge per environment and, when no pool is given to it, one storage pool. Each carries the key `user.virga.owned`. What is inside a marked project is Virga's too. Virga never changes or deletes a project, network, pool, instance or volume outside of that, whatever its name.
+
+#### What an environment is made of
+
+| Thing | Settings |
+|---|---|
+| a project, `virga-<name>` | `features.profiles` and `features.storage.volumes` on, `features.networks` off |
+| a storage pool | btrfs, shared with other environments, below |
+| a bridge, the test LAN | plays the router: NAT, DNS and DHCP. No IPv6. MTU 9000. |
+| one virtual machine per node | below |
+| one block volume per data drive | in the project, attached to its node as a disk |
+
+The bridge's name is `vg-` and eight characters of a hash of the environment's name, because an interface name stops at 15 characters.
+
+The bridge has MTU 9000 for OVN's Geneve tunnels: its southbound raft never settles at 1500. A fixed lease in `raw.dnsmasq`, one line per instance, keeps the address of anything the configuration reaches by IP across restores.
+
+#### One machine per node
+
+```
+instance <node>, type virtual-machine, created empty and stopped
+  limits.cpu, limits.memory                            from the topology
+  security.secureboot: <host setting>
+  systemd.credential.fully-enable-incus-agent: "true"
+
+devices
+  root      disk  pool <pool>, size 50GiB, io.bus virtio-scsi
+  vtpm      tpm
+  eth0      nic   network <bridge>, hwaddr <pinned MAC>
+  <drive>   disk  a block volume on <pool>, io.bus virtio-scsi, one per data drive
+```
+
+- **Secure Boot** depends on the host's firmware, below.
+- **The agent.** incus-osd enables incus-agent when the systemd credential `fully-enable-incus-agent` exists. Section 7.2 says who may use it.
+- **Drive names.** A block volume attached as a disk shows up in the node as `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_<device name>`, so the device is named after the topology's drive and seeds name drives by id, as on hardware. Every disk's bus is pinned to `virtio-scsi`, because the id depends on it. A drive's name is letters and digits, 30 at most: Incus escapes a hyphen in the serial and hashes a longer name. The limit is SCSI's. On `nvme` and `virtio-blk` Incus hashes past 14 characters.
+- **The MAC is pinned,** because the node's network seed names its interface by it.
+
+#### Secure Boot is a host setting
+
+IncusOS needs firmware that reports a Secure Boot state, and which value of `security.secureboot` gives it one depends on the firmware the host's Incus ships with.
+
+| Setting | What Incus does | Where it works |
+|---|---|---|
+| `false`, the default | uses its generic firmware, with no keys | Where that firmware has Secure Boot, as on Debian. The IncusOS installer enrolls its own keys. Upstream documents this setting for an Incus virtual machine. |
+| `true` | uses its Secure Boot firmware | Where the generic firmware has no Secure Boot at all, as on Void Linux. On a host of the first kind it loads Microsoft's keys and IncusOS can't enroll its own. |
+
+- **It is set when the environment is created,** with `--secureboot` at `virga env create` or `VIRGA_SECUREBOOT` for a test run, and stored in `user.virga.host`.
+- **A wrong `false` is detected.** IncusOS's initrd then stops at `Unable to determine SecureBoot state` on the console and the agent never comes up. Install step 3 reads the console log, section 5.4, and fails with an error that names the setting.
+
+#### Snapshots
+
+A layer is taken with every machine stopped: one snapshot of each machine and one of each volume attached to it, all under one name, the layer's name and the first 12 characters of its key. A machine's snapshot holds its root disk, its TPM state and its firmware variables. Restoring one doesn't recreate the machine, which would delete its other snapshots.
+
+#### The pool
+
+An environment's machines and volumes are on one storage pool of the host.
+
+- **An existing pool** is named with `--pool` at `virga env create`, or with `VIRGA_POOL` for a test run. Virga uses it and never changes it.
+- **Otherwise the pool is `virga`.** Virga creates it the first time it's needed: btrfs, loop-backed, 200GiB, marked as Virga's. A loop file is sparse, so the size is a ceiling. The run prints a line when it creates the pool.
+- **Environments share the pool,** and deleting an environment leaves it. Virga never deletes a pool. `incus storage delete virga:virga` does, once no environment is left.
+
+Virga reaches the pool only through the Incus API and has no code for any driver. The driver decides how fast a layer is taken and restored, so Virga checks it.
+
+| Driver | |
+|---|---|
+| btrfs | accepted. Snapshots are copy-on-write and instant. |
+| ZFS, thin LVM | likely work unchanged. Accepted once a run on each has proven it. |
+| `dir` | refused. It copies every disk at each snapshot and restore. |
+
+On a host that runs IncusOS itself Incus refuses loop-backed pools, so only an existing pool works there.
+
+### 5.3 Releases
+
+A release is one IncusOS version, a timestamp such as `202612151427`, with the OS image and every application published under it: Incus, `incus-linstor`, `incus-ceph` and the rest. A virtual cluster runs exactly one release until a test updates it.
+
+#### What IncusOS does
+
+Checked against `incus-osd` at `f64ffc4`.
+
+- A node reads `<server_url>/index.sjson` from its provider and verifies the S/MIME signature against the root CA embedded in its image. Only upstream can sign an index a stock image accepts.
+- It takes the first entry that carries its update channel. There is no way to ask for a version.
+- It downloads each file from `<server_url>/<version>/<filename>` and checks the `sha256` the index gives.
+- The install image holds no applications. A node downloads them on its first boot, even with `check_frequency: never`.
+- An update check applies application updates at once and restarts them. Only the OS update waits for the reboot.
+- When no entry carries the node's channel, the provider offers only the entry of the release the node is running.
+- Upstream lists three stable releases at a time, about three weeks.
+
+#### The pin
+
+Every virtual node is seeded with an update channel of Virga's own, `virga-pinned`, which no release carries. The provider then offers the node its own release and nothing else, so its applications come at the version of its image and no check ever finds an update.
+
+```yaml
+# update.yaml
+auto_reboot: false
+channel: virga-pinned
+check_frequency: never
+```
+
+An environment's release is the one its topology names, or the newest on `stable` when the environment is created. It is recorded with the environment and is an input to the `installed` layer's key. Any release upstream still lists can be pinned, on any machine.
+
+After a node's first boot the engine reads the version of each application from the IncusOS API and fails the install when one differs from the pinned release. The error names this section, because it means upstream changed the fallback the pin rests on.
+
+#### The release store
+
+The engine keeps releases in a store on the machine that runs Virga, one directory per release. It holds the files a virtual cluster needs for the host's architecture, each checked against its `sha256`, and a copy of the newest signed index that lists the release. A file is downloaded once, when an environment first needs it.
+
+A release upstream has pruned stays usable for as long as its directory is in the store. The store is plain files, and copying a release's directory into another machine's store is all that moving it takes.
+
+#### The mirror
+
+Nodes never reach upstream. The engine serves the store on the test LAN over plain HTTP, the index and the files unchanged, and `provider.yaml` points every node at it:
+
+```yaml
+# provider.yaml
+name: images
+config:
+  server_url: http://<mirror>/os
+```
+
+Plain HTTP is enough: the index is signed and every file is checked against it. The mirror serves the stored index that lists the release the environment is installing or updating to.
+
+The mirror is part of the Virga process. It listens on the test bridge's address, and only while nodes install or update: a node with its applications installed and `check_frequency: never` skips the check at boot, so nothing asks for the mirror between runs. A mirror that runs in an instance on the test LAN comes with support for a remote Incus server, see Further work.
+
+#### Updating in a test
+
+A test moves a virtual cluster to another release in two steps. The engine fetches the target into the store, has the mirror serve a stored index where the target is the newest on `stable`, and sets each node's channel to `stable` through the IncusOS API. Then the update operation runs as it would on a real cluster.
+
+The mirror can't write an index, so the target has to be the newest stable release in some index the store holds. An update test therefore installs the previous stable release and updates to the current one, which upstream's current index always allows, and needs nothing kept from an earlier run.
+
+#### On a real cluster
+
+Virga never changes a real node's provider or channel. Its update operation works with whatever the cluster's own provider offers.
+
+### 5.4 Installing IncusOS
+
+#### The medium
+
+A node installs from two volumes, both attached as ISO images:
+
+| Volume | What it is | How many |
+|---|---|---|
+| the install image | the release's `image-iso` file from the release store, unchanged | one per release in the environment, shared by every node, read-only |
+| the seed image | an ISO 9660 image labelled `SEED_DATA` with the node's seed files at its root | one per node, a few KiB |
+
+IncusOS reads its seed from a device with that label when one is present, and upstream tests this path. The engine detaches both volumes after the install, as upstream requires for a seed device it didn't write itself.
+
+The other medium, the raw image with a seed tarball at the start of its second partition, is what a USB stick gets. `virga incusos media` builds it, section 6.2, and one system test installs a node from it so that path stays proven.
+
+#### The seeds
+
+Every seed is built from IncusOS's own Go types in `incus-osd/api/seed` and validated before anything boots. A seed file is `<name>.yaml` or `<name>.json`. IncusOS silently ignores a `.yml` file on a seed device. `<...>` comes from the topology and the environment.
+
+`install.yaml`:
+
+```yaml
+target:
+  id: scsi-0QEMU_QEMU_HARDDISK_incus_root
+```
+
+The target has to be named because a node has data drives too.
+
+`network.yaml`:
+
+```yaml
+dns:
+  domain: <domain>
+  hostname: <node>
+  nameservers: [<gateway>]
+time:
+  timezone: <timezone>
+interfaces:
+  - name: uplink
+    hwaddr: <pinned MAC>
+    addresses: [<address>/24]
+    routes:
+      - to: 0.0.0.0/0
+        via: <gateway>
+    roles: [management, cluster, instances]
+```
+
+`incus.yaml`. No defaults, because bootstrap creates storage and networks itself and a joining node may have none:
+
+```yaml
+apply_defaults: false
+preseed:
+  certificates:
+    - name: virga
+      type: client
+      certificate: <the environment's client certificate>
+```
+
+`update.yaml` and `provider.yaml` are in section 5.3.
+
+`applications.yaml` lists `incus`. A module adds what it needs through its part in the seeds: linstor adds `incus-linstor`.
+
+#### Installing a node
+
+1. Stop the machine if it runs and restore its `empty` snapshot. IncusOS refuses to install over an earlier install.
+2. Attach the install image with `boot.priority=10` and the seed image, and start the machine.
+3. Wait for the agent, which comes up within a minute of a boot. Fail as soon as the console log shows `Unable to determine SecureBoot state`, with an error that names the host's Secure Boot setting, section 5.2. After 5 minutes, fail with the console log.
+4. Wait for `IncusOS was successfully installed` in the incus-osd journal of the current boot. Fail at once if the machine stops. After 20 minutes, fail with the journal's last 20 lines.
+5. Stop the machine, 120 seconds gracefully then by force. Detach both images and start it.
+6. Wait until the node answers on its IncusOS API and reports `system_is_ready`. Incus serves that API under `/os` on port 8443 of the node's address, section 6.2.
+7. Check every application's version against the pinned release, section 5.3.
+8. Give the node's fallback listener a fixed port, 8445, section 6.2. The `PUT` replaces the whole configuration and is refused without trusted certificates, so the engine reads the configuration, changes `listen_address` and sends it back.
+
+The install itself is watched through the agent, because a node that is installing has no API yet. From step 6 on the engine uses the IncusOS API as it would on hardware.
+
+An install takes about three minutes, so the nodes install in parallel and one failure cancels the others. The `installed` layer is taken after every node has passed step 8 and the cluster's machines have been stopped.
+
+### 5.5 The model and checks
+
+The model is the typed state of one cluster at one moment. Operations decide from it, checks judge it, and `virga status` prints it. It has a core the engine owns and one part per loaded module.
+
+#### The core
+
+The engine's `model.Cluster` holds what the Incus API says about any cluster, and nothing a module could be loaded without:
+
+| Field | What it holds | From |
+|---|---|---|
+| `Topology` | the cluster's description as it was given, section 8.1. Empty when a real cluster is read without one. | the setup, or the environment's project |
+| `Nodes` | by name: every node of the topology and every member, each with the address it's reached at | the topology and the member list |
+| `Server` | the server's version and its cluster-wide config keys. Absent until the cluster is formed. | `GET /1.0` |
+| `Members` | by name: address, roles, status and its message, architecture, failure domain, groups | `GET /1.0/cluster/members` |
+
+A node is a machine. A member is a node that Incus counts in the cluster. Before bootstrap a model has nodes and no members, and a node about to join is a node and not yet a member. Module parts that hold something per machine are keyed by node name, so `virga status` works on a single installed node and bootstrap can gate on nodes that are no one's members yet.
+
+The topology is in the model because a plan is decided from the model and the arguments alone, and bootstrap and join decide from the description.
+
+A member's status is what Incus reports: `Online`, `Offline`, `Evacuated` or `Blocked`. The core's types are Virga's own, not Incus's `shared/api` structs, so a new Incus major version doesn't change the import path of every module.
+
+#### Module parts
+
+Everything else belongs to a module. A module defines its own state type and an accessor, and reads another module's part through that module's accessor:
+
+```go
+// in Virga's linstor module
+type State struct {
+	Controller Controller
+	Satellites map[string]Satellite
+}
+
+func From(c *model.Cluster) *State
+```
+
+- IncusOS state per member is the incusos module's part, on the same terms as LINSTOR's, OVN's or yours.
+- A module declares the modules whose parts it reads. A binary whose module list misses one of them refuses to start and names it.
+- An accessor panics when its module's part is absent. That only happens when a module reads a part it didn't declare, so the first test finds it.
+- A part's type round-trips through JSON without loss.
+- The model holds no secrets. An observer leaves out keys, passwords and tokens, and a module's client reads the ones it needs when it connects. The incusos observer never keeps `pool_recovery_keys`.
+
+#### Observing
+
+Each module has one observer that fills its part. Observers run in the order of what they read: the core first, then each module after the modules it declared. An observer gets the model built so far, which is how linstor finds its controller in `storage.linstor.controller_connection` and ovn its centrals from `network.ovn.northbound_connection`.
+
+A source that doesn't answer isn't an error of the observation. The observer records what it couldn't read at the grain it reads it, a member or a controller, with the reason. A lost node's IncusOS API never answers, and the model of that cluster still has to be whole enough to plan its removal. Checks and gates treat what couldn't be read as not satisfied.
+
+#### What a module keeps
+
+Some facts can't be observed. Which instances the last power-off stopped, or that a drive held a pool before its node was reinstalled, is known only because Virga did it.
+
+A step can keep such a fact: a small JSON document under its module's name. The module's observer gets it back at the next observation, so it reaches a plan through the model like everything else.
+
+- **For an environment** it is on the project, `user.virga.kept.<module>`. A layer's manifest holds a copy, and restoring the layer brings it back.
+- **For a real cluster** it is a file under `<state>/virga/clusters/<fingerprint>/`, local as the records are.
+- **A gate never rests on it,** because it may be missing. Kept state feeds notes and choices: what a power-on starts, a warning about a drive.
+- **It holds no secrets,** as the rest of the model.
+
+#### Recorded models
+
+A model serializes to one JSON document: the core, then each part under its module's name. A recorded model is that document in a file. Decide steps are unit-tested against recorded models, and a recorded model loads only in a binary that has every module the recording names.
+
+The recorded models committed to Virga's repository come from virtual clusters only. A model of a real cluster holds no secrets, but it still describes someone's infrastructure, and it stays on the machine that recorded it.
+
+#### Checks
+
+A check is a Go function of the model that returns an error: `cluster.Healthy`, `linstor.Replicas(vol, 3)`, `ovn.RaftComplete`. A check that takes arguments is a function that returns a check. The same check serves four uses:
+
+- `Eventually` in a test, while things settle
+- an assertion after a step
+- an operation's postcondition
+- `virga status` on a real cluster
+
+### 5.6 Operations
+
+An operation observes the cluster into a model, decides a plan from it, and only then acts. The same code runs on a real cluster and on a virtual one.
+
+#### The plan
+
+A plan is built by the operation's owner and by every loaded module that takes part in it. It has four kinds of entry:
+
+| Entry | What it is | When it runs |
+|---|---|---|
+| gate | a named condition on the model that must hold for the operation to be safe | all of them, before any step |
+| step | one change: what it says, how to do it, and how to tell it's done | in plan order |
+| wait | a check that must hold within a deadline | in plan order, before the entry after it |
+| postcondition | a check that says the operation worked | all of them, after the last step, within a deadline |
+
+Every gate from every module is evaluated before anything changes, and all the failures are reported together. An operation with a failed gate is refused: nothing changed, exit code 2.
+
+A wait is for a condition that has to be true again mid-operation. The OS update waits for replicas to be in sync before each next reboot, which a gate at the start can't promise.
+
+A plan can also carry notes, lines printed with the plan before the confirmation. A note warns without refusing: a member that boots a newer OS at its next power-on, for one.
+
+Postconditions decide whether an operation worked, whoever carried it out. For a removal: the member is gone, the OVN rafts and chassis are clean, LINSTOR forgot it. The owner and every hook add their own.
+
+#### Order
+
+The owner's plan function decides where its own entries go and where each hook is called. Among the modules that implement a hook, a module runs after the modules whose parts it declared it reads, and the order of the module list breaks ties. Listing modules in another order can't reorder an operation.
+
+#### Waits
+
+A wait polls its check every 10 seconds until it holds or its deadline passes.
+
+- **It says why it's still waiting,** printing what the check reports whenever that changes, and nothing while it stays the same.
+- **A check can say that waiting won't help.** The wait then fails at once with the check's reason. A DRBD connection that went `StandAlone` never recovers by waiting.
+- **A wait can carry one remedy,** a step that runs once when the check's report hasn't changed for a stall period. If the report still doesn't change after it, the wait fails. LINSTOR's sync wait re-attaches replicas that stopped resyncing.
+- **On a timeout it prints a diagnosis:** what each member sees on its own, as section 7.4 describes.
+
+#### Order among members
+
+An operation that works through the members one by one has an order of its own, and its hooks can constrain it: a hook says that one member comes before another, and the owner sorts the members so every constraint holds, with its own preference deciding the rest. Constraints that contradict each other fail a gate that names them.
+
+#### Steps
+
+A step says how to tell it's done, and the runtime asks twice.
+
+- **Before the step,** against the live cluster. A step that is already done is skipped and shown as such.
+- **After `Do` returns,** polling until the step's deadline. A step that never becomes done has failed, whatever `Do` returned.
+
+A step with nothing observable, restarting a service for one, leaves `Done` out. The operation's record then decides whether it ran.
+
+#### The operation record
+
+Every run of an operation writes a record: the model observed at the start, the arguments, and a log of every gate, step and wait with its outcome. A plan is a pure function of the model and the arguments, so the record reproduces the plan exactly.
+
+The record is what resuming works from. A plan rebuilt from the live cluster can't finish a removal: once the member is gone from Incus, nothing says which OVN raft server or chassis was its.
+
+- **The plan's structure comes from the recorded model.** Resuming rebuilds the plan from it and walks the entries in order, asking each step's `Done` against the live cluster.
+- **Its safety comes from the live cluster.** A gate is a function of the live model, and every gate runs again on resume. A gate has to pass when its subject is already gone. If the lost node answers again between the failure and the resume, the gate refuses.
+- **The record serves the rest of the runtime too:** `--detach`, `virga operation show` and `virga operation log` read it.
+- **A record holds a recorded model,** so a run that failed is a test case for the decide step that planned it, on the machine that has the record.
+
+An operation is unfinished from its first step until it ends as done or is abandoned. A failed step, a wait that timed out and a process that died all leave it unfinished. A refused operation changed nothing and leaves nothing behind.
+
+A cluster has at most one unfinished operation. Starting another is refused with exit code 2, and the message names `virga operation resume <id>` and `virga operation abandon <id>`.
+
+- **Resuming can change flags.** `virga operation resume <id>` takes the operation's own flags, and one that is given replaces the recorded value. Positional arguments can't change. The plan is rebuilt from the recorded model and the new arguments, and the record keeps both sets. A join that failed on an old pool goes on this way with `--wipe`.
+- **A resume is checked like a first run.** It observes the cluster, runs every gate of the rebuilt plan against that live model, and prints the plan with what is done and what is left. On a real cluster it asks for confirmation again, so a wipe added on resume is listed before anyone confirms it.
+- **Entries have names.** The log refers to a gate, step or wait by its name, unique within the plan, so a plan that gained a step still knows which of the others ran.
+- **A restore ends it.** Restoring a layer or deleting an environment abandons the environment's unfinished operation and says so, because the cluster it described is gone. The records stay readable.
+
+A record names its cluster. An environment is named by its name and by the id it got when it was created, so a new environment under an old name inherits nothing. A real cluster is named by the fingerprint of its certificate, and before bootstrap has formed it, by the name given to `--cluster`. A record is local to the machine that ran the operation, see Limitations.
+
+#### Detached operations
+
+There is no daemon. `--detach` starts the same binary again in the background, prints the operation's id and returns. The background process holds the environment's lock, runs the operation and writes its record as it goes. `virga operation wait <id> --timeout 5m` returns when the record says the operation ended or the timeout passes, and `show` and `log` read the same record.
+
+### 5.7 Layers and the cache
+
+A layer is the state of a whole virtual cluster at one point of its build, kept as a snapshot of every machine and every volume attached to it, taken under one name while all of them are stopped. A test starts from the lowest layer it needs.
+
+| Layer | What it holds | Built by |
+|---|---|---|
+| `empty` | the machines, their disks, TPM and firmware state, the test LAN | the engine |
+| `installed` | IncusOS installed from seeds, every node ready, the release pinned | the engine |
+| `clustered` | the cluster formed, every node joined with its local pools | `virga cluster bootstrap` |
+| `platform` | LINSTOR and OVN where used, then your infrastructure code. The reference topology has none. | the modules' operations and your code |
+| a named layer | whatever a test left, under the name it gave | that test |
+
+#### Declaring a layer
+
+`empty` and `installed` are the engine's. A layer above them is a value: its name, the layer below it and the intents that build it, in order.
+
+```go
+// package cluster
+var Clustered = layer.New("clustered", layer.Installed, Bootstrap.With(BootstrapArgs{}))
+```
+
+- `clustered` is the cluster module's, since the engine imports no module.
+- `platform` is declared in your adapter, because what it builds is yours.
+- The setup lists the layers a binary knows, so `virga env create --layer` and `virga env rebuild` can name them.
+- A build ends with the cluster stopped and the snapshot taken.
+
+#### The key
+
+A layer's key is a hash of the key of the layer below, the layer's data and the code that builds it. A layer is restored only when its key matches. Nothing is reused silently.
+
+| Input | What it covers |
+|---|---|
+| the key below | everything the layer was built on |
+| data | what the layer reads: the topology, the release, the host settings, the module sections, the staged copy of your infrastructure code |
+| code | every package reachable from what builds the layer |
+
+The code is what the layer actually depends on, package by package:
+
+- **What builds a layer** is the engine's packages for the lower two, and above them the operations the layer runs: each one's owning module and every loaded module that implements one of its hooks.
+- **The packages** are those and everything they import, listed with `go list -deps`.
+- **A package built from local source** is hashed by the content of its source files, test files left out. That covers your own modules, a replaced checkout, and Virga itself while it's being developed.
+- **A package from a released module** takes the hash `go.sum` records for that module, which pins its contents and not only its version string.
+- **The standard library** counts as the Go version.
+- **An operation carried out by a command** adds the hash of the executable. A by-hand binding has no code to hash.
+
+Editing an app module or a test leaves the cluster layer alone. Editing bootstrap, or a helper it imports, makes the cluster layer and every layer above it stale. A comment counts as an edit, which is the price of not parsing the code.
+
+One function computes the keys, whoever asks, so the CLI and a test run on the same checkout get the same ones.
+
+- **In a source tree,** a process whose working directory is inside its main module's source, with a Go toolchain on the path, hashes with `go list`. A test run does, and so does a `cmd/virga` built and run from Virga's checkout. The launcher's builds will too.
+- **A released binary** hashes nothing. Its build info carries the hash of every dependency, and its own packages count as its version.
+- **A development build run outside its source** can't tell what it was built from. It treats every layer as stale and says why.
+
+A named layer's key is its parent's key, its name and the hash of the test package that made it, because the steps that led to it are that package's code.
+
+#### The manifest
+
+Each layer has a manifest on the project, `user.virga.manifest.<layer>.<key>`: every input with its own hash, the code one package at a time. When a key doesn't match, the engine compares manifests and says what changed, "package hosaka.cc/virga/cluster" or "the topology", not just that something did.
+
+The manifest also holds what the modules kept when the snapshot was taken, section 5.5. The list of apps `poweroff` stopped is there, which `poweron` needs to start them again.
+
+#### Reusing a stale layer
+
+Rebuilding the cluster layer costs minutes, and an edit to a comment in bootstrap doesn't need it. Reusing a stale layer is allowed, as a choice:
+
+- `virga test --reuse-stale`, and the same flag on any command that restores a layer, restores the newest layer of that name whatever its key.
+- Every such restore prints the layer and what changed since it was built, from the manifest.
+- `virga env rebuild <layer>` does the opposite and rebuilds a layer whose key still matches.
+
+#### Where layers live
+
+Layers are snapshots inside the environment, so an environment's layers go when it does. `virga env snapshot list` shows them with their keys and whether each is current. An environment keeps one snapshot per layer name and key, and `virga env snapshot prune` removes the ones no current key reaches.
+
+### 5.8 Environments
+
+An environment is one virtual cluster: its machines, its network and its layers. It is the Incus project `virga-<name>`, named after its topology unless another name is given, and it lasts until `virga env delete <name>`. A test that fails leaves its environment as the failure left it.
+
+#### Its state lives in Incus
+
+Everything Virga knows about an environment is on its project, as `user.virga.*` config keys. No local file can disagree with what Incus holds, and an environment on a remote Incus server needs nothing copied.
+
+| Key | What it holds |
+|---|---|
+| `user.virga.owned` | Virga's mark, section 5.2. The bridge carries it too. |
+| `user.virga.schema` | the version of this table |
+| `user.virga.id` | a random id from its creation, which operation records name |
+| `user.virga.topology` | the topology the environment was created from |
+| `user.virga.release` | the pinned release, section 5.3 |
+| `user.virga.subnet` | the /24 its test LAN uses, section 8.1 |
+| `user.virga.host` | the host settings it was created with: the storage pool and Secure Boot |
+| `user.virga.layer` | the name and key of the layer its machines currently run from |
+| `user.virga.manifest.<layer>.<key>` | a layer's manifest, section 5.7 |
+| `user.virga.kept.<module>` | what a module keeps, section 5.5 |
+| `user.virga.continue` | set by `virga env continue`, for a test that waits on a person, section 10.1 |
+| `user.virga.lost` | the nodes a fault destroyed. A lost node stays down until it's reinstalled. |
+| `user.virga.client.certificate`, `user.virga.client.key` | the client certificate the nodes trust, and its key |
+| `user.virga.lock` | who is using the environment now |
+
+The client key is on the project because whoever can reach the project can already run commands in its nodes through the agent. Keeping the key elsewhere would protect nothing. It is a throwaway key, made for this environment and trusted by nothing else.
+
+Layers are snapshots of the environment's machines and volumes, so an environment's cache lives and dies with it. Section 5.7 has the keys.
+
+`virga env create` makes the machines and installs them, so it ends at `installed` with the nodes running. `--layer` names another layer to build to.
+
+#### One process at a time
+
+A virtual cluster belongs to the process that is using it. That process holds `user.virga.lock`, which names its host, its process id, its command and when it started. Taking the lock is one project update with the ETag the read returned, so two processes can't both succeed.
+
+- A process that finds the lock held refuses with exit code 2 and says who holds it.
+- A lock whose holder is a process on this host that no longer exists is taken over, with a line saying so.
+- Any other stale lock needs `virga env unlock <name>`.
+
+A run's tests go one at a time against its environment, and the lock is why a second `go test` on the same environment refuses instead of corrupting the first.
+
+### 5.9 Faults
+
+A fault is something the engine does to a virtual cluster that an operator would never do on purpose. Faults take an environment and can't be given a real cluster.
+
+| Fault | What the engine does | Depth |
+|---|---|---|
+| `Kill(node)` | stops the machine by force, as a power cut does. The node is recorded as lost, and `virga env start` leaves it down. | full |
+| `Start(node)` | powers a killed node on again with its disks as they were, and it is no longer recorded as lost. It is the case "a node that answers again isn't lost". | full |
+| `Reinstall(node)` | restores the node's `empty` snapshot and installs it again, its data drives kept as they were. It is how a lost node is rebuilt, and how a rebuilt node meets its old pool. | full |
+| `Partition(groups)` | nodes in different groups can't reach each other. The host still reaches all of them. | contract |
+| `SlowDisk(node, drive, limit)` | caps a drive's throughput with the disk device's `limits.read` and `limits.write` | contract |
+
+Restoring a layer clears the list of lost nodes.
+
+A node killed seconds after a write loses what was still in its page cache. A test that checks data after a fault syncs first, which the probe does for it, section 10.1.
+
+## 6. Modules
+
+### 6.1 The module interface
+
+A module is a Go package: the part of the model it observes, its checks, the operations it owns and its part in other modules' operations. Virga's own modules use this interface and nothing else.
+
+#### Declaring an operation
+
+An operation is a value in its module's package, made from a spec and typed by its arguments:
+
+```go
+// package cluster
+type RemoveArgs struct {
+	Member string `arg:"member" help:"The member to remove"`
+}
+
+var Remove = op.New(op.Spec[RemoveArgs]{
+	Name:    "remove", // virga cluster remove <member>
+	Summary: "Remove a member that's lost for good",
+	Plan:    planRemove, // func(*plan.Plan, *model.Cluster, RemoveArgs)
+})
+```
+
+The arguments struct is the one definition of what the operation takes:
+
+| Use | What the engine does with the struct |
+|---|---|
+| the CLI | derives the positional arguments, the flags and their help from its tags |
+| a test | `cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})` is the intent a scenario asks for |
+| an external command | gets it as JSON on stdin |
+| the operation record | stores it as JSON |
+
+- An argument is a scalar, a list of scalars, or a type that parses from a string.
+- A module never imports the CLI framework. `--dry-run`, `--yes`, `--detach`, the help layout and the exit codes come from the engine for every operation.
+- The spec carries the summary, the description and the examples that the command's help prints.
+
+An operation is carried out by a plan or by an external command. A spec has `Plan`, or `Command` with the path of a tool. A script kept for now is then an operation like any other, with a name, help and postconditions, on a real cluster as well as in a test. It has no plan to carry postconditions, so its spec lists them itself. Section 7.1 has the contract an external command follows.
+
+#### Taking part in another module's operation
+
+The module that owns an operation exports one hook interface per operation, in its own package. A module takes part by implementing it, and the owner's plan calls every loaded module that does:
+
+```go
+// package cluster
+type Remover interface {
+	RemoveMember(p *plan.Plan, c *model.Cluster, a RemoveArgs)
+}
+
+// package linstor
+var _ cluster.Remover = Module{}
+
+func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs) {
+	s, ok := From(c).Satellites[a.Member]
+	if !ok {
+		return // never in LINSTOR, or already lost
+	}
+	// p.Gate(...), p.Step(...), p.Post(...)
+}
+```
+
+- A hook adds gates, steps, waits and postconditions to the plan it's given. It changes nothing itself.
+- A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
+- An operation with more than one moment has one method per moment. The OS update has one before a member's reboot and one after, and the join has one before the join and one after.
+- Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
+
+The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain ZFS loads incusos and cluster only, and its remove is the cluster module's entries alone.
+
+### 6.2 incusos
+
+The incusos module owns what happens to a node's operating system: updates, reboots and, from the roadmap phase that adds them, install media and the nodes' storage.
+
+#### Its part of the model
+
+Per node, a member or not, read from that node's own IncusOS API:
+
+| What | From |
+|---|---|
+| the running release, the release staged for the next boot, whether the system is ready, the uptime | `GET /1.0`, `environment.os_version`, `os_version_next`, `system_is_ready`, `uptime` |
+| the update channel, check frequency, and the state of the last check | `GET /1.0/system/update` |
+| the provider | `GET /1.0/system/provider` |
+| each application's version, its friendly version and whether it's pinned | `GET /1.0/applications/<name>` |
+| each drive: its id, whether it boots the node and the pool it's a member of. Each pool: its type, drives and volumes. | `GET /1.0/system/storage` |
+| the security state: Secure Boot, the TPM, whether the node counts itself degraded. Never the recovery keys. | `GET /1.0/system/security` |
+| the fallback listener: whether it's active, its address, whether it's persistent, and the fingerprints of the certificates it trusts | `GET /1.0/system/fallback-listener` |
+| the route that answered, below | the client |
+| the reason, when the node doesn't answer | the failed request |
+
+#### Reaching a node's IncusOS API
+
+Checked against `incus-osd` at `f64ffc4` and Incus at `42684fb`. incus-osd has no network listener of its own.
+
+- Incus serves the IncusOS API under `/os` on its port 8443.
+- The fallback listener serves it when Incus can't. incus-osd starts the listener by itself when Incus fails to start, when the node's local storage fails to come up, and when the node boots from its backup image. With `persistent` set, it starts at every boot.
+- The listener is on a random port unless `listen_address` fixes one.
+- It trusts only the client certificates in its own configuration. incus-osd fills that list once, when Incus is first set up, with the client certificates in the preseed of the node's Incus seed. A certificate added to Incus later isn't on it.
+- An Incus that is still starting answers a remote client with 503, `/os` included. A member that was updated ahead of the others stays in that state until they catch up. The startup check admits requests that another member forwards. That is read from the code and not yet seen working, sections 14 and 15.2.
+- IncusOS refuses to stop Incus, `:stop`, unless the fallback listener is active.
+
+The module's client tries three routes to a node, in order:
+
+| Route | When it works |
+|---|---|
+| the node's own address, port 8443, `/os` | Incus on the node is up. The normal case, and the only route to a node that isn't a member. |
+| another member, with `?target=` | the node is a member whose Incus is starting |
+| the node's fallback listener | it is active, and an earlier observation or the topology says where it listens |
+
+- **A virtual node gets `listen_address: ":8445"` at install** and nothing else. A failed Incus is then reachable at a known port, and the listener still starts only when incus-osd starts it, as on a real node with defaults.
+- **A virtual node's listener trusts Virga** because the environment's client certificate is in every node's Incus seed, section 5.4.
+- **A real cluster's fallback listener is read and never changed.** `virga status` reports two things per member: whether the listener has a fixed port, and whether it trusts the certificate Virga is using. Without both, that member can't be diagnosed through the API once its Incus fails.
+
+#### `virga incusos media <node>`
+
+Builds the install image for a real node. It is a command and not an operation: it reaches no cluster and has no plan. Phase 7 writes it in full.
+
+| | |
+|---|---|
+| Input | the node's entry in the topology with its `hardware` seeds, and a release: the newest on `stable` unless one is named |
+| Output | one raw image file for a USB stick, the release's raw image with the node's seed tarball written at the start of its second partition |
+| Certificate | The Incus client's own certificate goes into the Incus seed's preseed as a trusted client. Bootstrap reaches the node with it, and the node's fallback listener trusts it from the first boot. |
+
+A real node's `update` and `provider` seeds are IncusOS's defaults unless `hardware` sets them. The pin of section 5.3 is for virtual clusters only.
+
+#### What IncusOS does on an update
+
+Checked against `incus-osd` at `f64ffc4` and its documentation.
+
+- `POST /1.0/system/update/:check` returns at once and the check runs behind it. It updates Secure Boot keys, then every application, then the OS.
+- An application update is applied at once. Incus restarts. `incus-linstor` has no reload of its own, so its new satellite is on disk and starts at the next boot.
+- The OS update is downloaded and staged. It takes effect at the next boot, and `os_version_next` names it.
+- A pinned application, `pin_current_versions`, is skipped by the check.
+- `POST /1.0/applications/<name>/:check-update` checks one application.
+- While members run different Incus versions, Incus reports the ones behind as `Blocked` with "Needs updating to newer version".
+
+#### `virga incusos update`
+
+Brings every member to the release its provider offers, in two phases, the way Operations Center rolls a cluster.
+
+The target is the release every member has staged when staging is complete. Otherwise it is the newest release on the members' channel, read from the index when the provider is `images`. With any other provider the plan says "what the provider offers".
+
+| Gate | Refuses when |
+|---|---|
+| every member is `Online`, answers on its IncusOS API and is ready | a member is down or still starting, unless this run resumes a stage, which leaves members `Blocked` until the last one is staged |
+| the members agree on provider and channel | two members would update to different releases |
+| no member is `Evacuated` | an earlier reboot was left half done, unless this run resumes it |
+
+**Stage**, one member at a time, for each member that hasn't staged the target:
+
+1. The hooks' entries before the check.
+2. A full check on the member.
+3. A wait until the check has finished and `os_version_next` is the target.
+
+After the last member, a wait until every member is `Online` again. Members are `Blocked` in between, for as long as the cluster runs two Incus versions, so the wait after each member reads that node's IncusOS API, by the second route above while its Incus waits for the others, and not the cluster's member list.
+
+`--stage-only` stops here.
+
+**Roll**, one member at a time in order, for each member that doesn't run the target: the reboot below, with the gates of all members checked up front.
+
+Postconditions: every member runs the target, every member is `Online`, and what ran on each member before its reboot runs again.
+
+Hooks: before a member's check, once before the first reboot, before a member's reboot, after a member's reboot, and the order among members.
+
+#### `virga incusos reboot <member>`
+
+Reboots one member and brings back what ran on it. The update's roll is this plan once per member.
+
+| Gate | Refuses when |
+|---|---|
+| the member exists and answers | there is nothing to reboot through the API |
+| every other member is `Online` | the cluster would lose a second member |
+
+1. The hooks' entries before the reboot.
+2. A wait until every other member is `Online`.
+3. Evacuate the member through Incus. Each instance's `cluster.evacuate` decides whether it moves or stops.
+4. Reboot it through its own IncusOS API, `POST /1.0/system/:reboot`.
+5. A wait until the node has gone down, answers again, is ready and is back in the cluster.
+6. The hooks' entries after the reboot.
+7. Restore the member through Incus.
+
+Restore comes after the hooks on purpose. A start fails while its storage isn't ready, and LINSTOR's hook waits for the satellite and for sync first.
+
+Postconditions: the member is `Online`, and every instance that ran on it before runs again, on it or elsewhere.
+
+The order among members, where an operation reboots several: members without a database role first and the database leader last, within what the hooks constrain.
+
+### 6.3 cluster
+
+The cluster module owns the cluster as Incus sees it: forming it, joining and removing members, the client's remote, and powering it off and on.
+
+#### Its part of the model
+
+| What | From |
+|---|---|
+| every instance: project, name, type, the member it's on, its status, `cluster.evacuate`, `boot.stop.priority`, `boot.autostart.priority`, `boot.host_shutdown_timeout` | `GET /1.0/instances` across projects |
+| every storage pool's status on every member | `GET /1.0/storage-pools/<pool>?target=<member>` |
+| whether anything answers at each node's address | a connection to its port 8443 |
+| whether each node is clustered | its own `GET /1.0` |
+
+#### `virga cluster bootstrap`
+
+Turns installed nodes into the cluster the topology describes. It builds the `clustered` layer.
+
+Storage comes before the joins. Incus asks a joining member for its own value of every member-specific key of the pools that exist, so a pool has to be there for a join to answer for it. That leaves one path by which a member gets its storage, the join, used at bootstrap and for every node after.
+
+| Gate | Refuses when |
+|---|---|
+| every node of the topology answers, is ready and isn't clustered | a node is missing, still starting or already in a cluster |
+| every node runs the same release | the members would start on different Incus versions |
+| the drive rule below, for every drive of every pool | a drive boots a node or belongs to another pool |
+
+1. The founder's storage, as in the join below.
+2. Set the founder's `cluster.https_address` and enable clustering under its topology name.
+3. Create each Incus pool on the founder.
+4. The hooks' entries once the cluster is formed.
+5. The join below, for every other node in topology order.
+6. On a real cluster, add the cluster's remote to the Incus client.
+
+On a real cluster `--cluster <name>` names the remote that step 6 adds, since none exists yet. It is the one operation whose `--cluster` isn't an existing remote. The nodes are reached at the topology's addresses with the Incus client's own certificate, which `virga incusos media` put into every node's seed.
+
+The founder is the topology's first node unless `--founder <node>` names another. A configuration that only works with one particular founder is a bug this argument exists to find.
+
+Postconditions: every node of the topology is a member and `Online`, and every pool is `Created` on every member.
+
+#### `virga cluster join <node>`
+
+Joins one installed node, a new one or one rebuilt after a loss.
+
+| Gate | Refuses when |
+|---|---|
+| the node answers, is ready and isn't clustered | there is nothing to join, or it already belongs to a cluster |
+| its release is the cluster's | it would join on another Incus version, and the cluster would block |
+| no member has its name | the old member wasn't removed first |
+| the drive rule below, for each of its drives | a drive boots the node or belongs to another pool |
+
+1. Delete a certificate under the node's name that an earlier, failed join left in the cluster's trust store.
+2. The hooks' entries before the join.
+3. The node's storage: for each pool of the topology, an IncusOS pool on the pool's drives and a volume in it for Incus.
+4. Ask the cluster for a join token under the node's topology name.
+5. Join, with the node's own value for each member-specific key.
+6. A wait until the member is `Online` and every pool is `Created` on it.
+7. The hooks' entries after the join.
+
+The member name is always the node's name in the topology, never what the node calls itself. A member that joins under its fully qualified name gets no LINSTOR pool.
+
+Postconditions: the node is a member and `Online`, and every pool is `Created` on it.
+
+#### The drive rule
+
+Bootstrap and join create pools on drives, and a drive may hold something already. IncusOS encrypts every pool with a key it generates, so a node reinstalled after a loss can't open the pool its drive still holds.
+
+What IncusOS reports about a drive decides what Virga can know before it acts:
+
+| IncusOS reports | What Virga does |
+|---|---|
+| `boot` is true | refuses in a gate. IncusOS refuses to wipe a boot drive too. |
+| `member_pool` names the pool being created | nothing, the step is done |
+| `member_pool` names another pool | refuses in a gate. IncusOS refuses to wipe a drive in a pool the node has. |
+| neither, the drive looks free | creates the pool on it |
+
+A drive with a pool the node hasn't imported looks free: `member_pool` is empty. No check before the step can tell it from an empty drive, so Virga doesn't pretend to have one. It finds out one of two ways.
+
+- **From what it kept.** The step that creates a pool keeps the node, the drive and the pool, section 5.5. When a drive that looks free is on that list, the plan carries a note saying so.
+- **From the failure.** Creating the pool fails on the old label, and the step fails with it.
+
+Either way the message offers the two ways out:
+
+1. **Import the old pool with its key,** `POST /1.0/system/storage/:import-pool`. This is for data that exists nowhere else.
+2. **Go on with `--wipe <node>:<drive>`,** by resuming the failed operation with that flag, section 5.6. This is the usual answer for a drive whose data comes back from replicas.
+
+A wipe is never implied. With `--wipe` the plan lists the wipe as a step of its own, before the pool is created, and on a real cluster the confirmation comes after that list.
+
+Virga doesn't store pool keys. A live node reports them under `pool_recovery_keys` in `GET /1.0/system/security`, and after a step creates a pool the run prints a line reminding the operator to save that pool's key, with the request that shows it.
+
+#### `virga cluster remove <member>`
+
+Removes a member that is lost for good. A member that still answers isn't lost, and removing a working member is a different procedure, see Further work.
+
+| Gate | Refuses when |
+|---|---|
+| the member is `Offline` and nothing answers at its address | it still answers, on Incus or on its port |
+| the remaining database members keep a majority | removing it would leave the database without quorum |
+
+1. Remove the member from the cluster, by force since it can't take part.
+2. On a real cluster, repoint the client's remote when its address was the removed member's.
+3. The hooks' entries.
+
+Postconditions: the member is gone from the member list, and no trusted certificate carries its name.
+
+Removal comes before anything moves in your configuration. Once its OVN central has been moved in the placement, nothing says which raft server was the lost node's.
+
+On a virtual cluster a removed node stays in the environment as a lost machine until `virga env reinstall <node>` gives it a fresh install to join with.
+
+#### Infrastructure and apps
+
+A cluster's own services run on its members as instances: a LINSTOR controller, OVN's centrals, whatever else it can't work without. Powering a cluster off and on has to tell these from the apps.
+
+A module names the instances the cluster depends on through a hook:
+
+```go
+// package cluster
+type Infrastructure interface {
+	Infrastructure(c *model.Cluster) []Instance
+}
+```
+
+linstor names its controller and ovn its centrals. Your own module adds the rest, by a profile or however your configuration marks them. Every instance no module names is an app.
+
+#### `virga cluster poweroff`
+
+Stops the apps and powers off every member, for maintenance. It doesn't evacuate: nothing could take the instances, and a restore would start a member's apps next to the infrastructure they need.
+
+| Gate | Refuses when |
+|---|---|
+| every member is `Online` | the cluster is already degraded |
+
+A note names each member that boots another release at its next power-on.
+
+1. Stop the apps, one `boot.stop.priority` at a time from the highest. Each instance gets a clean stop with its own `boot.host_shutdown_timeout`, then a forced one.
+2. The hooks' entries after the apps have stopped.
+3. Power off every member through its own IncusOS API, `POST /1.0/system/:poweroff`, the database leader last.
+4. A wait until nothing answers at any member's address.
+
+Infrastructure instances aren't stopped. They go down with their member and come back with it.
+
+Postcondition: no member answers. Step 1 keeps the list of the instances it stopped, section 5.5.
+
+#### `virga cluster poweron`
+
+Starts the apps once every member is back on. On a real cluster the operator powers the machines on first. On a virtual one `virga env start` does.
+
+1. A wait until every member is `Online`. Its remedy restarts Incus, through the IncusOS API, on a member whose journal shows `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts.
+2. The hooks' entries once the members are online.
+3. A wait until every infrastructure instance is running.
+4. Start the apps, one `boot.autostart.priority` at a time from the highest. A start is tried again while it fails, within the step's deadline, because storage and networks come up at their own pace.
+
+It starts what the last `poweroff` of this cluster stopped, from the list that operation kept, and lists the other stopped instances without touching them. Without that list it starts nothing and says so. `--all-stopped` starts every stopped app.
+
+Postcondition: every instance it set out to start is running.
+
+`virga env stop` and `virga env start` run these two operations on a virtual cluster. The engine imports no module, so it defines an interface, `module.Power`, that gives it the two intents, and the cluster module implements it. Nodes that aren't clustered are stopped and started through the host. A layer's snapshot is taken with the members stopped, so every layer build from `clustered` up exercises both.
+
+### 6.4 linstor
+
+Contract depth. The procedures here are the ones a working four-node cluster is updated with. Their internals are written when the roadmap reaches LINSTOR.
+
+#### What it observes
+
+- The controller: its address from `storage.linstor.controller_connection`, its version, and the instance and member it runs on.
+- Every satellite and its connection status.
+- Every resource: its replicas, each volume's disk state, its peer connections and replication states, whether it's in use.
+- Every volume definition with an exact size, and the size of its DRBD device on each member.
+- Per member: the satellite version staged for the next boot, whether `incus-linstor` is pinned, and whether the member has LINSTOR storage or is diskless.
+
+#### Checks
+
+| Check | Holds when |
+|---|---|
+| `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH`. On the online ones no replica is being deleted, every disk is `UpToDate` or `Diskless`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
+| `SatelliteOnline(member)` | the member's satellite is `ONLINE` |
+| `NoDrift` | no DRBD device grew past the exact size of its volume |
+| `Idle` | no resource is in use |
+| `Agrees` | Incus and LINSTOR know the same volumes and snapshots |
+| `StagedMatchesController(member)` | the satellite the member starts at its next boot is the controller's version |
+
+`VERSION_MISMATCH` counts as in sync because it only means the member still has to reboot into the satellite the controller already matches.
+
+#### Its part in the OS update
+
+LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin.
+
+| Hook | What linstor adds |
+|---|---|
+| gates | `incus-linstor` is pinned on every member. `Synced`. |
+| before a member's check | Unpin `incus-linstor`, check that one application, pin it again. The pin goes back on whether the check worked or not. |
+| once before the first reboot | A gate that every member staged the same satellite version. Then the controller's upgrade to that version when it differs. |
+| the order among members | Members with LINSTOR storage first, the controller's member last among them, then the diskless ones, which need their peers on the controller's version to attach again. |
+| before a member's reboot | A wait for `Synced`. Clear the exact size of every volume that drifted, so it keeps the size it grew to. A wait for `StagedMatchesController`. |
+| after a member's reboot | A wait for `SatelliteOnline`. A wait for `Synced`, whose remedy re-attaches the replicas that are behind, unused and have two up-to-date peers, after five minutes without change. |
+
+The controller's upgrade is an operation of its own, `virga linstor upgrade-controller <version>`. linstor decides the version, waits for `Synced` before and checks the controller's version after. Installing the package where the controller runs is your module's part, through a hook, because where the controller lives is yours to decide.
+
+#### Its part in powering off and on
+
+| Hook | What linstor adds |
+|---|---|
+| poweroff gates | `Synced`, and `StagedMatchesController` for every member, since each boots what it staged. |
+| poweroff, after the apps have stopped | Clear drift, a wait for `Synced`, a wait for `Idle`. |
+| poweron, once the members are online | A wait for `SatelliteOnline` for every member, then for `Synced`. |
+| infrastructure | its controller's instance |
+
+#### Its part in bootstrap, join and remove
+
+| Hook | What linstor adds |
+|---|---|
+| seeds | the `incus-linstor` application |
+| bootstrap, once the cluster is formed | The controller, through a hook your module answers, since where it runs is yours to decide. Then the LINSTOR pool in Incus. |
+| join gates | the node's satellite version is the controller's |
+| before a join | Enable the node's LINSTOR service through its IncusOS API and wait for `SatelliteOnline`. The satellite has to be online before the join creates the pool on the node. |
+| remove gates | the member's satellite isn't `ONLINE`. LINSTOR only loses a node it can't reach. |
+| remove | mark the node lost in LINSTOR |
+| remove postconditions | LINSTOR no longer lists the node |
+
+### 6.5 ovn
+
+Contract depth. Written in full when the roadmap reaches OVN.
+
+#### What it observes
+
+- The centrals: the instances that own the addresses in `network.ovn.northbound_connection`, and the member each runs on.
+- Both rafts on every central, from `ovs-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound` and the same for the southbound database, run in the central through the Incus exec API.
+- Every chassis the southbound database lists.
+- Per member: the IncusOS OVN service's configuration, `GET /1.0/services/ovn`.
+
+Incus's own OVN client lives under `internal/` and can't be imported, which is why exec comes first and generated libovsdb bindings later.
+
+#### Checks
+
+| Check | Holds when |
+|---|---|
+| `RaftComplete` | on every central, both databases show a leader and as many servers as there are centrals |
+| `ChassisComplete` | every member that should have a chassis has one, and no chassis belongs to a member that is gone |
+
+#### Its parts
+
+| Operation | What ovn adds |
+|---|---|
+| seeds | the IncusOS OVN service: enabled, the southbound database, the tunnel address and protocol |
+| join | before the join, enable the node's OVN service. A new central joins the existing databases and never makes its own. |
+| remove | A gate that the other centrals keep a majority. Then kick the lost member's central from both rafts and delete its chassis. |
+| reboot and update | before a member's reboot, a wait for `RaftComplete`, so two centrals are never down together |
+| poweron | once the members are online, a wait for `RaftComplete` |
+| infrastructure | its centrals' instances |
+
+The test LAN's MTU of 9000 is for ovn: the southbound raft never settles over Geneve at 1500.
+
+## 7. Integration
+
+### 7.1 The adapter
+
+Contract depth for the launcher, which the roadmap builds in phase 7. Until then the binary is `cmd/virga`.
+
+#### The `virga/` directory
+
+The adapter is a Go module in a `virga/` directory next to your infrastructure code, and the only code that knows your repository exists.
+
+| In it | What it holds |
+|---|---|
+| `main.go` | the `virga.Setup` value: the module list, the topology and the layers |
+| your modules | whatever your setup needs: `backup/`, or `state/`, which cleans the tofu state after a member is removed |
+| `topology.yaml` | the topology, when it isn't built in Go |
+| `*_test.go` | the scenarios and their bindings |
+| `go.mod`, `go.sum` | the version of Virga and of every module, pinned |
+
+It has its own `go.mod` so the repository root doesn't become a Go project, and tofu reads only the `.tf` files of the root, so it never sees the directory.
+
+#### The launcher
+
+The installed `virga` command is a launcher.
+
+- It finds `virga/` in the current directory or a parent, as git finds `.git`.
+- It builds the directory when anything the build is made from has changed since the last build: the directory's own packages, `go.sum`, the Go version, and the packages of any local module `go.mod` replaces a dependency with, such as a Virga checkout under development. It keeps the build in the cache, section 8.2, and runs it. Phase 7 decides whether the check reuses the layer keys' hashing, section 5.7, or Go's own build cache.
+- The Virga library inside is the version `virga/go.mod` asks for, not the launcher's. A checkout from a year ago runs the Virga it was written for.
+- Without a `virga/` directory it runs its own build, with Virga's modules only. Someone who never writes a module never needs a Go toolchain.
+
+A module runs with the cluster's admin certificate, the same trust as a tofu provider, and `go.sum` pins exactly what runs.
+
+#### External commands
+
+An external command is glue for a script a user already has. It carries out one operation and Virga checks the outcome.
+
+| It gets | How |
+|---|---|
+| the target | `INCUS_CONF` names a client configuration made for this run, whose only remote, and default, is the target cluster. A script's plain `incus` commands then reach the cluster under test and nothing else. |
+| the operation's arguments | as JSON on stdin |
+| what it's part of | `VIRGA_OPERATION` and `VIRGA_TARGET`, which is `virtual` or `real` |
+
+| It answers | Meaning |
+|---|---|
+| exit code 0 | done |
+| exit code 2 | refused, nothing changed |
+| any other exit code | failed |
+| JSON lines on stdout | optional progress, shown as the run's own lines are |
+
+It has no model, no plan and no dry run. That is enough because the postconditions are checked afterwards, whoever did the work.
+
+#### The API is v0
+
+Once someone else writes a module, the model's types and the operation interface can't change freely. Virga's modules stay in Virga's repository and the API stays at v0 until three topologies run on it. The compiler checks every module against the API at build time, which is the main reason modules are compiled in.
+
+### 7.2 Real clusters
+
+Nothing touches a real cluster unless `--cluster <remote>` names it. The remote is one the Incus client already has, except at bootstrap, section 6.3. Virga never uses the client's default remote: a default that points at production would turn a slip into a change on production.
+
+| Rule | Why |
+|---|---|
+| Only the `--cluster` flag selects a real cluster. No environment variable does. | A variable left set in a shell is a default remote by another name. |
+| An operation that changes a real cluster needs `--yes`, or a confirmation typed at a terminal. | Section 9 has the rule for a stdin that isn't a terminal. |
+| Commands that only read need neither. | `virga status --cluster home` is safe by construction. |
+| The plan's header names the cluster before the confirmation: remote, address, certificate fingerprint and member count. | The operator confirms a cluster, not a flag. |
+| Virga uses the remote's own client certificate and never adds one to a real cluster's trust store. | It gets the access the operator already has and no more. |
+| Each node is reached at its own address first. | Incus can forward IncusOS API calls with `?target=`, but then one node's state depends on another's health. The removal gate "nothing answers at :8443" needs the direct probe. Section 6.2 has the routes that follow when Incus on a node is starting or down. |
+| Faults and the harness accept an environment, never a real cluster. | The compiler rules out killing a production node from a test. |
+
+#### Operations never use the incus-agent
+
+Real nodes have no agent. A virtual node has one because the engine enables it, and only the substrate, faults and the diagnosis of a failure use it. An operation that passed on a virtual cluster therefore can't depend on something real hardware lacks.
+
+| An operation needs | On both kinds of cluster |
+|---|---|
+| a node's journal | the IncusOS API, `GET /1.0/debug/log` with `unit` and `boot` |
+| to restart Incus on a node | the IncusOS API, `POST /1.0/applications/incus/:restart` |
+| to run something in an OVN central | the Incus exec API, in the instance |
+
+Enabling the agent makes a virtual node report a degraded security state. The incusos module's checks expect that on a virtual cluster and nowhere else.
+
+### 7.3 Working with your HCL
+
+Contract depth. Written in full when the roadmap reaches the first real configuration.
+
+Your infrastructure code isn't instrumented, it's fed. Every input to tofu is one of three kinds, and each kind has exactly one way into a test:
+
+| Kind | What it is | Into the test |
+|---|---|---|
+| structure | modules and the root's wiring | copied as is into the staged copy. A test never edits it. |
+| placement | which member runs what | edited as data in the staged copy |
+| environment | drives, MACs, addresses, seeds, outside endpoints, secrets, the state backend | written each run from the virtual machines' facts. Your real environment files are never copied. |
+
+tofu then runs on the staged copy.
+
+- **The staged copy** is your working tree as it is, minus the environment files. The adapter lists those in a seam manifest, so a forgotten file is an error and not a file from production.
+- **Placement edits** go through `hclwrite` and fail when the attribute they're told to set isn't there. A scenario changes placement the way an operator does, with `c.Placement`, and applies with `c.Apply`.
+- **An override file,** tofu's own `*_override.tf`, swaps the backend and the providers without touching your files.
+- **There are no `var.is_test` switches.** A configuration that branches on being tested isn't the one being tested. The contract is that your code reads everything environment-specific from inputs.
+- **The root is the real root.** Most bugs are in its wiring, so a test-only root that calls your modules would skip exactly them.
+
+Your code can take part in an operation. In a configuration where tofu creates the LINSTOR controller, the controller comes into being in the middle of bootstrap: linstor's bootstrap part has a hook for it, and your module answers by applying that part of your code to the staged copy.
+
+Where this ends up is placement as data: every node name in the root moves into one placement file that operators, operations and tests edit alike. tofu is only the first workspace. The engine can feed any tool that takes files and runs commands the same way.
+
+### 7.4 Logging and error reporting
+
+#### What a run prints
+
+Output is quiet. A run prints one line per gate, step and wait, and a wait adds a line only when what it's waiting for changes. `--format json` prints the same events as JSON lines.
+
+Everything else goes to the run's log: every API request, every command and its full output. Each run has a directory, `<state>/virga/runs/<id>/`, and a failure prints its path.
+
+#### Errors name the next step
+
+An error says what happened, why, and the command or flag that gets past it. A refusal says what would make the gate pass. Nothing ends with a bare "failed".
+
+#### A diagnosis on every timeout
+
+Every wait has a deadline. When one passes, the run prints what each member sees on its own, because "the cluster doesn't answer" is never the useful part:
+
+| Per member | From |
+|---|---|
+| whether it answers, and on which API | a request to its own address |
+| what it thinks the membership is, and its database role | its own Incus API |
+| the status of each pool on it | its own Incus API |
+| the tail of its incus-osd and Incus journals | its IncusOS API, `GET /1.0/debug/log`, by whichever route of section 6.2 answers |
+| on a virtual cluster, when no route answers: its journals through the agent, and its console log | the host's Incus API |
+
+Each loaded module adds its own lines for what it observes. A member stuck at boot then shows up as "node-1 answers but can't reach the database leader" in the first minute.
+
+## 8. Configuration
+
+### 8.1 The topology
+
+A topology is the one description of a cluster: its nodes, their drives and what each node is for. It is used three ways.
+
+| Where | What it does there |
+|---|---|
+| real hardware | feeds install media, bootstrap and join with the real facts |
+| a virtual cluster | the engine keeps the names, the node count, the drive layout and the roles, and replaces the hardware facts with the VMs' |
+| the seam | those VM facts become the environment files of your infrastructure code, section 7.3 |
+
+Hardware facts are MACs, addresses, drive ids and sizes. Because test and production come from one description, a test can't quietly run three nodes where production has four.
+
+#### Where it comes from
+
+The topology is a Go struct that round-trips YAML, and the struct is the contract.
+
+- **With an adapter,** `virga/main.go` builds it in Go, usually from the node list your infrastructure code already has, so nothing is written twice.
+- **Without Go,** `virga/topology.yaml` holds it.
+- **Virga's reference topology** is such a file, embedded in the binary and used when neither exists.
+
+YAML because IncusOS's seed types, which a topology embeds, carry YAML tags, and because the engine writes a topology as well as reads it: onto the environment's project and in `virga env show`. Another file format later is a second reader of the same struct.
+
+#### The schema
+
+Virga's reference topology, three nodes with one data drive each on plain ZFS, no LINSTOR and no OVN:
+
+```yaml
+name: reference
+release: ""                # empty: the newest stable when the environment is created
+domain: virga.test
+timezone: UTC
+
+nodes:
+  - name: node-1
+    drives:
+      - name: data         # how pools name it, on every node
+        id: ""             # real hardware: its name under /dev/disk/by-id
+    hardware: {}           # real hardware only: IncusOS's own install and network seeds
+  - name: node-2
+    drives: [{name: data}]
+  - name: node-3
+    drives: [{name: data}]
+
+virtual:                   # VM-only, see the defaults below
+  drives: {data: 4GiB}
+
+modules:
+  cluster:                 # typed by the cluster module
+    pools:
+      - name: data
+        driver: zfs
+        drives: [data]     # one drive is zfs-raid0, more need a layout
+```
+
+- **Every node is a full cluster member.** A role beyond that, where OVN's centrals run for one, belongs to the section of the module that needs it.
+- **A module's settings are its own section under `modules`,** typed by the module, as its part of the model is. A section for a module the binary doesn't have is an error.
+- **`hardware` holds IncusOS's own seed types and only real hardware reads it.** A virtual node's install and network seeds are always generated by the engine, with one NIC that carries every role.
+- **The data drive is there on purpose.** Bootstrap creates a ZFS pool on it through the IncusOS storage API, so the gate that refuses to wipe a drive in use runs against a drive that really holds a pool, and a rebuilt node meets its old pool. It is also the drive layout LINSTOR needs later: one drive for local storage, one for LINSTOR.
+
+#### Virtual machine sizes
+
+| Setting | Default | Why |
+|---|---|---|
+| `cpu` | 2 | provisional |
+| `memory` | 4GiB | provisional. It is the minimum upstream documents for IncusOS and what its own tests use. DESIGN.md measured 1.1 to 1.8 GiB in use on a node with LINSTOR and OVN. Phase 1 installed a node with only `incus` at three sizes, release 202612151427, and read `free -m` once it was ready: at 4GiB 3845 MiB total, 509 used, 3336 available. At 3GiB 2837, 513 and 2324. At 2GiB 1832, 405 and 1427. Every size installed and came up ready. The default stays at 4GiB until lowering it is decided with these numbers. |
+| `root` | 50GiB | fixed. IncusOS refuses to install on a smaller disk. |
+| a data drive | 4GiB | provisional |
+
+The provisional defaults are settled by measurement in the roadmap phase that first uses them, and this table is updated then. Disks are thin on the pools Virga accepts, so a size is a ceiling and not a cost.
+
+#### Addresses in a virtual cluster
+
+The engine assigns a virtual cluster's addresses. Each environment gets a free /24 on the host and its nodes get addresses in topology order, so two environments from one topology run side by side. The bridge is `.1`, nodes are static from `.11` up, and the bridge's `ipv4.dhcp.ranges` is `.129` to `.254`, so no lease can land on a node's address. The subnet is stored on the project with the rest of the environment's state.
+
+#### What stays out
+
+Host settings aren't topology. The storage pool an environment uses and its Secure Boot setting are flags of `virga env create`, or `VIRGA_POOL` and `VIRGA_SECUREBOOT` in a test run, and are stored on the project.
+
+`--env <name>` selects an environment and defaults to the topology's name. It can't be combined with `--cluster`.
+
+### 8.2 What Virga reads and writes
+
+On the machine that runs Virga:
+
+| What | Where | Lifetime |
+|---|---|---|
+| the release store | `<cache>/virga/releases/<version>/` | until removed. Deleting it costs a download. |
+| the launcher's builds | `<cache>/virga/builds/<hash>/` | until removed. Deleting it costs a build. |
+| operation records | `<state>/virga/operations/<id>/` | until `virga operation delete` |
+| run logs | `<state>/virga/runs/<id>/` | until removed |
+| what modules keep about a real cluster | `<state>/virga/clusters/<fingerprint>/` | until removed. Section 5.5 says what is lost with it. |
+
+`<cache>` is `$XDG_CACHE_HOME` or `~/.cache`. `<state>` is `$XDG_STATE_HOME` or `~/.local/state`.
+
+Virga keeps no configuration of its own in the home directory. A real cluster is named by an Incus remote, read from the Incus client's configuration. Virga writes that configuration only as a step of an operation, shown in the plan like any other: bootstrap adds the new cluster's remote, and a removal repoints a remote whose address was the removed member's.
+
+## 9. Command line interface
+
+People and agents use the same CLI. It follows the Incus CLI's conventions, and every command explains itself, so an agent learns Virga by reading its help as far as its task needs.
+
+#### The commands
+
+The binary is built with a repository's modules, so its help lists exactly the operations that setup has.
+
+| Command | What it does |
+|---|---|
+| `virga status` | the cluster's state, each loaded module's part |
+| `virga <module> <operation>` | an operation: `virga cluster remove node-1`, `virga incusos update` |
+| `virga <module> <check>` | a check: `virga linstor synced`. Exit code 0 when it holds, 1 when it doesn't. |
+| `virga env create`, `delete`, `list`, `show`, `start`, `stop`, `shell`, `continue`, `unlock`, `reinstall`, `rebuild` | virtual clusters, sections 5.8 and 5.9 |
+| `virga env snapshot create`, `restore`, `list`, `delete`, `prune` | an environment's layers, section 5.7 |
+| `virga release list`, `fetch`, `delete` | the release store, section 5.3 |
+| `virga operation list`, `show`, `log`, `wait`, `resume`, `abandon`, `delete` | operation records, section 5.6 |
+| `virga model record` | writes the observed model to a file, for a decide test |
+| `virga test` | runs the scenarios in `virga/` |
+| `virga init` | creates a `virga/` directory with one passing scenario |
+
+`virga env shell` opens a local shell whose `INCUS_CONF` points at the environment's cluster, the same way an external command gets its target, section 7.1. It is not a shell inside a node.
+
+A module is a noun and its operations and checks are its verbs. Where Incus has a verb for the same thing Virga uses it: list, show, info, create, delete, start, stop, restart.
+
+#### Flags
+
+| Flag | On | What it does |
+|---|---|---|
+| `--cluster <remote>` | every command that reaches a cluster | names a real cluster, section 7.2 |
+| `--env <name>` | the same commands | names a virtual cluster. The default is the topology's name. |
+| `--format csv\|json\|table\|yaml\|compact` | every list and show | Incus's formats, rendered by Incus's own code |
+| `-c` | every list | the columns |
+| `--dry-run` | every operation | prints the plan and changes nothing |
+| `--yes` | every operation | changes a real cluster without asking |
+| `--detach` | every operation | returns an operation id, section 5.6 |
+| `--reuse-stale` | every command that restores a layer | section 5.7 |
+
+#### Help
+
+Every command has a one-line summary, a description, an Examples section and its exit codes. An operation's help comes from its spec, section 6.1, and names the loaded modules that take part in it.
+
+#### Where Virga differs from the Incus CLI
+
+- **It never waits on a stdin that isn't a terminal.** Where a question would come, it refuses and names the flag that answers it.
+- **Exit codes mean something:** 0 done, 1 failed, 2 refused with nothing changed. External commands follow the same contract.
+- **It never uses the Incus client's default remote,** section 7.2.
+- **Long operations detach** and are waited for in pieces that fit a tool's time limit.
+
+## 10. Testing
+
+### 10.1 The harness
+
+#### Bindings
+
+A scenario asks for an operation by its intent, and a binding says who carries it out. The key of a binding is the operation's value:
+
+```go
+var bind = harness.Bindings{
+	backup.RestoreLINSTOR: harness.ByHand,
+	incusos.Update:        harness.Command("./scripts/update.sh"),
+}
+```
+
+| Binding | Who carries it out |
+|---|---|
+| none | the operation as its spec declares it, a plan or its own command |
+| `harness.Command(path)` | that external command |
+| `harness.ByHand` | you. The test pauses until you say you're done. |
+
+Whoever carries it out, the engine builds the operation's plan. With a command or by hand it uses the plan for its postconditions only. It evaluates no gate and runs no step, so a refusal is the command's own, its exit code 2. A script is then tested as an operator runs it, with nothing of Virga's in front of it.
+
+#### Scenarios
+
+A scenario is a Go test. Its steps are `t.Run` subtests, and a failed step leaves the environment as it was for a look. Scenarios sit behind the build tag `virga`, so a plain `go test ./...` stays fast.
+
+The module list and the topology are one value that `main` and the tests share:
+
+```go
+// virga/main.go
+var setup = virga.Setup{
+	Modules:  []module.Module{incusos.Module, cluster.Module},
+	Topology: topology.MustLoad("topology.yaml"),
+	Layers:   []layer.Layer{cluster.Clustered},
+}
+
+func main() { virga.Run(setup) }
+
+// virga/remove_test.go
+//go:build virga
+
+func TestRemoveLostNode(t *testing.T) {
+	c := harness.Start(t, setup, cluster.Clustered, nil) // restored by key, or built
+	p := c.Probe(t, "node-2")
+
+	c.Kill(t, "node-1")
+	c.Eventually(t, cluster.MemberIs("node-1", cluster.Offline))
+	c.Do(t, cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"}))
+
+	c.Eventually(t, cluster.Healthy)
+	p.Check(t, probe.MarkerIntact)
+}
+```
+
+| Call | What it does |
+|---|---|
+| `harness.Start(t, setup, layer, bindings)` | takes the environment's lock, restores the layer by its key or builds it, and starts the cluster |
+| `c.Do(t, intent)` | carries out an operation through its binding and checks its postconditions |
+| `c.Refused(t, intent)` | expects the operation to be refused, with nothing changed |
+| `c.Fails(t, intent)` | expects it to fail midway and returns the unfinished operation. Its `Resume(t, args)` goes on with it, section 5.6. |
+| `c.Eventually(t, check)` | waits for a check, as a wait in a plan does, section 5.6 |
+| `c.Check(t, check)` | asserts a check now |
+| `c.Kill`, `c.Start`, `c.Reinstall` | faults, section 5.9 |
+| `c.Probe(t, node)` | starts a probe on a member, below |
+| `c.Snapshot(t, name)` | keeps the cluster as a named layer later tests start from |
+| `c.Placement(t, fn)`, `c.Apply(t)` | change placement and apply your infrastructure code, section 7.3 |
+
+- **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
+- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2.
+- **A failure prints the diagnosis** of section 7.4 and the command that opens a shell on the environment.
+
+#### The probe
+
+A probe is a small workload that proves data survived. `c.Probe(t, node)` starts a container on that member with a volume from one of the cluster's pools, writes a marker to the volume and syncs it. `probe.MarkerIntact` reads it back.
+
+- **It syncs before it returns,** because a node killed seconds after a write loses what was still in its page cache.
+- **Its image is Virga's own,** built and uploaded by the engine: one static binary as the container's only process. Nothing is pulled from an image server, so a test doesn't depend on one.
+- **The binary is the running executable itself.** The engine packs its own executable into the image, and started as a probe it does the probe's work and nothing else. There is no second binary to build or ship. It has to be statically linked, which `virga test` ensures and the engine checks before it packs.
+- **It is minimal on purpose:** a marker written, synced and read back. Reachability checks come with OVN.
+
+#### By hand
+
+By hand, the test prints the plan as a runbook before it pauses: the gates as what to check first, each step's `Say` line in order, and the postconditions it will check when you return. Someone learning to operate a cluster rehearses the real procedure against a cluster that can be thrown away.
+
+The test then waits until `virga env continue` is run. A test has no stdin to ask on, and this way a person at a terminal and an agent finish the pause the same way. `virga env shell` gives a shell on the environment meanwhile.
+
+### 10.2 Virga's own tests
+
+| Kind | What it proves | Needs | Runs |
+|---|---|---|---|
+| unit tests | decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
+| system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory | `just system`, on the developer's machine |
+
+Phase 1's system tests run one node at a time, so 4 GiB of memory is enough for them. They use the two newest stable releases, about 1.7 GB of downloads and 8.5 GB in the release store, and take about six minutes once the store holds both.
+
+System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
+
+There is no CI for system tests yet. One of the two runners has KVM, reachable from its privileged containers, but no Incus daemon. Until that exists every roadmap phase is proven by a system test run on a workstation, and the phase's entry in section 14 says which tests.
+
+## 11. Status
+
+Phase 1 is built. Each roadmap phase updates this section when its proof has passed.
+
+| Operation or part | Decide tests | Virtual cluster | Real hardware |
+|---|---|---|---|
+| install | | yes, 2026-12-19, releases 202612151427 and 202612070351 | |
+| status | | | |
+| bootstrap, join | | | |
+| poweroff, poweron | | | |
+| remove | | | |
+| update, reboot | | | |
+
+### 11.1 Checked on real hardware
+
+Nothing yet.
+
+### 11.2 Still not checked on real hardware
+
+Everything.
+
+## 12. Limitations
+
+- **Operation records are local.** Two operators on two machines aren't protected from starting operations on the same real cluster at once. Accepted until more than one operator needs it.
+- **An external command is hashed as one file.** A layer's key sees an edit to the executable a command binding names, not to what that executable calls. Commands are glue for scripts a user already has. Go modules are how Virga is meant to be extended.
+- **A real node's network isn't reproduced.** A virtual node has one NIC that carries every role, whatever bonds and VLANs the hardware has.
+- **An old index may stop verifying.** A node checks the index's signature with the certificates of the time it boots. How long upstream's signing certificate lasts isn't known, so a release kept for long in the store may one day fail to install.
+- **A pinned release outlives upstream only in the release store.** Upstream lists three stable releases at a time. An older one can be installed for as long as its directory is kept.
+
+## 13. Further work
+
+- **A lock on the cluster itself,** so an unfinished operation is visible to every operator. Not before a second operator needs it.
+- **Removing a working member:** evacuate, leave the cluster cleanly, wipe. DESIGN.md covers the lost node only.
+- **Importing a rebuilt node's old pool as an operation.** The drive rule only points at IncusOS's `:import-pool`. After a rejoin Incus may also need `incus admin recover` to see what the pool holds, which is unchecked.
+- **The `Partition` and `SlowDisk` faults,** at contract depth in section 5.9.
+- **Fakes for the outside world,** behind the same endpoints your providers use: a router, a DNS provider's API, backup repositories, mail, a UPS.
+- **Placement as data,** the end state of section 7.3.
+- **A third topology with other storage,** Ceph for one. It is the bar for calling Virga general, and for moving the API past v0.
+- **ZFS and thin LVM host pools, and aarch64 hosts,** each once a run has proven it.
+- **Exporting and importing layers,** which a CI runner would use to start from a built cluster.
+- **Typed OVN database access** through generated libovsdb bindings.
+- **A daemon with an API,** on top of the library, if environments ever need to outlive their users' sessions.
+- **CI for system tests** on the runner that has KVM, once it has an Incus daemon. A hosted runner with a remote Incus server, or with nested KVM, is the fallback.
+- **A remote Incus server,** with the mirror in an instance on the test LAN and install media uploaded through the API.
+
+## 14. Roadmap
+
+Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation, since there is no CI for system tests yet. Phases 1 to 7 run on the reference topology. Phases 8 to 11 are the first real configuration, four nodes with LINSTOR and OVN, and are at contract depth until they are reached.
+
+### Phase 1: one machine
+
+**Delivers:** the `virga` host remote and Virga's marks, the pool, a project with the keys of section 5.8 that this phase needs, the bridge and one machine. The release store and the mirror. Seeds from IncusOS's types and the seed ISO. The install, the pin's guard, and a snapshot and restore of the machine. A library and its system test, with the `just system` recipe that runs it. No CLI yet.
+
+**Proven by:**
+- One node installs from the newest stable release, answers on its IncusOS API as ready, and has every application at the pinned release. On this workstation that takes `VIRGA_SECUREBOOT=true`.
+- With the default `false` the same install fails at step 3, and the error names the setting.
+- A node installed from the previous stable release has its applications at that release, not the newest. This is the pin's guard doing its job.
+- The node is stopped, snapshotted, restored and started, and is ready again, which it can't be without its TPM state.
+- Deleting the environment leaves no project, bridge, machine or volume of it on the host, and the pool as it was.
+
+**Settles:** Whether the host's firewall lets a node reach the mirror on the bridge. Whether IncusOS reads the seed ISO's plain names, or the seed image becomes FAT, section 4.1. How far below 4 GiB the memory default can go.
+
+The schema check and the lock on an environment come with phase 2.
+
+### Phase 2: the model and status
+
+**Delivers:** the core model and module parts, the incusos and cluster observers, checks, waits with their diagnosis, run logs. The CLI's skeleton with `virga status`, `virga env`, `virga release` and `virga model record`. The environment's keys and its lock.
+
+**Proven by:**
+- `virga status` on a virtual node, in every format.
+- A wait that times out prints the diagnosis. Once with the node's machine paused, where the console log is all that's left. Once with Incus stopped on a node whose fallback listener was made active first, where the journals come over the listener.
+- `virga status --cluster <remote>` on the real cluster. It reads and changes nothing, and it is the first entry of section 11.1.
+- Checks unit-tested against recorded models.
+
+The real cluster is read for status only. The recorded models committed to the repository come from virtual clusters.
+
+### Phase 3: operations and bootstrap
+
+**Delivers:** plans, the runtime, operation records and resuming. Operation specs and their path to the CLI, with `--dry-run`, `--yes` and the exit codes. Hooks and the order among modules. Parallel installs. `virga cluster bootstrap` and `join` with the incusos module's storage part.
+
+**Proven by:**
+- Three nodes install in parallel and bootstrap forms the reference cluster with its `data` pool.
+- `--dry-run` changes nothing, and a second run finds every step done.
+- A bootstrap killed halfway resumes from its record.
+- `--founder node-2` forms the same cluster.
+- Decide tests against recorded models, the drive rule's gates among them.
+- A test-only module that implements every hook shows that all gates run before any step and that the order among modules holds.
+
+**Settles:** whether a failed join leaves the node's certificate trusted, as DESIGN.md reports.
+
+### Phase 4: power and layers
+
+**Delivers:** `virga cluster poweroff` and `poweron` with the infrastructure hook, and `virga env stop` and `start` through them. Layer keys with the code hashed, manifests, restoring by key, `--reuse-stale`, `virga env rebuild` and `virga env snapshot`. `harness.Start`.
+
+**Proven by:**
+- A second start from `clustered` restores in seconds and the cluster is healthy after `poweron`.
+- Editing a comment in the cluster module makes `clustered` stale and names the package.
+- `--reuse-stale` restores it anyway and says what changed.
+- Editing a test rebuilds none of the declared layers.
+- Another release rebuilds everything from `installed` up.
+
+### Phase 5: lose a node
+
+**Delivers:** the `Kill`, `Start` and `Reinstall` faults. `virga cluster remove`. The probe. The rest of the harness, bindings, and the external command contract.
+
+**Proven by:** one scenario.
+- A probe's marker is on a member that survives.
+- A node is killed. Started again it answers, and the removal is refused. Killed again it is removed.
+- The node is reinstalled. A rejoin without `--wipe` fails on the old pool's label and offers both ways out. It resumes with `--wipe` and joins.
+- The marker on the surviving member is intact. On plain ZFS the lost node's own data is gone with the wipe, and the scenario doesn't pretend otherwise.
+- The kill, the removal and its postconditions pass again with the removal bound to an external command, a test script, and once by hand. The refusal isn't repeated there, because with a command the refusal is the command's own.
+
+### Phase 6: update
+
+**Delivers:** two releases in the store and the mirror moving between their indexes. `virga incusos update` with `--stage-only`, and `virga incusos reboot` with evacuate and restore. The order among members. `--detach` and `virga operation wait`.
+
+**Proven by:**
+- A cluster installed from the previous stable release updates to the current one, every member ends on it, and a probe's marker is intact.
+- A test-only module's hooks are called at every hook point, and its order constraint is honoured.
+- A detached update is waited for in pieces.
+
+**Settles:**
+- Whether a member staged ahead of the others can be read through another member, as section 6.2 expects.
+- Whether incus-osd counts an Incus that waits for the others as failed to start, which would start that member's fallback listener. If the first route doesn't hold, staging reads the member there.
+
+### Phase 7: the adapter
+
+**Delivers:** the launcher, `virga init`, `virga test`, and `virga incusos media`.
+
+**Proven by:**
+- A `virga/` directory in a second repository builds through the launcher and passes its scenario.
+- An edit in that repository's own module makes the layer it builds stale and names the package.
+- A node installs from a raw image that `media` built.
+
+**Settles:** whether the launcher's rebuild check reuses the layer keys' hashing or Go's own build cache, section 7.1.
+
+### Phase 8: your configuration bootstraps
+
+The seam and linstor's bootstrap part together, because in this configuration tofu creates the LINSTOR controller in the middle of bootstrap.
+
+**Delivers:** the staged copy, the seam manifest, the environment written from the machines' facts, the override file. The linstor module's observer, checks, seed and its parts in bootstrap and join. The hook through which your module brings the controller by applying your code.
+
+**Proven by:** the configuration bootstraps on a virtual cluster of its own topology.
+
+### Phase 9: LINSTOR's update and power parts
+
+**Delivers:** linstor's parts in update, reboot, poweroff and poweron, and `virga linstor upgrade-controller`.
+
+**Proven by:** the scenarios of phases 4 and 6 on this topology. The configuration's own scripts are bound as external commands first and the module second, and compared until they agree.
+
+### Phase 10: OVN
+
+**Delivers:** the ovn module's observer, checks, seed and parts.
+
+**Proven by:** its checks hold on the bootstrapped configuration and through a member's reboot.
+
+### Phase 11: node loss on your configuration
+
+**Delivers:** every module's part in remove, placement edits, and your own state module, which cleans the tofu state after the removal.
+
+**Proven by:** the node-loss scenario from DESIGN.md: the controller's member is lost, removed, the controller and a central are moved in the placement, the configuration is applied, and the data is intact.
+
+## 15. Appendix
+
+### 15.1 The reference machine
+
+The reference topology's virtual node, in one place. Every value is from the sections named.
+
+| | Value | Section |
+|---|---|---|
+| CPUs, memory | 2, 4 GiB, both provisional | 8.1 |
+| root disk | 50 GiB, IncusOS's minimum | 8.1 |
+| data drive | one, 4 GiB, provisional | 8.1 |
+| firmware | UEFI, `security.secureboot` as the host needs it, `false` by default | 5.2 |
+| TPM | swtpm, through Incus's `tpm` device | 5.2 |
+| network | one NIC on the test LAN, MTU 9000, a pinned MAC, a static address | 5.2, 8.1 |
+| install medium | the release's ISO and a `SEED_DATA` seed ISO | 5.4 |
+| release | the newest on `stable`, pinned by the `virga-pinned` channel | 5.3 |
+| applications | `incus` | 5.4 |
+| ready when | its IncusOS API reports `system_is_ready` and its applications are at the pinned release | 5.4 |
+
+### 15.2 Assumptions about upstream
+
+Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding.
+
+| Assumption | Where upstream | How Virga notices |
+|---|---|---|
+| A node whose channel no release carries is offered only its own release. | `checkRelease` in `incus-osd/internal/providers/provider_images.go` | The version check after a node's first boot, section 5.3. |
+| A member whose Incus waits for the others to update still answers an IncusOS API request that another member forwards. | the startup check in `cmd/incusd/daemon.go`, which admits the `cluster` protocol | The update's staging wait fails on its first member, section 6.2. |
+| An application with no reload of its own, `incus-linstor`, starts its new version only at the next boot. | `common.Update` in `incus-osd/internal/applications/app_common.go` | linstor's wait for `StagedMatchesController` before a reboot, section 6.4. |
+
+### 15.3 Where this departs from DESIGN.md
+
+| DESIGN.md says | SPEC.md says | Why |
+|---|---|---|
+| A node's install medium is a copy of the raw image with its seed written in (A.2). | One shared install ISO and a seed ISO per node (5.4). | IncusOS reads a seed from a `SEED_DATA` device, so the engine needs no host path and no image copy per node. The raw image is built for USB sticks only. |
+| Pinning the image version pins the environment (A.2). | The pin is an update channel no release carries, with a release store and a mirror on the test LAN (5.3). | IncusOS always installs the newest applications on its channel, whatever the image's version. |
+| Read `index.json` (A.2). | Read `index.sjson`, the signed index. | It's the one nodes verify, and the mirror must serve it unchanged. |
+| An OS update stages, orders, evacuates and reboots. | Staging is a phase of its own that already updates and restarts Incus, then the members roll (6.2). | An update check applies application updates at once. Only the OS waits for the reboot. |
+| A plan has gates and steps. | It also has waits, postconditions and notes, and hooks can constrain the order among members (5.6). | The update needs a condition to hold again before each reboot, and LINSTOR decides which member reboots when. |
+| Storage pools are in the platform layer. | A member's local pools come with its join, so they are in `clustered`. `platform` holds LINSTOR, OVN and your infrastructure code (6.3). | Incus asks a joining member for its value of every pool's member-specific keys, so the pools exist before the joins. |
+| A node is ready when its journal says `System is ready` (A.7). | Ready is `system_is_ready` on its IncusOS API, reached by one of three routes (5.4, 6.2). | Real nodes have no agent to read a journal through. incus-osd has no network listener of its own, so the API comes through Incus or the fallback listener. |
+| A whole-cluster stop is the engine's (A.8). | It is the cluster module's `poweroff` and `poweron`, which `virga env stop` and `start` run (6.3). | One procedure for real and virtual clusters, exercised by every layer build. |

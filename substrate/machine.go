@@ -1,0 +1,328 @@
+package substrate
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+)
+
+// MachineSpec describes a node's virtual machine.
+type MachineSpec struct {
+	Name       string
+	CPU        int
+	Memory     string
+	SecureBoot bool
+	Pool       string
+	RootSize   string
+	Bridge     string
+	MAC        string
+	Drives     []DriveSpec
+}
+
+// DriveSpec is a data drive: a block volume attached as a disk named after the drive.
+type DriveSpec struct{ Name, Size string }
+
+// Machine is a virtual machine in a project.
+type Machine struct {
+	project *Project
+	name    string
+}
+
+// CreateMachine creates a stopped, empty virtual machine and a block volume for each of its drives.
+func (p *Project) CreateMachine(s MachineSpec) (*Machine, error) {
+	devices := map[string]map[string]string{
+		"root": {"type": "disk", "path": "/", "pool": s.Pool, "size": s.RootSize, "io.bus": "virtio-scsi"},
+		"vtpm": {"type": "tpm"},
+		"eth0": {"type": "nic", "network": s.Bridge, "hwaddr": s.MAC},
+	}
+
+	for _, d := range s.Drives {
+		volume := driveVolume(s.Name, d.Name)
+
+		err := p.server.CreateStoragePoolVolume(s.Pool, api.StorageVolumesPost{
+			Name:             volume,
+			Type:             "custom",
+			ContentType:      "block",
+			StorageVolumePut: api.StorageVolumePut{Config: map[string]string{"size": d.Size}},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("creating volume %s: %w", volume, err)
+		}
+
+		devices[d.Name] = map[string]string{"type": "disk", "pool": s.Pool, "source": volume, "io.bus": "virtio-scsi"}
+	}
+
+	op, err := p.server.CreateInstance(api.InstancesPost{
+		Name:   s.Name,
+		Type:   api.InstanceTypeVM,
+		Source: api.InstanceSource{Type: "none"},
+		InstancePut: api.InstancePut{
+			Config: map[string]string{
+				"limits.cpu":          strconv.Itoa(s.CPU),
+				"limits.memory":       s.Memory,
+				"security.secureboot": strconv.FormatBool(s.SecureBoot),
+				"systemd.credential.fully-enable-incus-agent": "true",
+			},
+			Devices: devices,
+		},
+	})
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("creating machine %s: %w", s.Name, err)
+	}
+
+	return p.Machine(s.Name), nil
+}
+
+// Machine is the project's machine of that name.
+func (p *Project) Machine(name string) *Machine {
+	return &Machine{project: p, name: name}
+}
+
+// driveVolume names a drive's block volume.
+func driveVolume(machine, drive string) string {
+	return machine + "-" + drive
+}
+
+// Name is the machine's name.
+func (m *Machine) Name() string {
+	return m.name
+}
+
+// AttachISO attaches an ISO volume as the device. A bootPriority of 0 leaves boot.priority unset.
+func (m *Machine) AttachISO(device, pool, volume string, bootPriority int) error {
+	d := map[string]string{"type": "disk", "pool": pool, "source": volume}
+	if bootPriority > 0 {
+		d["boot.priority"] = strconv.Itoa(bootPriority)
+	}
+
+	return m.update(func(put *api.InstancePut) { put.Devices[device] = d })
+}
+
+// Detach removes a device.
+func (m *Machine) Detach(device string) error {
+	return m.update(func(put *api.InstancePut) { delete(put.Devices, device) })
+}
+
+func (m *Machine) update(change func(*api.InstancePut)) error {
+	inst, etag, err := m.project.server.GetInstance(m.name)
+	if err != nil {
+		return fmt.Errorf("machine %s: %w", m.name, err)
+	}
+
+	put := inst.Writable()
+	change(&put)
+
+	return m.wait(m.project.server.UpdateInstance(m.name, put, etag))
+}
+
+// Start starts the machine.
+func (m *Machine) Start() error {
+	return m.wait(m.project.server.UpdateInstanceState(m.name, api.InstanceStatePut{Action: "start", Timeout: -1}, ""))
+}
+
+// Stop shuts the machine down within grace, then stops it by force. A stopped machine is fine.
+func (m *Machine) Stop(grace time.Duration) error {
+	seconds := int(grace.Seconds())
+	if seconds > 0 && m.project.stop(m.name, false, seconds) == nil {
+		return nil
+	}
+
+	return m.project.stop(m.name, true, -1)
+}
+
+// Running tells whether the machine runs.
+func (m *Machine) Running() (bool, error) {
+	state, err := m.state()
+	if err != nil {
+		return false, err
+	}
+
+	return state.StatusCode == api.Running, nil
+}
+
+// Snapshot snapshots the stopped machine and each of its drive volumes under one name.
+func (m *Machine) Snapshot(name string) error {
+	volumes, err := m.stoppedDrives()
+	if err != nil {
+		return err
+	}
+
+	err = m.wait(m.project.server.CreateInstanceSnapshot(m.name, api.InstanceSnapshotsPost{Name: name}))
+	if err != nil {
+		return fmt.Errorf("snapshot %s: %w", name, err)
+	}
+
+	for _, v := range volumes {
+		err := m.wait(m.project.server.CreateStoragePoolVolumeSnapshot(v.pool, "custom", v.name, api.StorageVolumeSnapshotsPost{Name: name}))
+		if err != nil {
+			return fmt.Errorf("snapshot %s of volume %s: %w", name, v.name, err)
+		}
+	}
+
+	return nil
+}
+
+// Restore brings the stopped machine and each of its drive volumes back to a snapshot, without recreating the machine.
+func (m *Machine) Restore(name string) error {
+	_, err := m.stoppedDrives()
+	if err != nil {
+		return err
+	}
+
+	err = m.wait(m.project.server.UpdateInstance(m.name, api.InstancePut{Restore: name}, ""))
+	if err != nil {
+		return fmt.Errorf("restoring snapshot %s: %w", name, err)
+	}
+
+	volumes, err := m.drives()
+	if err != nil {
+		return err
+	}
+
+	for _, v := range volumes {
+		vol, etag, err := m.project.server.GetStoragePoolVolume(v.pool, "custom", v.name)
+		if err != nil {
+			return fmt.Errorf("volume %s: %w", v.name, err)
+		}
+
+		put := vol.Writable()
+		put.Restore = name
+
+		err = m.project.server.UpdateStoragePoolVolume(v.pool, "custom", v.name, put, etag)
+		if err != nil {
+			return fmt.Errorf("restoring snapshot %s of volume %s: %w", name, v.name, err)
+		}
+	}
+
+	return nil
+}
+
+type volumeRef struct{ pool, name string }
+
+// drives are the machine's drive volumes, the disks whose source is named after the machine and the device.
+func (m *Machine) drives() ([]volumeRef, error) {
+	inst, _, err := m.project.server.GetInstance(m.name)
+	if err != nil {
+		return nil, fmt.Errorf("machine %s: %w", m.name, err)
+	}
+
+	var volumes []volumeRef
+
+	for device, d := range inst.Devices {
+		if d["type"] == "disk" && d["source"] == driveVolume(m.name, device) {
+			volumes = append(volumes, volumeRef{pool: d["pool"], name: d["source"]})
+		}
+	}
+
+	return volumes, nil
+}
+
+func (m *Machine) stoppedDrives() ([]volumeRef, error) {
+	running, err := m.Running()
+	if err != nil {
+		return nil, err
+	}
+
+	if running {
+		return nil, fmt.Errorf("machine %s runs, stop it first", m.name)
+	}
+
+	return m.drives()
+}
+
+// ConsoleLog is what the machine has written to its console.
+func (m *Machine) ConsoleLog() (string, error) {
+	log, err := m.project.server.GetInstanceConsoleLog(m.name, &incus.InstanceConsoleLogArgs{})
+	if err != nil {
+		return "", fmt.Errorf("console log of %s: %w", m.name, err)
+	}
+
+	defer log.Close()
+
+	data, err := io.ReadAll(log)
+	if err != nil {
+		return "", fmt.Errorf("console log of %s: %w", m.name, err)
+	}
+
+	return string(data), nil
+}
+
+// AgentReady tells whether the machine's agent answers, which it does once it reports a process count.
+func (m *Machine) AgentReady() (bool, error) {
+	state, err := m.state()
+	if err != nil {
+		return false, err
+	}
+
+	return state.StatusCode == api.Running && state.Processes >= 0, nil
+}
+
+// Exec runs a command through the agent and returns its standard output. A non-zero exit is an error with its stderr.
+func (m *Machine) Exec(ctx context.Context, argv ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+
+	done := make(chan bool)
+
+	op, err := m.project.server.ExecInstance(m.name, api.InstanceExecPost{Command: argv, WaitForWS: true}, &incus.InstanceExecArgs{
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+		DataDone: done,
+	})
+	if err != nil {
+		return "", fmt.Errorf("%s: exec %s: %w", m.name, argv[0], err)
+	}
+
+	err = op.WaitContext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%s: exec %s: %w", m.name, argv[0], err)
+	}
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+
+	code, ok := op.Get().Metadata["return"].(float64)
+	if !ok {
+		return "", fmt.Errorf("%s: exec %s: no exit code", m.name, argv[0])
+	}
+
+	if code != 0 {
+		return stdout.String(), fmt.Errorf("%s: %s exited with %d: %s", m.name, strings.Join(argv, " "), int(code), strings.TrimSpace(stderr.String()))
+	}
+
+	return stdout.String(), nil
+}
+
+func (m *Machine) state() (*api.InstanceState, error) {
+	state, _, err := m.project.server.GetInstanceState(m.name)
+	if err != nil {
+		return nil, fmt.Errorf("machine %s: %w", m.name, err)
+	}
+
+	return state, nil
+}
+
+func (m *Machine) wait(op incus.Operation, err error) error {
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		return fmt.Errorf("machine %s: %w", m.name, err)
+	}
+
+	return nil
+}

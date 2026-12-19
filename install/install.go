@@ -1,0 +1,462 @@
+package install
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/seed"
+	"hosaka.cc/virga/substrate"
+)
+
+const (
+	secureBootMarker = "Unable to determine SecureBoot state"
+	installedMarker  = "IncusOS was successfully installed"
+	fallbackListen   = ":8445"
+)
+
+// Unexported variables so the unit tests can shorten them.
+var (
+	agentDeadline   = 5 * time.Minute
+	installDeadline = 20 * time.Minute
+	readyDeadline   = 15 * time.Minute
+	stopGrace       = 120 * time.Second
+	pollInterval    = 5 * time.Second
+	readyInterval   = 10 * time.Second
+)
+
+var (
+	// ErrSecureBoot means the machine's firmware reports no Secure Boot state.
+	ErrSecureBoot = errors.New("the firmware reports no Secure Boot state with security.secureboot=false")
+
+	// ErrPin means an application isn't at the release the node is pinned to.
+	ErrPin = errors.New("an application isn't at the pinned release")
+
+	errDeadline = errors.New("deadline")
+)
+
+// Options are what an install needs besides the environment.
+type Options struct {
+	Store *release.Store
+
+	// Log gets one line per node and step. nil discards.
+	Log io.Writer
+}
+
+// Status is one read of a node's IncusOS API.
+type Status struct {
+	// Version is the running release, os_version.
+	Version string
+
+	Ready bool
+
+	// Applications maps each application to its version.
+	Applications map[string]string
+
+	FallbackAddress string
+	FallbackActive  bool
+}
+
+// machine is what steps 3 and 4 need of a machine.
+type machine interface {
+	Name() string
+	AgentReady() (bool, error)
+	ConsoleLog() (string, error)
+	Running() (bool, error)
+	Exec(ctx context.Context, argv ...string) (string, error)
+}
+
+// Nodes installs the environment's release on every node of its topology, in parallel. One failure cancels the rest.
+func Nodes(ctx context.Context, e *env.Env, o Options) error {
+	_, err := o.Store.Ensure(ctx, e.Release)
+	if err != nil {
+		return err
+	}
+
+	iso, err := importImage(ctx, e, o.Store)
+	if err != nil {
+		return err
+	}
+
+	mirror, err := release.StartMirror(ctx, o.Store, e.Release, e.Gateway().String())
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = mirror.Close() }()
+
+	log := &logger{w: o.Log}
+	g, gctx := errgroup.WithContext(ctx)
+
+	for _, n := range e.Topology.Nodes {
+		g.Go(func() error {
+			return installNode(gctx, e, n.Name, iso, mirror.URL(), log)
+		})
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- g.Wait() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// importImage imports the release's install ISO into the environment once, shared by every node.
+func importImage(ctx context.Context, e *env.Env, store *release.Store) (string, error) {
+	volume := "incusos-" + e.Release
+
+	has, err := e.Project.HasVolume(e.Settings.Pool, volume)
+	if err != nil || has {
+		return volume, err
+	}
+
+	path, err := store.ISO(ctx, e.Release)
+	if err != nil {
+		return "", err
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+
+	defer f.Close()
+
+	return volume, e.Project.ImportISO(e.Settings.Pool, volume, f)
+}
+
+func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, log *logger) error {
+	m := e.Machine(node)
+	seedVolume := "seed-" + node
+
+	log.step(node, 1, "restoring the empty snapshot")
+
+	err := m.Stop(0)
+	if err != nil {
+		return err
+	}
+
+	err = m.Restore(env.EmptySnapshot)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 2, "attaching the install and seed images and starting")
+
+	err = attachMedia(e, m, node, iso, seedVolume, mirrorURL)
+	if err != nil {
+		return err
+	}
+
+	err = m.Start()
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 3, "waiting for the agent")
+
+	err = waitAgent(ctx, m)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 4, "waiting for the install")
+
+	err = waitInstalled(ctx, m)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 5, "detaching the images and starting from disk")
+
+	err = firstBoot(ctx, e, m, seedVolume)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 6, "waiting until the node is ready")
+
+	err = Ready(ctx, e, node)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 7, "checking the applications against the pin")
+
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
+	if err != nil {
+		return err
+	}
+
+	err = checkPin(ctx, a, node, e.Release)
+	if err != nil {
+		return err
+	}
+
+	log.step(node, 8, "fixing the fallback listener's port")
+
+	err = a.fixFallbackPort(ctx, fallbackListen)
+	if err != nil {
+		return fmt.Errorf("%s: %w", node, err)
+	}
+
+	log.step(node, 8, "installed")
+
+	return nil
+}
+
+func attachMedia(e *env.Env, m *substrate.Machine, node, iso, seedVolume, mirrorURL string) error {
+	files, err := seed.Files(seed.Node{
+		Name:              node,
+		Domain:            e.Topology.Domain,
+		Timezone:          e.Topology.Timezone,
+		MAC:               e.MAC(node),
+		Address:           e.NodeAddress(node),
+		Gateway:           e.Gateway(),
+		ClientCertificate: string(e.ClientCertificate),
+		MirrorURL:         mirrorURL,
+		Applications:      []string{"incus"},
+	})
+	if err != nil {
+		return fmt.Errorf("%s: seeds: %w", node, err)
+	}
+
+	var img bytes.Buffer
+
+	err = seed.Image(&img, files)
+	if err != nil {
+		return fmt.Errorf("%s: seed image: %w", node, err)
+	}
+
+	pool := e.Settings.Pool
+
+	// A seed volume left by an earlier attempt is replaced.
+	err = e.Project.DeleteVolume(pool, seedVolume)
+	if err != nil {
+		return err
+	}
+
+	err = e.Project.ImportISO(pool, seedVolume, &img)
+	if err != nil {
+		return err
+	}
+
+	err = m.AttachISO("install", pool, iso, 10)
+	if err != nil {
+		return err
+	}
+
+	return m.AttachISO("seed", pool, seedVolume, 0)
+}
+
+func firstBoot(ctx context.Context, e *env.Env, m *substrate.Machine, seedVolume string) error {
+	err := ctx.Err()
+	if err != nil {
+		return err
+	}
+
+	err = m.Stop(stopGrace)
+	if err != nil {
+		return err
+	}
+
+	for _, device := range []string{"install", "seed"} {
+		err := m.Detach(device)
+		if err != nil {
+			return err
+		}
+	}
+
+	err = e.Project.DeleteVolume(e.Settings.Pool, seedVolume)
+	if err != nil {
+		return err
+	}
+
+	return m.Start()
+}
+
+func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {
+	apps, err := a.applications(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", node, err)
+	}
+
+	for app, v := range apps {
+		if v != version {
+			return fmt.Errorf("%s: %w: %s is at %s, the node is pinned to %s. Upstream may have changed the fallback the pin rests on, see SPEC.md 5.3", node, ErrPin, app, v, version)
+		}
+	}
+
+	return nil
+}
+
+// Ready waits until a node answers on its IncusOS API and reports system_is_ready, step 6 of an install.
+func Ready(ctx context.Context, e *env.Env, node string) error {
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
+	if err != nil {
+		return err
+	}
+
+	var last error
+
+	err = poll(ctx, readyInterval, readyDeadline, func(ctx context.Context) (bool, error) {
+		_, ready, err := a.system(ctx)
+		last = err
+
+		return ready, nil
+	})
+	if errors.Is(err, errDeadline) {
+		journal, _ := e.Machine(node).Exec(ctx, journalCommand...)
+
+		return fmt.Errorf("%s: not ready within %s, the last answer: %v. The incus-osd journal's last lines:\n%s", node, readyDeadline, last, lastLines(journal, 20))
+	}
+
+	return err
+}
+
+// NodeStatus is one read of a node's IncusOS API.
+func NodeStatus(ctx context.Context, e *env.Env, node string) (Status, error) {
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
+	if err != nil {
+		return Status{}, err
+	}
+
+	var st Status
+
+	st.Version, st.Ready, err = a.system(ctx)
+	if err != nil {
+		return Status{}, fmt.Errorf("%s: %w", node, err)
+	}
+
+	st.Applications, err = a.applications(ctx)
+	if err != nil {
+		return Status{}, fmt.Errorf("%s: %w", node, err)
+	}
+
+	f, err := a.fallback(ctx)
+	if err != nil {
+		return Status{}, fmt.Errorf("%s: %w", node, err)
+	}
+
+	st.FallbackAddress, st.FallbackActive = f.Config.ListenAddress, f.State.Active
+
+	return st, nil
+}
+
+var journalCommand = []string{"journalctl", "-b", "-u", "incus-osd", "-o", "cat"}
+
+// waitAgent waits for the agent, step 3, and fails at once when the console shows the firmware has no Secure Boot state.
+func waitAgent(ctx context.Context, m machine) error {
+	var console string
+
+	err := poll(ctx, pollInterval, agentDeadline, func(context.Context) (bool, error) {
+		log, err := m.ConsoleLog()
+		if err == nil {
+			console = log
+		}
+
+		if strings.Contains(console, secureBootMarker) {
+			return false, fmt.Errorf("%s: %w. Create the environment with VIRGA_SECUREBOOT=true (--secureboot), see SPEC.md 5.2", m.Name(), ErrSecureBoot)
+		}
+
+		return m.AgentReady()
+	})
+	if errors.Is(err, errDeadline) {
+		return fmt.Errorf("%s: the agent didn't come up within %s. The console's last lines:\n%s", m.Name(), agentDeadline, lastLines(console, 40))
+	}
+
+	return err
+}
+
+// waitInstalled waits for the installer to report success in the incus-osd journal, step 4.
+func waitInstalled(ctx context.Context, m machine) error {
+	var journal string
+
+	err := poll(ctx, pollInterval, installDeadline, func(ctx context.Context) (bool, error) {
+		running, err := m.Running()
+		if err != nil {
+			return false, err
+		}
+
+		if !running {
+			return false, fmt.Errorf("%s stopped before IncusOS was installed. The incus-osd journal's last lines:\n%s", m.Name(), lastLines(journal, 20))
+		}
+
+		out, err := m.Exec(ctx, journalCommand...)
+		if err != nil {
+			return false, nil
+		}
+
+		journal = out
+
+		return strings.Contains(out, installedMarker), nil
+	})
+	if errors.Is(err, errDeadline) {
+		return fmt.Errorf("%s: IncusOS wasn't installed within %s. The incus-osd journal's last lines:\n%s", m.Name(), installDeadline, lastLines(journal, 20))
+	}
+
+	return err
+}
+
+// poll calls check every interval until it is done or fails. It returns errDeadline after deadline and the cause when ctx ends.
+func poll(ctx context.Context, interval, deadline time.Duration, check func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, deadline, errDeadline)
+	defer cancel()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		done, err := check(ctx)
+		if err != nil || done {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-ticker.C:
+		}
+	}
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// logger writes one line per node and step from many goroutines.
+type logger struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *logger) step(node string, step int, what string) {
+	if l.w == nil {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	_, _ = fmt.Fprintf(l.w, "%s: step %d, %s\n", node, step, what)
+}
