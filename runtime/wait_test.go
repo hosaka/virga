@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -340,7 +338,7 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	c := model.New()
 	c.Nodes["node-1"] = model.Node{Address: "10.171.4.11:8443"}
 
-	diagnose := func(answered, ready bool) (*machine, string, string) {
+	diagnose := func(answered, ready bool) (*machine, string) {
 		m := &machine{ready: ready, console: "boot line\nlast line\n"}
 
 		r, out := start(t, runtime.Options{
@@ -350,31 +348,26 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 
 		r.Diagnose(t.Context(), c)
 
-		log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
-		if err != nil {
-			t.Fatalf("the log: %v", err)
-		}
-
-		return m, out.String(), string(log)
+		return m, out.String()
 	}
 
-	m, out, _ := diagnose(false, false)
+	m, out := diagnose(false, false)
 	if !strings.Contains(out, "console:") || !strings.Contains(out, "last line") || len(m.commands) != 0 {
 		t.Fatalf("with the agent down the diagnosis is\n%s\nand ran %v, want the console and no command", out, m.commands)
 	}
 
-	m, out, log := diagnose(false, true)
+	m, out = diagnose(false, true)
 	for _, want := range []string{"incus-osd journal, through the agent:", "entry of incus-osd", "incus journal, through the agent:", "entry of incus", "console:"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("with the agent up the diagnosis is\n%s\nwant %q in it", out, want)
 		}
 	}
 
-	if !strings.Contains(log, "journalctl -b -u incus-osd -n 20 -o cat") || len(m.commands) != 2 {
-		t.Fatalf("with the agent up the diagnosis ran %v and the log is\n%s\nwant both journals and the commands in the log", m.commands, log)
+	if len(m.commands) != 2 || strings.Join(m.commands[0], " ") != "journalctl -b -u incus-osd -n 20 -o cat" {
+		t.Fatalf("with the agent up the diagnosis ran %v, want both journals", m.commands)
 	}
 
-	m, out, _ = diagnose(true, true)
+	m, out = diagnose(true, true)
 	if m.consoleReads != 0 || len(m.commands) != 0 || m.agentQuestions != 0 || !strings.Contains(out, "doesn't answer") {
 		t.Fatalf("with the node answering the diagnosis is\n%s\nand read the console %d times and ran %v, want only the module's lines", out, m.consoleReads, m.commands)
 	}

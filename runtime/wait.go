@@ -160,7 +160,7 @@ func (r *Run) remedy(ctx context.Context, w plan.Wait) error {
 
 		return fmt.Errorf("wait %s: remedy %s: %w", w.Name, w.Remedy.Name, err)
 	case err != nil:
-		r.logLines(fmt.Sprintf("wait %s: remedy %s: %v", w.Name, w.Remedy.Name, err))
+		r.Log(fmt.Sprintf("wait %s: remedy %s: %v", w.Name, w.Remedy.Name, err))
 	}
 
 	return nil
@@ -234,11 +234,11 @@ func (r *Run) diagnoseNode(ctx context.Context, c *model.Cluster, node string) [
 		return lines
 	}
 
-	return append(lines, r.fromMachine(ctx, node, r.machine(node))...)
+	return append(lines, fromMachine(ctx, r.machine(node))...)
 }
 
 // fromMachine is the node's journals through its agent when it answers, then the tail of its console log.
-func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string {
+func fromMachine(ctx context.Context, m Machine) []string {
 	var lines []string
 
 	ready, err := m.AgentReady()
@@ -251,7 +251,7 @@ func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string 
 	default:
 		for _, unit := range []string{"incus-osd", "incus"} {
 			lines = append(lines, unit+" journal, through the agent:")
-			lines = append(lines, indent(textLines(r.agent(ctx, node, m, "journalctl", "-b", "-u", unit, "-n", journalEntries, "-o", "cat")))...)
+			lines = append(lines, indent(textLines(agent(ctx, m, "journalctl", "-b", "-u", unit, "-n", journalEntries, "-o", "cat")))...)
 		}
 	}
 
@@ -265,17 +265,9 @@ func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string 
 	return append(lines, indent(lastLines(console, consoleLines))...)
 }
 
-// agent runs argv through the machine's agent and logs it with its full output. An error is the output.
-func (r *Run) agent(ctx context.Context, node string, m Machine, argv ...string) string {
+// agent runs argv through the machine's agent. An error is the output.
+func agent(ctx context.Context, m Machine, argv ...string) string {
 	out, err := m.Exec(ctx, argv...)
-
-	head := fmt.Sprintf("agent %s: %s", node, strings.Join(argv, " "))
-	if err != nil {
-		head += ": " + err.Error()
-	}
-
-	r.logLines(append([]string{head}, indent(textLines(out))...)...)
-
 	if err != nil {
 		return err.Error()
 	}

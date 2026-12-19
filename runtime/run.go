@@ -94,7 +94,7 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
-// Start makes the run's directory, opens its log and sets the target's Wrap to the request log.
+// Start makes the run's directory, opens its log and sets the target's Wrap to its Transport.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
 	if err != nil {
@@ -134,7 +134,7 @@ func Start(o Options) (*Run, error) {
 	}
 
 	if r.target != nil {
-		r.target.Wrap = func(next http.RoundTripper) http.RoundTripper { return logged{next: next, r: r} }
+		r.target.Wrap = r.Transport
 	}
 
 	return r, nil
@@ -271,8 +271,8 @@ func write(w io.Writer, asJSON bool, e Event, text string) {
 	_, _ = fmt.Fprintln(w, text)
 }
 
-// logLines writes lines to the log with one time, each line of them on its own.
-func (r *Run) logLines(lines ...string) {
+// Log writes lines to the run's log with one time, each line of them on its own.
+func (r *Run) Log(lines ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -286,6 +286,11 @@ func (r *Run) writeLog(t time.Time, text string) {
 	for line := range strings.Lines(text) {
 		_, _ = fmt.Fprintf(r.log, "%s %s\n", stamp, strings.TrimSuffix(line, "\n"))
 	}
+}
+
+// Transport is next with each request in the run's log: its method, URL, status or error, and duration, never a body.
+func (r *Run) Transport(next http.RoundTripper) http.RoundTripper {
+	return logged{next: next, r: r}
 }
 
 // logged is a transport that logs each request's method, URL, status or error, and duration, and never a body.
@@ -305,7 +310,7 @@ func (l logged) RoundTrip(req *http.Request) (*http.Response, error) {
 		outcome = strconv.Itoa(resp.StatusCode)
 	}
 
-	l.r.logLines(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
+	l.r.Log(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
 
 	return resp, err
 }

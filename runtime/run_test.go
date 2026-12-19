@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,4 +189,40 @@ func hasRequest(log, method, url, status string) bool {
 	}
 
 	return false
+}
+
+func TestRunTransportAndLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(srv.Close)
+
+	r, _ := start(t, runtime.Options{})
+	client := &http.Client{Transport: r.Transport(http.DefaultTransport)}
+
+	resp, err := client.Get(srv.URL + "/1.0/instances")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	r.Log("agent node-1: uname", "  Linux")
+
+	data, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+	if err != nil {
+		t.Fatalf("the log: %v", err)
+	}
+
+	log := string(data)
+	if !hasRequest(log, "GET", srv.URL+"/1.0/instances", "418") {
+		t.Fatalf("the log is\n%s\nwant the line of GET %s/1.0/instances with 418 and its duration", log, srv.URL)
+	}
+
+	written := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+	stamp, _, _ := strings.Cut(written[len(written)-2], " ")
+
+	if !strings.HasSuffix(log, "\n"+stamp+" agent node-1: uname\n"+stamp+"   Linux\n") {
+		t.Fatalf("the log is\n%s\nwant the lines agent node-1: uname and   Linux with one time", log)
+	}
 }

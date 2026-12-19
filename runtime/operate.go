@@ -462,7 +462,7 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 
 	// The answer may be lost, and Done tells whether the change took effect.
 	if err != nil {
-		o.r.logLines(fmt.Sprintf("step %s: %v, Done decides within %s", s.Name, err, deadline))
+		o.r.Log(fmt.Sprintf("step %s: %v, Done decides within %s", s.Name, err, deadline))
 	}
 
 	report := o.took(ctx, s.Done, deadline)
