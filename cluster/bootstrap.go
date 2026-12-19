@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -16,6 +17,9 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 )
+
+// formDeadline is how long the founder's operation may take to form the cluster, and the form step's Done after it.
+const formDeadline = time.Minute
 
 // BootstrapArgs are the arguments of virga cluster bootstrap.
 type BootstrapArgs struct {
@@ -135,9 +139,10 @@ func formStep(c *model.Cluster, founder string) plan.Step {
 				return answered(o, err)
 			}
 
-			return wait(ctx, o, plan.DefaultStepDeadline)
+			return wait(ctx, o, formDeadline)
 		},
-		Done: isMember(founder),
+		Done:     isMember(founder),
+		Deadline: formDeadline,
 	}
 }
 

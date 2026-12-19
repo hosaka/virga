@@ -256,8 +256,8 @@ func TestJoin(t *testing.T) {
 		err := step.Do(t.Context(), a)
 		requireFails(t, err, tc.want)
 
-		if plan.IsFinal(err) != tc.final || strings.Contains(err.Error(), secret) {
-			t.Fatalf("Do = %v, final %t, want final %t and no secret in it", err, plan.IsFinal(err), tc.final)
+		if plan.IsFinal(err) != tc.final || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), given) {
+			t.Fatalf("Do = %v, final %t, want final %t and neither the secret nor the token in it", err, plan.IsFinal(err), tc.final)
 		}
 	}
 }
