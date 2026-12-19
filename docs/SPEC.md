@@ -1513,7 +1513,7 @@ Phases 1 and 2 are built. Each roadmap phase updates this section when its proof
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
 | install | | yes, 2026-12-19, releases 202612151427 and 202612070351 | |
-| status | yes, 2026-12-19 | yes, 2026-12-19, release 202612151427 | |
+| status | yes, 2026-12-19 | yes, 2026-12-19, release 202612151427 | yes, 2026-12-19 |
 | bootstrap, join | | | |
 | poweroff, poweron | | | |
 | remove | | | |
@@ -1521,11 +1521,11 @@ Phases 1 and 2 are built. Each roadmap phase updates this section when its proof
 
 ### 11.1 Checked on real hardware
 
-Nothing yet.
+- **`virga status --cluster`,** 2026-12-19, at `e9eb67c`. Incus 7.8 on every member, its application at release 202612182214. IncusOS 202612151427 on three members and 202612182214 on the fourth. The run's log held 62 requests, all of them `GET`. `incusos.diagnosable` found every member's fallback listener on a random port, and passed once the operator's configuration gave each listener a `listen_address`.
 
 ### 11.2 Still not checked on real hardware
 
-Everything.
+Everything else.
 
 ## 12. Limitations
 
@@ -1577,7 +1577,7 @@ The schema check and the lock on an environment came with phase 2.
 **Proven by:**
 - `virga status` on a virtual node, in every format. `TestCLI`, its `status` step.
 - A wait that times out prints the diagnosis. Once with the node's machine paused, where the console log is all that's left, `TestCLI`'s `paused` step. Once with Incus stopped on a node whose fallback listener was made active first, where the journals come over the listener, its `fallback` step. Both ran on release 202612151427, with Incus 7.7. A deadline that cuts the first observation short still diagnoses every node, `TestWaitDiagnosesTheKnownNodes`.
-- `virga status --cluster <remote>` on the real cluster. It reads and changes nothing, and it is the first entry of section 11.1. `TestStatusOnlyReads` and `TestObserveOnlyReads` show on fakes that it sends `GET` requests alone. The read of the real cluster is still to run, with the binary built from main once this phase is merged.
+- `virga status --cluster <remote>` on the real cluster. It reads and changes nothing, and it is the first entry of section 11.1. `TestStatusOnlyReads` and `TestObserveOnlyReads` show on fakes that it sends `GET` requests alone.
 - Checks unit-tested against recorded models, `TestChecksOnRecordedModels` in `incusos` and `cluster`, on the three models in `test/models`.
 - The lock and the schema check, `TestEnvLock`, `TestEnvLockRace` and `TestEnvSchema`.
 
@@ -1585,7 +1585,7 @@ The real cluster is read for status only. The recorded models committed to the r
 
 ### Phase 3: operations and bootstrap
 
-**Delivers:** plans, the runtime, operation records and resuming. Operation specs and their path to the CLI, with `--dry-run`, `--yes` and the exit codes. Hooks and the order among modules. Parallel installs. `virga cluster bootstrap` and `join` with the incusos module's storage part. A wait's remedy, `virga <module> <check>` and what a module keeps.
+**Delivers:** plans, the runtime, operation records and resuming. Operation specs and their path to the CLI, with `--dry-run`, `--yes` and the exit codes. Hooks and the order among modules. Parallel installs. `virga cluster bootstrap` and `join` with the incusos module's storage part. A wait's remedy, `virga <module> <check>` and what a module keeps. When no observation finished, the cluster module's diagnosis of a wait behind `--cluster` names each member by its member name. The run's log holds the requests the `virga env` commands send to the `virga` host, the commands run through the Incus agent, and the console reads, as section 7.4 says.
 
 **Proven by:**
 - Three nodes install in parallel and bootstrap forms the reference cluster with its `data` pool.
@@ -1610,7 +1610,7 @@ The real cluster is read for status only. The recorded models committed to the r
 
 ### Phase 5: lose a node
 
-**Delivers:** the `Kill`, `Start` and `Reinstall` faults. `virga cluster remove`. The probe. The rest of the harness, bindings, and the external command contract. `virga env reinstall`, `continue` and `shell`.
+**Delivers:** the `Kill`, `Start` and `Reinstall` faults. `virga cluster remove`. The probe. The rest of the harness, bindings, and the external command contract. `virga env reinstall`, `continue` and `shell`. The core observer reaches a cluster without first waiting out a dial to each member that is down.
 
 **Proven by:** one scenario.
 - A probe's marker is on a member that survives.
