@@ -14,6 +14,7 @@ import (
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
@@ -88,6 +89,11 @@ func lab(t *testing.T) []*fake.Node {
 	nodes := fake.NewCluster(t, 3)
 	cert := clientConfig(t, "remotes:\n  lab:\n    addr: "+nodes[0].URL()+"\n", map[string]string{"lab": nodes[0].Certificate()})
 
+	fingerprint, err := incustls.CertFingerprintStr(nodes[0].Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
 	members := []api.ClusterMember{
 		{ServerName: "node-1", URL: nodes[0].URL(), Status: "Online", Message: "Fully operational"},
 		{ServerName: "node-2", URL: nodes[1].URL(), Status: "Online", Message: "Fully operational"},
@@ -105,6 +111,7 @@ func lab(t *testing.T) []*fake.Node {
 		s.Environment.ServerClustered = true
 		s.Environment.ServerName = fmt.Sprintf("node-%d", i+1)
 		s.Environment.ServerVersion = "7.8"
+		s.Environment.CertificateFingerprint = fingerprint
 
 		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
