@@ -4,10 +4,12 @@ package system
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -193,8 +195,8 @@ func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
 	}
 
 	_, err = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
-	if err == nil {
-		t.Fatalf("a second Create of %s succeeded", n)
+	if !errors.Is(err, env.ErrExists) || !strings.Contains(err.Error(), "virga env delete "+n) {
+		t.Fatalf("a second Create of %s = %v, want ErrExists naming virga env delete", n, err)
 	}
 
 	_, err = env.Open(h, n)
