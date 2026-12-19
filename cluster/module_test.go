@@ -241,6 +241,13 @@ func TestPartRoundTrips(t *testing.T) {
 	if err != nil || !bytes.Equal(first, second) {
 		t.Fatalf("the decoded part marshals to\n%s, %v\nwant\n%s", second, err, first)
 	}
+
+	doc := `{"core":{"nodes":{},"members":{}},"cluster":{"nodes":{},"colour":"red"}}`
+
+	_, err = model.Decode([]byte(doc), module.Codec([]module.Module{cluster.Module{}}))
+	if err == nil || !strings.Contains(err.Error(), "module cluster") || !strings.Contains(err.Error(), "colour") {
+		t.Fatalf("Decode() of a part with a field the binary doesn't know = %v, want an error naming the part and the field", err)
+	}
 }
 
 func TestDiagnose(t *testing.T) {
