@@ -1,7 +1,6 @@
 package incusos
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -42,7 +41,7 @@ var Trusted model.Check = func(c *model.Cluster) error {
 	return eachNode(c, trusted)
 }
 
-// eachNode joins what check says of each node, by name.
+// eachNode joins what check says of each node on one line, by name.
 func eachNode(c *model.Cluster, check func(s *State, name string, n Node) error) error {
 	s := From(c)
 
@@ -52,7 +51,7 @@ func eachNode(c *model.Cluster, check func(s *State, name string, n Node) error)
 		errs = append(errs, check(s, name, s.Nodes[name]))
 	}
 
-	return errors.Join(errs...)
+	return join(errs...)
 }
 
 func unanswered(name string, n Node) error {

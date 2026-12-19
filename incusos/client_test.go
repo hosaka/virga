@@ -2,9 +2,11 @@ package incusos_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -146,6 +148,10 @@ func TestNoRoute(t *testing.T) {
 	_, err := getRoot(t, c)
 	if err == nil || !strings.Contains(err.Error(), "direct") || !strings.Contains(err.Error(), "fallback") || c.Route() != "" {
 		t.Fatalf("Get = %v by the %q route, want no route and the reason of each", err, c.Route())
+	}
+
+	if strings.Contains(err.Error(), "\n") || !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("Get = %q, want the reasons on one line and the refusal among its causes", err)
 	}
 }
 

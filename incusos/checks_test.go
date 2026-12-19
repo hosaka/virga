@@ -48,6 +48,16 @@ func TestReady(t *testing.T) {
 
 	requireFails(t, incusos.Ready(edited(c, func(_ *incusos.State, n *incusos.Node) { n.Ready = false })), "node-1 isn't ready yet")
 	requireFails(t, incusos.Ready(edited(c, unread)), "node-1 doesn't answer: connection refused")
+
+	err = incusos.Ready(edited(c, func(s *incusos.State, n *incusos.Node) {
+		n.Ready = false
+		s.Nodes["node-2"] = incusos.Node{Unread: "connection refused"}
+	}))
+
+	want := "node-1 isn't ready yet, node-2 doesn't answer: connection refused"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Ready with two nodes failing = %v, want %q", err, want)
+	}
 }
 
 func TestNodeReady(t *testing.T) {

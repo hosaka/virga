@@ -121,7 +121,7 @@ func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out an
 		reasons = append(reasons, fmt.Errorf("%s %s: %w", h.route, h.host, err))
 	}
 
-	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, errors.Join(reasons...))
+	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, join(reasons...))
 }
 
 // hops are the node's routes in the order they are tried: the one that answered last, then the others in order.
@@ -241,4 +241,32 @@ func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]strin
 	}
 
 	return messages, nil
+}
+
+// join is errors.Join on one line: the errors that aren't nil joined by ", ", nil when every one is.
+func join(errs ...error) error {
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) == 0 {
+		return nil
+	}
+
+	return joined(errs)
+}
+
+// joined is errors reported on one line, each still found by errors.Is and errors.As.
+type joined []error
+
+// Error is the text of each error, joined by ", ".
+func (j joined) Error() string {
+	texts := make([]string, len(j))
+	for i, err := range j {
+		texts[i] = err.Error()
+	}
+
+	return strings.Join(texts, ", ")
+}
+
+// Unwrap is the errors joined.
+func (j joined) Unwrap() []error {
+	return j
 }

@@ -199,8 +199,8 @@ func TestObserveUnreadNode(t *testing.T) {
 	}
 
 	reason := s.Nodes["node-2"].Unread
-	if !strings.Contains(reason, "direct") || !strings.Contains(reason, "the read took over 1s") {
-		t.Fatalf("node-2 is unread %q, want the direct route's reason and the read's deadline", reason)
+	if !strings.Contains(reason, "direct") || !strings.Contains(reason, "the read took over 1s") || strings.Contains(reason, "\n") {
+		t.Fatalf("node-2 is unread %q, want the direct route's reason and the read's deadline, on one line", reason)
 	}
 
 	for _, name := range []string{"node-1", "node-3"} {
