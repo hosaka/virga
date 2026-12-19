@@ -115,6 +115,7 @@ func lab(t *testing.T) []*fake.Node {
 
 		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
+		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{{Name: "web", Project: "default", Type: "container", Location: "node-1", Status: "Running"}})
 		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
 		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
