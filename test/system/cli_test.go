@@ -33,6 +33,7 @@ import (
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -184,7 +185,7 @@ func (c *cliTest) paused(t *testing.T) {
 		}
 	})
 
-	out := c.timeout(t, runtime.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: time.Minute})
+	out := c.timeout(t, plan.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: time.Minute})
 
 	for _, want := range []string{"node-1 doesn't answer", "diagnosis of"} {
 		if !strings.Contains(out, want) {
@@ -268,7 +269,7 @@ func (c *cliTest) fallback(t *testing.T) {
 		return nil
 	}
 
-	out := c.timeout(t, runtime.Wait{Name: "direct", Check: byDirect, Deadline: 30 * time.Second})
+	out := c.timeout(t, plan.Wait{Name: "direct", Check: byDirect, Deadline: 30 * time.Second})
 
 	if !strings.Contains(out, "answers on its IncusOS API by the fallback route") {
 		t.Fatalf("the diagnosis doesn't say node-1 answers by its fallback listener")
@@ -322,7 +323,7 @@ func (c *cliTest) record(t *testing.T, file string) {
 }
 
 // timeout waits on the environment for w, which has to time out, and returns what the run printed.
-func (c *cliTest) timeout(t *testing.T, w runtime.Wait) string {
+func (c *cliTest) timeout(t *testing.T, w plan.Wait) string {
 	t.Helper()
 
 	var out bytes.Buffer

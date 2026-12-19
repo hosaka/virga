@@ -21,6 +21,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
 // StateDir is Virga's state, $XDG_STATE_HOME or ~/.local/state, then /virga.
@@ -61,6 +62,7 @@ type Run struct {
 	target  *module.Target
 	modules []module.Module // in module order
 	machine func(node string) Machine
+	cluster string // the identity of the run's first whole observation, which Keep saves under
 
 	mu  sync.Mutex
 	log *os.File
@@ -141,9 +143,42 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules.
+// Observe builds the model of the run's target with its modules. The first whole one names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
-	return module.Observe(ctx, r.target, r.modules)
+	c, err := module.Observe(ctx, r.target, r.modules)
+	if err == nil && ctx.Err() == nil && r.cluster == "" {
+		r.cluster = r.target.Identity(c)
+	}
+
+	return c, err
+}
+
+// action is what a Do works with, its lines printed as events of kind and name.
+func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
+	return &plan.Action{
+		Target: r.target,
+		Say:    func(text string) { r.event(Event{Kind: kind, Name: name, Message: text}) },
+		Keep:   func(owner string, doc any) error { return r.keep(ctx, owner, doc) },
+	}
+}
+
+// keep replaces what the module owner keeps about the run's cluster with doc. Every error is final, since no observation undoes a document that wasn't saved.
+func (r *Run) keep(ctx context.Context, owner string, doc any) error {
+	if r.target.Keeper == nil {
+		return plan.Final(fmt.Errorf("module %s can't keep its document, %s keeps nothing", owner, r.target.Name))
+	}
+
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return plan.Final(fmt.Errorf("the document of module %s: %w", owner, err))
+	}
+
+	err = r.target.Keeper.Save(ctx, r.cluster, owner, data)
+	if err != nil {
+		return plan.Final(fmt.Errorf("keeping the document of module %s: %w", owner, err))
+	}
+
+	return nil
 }
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.

@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -81,7 +82,7 @@ func lines(out *bytes.Buffer) []string {
 func TestEventsAsJSON(t *testing.T) {
 	r, out := start(t, runtime.Options{JSON: true})
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
