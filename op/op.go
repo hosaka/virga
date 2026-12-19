@@ -1,0 +1,168 @@
+// Package op declares operations: a spec, the arguments struct that types it, and the intent to run it.
+package op
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+)
+
+// Spec is an operation's name, its help and the plan that carries it out, typed by its arguments struct A.
+type Spec[A any] struct {
+	Name        string // "bootstrap", as in virga <module> bootstrap
+	Summary     string
+	Description string
+	Examples    []string // command lines, without indent
+	Plan        func(p *plan.Plan, c *model.Cluster, a A)
+	TakesPart   func(m module.Module) bool // whether m implements one of the operation's hooks. nil: none does.
+}
+
+// New makes the operation of a spec. It panics on a spec or an arguments struct it can't use.
+func New[A any](s Spec[A]) *Operation[A] {
+	t := reflect.TypeFor[A]()
+
+	switch {
+	case s.Name == "":
+		panic(fmt.Sprintf("op.New: a spec with arguments %s has no Name", t))
+	case s.Plan == nil:
+		panic(fmt.Sprintf("op.New: operation %s has no Plan", s.Name))
+	}
+
+	fs, err := fieldsOf(t)
+	if err != nil {
+		panic(fmt.Sprintf("op.New: operation %s: %v", s.Name, err))
+	}
+
+	return &Operation[A]{spec: s, fields: fs}
+}
+
+// Operation is a spec with the arguments New read from its struct.
+type Operation[A any] struct {
+	spec   Spec[A]
+	fields fields
+}
+
+// With is the intent to run the operation with a.
+func (o *Operation[A]) With(a A) Intent {
+	return intent[A]{op: o, args: a}
+}
+
+// Name is the operation's name within its module.
+func (o *Operation[A]) Name() string {
+	return o.spec.Name
+}
+
+// Summary is the operation's one-line summary.
+func (o *Operation[A]) Summary() string {
+	return o.spec.Summary
+}
+
+// Description is what the operation's help says of it.
+func (o *Operation[A]) Description() string {
+	return o.spec.Description
+}
+
+// Examples are command lines that run the operation.
+func (o *Operation[A]) Examples() []string {
+	return o.spec.Examples
+}
+
+// Args are the operation's arguments, in field order.
+func (o *Operation[A]) Args() []Arg {
+	args := make([]Arg, 0, len(o.fields))
+	for _, f := range o.fields {
+		args = append(args, f.Arg)
+	}
+
+	return args
+}
+
+// TakesPart reports whether m implements one of the operation's hooks.
+func (o *Operation[A]) TakesPart(m module.Module) bool {
+	return o.spec.TakesPart != nil && o.spec.TakesPart(m)
+}
+
+// Parse is the intent of base, the JSON of an earlier intent or nil, with each of values set over it.
+func (o *Operation[A]) Parse(base json.RawMessage, values map[string][]string) (Intent, error) {
+	var a A
+
+	err := o.fields.parse(reflect.ValueOf(&a).Elem(), base, values)
+	if err != nil {
+		return nil, err
+	}
+
+	return o.With(a), nil
+}
+
+// Definition is an operation as the engine sees it, whatever its arguments.
+type Definition interface {
+	Name() string
+	Summary() string
+	Description() string
+	Examples() []string
+	Args() []Arg // in field order
+	TakesPart(m module.Module) bool
+	// Parse is the intent of base, the JSON of an earlier intent or nil, with each of values set over it.
+	Parse(base json.RawMessage, values map[string][]string) (Intent, error)
+}
+
+// Intent is an operation with its arguments.
+type Intent interface {
+	Definition() Definition
+	JSON() json.RawMessage // an object keyed by the arguments' names, every argument in it
+	Plan(p *plan.Plan, c *model.Cluster)
+}
+
+// intent is an Operation[A] with its arguments.
+type intent[A any] struct {
+	op   *Operation[A]
+	args A
+}
+
+// Definition is the operation the intent runs.
+func (i intent[A]) Definition() Definition {
+	return i.op
+}
+
+// JSON is the intent's arguments as an object keyed by their names.
+func (i intent[A]) JSON() json.RawMessage {
+	return i.op.fields.json(reflect.ValueOf(&i.args).Elem())
+}
+
+// Plan adds the operation's entries for the intent's arguments to p.
+func (i intent[A]) Plan(p *plan.Plan, c *model.Cluster) {
+	i.op.spec.Plan(p, c, i.args)
+}
+
+// Owner is a module that owns operations.
+type Owner interface {
+	Operations() []Definition
+}
+
+// Find is the operation named "<module>.<operation>" among the modules.
+func Find(modules []module.Module, name string) (Definition, bool) {
+	moduleName, opName, ok := strings.Cut(name, ".")
+	if !ok {
+		return nil, false
+	}
+
+	for _, m := range modules {
+		owner, ok := m.(Owner)
+		if !ok || m.Name() != moduleName {
+			continue
+		}
+
+		for _, d := range owner.Operations() {
+			if d.Name() == opName {
+				return d, true
+			}
+		}
+	}
+
+	return nil, false
+}
