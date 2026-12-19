@@ -29,8 +29,9 @@ type Config struct {
 
 // app is one invocation: its modules, its flags and the run its command started.
 type app struct {
-	modules []module.Module // in module order
-	stdout  io.Writer
+	modules  []module.Module // in module order
+	topology *topology.Topology
+	stdout   io.Writer
 
 	cluster string
 	env     string
@@ -54,9 +55,9 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	a := &app{modules: modules, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, stdout: stdout, format: formatTable}
 
-	root := a.root(c.Topology.Name)
+	root := a.root()
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -102,7 +103,7 @@ func exitCode(err error) int {
 const refusedBeforeReading = `  2  refused before anything was read: a usage error, --cluster with --env,
      a remote Virga can't use, no virga remote, or an environment of another schema`
 
-func (a *app) root(envDefault string) *cobra.Command {
+func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "virga",
 		Short: "Run routine operations on Incus and IncusOS clusters and test them on a virtual copy",
@@ -125,12 +126,33 @@ Exit codes:
 
 	flags := root.PersistentFlags()
 	flags.StringVar(&a.cluster, "cluster", "", "the Incus remote of the real cluster to work on")
-	flags.StringVar(&a.env, "env", envDefault, "the environment to work on")
+	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")
 	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
 
-	root.AddCommand(a.statusCommand(), a.modelCommand())
+	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand())
 
 	return root
+}
+
+// takesNoTarget hides the root's --cluster and --env from the group's commands, and refuses them with why.
+func takesNoTarget(group *cobra.Command, why string) {
+	names := []string{"cluster", "env"}
+
+	// A group's persistent flag shadows the root's of the same name in the group's commands.
+	for _, name := range names {
+		group.PersistentFlags().String(name, "", "")
+		_ = group.PersistentFlags().MarkHidden(name)
+	}
+
+	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		for _, name := range names {
+			if cmd.Flags().Changed(name) {
+				return fmt.Errorf("%s takes no --%s. %s", cmd.CommandPath(), name, why)
+			}
+		}
+
+		return nil
+	}
 }
 
 // runs is fn as a command's RunE, noting that the command line parsed.
@@ -154,6 +176,18 @@ func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, error) {
 		return nil, nil, err
 	}
 
+	r, err := a.startRun(target, machine)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return r, target, nil
+}
+
+// startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.
+func (a *app) startRun(target *module.Target, machine func(node string) runtime.Machine) (*runtime.Run, error) {
+	var err error
+
 	a.run, err = runtime.Start(runtime.Options{
 		Out:     a.stdout,
 		JSON:    a.format == formatJSON,
@@ -161,11 +195,8 @@ func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, error) {
 		Modules: a.modules,
 		Machine: machine,
 	})
-	if err != nil {
-		return nil, nil, err
-	}
 
-	return a.run, target, nil
+	return a.run, err
 }
 
 // target is the real cluster behind --cluster's remote, or else --env's environment with the reader of its machines.
@@ -208,4 +239,13 @@ func (a *app) envTarget() (*module.Target, func(node string) runtime.Machine, er
 	}
 
 	return runtime.ForEnv(e), machine, nil
+}
+
+// argOr is the command's optional argument, fallback when it isn't given.
+func argOr(args []string, fallback string) string {
+	if len(args) == 0 {
+		return fallback
+	}
+
+	return args[0]
 }

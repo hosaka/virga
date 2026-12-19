@@ -26,14 +26,14 @@ import (
 // release is the IncusOS release lab's nodes run.
 const release = "202612151427"
 
-// TestMain points the Incus client's configuration and Virga's state into a directory of the tests', so no test reaches a real remote.
+// TestMain points the Incus client's configuration, Virga's state and its release store into a directory of the tests', so no test reaches a real remote.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "virga-cli-")
 	if err != nil {
 		panic(err)
 	}
 
-	for key, sub := range map[string]string{"INCUS_CONF": "incus", "INCUS_GLOBAL_CONF": "global", "XDG_STATE_HOME": "state"} {
+	for key, sub := range map[string]string{"INCUS_CONF": "incus", "INCUS_GLOBAL_CONF": "global", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"} {
 		err = os.Setenv(key, filepath.Join(dir, sub))
 		if err != nil {
 			panic(err)
@@ -312,7 +312,23 @@ func TestMissingModule(t *testing.T) {
 }
 
 func TestHelpIsComplete(t *testing.T) {
-	for _, path := range [][]string{{"status"}, {"model"}, {"model", "record"}} {
+	paths := [][]string{
+		{"status"},
+		{"model"},
+		{"model", "record"},
+		{"env"},
+		{"env", "create"},
+		{"env", "delete"},
+		{"env", "list"},
+		{"env", "show"},
+		{"env", "unlock"},
+		{"release"},
+		{"release", "list"},
+		{"release", "fetch"},
+		{"release", "delete"},
+	}
+
+	for _, path := range paths {
 		code, stdout, stderr := virga(t, slices.Concat(path, []string{"--help"})...)
 
 		// The help starts with Long, then the usage with the examples.
