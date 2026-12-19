@@ -339,21 +339,38 @@ func (c *cliTest) unfinished(t *testing.T) string {
 func (c *cliTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
+	return runVirga(t.Context(), t, c.config(), args...)
+}
+
+func (c *cliTest) config() cli.Config {
+	return cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}
+}
+
+func (c *cliTest) record(t *testing.T, file string) {
+	t.Helper()
+
+	recordModel(t, c.config(), file)
+}
+
+// runVirga runs a command line in the test's process, built with config, and returns the exit code, stdout and stderr.
+func runVirga(ctx context.Context, t *testing.T, config cli.Config, args ...string) (int, string, string) {
+	t.Helper()
+
 	var stdout, stderr bytes.Buffer
 
-	code := cli.Run(t.Context(), cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}, args, &stdout, &stderr)
+	code := cli.Run(ctx, config, args, &stdout, &stderr)
 	t.Logf("virga %s = %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 
 	return code, stdout.String(), stderr.String()
 }
 
-// record runs model record into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
-func (c *cliTest) record(t *testing.T, file string) {
+// recordModel runs model record, built with config, into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
+func recordModel(t *testing.T, config cli.Config, file string) {
 	t.Helper()
 
 	path := filepath.Join(cmp.Or(os.Getenv("VIRGA_RECORD"), t.TempDir()), file)
 
-	code, stdout, stderr := c.virga(t, "model", "record", path)
+	code, stdout, stderr := runVirga(t.Context(), t, config, "model", "record", path)
 	if code != 0 {
 		t.Fatalf("model record = %d, %q, %q", code, stdout, stderr)
 	}
