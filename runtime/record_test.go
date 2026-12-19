@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -333,6 +334,20 @@ func TestAbandonAndDelete(t *testing.T) {
 	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "virga operation abandon "+id) {
 		t.Fatalf("Delete() of an unfinished record = %v, want ErrRefused naming virga operation abandon %s", err, id)
 	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("Hostname: %v", err)
+	}
+
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Host, rec.PID = host, os.Getpid() })
+
+	err = records.Abandon(id)
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), strconv.Itoa(os.Getpid())) {
+		t.Fatalf("Abandon() of a record a live process holds = %v, want ErrRefused naming its PID", err)
+	}
+
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Host = "elsewhere" })
 
 	err = records.Abandon(id)
 	if err != nil {

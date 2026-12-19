@@ -219,11 +219,20 @@ func (s *Records) Unfinished(cluster string) (*Record, error) {
 	return nil, nil
 }
 
-// Abandon gives up the unfinished operation id. A record that ended already stays as it is.
+// Abandon gives up the unfinished operation id, and refuses one a live process of this host runs, which would overwrite the status as it ends. A record that ended already stays as it is.
 func (s *Records) Abandon(id string) error {
 	rec, err := s.Get(id)
 	if err != nil || rec.Status != Unfinished {
 		return err
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+
+	if rec.Host == host && alive(rec.PID) {
+		return refused(fmt.Sprintf("operation %s is still running, in process %d, which would overwrite the abandon as it ends. Stop that process first", id, rec.PID))
 	}
 
 	rec.Status, rec.Ended = Abandoned, time.Now().UTC()
