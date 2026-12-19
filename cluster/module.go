@@ -18,6 +18,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // Module is the cluster module.
@@ -27,6 +28,7 @@ var (
 	_ module.Module        = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ op.Owner             = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -96,6 +98,11 @@ func (Module) DecodePart(data []byte) (any, error) {
 // Checks are what virga status evaluates.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
+}
+
+// Operations are bootstrap and join.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Bootstrap, Join}
 }
 
 // StatusColumns are whether something answers at each node's address and whether its Incus says it's clustered.

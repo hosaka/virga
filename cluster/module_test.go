@@ -23,7 +23,7 @@ import (
 // server is what a node answers on GET /1.0.
 func server(name string, clustered bool) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "instance_all_projects", "storage"}
+	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "storage"}
 	s.Auth = "trusted"
 	s.Environment.ServerClustered = clustered
 	s.Environment.ServerName = name

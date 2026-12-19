@@ -1,0 +1,434 @@
+package cluster_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/topology"
+)
+
+// release is the IncusOS release the nodes of nodes run.
+const release = "202612151427"
+
+// dataID is the id IncusOS reports for a virtual node's drive data.
+var dataID = incusos.DriveID(true, topology.Drive{Name: "data"})
+
+// nodes is the model of the reference topology cut to n virtual nodes, each installed with its drive data free and not clustered.
+func nodes(n int) *model.Cluster {
+	t := topology.Reference()
+	t.Nodes = t.Nodes[:n]
+
+	c := model.New()
+	c.Topology = t
+
+	system := &incusos.State{Virtual: true, Nodes: map[string]incusos.Node{}}
+	s := &cluster.State{Nodes: map[string]cluster.Node{}, Instances: []cluster.Instance{}, Pools: map[string]map[string]cluster.Pool{}, Certificates: []cluster.Certificate{}}
+
+	for _, node := range t.Nodes {
+		c.Nodes[node.Name] = model.Node{Address: node.Name + ":8443"}
+		system.Nodes[node.Name] = incusos.Node{Route: incusos.RouteDirect, Release: release, Ready: true, Drives: []incusos.Drive{{ID: dataID}}}
+		s.Nodes[node.Name] = cluster.Node{Answers: true}
+	}
+
+	c.SetPart("incusos", system)
+	c.SetPart("cluster", s)
+
+	return c
+}
+
+// formed is c with members Online, each with its drive data in pool data, the volume incus in it and the Incus pool data created.
+func formed(c *model.Cluster, members ...string) *model.Cluster {
+	c.Server = &model.Server{Version: "7.8", Config: map[string]string{}}
+
+	s := cluster.From(c)
+	s.Pools["data"] = map[string]cluster.Pool{}
+
+	for _, name := range members {
+		c.Members[name] = model.Member{Address: c.Nodes[name].Address, Status: cluster.Online, Message: "Fully operational"}
+		s.Nodes[name] = cluster.Node{Answers: true, Clustered: true}
+		s.Pools["data"][name] = cluster.Pool{Status: api.StoragePoolStatusCreated}
+
+		changeNode(c, name, func(n *incusos.Node) {
+			n.Drives = []incusos.Drive{{ID: dataID, MemberPool: "data"}}
+			n.Pools = []incusos.Pool{{Name: "data", Type: "zfs-raid0", Drives: []string{dataID}, Volumes: []string{incusos.IncusVolume}}}
+		})
+	}
+
+	return c
+}
+
+// changeNode applies change to what c's incusos part has of node.
+func changeNode(c *model.Cluster, node string, change func(n *incusos.Node)) {
+	n := incusos.From(c).Nodes[node]
+	change(&n)
+	incusos.From(c).Nodes[node] = n
+}
+
+// at is c with node at the fake's address.
+func at(c *model.Cluster, node string, f *fake.Node) *model.Cluster {
+	c.Nodes[node] = model.Node{Address: f.Addr()}
+
+	return c
+}
+
+// bootstrapPlan is the plan of a bootstrap with a, built from c.
+func bootstrapPlan(c *model.Cluster, a cluster.BootstrapArgs) *plan.Plan {
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	cluster.Bootstrap.With(a).Plan(p, c)
+
+	return p
+}
+
+// joining are the entries of node's join.
+func joining(node string) []string {
+	return []string{
+		"clear " + node + "'s certificate",
+		"create pool data on " + node,
+		"create volume data/incus on " + node,
+		"join " + node,
+		node + " is online with its pools",
+	}
+}
+
+func namesOf(checks []model.NamedCheck) []string {
+	var names []string
+	for _, c := range checks {
+		names = append(names, c.Name)
+	}
+
+	return names
+}
+
+func entryNames(p *plan.Plan) []string {
+	var names []string
+	for _, e := range p.Entries() {
+		names = append(names, e.Name())
+	}
+
+	return names
+}
+
+// gateOf is the check of p's gate name.
+func gateOf(t *testing.T, p *plan.Plan, name string) model.Check {
+	t.Helper()
+
+	for _, g := range p.Gates() {
+		if g.Name == name {
+			return g.Check
+		}
+	}
+
+	t.Fatalf("the plan has no gate %s, it has %v", name, namesOf(p.Gates()))
+
+	return nil
+}
+
+// stepOf is p's step name.
+func stepOf(t *testing.T, p *plan.Plan, name string) *plan.Step {
+	t.Helper()
+
+	for _, e := range p.Entries() {
+		if e.Step != nil && e.Step.Name == name {
+			return e.Step
+		}
+	}
+
+	t.Fatalf("the plan has no step %s, it has %v", name, entryNames(p))
+
+	return nil
+}
+
+// requireNames fails the test unless the names of what is are want.
+func requireNames(t *testing.T, what string, got, want []string) {
+	t.Helper()
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("the %s are\n%q\nwant\n%q", what, got, want)
+	}
+}
+
+// requireHold fails the test unless every check holds on c.
+func requireHold(t *testing.T, checks []model.NamedCheck, c *model.Cluster) {
+	t.Helper()
+
+	for _, check := range checks {
+		err := check.Check(c)
+		if err != nil {
+			t.Fatalf("%s: %v, want it to hold", check.Name, err)
+		}
+	}
+}
+
+// requireFails fails the test unless err contains every one of parts.
+func requireFails(t *testing.T, err error, parts ...string) {
+	t.Helper()
+
+	for _, part := range parts {
+		if err == nil || !strings.Contains(err.Error(), part) {
+			t.Fatalf("the error is %v, want one containing %q", err, part)
+		}
+	}
+}
+
+// requireOnlyTopology fails the test unless p holds the gate topology and nothing else.
+func requireOnlyTopology(t *testing.T, p *plan.Plan) {
+	t.Helper()
+
+	if len(p.Gates()) != 1 || len(p.Entries()) != 0 || len(p.Posts()) != 0 || len(p.Notes()) != 0 {
+		t.Fatalf("the plan has the gates %v, the entries %v and the postconditions %v, want the gate topology alone", namesOf(p.Gates()), entryNames(p), namesOf(p.Posts()))
+	}
+}
+
+// acted is what a step's Do said.
+type acted struct {
+	said []string
+}
+
+// action is an action on target that records what the step says.
+func action(target *module.Target) (*plan.Action, *acted) {
+	got := &acted{}
+
+	return &plan.Action{
+		Target: target,
+		Say:    func(text string) { got.said = append(got.said, text) },
+		Keep:   func(string, any) error { return nil },
+	}, got
+}
+
+// decodeOne decodes the one body of bodies into out.
+func decodeOne(t *testing.T, bodies []string, out any) {
+	t.Helper()
+
+	if len(bodies) != 1 {
+		t.Fatalf("the bodies are %q, want one", bodies)
+	}
+
+	err := json.Unmarshal([]byte(bodies[0]), out)
+	if err != nil {
+		t.Fatalf("the body %q: %v", bodies[0], err)
+	}
+}
+
+// posts are the POSTs node saw.
+func posts(node *fake.Node) []string {
+	return slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "POST ") })
+}
+
+func TestBootstrapPlan(t *testing.T) {
+	c := nodes(3)
+	p := bootstrapPlan(c, cluster.BootstrapArgs{})
+
+	requireNames(t, "gates", namesOf(p.Gates()), []string{
+		"topology",
+		"node node-1 can cluster", "node node-2 can cluster", "node node-3 can cluster",
+		"one release",
+		"drive node-1:data", "drive node-2:data", "drive node-3:data",
+	})
+
+	founder := []string{"create pool data on node-1", "create volume data/incus on node-1", "form the cluster on node-1", "create pool data"}
+	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-2"), joining("node-3")))
+	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"every node is an online member", "every pool is created on every member"})
+	requireHold(t, p.Gates(), c)
+
+	err := p.Validate()
+	if err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestBootstrapFounder(t *testing.T) {
+	p := bootstrapPlan(nodes(3), cluster.BootstrapArgs{Founder: "node-2"})
+
+	founder := []string{"create pool data on node-2", "create volume data/incus on node-2", "form the cluster on node-2", "create pool data"}
+	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-1"), joining("node-3")))
+
+	c := nodes(3)
+	p = bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-9"})
+	requireFails(t, gateOf(t, p, "topology")(c), "node-9")
+	requireOnlyTopology(t, p)
+}
+
+func TestBootstrapGates(t *testing.T) {
+	cases := []struct {
+		change func(c *model.Cluster)
+		gate   string
+		want   []string
+	}{
+		{func(c *model.Cluster) { incusos.From(c).Nodes["node-2"] = incusos.Node{Unread: "connection refused"} }, "node node-2 can cluster", []string{"doesn't answer"}},
+		{func(c *model.Cluster) { changeNode(c, "node-2", func(n *incusos.Node) { n.Ready = false }) }, "node node-2 can cluster", []string{"isn't ready"}},
+		{func(c *model.Cluster) { changeNode(c, "node-3", func(n *incusos.Node) { n.Release = "202612182214" }) }, "one release", []string{release, "202612182214"}},
+		{func(c *model.Cluster) { cluster.From(c).Nodes["node-2"] = cluster.Node{Answers: true, Clustered: true} }, "node node-2 can cluster", []string{"already"}},
+		{func(c *model.Cluster) {
+			changeNode(c, "node-1", func(n *incusos.Node) { n.Drives = []incusos.Drive{{ID: dataID, Boot: true, MemberPool: "local"}} })
+		}, "drive node-1:data", []string{"boots"}},
+		{func(c *model.Cluster) { c.Topology = nil }, "topology", []string{"topology"}},
+	}
+
+	for _, tc := range cases {
+		c := nodes(3)
+		tc.change(c)
+
+		requireFails(t, gateOf(t, bootstrapPlan(c, cluster.BootstrapArgs{}), tc.gate)(c), tc.want...)
+	}
+}
+
+func TestBootstrapWipe(t *testing.T) {
+	p := bootstrapPlan(nodes(3), cluster.BootstrapArgs{Wipe: []string{"node-2:data"}})
+	names := entryNames(p)
+
+	wipes := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !strings.HasPrefix(name, "wipe ") })
+	i := slices.Index(names, "wipe node-2:data")
+
+	if !slices.Equal(wipes, []string{"wipe node-2:data"}) || names[i+1] != "create pool data on node-2" {
+		t.Fatalf("the entries with --wipe node-2:data are %q, want one wipe, of node-2:data, right before its pool", names)
+	}
+
+	for _, value := range []string{"node-9:data", "node-2:nope", "node-2"} {
+		c := nodes(3)
+		p := bootstrapPlan(c, cluster.BootstrapArgs{Wipe: []string{value}})
+
+		requireFails(t, gateOf(t, p, "topology")(c), value)
+		requireOnlyTopology(t, p)
+	}
+}
+
+func TestBootstrapPassesItsGatesHalfway(t *testing.T) {
+	c := formed(nodes(3), "node-1")
+	p := bootstrapPlan(c, cluster.BootstrapArgs{})
+	requireHold(t, p.Gates(), c)
+
+	for _, name := range []string{"form the cluster on node-1", "create pool data"} {
+		err := stepOf(t, p, name).Done(c)
+		if err != nil {
+			t.Fatalf("the step %s with node-1 formed: %v, want it done", name, err)
+		}
+	}
+
+	err := stepOf(t, p, "join node-2").Done(c)
+	if err == nil {
+		t.Fatalf("the step join node-2 is done with node-1 formed alone")
+	}
+
+	c = formed(nodes(3), "node-1", "node-2", "node-3")
+	p = bootstrapPlan(c, cluster.BootstrapArgs{})
+	requireHold(t, p.Gates(), c)
+	requireHold(t, p.Posts(), c)
+
+	for _, e := range p.Entries() {
+		if e.Step == nil || e.Step.Done == nil {
+			continue
+		}
+
+		err := e.Step.Done(c)
+		if err != nil {
+			t.Fatalf("the step %s with every node formed: %v, want it done", e.Step.Name, err)
+		}
+	}
+}
+
+func TestFormTheCluster(t *testing.T) {
+	node := fake.NewNode(t)
+	node.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		if r.Method == http.MethodPut {
+			return http.StatusOK, nil
+		}
+
+		s := server("node-1", false)
+		s.Config = map[string]string{"core.https_address": ":8443"}
+
+		return http.StatusOK, s
+	})
+	node.Operation("/1.0/cluster", nil)
+
+	c := at(nodes(3), "node-1", node)
+	a, _ := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{}), "form the cluster on node-1").Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	var config api.ServerPut
+
+	decodeOne(t, node.Bodies("/1.0"), &config)
+
+	want := api.ConfigMap{"core.https_address": ":8443", "cluster.https_address": node.Addr()}
+	if !reflect.DeepEqual(config.Config, want) {
+		t.Fatalf("PUT /1.0 carries the config %v, want %v", config.Config, want)
+	}
+
+	var put api.ClusterPut
+
+	decodeOne(t, node.Bodies("/1.0/cluster"), &put)
+
+	if !reflect.DeepEqual(put, api.ClusterPut{Cluster: api.Cluster{ServerName: "node-1", Enabled: true}}) {
+		t.Fatalf("PUT /1.0/cluster carries %+v, want server_name node-1 and enabled alone", put)
+	}
+
+	if !slices.ContainsFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET /1.0/operations/cluster/wait") }) {
+		t.Fatalf("the node saw %v, want the operation waited for", node.Requests())
+	}
+}
+
+func TestCreatePool(t *testing.T) {
+	define := api.StoragePoolsPost{Name: "data", Driver: "zfs", StoragePoolPut: api.StoragePoolPut{Config: map[string]string{"source": "data/incus"}}}
+	create := api.StoragePoolsPost{Name: "data", Driver: "zfs"}
+
+	cases := []struct {
+		pool   any // what GET /1.0/storage-pools/data answers, nil for a 404
+		posts  []string
+		bodies []api.StoragePoolsPost
+	}{
+		{nil, []string{"POST /1.0/storage-pools?target=node-1", "POST /1.0/storage-pools"}, []api.StoragePoolsPost{define, create}},
+		{api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusPending}, []string{"POST /1.0/storage-pools"}, []api.StoragePoolsPost{create}},
+	}
+
+	for _, tc := range cases {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+
+		if tc.pool != nil {
+			node.Handle("/1.0/storage-pools/data", tc.pool)
+		}
+
+		c := at(nodes(3), "node-1", node)
+		a, _ := action(envTarget(t, []*fake.Node{node}))
+
+		err := stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{}), "create pool data").Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("Do with the pool %+v: %v", tc.pool, err)
+		}
+
+		requireNames(t, "POSTs", posts(node), tc.posts)
+
+		var bodies []api.StoragePoolsPost
+
+		for _, body := range node.Bodies("/1.0/storage-pools") {
+			var b api.StoragePoolsPost
+
+			err := json.Unmarshal([]byte(body), &b)
+			if err != nil {
+				t.Fatalf("the body %q: %v", body, err)
+			}
+
+			bodies = append(bodies, b)
+		}
+
+		if !reflect.DeepEqual(bodies, tc.bodies) {
+			t.Fatalf("with the pool %+v the POSTs carry %+v, want %+v", tc.pool, bodies, tc.bodies)
+		}
+	}
+}
