@@ -107,7 +107,7 @@ func TestUnmarkedProjectIsNotTouched(t *testing.T) {
 	}
 }
 
-func TestDeleteProjectLeavesOtherProjectsVolumes(t *testing.T) {
+func TestDeleteProjectLeavesOtherProjects(t *testing.T) {
 	h := host(t)
 	r := raw(t)
 	n := name(t)
@@ -126,10 +126,21 @@ func TestDeleteProjectLeavesOtherProjectsVolumes(t *testing.T) {
 
 	t.Cleanup(func() { _ = r.DeleteStoragePoolVolume(pool, "custom", keep) })
 
-	// Without its own volumes, the project's volume calls reach the default project's.
+	err = r.CreateProfile(api.ProfilesPost{Name: keep})
+	if err != nil {
+		t.Fatalf("raw CreateProfile: %v", err)
+	}
+
+	t.Cleanup(func() { _ = r.DeleteProfile(keep) })
+
+	// Without its own volumes and profiles, the project's calls for them reach the default project's.
 	err = r.CreateProject(api.ProjectsPost{
-		Name:       project,
-		ProjectPut: api.ProjectPut{Config: map[string]string{substrate.OwnedKey: "true", "features.storage.volumes": "false"}},
+		Name: project,
+		ProjectPut: api.ProjectPut{Config: map[string]string{
+			substrate.OwnedKey:         "true",
+			"features.storage.volumes": "false",
+			"features.profiles":        "false",
+		}},
 	})
 	if err != nil {
 		t.Fatalf("raw CreateProject: %v", err)
@@ -143,5 +154,10 @@ func TestDeleteProjectLeavesOtherProjectsVolumes(t *testing.T) {
 	_, _, err = r.GetStoragePoolVolume(pool, "custom", keep)
 	if err != nil {
 		t.Fatalf("the default project's volume %s is gone: %v", keep, err)
+	}
+
+	_, _, err = r.GetProfile(keep)
+	if err != nil {
+		t.Fatalf("the default project's profile %s is gone: %v", keep, err)
 	}
 }
