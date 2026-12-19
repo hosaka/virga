@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
+	"slices"
+	"strings"
 
+	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/substrate"
@@ -18,9 +22,10 @@ import (
 // EmptySnapshot is the snapshot of a machine before anything is installed.
 const EmptySnapshot = "empty"
 
-const (
-	schemaVersion = "1"
+// Schema is the version of the keys this Virga writes and reads, the environment's user.virga.schema.
+const Schema = "1"
 
+const (
 	keySchema      = "user.virga.schema"
 	keyID          = "user.virga.id"
 	keyTopology    = "user.virga.topology"
@@ -42,6 +47,9 @@ type Spec struct {
 	Release string
 
 	Settings Settings
+
+	// Command takes the environment's lock as soon as its project exists, no lock when empty.
+	Command string
 }
 
 // Env is an environment, rebuilt from its project's keys.
@@ -58,9 +66,24 @@ type Env struct {
 	ClientKey []byte
 
 	Project *substrate.Project
+
+	// Holder is who held the lock when Open read it, nil when it was free.
+	Holder *Holder
 }
 
-// Create makes an environment's project, bridge and machines, each with its empty snapshot. A failure deletes what it made.
+// Summary is what List reads of an environment.
+type Summary struct {
+	Name    string `json:"name"`
+	Release string `json:"release"`
+	Schema  string `json:"schema"`
+	Subnet  string `json:"subnet"`
+	Nodes   int    `json:"nodes"`
+
+	// Holder is who holds the lock, nil when it's free.
+	Holder *Holder `json:"lock"`
+}
+
+// Create makes an environment's project, bridge and machines, each with its empty snapshot. A failure in the bridge or the machines deletes what it made.
 func Create(h *substrate.Host, s Spec) (*Env, error) {
 	if s.Topology == nil || s.Release == "" {
 		return nil, errors.New("an environment needs a topology and a release")
@@ -74,6 +97,15 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 	e := &Env{Name: s.Name, Release: s.Release, Topology: s.Topology, Settings: s.Settings}
 	if e.Name == "" {
 		e.Name = s.Topology.Name
+	}
+
+	exists, err := Exists(h, e.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	if exists {
+		return nil, &refusal{fmt.Sprintf("environment %s already exists. Delete it with virga env delete %s, or give another name", e.Name, e.Name), ErrExists}
 	}
 
 	e.Settings.Pool, _, err = h.EnsurePool(s.Settings.Pool)
@@ -107,9 +139,19 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		return nil, err
 	}
 
+	// A lock that fails may be another process's, so the project is left to it.
+	if s.Command != "" {
+		_, err = e.Lock(s.Command)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	err = e.build()
 	if err != nil {
-		return nil, errors.Join(err, Delete(h, e.Name))
+		_, deleteErr := Delete(h, e.Name)
+
+		return nil, errors.Join(err, deleteErr)
 	}
 
 	return e, nil
@@ -168,7 +210,7 @@ func (e *Env) keys() (map[string]string, error) {
 	}
 
 	return map[string]string{
-		keySchema:      schemaVersion,
+		keySchema:      Schema,
 		keyID:          e.ID,
 		keyTopology:    string(top),
 		keyRelease:     e.Release,
@@ -181,7 +223,7 @@ func (e *Env) keys() (map[string]string, error) {
 
 // Open rebuilds an environment from its project's keys.
 func Open(h *substrate.Host, name string) (*Env, error) {
-	p, err := h.OpenProject(ProjectName(name))
+	p, err := openProject(h, name)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +231,10 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 	keys, err := p.Keys()
 	if err != nil {
 		return nil, err
+	}
+
+	if keys[keySchema] != Schema {
+		return nil, &refusal{fmt.Sprintf("environment %s has schema %s, this Virga reads %s. Delete it with virga env delete %s and create it again", name, keys[keySchema], Schema, name), ErrSchema}
 	}
 
 	e := &Env{
@@ -215,12 +261,92 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 		return nil, fmt.Errorf("environment %s: %s: %w", name, keyHost, err)
 	}
 
+	e.Holder, err = lockHolder(p)
+	if err != nil {
+		return nil, err
+	}
+
 	return e, nil
 }
 
-// Delete deletes an environment and everything in it. It never deletes the pool.
-func Delete(h *substrate.Host, name string) error {
-	return h.DeleteProject(ProjectName(name))
+// Exists is whether the environment's project is on the host. A project of its name that Virga didn't make is an error.
+func Exists(h *substrate.Host, name string) (bool, error) {
+	_, err := openProject(h, name)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
+}
+
+// openProject opens the environment's project, refusing with ErrNotFound when the host has none of its name.
+func openProject(h *substrate.Host, name string) (*substrate.Project, error) {
+	p, err := h.OpenProject(ProjectName(name))
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil, &refusal{fmt.Sprintf("environment %s doesn't exist. Create it with virga env create %s, or see the environments there are with virga env list", name, name), ErrNotFound}
+	}
+
+	return p, err
+}
+
+// Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
+func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
+	p, err := openProject(h, name)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	takenFrom, err = lock(p, name, "delete")
+	if err != nil {
+		return nil, err
+	}
+
+	return takenFrom, h.DeleteProject(p.Name())
+}
+
+// List reads the environments on the host by name, from their keys and their lock, so it lists one Open would refuse.
+func List(h *substrate.Host) ([]Summary, error) {
+	projects, err := h.Projects()
+	if err != nil {
+		return nil, err
+	}
+
+	list := []Summary{}
+
+	for _, p := range projects {
+		name, ok := strings.CutPrefix(p.Name(), ProjectName(""))
+		if !ok {
+			continue
+		}
+
+		keys, err := p.Keys()
+		if err != nil {
+			return nil, err
+		}
+
+		s := Summary{Name: name, Release: keys[keyRelease], Schema: keys[keySchema], Subnet: keys[keySubnet]}
+
+		// A topology of another schema may not parse, and its count of nodes is unknown.
+		top, err := topology.Parse([]byte(keys[keyTopology]))
+		if err == nil {
+			s.Nodes = len(top.Nodes)
+		}
+
+		s.Holder, err = lockHolder(p)
+		if err != nil {
+			return nil, err
+		}
+
+		list = append(list, s)
+	}
+
+	slices.SortFunc(list, func(a, b Summary) int { return strings.Compare(a.Name, b.Name) })
+
+	return list, nil
 }
 
 // Machine is the node's machine.

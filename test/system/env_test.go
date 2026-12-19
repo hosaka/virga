@@ -4,10 +4,13 @@ package system
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -34,6 +37,11 @@ func settings(t *testing.T) env.Settings {
 	}
 
 	return s
+}
+
+// testRelease is the release VIRGA_RELEASE names for a test run, "" for the newest stable.
+func testRelease() string {
+	return os.Getenv("VIRGA_RELEASE")
 }
 
 func poolConfig(t *testing.T, pool string) map[string]string {
@@ -115,7 +123,7 @@ func TestEnvCreateOpenDelete(t *testing.T) {
 
 	requireSameEnv(t, created, opened)
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -176,7 +184,7 @@ func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
 		t.Fatalf("the foreign bridge is gone: %v", err)
 	}
 
-	err = env.Delete(h, n)
+	_, err = env.Delete(h, n)
 	if err != nil {
 		t.Fatalf("Delete after a failed Create: %v", err)
 	}
@@ -193,8 +201,8 @@ func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
 	}
 
 	_, err = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
-	if err == nil {
-		t.Fatalf("a second Create of %s succeeded", n)
+	if !errors.Is(err, env.ErrExists) || !strings.Contains(err.Error(), "virga env delete "+n) {
+		t.Fatalf("a second Create of %s = %v, want ErrExists naming virga env delete", n, err)
 	}
 
 	_, err = env.Open(h, n)

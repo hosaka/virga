@@ -1,0 +1,129 @@
+{
+  "core": {
+    "topology": {
+      "name": "sys-e037aac0",
+      "release": "",
+      "domain": "virga.test",
+      "timezone": "UTC",
+      "nodes": [
+        {
+          "name": "node-1",
+          "drives": [
+            {
+              "name": "data"
+            }
+          ],
+          "hardware": {}
+        }
+      ],
+      "virtual": {
+        "cpu": 2,
+        "memory": "4GiB",
+        "root": "50GiB",
+        "drives": {
+          "data": "4GiB"
+        }
+      },
+      "modules": {
+        "cluster": {
+          "pools": [
+            {
+              "driver": "zfs",
+              "drives": [
+                "data"
+              ],
+              "name": "data"
+            }
+          ]
+        }
+      }
+    },
+    "nodes": {
+      "node-1": {
+        "address": "10.171.0.11:8443"
+      }
+    },
+    "members": {}
+  },
+  "cluster": {
+    "nodes": {
+      "node-1": {
+        "answers": false,
+        "clustered": false,
+        "unread": "dial tcp 10.171.0.11:8443: connect: connection refused"
+      }
+    },
+    "instances": [],
+    "pools": {}
+  },
+  "incusos": {
+    "virtual": true,
+    "client": "31e8ae525e34c69c7052868fa4e05727a8aa6bf5d80313531eff65707738d16f",
+    "nodes": {
+      "node-1": {
+        "route": "fallback",
+        "release": "202612151427",
+        "next_release": "",
+        "ready": true,
+        "uptime": 127,
+        "update": {
+          "channel": "virga-pinned",
+          "check_frequency": "never",
+          "status": "OS update check completed",
+          "last_check": "2026-12-19T08:20:14.811092896Z",
+          "needs_reboot": false
+        },
+        "provider": {
+          "name": "images",
+          "config": {
+            "server_url": "http://10.171.0.1:45463/os"
+          }
+        },
+        "applications": {
+          "incus": {
+            "unread": "GET /1.0/applications/incus: 500 Internal Server Error Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: connection refused",
+            "version": "",
+            "friendly_version": "",
+            "pinned": false
+          }
+        },
+        "drives": [
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data",
+            "boot": false,
+            "member_pool": ""
+          },
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root",
+            "boot": true,
+            "member_pool": "local"
+          }
+        ],
+        "pools": [
+          {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
+          }
+        ],
+        "security": {
+          "secure_boot": true,
+          "tpm": "ok",
+          "trusted": false,
+          "status": "incus-agent is/was fully enabled"
+        },
+        "fallback": {
+          "active": true,
+          "address": ":8445",
+          "persistent": true,
+          "trusted": [
+            "31e8ae525e34c69c7052868fa4e05727a8aa6bf5d80313531eff65707738d16f"
+          ]
+        }
+      }
+    }
+  }
+}

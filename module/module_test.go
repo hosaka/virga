@@ -1,0 +1,111 @@
+package module_test
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// testModule is a module whose observer is a function of the model, and whose part decodes to its name and the data.
+type testModule struct {
+	name    string
+	reads   []string
+	observe func(c *model.Cluster) (any, error)
+}
+
+func (m testModule) Name() string {
+	return m.name
+}
+
+func (m testModule) Reads() []string {
+	return m.reads
+}
+
+func (m testModule) Observe(_ context.Context, _ *module.Target, c *model.Cluster) (any, error) {
+	return m.observe(c)
+}
+
+func (m testModule) DecodePart(data []byte) (any, error) {
+	return m.name + ":" + string(data), nil
+}
+
+func (m testModule) Checks() []model.NamedCheck {
+	return nil
+}
+
+func mod(name string, reads ...string) module.Module {
+	return testModule{name: name, reads: reads}
+}
+
+func names(modules []module.Module) []string {
+	var out []string
+	for _, m := range modules {
+		out = append(out, m.Name())
+	}
+
+	return out
+}
+
+func TestOrder(t *testing.T) {
+	ordered := []struct {
+		list []module.Module
+		want []string
+	}{
+		{[]module.Module{mod("b", "a"), mod("a"), mod("c")}, []string{"a", "b", "c"}},
+		{[]module.Module{mod("a"), mod("b"), mod("c")}, []string{"a", "b", "c"}},
+		{[]module.Module{mod("c", "b"), mod("b", "a"), mod("a")}, []string{"a", "b", "c"}},
+	}
+
+	for _, tc := range ordered {
+		got, err := module.Order(tc.list)
+		if err != nil || !slices.Equal(names(got), tc.want) {
+			t.Fatalf("Order(%v) = %v, %v, want %v", names(tc.list), names(got), err, tc.want)
+		}
+	}
+
+	refused := []struct {
+		list []module.Module
+		want []string
+	}{
+		{[]module.Module{mod("a", "x")}, []string{"a", "x"}},
+		{[]module.Module{mod("a", "b"), mod("b", "a")}, []string{"cycle"}},
+		{[]module.Module{mod("a"), mod("a")}, []string{"twice"}},
+		{[]module.Module{mod("core")}, []string{"core"}},
+		{[]module.Module{mod("")}, nil},
+	}
+
+	for _, tc := range refused {
+		_, err := module.Order(tc.list)
+		if err == nil {
+			t.Fatalf("Order(%v) succeeded, want an error", names(tc.list))
+		}
+
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("Order(%v) = %v, want an error containing %q", names(tc.list), err, want)
+			}
+		}
+	}
+}
+
+func TestCodec(t *testing.T) {
+	codec := module.Codec([]module.Module{mod("a"), mod("b")})
+
+	keys := slices.Sorted(maps.Keys(codec))
+	if !slices.Equal(keys, []string{"a", "b"}) {
+		t.Fatalf("the codec's keys are %v, want [a b]", keys)
+	}
+
+	for _, name := range keys {
+		part, err := codec[name]([]byte("1"))
+		if err != nil || fmt.Sprint(part) != name+":1" {
+			t.Fatalf("codec[%s](1) = %v, %v, want %s:1", name, part, err, name)
+		}
+	}
+}

@@ -109,7 +109,7 @@ func TestInstallNewestStable(t *testing.T) {
 		}
 	}
 
-	err = env.Delete(host(t), e.Name)
+	_, err = env.Delete(host(t), e.Name)
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}

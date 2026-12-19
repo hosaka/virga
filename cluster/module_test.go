@@ -1,0 +1,281 @@
+package cluster_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// server is what a node answers on GET /1.0.
+func server(name string, clustered bool) api.Server {
+	s := api.Server{}
+	s.APIExtensions = []string{"clustering", "instance_all_projects", "storage"}
+	s.Auth = "trusted"
+	s.Environment.ServerClustered = clustered
+	s.Environment.ServerName = name
+	s.Environment.ServerVersion = "7.8"
+
+	return s
+}
+
+// member is a cluster member as GET /1.0/cluster/members lists it.
+func member(name string, node *fake.Node, status, message string, roles ...string) api.ClusterMember {
+	m := api.ClusterMember{ServerName: name, URL: node.URL(), Status: status, Message: message}
+	m.Roles = roles
+
+	return m
+}
+
+// threeMembers is three fakes that answer as the members of one cluster, node-3 offline, with the instance default/web and the pool data.
+func threeMembers(t *testing.T) []*fake.Node {
+	t.Helper()
+
+	nodes := fake.NewCluster(t, 3)
+	members := []api.ClusterMember{
+		member("node-1", nodes[0], "Online", "Fully operational", "database-leader"),
+		member("node-2", nodes[1], "Online", "Fully operational", "database"),
+		member("node-3", nodes[2], "Offline", "no heartbeat"),
+	}
+
+	instances := []api.Instance{{
+		Name:           "web",
+		Project:        "default",
+		Type:           "container",
+		Location:       "node-1",
+		Status:         "Running",
+		ExpandedConfig: map[string]string{"cluster.evacuate": "migrate", "boot.stop.priority": "10"},
+	}}
+
+	for i, n := range nodes {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true))
+		n.Handle("/1.0/cluster/members", members)
+		n.Handle("/1.0/instances", instances)
+		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
+		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
+	}
+
+	return nodes
+}
+
+// envTarget is an environment target whose nodes are the fakes, node-1 first.
+func envTarget(t *testing.T, nodes []*fake.Node) *module.Target {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+	addresses := map[string]string{}
+
+	for i, n := range nodes {
+		addresses[fmt.Sprintf("node-%d", i+1)] = n.Addr()
+	}
+
+	return &module.Target{Name: "test", Virtual: true, Addresses: addresses, ClientCertificate: cert, ClientKey: key, Insecure: true}
+}
+
+// observe is the model the core and the cluster module observe through target.
+func observe(t *testing.T, target *module.Target) *model.Cluster {
+	t.Helper()
+
+	c, err := module.Observe(t.Context(), target, []module.Module{cluster.Module{}})
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	return c
+}
+
+// requests are the requests every fake saw.
+func requests(nodes []*fake.Node) []string {
+	var seen []string
+	for _, n := range nodes {
+		seen = append(seen, n.Requests()...)
+	}
+
+	return seen
+}
+
+// shorten bounds reaching a server by dial and request for the test.
+func shorten(t *testing.T, dial, request time.Duration) {
+	t.Helper()
+
+	savedDial, savedRequest := module.DialTimeout, module.RequestTimeout
+	module.DialTimeout, module.RequestTimeout = dial, request
+
+	t.Cleanup(func() {
+		module.DialTimeout, module.RequestTimeout = savedDial, savedRequest
+	})
+}
+
+func TestObserveCluster(t *testing.T) {
+	nodes := threeMembers(t)
+	s := cluster.From(observe(t, envTarget(t, nodes)))
+
+	for _, name := range []string{"node-1", "node-2", "node-3"} {
+		if s.Nodes[name] != (cluster.Node{Answers: true, Clustered: true}) {
+			t.Fatalf("%s is %+v, want it answering and clustered", name, s.Nodes[name])
+		}
+	}
+
+	want := []cluster.Instance{{Project: "default", Name: "web", Type: "container", Member: "node-1", Status: "Running", Evacuate: "migrate", StopPriority: "10"}}
+	if !reflect.DeepEqual(s.Instances, want) || s.Unread != "" {
+		t.Fatalf("the instances are %+v, unread %q, want %+v", s.Instances, s.Unread, want)
+	}
+
+	if len(s.Pools["data"]) != 3 || s.Pools["data"]["node-2"] != (cluster.Pool{Status: "Created"}) {
+		t.Fatalf("the pools are %+v, want data Created on each of the three members", s.Pools)
+	}
+
+	if !slices.Contains(requests(nodes), "GET /1.0/storage-pools/data?target=node-2") {
+		t.Fatalf("the fakes saw %v, want the pool data asked of node-2", requests(nodes))
+	}
+
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+	}
+
+	s = cluster.From(observe(t, envTarget(t, nodes)))
+	if !strings.Contains(s.Unread, "boom") || len(s.Instances) != 0 || len(s.Pools) != 0 || !s.Nodes["node-1"].Clustered {
+		t.Fatalf("with the instances failing the state is %+v, want it unread with boom, no lists, and the nodes read", s)
+	}
+}
+
+func TestObserveUnclustered(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", false))
+
+	s := cluster.From(observe(t, envTarget(t, []*fake.Node{node})))
+
+	if s.Nodes["node-1"] != (cluster.Node{Answers: true}) || len(s.Instances) != 0 || len(s.Pools) != 0 || s.Unread != "" {
+		t.Fatalf("the state is %+v, want node-1 answering unclustered and nothing else", s)
+	}
+}
+
+func TestObserveDeadNode(t *testing.T) {
+	nodes := threeMembers(t)
+	stalled := fake.Stalled(t)
+	nodes[2].Stop()
+
+	target := envTarget(t, nodes)
+	c := observe(t, target)
+	s := cluster.From(c)
+
+	dead := s.Nodes["node-3"]
+	if dead.Answers || dead.Unread == "" {
+		t.Fatalf("node-3 is %+v, want it not answering, with the reason", dead)
+	}
+
+	for _, name := range []string{"node-1", "node-2"} {
+		if s.Nodes[name] != (cluster.Node{Answers: true, Clustered: true}) {
+			t.Fatalf("%s is %+v, want it answering and clustered", name, s.Nodes[name])
+		}
+	}
+
+	for node, want := range map[string][]string{"node-1": {"yes", "yes"}, "node-3": {"no", "-"}} {
+		var values []string
+		for _, column := range (cluster.Module{}).StatusColumns() {
+			values = append(values, column.Value(c, node))
+		}
+
+		if !slices.Equal(values, want) {
+			t.Fatalf("%s's row is %v, want %v", node, values, want)
+		}
+	}
+
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target.Addresses["node-3"] = stalled
+	start := time.Now()
+	s = cluster.From(observe(t, target))
+	took := time.Since(start)
+
+	stuck := s.Nodes["node-3"]
+	if took > 5*time.Second || !stuck.Answers || !strings.Contains(stuck.Unread, "the read took over 1s") || strings.Contains(stuck.Unread, "\n") {
+		t.Fatalf("with node-3 stalled Observe took %s and node-3 is %+v, want it answering and unread past its deadline on one line, within 5 s", took, stuck)
+	}
+
+	if s.Nodes["node-1"] != (cluster.Node{Answers: true, Clustered: true}) || len(s.Instances) != 1 {
+		t.Fatalf("with node-3 stalled node-1 is %+v and the instances %+v, want node-1 read and the one instance", s.Nodes["node-1"], s.Instances)
+	}
+
+	nodes[0].Stop()
+	nodes[1].Stop()
+
+	// The model still has node-1 and node-2 online, so the lists are asked of both.
+	part, err := cluster.Module{}.Observe(t.Context(), target, c)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	c.SetPart("cluster", part)
+
+	unread := cluster.From(c).Unread
+	if !strings.Contains(unread, "no member of test answers") || strings.Contains(unread, "\n") {
+		t.Fatalf("with every member stopped the lists are unread %q, want why on one line", unread)
+	}
+}
+
+func TestPartRoundTrips(t *testing.T) {
+	first, err := json.Marshal(cluster.From(observe(t, envTarget(t, threeMembers(t)))))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	part, err := cluster.Module{}.DecodePart(first)
+	if err != nil {
+		t.Fatalf("DecodePart: %v", err)
+	}
+
+	second, err := json.Marshal(part)
+	if err != nil || !bytes.Equal(first, second) {
+		t.Fatalf("the decoded part marshals to\n%s, %v\nwant\n%s", second, err, first)
+	}
+
+	doc := `{"core":{"nodes":{},"members":{}},"cluster":{"nodes":{},"colour":"red"}}`
+
+	_, err = model.Decode([]byte(doc), module.Codec([]module.Module{cluster.Module{}}))
+	if err == nil || !strings.Contains(err.Error(), "module cluster") || !strings.Contains(err.Error(), "colour") {
+		t.Fatalf("Decode() of a part with a field the binary doesn't know = %v, want an error naming the part and the field", err)
+	}
+}
+
+func TestDiagnose(t *testing.T) {
+	nodes := threeMembers(t)
+	stopped := fake.NewNode(t)
+	stopped.Stop()
+
+	target := envTarget(t, nodes)
+	c := observe(t, target)
+
+	before := len(nodes[0].Requests())
+	d := cluster.Module{}.Diagnose(t.Context(), target, c, "node-1")
+
+	for _, line := range []string{"sees node-1 Online, node-2 Online, node-3 Offline", "its roles: database-leader", "pool data: Created"} {
+		if !slices.Contains(d.Lines, line) {
+			t.Fatalf("the diagnosis is %q, want the line %q", d.Lines, line)
+		}
+	}
+
+	asked := nodes[0].Requests()[before:]
+	if !d.Answered || !slices.Contains(asked, "GET /1.0/storage-pools/data?target=node-1") {
+		t.Fatalf("the diagnosis answered %t and node-1 was asked %v, want an answer and the pool asked of node-1 itself", d.Answered, asked)
+	}
+
+	c.Nodes["node-1"] = model.Node{Address: stopped.Addr()}
+
+	d = cluster.Module{}.Diagnose(t.Context(), target, c, "node-1")
+	if d.Answered || len(d.Lines) != 1 || !strings.HasPrefix(d.Lines[0], "its Incus doesn't answer: ") {
+		t.Fatalf("a stopped node's diagnosis is %q, answered %t, want only that its Incus doesn't answer", d.Lines, d.Answered)
+	}
+}

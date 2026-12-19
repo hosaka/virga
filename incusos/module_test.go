@@ -1,0 +1,345 @@
+package incusos_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// The drives of a node phase 1 installed.
+const (
+	rootDrive = "scsi-0QEMU_QEMU_HARDDISK_incus_root"
+	dataDrive = "scsi-0QEMU_QEMU_HARDDISK_incus_data"
+	localPart = "/dev/disk/by-id/" + rootDrive + "-part11"
+)
+
+// installedRoot is what GET /1.0 answers on a node phase 1 installed.
+var installedRoot = map[string]any{"environment": map[string]any{
+	"os_version":      release,
+	"os_version_next": "",
+	"system_is_ready": true,
+	"uptime":          300,
+}}
+
+// newTarget is a target with a new client certificate, which verifies no server.
+func newTarget(t *testing.T, virtual bool) *module.Target {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+
+	return &module.Target{Name: "test", Virtual: virtual, ClientCertificate: cert, ClientKey: key, Insecure: true}
+}
+
+// installedNode answers every endpoint as a node phase 1 installed, its fallback listener trusting target's certificate.
+func installedNode(t *testing.T, target *module.Target) *fake.Node {
+	t.Helper()
+
+	n := fake.NewNode(t)
+	n.Handle("/os/1.0", installedRoot)
+	n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}})
+	n.Handle("/os/1.0/system/provider", osapi.SystemProvider{Config: osapi.SystemProviderConfig{
+		Name:   "images",
+		Config: map[string]string{"server_url": "http://10.171.0.1:40000/os", "server_token": "PRIVATE"},
+	}})
+	n.Handle("/os/1.0/applications", []string{"/1.0/applications/incus"})
+	n.Handle("/os/1.0/applications/incus", osapi.Application{State: osapi.ApplicationState{Version: release}})
+	n.Handle("/os/1.0/system/storage", osapi.SystemStorage{
+		Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0", Devices: []string{localPart}}}},
+		State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}}},
+	})
+	n.Handle("/os/1.0/system/security", osapi.SystemSecurity{
+		Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"RECOVERY-CONFIG"}},
+		State: osapi.SystemSecurityState{
+			SecureBootEnabled: true,
+			TPMStatus:         osapi.TPMStatusSWTPM,
+			SystemStateStatus: "using swtpm, incus-agent is/was fully enabled",
+			PoolRecoveryKeys:  map[string]string{"local": "RECOVERY-POOL"},
+			DriveRecoveryKeys: map[string]string{"root": "RECOVERY-DRIVE"},
+		},
+	})
+	n.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
+		ListenAddress:             ":8445",
+		TrustedClientCertificates: []string{target.ClientCertificate},
+	}})
+
+	return n
+}
+
+// observe sets the part incusos observes on c through target, and returns it.
+func observe(t *testing.T, target *module.Target, c *model.Cluster) *incusos.State {
+	t.Helper()
+
+	part, err := incusos.Module{}.Observe(t.Context(), target, c)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	c.SetPart("incusos", part)
+
+	return incusos.From(c)
+}
+
+// observed is the model of node-1 at address, observed through target.
+func observed(t *testing.T, target *module.Target, address string) *model.Cluster {
+	t.Helper()
+
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: address}
+	observe(t, target, c)
+
+	return c
+}
+
+// fixture is the model of node-1 as phase 1 installed it, on a virtual cluster.
+func fixture(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	target := newTarget(t, true)
+
+	return observed(t, target, installedNode(t, target).Addr())
+}
+
+// shorten bounds reaching a server by dial and request for the test.
+func shorten(t *testing.T, dial, request time.Duration) {
+	t.Helper()
+
+	savedDial, savedRequest := module.DialTimeout, module.RequestTimeout
+	module.DialTimeout, module.RequestTimeout = dial, request
+
+	t.Cleanup(func() {
+		module.DialTimeout, module.RequestTimeout = savedDial, savedRequest
+	})
+}
+
+func TestObserveInstalledNode(t *testing.T) {
+	target := newTarget(t, true)
+	c := observed(t, target, installedNode(t, target).Addr())
+
+	fingerprint, err := target.Fingerprint()
+	if err != nil {
+		t.Fatalf("Fingerprint: %v", err)
+	}
+
+	s := incusos.From(c)
+	if !s.Virtual || s.Client != fingerprint {
+		t.Fatalf("the state is virtual %t with client %q, want virtual with %q", s.Virtual, s.Client, fingerprint)
+	}
+
+	want := incusos.Node{
+		Route:        incusos.RouteDirect,
+		Release:      release,
+		Ready:        true,
+		Uptime:       300,
+		Update:       incusos.Update{Channel: "virga-pinned", CheckFrequency: "never"},
+		Provider:     incusos.Provider{Name: "images", Config: map[string]string{"server_url": "http://10.171.0.1:40000/os"}},
+		Applications: map[string]incusos.Application{"incus": {Version: release}},
+		Drives:       []incusos.Drive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}},
+		Pools:        []incusos.Pool{{Name: "local", Type: "zfs-raid0", Drives: []string{localPart}}},
+		Security:     incusos.Security{SecureBoot: true, TPM: "swtpm", Status: "using swtpm, incus-agent is/was fully enabled"},
+		Fallback:     incusos.Fallback{Address: ":8445", Trusted: []string{fingerprint}},
+	}
+
+	got := s.Nodes["node-1"]
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("node-1 is\n%+v\nwant\n%+v", got, want)
+	}
+
+	data, err := json.Marshal(s)
+	if err != nil || bytes.Contains(data, []byte("RECOVERY")) || bytes.Contains(data, []byte("PRIVATE")) {
+		t.Fatalf("the part marshals to %s, %v, want no recovery key and no token", data, err)
+	}
+}
+
+func TestObserveUnreadNode(t *testing.T) {
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target := newTarget(t, true)
+	addresses := map[string]string{"node-2": fake.Stalled(t)}
+
+	// Incus forwarding a request to a paused member never answers either.
+	for _, name := range []string{"node-1", "node-3"} {
+		n := installedNode(t, target)
+		n.HandleFunc("/os/1.0", func(r *http.Request) (int, any) {
+			if r.URL.Query().Has("target") {
+				<-r.Context().Done()
+
+				return http.StatusGatewayTimeout, "timed out"
+			}
+
+			return http.StatusOK, installedRoot
+		})
+
+		addresses[name] = n.Addr()
+	}
+
+	c := model.New()
+	for name, address := range addresses {
+		c.Nodes[name] = model.Node{Address: address}
+		c.Members[name] = model.Member{Address: address, Status: model.Online}
+	}
+
+	start := time.Now()
+	s := observe(t, target, c)
+	took := time.Since(start)
+
+	if took > 5*time.Second {
+		t.Fatalf("Observe took %s, want under 5 s", took)
+	}
+
+	reason := s.Nodes["node-2"].Unread
+	if !strings.Contains(reason, "direct") || !strings.Contains(reason, "the read took over 1s") || strings.Contains(reason, "\n") {
+		t.Fatalf("node-2 is unread %q, want the direct route's reason and the read's deadline, on one line", reason)
+	}
+
+	for _, name := range []string{"node-1", "node-3"} {
+		n := s.Nodes[name]
+		if n.Unread != "" || !n.Ready {
+			t.Fatalf("%s is unread %q and ready %t, want it read and ready", name, n.Unread, n.Ready)
+		}
+	}
+}
+
+func TestObserveThroughMember(t *testing.T) {
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target := newTarget(t, true)
+	stalled, member := fake.Stalled(t), installedNode(t, target).Addr()
+
+	c := model.New()
+	for name, address := range map[string]string{"node-1": stalled, "node-2": member} {
+		c.Nodes[name] = model.Node{Address: address}
+		c.Members[name] = model.Member{Address: address, Status: model.Online}
+	}
+
+	s := observe(t, target, c)
+
+	// node-2 answers every request for node-1 with its own state.
+	want := s.Nodes["node-2"]
+	want.Route = incusos.RouteMember
+
+	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
+		t.Fatalf("node-1 is\n%+v\nwant it read whole by the member route\n%+v", s.Nodes["node-1"], want)
+	}
+}
+
+func TestObserveHalfRead(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	answer(node, "/os/1.0/system/storage", http.StatusInternalServerError, "boom")
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+
+	if !strings.Contains(got.Unread, "boom") || !reflect.DeepEqual(got, incusos.Node{Unread: got.Unread, Route: incusos.RouteDirect}) {
+		t.Fatalf("node-1 is %+v, want it unread with boom by the direct route and nothing else", got)
+	}
+}
+
+func TestObserveUnreadApplication(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	answer(node, "/os/1.0/applications/incus", http.StatusInternalServerError, "boom")
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+
+	if got.Unread != "" || got.Route != incusos.RouteDirect || !got.Ready || !strings.Contains(got.Applications["incus"].Unread, "boom") {
+		t.Fatalf("node-1 is %+v, want it read by the direct route with incus unread with boom", got)
+	}
+}
+
+func TestPartRoundTrips(t *testing.T) {
+	first, err := json.Marshal(incusos.From(fixture(t)))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	part, err := incusos.Module{}.DecodePart(first)
+	if err != nil {
+		t.Fatalf("DecodePart: %v", err)
+	}
+
+	second, err := json.Marshal(part)
+	if err != nil || !bytes.Equal(first, second) {
+		t.Fatalf("the decoded part marshals to\n%s, %v\nwant\n%s", second, err, first)
+	}
+
+	doc := `{"core":{"nodes":{},"members":{}},"incusos":{"nodes":{},"colour":"red"}}`
+
+	_, err = model.Decode([]byte(doc), module.Codec([]module.Module{incusos.Module{}}))
+	if err == nil || !strings.Contains(err.Error(), "module incusos") || !strings.Contains(err.Error(), "colour") {
+		t.Fatalf("Decode() of a part with a field the binary doesn't know = %v, want an error naming the part and the field", err)
+	}
+}
+
+func TestStatusColumns(t *testing.T) {
+	c := fixture(t)
+	columns := incusos.Module{}.StatusColumns()
+
+	row := func(c *model.Cluster) (headers, values []string) {
+		for _, column := range columns {
+			headers = append(headers, column.Header)
+			values = append(values, column.Value(c, "node-1"))
+		}
+
+		return headers, values
+	}
+
+	headers, values := row(c)
+	wantHeaders := []string{"RELEASE", "NEXT", "READY", "ROUTE", "FALLBACK"}
+	wantValues := []string{release, "-", "yes", "direct", ":8445"}
+
+	if !slices.Equal(headers, wantHeaders) || !slices.Equal(values, wantValues) {
+		t.Fatalf("the columns are %v with node-1's row %v, want %v and %v", headers, values, wantHeaders, wantValues)
+	}
+
+	_, values = row(edited(c, func(_ *incusos.State, n *incusos.Node) { n.Unread = "connection refused" }))
+	wantValues = []string{"-", "-", "no answer", "-", "-"}
+
+	if !slices.Equal(values, wantValues) {
+		t.Fatalf("an unread node's row is %v, want %v", values, wantValues)
+	}
+}
+
+func TestDiagnose(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	node.HandleFunc("/os/1.0/debug/log", func(r *http.Request) (int, any) {
+		unit := r.URL.Query().Get("unit")
+
+		return http.StatusOK, []map[string]string{{"MESSAGE": unit + " started"}, {"MESSAGE": unit + " is up"}}
+	})
+
+	stopped := fake.NewNode(t)
+	stopped.Stop()
+
+	d := incusos.Module{}.Diagnose(t.Context(), target, observed(t, target, node.Addr()), "node-1")
+
+	for _, line := range []string{"answers on its IncusOS API by the direct route", "incus-osd journal:", "  incus-osd is up", "incus journal:", "  incus is up"} {
+		if !slices.Contains(d.Lines, line) {
+			t.Fatalf("the diagnosis is %q, want the line %q", d.Lines, line)
+		}
+	}
+
+	if !d.Answered || !slices.Contains(node.Requests(), "GET /os/1.0/debug/log?boot=0&entries=20&unit=incus-osd") {
+		t.Fatalf("the diagnosis answered %t and the node saw %v, want an answer and the last 20 entries asked", d.Answered, node.Requests())
+	}
+
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: stopped.Addr()}
+
+	d = incusos.Module{}.Diagnose(t.Context(), newTarget(t, false), c, "node-1")
+	if d.Answered || !slices.ContainsFunc(d.Lines, func(line string) bool { return strings.Contains(line, "doesn't answer") }) {
+		t.Fatalf("a stopped node's diagnosis is %q, answered %t, want no answer", d.Lines, d.Answered)
+	}
+}

@@ -6,11 +6,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,12 +326,6 @@ func TestISO(t *testing.T) {
 		t.Skip("the test index lists an x86_64 ISO only")
 	}
 
-	var gz bytes.Buffer
-
-	w := gzip.NewWriter(&gz)
-	_, _ = w.Write([]byte("isobytes"))
-	_ = w.Close()
-
 	iso := images.UpdateFile{
 		Architecture: images.UpdateFileArchitecture64BitX86,
 		Filename:     "x86_64/IncusOS_200.iso.gz",
@@ -339,7 +336,7 @@ func TestISO(t *testing.T) {
 		update("200", []string{"stable"}, app("x86_64/incus.raw.gz"), iso),
 	}}
 
-	u := upstream(t, idx, map[string][]byte{"200/x86_64/IncusOS_200.iso.gz": gz.Bytes()})
+	u := upstream(t, idx, map[string][]byte{"200/x86_64/IncusOS_200.iso.gz": gzipped("isobytes")})
 	s := newStore(t, u)
 	ctx := context.Background()
 
@@ -395,5 +392,111 @@ func TestFileStaysInTheStore(t *testing.T) {
 
 	if u.total() != 1 {
 		t.Fatalf("upstream saw %d requests, only the first index was expected", u.total())
+	}
+}
+
+func gzipped(content string) []byte {
+	var gz bytes.Buffer
+
+	w := gzip.NewWriter(&gz)
+	_, _ = w.Write([]byte(content))
+	_ = w.Close()
+
+	return gz.Bytes()
+}
+
+// twoReleases is a store holding 200, its index listing it on testing and stable and its decompressed ISO, and 100, its index alone.
+func twoReleases(t *testing.T) *release.Store {
+	t.Helper()
+
+	if runtime.GOARCH != "amd64" {
+		t.Skip("the test index lists an x86_64 ISO only")
+	}
+
+	iso := images.UpdateFile{
+		Architecture: images.UpdateFileArchitecture64BitX86,
+		Filename:     "x86_64/IncusOS_200.iso.gz",
+		Type:         images.UpdateFileTypeImageISO,
+	}
+
+	idx := images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("200", []string{"testing", "stable"}, iso),
+		update("100", []string{"testing", "stable"}),
+	}}
+
+	s := newStore(t, upstream(t, idx, map[string][]byte{"200/x86_64/IncusOS_200.iso.gz": gzipped("isobytes")}))
+	ctx := context.Background()
+
+	for _, version := range []string{"200", "100"} {
+		_, err := s.Ensure(ctx, version)
+		if err != nil {
+			t.Fatalf("Ensure(%s): %v", version, err)
+		}
+	}
+
+	_, err := s.ISO(ctx, "200")
+	if err != nil {
+		t.Fatalf("ISO(200): %v", err)
+	}
+
+	return s
+}
+
+func TestList(t *testing.T) {
+	list, err := twoReleases(t).List()
+	if err != nil || len(list) != 2 {
+		t.Fatalf("List = %+v, %v, want two releases", list, err)
+	}
+
+	newest, oldest := list[0], list[1]
+	if newest.Version != "200" || !slices.Equal(newest.Channels, []string{"testing", "stable"}) || !newest.ISO || newest.Bytes <= 0 {
+		t.Fatalf("List()[0] = %+v, want 200 on testing and stable, with its ISO", newest)
+	}
+
+	if oldest.Version != "100" || oldest.ISO {
+		t.Fatalf("List()[1] = %+v, want 100 without its ISO", oldest)
+	}
+
+	for _, dir := range []string{t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
+		list, err := (&release.Store{Dir: dir}).List()
+		if err != nil || len(list) != 0 {
+			t.Fatalf("List of %s = %+v, %v, want an empty list", dir, list, err)
+		}
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s := twoReleases(t)
+
+	// What "../100" would reach if Delete left the store.
+	outside := filepath.Join(filepath.Dir(s.Dir), "100")
+
+	err := os.Mkdir(outside, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = s.Delete("200")
+	if err != nil {
+		t.Fatalf("Delete(200): %v", err)
+	}
+
+	_, err = os.Stat(filepath.Join(s.Dir, "200"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("200's directory after Delete(200): %v", err)
+	}
+
+	for _, version := range []string{"999", "", "../100"} {
+		err = s.Delete(version)
+		if err == nil {
+			t.Fatalf("Delete(%q) succeeded", version)
+		}
+	}
+
+	for _, dir := range []string{filepath.Join(s.Dir, "100"), outside} {
+		_, err = os.Stat(dir)
+		if err != nil {
+			t.Fatalf("%s after the deletes: %v", dir, err)
+		}
 	}
 }

@@ -31,40 +31,40 @@ var reservedDrives = map[string]bool{"root": true, "vtpm": true, "eth0": true, "
 
 // Topology is the one description of a cluster.
 type Topology struct {
-	Name     string         `yaml:"name"`
-	Release  string         `yaml:"release"`
-	Domain   string         `yaml:"domain"`
-	Timezone string         `yaml:"timezone"`
-	Nodes    []Node         `yaml:"nodes"`
-	Virtual  Virtual        `yaml:"virtual"`
-	Modules  map[string]any `yaml:"modules,omitempty"`
+	Name     string         `json:"name" yaml:"name"`
+	Release  string         `json:"release" yaml:"release"`
+	Domain   string         `json:"domain" yaml:"domain"`
+	Timezone string         `json:"timezone" yaml:"timezone"`
+	Nodes    []Node         `json:"nodes" yaml:"nodes"`
+	Virtual  Virtual        `json:"virtual" yaml:"virtual"`
+	Modules  map[string]any `json:"modules,omitempty" yaml:"modules,omitempty"`
 }
 
 // Node is one machine of the cluster.
 type Node struct {
-	Name     string   `yaml:"name"`
-	Drives   []Drive  `yaml:"drives,omitempty"`
-	Hardware Hardware `yaml:"hardware,omitempty"`
+	Name     string   `json:"name" yaml:"name"`
+	Drives   []Drive  `json:"drives,omitempty" yaml:"drives,omitempty"`
+	Hardware Hardware `json:"hardware,omitempty" yaml:"hardware,omitempty"`
 }
 
 // Drive is a data drive, named the same on every node that has it.
 type Drive struct {
-	Name string `yaml:"name"`
-	ID   string `yaml:"id,omitempty"`
+	Name string `json:"name" yaml:"name"`
+	ID   string `json:"id,omitempty" yaml:"id,omitempty"`
 }
 
 // Hardware holds IncusOS's own seeds for a real node.
 type Hardware struct {
-	Install *seed.Install `yaml:"install,omitempty"`
-	Network *seed.Network `yaml:"network,omitempty"`
+	Install *seed.Install `json:"install,omitempty" yaml:"install,omitempty"`
+	Network *seed.Network `json:"network,omitempty" yaml:"network,omitempty"`
 }
 
 // Virtual sizes the virtual machines of a virtual cluster.
 type Virtual struct {
-	CPU    int               `yaml:"cpu"`
-	Memory string            `yaml:"memory"`
-	Root   string            `yaml:"root"`
-	Drives map[string]string `yaml:"drives,omitempty"`
+	CPU    int               `json:"cpu" yaml:"cpu"`
+	Memory string            `json:"memory" yaml:"memory"`
+	Root   string            `json:"root" yaml:"root"`
+	Drives map[string]string `json:"drives,omitempty" yaml:"drives,omitempty"`
 }
 
 // Parse reads a topology from YAML, applies the defaults and validates it.

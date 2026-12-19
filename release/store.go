@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/klauspost/pgzip"
@@ -39,6 +40,20 @@ type Store struct {
 
 	// Client fetches from Upstream, http.DefaultClient when nil.
 	Client *http.Client
+}
+
+// Stored is a release in the store.
+type Stored struct {
+	Version string `json:"version"`
+
+	// Channels are the channels the stored index lists the release on.
+	Channels []string `json:"channels"`
+
+	// ISO is whether the decompressed install ISO is in the store.
+	ISO bool `json:"iso"`
+
+	// Bytes is the size of the release's directory.
+	Bytes int64 `json:"bytes"`
 }
 
 // DefaultDir is the user's release store, under $XDG_CACHE_HOME or ~/.cache.
@@ -205,20 +220,88 @@ func (s *Store) ISO(ctx context.Context, version string) (string, error) {
 		return "", err
 	}
 
-	u, _ := idx.Update(version)
-	arch := hostArch()
+	f, ok := isoFile(idx, version)
+	if !ok {
+		return "", fmt.Errorf("release %s has no ISO for %s", version, hostArch())
+	}
 
-	for _, f := range u.Files {
-		if f.Type == images.UpdateFileTypeImageISO && f.Architecture == arch {
-			return s.decompressed(ctx, version, f.Filename)
+	return s.decompressed(ctx, version, f.Filename)
+}
+
+// List is the releases in the store, newest first. A store that doesn't exist yet is empty.
+func (s *Store) List() ([]Stored, error) {
+	entries, err := os.ReadDir(s.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Stored{}, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	list := []Stored{}
+
+	for _, entry := range entries {
+		if !entry.IsDir() || !versionPattern.MatchString(entry.Name()) {
+			continue
+		}
+
+		r, err := s.stored(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+
+		list = append(list, r)
+	}
+
+	// Versions are timestamps of one length, so they sort as text.
+	slices.SortFunc(list, func(a, b Stored) int { return strings.Compare(b.Version, a.Version) })
+
+	return list, nil
+}
+
+// stored reads a release's directory. One without a readable index is listed too, so it can be deleted.
+func (s *Store) stored(version string) (Stored, error) {
+	r := Stored{Version: version}
+
+	idx, err := s.Index(version)
+	if err == nil {
+		u, _ := idx.Update(version)
+		r.Channels = u.Channels
+
+		f, ok := isoFile(idx, version)
+		if ok {
+			r.ISO = s.exists(version, decompressedName(f.Filename))
 		}
 	}
 
-	return "", fmt.Errorf("release %s has no ISO for %s", version, arch)
+	r.Bytes, err = dirSize(filepath.Join(s.Dir, version))
+
+	return r, err
+}
+
+// Delete removes a release's directory from the store.
+func (s *Store) Delete(version string) error {
+	dir, err := s.versionDir(version)
+	if err != nil {
+		return err
+	}
+
+	// A release is a directory, as List reads them, so a link or a file isn't one.
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return fmt.Errorf("release %s isn't in the store at %s", version, s.Dir)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return os.RemoveAll(dir)
 }
 
 func (s *Store) decompressed(ctx context.Context, version, filename string) (string, error) {
-	path, err := s.path(version, strings.TrimSuffix(filename, ".gz"))
+	path, err := s.path(version, decompressedName(filename))
 	if err != nil {
 		return "", err
 	}
@@ -329,6 +412,63 @@ func (s *Store) path(version, filename string) (string, error) {
 	}
 
 	return filepath.Join(dir, filepath.FromSlash(filename)), nil
+}
+
+// exists is whether a file of the release is in the store.
+func (s *Store) exists(version, filename string) bool {
+	path, err := s.path(version, filename)
+	if err != nil {
+		return false
+	}
+
+	_, err = os.Stat(path)
+
+	return err == nil
+}
+
+// isoFile is the index's entry for the release's install ISO for this machine's architecture.
+func isoFile(idx *Index, version string) (images.UpdateFile, bool) {
+	u, _ := idx.Update(version)
+
+	for _, f := range u.Files {
+		if f.Type == images.UpdateFileTypeImageISO && f.Architecture == hostArch() {
+			return f, true
+		}
+	}
+
+	return images.UpdateFile{}, false
+}
+
+// decompressedName is the name a file is stored under once decompressed.
+func decompressedName(filename string) string {
+	return strings.TrimSuffix(filename, ".gz")
+}
+
+// dirSize is the size of the files under dir.
+func dirSize(dir string) (int64, error) {
+	var size int64
+
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+
+		// A download renames its file into place, so one read a moment ago may be gone.
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		size += info.Size()
+
+		return nil
+	})
+
+	return size, err
 }
 
 // writeAtomic writes r to path through a temporary file, renamed into place only when check passes.

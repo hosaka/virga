@@ -32,7 +32,8 @@
  - All branches are expected to pass `just check` and `just test`.
  - Excessive unit tests are generally discouraged.
  - When possible, existing system tests should be extended to cover new features.
- - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster. Never read or change a real cluster while working on Virga.
+ - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster.
+ - Never `go run` or a fresh build with `--cluster`, never `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
  - System tests need KVM, swtpm and an Incus daemon with a btrfs pool, so they run on the developer's machine. There is no CI for them yet.
 
  # External references

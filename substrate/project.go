@@ -1,6 +1,7 @@
 package substrate
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -73,6 +74,24 @@ func (h *Host) OpenProject(name string) (*Project, error) {
 	return h.project(name), nil
 }
 
+// Projects are the projects that carry Virga's mark.
+func (h *Host) Projects() ([]*Project, error) {
+	projects, err := h.server.GetProjects()
+	if err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
+
+	var owned []*Project
+
+	for _, project := range projects {
+		if project.Config[OwnedKey] == "true" {
+			owned = append(owned, h.project(project.Name))
+		}
+	}
+
+	return owned, nil
+}
+
 // DeleteProject deletes a project Virga made with everything in it and its bridges. A missing project is fine.
 func (h *Host) DeleteProject(name string) error {
 	project, _, err := h.server.GetProject(name)
@@ -101,6 +120,11 @@ func (h *Host) DeleteProject(name string) error {
 	}
 
 	err = p.deleteBridges()
+	if err != nil {
+		return err
+	}
+
+	err = p.deleteProfiles()
 	if err != nil {
 		return err
 	}
@@ -157,6 +181,54 @@ func (p *Project) SetKeys(keys map[string]string) error {
 	err = p.host.server.UpdateProject(p.name, put, etag)
 	if err != nil {
 		return fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	return nil
+}
+
+// CreateProfile creates a profile in the project. It is false when the project already has one of that name.
+func (p *Project) CreateProfile(name string, config map[string]string) (bool, error) {
+	var err error
+
+	// Incus reports a profile that exists as a plain error, so a failed create reads it, and one deleted since gets a second create.
+	for range 2 {
+		err = p.server.CreateProfile(api.ProfilesPost{Name: name, ProfilePut: api.ProfilePut{Config: config}})
+		if err == nil {
+			return true, nil
+		}
+
+		_, found, readErr := p.ProfileConfig(name)
+		if readErr != nil {
+			return false, errors.Join(fmt.Errorf("creating profile %s: %w", name, err), readErr)
+		}
+
+		if found {
+			return false, nil
+		}
+	}
+
+	return false, fmt.Errorf("creating profile %s: %w", name, err)
+}
+
+// ProfileConfig is a profile's config, not found when the project lacks the profile.
+func (p *Project) ProfileConfig(name string) (map[string]string, bool, error) {
+	profile, _, err := p.server.GetProfile(name)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, fmt.Errorf("profile %s: %w", name, err)
+	}
+
+	return profile.Config, true, nil
+}
+
+// DeleteProfile deletes a profile of the project. A missing profile is fine.
+func (p *Project) DeleteProfile(name string) error {
+	err := p.server.DeleteProfile(name)
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return fmt.Errorf("deleting profile %s: %w", name, err)
 	}
 
 	return nil
@@ -292,6 +364,27 @@ func (p *Project) deleteBridges() error {
 		err := p.host.server.DeleteNetwork(n.Name)
 		if err != nil {
 			return fmt.Errorf("deleting bridge %s: %w", n.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func (p *Project) deleteProfiles() error {
+	profiles, err := p.server.GetProfiles()
+	if err != nil {
+		return fmt.Errorf("profiles of project %s: %w", p.name, err)
+	}
+
+	for _, profile := range profiles {
+		// A project without its own profiles is shown the default project's.
+		if profile.Name == "default" || profile.Project != p.name {
+			continue
+		}
+
+		err := p.DeleteProfile(profile.Name)
+		if err != nil {
+			return err
 		}
 	}
 

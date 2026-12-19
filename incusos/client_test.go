@@ -1,0 +1,243 @@
+package incusos_test
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/module"
+)
+
+// root is what GET /1.0 answers, as far as the tests read it.
+type root struct {
+	Environment struct {
+		OSVersion string `json:"os_version"`
+	} `json:"environment"`
+}
+
+const release = "202612151427"
+
+// answerRoot makes node answer GET /os/1.0 with the release.
+func answerRoot(node *fake.Node) {
+	node.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release}})
+}
+
+// answer makes node answer path with status and an error text in Incus's envelope.
+func answer(node *fake.Node, path string, status int, text string) {
+	node.HandleFunc(path, func(*http.Request) (int, any) {
+		return status, text
+	})
+}
+
+// newClient is a client for e with a new client certificate, which verifies no server.
+func newClient(t *testing.T, e incusos.Endpoint) *incusos.Client {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "test", Virtual: true, ClientCertificate: cert, ClientKey: key, Insecure: true}
+
+	c, err := incusos.NewClient(target, e)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	return c
+}
+
+// getRoot is c's GET /1.0 and the release it decoded.
+func getRoot(t *testing.T, c *incusos.Client) (string, error) {
+	t.Helper()
+
+	var r root
+
+	err := c.Get(t.Context(), "/1.0", &r)
+
+	return r.Environment.OSVersion, err
+}
+
+func TestDirectRoute(t *testing.T) {
+	node := fake.NewNode(t)
+	answerRoot(node)
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()})
+	if c.Route() != "" {
+		t.Fatalf("Route() = %q before any request, want none", c.Route())
+	}
+
+	got, err := getRoot(t, c)
+	if err != nil || got != release || c.Route() != incusos.RouteDirect {
+		t.Fatalf("Get = %q, %v by the %q route, want %q by the direct route", got, err, c.Route(), release)
+	}
+}
+
+func TestMemberRoute(t *testing.T) {
+	node, member := fake.NewNode(t), fake.NewNode(t)
+	answer(node, "/os/1.0", http.StatusServiceUnavailable, "Incus is starting")
+	answerRoot(member)
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Via: []string{member.Addr()}})
+
+	got, err := getRoot(t, c)
+	if err != nil || got != release || c.Route() != incusos.RouteMember {
+		t.Fatalf("Get = %q, %v by the %q route, want %q by the member route", got, err, c.Route(), release)
+	}
+
+	want := []string{"GET /os/1.0?target=node-2"}
+	if !slices.Equal(member.Requests(), want) {
+		t.Fatalf("the member saw %v, want %v", member.Requests(), want)
+	}
+}
+
+func TestFallbackRoute(t *testing.T) {
+	node, fallback := fake.NewNode(t), fake.NewNode(t)
+	answerRoot(fallback)
+	node.Stop()
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Fallback: fallback.Addr()})
+
+	got, err := getRoot(t, c)
+	if err != nil || got != release || c.Route() != incusos.RouteFallback {
+		t.Fatalf("Get = %q, %v by the %q route, want %q by the fallback route", got, err, c.Route(), release)
+	}
+
+	want := []string{"GET /os/1.0"}
+	if !slices.Equal(fallback.Requests(), want) {
+		t.Fatalf("the fallback listener saw %v, want %v", fallback.Requests(), want)
+	}
+}
+
+func TestMemberCannotForward(t *testing.T) {
+	node, member, fallback := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	answer(member, "/os/1.0", http.StatusInternalServerError, "failed to connect to target")
+	answerRoot(fallback)
+	node.Stop()
+
+	e := incusos.Endpoint{Name: "node-2", Address: node.Addr(), Via: []string{member.Addr()}, Fallback: fallback.Addr()}
+	c := newClient(t, e)
+
+	got, err := getRoot(t, c)
+	if err != nil || got != release || c.Route() != incusos.RouteFallback {
+		t.Fatalf("Get = %q, %v by the %q route, want %q by the fallback route", got, err, c.Route(), release)
+	}
+
+	e.Fallback = ""
+	c = newClient(t, e)
+
+	_, err = getRoot(t, c)
+	if err == nil || !strings.Contains(err.Error(), "member") || !strings.Contains(err.Error(), "failed to connect to target") || c.Route() != "" {
+		t.Fatalf("without a fallback Get = %v by the %q route, want no route and the member's error", err, c.Route())
+	}
+}
+
+func TestNoRoute(t *testing.T) {
+	node, fallback := fake.NewNode(t), fake.NewNode(t)
+	node.Stop()
+	fallback.Stop()
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Fallback: fallback.Addr()})
+
+	_, err := getRoot(t, c)
+	if err == nil || !strings.Contains(err.Error(), "direct") || !strings.Contains(err.Error(), "fallback") || c.Route() != "" {
+		t.Fatalf("Get = %v by the %q route, want no route and the reason of each", err, c.Route())
+	}
+
+	if strings.Contains(err.Error(), "\n") || !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("Get = %q, want the reasons on one line and the refusal among its causes", err)
+	}
+}
+
+func TestAnErrorIsAnAnswer(t *testing.T) {
+	for status, text := range map[int]string{http.StatusNotFound: "not found", http.StatusInternalServerError: "boom"} {
+		node, member := fake.NewNode(t), fake.NewNode(t)
+		answer(node, "/os/1.0", status, text)
+		answerRoot(member)
+
+		c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Via: []string{member.Addr()}})
+
+		_, err := getRoot(t, c)
+		if err == nil || !strings.Contains(err.Error(), text) || c.Route() != incusos.RouteDirect || len(member.Requests()) != 0 {
+			t.Fatalf("with the node answering %d Get = %v by the %q route and the member saw %v, want the node's error by the direct route", status, err, c.Route(), member.Requests())
+		}
+	}
+}
+
+func TestWritesStayOnTheRoute(t *testing.T) {
+	node, member, fallback := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	answerRoot(node)
+	answerRoot(member)
+	answerRoot(fallback)
+
+	var sent osapi.SystemFallbackListener
+
+	node.HandleFunc("/os/1.0/system/fallback-listener", func(r *http.Request) (int, any) {
+		err := json.NewDecoder(r.Body).Decode(&sent)
+		if err != nil {
+			return http.StatusBadRequest, err
+		}
+
+		return http.StatusOK, nil
+	})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Via: []string{member.Addr()}, Fallback: fallback.Addr()})
+	body := osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{ListenAddress: ":8445"}}
+
+	err := c.Do(t.Context(), http.MethodPut, "/1.0/system/fallback-listener", body, nil)
+	if err != nil || sent.Config.ListenAddress != ":8445" {
+		t.Fatalf("Do(PUT) = %v and the node got %+v, want the body sent", err, sent)
+	}
+
+	want := []string{"GET /os/1.0", "PUT /os/1.0/system/fallback-listener"}
+	if !slices.Equal(node.Requests(), want) {
+		t.Fatalf("the node saw %v, want %v", node.Requests(), want)
+	}
+
+	node.Stop()
+
+	err = c.Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || len(member.Requests()) != 0 || len(fallback.Requests()) != 0 {
+		t.Fatalf("with the node stopped Do(POST) = %v, the member saw %v and the fallback listener %v, want an error and nothing sent elsewhere", err, member.Requests(), fallback.Requests())
+	}
+}
+
+func TestStalledNode(t *testing.T) {
+	dial, request := module.DialTimeout, module.RequestTimeout
+	module.DialTimeout, module.RequestTimeout = 200*time.Millisecond, 200*time.Millisecond
+
+	t.Cleanup(func() {
+		module.DialTimeout, module.RequestTimeout = dial, request
+	})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: fake.Stalled(t)})
+	start := time.Now()
+
+	_, err := getRoot(t, c)
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("Get on a stalled node = %v after %s, want an error within 2 s", err, time.Since(start))
+	}
+}
+
+func TestJournal(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/os/1.0/debug/log", []map[string]string{{"MESSAGE": "a"}, {"MESSAGE": "b"}})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()})
+
+	got, err := c.Journal(t.Context(), "incus-osd", 20)
+	if err != nil || !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("Journal = %v, %v, want [a b]", got, err)
+	}
+
+	want := []string{"GET /os/1.0/debug/log?boot=0&entries=20&unit=incus-osd"}
+	if !slices.Equal(node.Requests(), want) {
+		t.Fatalf("the node saw %v, want %v", node.Requests(), want)
+	}
+}

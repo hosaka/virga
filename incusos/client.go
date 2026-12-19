@@ -1,0 +1,272 @@
+// Package incusos is the module that owns a node's operating system, through the node's IncusOS API.
+package incusos
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/module"
+)
+
+// Route is a way to a node's IncusOS API.
+type Route string
+
+// The routes, in the order a client tries them.
+const (
+	RouteDirect   Route = "direct"   // the node's own address, /os
+	RouteMember   Route = "member"   // another member, /os with ?target=
+	RouteFallback Route = "fallback" // the node's fallback listener
+)
+
+// Endpoint is where a node's IncusOS API can be reached.
+type Endpoint struct {
+	Name     string   // the node's member name, for ?target=
+	Address  string   // host:port of its Incus API
+	Via      []string // other members' host:port, tried in order. Empty when the node isn't a member.
+	Fallback string   // host:port of its fallback listener, "" when unknown
+}
+
+// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time.
+type Client struct {
+	endpoint Endpoint
+	http     *http.Client
+	last     *hop // the hop that answered last, nil before any answer
+}
+
+// hop is a route to the node through one host.
+type hop struct {
+	route  Route
+	host   string
+	target string // the node's name for ?target=, "" when the host is the node's own
+}
+
+// NewClient is a client for the node at e, presenting the target's client certificate.
+func NewClient(t *module.Target, e Endpoint) (*Client, error) {
+	client, err := t.HTTPClient()
+	if err != nil {
+		return nil, err
+	}
+
+	return &Client{endpoint: e, http: client}, nil
+}
+
+// Route is the route that answered last, "" before any answer.
+func (c *Client) Route() Route {
+	if c.last == nil {
+		return ""
+	}
+
+	return c.last.route
+}
+
+// Get decodes the metadata of path, such as "/1.0/system/update", into out. It tries the route that answered last first, then the others in order.
+func (c *Client) Get(ctx context.Context, path string, out any) error {
+	return c.Do(ctx, http.MethodGet, path, nil, out)
+}
+
+// Do sends a request and decodes its metadata into out. A GET goes as Get says, any other method by the route that answered last and no other.
+func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	ref, err := url.Parse(path)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, path, err)
+	}
+
+	var payload []byte
+
+	if body != nil {
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", method, path, err)
+		}
+	}
+
+	if method == http.MethodGet {
+		return c.first(ctx, ref, payload, out)
+	}
+
+	if c.last == nil {
+		err := c.Get(ctx, "/1.0", nil)
+		if err != nil {
+			return err
+		}
+	}
+
+	_, err = c.send(ctx, *c.last, method, ref, payload, out)
+
+	return err
+}
+
+// first sends a GET by each hop in turn, until one answers.
+func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out any) error {
+	var reasons []error
+
+	for _, h := range c.hops() {
+		answered, err := c.send(ctx, h, http.MethodGet, ref, payload, out)
+		if answered {
+			c.last = &h
+
+			return err
+		}
+
+		reasons = append(reasons, fmt.Errorf("%s %s: %w", h.route, h.host, err))
+	}
+
+	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, join(reasons...))
+}
+
+// hops are the node's routes in the order they are tried: the one that answered last, then the others in order.
+func (c *Client) hops() []hop {
+	hops := []hop{{route: RouteDirect, host: c.endpoint.Address}}
+
+	for _, host := range c.endpoint.Via {
+		hops = append(hops, hop{route: RouteMember, host: host, target: c.endpoint.Name})
+	}
+
+	if c.endpoint.Fallback != "" {
+		hops = append(hops, hop{route: RouteFallback, host: c.endpoint.Fallback})
+	}
+
+	if c.last == nil {
+		return hops
+	}
+
+	last := *c.last
+
+	return append([]hop{last}, slices.DeleteFunc(hops, func(h hop) bool { return h == last })...)
+}
+
+// send makes one request by h. When answered is false the route didn't answer, and err says why.
+func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, method, h.url(ref), bytes.NewReader(payload))
+	if err != nil {
+		return false, err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err // the URL is the hop's, which the caller names
+		}
+
+		return false, err
+	}
+
+	defer resp.Body.Close()
+
+	var envelope api.Response
+
+	decodeErr := json.NewDecoder(resp.Body).Decode(&envelope)
+
+	if resp.StatusCode >= http.StatusMultipleChoices || envelope.Type == api.ErrorResponse {
+		status := strings.TrimSpace(resp.Status + " " + envelope.Error)
+		if !h.answers(resp.StatusCode) {
+			return false, errors.New(status)
+		}
+
+		return true, fmt.Errorf("%s %s: %s", method, ref, status)
+	}
+
+	if decodeErr != nil {
+		return true, fmt.Errorf("%s %s: %w", method, ref, decodeErr)
+	}
+
+	if out == nil {
+		return true, nil
+	}
+
+	err = json.Unmarshal(envelope.Metadata, out)
+	if err != nil {
+		return true, fmt.Errorf("%s %s: %w", method, ref, err)
+	}
+
+	return true, nil
+}
+
+// url is ref on h's host, under /os.
+func (h hop) url(ref *url.URL) string {
+	u := url.URL{Scheme: "https", Host: h.host, Path: "/os" + ref.Path, RawQuery: ref.RawQuery}
+
+	if h.target != "" {
+		query := ref.Query()
+		query.Set("target", h.target)
+		u.RawQuery = query.Encode()
+	}
+
+	return u.String()
+}
+
+// answers is whether an error status by h is the node's answer, rather than a route that can't reach the node.
+func (h hop) answers(status int) bool {
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
+		return false
+	case http.StatusInternalServerError:
+		return h.route != RouteMember
+	default:
+		return true
+	}
+}
+
+// Journal is the message of each entry of unit's journal in the current boot, the last entries of them.
+func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]string, error) {
+	query := url.Values{"unit": {unit}, "boot": {"0"}, "entries": {strconv.Itoa(entries)}}
+
+	var journal []map[string]any
+
+	err := c.Get(ctx, "/1.0/debug/log?"+query.Encode(), &journal)
+	if err != nil {
+		return nil, err
+	}
+
+	messages := make([]string, 0, len(journal))
+
+	for _, entry := range journal {
+		message, ok := entry["MESSAGE"].(string)
+		if ok {
+			messages = append(messages, message)
+		}
+	}
+
+	return messages, nil
+}
+
+// join is errors.Join on one line: the errors that aren't nil joined by ", ", nil when every one is.
+func join(errs ...error) error {
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) == 0 {
+		return nil
+	}
+
+	return joined(errs)
+}
+
+// joined is errors reported on one line, each still found by errors.Is and errors.As.
+type joined []error
+
+// Error is the text of each error, joined by ", ".
+func (j joined) Error() string {
+	texts := make([]string, len(j))
+	for i, err := range j {
+		texts[i] = err.Error()
+	}
+
+	return strings.Join(texts, ", ")
+}
+
+// Unwrap is the errors joined.
+func (j joined) Unwrap() []error {
+	return j
+}

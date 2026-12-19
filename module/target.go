@@ -1,0 +1,181 @@
+package module
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/proxy"
+	incustls "github.com/lxc/incus/v7/shared/tls"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/topology"
+)
+
+// The bounds on reaching a server, which tests shorten.
+var (
+	// DialTimeout bounds HTTPClient's dial and its TLS handshake, each.
+	DialTimeout = 5 * time.Second
+
+	// RequestTimeout bounds an HTTPClient request, and a connection's GET /1.0.
+	RequestTimeout = 30 * time.Second
+)
+
+// ErrNoCluster means the model has no cluster to connect to.
+var ErrNoCluster = errors.New("no cluster is formed")
+
+// Target is the cluster a module reaches: an environment's nodes or a real cluster behind an Incus remote.
+type Target struct {
+	Name              string             // the environment's name or the remote's
+	Virtual           bool               // the nodes are virtual machines
+	Topology          *topology.Topology // nil for a real cluster
+	Addresses         map[string]string  // node to host:port. An environment's nodes, empty for a real cluster.
+	Entries           []string           // a real cluster's URLs, tried in order. Empty for an environment.
+	ClientCertificate string             // PEM
+	ClientKey         string             // PEM
+	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
+	Insecure          bool               // skips verification. Environments only.
+
+	// Wrap is the run's request log. nil leaves transports alone.
+	Wrap func(http.RoundTripper) http.RoundTripper
+}
+
+// Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout. ctx bounds every request after.
+func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, error) {
+	srv, _, err := t.connect(ctx, url)
+
+	return srv, err
+}
+
+// Cluster connects to the cluster's API: the first of Entries that answers, or for an environment the first member online by name.
+func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceServer, error) {
+	if c.Server == nil {
+		return nil, ErrNoCluster
+	}
+
+	urls := t.Entries
+	if len(urls) == 0 {
+		urls = onlineMembers(c)
+	}
+
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("no member of %s is online", t.Name)
+	}
+
+	var reasons []error
+
+	for _, url := range urls {
+		srv, err := t.Incus(ctx, url)
+		if err == nil {
+			return srv, nil
+		}
+
+		reasons = append(reasons, fmt.Errorf("%s: %w", url, err))
+	}
+
+	return nil, fmt.Errorf("no member of %s answers: %w", t.Name, errors.Join(reasons...))
+}
+
+// onlineMembers are the URLs of the members online, by name.
+func onlineMembers(c *model.Cluster) []string {
+	var urls []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if c.Members[name].Status == model.Online {
+			urls = append(urls, "https://"+c.Nodes[name].Address)
+		}
+	}
+
+	return urls
+}
+
+// connect reaches url, and returns what it answered on GET /1.0 within RequestTimeout with a client bound to ctx.
+func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer, *api.Server, error) {
+	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+
+	args := &incus.ConnectionArgs{
+		TLSClientCert:      t.ClientCertificate,
+		TLSClientKey:       t.ClientKey,
+		TLSServerCert:      t.ServerCertificate,
+		InsecureSkipVerify: t.Insecure,
+		SkipGetServer:      true, // asked below, within the probe's deadline
+	}
+
+	if t.Wrap != nil {
+		args.TransportWrapper = func(transport *http.Transport) incus.HTTPTransporter {
+			return wrapped{RoundTripper: t.Wrap(transport), transport: transport}
+		}
+	}
+
+	srv, err := incus.ConnectIncusWithContext(probe, url, args)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if server.Auth == "untrusted" {
+		return nil, nil, errors.New("the server doesn't trust the client certificate")
+	}
+
+	protocol, ok := srv.(*incus.ProtocolIncus)
+	if !ok {
+		return nil, nil, fmt.Errorf("the Incus client for %s is a %T", url, srv)
+	}
+
+	return protocol.WithContext(ctx), server, nil
+}
+
+// wrapped is a wrapped transport in the shape the Incus client takes it.
+type wrapped struct {
+	http.RoundTripper
+	transport *http.Transport
+}
+
+// Transport is the transport that was wrapped.
+func (w wrapped) Transport() *http.Transport {
+	return w.transport
+}
+
+// HTTPClient is a client for raw requests to the target's servers, pinned as Incus pins them.
+func (t *Target) HTTPClient() (*http.Client, error) {
+	config, err := incustls.GetTLSConfigMem(t.ClientCertificate, t.ClientKey, "", t.ServerCertificate, t.Insecure)
+	if err != nil {
+		return nil, fmt.Errorf("the TLS configuration of %s: %w", t.Name, err)
+	}
+
+	var transport http.RoundTripper = &http.Transport{
+		TLSClientConfig:     config,
+		Proxy:               proxy.FromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: DialTimeout}).DialContext,
+		TLSHandshakeTimeout: DialTimeout,
+		DisableKeepAlives:   true, // as in the Incus client, so a client per observation leaves no connection open
+	}
+
+	if t.Wrap != nil {
+		transport = t.Wrap(transport)
+	}
+
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+}
+
+// Fingerprint is the hex SHA-256 of the client certificate's DER.
+func (t *Target) Fingerprint() (string, error) {
+	fingerprint, err := incustls.CertFingerprintStr(t.ClientCertificate)
+	if err != nil {
+		return "", fmt.Errorf("the client certificate of %s: %w", t.Name, err)
+	}
+
+	return fingerprint, nil
+}
