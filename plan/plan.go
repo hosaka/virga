@@ -1,0 +1,258 @@
+// Package plan is what an operation decides to do: gates, steps, waits, postconditions and notes.
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// DefaultStepDeadline is how long a step's Done may take to hold after Do when the step names none.
+const DefaultStepDeadline = time.Minute
+
+// Plan is an operation's gates, its steps and waits in order, its postconditions and its notes.
+type Plan struct {
+	modules []module.Module
+	gates   []model.NamedCheck
+	entries []Entry
+	posts   []model.NamedCheck
+	notes   []string
+}
+
+// New is an empty plan whose hooks come from modules, given in module order.
+func New(modules []module.Module) *Plan {
+	return &Plan{modules: modules}
+}
+
+// Gate adds a condition that must hold before any step.
+func (p *Plan) Gate(name string, check model.Check) {
+	p.gates = append(p.gates, model.NamedCheck{Name: name, Check: check})
+}
+
+// Step adds a step after the entries added so far.
+func (p *Plan) Step(s Step) {
+	p.entries = append(p.entries, Entry{Step: &s})
+}
+
+// Wait adds a wait after the entries added so far.
+func (p *Plan) Wait(w Wait) {
+	p.entries = append(p.entries, Entry{Wait: &w})
+}
+
+// Post adds a postcondition, a check that says the operation worked.
+func (p *Plan) Post(name string, check model.Check) {
+	p.posts = append(p.posts, model.NamedCheck{Name: name, Check: check})
+}
+
+// Note adds a line printed with the plan.
+func (p *Plan) Note(text string) {
+	p.notes = append(p.notes, text)
+}
+
+// Gates are the plan's gates, in the order they were added.
+func (p *Plan) Gates() []model.NamedCheck {
+	return p.gates
+}
+
+// Entries are the plan's steps and waits, in the order they were added.
+func (p *Plan) Entries() []Entry {
+	return p.entries
+}
+
+// Posts are the plan's postconditions, in the order they were added.
+func (p *Plan) Posts() []model.NamedCheck {
+	return p.posts
+}
+
+// Notes are the plan's notes, in the order they were added.
+func (p *Plan) Notes() []string {
+	return p.notes
+}
+
+// Validate refuses a plan with a name that is empty or repeated within its kind, or an entry that can't be carried out.
+func (p *Plan) Validate() error {
+	seen := names{}
+
+	for _, g := range p.gates {
+		err := seen.add("gate", g.Name)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, e := range p.entries {
+		err := seen.add(e.Kind(), e.Name())
+		if err != nil {
+			return err
+		}
+
+		err = e.validate()
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, post := range p.posts {
+		err := seen.add("postcondition", post.Name)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// names are the names a plan has given, by kind and name.
+type names map[string]bool
+
+// add refuses an empty name and one its kind already has.
+func (n names) add(kind, name string) error {
+	if name == "" {
+		return fmt.Errorf("a %s has no name", kind)
+	}
+
+	key := kind + " " + name
+	if n[key] {
+		return fmt.Errorf("%s is in the plan twice", key)
+	}
+
+	n[key] = true
+
+	return nil
+}
+
+// Hooks are the plan's modules that implement H, in module order.
+func Hooks[H any](p *Plan) []H {
+	var hooks []H
+
+	for _, m := range p.modules {
+		h, ok := m.(H)
+		if ok {
+			hooks = append(hooks, h)
+		}
+	}
+
+	return hooks
+}
+
+// Entry is a step or a wait. Exactly one is set.
+type Entry struct {
+	Step *Step
+	Wait *Wait
+}
+
+// Kind is "step" or "wait".
+func (e Entry) Kind() string {
+	if e.Step != nil {
+		return "step"
+	}
+
+	return "wait"
+}
+
+// Name is the step's or the wait's name.
+func (e Entry) Name() string {
+	if e.Step != nil {
+		return e.Step.Name
+	}
+
+	return e.Wait.Name
+}
+
+// validate refuses a step without Do and a wait that can't end.
+func (e Entry) validate() error {
+	if e.Step != nil {
+		return e.Step.validate()
+	}
+
+	return e.Wait.validate()
+}
+
+// Step is one change: what it says, how to do it, and how to tell it's done.
+type Step struct {
+	Name     string // unique among the plan's steps: "join node-2"
+	Say      string // what it does, as a runbook's line
+	Do       func(ctx context.Context, a *Action) error
+	Done     model.Check   // nil: the operation's record decides whether it ran
+	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
+}
+
+// validate refuses a step without Do.
+func (s *Step) validate() error {
+	if s.Do == nil {
+		return fmt.Errorf("step %s has no Do", s.Name)
+	}
+
+	return nil
+}
+
+// Final marks err as a failure that waiting for Done can't change, so its step fails at once.
+func Final(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return final{err}
+}
+
+// IsFinal reports whether err, or an error it wraps, was marked by Final.
+func IsFinal(err error) bool {
+	_, ok := errors.AsType[final](err)
+
+	return ok
+}
+
+// final is an error that waiting for Done can't change.
+type final struct {
+	err error
+}
+
+// Error is the text of the marked error.
+func (f final) Error() string {
+	return f.err.Error()
+}
+
+// Unwrap gives the marked error.
+func (f final) Unwrap() error {
+	return f.err
+}
+
+// Wait is a check that must hold within a deadline, before the entry after it.
+type Wait struct {
+	Name     string
+	Check    model.Check
+	Deadline time.Duration
+	Remedy   *Step // run once when the report hasn't changed for Stall. nil: none.
+	Stall    time.Duration
+}
+
+// validate refuses a wait without a check or a deadline, and a remedy that can't run.
+func (w *Wait) validate() error {
+	switch {
+	case w.Check == nil:
+		return fmt.Errorf("wait %s has no check", w.Name)
+	case w.Deadline <= 0:
+		return fmt.Errorf("wait %s has no deadline", w.Name)
+	case w.Remedy == nil:
+		return nil
+	case w.Remedy.Name == "":
+		return fmt.Errorf("the remedy of wait %s has no name", w.Name)
+	case w.Remedy.Do == nil:
+		return fmt.Errorf("the remedy of wait %s has no Do", w.Name)
+	case w.Stall <= 0:
+		return fmt.Errorf("wait %s has a remedy and no stall period", w.Name)
+	}
+
+	return nil
+}
+
+// Action is what a step's Do works with.
+type Action struct {
+	Target *module.Target
+	Say    func(text string)                  // a line of the run
+	Keep   func(module string, doc any) error // replaces what the module keeps, SPEC 5.5
+}
