@@ -21,6 +21,10 @@ type Setup struct {
 // Run runs the command line the binary was given, cancelled by SIGINT and SIGTERM, and exits with its exit code.
 func Run(s Setup) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+
+	// Once the first signal cancelled ctx, a second has its default effect.
+	context.AfterFunc(ctx, stop)
+
 	code := cli.Run(ctx, cli.Config{Modules: s.Modules, Topology: s.Topology}, os.Args[1:], os.Stdout, os.Stderr)
 
 	stop()
