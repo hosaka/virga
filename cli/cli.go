@@ -11,6 +11,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/module"
@@ -162,7 +163,7 @@ Exit codes:
 	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")
 	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
 
-	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand())
+	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand())
 
 	for _, m := range a.modules {
 		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 {
@@ -173,25 +174,36 @@ Exit codes:
 	return root
 }
 
+// targetFlags are the root's flags that name the cluster a command works on.
+var targetFlags = []string{"cluster", "env"}
+
 // takesNoTarget hides the root's --cluster and --env from the group's commands, and refuses them with why.
 func takesNoTarget(group *cobra.Command, why string) {
-	names := []string{"cluster", "env"}
-
 	// A group's persistent flag shadows the root's of the same name in the group's commands.
-	for _, name := range names {
-		group.PersistentFlags().String(name, "", "")
-		_ = group.PersistentFlags().MarkHidden(name)
-	}
+	hideTarget(group.PersistentFlags())
 
 	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		for _, name := range names {
-			if cmd.Flags().Changed(name) {
-				return fmt.Errorf("%s takes no --%s. %s", cmd.CommandPath(), name, why)
-			}
-		}
-
-		return nil
+		return refuseTarget(cmd.Flags(), cmd.CommandPath(), why)
 	}
+}
+
+// hideTarget adds --cluster and --env to flags, hidden, for refuseTarget.
+func hideTarget(flags *pflag.FlagSet) {
+	for _, name := range targetFlags {
+		flags.String(name, "", "")
+		_ = flags.MarkHidden(name)
+	}
+}
+
+// refuseTarget refuses --cluster and --env when they were set, with why.
+func refuseTarget(flags *pflag.FlagSet, command, why string) error {
+	for _, name := range targetFlags {
+		if flags.Changed(name) {
+			return fmt.Errorf("%s takes no --%s. %s", command, name, why)
+		}
+	}
+
+	return nil
 }
 
 // runs is fn as a command's RunE, noting that the command line parsed.

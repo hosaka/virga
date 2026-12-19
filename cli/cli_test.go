@@ -368,6 +368,13 @@ func TestHelpIsComplete(t *testing.T) {
 		{"release", "delete"},
 		{"cluster"},
 		{"cluster", "healthy"},
+		{"operation"},
+		{"operation", "list"},
+		{"operation", "show"},
+		{"operation", "log"},
+		{"operation", "resume"},
+		{"operation", "abandon"},
+		{"operation", "delete"},
 	}
 
 	for _, path := range paths {
