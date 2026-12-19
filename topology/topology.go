@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 
 	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/units"
@@ -117,6 +119,40 @@ func (t *Topology) DriveSize(drive string) string {
 	}
 
 	return size
+}
+
+// Section decodes the section of a module into out. found is false when the topology has none.
+func (t *Topology) Section(module string, out any) (found bool, err error) {
+	section, ok := t.Modules[module]
+	if !ok {
+		return false, nil
+	}
+
+	data, err := yaml.Marshal(section)
+	if err != nil {
+		return true, fmt.Errorf("topology %s: the section of module %s: %w", t.Name, module, err)
+	}
+
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+
+	err = dec.Decode(out)
+	if err != nil {
+		return true, fmt.Errorf("topology %s: the section of module %s: %w", t.Name, module, err)
+	}
+
+	return true, nil
+}
+
+// CheckModules refuses a section whose module isn't among names.
+func (t *Topology) CheckModules(names []string) error {
+	for _, module := range slices.Sorted(maps.Keys(t.Modules)) {
+		if !slices.Contains(names, module) {
+			return fmt.Errorf("topology %s has a section for module %s, which this binary doesn't have", t.Name, module)
+		}
+	}
+
+	return nil
 }
 
 // Validate checks the topology.
