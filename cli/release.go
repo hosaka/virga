@@ -10,6 +10,9 @@ import (
 	"hosaka.cc/virga/release"
 )
 
+// releaseKind is the kind of the events the release commands print of their own.
+const releaseKind = "release"
+
 // store is the user's release store.
 func store() *release.Store {
 	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
@@ -120,9 +123,9 @@ Exit codes:
 				return err
 			}
 
-			_, err = fmt.Fprintf(a.stdout, "release %s is in the store, its install ISO at %s\n", version, iso)
+			a.say(releaseKind, fmt.Sprintf("release %s is in the store, its install ISO at %s", version, iso))
 
-			return err
+			return nil
 		}),
 	}
 }
@@ -146,9 +149,9 @@ Exit codes:
 				return err
 			}
 
-			_, err = fmt.Fprintf(a.stdout, "release %s is deleted from the store\n", args[0])
+			a.say(releaseKind, fmt.Sprintf("release %s is deleted from the store", args[0]))
 
-			return err
+			return nil
 		}),
 	}
 }

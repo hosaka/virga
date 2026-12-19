@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -8,11 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
+
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/topology"
 )
 
-// storeReleases makes XDG_CACHE_HOME a release store holding 200, on testing and stable, and 100, each with its signed index, and returns the store's directory.
+// storeReleases makes XDG_CACHE_HOME a release store holding 200, on testing and stable, and 100, each with its signed index listing an ISO per architecture, and returns the store's directory.
 func storeReleases(t *testing.T) string {
 	t.Helper()
 
@@ -26,6 +32,10 @@ func storeReleases(t *testing.T) string {
 		u.Format = "1.0"
 		u.Version = version
 		u.Channels = []string{"testing", "stable"}
+
+		for _, arch := range []images.UpdateFileArchitecture{images.UpdateFileArchitecture64BitX86, images.UpdateFileArchitecture64BitARM} {
+			u.Files = append(u.Files, images.UpdateFile{Architecture: arch, Filename: isoFile(arch, version) + ".gz", Type: images.UpdateFileTypeImageISO})
+		}
 
 		idx.Updates = append(idx.Updates, u)
 	}
@@ -45,6 +55,11 @@ func storeReleases(t *testing.T) string {
 	}
 
 	return dir
+}
+
+// isoFile is the decompressed install ISO of the release for arch, as the store names it.
+func isoFile(arch images.UpdateFileArchitecture, version string) string {
+	return string(arch) + "/IncusOS_" + version + ".iso"
 }
 
 func TestReleaseList(t *testing.T) {
@@ -111,5 +126,60 @@ func TestEnvShowFormat(t *testing.T) {
 	code, _, stderr := virga(t, "env", "show", "--format", "table")
 	if code != 2 || !strings.Contains(stderr, "yaml") || strings.Contains(stderr, "incus remote add") {
 		t.Fatalf("env show --format table = %d, %q, want 2 naming yaml before reaching the host", code, stderr)
+	}
+
+	_, stdout, _ := virga(t, "env", "show", "--help")
+	if !strings.Contains(stdout, `yaml or json (default "yaml")`) || strings.Contains(stdout, "table") {
+		t.Fatalf("env show --help is %q, want yaml its default, json the other and no table", stdout)
+	}
+}
+
+// event is the one JSON line out holds, which has to be an event of kind.
+func event(t *testing.T, out, kind string) string {
+	t.Helper()
+
+	var e struct {
+		Time    time.Time `json:"time"`
+		Kind    string    `json:"kind"`
+		Message string    `json:"message"`
+	}
+
+	err := json.Unmarshal([]byte(out), &e)
+	if err != nil || strings.Count(out, "\n") != 1 || e.Kind != kind || e.Time.IsZero() {
+		t.Fatalf("the output is %q, %v, want one JSON line of an event of kind %s", out, err, kind)
+	}
+
+	return e.Message
+}
+
+func TestLinesAreEventsInJSON(t *testing.T) {
+	lab(t)
+
+	dir := storeReleases(t)
+	for _, arch := range []images.UpdateFileArchitecture{images.UpdateFileArchitecture64BitX86, images.UpdateFileArchitecture64BitARM} {
+		write(t, filepath.Join(dir, "200", isoFile(arch, "200")), "iso")
+	}
+
+	file := filepath.Join(t.TempDir(), "lab.json")
+
+	code, stdout, stderr := virga(t, "model", "record", file, "--cluster", "lab", "--format", "json")
+	if code != 0 || event(t, stdout, "model") != "recorded 3 nodes of lab to "+file {
+		t.Fatalf("model record --format json = %d, %q, %q, want what it recorded as an event", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = virga(t, "release", "delete", "100", "--format", "json")
+	if code != 0 || event(t, stdout, "release") != "release 100 is deleted from the store" {
+		t.Fatalf("release delete 100 --format json = %d, %q, %q, want the deleted release as an event", code, stdout, stderr)
+	}
+
+	// Cancelled, fetch asks nothing of upstream and finds the stored release.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var out, errOut bytes.Buffer
+
+	code = cli.Run(ctx, cli.Config{Topology: topology.Reference()}, []string{"release", "fetch", "200", "--format", "json"}, &out, &errOut)
+	if code != 0 || !strings.HasPrefix(event(t, out.String(), "release"), "release 200 is in the store, its install ISO at "+filepath.Join(dir, "200")) {
+		t.Fatalf("release fetch 200 --format json = %d, %q, %q, want the release and its ISO as an event", code, out.String(), errOut.String())
 	}
 }

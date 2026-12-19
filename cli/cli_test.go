@@ -180,6 +180,31 @@ func TestNeverTheDefaultRemote(t *testing.T) {
 	}
 }
 
+func TestMissingEnvironment(t *testing.T) {
+	host := fake.NewNode(t)
+	clientConfig(t, "remotes:\n  virga:\n    addr: "+host.URL()+"\n", map[string]string{"virga": host.Certificate()})
+
+	s := api.Server{}
+	s.APIExtensions = []string{"projects"}
+	s.Auth = "trusted"
+	host.Handle("/1.0", s)
+
+	file := filepath.Join(t.TempDir(), "lab.json")
+
+	for _, args := range [][]string{{"status", "--env", "lab"}, {"model", "record", file, "--env", "lab"}, {"env", "show", "lab"}, {"env", "unlock", "lab"}} {
+		code, _, stderr := virga(t, args...)
+		if code != 2 || !strings.Contains(stderr, "environment lab doesn't exist") || !strings.Contains(stderr, "virga env create lab") || !strings.Contains(stderr, "virga env list") {
+			t.Fatalf("%v = %d, %q, want 2 naming virga env create lab and virga env list", args, code, stderr)
+		}
+	}
+
+	for _, request := range host.Requests() {
+		if !strings.HasPrefix(request, "GET ") {
+			t.Fatalf("the host saw %v, want GET requests alone", host.Requests())
+		}
+	}
+}
+
 func TestClusterAndEnvExclude(t *testing.T) {
 	nodes := lab(t)
 

@@ -8,6 +8,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// modelKind is the kind of the events the model commands print of their own.
+const modelKind = "model"
+
 func (a *app) modelCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "model",
@@ -65,7 +68,7 @@ func (a *app) record(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	_, err = fmt.Fprintf(a.stdout, "recorded %d nodes of %s to %s\n", len(c.Nodes), target.Name, args[0])
+	a.say(modelKind, fmt.Sprintf("recorded %d nodes of %s to %s", len(c.Nodes), target.Name, args[0]))
 
-	return err
+	return nil
 }

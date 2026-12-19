@@ -123,7 +123,7 @@ func (a *app) envCreate(ctx context.Context, name, want string, settings env.Set
 	}
 
 	if created {
-		r.Say(envKind, "created the storage pool "+pool+", which every environment shares")
+		a.say(envKind, "created the storage pool "+pool+", which every environment shares")
 	}
 
 	settings.Pool = pool
@@ -144,7 +144,7 @@ func (a *app) envCreate(ctx context.Context, name, want string, settings env.Set
 		return unlockErr
 	}
 
-	r.Say(envKind, fmt.Sprintf("environment %s is installed at %s", name, version))
+	a.say(envKind, fmt.Sprintf("environment %s is installed at %s", name, version))
 
 	return nil
 }
@@ -174,7 +174,7 @@ Exit codes:
 
 // envDelete deletes the environment, and says whose dead lock it took over.
 func (a *app) envDelete(name string) error {
-	h, r, err := a.hostRun()
+	h, _, err := a.hostRun()
 	if err != nil {
 		return err
 	}
@@ -185,21 +185,21 @@ func (a *app) envDelete(name string) error {
 	}
 
 	if !exists {
-		r.Say(envKind, fmt.Sprintf("environment %s doesn't exist", name))
+		a.say(envKind, fmt.Sprintf("environment %s doesn't exist", name))
 
 		return nil
 	}
 
 	takenFrom, err := env.Delete(h, name)
 	if takenFrom != nil {
-		r.Say(envKind, fmt.Sprintf("took over the lock of %s, whose process is gone", holderText(takenFrom)))
+		a.say(envKind, fmt.Sprintf("took over the lock of %s, whose process is gone", holderText(takenFrom)))
 	}
 
 	if err != nil {
 		return err
 	}
 
-	r.Say(envKind, fmt.Sprintf("environment %s is deleted", name))
+	a.say(envKind, fmt.Sprintf("environment %s is deleted", name))
 
 	return nil
 }
@@ -257,7 +257,9 @@ Exit codes:
 }
 
 func (a *app) envShowCommand() *cobra.Command {
-	return &cobra.Command{
+	f := format(formatYAML)
+
+	cmd := &cobra.Command{
 		Use:   "show [name]",
 		Short: "Show an environment as a document",
 		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
@@ -269,16 +271,11 @@ Exit codes:
   0  shown
   1  the environment couldn't be read
   2  refused: a usage error, a format other than yaml and json, no virga remote,
-     or an environment of another schema`,
+     or an environment that doesn't exist or is of another schema`,
 		Example: `  virga env show
   virga env show ` + a.topology.Name + ` --format json`,
 		Args: cobra.MaximumNArgs(1),
-		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			f := format(formatYAML)
-			if cmd.Flags().Changed("format") {
-				f = a.format
-			}
-
+		RunE: a.runs(func(_ *cobra.Command, args []string) error {
 			if f != formatYAML && f != formatJSON {
 				return refusal{fmt.Errorf("env show prints yaml or json, not %s", f)}
 			}
@@ -296,6 +293,11 @@ Exit codes:
 			return render(a.stdout, f, nil, nil, envDocumentOf(e))
 		}),
 	}
+
+	// It shadows the root's --format, whose default is table.
+	cmd.Flags().Var(&f, "format", "the document's format, yaml or json")
+
+	return cmd
 }
 
 // envDocument is what env show prints of an environment, without its client key or certificate.
@@ -354,7 +356,8 @@ running lets a second process use the environment beside it.
 Exit codes:
   0  the environment is unlocked
   1  the unlock failed
-  2  refused with nothing changed: a usage error or no virga remote`,
+  2  refused with nothing changed: a usage error, no virga remote, or an
+     environment that doesn't exist`,
 		Example: `  virga env unlock ` + a.topology.Name,
 		Args:    cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
@@ -365,7 +368,7 @@ Exit codes:
 
 // envUnlock removes the environment's lock and says whose it was.
 func (a *app) envUnlock(name string) error {
-	h, r, err := a.hostRun()
+	h, _, err := a.hostRun()
 	if err != nil {
 		return err
 	}
@@ -376,12 +379,12 @@ func (a *app) envUnlock(name string) error {
 	}
 
 	if holder == nil {
-		r.Say(envKind, fmt.Sprintf("environment %s wasn't locked", name))
+		a.say(envKind, fmt.Sprintf("environment %s wasn't locked", name))
 
 		return nil
 	}
 
-	r.Say(envKind, fmt.Sprintf("environment %s is unlocked, its lock was held by %s", name, holderText(holder)))
+	a.say(envKind, fmt.Sprintf("environment %s is unlocked, its lock was held by %s", name, holderText(holder)))
 
 	return nil
 }

@@ -92,7 +92,8 @@ func exitCode(err error) int {
 	var r refusal
 
 	switch {
-	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists):
+	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
+		errors.Is(err, env.ErrNotFound):
 		return 2
 	default:
 		return 1
@@ -101,7 +102,8 @@ func exitCode(err error) int {
 
 // refusedBeforeReading is exit code 2 of a command that reads a cluster, the end of its description.
 const refusedBeforeReading = `  2  refused before anything was read: a usage error, --cluster with --env,
-     a remote Virga can't use, no virga remote, or an environment of another schema`
+     a remote Virga can't use, no virga remote, or an environment that doesn't
+     exist or is of another schema`
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
@@ -197,6 +199,17 @@ func (a *app) startRun(target *module.Target, machine func(node string) runtime.
 	})
 
 	return a.run, err
+}
+
+// say prints one of the command's lines as a run does, through its run when it started one so the run's log has the line too.
+func (a *app) say(kind, text string) {
+	if a.run != nil {
+		a.run.Say(kind, text)
+
+		return
+	}
+
+	runtime.Say(a.stdout, a.format == formatJSON, kind, text)
 }
 
 // target is the real cluster behind --cluster's remote, or else --env's environment with the reader of its machines.
