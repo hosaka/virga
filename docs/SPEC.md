@@ -618,7 +618,7 @@ An environment is one virtual cluster: its machines, its network and its layers.
 
 #### Its state lives in Incus
 
-Everything Virga knows about an environment is on its project, as `user.virga.*` config keys. No local file can disagree with what Incus holds, and an environment on a remote Incus server needs nothing copied.
+Everything Virga knows about an environment is on its project, as `user.virga.*` config keys, and its lock is a profile in the project, below. No local file can disagree with what Incus holds, and an environment on a remote Incus server needs nothing copied.
 
 | Key | What it holds |
 |---|---|
@@ -635,7 +635,6 @@ Everything Virga knows about an environment is on its project, as `user.virga.*`
 | `user.virga.continue` | set by `virga env continue`, for a test that waits on a person, section 10.1 |
 | `user.virga.lost` | the nodes a fault destroyed. A lost node stays down until it's reinstalled. |
 | `user.virga.client.certificate`, `user.virga.client.key` | the client certificate the nodes trust, and its key |
-| `user.virga.lock` | who is using the environment now |
 
 The client key is on the project because whoever can reach the project can already run commands in its nodes through the agent. Keeping the key elsewhere would protect nothing. It is a throwaway key, made for this environment and trusted by nothing else.
 
@@ -645,10 +644,14 @@ Layers are snapshots of the environment's machines and volumes, so an environmen
 
 #### One process at a time
 
-A virtual cluster belongs to the process that is using it. That process holds `user.virga.lock`, which names its host, its process id, its command and when it started. Taking the lock is one project update with the ETag the read returned, so two processes can't both succeed.
+A virtual cluster belongs to the process that is using it. That process holds the environment's lock, a profile named `virga-lock` in the project. Its config key `user.virga.holder` names the holder's host, its process id, its command and when it started, and no instance uses the profile.
+
+Taking the lock creates the profile. Incus creates a profile of one name in a project once, inside the transaction that writes it, so two processes can't both succeed. Releasing the lock deletes the profile, and deleting the environment deletes it with the project.
+
+The lock isn't a key on the project. Incus checks a project update's ETag before the transaction that writes the update, so two updates with the same ETag can both succeed. Checked against Incus at `b2f925d`.
 
 - A process that finds the lock held refuses with exit code 2 and says who holds it.
-- A lock whose holder is a process on this host that no longer exists is taken over, with a line saying so.
+- A lock whose holder is a process on this host that no longer exists is taken over, with a line saying so. The takeover deletes the old profile and creates a new one, which two processes arriving together could both do, so it is best effort.
 - Any other stale lock needs `virga env unlock <name>`.
 
 A run's tests go one at a time against its environment, and the lock is why a second `go test` on the same environment refuses instead of corrupting the first.
@@ -775,6 +778,9 @@ The module's client tries three routes to a node, in order:
 | another member, with `?target=` | the node is a member whose Incus is starting |
 | the node's fallback listener | it is active, and an earlier observation or the topology says where it listens |
 
+- **A route didn't answer** when the request failed before a response, or the response was 502 or 503. An Incus that is starting answers 503, and Incus's proxy answers 502 when incus-osd is down.
+- **On the second route a 500 is no answer either.** Incus answers 500 when the forwarding member can't reach the target, read in Incus at `b2f925d`.
+- **Any other status is the node's own answer,** an error included, and no other route is tried.
 - **A virtual node gets `listen_address: ":8445"` at install** and nothing else. A failed Incus is then reachable at a known port, and the listener still starts only when incus-osd starts it, as on a real node with defaults.
 - **A virtual node's listener trusts Virga** because the environment's client certificate is in every node's Incus seed, section 5.4.
 - **A real cluster's fallback listener is read and never changed.** `virga status` reports two things per member: whether the listener has a fixed port, and whether it trusts the certificate Virga is using. Without both, that member can't be diagnosed through the API once its Incus fails.
