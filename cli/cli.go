@@ -92,7 +92,7 @@ func exitCode(err error) int {
 	var r refusal
 
 	switch {
-	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema):
+	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists):
 		return 2
 	default:
 		return 1

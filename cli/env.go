@@ -5,11 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/netip"
 	"strconv"
 
-	"github.com/lxc/incus/v7/shared/api"
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/env"
@@ -76,7 +74,8 @@ as the failure left it, for virga env delete <name> to remove.
 Exit codes:
   0  the environment is installed
   1  the create or the install failed
-  2  refused with nothing changed: a usage error or no virga remote`,
+  2  refused with nothing changed: a usage error, no virga remote, or an
+     environment of that name exists`,
 		Example: `  virga env create
   virga env create lab --release 202612151427
   virga env create --pool fast --secureboot`,
@@ -99,6 +98,16 @@ func (a *app) envCreate(ctx context.Context, name, want string, settings env.Set
 	h, r, err := a.hostRun()
 	if err != nil {
 		return err
+	}
+
+	// Before EnsurePool below, so a name that's taken creates no pool. env.Create checks it again.
+	exists, err := env.Exists(h, name)
+	if err != nil {
+		return err
+	}
+
+	if exists {
+		return refusal{fmt.Errorf("environment %s already exists. Delete it with virga env delete %s, or give another name", name, name)}
 	}
 
 	releases := store()
@@ -170,15 +179,15 @@ func (a *app) envDelete(name string) error {
 		return err
 	}
 
-	_, err = h.OpenProject(env.ProjectName(name))
-	if api.StatusErrorCheck(err, http.StatusNotFound) {
+	exists, err := env.Exists(h, name)
+	if err != nil {
+		return err
+	}
+
+	if !exists {
 		r.Say(envKind, fmt.Sprintf("environment %s doesn't exist", name))
 
 		return nil
-	}
-
-	if err != nil {
-		return err
 	}
 
 	takenFrom, err := env.Delete(h, name)
