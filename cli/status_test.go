@@ -1,0 +1,187 @@
+package cli_test
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// status runs status --cluster lab with args, and returns its stdout once it exits 0.
+func status(t *testing.T, args ...string) string {
+	t.Helper()
+
+	code, stdout, stderr := virga(t, slices.Concat([]string{"status", "--cluster", "lab"}, args)...)
+	if code != 0 {
+		t.Fatalf("status %v = %d, %q, want 0", args, code, stderr)
+	}
+
+	return stdout
+}
+
+// ansi is a terminal's color escape.
+var ansi = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+// cells are the cells of each row of a table or compact table, its border lines left out.
+func cells(table string) [][]string {
+	var rows [][]string
+
+	for line := range strings.Lines(ansi.ReplaceAllString(table, "")) {
+		if strings.Trim(line, "─┌┬┐├┼┤└┴┘ \n") == "" {
+			continue
+		}
+
+		rows = append(rows, strings.Fields(strings.ReplaceAll(line, "│", " ")))
+	}
+
+	return rows
+}
+
+// document is the JSON document status prints, decoded.
+type document struct {
+	Model struct {
+		Core struct {
+			Members map[string]any `json:"members"`
+		} `json:"core"`
+		Incusos struct {
+			Nodes map[string]struct {
+				Ready bool `json:"ready"`
+			} `json:"nodes"`
+		} `json:"incusos"`
+	} `json:"model"`
+	Checks []map[string]any `json:"checks"`
+}
+
+// decoded is data decoded into any by encoding/json, so documents compare whatever decoded them first.
+func decoded(t *testing.T, data []byte) any {
+	t.Helper()
+
+	var v any
+
+	err := json.Unmarshal(data, &v)
+	if err != nil {
+		t.Fatalf("decoding %s: %v", data, err)
+	}
+
+	return v
+}
+
+func TestStatusFormats(t *testing.T) {
+	nodes := lab(t)
+
+	header := []string{"NODE", "ADDRESS", "MEMBER", "ROLES", "RELEASE", "NEXT", "READY", "ROUTE", "FALLBACK", "ANSWERS", "CLUSTERED"}
+	rows := [][]string{
+		{"node-1", nodes[0].Addr(), "Online", "database-leader", release, "-", "yes", "direct", ":8445", "yes", "yes"},
+		{"node-2", nodes[1].Addr(), "Online", "database", release, "-", "yes", "direct", ":8445", "yes", "yes"},
+		{"node-3", nodes[2].Addr(), "Offline", "-", release, "-", "yes", "direct", ":8445", "yes", "yes"},
+	}
+
+	for _, format := range []string{"table", "compact"} {
+		stdout := status(t, "--format", format)
+
+		table, checks, _ := strings.Cut(stdout, "\n\n")
+		want := slices.Concat([][]string{header}, rows)
+
+		got := cells(table)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("status --format %s has the cells\n%q\nwant\n%q", format, got, want)
+		}
+
+		if strings.Contains(table, "─") != (format == "table") {
+			t.Fatalf("status --format %s is\n%s\nwant borders only on the table", format, table)
+		}
+
+		for _, line := range []string{"ok    incusos.ready", "fail  cluster.healthy: node-3 is Offline: no heartbeat"} {
+			if !slices.Contains(strings.Split(checks, "\n"), line) {
+				t.Fatalf("status --format %s prints the checks\n%s\nwant the line %q", format, checks, line)
+			}
+		}
+	}
+
+	records, err := csv.NewReader(strings.NewReader(status(t, "--format", "csv"))).ReadAll()
+	if err != nil || !reflect.DeepEqual(records, rows) {
+		t.Fatalf("status --format csv reads as %q, %v, want the rows alone\n%q", records, err, rows)
+	}
+
+	jsonOut := status(t, "--format", "json")
+
+	var doc document
+
+	err = json.Unmarshal([]byte(jsonOut), &doc)
+	if err != nil || len(doc.Model.Core.Members) != 3 || !doc.Model.Incusos.Nodes["node-1"].Ready {
+		t.Fatalf("status --format json is %s, %v, want three members and node-1 ready", jsonOut, err)
+	}
+
+	if !slices.ContainsFunc(doc.Checks, func(c map[string]any) bool {
+		return reflect.DeepEqual(c, map[string]any{"name": "incusos.ready", "holds": true})
+	}) {
+		t.Fatalf("status --format json has the checks %v, want incusos.ready holding without a reason", doc.Checks)
+	}
+
+	if !slices.ContainsFunc(doc.Checks, func(c map[string]any) bool {
+		holds, ok := c["holds"].(bool)
+
+		return c["name"] == "cluster.healthy" && ok && !holds && strings.Contains(fmt.Sprint(c["reason"]), "node-3")
+	}) {
+		t.Fatalf("status --format json has the checks %v, want cluster.healthy failing with a reason", doc.Checks)
+	}
+
+	var fromYAML any
+
+	err = yaml.Unmarshal([]byte(status(t, "--format", "yaml")), &fromYAML)
+	if err != nil {
+		t.Fatalf("decoding status --format yaml: %v", err)
+	}
+
+	again, err := json.Marshal(fromYAML)
+	if err != nil || !reflect.DeepEqual(decoded(t, again), decoded(t, []byte(jsonOut))) {
+		t.Fatalf("status --format yaml decodes to %s, %v, want the JSON document\n%s", again, err, jsonOut)
+	}
+}
+
+func TestStatusOnlyReads(t *testing.T) {
+	nodes := lab(t)
+	status(t)
+
+	seen := requests(nodes)
+	if len(seen) == 0 || slices.ContainsFunc(seen, func(r string) bool { return !strings.HasPrefix(r, "GET ") }) {
+		t.Fatalf("status made the requests %v, want only GETs", seen)
+	}
+}
+
+func TestStatusHoldsNoSecret(t *testing.T) {
+	lab(t)
+
+	var outputs []string
+	for _, format := range []string{"csv", "json", "table", "yaml", "compact"} {
+		outputs = append(outputs, status(t, "--format", format))
+	}
+
+	logs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*", "log"))
+	if err != nil || len(logs) != 5 {
+		t.Fatalf("the runs' logs are %v, %v, want one per format", logs, err)
+	}
+
+	for _, path := range logs {
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), "GET ") {
+			t.Fatalf("the log %s is %q, %v, want its requests", path, data, err)
+		}
+
+		outputs = append(outputs, string(data))
+	}
+
+	for _, out := range outputs {
+		if strings.Contains(out, "PRIVATE") || strings.Contains(out, "RECOVERY") {
+			t.Fatalf("an output holds a secret:\n%s", out)
+		}
+	}
+}

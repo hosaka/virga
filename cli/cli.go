@@ -1,0 +1,211 @@
+// Package cli is Virga's command tree: its commands, their formats and their help.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/cliconfig"
+	"github.com/spf13/cobra"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/topology"
+)
+
+// Config is what the command tree is built with.
+type Config struct {
+	Modules []module.Module
+
+	// Topology is the topology Virga's environments are made from, its name --env's default.
+	Topology *topology.Topology
+}
+
+// app is one invocation: its modules, its flags and the run its command started.
+type app struct {
+	modules []module.Module // in module order
+	stdout  io.Writer
+
+	cluster string
+	env     string
+	format  format
+
+	parsed bool         // cobra parsed the command line, and the command's own code ran
+	run    *runtime.Run // nil until the command starts one
+}
+
+// refusal is an error that refused a command before it changed anything.
+type refusal struct {
+	error
+}
+
+// Run runs one command and returns its exit code.
+func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int {
+	modules, err := module.Order(c.Modules)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+
+		return 1
+	}
+
+	a := &app{modules: modules, stdout: stdout, format: formatTable}
+
+	root := a.root(c.Topology.Name)
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+
+	cmd, err := root.ExecuteContextC(ctx)
+	if a.run != nil {
+		err = errors.Join(err, a.run.Close())
+	}
+
+	if err == nil {
+		return 0
+	}
+
+	// Every error cobra returns before a command's own code runs is a usage error.
+	if !a.parsed {
+		_, _ = fmt.Fprintf(stderr, "Error: %v. %s --help shows its usage\n", err, cmd.CommandPath())
+
+		return 2
+	}
+
+	_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+
+	if a.run != nil {
+		_, _ = fmt.Fprintf(stderr, "log: %s\n", filepath.Join(a.run.Dir, "log"))
+	}
+
+	return exitCode(err)
+}
+
+// exitCode is 2 for an error that refused the command before it changed anything, else 1.
+func exitCode(err error) int {
+	var r refusal
+
+	switch {
+	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema):
+		return 2
+	default:
+		return 1
+	}
+}
+
+// refusedBeforeReading is exit code 2 of a command that reads a cluster, the end of its description.
+const refusedBeforeReading = `  2  refused before anything was read: a usage error, --cluster with --env,
+     a remote Virga can't use, no virga remote, or an environment of another schema`
+
+func (a *app) root(envDefault string) *cobra.Command {
+	root := &cobra.Command{
+		Use:   "virga",
+		Short: "Run routine operations on Incus and IncusOS clusters and test them on a virtual copy",
+		Long: `Virga runs routine operations on Incus and IncusOS clusters and tests them on a virtual copy.
+
+A command reaches a real cluster only when --cluster names its Incus remote, and never
+through the Incus client's default remote. Without --cluster it works on the environment
+--env names, a virtual cluster on the Incus server of the virga remote.
+
+Exit codes:
+  0  done
+  1  failed
+  2  refused with nothing changed`,
+		Example: `  virga status
+  virga status --cluster home --format json`,
+		SilenceUsage:      true,
+		SilenceErrors:     true,
+		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
+	}
+
+	flags := root.PersistentFlags()
+	flags.StringVar(&a.cluster, "cluster", "", "the Incus remote of the real cluster to work on")
+	flags.StringVar(&a.env, "env", envDefault, "the environment to work on")
+	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
+
+	root.AddCommand(a.statusCommand(), a.modelCommand())
+
+	return root
+}
+
+// runs is fn as a command's RunE, noting that the command line parsed.
+func (a *app) runs(fn func(cmd *cobra.Command, args []string) error) func(cmd *cobra.Command, args []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		a.parsed = true
+
+		return fn(cmd, args)
+	}
+}
+
+// help is the RunE of a command that only groups others, so an argument it doesn't know is a usage error.
+func help(cmd *cobra.Command, _ []string) error {
+	return cmd.Help()
+}
+
+// start starts a run on the cluster the flags name.
+func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, error) {
+	target, machine, err := a.target(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	a.run, err = runtime.Start(runtime.Options{
+		Out:     a.stdout,
+		JSON:    a.format == formatJSON,
+		Target:  target,
+		Modules: a.modules,
+		Machine: machine,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return a.run, target, nil
+}
+
+// target is the real cluster behind --cluster's remote, or else --env's environment with the reader of its machines.
+func (a *app) target(cmd *cobra.Command) (*module.Target, func(node string) runtime.Machine, error) {
+	if !cmd.Flags().Changed("cluster") {
+		return a.envTarget()
+	}
+
+	if cmd.Flags().Changed("env") {
+		return nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
+	}
+
+	conf, err := cliconfig.LoadConfig("")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	target, err := runtime.ForRemote(conf, a.cluster)
+	if err != nil {
+		return nil, nil, refusal{err}
+	}
+
+	return target, nil, nil
+}
+
+// envTarget is the target of --env's environment on the virga remote, and the reader of its machines.
+func (a *app) envTarget() (*module.Target, func(node string) runtime.Machine, error) {
+	h, err := substrate.Connect()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	e, err := env.Open(h, a.env)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	machine := func(node string) runtime.Machine {
+		return e.Machine(node)
+	}
+
+	return runtime.ForEnv(e), machine, nil
+}
