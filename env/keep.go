@@ -1,0 +1,47 @@
+package env
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/substrate"
+)
+
+// keyKept is the prefix of what a module keeps, user.virga.kept.<module>.
+const keyKept = "user.virga.kept."
+
+// Keeper stores what modules keep on the environment's project, user.virga.kept.<module>.
+func (e *Env) Keeper() module.Keeper {
+	return keeper{project: e.Project}
+}
+
+// keeper keeps on a project, which is the cluster, so it ignores the cluster's name.
+type keeper struct {
+	project *substrate.Project
+}
+
+// Load is every module's document, by module name.
+func (k keeper) Load(context.Context, string) (map[string]json.RawMessage, error) {
+	keys, err := k.project.Keys()
+	if err != nil {
+		return nil, err
+	}
+
+	docs := map[string]json.RawMessage{}
+
+	for key, value := range keys {
+		name, ok := strings.CutPrefix(key, keyKept)
+		if ok {
+			docs[name] = json.RawMessage(value)
+		}
+	}
+
+	return docs, nil
+}
+
+// Save replaces a module's document. A nil or empty one sets the key to "", which Incus removes.
+func (k keeper) Save(_ context.Context, _, name string, doc json.RawMessage) error {
+	return k.project.SetKeys(map[string]string{keyKept + name: string(doc)})
+}
