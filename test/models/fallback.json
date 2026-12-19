@@ -1,0 +1,99 @@
+{
+  "core": {
+    "topology": {
+      "name": "sys-a2e59e34",
+      "release": "",
+      "domain": "virga.test",
+      "timezone": "UTC",
+      "nodes": [
+        {
+          "name": "node-1",
+          "drives": [
+            {
+              "name": "data"
+            }
+          ],
+          "hardware": {}
+        }
+      ],
+      "virtual": {
+        "cpu": 2,
+        "memory": "4GiB",
+        "root": "50GiB",
+        "drives": {
+          "data": "4GiB"
+        }
+      },
+      "modules": {
+        "cluster": {
+          "pools": [
+            {
+              "driver": "zfs",
+              "drives": [
+                "data"
+              ],
+              "name": "data"
+            }
+          ]
+        }
+      }
+    },
+    "nodes": {
+      "node-1": {
+        "address": "10.171.0.11:8443"
+      }
+    },
+    "members": {}
+  },
+  "cluster": {
+    "nodes": {
+      "node-1": {
+        "answers": false,
+        "clustered": false,
+        "unread": "dial tcp 10.171.0.11:8443: connect: connection refused"
+      }
+    },
+    "instances": [],
+    "pools": {}
+  },
+  "incusos": {
+    "virtual": true,
+    "client": "fea46498a9d87e5662d48937edd5e0df34016da5ca323bc9e0edb335906a6238",
+    "nodes": {
+      "node-1": {
+        "unread": "GET /1.0/applications/incus: 500 Internal Server Error Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: connection refused",
+        "route": "fallback",
+        "release": "",
+        "next_release": "",
+        "ready": false,
+        "uptime": 0,
+        "update": {
+          "channel": "",
+          "check_frequency": "",
+          "status": "",
+          "last_check": "0001-01-01T00:00:00Z",
+          "needs_reboot": false
+        },
+        "provider": {
+          "name": "",
+          "config": null
+        },
+        "applications": null,
+        "drives": null,
+        "pools": null,
+        "security": {
+          "secure_boot": false,
+          "tpm": "",
+          "trusted": false,
+          "status": ""
+        },
+        "fallback": {
+          "active": false,
+          "address": "",
+          "persistent": false,
+          "trusted": null
+        }
+      }
+    }
+  }
+}
