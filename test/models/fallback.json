@@ -1,7 +1,7 @@
 {
   "core": {
     "topology": {
-      "name": "sys-a2e59e34",
+      "name": "sys-e037aac0",
       "release": "",
       "domain": "virga.test",
       "timezone": "UTC",
@@ -58,40 +58,70 @@
   },
   "incusos": {
     "virtual": true,
-    "client": "fea46498a9d87e5662d48937edd5e0df34016da5ca323bc9e0edb335906a6238",
+    "client": "31e8ae525e34c69c7052868fa4e05727a8aa6bf5d80313531eff65707738d16f",
     "nodes": {
       "node-1": {
-        "unread": "GET /1.0/applications/incus: 500 Internal Server Error Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: connection refused",
         "route": "fallback",
-        "release": "",
+        "release": "202612151427",
         "next_release": "",
-        "ready": false,
-        "uptime": 0,
+        "ready": true,
+        "uptime": 127,
         "update": {
-          "channel": "",
-          "check_frequency": "",
-          "status": "",
-          "last_check": "0001-01-01T00:00:00Z",
+          "channel": "virga-pinned",
+          "check_frequency": "never",
+          "status": "OS update check completed",
+          "last_check": "2026-12-19T08:20:14.811092896Z",
           "needs_reboot": false
         },
         "provider": {
-          "name": "",
-          "config": null
+          "name": "images",
+          "config": {
+            "server_url": "http://10.171.0.1:45463/os"
+          }
         },
-        "applications": null,
-        "drives": null,
-        "pools": null,
+        "applications": {
+          "incus": {
+            "unread": "GET /1.0/applications/incus: 500 Internal Server Error Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: connection refused",
+            "version": "",
+            "friendly_version": "",
+            "pinned": false
+          }
+        },
+        "drives": [
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data",
+            "boot": false,
+            "member_pool": ""
+          },
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root",
+            "boot": true,
+            "member_pool": "local"
+          }
+        ],
+        "pools": [
+          {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
+          }
+        ],
         "security": {
-          "secure_boot": false,
-          "tpm": "",
+          "secure_boot": true,
+          "tpm": "ok",
           "trusted": false,
-          "status": ""
+          "status": "incus-agent is/was fully enabled"
         },
         "fallback": {
-          "active": false,
-          "address": "",
-          "persistent": false,
-          "trusted": null
+          "active": true,
+          "address": ":8445",
+          "persistent": true,
+          "trusted": [
+            "31e8ae525e34c69c7052868fa4e05727a8aa6bf5d80313531eff65707738d16f"
+          ]
         }
       }
     }
