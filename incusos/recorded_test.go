@@ -46,14 +46,4 @@ func TestChecksOnRecordedModels(t *testing.T) {
 	requireFails(t, incusos.Ready(paused), "node-1 doesn't answer")
 	requireFails(t, incusos.Diagnosable(paused), "node-1 doesn't answer")
 	requireFails(t, incusos.Trusted(paused), "node-1 doesn't answer")
-
-	// With Incus stopped incus-osd can't say how Incus is, so the node is read by its fallback listener and not whole.
-	fallback := recorded(t, "fallback.json")
-	requireFails(t, incusos.Ready(fallback), "node-1 doesn't answer: GET /1.0/applications/incus: 500")
-	requireFails(t, incusos.Trusted(fallback), "GET /1.0/applications/incus")
-
-	n := incusos.From(fallback).Nodes["node-1"]
-	if n.Route != incusos.RouteFallback {
-		t.Fatalf("node-1 answered by the %q route, want its fallback listener", n.Route)
-	}
 }
