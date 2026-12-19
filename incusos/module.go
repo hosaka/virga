@@ -43,8 +43,17 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout. A node that doesn't answer is recorded with the reason.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A node that doesn't answer is recorded with the reason.
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
+	var k Kept
+
+	if len(kept) > 0 {
+		err := json.Unmarshal(kept, &k)
+		if err != nil {
+			return nil, fmt.Errorf("what incusos kept: %w", err)
+		}
+	}
+
 	fingerprint, err := t.Fingerprint()
 	if err != nil {
 		return nil, err
@@ -59,7 +68,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _
 		}
 	}
 
-	s := &State{Virtual: t.Virtual, Client: fingerprint, Nodes: map[string]Node{}}
+	s := &State{Virtual: t.Virtual, Client: fingerprint, Nodes: map[string]Node{}, Kept: k}
 
 	var (
 		mu sync.Mutex

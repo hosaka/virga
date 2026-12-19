@@ -162,6 +162,29 @@ func TestObserveInstalledNode(t *testing.T) {
 	}
 }
 
+func TestObserveKeeps(t *testing.T) {
+	target := newTarget(t, true)
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: installedNode(t, target).Addr()}
+
+	part, err := incusos.Module{}.Observe(t.Context(), target, c, json.RawMessage(`{"pools":[{"node":"node-1","drive":"data","pool":"data"}]}`))
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	c.SetPart("incusos", part)
+
+	want := incusos.Kept{Pools: []incusos.KeptPool{{Node: "node-1", Drive: "data", Pool: "data"}}}
+	if !reflect.DeepEqual(incusos.From(c).Kept, want) {
+		t.Fatalf("the part keeps %+v, want %+v", incusos.From(c).Kept, want)
+	}
+
+	_, err = incusos.Module{}.Observe(t.Context(), target, c, json.RawMessage("{"))
+	if err == nil || !strings.Contains(err.Error(), "kept") {
+		t.Fatalf("Observe with a kept document that doesn't parse = %v, want an error about what incusos kept", err)
+	}
+}
+
 func TestObserveUnreadNode(t *testing.T) {
 	shorten(t, 200*time.Millisecond, time.Second)
 

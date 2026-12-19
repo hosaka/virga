@@ -10,11 +10,24 @@ import (
 // moduleName is the key of the module's part in the model.
 const moduleName = "incusos"
 
-// State is the module's part: each node's IncusOS, by node name.
+// State is the module's part: each node's IncusOS, by node name, and what the module kept.
 type State struct {
 	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
 	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
 	Nodes   map[string]Node `json:"nodes"`
+	Kept    Kept            `json:"kept"`
+}
+
+// Kept is what the module keeps: the pools Virga created, by node and drive.
+type Kept struct {
+	Pools []KeptPool `json:"pools"`
+}
+
+// KeptPool is a pool Virga created on a node's drive.
+type KeptPool struct {
+	Node  string `json:"node"`
+	Drive string `json:"drive"` // the topology's name
+	Pool  string `json:"pool"`
 }
 
 // Node is what one node's IncusOS API says, or why it couldn't be read.
