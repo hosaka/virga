@@ -241,8 +241,21 @@ func (m *Machine) stoppedDrives() ([]volumeRef, error) {
 	return m.drives()
 }
 
-// ConsoleLog is what the machine has written to its console.
+// ConsoleLog is what the machine has written to its console, noted by its size.
 func (m *Machine) ConsoleLog() (string, error) {
+	log, err := m.consoleLog()
+	if err != nil {
+		m.project.host.noted(fmt.Sprintf("console %s: %v", m.name, err))
+
+		return "", err
+	}
+
+	m.project.host.noted(fmt.Sprintf("console %s: %d bytes", m.name, len(log)))
+
+	return log, nil
+}
+
+func (m *Machine) consoleLog() (string, error) {
 	log, err := m.project.server.GetInstanceConsoleLog(m.name, &incus.InstanceConsoleLogArgs{})
 	if err != nil {
 		return "", fmt.Errorf("console log of %s: %w", m.name, err)
@@ -268,8 +281,26 @@ func (m *Machine) AgentReady() (bool, error) {
 	return state.StatusCode == api.Running && state.Processes >= 0, nil
 }
 
-// Exec runs a command through the agent and returns its standard output. A non-zero exit is an error with its stderr.
+// Exec runs a command through the agent and returns its standard output. A non-zero exit is an error with its stderr. The command is noted with its error and its output.
 func (m *Machine) Exec(ctx context.Context, argv ...string) (string, error) {
+	out, err := m.exec(ctx, argv...)
+
+	head := fmt.Sprintf("agent %s: %s", m.name, strings.Join(argv, " "))
+	if err != nil {
+		head += ": " + err.Error()
+	}
+
+	lines := []string{head}
+	for line := range strings.Lines(out) {
+		lines = append(lines, "  "+strings.TrimRight(line, "\r\n"))
+	}
+
+	m.project.host.noted(lines...)
+
+	return out, err
+}
+
+func (m *Machine) exec(ctx context.Context, argv ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
 	done := make(chan bool)
