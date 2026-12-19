@@ -173,12 +173,43 @@ func help(cmd *cobra.Command, _ []string) error {
 
 // start starts a run on the cluster the flags name.
 func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, error) {
-	target, machine, err := a.target(cmd)
+	if !cmd.Flags().Changed("cluster") {
+		return a.startEnv()
+	}
+
+	target, err := a.remoteTarget(cmd)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	r, err := a.startRun(target, machine)
+	r, err := a.startRun(target, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return r, target, nil
+}
+
+// startEnv starts a run on --env's environment, whose diagnosis reads its machines, with the host's trace in the run's log.
+func (a *app) startEnv() (*runtime.Run, *module.Target, error) {
+	h, err := substrate.Connect()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	e, err := env.Open(h, a.env)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	target := runtime.ForEnv(e)
+
+	r, err := a.startRun(target, func(node string) runtime.Machine { return e.Machine(node) })
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = trace(h, r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -212,46 +243,28 @@ func (a *app) say(kind, text string) {
 	runtime.Say(a.stdout, a.format == formatJSON, kind, text)
 }
 
-// target is the real cluster behind --cluster's remote, or else --env's environment with the reader of its machines.
-func (a *app) target(cmd *cobra.Command) (*module.Target, func(node string) runtime.Machine, error) {
-	if !cmd.Flags().Changed("cluster") {
-		return a.envTarget()
-	}
-
+// remoteTarget is the real cluster behind --cluster's remote.
+func (a *app) remoteTarget(cmd *cobra.Command) (*module.Target, error) {
 	if cmd.Flags().Changed("env") {
-		return nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
+		return nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
 	}
 
 	conf, err := cliconfig.LoadConfig("")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	target, err := runtime.ForRemote(conf, a.cluster)
 	if err != nil {
-		return nil, nil, refusal{err}
+		return nil, refusal{err}
 	}
 
-	return target, nil, nil
+	return target, nil
 }
 
-// envTarget is the target of --env's environment on the virga remote, and the reader of its machines.
-func (a *app) envTarget() (*module.Target, func(node string) runtime.Machine, error) {
-	h, err := substrate.Connect()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	e, err := env.Open(h, a.env)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	machine := func(node string) runtime.Machine {
-		return e.Machine(node)
-	}
-
-	return runtime.ForEnv(e), machine, nil
+// trace sends the requests, agent commands and console reads of the host to the run's log.
+func trace(h *substrate.Host, r *runtime.Run) error {
+	return h.SetTrace(substrate.Trace{Wrap: r.Transport, Note: r.Log})
 }
 
 // argOr is the command's optional argument, fallback when it isn't given.

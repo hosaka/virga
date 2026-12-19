@@ -160,6 +160,9 @@ delete takes the environment's lock first, so it refuses an environment another 
 is using. A lock whose process on this host is gone is taken over, with a line saying
 so. An environment that doesn't exist is already deleted.
 
+The environment's unfinished operation is abandoned with it, with a line saying so,
+since the cluster it worked on is gone. Its record stays readable.
+
 Exit codes:
   0  the environment is gone
   1  the delete failed
@@ -172,22 +175,22 @@ Exit codes:
 	}
 }
 
-// envDelete deletes the environment, and says whose dead lock it took over.
+// envDelete deletes the environment, says whose dead lock it took over, and abandons the environment's unfinished operation.
 func (a *app) envDelete(name string) error {
-	h, _, err := a.hostRun()
+	h, r, err := a.hostRun()
 	if err != nil {
 		return err
 	}
 
-	exists, err := env.Exists(h, name)
-	if err != nil {
-		return err
-	}
-
-	if !exists {
+	unfinished, err := unfinishedOn(h, r.Records(), name)
+	if errors.Is(err, env.ErrNotFound) {
 		a.say(envKind, fmt.Sprintf("environment %s doesn't exist", name))
 
 		return nil
+	}
+
+	if err != nil {
+		return err
 	}
 
 	takenFrom, err := env.Delete(h, name)
@@ -201,7 +204,32 @@ func (a *app) envDelete(name string) error {
 
 	a.say(envKind, fmt.Sprintf("environment %s is deleted", name))
 
+	if unfinished == nil {
+		return nil
+	}
+
+	err = r.Records().Abandon(unfinished.ID)
+	if err != nil {
+		return fmt.Errorf("abandoning the unfinished operation %s: %w", unfinished.ID, err)
+	}
+
+	a.say(envKind, fmt.Sprintf("abandoned the unfinished operation %s, %s", unfinished.ID, unfinished.Operation))
+
 	return nil
+}
+
+// unfinishedOn is the unfinished operation of the environment, nil for one of another schema, whose id this Virga doesn't read.
+func unfinishedOn(h *substrate.Host, records *runtime.Records, name string) (*runtime.Record, error) {
+	e, err := env.Open(h, name)
+	if errors.Is(err, env.ErrSchema) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return records.Unfinished(runtime.ForEnv(e).ID)
 }
 
 // envColumns are env list's columns.
@@ -389,7 +417,7 @@ func (a *app) envUnlock(name string) error {
 	return nil
 }
 
-// hostRun reaches the virga remote, then starts a run that prints the command's lines.
+// hostRun reaches the virga remote, then starts a run that prints the command's lines, with the host's trace in its log.
 func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 	h, err := substrate.Connect()
 	if err != nil {
@@ -397,6 +425,11 @@ func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 	}
 
 	r, err := a.startRun(nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = trace(h, r)
 	if err != nil {
 		return nil, nil, err
 	}
