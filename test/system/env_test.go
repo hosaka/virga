@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -36,6 +37,11 @@ func settings(t *testing.T) env.Settings {
 	}
 
 	return s
+}
+
+// testRelease is the release VIRGA_RELEASE names for a test run, "" for the newest stable.
+func testRelease() string {
+	return os.Getenv("VIRGA_RELEASE")
 }
 
 func poolConfig(t *testing.T, pool string) map[string]string {

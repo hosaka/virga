@@ -69,6 +69,11 @@ func (c *cliTest) create(t *testing.T) {
 	s := settings(t)
 	args := []string{"env", "create", c.name, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 
+	version := testRelease()
+	if version != "" {
+		args = append(args, "--release", version)
+	}
+
 	code, stdout, stderr := c.virga(t, args...)
 	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
 		t.Fatalf("env create = %d, %q, %q, want 0 with node-1's step 8 and the release", code, stdout, stderr)
@@ -77,6 +82,10 @@ func (c *cliTest) create(t *testing.T) {
 	requireUnlocked(t, c.name)
 
 	c.env = open(t, c.name)
+	if version != "" && c.env.Release != version {
+		t.Fatalf("the environment is at %s, VIRGA_RELEASE names %s", c.env.Release, version)
+	}
+
 	before := projectConfig(t, c.name)
 
 	code, _, stderr = c.virga(t, args...)
