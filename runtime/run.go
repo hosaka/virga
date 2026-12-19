@@ -63,6 +63,7 @@ type Run struct {
 	modules []module.Module // in module order
 	machine func(node string) Machine
 	cluster string // the identity of the run's first whole observation, which Keep saves under
+	records *Records
 
 	mu  sync.Mutex
 	log *os.File
@@ -71,7 +72,7 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "diagnosis", "log", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", or what Lines was given
 	Name    string    `json:"name,omitempty"`
 	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed"
 	Message string    `json:"message,omitempty"`
@@ -128,6 +129,7 @@ func Start(o Options) (*Run, error) {
 		target:  o.Target,
 		modules: modules,
 		machine: o.Machine,
+		records: OpenRecords(o.StateDir),
 		log:     log,
 	}
 
@@ -136,6 +138,11 @@ func Start(o Options) (*Run, error) {
 	}
 
 	return r, nil
+}
+
+// Records are the operation records of the run's machine.
+func (r *Run) Records() *Records {
+	return r.records
 }
 
 // Close closes the run's log.

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 )
@@ -29,41 +31,62 @@ type Request struct {
 	Resume  string                            // the id of the record to go on with, "" starts one
 }
 
-// operation is one Operate: the request, its plan and the newest model.
+// operation is one Operate: the request, its record, its plan and the newest model.
 type operation struct {
 	r      *Run
 	q      Request
+	rec    *Record         // a resume's from the start, a first run's once it begins
+	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
 	p      *plan.Plan
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, plans, refuses on a failed gate and carries the plan out.
+// Operate observes, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model.
 func (r *Run) Operate(ctx context.Context, q Request) error {
+	o := &operation{r: r, q: q, p: plan.New(r.modules)}
+
+	recorded, err := o.resumable()
+	if err != nil {
+		return err
+	}
+
+	if recorded != nil {
+		r.target.Earlier = recorded
+	}
+
 	c, err := r.Observe(ctx)
 	if err != nil {
 		return err
 	}
 
-	p := plan.New(r.modules)
-	q.Intent.Plan(p, c)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
-	err = p.Validate()
+	err = o.claim(c)
+	if err != nil {
+		return err
+	}
+
+	q.Intent.Plan(o.p, cmp.Or(recorded, c))
+
+	err = o.p.Validate()
 	if err != nil {
 		return fmt.Errorf("the plan of %s: %w", q.Name, err)
 	}
 
-	o := &operation{r: r, q: q, p: p, newest: c}
+	o.newest = c
 
 	err = o.gates(c)
 	if err != nil {
 		return err
 	}
 
-	for _, note := range p.Notes() {
+	for _, note := range o.p.Notes() {
 		r.note(note)
 	}
 
-	if q.DryRun || !r.target.Virtual {
+	if q.DryRun || !r.target.Virtual || o.rec != nil {
 		o.list(c)
 	}
 
@@ -76,14 +99,117 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return err
 	}
 
-	for _, e := range p.Entries() {
-		err = o.entry(ctx, e)
-		if err != nil {
-			return err
+	err = o.begin(c)
+	if err != nil {
+		return err
+	}
+
+	return o.end(o.walk(ctx))
+}
+
+// resumable is the recorded model of the operation a resume goes on with, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
+func (o *operation) resumable() (*model.Cluster, error) {
+	id := o.q.Resume
+	if id == "" {
+		return nil, nil
+	}
+
+	rec, err := o.r.records.Get(id)
+
+	switch {
+	case errors.Is(err, ErrNoRecord):
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
+	case err != nil:
+		return nil, err
+	case rec.Status != Unfinished:
+		return nil, refused(fmt.Sprintf("operation %s is %s, and only an unfinished one goes on", id, rec.Status))
+	case rec.Operation != o.q.Name:
+		return nil, refused(fmt.Sprintf("operation %s is %s, not %s", id, rec.Operation, o.q.Name))
+	}
+
+	err = held(rec)
+	if err != nil {
+		return nil, err
+	}
+
+	recorded, err := o.r.records.Model(id, module.Codec(o.r.modules))
+	if err != nil {
+		return nil, fmt.Errorf("%w: operation %s: %w", ErrRefused, id, err)
+	}
+
+	log, err := o.r.records.Log(id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+
+	o.rec, o.ran = &rec, doneSteps(log)
+
+	return recorded, nil
+}
+
+// held refuses a record whose process may still run it: a live one of this host, or any of another.
+func held(rec Record) error {
+	if rec.Host == "" {
+		return nil
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case rec.Host != host:
+		return refused(fmt.Sprintf("operation %s is held by process %d on %s, which this host can't tell is gone. Resume it there, or give it up with virga operation abandon %s", rec.ID, rec.PID, rec.Host, rec.ID))
+	case alive(rec.PID):
+		return refused(fmt.Sprintf("operation %s is still running, in process %d", rec.ID, rec.PID))
+	}
+
+	return nil
+}
+
+// doneSteps are the names of the steps log has as done.
+func doneSteps(log []Outcome) map[string]bool {
+	done := map[string]bool{}
+
+	for _, out := range log {
+		if out.Kind == "step" && out.Outcome == "done" {
+			done[out.Name] = true
 		}
 	}
 
-	return o.posts(ctx)
+	return done
+}
+
+// claim refuses a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
+func (o *operation) claim(c *model.Cluster) error {
+	identity := o.r.target.Identity(c)
+
+	switch {
+	case o.rec != nil && o.rec.Cluster != identity:
+		return refused(fmt.Sprintf("operation %s is of %s, %s, not of %s, %s", o.rec.ID, o.rec.Target, o.rec.Cluster, o.r.target.Name, identity))
+	case o.rec != nil:
+		return nil
+	}
+
+	rec, err := o.r.records.Unfinished(identity)
+	if err != nil || rec == nil {
+		return err
+	}
+
+	text := fmt.Sprintf("%s has the unfinished operation %s, %s. %s", o.r.target.Name, rec.ID, rec.Operation, goOn(rec.ID))
+	if o.q.DryRun {
+		o.p.Note(text)
+
+		return nil
+	}
+
+	return refused(text)
+}
+
+// goOn says how the unfinished operation id goes on or is given up.
+func goOn(id string) string {
+	return fmt.Sprintf("Go on with virga operation resume %s, or give it up with virga operation abandon %s", id, id)
 }
 
 // refused is the refusal of an operation for reason.
@@ -126,7 +252,7 @@ func (o *operation) list(c *model.Cluster) {
 
 	for _, e := range o.p.Entries() {
 		status := "to do"
-		if e.Step != nil && e.Step.Done != nil && e.Step.Done(c) == nil {
+		if e.Step != nil && o.doneAlready(e.Step, c) {
 			status = "done already"
 		}
 
@@ -136,6 +262,15 @@ func (o *operation) list(c *model.Cluster) {
 	for _, post := range o.p.Posts() {
 		o.r.event(Event{Kind: "post", Name: post.Name, Status: "to check"})
 	}
+}
+
+// doneAlready reports whether s needn't run: its Done holds on c, or it has none and the record's log has it done in an earlier run.
+func (o *operation) doneAlready(s *plan.Step, c *model.Cluster) bool {
+	if s.Done == nil {
+		return o.ran[s.Name]
+	}
+
+	return s.Done(c) == nil
 }
 
 // header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members.
@@ -173,6 +308,111 @@ func (o *operation) confirm() error {
 	return nil
 }
 
+// begin creates a first run's record from c, or adds this run and its arguments to a resume's, held by this process.
+func (o *operation) begin(c *model.Cluster) error {
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+
+	first := o.rec == nil
+	if first {
+		o.rec = &Record{
+			ID:        o.r.ID,
+			Operation: o.q.Name,
+			Cluster:   o.r.target.Identity(c),
+			Target:    o.r.target.Name,
+			Virtual:   o.r.target.Virtual,
+			Status:    Unfinished,
+			Started:   time.Now().UTC(),
+		}
+	}
+
+	o.rec.Args = append(o.rec.Args, o.q.Intent.JSON())
+	o.rec.Runs = append(o.rec.Runs, o.r.ID)
+	o.rec.Failure, o.rec.Host, o.rec.PID = "", host, os.Getpid()
+
+	if first {
+		err = o.r.records.create(*o.rec, c)
+	} else {
+		err = o.r.records.save(*o.rec)
+	}
+
+	if err != nil {
+		return fmt.Errorf("the record of operation %s: %w", o.rec.ID, err)
+	}
+
+	return nil
+}
+
+// walk logs the gates, which held, then carries out every entry and waits for the postconditions.
+func (o *operation) walk(ctx context.Context) error {
+	for _, g := range o.p.Gates() {
+		err := o.logged(nil, Outcome{Kind: "gate", Name: g.Name, Outcome: "ok"})
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, e := range o.p.Entries() {
+		err := o.entry(ctx, e)
+		if err != nil {
+			return err
+		}
+	}
+
+	return o.posts(ctx)
+}
+
+// end records how the run ended, done when err is nil, held by no process, and is the operation's error.
+func (o *operation) end(err error) error {
+	o.rec.Host, o.rec.PID = "", 0
+
+	if err == nil {
+		o.rec.Status, o.rec.Ended = Done, time.Now().UTC()
+	} else {
+		o.rec.Failure = err.Error()
+	}
+
+	saved := o.r.records.save(*o.rec)
+	if saved != nil {
+		saved = fmt.Errorf("its record: %w", saved)
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w. Operation %s is unfinished. %s", errors.Join(err, saved), o.rec.ID, goOn(o.rec.ID))
+	}
+
+	if saved != nil {
+		return fmt.Errorf("operation %s is done, and %w", o.rec.ID, saved)
+	}
+
+	o.r.event(Event{Kind: "operation", Name: o.rec.ID, Status: "done"})
+
+	return nil
+}
+
+// logged adds out to the record's log, and is err joined with the failure to.
+func (o *operation) logged(err error, out Outcome) error {
+	out.Time, out.Run = time.Now().UTC(), o.r.ID
+
+	logErr := o.r.records.appendOutcome(o.rec.ID, out)
+	if logErr == nil {
+		return err
+	}
+
+	return errors.Join(err, fmt.Errorf("the log of operation %s: %w", o.rec.ID, logErr))
+}
+
+// outcome is how the entry of kind and name ended, failed when err is set.
+func outcome(kind, name string, err error) Outcome {
+	if err != nil {
+		return Outcome{Kind: kind, Name: name, Outcome: "failed", Message: err.Error()}
+	}
+
+	return Outcome{Kind: kind, Name: name, Outcome: "done"}
+}
+
 // entry carries out a step or a wait.
 func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	if e.Step != nil {
@@ -180,12 +420,17 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	}
 
 	o.newest = nil
+	err := o.r.Wait(ctx, *e.Wait)
 
-	return o.r.Wait(ctx, *e.Wait)
+	return o.logged(err, outcome("wait", e.Wait.Name, err))
 }
 
-// step runs s's Do unless its Done holds on the newest model, then decides from Do's error and Done whether it took effect.
+// step runs s's Do unless it is done already, then decides from Do's error and Done whether it took effect.
 func (o *operation) step(ctx context.Context, s *plan.Step) error {
+	if s.Done == nil && o.ran[s.Name] {
+		return o.skipped(s)
+	}
+
 	if s.Done != nil {
 		c, err := o.latest(ctx)
 		if err != nil {
@@ -193,9 +438,7 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 		}
 
 		if s.Done(c) == nil {
-			o.r.event(Event{Kind: "step", Name: s.Name, Status: "done already"})
-
-			return nil
+			return o.skipped(s)
 		}
 	}
 
@@ -217,7 +460,7 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return o.ended(s, ctx.Err())
 	case report == nil:
 		return o.ended(s, nil)
 	case err != nil:
@@ -262,17 +505,24 @@ func (o *operation) took(ctx context.Context, done model.Check, deadline time.Du
 	return report
 }
 
-// ended prints how s ended and is its error.
+// skipped prints and logs that s was done already.
+func (o *operation) skipped(s *plan.Step) error {
+	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done already"})
+
+	return o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "skipped"})
+}
+
+// ended prints and logs how s ended, and is its error.
 func (o *operation) ended(s *plan.Step, err error) error {
 	if err != nil {
 		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()})
 
-		return fmt.Errorf("step %s: %w", s.Name, err)
+		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), outcome("step", s.Name, err))
 	}
 
 	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done"})
 
-	return nil
+	return o.logged(nil, outcome("step", s.Name, nil))
 }
 
 // posts waits for every postcondition within one deadline, then prints each.
@@ -283,12 +533,19 @@ func (o *operation) posts(ctx context.Context) error {
 	}
 
 	err := o.r.Wait(ctx, plan.Wait{Name: "postconditions", Check: all(posts), Deadline: postDeadline})
+
+	err = o.logged(err, outcome("wait", "postconditions", err))
 	if err != nil {
 		return err
 	}
 
 	for _, post := range posts {
 		o.r.event(Event{Kind: "post", Name: post.Name, Status: "ok"})
+
+		err = o.logged(nil, Outcome{Kind: "post", Name: post.Name, Outcome: "ok"})
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil

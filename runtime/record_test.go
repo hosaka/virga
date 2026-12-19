@@ -1,0 +1,305 @@
+package runtime_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
+)
+
+// writeRecord writes rec under state as an operation would, with an empty model and log, and is its directory.
+func writeRecord(t *testing.T, state string, rec runtime.Record) string {
+	t.Helper()
+
+	dir := filepath.Join(state, "operations", rec.ID)
+
+	err := os.MkdirAll(dir, 0o700)
+	if err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	files := map[string]string{"record.json": string(data), "model.json": `{"core":{"nodes":{},"members":{}}}`, "log.jsonl": ""}
+	for name, content := range files {
+		err = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+		if err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+
+	return dir
+}
+
+// editRecord changes the record in dir as edit says.
+func editRecord(t *testing.T, dir string, edit func(rec *runtime.Record)) {
+	t.Helper()
+
+	path := filepath.Join(dir, "record.json")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	var rec runtime.Record
+
+	err = json.Unmarshal(data, &rec)
+	if err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+
+	edit(&rec)
+
+	data, err = json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	err = os.WriteFile(path, data, 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+}
+
+// outcomes are the log's lines as <kind> <name>: <outcome>.
+func outcomes(log []runtime.Outcome) []string {
+	var texts []string
+	for _, o := range log {
+		texts = append(texts, fmt.Sprintf("%s %s: %s", o.Kind, o.Name, o.Outcome))
+	}
+
+	return texts
+}
+
+func TestRecordIsWritten(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld("z")
+	target := lab()
+	target.ID = "env:lab:1"
+
+	out, r, err := operateIn(t, state, target, w, runtime.Request{Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("g1", holds)
+		p.Gate("g2", holds)
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Wait(plan.Wait{Name: "w", Check: is("a"), Deadline: time.Minute})
+		p.Step(plan.Step{Name: "b", Do: w.set("b")})
+		p.Post("p", is("b"))
+	})})
+	if err != nil {
+		t.Fatalf("Operate() = %v, want nil", err)
+	}
+
+	records, err := r.Records().List()
+	if err != nil || len(records) != 1 {
+		t.Fatalf("List() = %+v, %v, want one record", records, err)
+	}
+
+	rec := records[0]
+	if rec.ID != r.ID || rec.Operation != "test.op" || rec.Cluster != "env:lab:1" || rec.Target != "lab" || !rec.Virtual ||
+		rec.Status != runtime.Done || rec.Failure != "" || rec.Ended.IsZero() || len(rec.Args) != 1 || !slices.Equal(rec.Runs, []string{r.ID}) ||
+		rec.Host != "" || rec.PID != 0 {
+		t.Fatalf("the record is %+v, want %s of test.op on lab, env:lab:1, done, with one run's arguments and no process", rec, r.ID)
+	}
+
+	log, err := r.Records().Log(r.ID)
+
+	want := []string{"gate g1: ok", "gate g2: ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok"}
+	if err != nil || !slices.Equal(outcomes(log), want) {
+		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
+	}
+
+	for _, o := range log {
+		if o.Run != r.ID || o.Time.IsZero() {
+			t.Fatalf("the outcome %+v has no time or another run than %s", o, r.ID)
+		}
+	}
+
+	c, err := r.Records().Model(r.ID, module.Codec([]module.Module{worldModule{}}))
+	if err != nil {
+		t.Fatalf("Model() = %v, want nil", err)
+	}
+
+	keys, ok := c.Part("world").(map[string]bool)
+	if !ok || !maps.Equal(keys, map[string]bool{"z": true}) {
+		t.Fatalf("the recorded model's part of world is %v, want the world before any step, z alone", c.Part("world"))
+	}
+
+	printed := lines(out)
+	if printed[len(printed)-1] != "operation "+r.ID+": done" {
+		t.Fatalf("the output is %q, want the last line operation %s: done", printed, r.ID)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(state, "operations", r.ID))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	if !slices.Equal(names, []string{"log.jsonl", "model.json", "record.json"}) {
+		t.Fatalf("the record's directory holds %q, want log.jsonl, model.json and record.json", names)
+	}
+}
+
+func TestRefusedLeavesNoRecord(t *testing.T) {
+	remote, _, _ := home(t)
+	no := func(string) (bool, error) { return false, nil }
+
+	cases := []struct {
+		name   string
+		target *module.Target
+		q      runtime.Request
+		gate   model.Check
+	}{
+		{"a failed gate", lab(), runtime.Request{}, fails("no")},
+		{"a refused confirmation", remote(), runtime.Request{Confirm: no}, holds},
+		{"a dry run", lab(), runtime.Request{DryRun: true}, holds},
+	}
+
+	for _, tc := range cases {
+		w := newWorld()
+
+		_, r, err := operate(t, tc.target, w, tc.q, func(p *plan.Plan, _ *model.Cluster) {
+			p.Gate("g", tc.gate)
+			p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		})
+		if tc.q.DryRun != (err == nil) || err != nil && !errors.Is(err, runtime.ErrRefused) || w.has("a") {
+			t.Fatalf("%s: Operate() = %v and a's Do ran %t, want it refused, or nil for a dry run, and no Do", tc.name, err, w.has("a"))
+		}
+
+		records, err := r.Records().List()
+		if err != nil || len(records) != 0 {
+			t.Fatalf("%s: List() = %+v, %v, want no record", tc.name, records, err)
+		}
+	}
+}
+
+func TestLogSurvivesAKill(t *testing.T) {
+	state := t.TempDir()
+	id := "20261219-101530-1a2b3c4d"
+	dir := writeRecord(t, state, runtime.Record{ID: id, Operation: "test.op", Cluster: "env:lab:1", Status: runtime.Unfinished})
+	records := runtime.OpenRecords(state)
+
+	a := `{"time":"2026-12-19T10:15:31Z","run":"20261219-101530-1a2b3c4d","kind":"step","name":"a","outcome":"done"}` + "\n"
+	b := `{"time":"2026-12-19T10:15:32Z","run":"20261219-101530-1a2b3c4d","kind":"step","name":"b","outcome":"done"}` + "\n"
+	cut := `{"time":"2026`
+
+	err := os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(a+b+cut), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	log, err := records.Log(id)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step a: done", "step b: done"}) {
+		t.Fatalf("with its last line cut short Log() = %q, %v, want the two whole lines", outcomes(log), err)
+	}
+
+	err = os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(cut+"\n"+a+b), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	log, err = records.Log(id)
+	if err == nil {
+		t.Fatalf("with its first line broken Log() = %q, want an error", outcomes(log))
+	}
+}
+
+func TestUnfinished(t *testing.T) {
+	state := t.TempDir()
+	begin := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	for i, rec := range []runtime.Record{
+		{ID: "20261219-100000-00000001", Cluster: "a", Status: runtime.Done},
+		{ID: "20261219-100000-00000002", Cluster: "a", Status: runtime.Unfinished},
+		{ID: "20261219-100000-00000003", Cluster: "b", Status: runtime.Unfinished},
+	} {
+		rec.Operation = "test.op"
+		rec.Started = begin.Add(time.Duration(i) * time.Minute)
+		writeRecord(t, state, rec)
+	}
+
+	records := runtime.OpenRecords(state)
+
+	list, err := records.List()
+
+	var ids []string
+	for _, rec := range list {
+		ids = append(ids, rec.ID)
+	}
+
+	want := []string{"20261219-100000-00000003", "20261219-100000-00000002", "20261219-100000-00000001"}
+	if err != nil || !slices.Equal(ids, want) {
+		t.Fatalf("List() is %q, %v, want %q, newest first", ids, err, want)
+	}
+
+	rec, err := records.Unfinished("a")
+	if err != nil || rec == nil || rec.ID != "20261219-100000-00000002" {
+		t.Fatalf("Unfinished(a) = %+v, %v, want 20261219-100000-00000002", rec, err)
+	}
+
+	rec, err = records.Unfinished("c")
+	if err != nil || rec != nil {
+		t.Fatalf("Unfinished(c) = %+v, %v, want nil", rec, err)
+	}
+
+	rec, err = records.Unfinished("")
+	if err == nil {
+		t.Fatalf("Unfinished(\"\") = %+v, want an error", rec)
+	}
+}
+
+func TestAbandonAndDelete(t *testing.T) {
+	state := t.TempDir()
+	id := "20261219-101530-1a2b3c4d"
+	dir := writeRecord(t, state, runtime.Record{ID: id, Operation: "test.op", Cluster: "env:lab:1", Status: runtime.Unfinished})
+	records := runtime.OpenRecords(state)
+
+	err := records.Delete(id)
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "virga operation abandon "+id) {
+		t.Fatalf("Delete() of an unfinished record = %v, want ErrRefused naming virga operation abandon %s", err, id)
+	}
+
+	err = records.Abandon(id)
+	if err != nil {
+		t.Fatalf("Abandon() = %v, want nil", err)
+	}
+
+	rec, err := records.Get(id)
+	if err != nil || rec.Status != runtime.Abandoned || rec.Ended.IsZero() {
+		t.Fatalf("after Abandon() Get() = %+v, %v, want it abandoned with its end", rec, err)
+	}
+
+	err = records.Delete(id)
+	if err != nil {
+		t.Fatalf("Delete() = %v, want nil", err)
+	}
+
+	_, err = os.Stat(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("after Delete() the record's directory is there, %v", err)
+	}
+
+	_, err = records.Get(id)
+	if !errors.Is(err, runtime.ErrNoRecord) {
+		t.Fatalf("after Delete() Get() = %v, want ErrNoRecord", err)
+	}
+}

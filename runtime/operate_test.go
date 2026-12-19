@@ -2,14 +2,17 @@ package runtime_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +95,13 @@ func (m worldModule) Observe(context.Context, *module.Target, *model.Cluster, js
 	return maps.Clone(m.w.keys), nil
 }
 
+func (worldModule) DecodePart(data []byte) (any, error) {
+	keys := map[string]bool{}
+	err := json.Unmarshal(data, &keys)
+
+	return keys, err
+}
+
 // is is the check that the world's part has key.
 func is(key string) model.Check {
 	return func(c *model.Cluster) error {
@@ -117,23 +127,41 @@ func lab() *module.Target {
 	return &module.Target{Name: "lab", Virtual: true}
 }
 
-// operate carries out build's plan on w through target with a 10 ms interval, and returns what it printed and the run.
+// intent is the intent of an operation without arguments whose plan is build's.
+func intent(build func(p *plan.Plan, c *model.Cluster)) op.Intent {
+	return op.New(op.Spec[struct{}]{Name: "op", Plan: func(p *plan.Plan, c *model.Cluster, _ struct{}) { build(p, c) }}).With(struct{}{})
+}
+
+// operate carries out build's plan on w through target under a new state, and returns what it printed and the run.
 func operate(t *testing.T, target *module.Target, w *world, q runtime.Request, build func(p *plan.Plan, c *model.Cluster)) (*bytes.Buffer, *runtime.Run, error) {
 	t.Helper()
 
-	r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: w}}})
+	q.Intent = intent(build)
+
+	return operateIn(t, "", target, w, q)
+}
+
+// operateIn carries out q on w through target with a 10 ms interval, under state or a new one when it's "", and returns what it printed and the run. q.Name is test.op when it's "".
+func operateIn(t *testing.T, state string, target *module.Target, w *world, q runtime.Request) (*bytes.Buffer, *runtime.Run, error) {
+	t.Helper()
+
+	r, out := start(t, runtime.Options{StateDir: state, Target: target, Modules: []module.Module{worldModule{w: w}}})
 	runtime.SetInterval(t, 10*time.Millisecond)
 
-	q.Name = "test.op"
-	q.Intent = op.New(op.Spec[struct{}]{Name: "op", Plan: func(p *plan.Plan, c *model.Cluster, _ struct{}) { build(p, c) }}).With(struct{}{})
+	q.Name = cmp.Or(q.Name, "test.op")
 
 	return out, r, r.Operate(t.Context(), q)
+}
+
+// done is the line that ends the run of a done operation.
+func done(r *runtime.Run) string {
+	return "operation " + r.ID + ": done"
 }
 
 func TestOperateRunsInOrder(t *testing.T) {
 	w := newWorld()
 
-	out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("g1", holds)
 		p.Gate("g2", holds)
 		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
@@ -145,7 +173,7 @@ func TestOperateRunsInOrder(t *testing.T) {
 		t.Fatalf("Operate() = %v, and the world has a %t and b %t, want nil and both", err, w.has("a"), w.has("b"))
 	}
 
-	want := []string{"gate g1: ok", "gate g2: ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok"}
+	want := []string{"gate g1: ok", "gate g2: ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok", done(r)}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
@@ -174,14 +202,14 @@ func TestStepAlreadyDone(t *testing.T) {
 	w := newWorld("a")
 	ran := false
 
-	out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
 			ran = true
 
 			return nil
 		}, Done: is("a")})
 	})
-	if err != nil || ran || !slices.Equal(lines(out), []string{"step a: done already"}) {
+	if err != nil || ran || !slices.Equal(lines(out), []string{"step a: done already", done(r)}) {
 		t.Fatalf("Operate() = %v with a's Do run %t and the output %q, want nil, no Do and a done already", err, ran, lines(out))
 	}
 }
@@ -208,7 +236,7 @@ func TestDoThatFailsAfterItsChange(t *testing.T) {
 			return errors.New("connection reset")
 		}, Done: is("a")})
 	})
-	if err != nil || !slices.Equal(lines(out), []string{"step a: done"}) {
+	if err != nil || !slices.Equal(lines(out), []string{"step a: done", done(r)}) {
 		t.Fatalf("Operate() = %v with the output %q, want nil and a done", err, lines(out))
 	}
 
@@ -270,10 +298,10 @@ func TestStepWithoutDone(t *testing.T) {
 		t.Fatalf("with Do boom Operate() = %v with the output %q, want boom and a failed", err, lines(out))
 	}
 
-	out, _, err = operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }})
 	})
-	if err != nil || !slices.Equal(lines(out), []string{"step a: done"}) {
+	if err != nil || !slices.Equal(lines(out), []string{"step a: done", done(r)}) {
 		t.Fatalf("with Do nil Operate() = %v with the output %q, want nil and a done", err, lines(out))
 	}
 }
@@ -336,12 +364,12 @@ func TestDryRun(t *testing.T) {
 }
 
 func TestNotesPrint(t *testing.T) {
-	out, _, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	out, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("g", holds)
 		p.Note("node-2 boots a newer OS at its next power-on")
 	})
 
-	want := []string{"gate g: ok", "note node-2 boots a newer OS at its next power-on"}
+	want := []string{"gate g: ok", "note node-2 boots a newer OS at its next power-on", done(r)}
 	if err != nil || !slices.Equal(lines(out), want) {
 		t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
 	}
@@ -503,11 +531,11 @@ func TestKeep(t *testing.T) {
 }
 
 func TestPostconditionsWait(t *testing.T) {
-	out, _, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	out, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Post("p", reports("not yet", "not yet"))
 	})
 
-	want := []string{"wait postconditions: waiting, p: not yet", "wait postconditions: done", "post p: ok"}
+	want := []string{"wait postconditions: waiting, p: not yet", "wait postconditions: done", "post p: ok", done(r)}
 	if err != nil || !slices.Equal(lines(out), want) {
 		t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
 	}
@@ -520,4 +548,382 @@ func TestPostconditionsWait(t *testing.T) {
 	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "p: never") {
 		t.Fatalf("Operate() = %v, want ErrTimeout with p: never in the report", err)
 	}
+}
+
+// flaky is a plan whose step a is done and whose step b fails with boom until it's fixed.
+type flaky struct {
+	w     *world
+	fixed bool
+}
+
+func (f *flaky) build(p *plan.Plan, _ *model.Cluster) {
+	p.Step(plan.Step{Name: "a", Do: f.w.set("a"), Done: is("a")})
+	p.Step(plan.Step{Name: "b", Do: func(ctx context.Context, a *plan.Action) error {
+		if !f.fixed {
+			return plan.Final(errors.New("boom"))
+		}
+
+		return f.w.set("b")(ctx, a)
+	}, Done: is("b")})
+}
+
+// unfinished runs build on w through lab under state, expects it to fail, and is the operation's id.
+func unfinished(t *testing.T, state string, w *world, build func(p *plan.Plan, c *model.Cluster)) string {
+	t.Helper()
+
+	_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build)})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want it to fail")
+	}
+
+	return r.ID
+}
+
+func TestFailedOperationIsUnfinished(t *testing.T) {
+	f := &flaky{w: newWorld()}
+
+	_, r, err := operateIn(t, t.TempDir(), lab(), f.w, runtime.Request{Intent: intent(f.build)})
+	if err == nil || !strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "virga operation resume "+r.ID) {
+		t.Fatalf("Operate() = %v, want boom and virga operation resume %s", err, r.ID)
+	}
+
+	rec, err := r.Records().Get(r.ID)
+	if err != nil || rec.Status != runtime.Unfinished || !strings.Contains(rec.Failure, "boom") || !rec.Ended.IsZero() || rec.Host != "" || rec.PID != 0 {
+		t.Fatalf("Get() = %+v, %v, want it unfinished with the failure boom, no end and no process", rec, err)
+	}
+
+	log, err := r.Records().Log(r.ID)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step a: done", "step b: failed"}) {
+		t.Fatalf("Log() = %q, %v, want a done and b failed", outcomes(log), err)
+	}
+
+	// A cancel, as an interrupt gives, cuts step c short after its Do.
+	ctx, cancel := context.WithCancel(t.Context())
+	r, _ = start(t, runtime.Options{StateDir: t.TempDir(), Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+
+	err = r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "c", Do: func(context.Context, *plan.Action) error {
+			cancel()
+
+			return nil
+		}, Done: is("c")})
+	})})
+	if err == nil || !strings.Contains(err.Error(), "step c") || !strings.HasSuffix(err.Error(), "virga operation abandon "+r.ID) {
+		t.Fatalf("a cancelled Operate() = %v, want step c and the resume and abandon of %s last", err, r.ID)
+	}
+
+	log, err = r.Records().Log(r.ID)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step c: failed"}) {
+		t.Fatalf("a cancelled run's Log() = %q, %v, want c failed", outcomes(log), err)
+	}
+}
+
+func TestSecondOperationIsRefused(t *testing.T) {
+	state := t.TempDir()
+	f := &flaky{w: newWorld()}
+	id := unfinished(t, state, f.w, f.build)
+
+	second := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "c", Do: f.w.set("c")})
+	}
+
+	_, r, err := operateIn(t, state, lab(), f.w, runtime.Request{Intent: intent(second)})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "virga operation resume "+id) ||
+		!strings.Contains(err.Error(), "virga operation abandon "+id) || f.w.has("c") {
+		t.Fatalf("Operate() = %v with c's Do run %t, want ErrRefused naming resume and abandon of %s, and no Do", err, f.w.has("c"), id)
+	}
+
+	records, err := r.Records().List()
+	if err != nil || len(records) != 1 {
+		t.Fatalf("List() = %+v, %v, want the unfinished record alone", records, err)
+	}
+
+	out, _, err := operateIn(t, state, lab(), f.w, runtime.Request{Intent: intent(second), DryRun: true})
+	if err != nil || !slices.ContainsFunc(lines(out), func(line string) bool { return strings.HasPrefix(line, "note ") && strings.Contains(line, id) }) {
+		t.Fatalf("a dry run's Operate() = %v with the output %q, want nil and a note that names %s", err, lines(out), id)
+	}
+}
+
+func TestResume(t *testing.T) {
+	state := t.TempDir()
+	f := &flaky{w: newWorld()}
+	id := unfinished(t, state, f.w, f.build)
+	f.fixed = true
+
+	out, r, err := operateIn(t, state, lab(), f.w, runtime.Request{Intent: intent(f.build), Resume: id})
+	if err != nil || !f.w.has("b") {
+		t.Fatalf("the resume's Operate() = %v with b set %t, want nil and b", err, f.w.has("b"))
+	}
+
+	want := []string{"plan test.op on lab: 0 nodes", "step a: done already", "step b: to do", "step a: done already", "step b: done", "operation " + id + ": done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	rec, err := r.Records().Get(id)
+	if err != nil || rec.Status != runtime.Done || len(rec.Args) != 2 || !slices.Equal(rec.Runs, []string{id, r.ID}) {
+		t.Fatalf("Get() = %+v, %v, want it done with both runs and their arguments", rec, err)
+	}
+}
+
+func TestResumeSkipsWhatTheRecordSaysRan(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	ran := map[string]int{}
+	fixed := false
+
+	count := func(key string) func(context.Context, *plan.Action) error {
+		return func(context.Context, *plan.Action) error {
+			ran[key]++
+			if key == "c" && !fixed {
+				return errors.New("boom")
+			}
+
+			return nil
+		}
+	}
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: count("a")})
+		p.Step(plan.Step{Name: "b", Do: count("b")})
+		p.Step(plan.Step{Name: "c", Do: count("c")})
+	}
+
+	id := unfinished(t, state, w, build)
+	fixed = true
+
+	out, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || !maps.Equal(ran, map[string]int{"a": 1, "b": 1, "c": 2}) {
+		t.Fatalf("the resume's Operate() = %v with the Dos run %v, want nil, a and b once and c twice", err, ran)
+	}
+
+	want := []string{
+		"plan test.op on lab: 0 nodes", "step a: done already", "step b: done already", "step c: to do",
+		"step a: done already", "step b: done already", "step c: done", "operation " + id + ": done",
+	}
+
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestResumeBuildsFromTheRecordedModel(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	fixed := false
+
+	build := func(p *plan.Plan, c *model.Cluster) {
+		if is("x")(c) != nil {
+			p.Step(plan.Step{Name: "x", Do: w.set("x"), Done: is("x")})
+		}
+
+		p.Step(plan.Step{Name: "y", Do: func(context.Context, *plan.Action) error {
+			if !fixed {
+				return plan.Final(errors.New("boom"))
+			}
+
+			w.put("y")
+
+			return nil
+		}, Done: is("y")})
+	}
+
+	id := unfinished(t, state, w, build)
+	fixed = true
+
+	out, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || !slices.Contains(lines(out), "step x: done already") || !w.has("y") {
+		t.Fatalf("the resume's Operate() = %v with the output %q, want nil and x done already", err, lines(out))
+	}
+}
+
+func TestResumeEvaluatesGatesLive(t *testing.T) {
+	state := t.TempDir()
+	f := &flaky{w: newWorld()}
+
+	build := func(p *plan.Plan, c *model.Cluster) {
+		p.Gate("isn't blocked", func(c *model.Cluster) error {
+			if is("blocked")(c) == nil {
+				return errors.New("it is blocked")
+			}
+
+			return nil
+		})
+		f.build(p, c)
+	}
+
+	id := unfinished(t, state, f.w, build)
+	f.w.put("blocked")
+	f.fixed = true
+
+	_, r, err := operateIn(t, state, lab(), f.w, runtime.Request{Intent: intent(build), Resume: id})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "it is blocked") || f.w.has("b") {
+		t.Fatalf("the resume's Operate() = %v with b set %t, want ErrRefused with it is blocked, and no b", err, f.w.has("b"))
+	}
+
+	rec, err := r.Records().Get(id)
+	if err != nil || rec.Status != runtime.Unfinished || len(rec.Runs) != 1 || len(rec.Args) != 1 {
+		t.Fatalf("Get() = %+v, %v, want it unfinished with the first run alone", rec, err)
+	}
+}
+
+// keys are the arguments of an operation that sets each key, failing on boom.
+type keys struct {
+	Keys []string `flag:"key"`
+}
+
+func TestResumeTakesNewArguments(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+
+	set := op.New(op.Spec[keys]{Name: "set", Plan: func(p *plan.Plan, _ *model.Cluster, a keys) {
+		for _, key := range a.Keys {
+			p.Step(plan.Step{Name: "set " + key, Do: func(context.Context, *plan.Action) error {
+				if key == "boom" {
+					return plan.Final(errors.New("boom"))
+				}
+
+				w.put(key)
+
+				return nil
+			}, Done: is(key)})
+		}
+	}})
+
+	first := set.With(keys{Keys: []string{"a", "boom"}})
+
+	_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: first})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want boom")
+	}
+
+	id := r.ID
+	resumed := set.With(keys{Keys: []string{"a", "c"}})
+
+	out, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: resumed, Resume: id})
+	if err != nil || !w.has("c") || slices.ContainsFunc(lines(out), func(line string) bool { return strings.Contains(line, "boom") }) {
+		t.Fatalf("the resume's Operate() = %v with c set %t and the output %q, want nil, c, and no step set boom", err, w.has("c"), lines(out))
+	}
+
+	rec, err := r.Records().Get(id)
+	if err != nil || len(rec.Args) != 2 || compact(t, rec.Args[0]) != string(first.JSON()) || compact(t, rec.Args[1]) != string(resumed.JSON()) {
+		t.Fatalf("Get() = %+v, %v, want the arguments of both runs", rec, err)
+	}
+}
+
+// compact is the JSON text without its indent.
+func compact(t *testing.T, data json.RawMessage) string {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	err := json.Compact(&buf, data)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	return buf.String()
+}
+
+func TestResumeRefuses(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("Hostname: %v", err)
+	}
+
+	exited := exec.Command("true")
+
+	err = exited.Run()
+	if err != nil {
+		t.Fatalf("running true: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		id     string                    // "" resumes the record's
+		edit   func(rec *runtime.Record) // nil leaves the record
+		model  string                    // the recorded model, "" leaves it
+		target string                    // "" is lab
+		op     string                    // "" is test.op
+		want   []string                  // in the error, nil when the resume runs
+	}{
+		{name: "an id no record has", id: "20261219-101530-00000000", want: []string{"20261219-101530-00000000"}},
+		{name: "a done record", edit: func(rec *runtime.Record) { rec.Status = runtime.Done }, want: []string{"done"}},
+		{name: "an abandoned record", edit: func(rec *runtime.Record) { rec.Status = runtime.Abandoned }, want: []string{"abandoned"}},
+		{name: "another cluster", target: "other", want: []string{"lab", "other"}},
+		{name: "another operation", op: "test.other", want: []string{"test.op", "test.other"}},
+		{name: "a process that runs it", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, os.Getppid() }, want: []string{strconv.Itoa(os.Getppid())}},
+		{name: "another host", edit: func(rec *runtime.Record) { rec.Host, rec.PID = "elsewhere", 1 }, want: []string{"elsewhere"}},
+		{name: "a process that exited", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, exited.Process.Pid }},
+		{name: "a module this binary lacks", model: `{"core":{"nodes":{},"members":{}},"gone":{}}`, want: []string{"gone"}},
+	}
+
+	for _, tc := range cases {
+		state := t.TempDir()
+		f := &flaky{w: newWorld()}
+		id := unfinished(t, state, f.w, f.build)
+		f.fixed = true
+		dir := filepath.Join(state, "operations", id)
+
+		if tc.edit != nil {
+			editRecord(t, dir, tc.edit)
+		}
+
+		if tc.model != "" {
+			err = os.WriteFile(filepath.Join(dir, "model.json"), []byte(tc.model), 0o600)
+			if err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+		}
+
+		target := lab()
+		target.Name = cmp.Or(tc.target, target.Name)
+		before := files(t, dir)
+
+		_, _, err = operateIn(t, state, target, f.w, runtime.Request{Name: tc.op, Intent: intent(f.build), Resume: cmp.Or(tc.id, id)})
+		if tc.want == nil {
+			if err != nil || !f.w.has("b") {
+				t.Fatalf("%s: the resume's Operate() = %v with b set %t, want nil and b", tc.name, err, f.w.has("b"))
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, runtime.ErrRefused) || f.w.has("b") {
+			t.Fatalf("%s: the resume's Operate() = %v with b set %t, want ErrRefused and no b", tc.name, err, f.w.has("b"))
+		}
+
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: the resume's Operate() = %v, want %q in it", tc.name, err, want)
+			}
+		}
+
+		if !maps.Equal(files(t, dir), before) {
+			t.Fatalf("%s: the record changed", tc.name)
+		}
+	}
+}
+
+// files are the contents of each file in dir, by name.
+func files(t *testing.T, dir string) map[string]string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+
+	contents := map[string]string{}
+
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+
+		contents[entry.Name()] = string(data)
+	}
+
+	return contents
 }
