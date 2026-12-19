@@ -59,6 +59,7 @@ func TestSettingsOf(t *testing.T) {
 		{"pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}]", nil},
 		{"pools: [{name: data, driver: zfs, drives: [data, fast], layout: mirror}]", []string{"mirror"}},
 		{"pools: [{name: data, driver: zfs, drives: [data]}, {name: data, driver: zfs, drives: [fast]}]", []string{"data"}},
+		{"pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}, {name: quick, driver: zfs, drives: [fast]}]", []string{"drive fast", "data", "quick"}},
 		{"pools: [{name: data, driver: zfs, drives: [data], size: 4GiB}]", []string{"cluster", "size"}},
 	} {
 		_, err := cluster.SettingsOf(withSection(t, tc.section))

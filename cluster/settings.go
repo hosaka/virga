@@ -47,9 +47,10 @@ func SettingsOf(t *topology.Topology) (Settings, error) {
 	return s, nil
 }
 
-// checkPools refuses a pool listed twice or one Virga can't create on every node of t.
+// checkPools refuses a pool listed twice, a drive in two pools, and a pool Virga can't create on every node of t.
 func checkPools(t *topology.Topology, pools []PoolSettings) error {
 	seen := map[string]bool{}
+	poolOf := map[string]string{} // by drive
 
 	for _, p := range pools {
 		if seen[p.Name] {
@@ -61,6 +62,15 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 		err := p.check(t)
 		if err != nil {
 			return err
+		}
+
+		for _, d := range p.Drives {
+			other, taken := poolOf[d]
+			if taken {
+				return fmt.Errorf("drive %s is in pool %s and in pool %s", d, other, p.Name)
+			}
+
+			poolOf[d] = p.Name
 		}
 	}
 
