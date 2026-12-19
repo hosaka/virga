@@ -14,6 +14,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -39,7 +40,7 @@ func member(name string, node *fake.Node, status, message string, roles ...strin
 	return m
 }
 
-// threeMembers is three fakes that answer as the members of one cluster, node-3 offline, with the instance default/web and the pool data.
+// threeMembers is three fakes that answer as the members of one cluster, node-3 offline, with the instance default/web, the pool data and the certificates of the client virga and of each member.
 func threeMembers(t *testing.T) []*fake.Node {
 	t.Helper()
 
@@ -59,15 +60,31 @@ func threeMembers(t *testing.T) []*fake.Node {
 		ExpandedConfig: map[string]string{"cluster.evacuate": "migrate", "boot.stop.priority": "10"},
 	}}
 
+	certificates := []api.Certificate{
+		certificate("virga", api.CertificateTypeClient, "c1", nodes[0]),
+		certificate("node-3", api.CertificateTypeServer, "53", nodes[2]),
+		certificate("node-1", api.CertificateTypeServer, "51", nodes[0]),
+		certificate("node-2", api.CertificateTypeServer, "52", nodes[1]),
+	}
+
 	for i, n := range nodes {
 		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true))
 		n.Handle("/1.0/cluster/members", members)
+		n.Handle("/1.0/certificates", certificates)
 		n.Handle("/1.0/instances", instances)
 		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
 		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
 	}
 
 	return nodes
+}
+
+// certificate is an entry of the trust store, with node's certificate as its PEM.
+func certificate(name, kind, fingerprint string, node *fake.Node) api.Certificate {
+	c := api.Certificate{Fingerprint: fingerprint}
+	c.Name, c.Type, c.Certificate = name, kind, node.Certificate()
+
+	return c
 }
 
 // envTarget is an environment target whose nodes are the fakes, node-1 first.
@@ -88,7 +105,7 @@ func envTarget(t *testing.T, nodes []*fake.Node) *module.Target {
 func observe(t *testing.T, target *module.Target) *model.Cluster {
 	t.Helper()
 
-	c, err := module.Observe(t.Context(), target, []module.Module{cluster.Module{}})
+	c, err := module.Observe(t.Context(), target, []module.Module{incusos.Module{}, cluster.Module{}})
 	if err != nil {
 		t.Fatalf("Observe: %v", err)
 	}
@@ -139,6 +156,22 @@ func TestObserveCluster(t *testing.T) {
 
 	if !slices.Contains(requests(nodes), "GET /1.0/storage-pools/data?target=node-2") {
 		t.Fatalf("the fakes saw %v, want the pool data asked of node-2", requests(nodes))
+	}
+
+	certificates := []cluster.Certificate{
+		{Name: "node-1", Type: "server", Fingerprint: "51"},
+		{Name: "node-2", Type: "server", Fingerprint: "52"},
+		{Name: "node-3", Type: "server", Fingerprint: "53"},
+		{Name: "virga", Type: "client", Fingerprint: "c1"},
+	}
+
+	if !reflect.DeepEqual(s.Certificates, certificates) {
+		t.Fatalf("the certificates are %+v, want %+v", s.Certificates, certificates)
+	}
+
+	part, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(part), "CERTIFICATE") {
+		t.Fatalf("the part is %s, %v, want no certificate's PEM in it", part, err)
 	}
 
 	for _, n := range nodes {
@@ -267,6 +300,10 @@ func TestDiagnose(t *testing.T) {
 		}
 	}
 
+	if strings.HasPrefix(d.Lines[0], "is member") {
+		t.Fatalf("the diagnosis is %q, want no member named where the model has the node's own name", d.Lines)
+	}
+
 	asked := nodes[0].Requests()[before:]
 	if !d.Answered || !slices.Contains(asked, "GET /1.0/storage-pools/data?target=node-1") {
 		t.Fatalf("the diagnosis answered %t and node-1 was asked %v, want an answer and the pool asked of node-1 itself", d.Answered, asked)
@@ -277,5 +314,43 @@ func TestDiagnose(t *testing.T) {
 	d = cluster.Module{}.Diagnose(t.Context(), target, c, "node-1")
 	if d.Answered || len(d.Lines) != 1 || !strings.HasPrefix(d.Lines[0], "its Incus doesn't answer: ") {
 		t.Fatalf("a stopped node's diagnosis is %q, answered %t, want only that its Incus doesn't answer", d.Lines, d.Answered)
+	}
+}
+
+func TestDiagnoseNamesTheMember(t *testing.T) {
+	nodes := threeMembers(t)
+	nodes[1].HandleFunc("/1.0/storage-pools/data", func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("target") != "node-2" {
+			return http.StatusNotFound, "not asked of node-2"
+		}
+
+		return http.StatusOK, api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"}
+	})
+
+	// A model that knows the node only by its address, as it knows a real cluster's.
+	address := nodes[1].Addr()
+	c := model.New()
+	c.Nodes[address] = model.Node{Address: address}
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "lab", ClientCertificate: cert, ClientKey: key, Insecure: true}
+
+	d := cluster.Module{}.Diagnose(t.Context(), target, c, address)
+
+	if !d.Answered || len(d.Lines) == 0 || d.Lines[0] != "is member node-2" {
+		t.Fatalf("the diagnosis is %q, answered %t, want it answered and first that it is member node-2", d.Lines, d.Answered)
+	}
+
+	for _, line := range []string{"its roles: database", "pool data: Created"} {
+		if !slices.Contains(d.Lines, line) {
+			t.Fatalf("the diagnosis is %q, want the line %q", d.Lines, line)
+		}
+	}
+}
+
+func TestReads(t *testing.T) {
+	reads := cluster.Module{}.Reads()
+	if !slices.Equal(reads, []string{"incusos"}) {
+		t.Fatalf("Reads() = %v, want [incusos]", reads)
 	}
 }

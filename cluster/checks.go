@@ -24,7 +24,7 @@ var Healthy model.Check = func(c *model.Cluster) error {
 	var errs []error
 
 	if s.Unread != "" {
-		errs = append(errs, fmt.Errorf("the cluster's instances and pools weren't read: %s", s.Unread))
+		errs = append(errs, fmt.Errorf("the cluster's instances, pools and certificates weren't read: %s", s.Unread))
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
