@@ -49,8 +49,9 @@ type Provider struct {
 	Config map[string]string `json:"config"`
 }
 
-// Application is an installed application's version.
+// Application is an installed application's version, or why it couldn't be read.
 type Application struct {
+	Unread          string `json:"unread,omitempty"` // why GET /1.0/applications/<name> failed
 	Version         string `json:"version"`
 	FriendlyVersion string `json:"friendly_version"`
 	Pinned          bool   `json:"pinned"`

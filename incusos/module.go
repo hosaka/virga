@@ -223,7 +223,7 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	return e
 }
 
-// observeNode reads the node within RequestTimeout, whole or not at all.
+// observeNode reads the node within RequestTimeout, or records why it couldn't.
 func observeNode(ctx context.Context, client *Client) Node {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -252,7 +252,7 @@ type root struct {
 	} `json:"environment"`
 }
 
-// readNode reads every endpoint of the node's state, stopping at the first that fails.
+// readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason.
 func readNode(ctx context.Context, client *Client) (Node, error) {
 	var (
 		r        root
@@ -284,11 +284,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		}
 	}
 
-	applications, err := readApplications(ctx, client, apps)
-	if err != nil {
-		return Node{}, err
-	}
-
 	trusted, err := fingerprints(fallback.Config.TrustedClientCertificates)
 	if err != nil {
 		return Node{}, err
@@ -307,7 +302,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 			NeedsReboot:    update.State.NeedsReboot,
 		},
 		Provider:     Provider{Name: provider.Config.Name, Config: withoutSecrets(provider.Config.Config)},
-		Applications: applications,
+		Applications: readApplications(ctx, client, apps),
 		Drives:       drives(storage.State.Drives),
 		Pools:        pools(storage.Config.Pools),
 		Security: Security{
@@ -325,8 +320,8 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	}, nil
 }
 
-// readApplications reads each application GET /1.0/applications listed, by name.
-func readApplications(ctx context.Context, client *Client, urls []string) (map[string]Application, error) {
+// readApplications reads each application GET /1.0/applications listed, by name. One that fails is kept with the reason.
+func readApplications(ctx context.Context, client *Client, urls []string) map[string]Application {
 	applications := map[string]Application{}
 
 	for _, u := range urls {
@@ -336,7 +331,9 @@ func readApplications(ctx context.Context, client *Client, urls []string) (map[s
 
 		err := client.Get(ctx, "/1.0/applications/"+name, &app)
 		if err != nil {
-			return nil, err
+			applications[name] = Application{Unread: err.Error()}
+
+			continue
 		}
 
 		applications[name] = Application{
@@ -346,7 +343,7 @@ func readApplications(ctx context.Context, client *Client, urls []string) (map[s
 		}
 	}
 
-	return applications, nil
+	return applications
 }
 
 // fingerprints are the fingerprints of PEM certificates.

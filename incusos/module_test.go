@@ -246,6 +246,18 @@ func TestObserveHalfRead(t *testing.T) {
 	}
 }
 
+func TestObserveUnreadApplication(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	answer(node, "/os/1.0/applications/incus", http.StatusInternalServerError, "boom")
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+
+	if got.Unread != "" || got.Route != incusos.RouteDirect || !got.Ready || !strings.Contains(got.Applications["incus"].Unread, "boom") {
+		t.Fatalf("node-1 is %+v, want it read by the direct route with incus unread with boom", got)
+	}
+}
+
 func TestPartRoundTrips(t *testing.T) {
 	first, err := json.Marshal(incusos.From(fixture(t)))
 	if err != nil {
