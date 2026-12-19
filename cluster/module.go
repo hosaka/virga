@@ -4,6 +4,7 @@ package cluster
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -39,7 +40,7 @@ func (Module) Reads() []string {
 }
 
 // Observe reads every node and, once the cluster is formed, its instances and pools, all in parallel and each within RequestTimeout.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (any, error) {
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}}
 
 	var (

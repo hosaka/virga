@@ -213,7 +213,7 @@ func TestObserveDeadNode(t *testing.T) {
 	nodes[1].Stop()
 
 	// The model still has node-1 and node-2 online, so the lists are asked of both.
-	part, err := cluster.Module{}.Observe(t.Context(), target, c)
+	part, err := cluster.Module{}.Observe(t.Context(), target, c, nil)
 	if err != nil {
 		t.Fatalf("Observe: %v", err)
 	}

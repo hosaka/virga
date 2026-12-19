@@ -2,6 +2,7 @@ package incusos
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,7 +44,7 @@ func (Module) Reads() []string {
 }
 
 // Observe reads every node's IncusOS API in parallel, each within RequestTimeout. A node that doesn't answer is recorded with the reason.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (any, error) {
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	fingerprint, err := t.Fingerprint()
 	if err != nil {
 		return nil, err

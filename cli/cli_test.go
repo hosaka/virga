@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,7 +310,7 @@ func (readsCluster) Reads() []string {
 	return []string{"cluster"}
 }
 
-func (readsCluster) Observe(context.Context, *module.Target, *model.Cluster) (any, error) {
+func (readsCluster) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
 	return nil, nil
 }
 

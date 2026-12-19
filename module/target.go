@@ -42,9 +42,24 @@ type Target struct {
 	ClientKey         string             // PEM
 	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
 	Insecure          bool               // skips verification. Environments only.
+	ID                string             // an environment's "env:<name>:<id>", "" for a real cluster
+	Keeper            Keeper             // nil keeps nothing
+	Earlier           *model.Cluster     // the run's last whole observation or an operation's recorded model, nil before any
 
 	// Wrap is the run's request log. nil leaves transports alone.
 	Wrap func(http.RoundTripper) http.RoundTripper
+}
+
+// Identity names the cluster in records and kept state.
+func (t *Target) Identity(c *model.Cluster) string {
+	switch {
+	case t.ID != "":
+		return t.ID
+	case c.Server != nil:
+		return c.Server.Fingerprint
+	default:
+		return "remote:" + t.Name
+	}
 }
 
 // Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout. ctx bounds every request after.

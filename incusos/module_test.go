@@ -81,7 +81,7 @@ func installedNode(t *testing.T, target *module.Target) *fake.Node {
 func observe(t *testing.T, target *module.Target, c *model.Cluster) *incusos.State {
 	t.Helper()
 
-	part, err := incusos.Module{}.Observe(t.Context(), target, c)
+	part, err := incusos.Module{}.Observe(t.Context(), target, c, nil)
 	if err != nil {
 		t.Fatalf("Observe: %v", err)
 	}

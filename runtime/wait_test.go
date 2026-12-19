@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -116,7 +117,7 @@ type cancellable struct {
 	testModule
 }
 
-func (cancellable) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+func (cancellable) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster, _ json.RawMessage) (any, error) {
 	<-ctx.Done()
 
 	return nil, ctx.Err()
@@ -170,7 +171,7 @@ type slowModule struct {
 	took time.Duration
 }
 
-func (m slowModule) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+func (m slowModule) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster, _ json.RawMessage) (any, error) {
 	select {
 	case <-time.After(m.took):
 		return "isn't ready yet", nil

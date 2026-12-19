@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,7 +14,7 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Observe builds the model: the core first, then each module's part after the parts it reads.
+// Observe builds the model: the core first, then each module's part after the parts it reads, given what it kept.
 func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, error) {
 	ordered, err := Order(modules)
 	if err != nil {
@@ -25,8 +26,17 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 		return nil, err
 	}
 
+	var kept map[string]json.RawMessage
+
+	if t.Keeper != nil {
+		kept, err = t.Keeper.Load(ctx, t.Identity(c))
+		if err != nil {
+			return nil, fmt.Errorf("what the modules kept: %w", err)
+		}
+	}
+
 	for _, m := range ordered {
-		part, err := m.Observe(ctx, t, c)
+		part, err := m.Observe(ctx, t, c, kept[m.Name()])
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}

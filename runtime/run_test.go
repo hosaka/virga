@@ -32,7 +32,7 @@ func (testModule) Reads() []string {
 	return nil
 }
 
-func (testModule) Observe(context.Context, *module.Target, *model.Cluster) (any, error) {
+func (testModule) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
 	return nil, nil
 }
 
