@@ -3,7 +3,9 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -24,7 +26,7 @@ func (c *Cluster) MarshalJSON() ([]byte, error) {
 
 	var buf bytes.Buffer
 
-	buf.WriteString(`{"` + coreName + `":`)
+	buf.WriteString(`{"` + CoreName + `":`)
 	buf.Write(data)
 
 	for _, module := range c.Modules() {
@@ -58,19 +60,19 @@ func Decode(data []byte, codec Codec) (*Cluster, error) {
 		return nil, fmt.Errorf("the recorded model: %w", err)
 	}
 
-	raw, ok := doc[coreName]
+	raw, ok := doc[CoreName]
 	if !ok || bytes.Equal(raw, []byte("null")) {
-		return nil, fmt.Errorf("the recorded model has no %s", coreName)
+		return nil, fmt.Errorf("the recorded model has no %s", CoreName)
 	}
 
 	c := New()
 
-	err = json.Unmarshal(raw, (*core)(c))
+	err = UnmarshalStrict(raw, (*core)(c))
 	if err != nil {
 		return nil, fmt.Errorf("the recorded model's core: %w", err)
 	}
 
-	delete(doc, coreName)
+	delete(doc, CoreName)
 
 	for _, module := range slices.Sorted(maps.Keys(doc)) {
 		decode, ok := codec[module]
@@ -87,6 +89,24 @@ func Decode(data []byte, codec Codec) (*Cluster, error) {
 	}
 
 	return c, nil
+}
+
+// UnmarshalStrict is json.Unmarshal refusing a key v has no field for, so a recording of fields the binary doesn't know is an error.
+func UnmarshalStrict(data []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+
+	err := d.Decode(v)
+	if err != nil {
+		return err
+	}
+
+	_, err = d.Token()
+	if !errors.Is(err, io.EOF) {
+		return errors.New("the JSON value is followed by more")
+	}
+
+	return nil
 }
 
 // Load reads a recorded model from a file.

@@ -9,8 +9,8 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// coreName is the document's key for the core, so no module may take it.
-const coreName = "core"
+// CoreName is the document's key for the core, so no module may take it.
+const CoreName = "core"
 
 // MemberStatus is a member's status as Incus reports it, kept as it is when it's none of the four below.
 type MemberStatus string
@@ -69,8 +69,8 @@ func New() *Cluster {
 
 // SetPart sets the part of a module, replacing the one it had.
 func (c *Cluster) SetPart(module string, part any) {
-	if module == coreName {
-		panic("model: a module can't be named " + coreName)
+	if module == CoreName {
+		panic("model: a module can't be named " + CoreName)
 	}
 
 	if c.parts == nil {
@@ -111,13 +111,13 @@ var hiddenKeys = map[string]bool{
 // The words that mark a key as a secret when they end its last dotted segment.
 var secretWords = []string{"key", "password", "secret", "token"}
 
-// Secret reports whether a config key holds a secret: one Incus hides, or one whose last dotted segment's last _ word is key, password, secret or token.
+// Secret reports whether a config key holds a secret: one Incus hides, or one whose last dotted segment's last _ or - word is key, password, secret or token.
 func Secret(key string) bool {
 	if hiddenKeys[key] || (strings.HasPrefix(key, "logging.") && strings.HasSuffix(key, ".target.password")) {
 		return true
 	}
 
-	last := key[strings.LastIndexAny(key, "._")+1:]
+	last := key[strings.LastIndexAny(key, "._-")+1:]
 
 	return slices.Contains(secretWords, strings.ToLower(last))
 }

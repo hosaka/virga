@@ -98,6 +98,11 @@ func TestDecodeRefuses(t *testing.T) {
 		t.Fatalf("Decode() = %v, want an error naming linstor", err)
 	}
 
+	_, err = model.Decode([]byte(`{"core":{"nodes":{},"members":{},"colour":"red"}}`), codec)
+	if err == nil || !strings.Contains(err.Error(), "core") || !strings.Contains(err.Error(), "colour") {
+		t.Fatalf("Decode() of a core with a field the binary doesn't know = %v, want an error naming the core and the field", err)
+	}
+
 	for _, data := range []string{`{"core":{"nodes":{`, `null`, `[]`, `{"fake":{"N":3}}`} {
 		_, err := model.Decode([]byte(data), codec)
 		if err == nil {
@@ -131,7 +136,7 @@ func TestSecret(t *testing.T) {
 		"acme.eab.hmac", "acme.provider.environment", "core.proxy_http", "core.proxy_https",
 		"instances.tpm.platform_key", "loki.auth.password", "authorization.openfga.api.token", "network.ovn.client_key",
 		"storage.linstor.client_key", "logging.syslog01.target.password",
-		"oidc.client.secret", "core.trust_password", "acme.api_token",
+		"oidc.client.secret", "core.trust_password", "acme.api_token", "user.api-key",
 	}
 
 	for _, key := range secret {
