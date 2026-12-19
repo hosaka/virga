@@ -38,7 +38,7 @@ type Wait struct {
 	Deadline time.Duration
 }
 
-// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too.
+// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too, and one it cuts short reports only when no whole observation did.
 func (r *Run) Wait(ctx context.Context, w Wait) error {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
@@ -50,14 +50,21 @@ func (r *Run) Wait(ctx context.Context, w Wait) error {
 		last    *model.Cluster
 		report  error
 		printed string
+		whole   bool // report is from an observation the deadline didn't cut short
 	)
 
-poll:
 	for {
 		c, err := r.Observe(waitCtx)
 		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		cut := waitCtx.Err() != nil
+		if cut && whole {
 			break
 		}
+
+		whole = !cut
 
 		if err == nil {
 			last, err = c, w.Check(c)
@@ -81,8 +88,12 @@ poll:
 
 		select {
 		case <-waitCtx.Done():
-			break poll
 		case <-ticker.C:
+		}
+
+		// A tick and the deadline can be ready together, and the deadline wins.
+		if waitCtx.Err() != nil {
+			break
 		}
 	}
 

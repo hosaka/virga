@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,6 +108,46 @@ func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
 				t.Fatalf("with node-1 at %s the output is\n%s\nwant %q in it", address, out, want)
 			}
 		}
+	}
+}
+
+// slowModule takes its time to observe, and its part is node-1's state, unread when the deadline cut the observation short.
+type slowModule struct {
+	testModule
+
+	took time.Duration
+}
+
+func (m slowModule) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+	select {
+	case <-time.After(m.took):
+		return "isn't ready yet", nil
+	case <-ctx.Done():
+		return "doesn't answer: " + ctx.Err().Error(), nil
+	}
+}
+
+func TestWaitKeepsTheLastWholeReport(t *testing.T) {
+	r, out := start(t, runtime.Options{Modules: []module.Module{slowModule{took: 60 * time.Millisecond}}})
+
+	check := func(c *model.Cluster) error { return fmt.Errorf("node-1 %s", c.Part("test")) }
+
+	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: check, Deadline: 250 * time.Millisecond})
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1 isn't ready yet") {
+		t.Fatalf("Wait() = %v, want ErrTimeout with the report of the last whole observation", err)
+	}
+
+	var waits []string
+
+	for _, line := range lines(out) {
+		if strings.HasPrefix(line, "wait w: ") {
+			waits = append(waits, line)
+		}
+	}
+
+	want := []string{"wait w: waiting, node-1 isn't ready yet", "wait w: failed, not within 250ms"}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("the wait printed %q, want %q and nothing of the observation the deadline cut short", waits, want)
 	}
 }
 
