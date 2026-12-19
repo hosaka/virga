@@ -1,0 +1,200 @@
+package runtime_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
+)
+
+// reports is a check that fails with each of texts in turn, then holds.
+func reports(texts ...string) model.Check {
+	calls := 0
+
+	return func(*model.Cluster) error {
+		calls++
+		if calls > len(texts) {
+			return nil
+		}
+
+		return errors.New(texts[calls-1])
+	}
+}
+
+func never(*model.Cluster) error {
+	return errors.New("node-1 isn't ready yet")
+}
+
+func TestWaitHolds(t *testing.T) {
+	r, out := start(t, runtime.Options{})
+
+	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	want := []string{"wait w: waiting, a", "wait w: done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestWaitPrintsChanges(t *testing.T) {
+	r, out := start(t, runtime.Options{})
+
+	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a", "b"), Deadline: time.Minute})
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	want := []string{"wait w: waiting, a", "wait w: waiting, b", "wait w: done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestWaitWontRecover(t *testing.T) {
+	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
+
+	check := func(*model.Cluster) error { return model.WontRecover(errors.New("StandAlone")) }
+
+	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: check, Deadline: time.Minute})
+	if err == nil || !strings.Contains(err.Error(), "StandAlone") {
+		t.Fatalf("Wait() = %v, want an error with the reason StandAlone", err)
+	}
+
+	if !strings.Contains(out.String(), "failed") || strings.Contains(out.String(), "diagnosis") {
+		t.Fatalf("the output is\n%s\nwant the wait failed and no diagnosis", out)
+	}
+}
+
+func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Stop()
+
+	// A stalled node holds an observation until the deadline cuts it short.
+	for _, address := range []string{node.Addr(), fake.Stalled(t)} {
+		cert, key := fake.ClientCertificate(t)
+		r, out := start(t, runtime.Options{
+			Target: &module.Target{
+				Name:              "test",
+				Addresses:         map[string]string{"node-1": address},
+				ClientCertificate: cert,
+				ClientKey:         key,
+				Insecure:          true,
+			},
+			Modules: []module.Module{testModule{diagnosis: module.Diagnosis{Lines: []string{"sees nothing"}, Answered: true}}},
+		})
+
+		begin := time.Now()
+
+		err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
+		if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1 isn't ready yet") || time.Since(begin) > 2*time.Second {
+			t.Fatalf("Wait() on node-1 at %s = %v after %s, want ErrTimeout with the last report within 2s", address, err, time.Since(begin))
+		}
+
+		for _, want := range []string{"waiting, node-1 isn't ready yet", "not within 300ms", "diagnosis of", "node-1:", "sees nothing", "log: " + r.Dir} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("with node-1 at %s the output is\n%s\nwant %q in it", address, out, want)
+			}
+		}
+	}
+}
+
+func TestWaitHonoursCancel(t *testing.T) {
+	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	begin := time.Now()
+
+	err := r.Wait(ctx, runtime.Wait{Name: "w", Check: never, Deadline: time.Minute})
+	if !errors.Is(err, context.Canceled) || time.Since(begin) > 500*time.Millisecond {
+		t.Fatalf("Wait() = %v after %s, want context.Canceled within 500ms", err, time.Since(begin))
+	}
+
+	if strings.Contains(out.String(), "diagnosis") {
+		t.Fatalf("the output is\n%s\nwant no diagnosis", out)
+	}
+}
+
+// machine is a virtual node's machine that counts what the diagnosis asks of it.
+type machine struct {
+	ready          bool
+	console        string
+	consoleReads   int
+	commands       [][]string
+	agentQuestions int
+}
+
+func (m *machine) AgentReady() (bool, error) {
+	m.agentQuestions++
+
+	return m.ready, nil
+}
+
+func (m *machine) ConsoleLog() (string, error) {
+	m.consoleReads++
+
+	return m.console, nil
+}
+
+func (m *machine) Exec(_ context.Context, argv ...string) (string, error) {
+	m.commands = append(m.commands, argv)
+
+	return "entry of " + argv[3] + "\n", nil
+}
+
+func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: "10.171.4.11:8443"}
+
+	diagnose := func(answered, ready bool) (*machine, string, string) {
+		m := &machine{ready: ready, console: "boot line\nlast line\n"}
+
+		r, out := start(t, runtime.Options{
+			Modules: []module.Module{testModule{diagnosis: module.Diagnosis{Lines: []string{"doesn't answer"}, Answered: answered}}},
+			Machine: func(string) runtime.Machine { return m },
+		})
+
+		r.Diagnose(t.Context(), c)
+
+		log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+		if err != nil {
+			t.Fatalf("the log: %v", err)
+		}
+
+		return m, out.String(), string(log)
+	}
+
+	m, out, _ := diagnose(false, false)
+	if !strings.Contains(out, "console:") || !strings.Contains(out, "last line") || len(m.commands) != 0 {
+		t.Fatalf("with the agent down the diagnosis is\n%s\nand ran %v, want the console and no command", out, m.commands)
+	}
+
+	m, out, log := diagnose(false, true)
+	for _, want := range []string{"incus-osd journal, through the agent:", "entry of incus-osd", "incus journal, through the agent:", "entry of incus", "console:"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("with the agent up the diagnosis is\n%s\nwant %q in it", out, want)
+		}
+	}
+
+	if !strings.Contains(log, "journalctl -b -u incus-osd -n 20 -o cat") || len(m.commands) != 2 {
+		t.Fatalf("with the agent up the diagnosis ran %v and the log is\n%s\nwant both journals and the commands in the log", m.commands, log)
+	}
+
+	m, out, _ = diagnose(true, true)
+	if m.consoleReads != 0 || len(m.commands) != 0 || m.agentQuestions != 0 || !strings.Contains(out, "doesn't answer") {
+		t.Fatalf("with the node answering the diagnosis is\n%s\nand read the console %d times and ran %v, want only the module's lines", out, m.consoleReads, m.commands)
+	}
+}

@@ -1,0 +1,245 @@
+// Package runtime carries out Virga's work on a target: a run with its directory, log and printed events, waits on a check and the diagnosis of a timeout.
+package runtime
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// StateDir is Virga's state, $XDG_STATE_HOME or ~/.local/state, then /virga.
+func StateDir() string {
+	state := os.Getenv("XDG_STATE_HOME")
+	if state == "" {
+		home, _ := os.UserHomeDir()
+		state = filepath.Join(home, ".local", "state")
+	}
+
+	return filepath.Join(state, "virga")
+}
+
+// Machine is what the diagnosis reads of a virtual node no API route reaches. *substrate.Machine satisfies it.
+type Machine interface {
+	AgentReady() (bool, error)
+	ConsoleLog() (string, error)
+	Exec(ctx context.Context, argv ...string) (string, error)
+}
+
+// Options are what a run works with.
+type Options struct {
+	StateDir string // "" is StateDir()
+	Out      io.Writer
+	JSON     bool // events as JSON lines
+	Target   *module.Target
+	Modules  []module.Module
+	Machine  func(node string) Machine // nil for a real cluster
+}
+
+// Run is one invocation's work, its events printed and everything it did in its log.
+type Run struct {
+	ID  string // 20261219-101530-1a2b3c4d
+	Dir string // <state>/virga/runs/<ID>
+
+	out     io.Writer
+	json    bool
+	target  *module.Target
+	modules []module.Module // in module order
+	machine func(node string) Machine
+
+	mu  sync.Mutex
+	log *os.File
+}
+
+// Event is one line a run prints.
+type Event struct {
+	Time    time.Time `json:"time"`
+	Kind    string    `json:"kind"` // "wait", "diagnosis", "log", or what Lines was given
+	Name    string    `json:"name,omitempty"`
+	Status  string    `json:"status,omitempty"` // "waiting", "done", "failed"
+	Message string    `json:"message,omitempty"`
+}
+
+// line is the event as it prints, <kind> <name>: <status>, <message> without the parts that are empty.
+func (e Event) line() string {
+	head := strings.Join(nonEmpty(e.Kind, e.Name), " ")
+
+	body := strings.Join(nonEmpty(e.Status, e.Message), ", ")
+	if body == "" {
+		return head
+	}
+
+	return head + ": " + body
+}
+
+func nonEmpty(parts ...string) []string {
+	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+}
+
+// Start makes the run's directory, opens its log and sets the target's Wrap to the request log.
+func Start(o Options) (*Run, error) {
+	modules, err := module.Order(o.Modules)
+	if err != nil {
+		return nil, err
+	}
+
+	random := make([]byte, 4)
+
+	_, err = rand.Read(random)
+	if err != nil {
+		return nil, err
+	}
+
+	id := time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(random)
+	dir := filepath.Join(cmp.Or(o.StateDir, StateDir()), "runs", id)
+
+	err = os.MkdirAll(dir, 0o700)
+	if err != nil {
+		return nil, fmt.Errorf("the run's directory: %w", err)
+	}
+
+	log, err := os.OpenFile(filepath.Join(dir, "log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("the run's log: %w", err)
+	}
+
+	r := &Run{
+		ID:      id,
+		Dir:     dir,
+		out:     cmp.Or[io.Writer](o.Out, io.Discard),
+		json:    o.JSON,
+		target:  o.Target,
+		modules: modules,
+		machine: o.Machine,
+		log:     log,
+	}
+
+	if r.target != nil {
+		r.target.Wrap = func(next http.RoundTripper) http.RoundTripper { return logged{next: next, r: r} }
+	}
+
+	return r, nil
+}
+
+// Close closes the run's log.
+func (r *Run) Close() error {
+	return r.log.Close()
+}
+
+// Observe builds the model of the run's target with its modules.
+func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
+	return module.Observe(ctx, r.target, r.modules)
+}
+
+// Lines is a writer each of whose lines becomes an event of kind once its newline is written.
+func (r *Run) Lines(kind string) io.Writer {
+	return &lineWriter{r: r, kind: kind}
+}
+
+// lineWriter makes each line written to it an event.
+type lineWriter struct {
+	r    *Run
+	kind string
+
+	mu      sync.Mutex
+	partial []byte
+}
+
+// Write makes an event of each line p completes.
+func (l *lineWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.partial = append(l.partial, p...)
+
+	for {
+		line, rest, found := bytes.Cut(l.partial, []byte("\n"))
+		if !found {
+			return len(p), nil
+		}
+
+		l.r.event(Event{Kind: l.kind, Message: string(line)})
+		l.partial = rest
+	}
+}
+
+// event prints e and logs it.
+func (r *Run) event(e Event) {
+	e.Message = oneLine(e.Message)
+	r.print(e, e.line())
+}
+
+// oneLine is s with its line breaks as commas, so an event stays one line.
+func oneLine(s string) string {
+	return strings.ReplaceAll(s, "\n", ", ")
+}
+
+// print prints e, as text or as JSON, and logs text with its time.
+func (r *Run) print(e Event, text string) {
+	e.Time = time.Now().UTC()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.json {
+		_ = json.NewEncoder(r.out).Encode(e)
+	} else {
+		_, _ = fmt.Fprintln(r.out, text)
+	}
+
+	r.writeLog(e.Time, text)
+}
+
+// logLines writes lines to the log with one time, each line of them on its own.
+func (r *Run) logLines(lines ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.writeLog(time.Now().UTC(), strings.Join(lines, "\n"))
+}
+
+// writeLog writes each line of text after the time, r.mu held.
+func (r *Run) writeLog(t time.Time, text string) {
+	stamp := t.Format(time.RFC3339)
+
+	for line := range strings.Lines(text) {
+		_, _ = fmt.Fprintf(r.log, "%s %s\n", stamp, strings.TrimSuffix(line, "\n"))
+	}
+}
+
+// logged is a transport that logs each request's method, URL, status or error, and duration, and never a body.
+type logged struct {
+	next http.RoundTripper
+	r    *Run
+}
+
+// RoundTrip sends the request and logs it.
+func (l logged) RoundTrip(req *http.Request) (*http.Response, error) {
+	begin := time.Now()
+	resp, err := l.next.RoundTrip(req)
+	took := time.Since(begin).Round(time.Millisecond)
+
+	outcome := fmt.Sprint(err)
+	if err == nil {
+		outcome = strconv.Itoa(resp.StatusCode)
+	}
+
+	l.r.logLines(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
+
+	return resp, err
+}
