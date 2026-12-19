@@ -150,9 +150,16 @@ func lab(t *testing.T) []*fake.Node {
 func run(t *testing.T, modules []module.Module, args ...string) (int, string, string) {
 	t.Helper()
 
+	return runWith(t, cli.Config{Modules: modules, Topology: topology.Reference()}, args...)
+}
+
+// runWith runs the command line args with c, and returns its exit code, stdout and stderr.
+func runWith(t *testing.T, c cli.Config, args ...string) (int, string, string) {
+	t.Helper()
+
 	var stdout, stderr bytes.Buffer
 
-	code := cli.Run(t.Context(), cli.Config{Modules: modules, Topology: topology.Reference()}, args, &stdout, &stderr)
+	code := cli.Run(t.Context(), c, args, &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
@@ -359,6 +366,8 @@ func TestHelpIsComplete(t *testing.T) {
 		{"release", "list"},
 		{"release", "fetch"},
 		{"release", "delete"},
+		{"cluster"},
+		{"cluster", "healthy"},
 	}
 
 	for _, path := range paths {

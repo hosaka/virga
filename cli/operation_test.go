@@ -1,0 +1,397 @@
+package cli_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	incustls "github.com/lxc/incus/v7/shared/tls"
+
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
+)
+
+// world is the keys the ops module observes, which a step of mark sets.
+type world struct {
+	mu   sync.Mutex
+	keys map[string]bool
+}
+
+func (w *world) put(key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.keys[key] = true
+}
+
+func (w *world) copy() map[string]bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return maps.Clone(w.keys)
+}
+
+// markArgs are the arguments of ops mark.
+type markArgs struct {
+	Key  string   `arg:"key" help:"the key to mark"`
+	Fail bool     `flag:"fail" help:"add a step that fails after the key's"`
+	Also []string `flag:"also" help:"another key to mark after it"`
+}
+
+// marksToo is a module that takes part in ops mark.
+type marksToo interface {
+	MarksToo()
+}
+
+// ops observes a copy of its world's keys. It owns the operation mark, and has the checks ops.fine, which holds, and ops.broken, which doesn't.
+type ops struct {
+	w          *world
+	operations []op.Definition
+}
+
+func newOps() ops {
+	w := &world{keys: map[string]bool{}}
+
+	mark := op.New(op.Spec[markArgs]{
+		Name:        "mark",
+		Summary:     "Mark a key of the test's world",
+		Description: "Mark a key of the test's world, then each --also key.",
+		Examples:    []string{"virga ops mark a", "virga ops mark a --also b --also c"},
+		Plan:        w.planMark,
+		TakesPart: func(m module.Module) bool {
+			_, ok := m.(marksToo)
+
+			return ok
+		},
+	})
+
+	return ops{w: w, operations: []op.Definition{mark}}
+}
+
+// planMark refuses the key "blocked", marks the key, fails with --fail, and marks each --also key.
+func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
+	p.Gate("key isn't blocked", func(*model.Cluster) error {
+		if a.Key == "blocked" {
+			return errors.New("the key is blocked")
+		}
+
+		return nil
+	})
+
+	p.Step(plan.Step{Name: "mark " + a.Key, Do: w.set(a.Key), Done: marked(a.Key)})
+
+	if a.Fail {
+		p.Step(plan.Step{Name: "fail", Do: func(context.Context, *plan.Action) error { return errors.New("it fails") }})
+	}
+
+	for _, key := range a.Also {
+		p.Step(plan.Step{Name: "mark " + key, Do: w.set(key), Done: marked(key)})
+	}
+
+	p.Post(a.Key+" is marked", marked(a.Key))
+}
+
+// set is a Do that sets key.
+func (w *world) set(key string) func(context.Context, *plan.Action) error {
+	return func(context.Context, *plan.Action) error {
+		w.put(key)
+
+		return nil
+	}
+}
+
+// marked is the check that the ops part has key.
+func marked(key string) model.Check {
+	return func(c *model.Cluster) error {
+		keys, ok := c.Part("ops").(map[string]bool)
+		if !ok || !keys[key] {
+			return fmt.Errorf("%s isn't marked", key)
+		}
+
+		return nil
+	}
+}
+
+func (ops) Name() string {
+	return "ops"
+}
+
+func (ops) Reads() []string {
+	return nil
+}
+
+func (o ops) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+	return o.w.copy(), nil
+}
+
+func (ops) DecodePart(data []byte) (any, error) {
+	keys := map[string]bool{}
+	err := json.Unmarshal(data, &keys)
+
+	return keys, err
+}
+
+func (ops) Checks() []model.NamedCheck {
+	return []model.NamedCheck{
+		{Name: "ops.fine", Check: func(*model.Cluster) error { return nil }},
+		{Name: "ops.broken", Check: func(*model.Cluster) error { return errors.New("it is broken") }},
+	}
+}
+
+func (o ops) Operations() []op.Definition {
+	return o.operations
+}
+
+// helper is a module that takes part in ops mark.
+type helper struct {
+	readsCluster
+}
+
+func (helper) Name() string {
+	return "helper"
+}
+
+func (helper) MarksToo() {}
+
+// bare is a module of that name with no part, check or operation.
+type bare string
+
+func (b bare) Name() string {
+	return string(b)
+}
+
+func (bare) Reads() []string {
+	return nil
+}
+
+func (bare) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+	return nil, nil
+}
+
+func (bare) DecodePart([]byte) (any, error) {
+	return nil, nil
+}
+
+func (bare) Checks() []model.NamedCheck {
+	return nil
+}
+
+// withOps runs the command line args with Virga's modules and o, asking confirm.
+func withOps(t *testing.T, o ops, confirm func(string) (bool, error), args ...string) (int, string, string) {
+	t.Helper()
+
+	modules := []module.Module{incusos.Module{}, cluster.Module{}, o}
+
+	return runWith(t, cli.Config{Modules: modules, Topology: topology.Reference(), Confirm: confirm}, args...)
+}
+
+// records are the operation records of the test's state.
+func records(t *testing.T) []runtime.Record {
+	t.Helper()
+
+	list, err := runtime.OpenRecords("").List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	return list
+}
+
+func TestOperationNeedsYesOnARealCluster(t *testing.T) {
+	nodes := lab(t)
+	o := newOps()
+
+	code, _, stderr := withOps(t, o, nil, "ops", "mark", "a", "--cluster", "lab")
+	if code != 2 || !strings.Contains(stderr, "--yes") || len(o.w.copy()) != 0 || len(records(t)) != 0 {
+		t.Fatalf("ops mark a without --yes = %d, %q, the world %v, want 2 naming --yes, nothing set and no record", code, stderr, o.w.copy())
+	}
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "a", "--cluster", "lab", "--yes")
+	if code != 0 || !o.w.copy()["a"] {
+		t.Fatalf("ops mark a --yes = %d, %q, %q, want 0 and a set", code, stdout, stderr)
+	}
+
+	fingerprint, err := incustls.CertFingerprintStr(nodes[0].Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	header := regexp.MustCompile(`(?m)^plan ops\.mark on lab: .*$`).FindString(stdout)
+	addressed := slices.ContainsFunc(nodes, func(n *fake.Node) bool { return strings.Contains(header, n.Addr()) })
+
+	if !addressed || !strings.Contains(header, "certificate "+fingerprint) || !strings.HasSuffix(header, ", 3 members") {
+		t.Fatalf("ops mark a --yes prints the plan's header %q in\n%s\nwant it with an address of lab, its fingerprint and 3 members", header, stdout)
+	}
+}
+
+func TestOperationConfirms(t *testing.T) {
+	lab(t)
+	o := newOps()
+
+	var asked string
+
+	answer := false
+	confirm := func(prompt string) (bool, error) {
+		asked = prompt
+
+		return answer, nil
+	}
+
+	code, _, stderr := withOps(t, o, confirm, "ops", "mark", "a", "--cluster", "lab")
+	if code != 2 || o.w.copy()["a"] {
+		t.Fatalf("ops mark a not confirmed = %d, %q, want 2 and a not set", code, stderr)
+	}
+
+	answer = true
+
+	code, _, stderr = withOps(t, o, confirm, "ops", "mark", "a", "--cluster", "lab")
+	if code != 0 || !o.w.copy()["a"] || !strings.Contains(asked, "lab") {
+		t.Fatalf("ops mark a confirmed = %d, %q after the prompt %q, want 0, a set and a prompt naming lab", code, stderr, asked)
+	}
+}
+
+func TestOperationDryRun(t *testing.T) {
+	lab(t)
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "step mark a: to do\n") || len(o.w.copy()) != 0 || len(records(t)) != 0 {
+		t.Fatalf("ops mark a --dry-run = %d, %q, %q, want 0, the step to do, nothing set and no record", code, stdout, stderr)
+	}
+}
+
+func TestOperationRefused(t *testing.T) {
+	lab(t)
+	o := newOps()
+
+	code, _, stderr := withOps(t, o, nil, "ops", "mark", "blocked", "--cluster", "lab", "--yes")
+	if code != 2 || !strings.Contains(stderr, "blocked") || len(o.w.copy()) != 0 || len(records(t)) != 0 {
+		t.Fatalf("ops mark blocked = %d, %q, want 2 naming the gate, nothing set and no record", code, stderr)
+	}
+}
+
+func TestOperationUsage(t *testing.T) {
+	nodes := lab(t)
+	o := newOps()
+
+	code, _, stderr := withOps(t, o, nil, "ops", "mark", "--cluster", "lab")
+	if code != 2 || !strings.Contains(stderr, "key") || !strings.Contains(stderr, "--help") {
+		t.Fatalf("ops mark = %d, %q, want 2 naming the key and --help", code, stderr)
+	}
+
+	code, _, stderr = withOps(t, o, nil, "ops", "mark", "a", "--nope", "--cluster", "lab")
+	if code != 2 || !strings.Contains(stderr, "--help") {
+		t.Fatalf("ops mark a --nope = %d, %q, want 2 naming --help", code, stderr)
+	}
+
+	if len(requests(nodes)) != 0 {
+		t.Fatalf("the fakes saw %v, want nothing", requests(nodes))
+	}
+}
+
+func TestChecks(t *testing.T) {
+	lab(t)
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "fine", "--cluster", "lab")
+	if code != 0 || stdout != "ok    ops.fine\n" {
+		t.Fatalf("ops fine = %d, %q, %q, want 0 and the check holding", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = withOps(t, o, nil, "ops", "broken", "--cluster", "lab")
+	if code != 1 || stdout != "fail  ops.broken: it is broken\n" || stderr != "" {
+		t.Fatalf("ops broken = %d, %q, %q, want 1, the check failing and nothing on stderr", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = withOps(t, o, nil, "ops", "broken", "--cluster", "lab", "--format", "json")
+	if code != 1 || stdout != `{"name":"ops.broken","holds":false,"reason":"it is broken"}`+"\n" || stderr != "" {
+		t.Fatalf("ops broken --format json = %d, %q, %q, want 1 and the result's document", code, stdout, stderr)
+	}
+}
+
+// clashing is ops with an operation named as its check ops.fine.
+type clashing struct {
+	ops
+}
+
+func (clashing) Operations() []op.Definition {
+	return []op.Definition{op.New(op.Spec[struct{}]{Name: "fine", Plan: func(*plan.Plan, *model.Cluster, struct{}) {}})}
+}
+
+func TestNounsAreRefused(t *testing.T) {
+	virgas := []module.Module{incusos.Module{}, cluster.Module{}}
+	linstor := topology.Reference()
+	linstor.Modules["linstor"] = map[string]any{}
+
+	refusals := []struct {
+		name string
+		c    cli.Config
+		want string // in the refusal
+	}{
+		{"a module named env", cli.Config{Modules: slices.Concat(virgas, []module.Module{bare("env")}), Topology: topology.Reference()}, "env"},
+		{"an operation and a check of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{clashing{newOps()}}), Topology: topology.Reference()}, "fine"},
+		{"a section of a module the binary lacks", cli.Config{Modules: virgas, Topology: linstor}, "linstor"},
+	}
+
+	for _, r := range refusals {
+		code, _, stderr := runWith(t, r.c, "--help")
+		if code != 2 || !strings.Contains(stderr, r.want) {
+			t.Fatalf("%s: --help = %d, %q, want 2 naming %s", r.name, code, stderr, r.want)
+		}
+	}
+}
+
+func TestOperationHelp(t *testing.T) {
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "--help")
+	if code != 0 {
+		t.Fatalf("ops mark --help = %d, %q, want 0", code, stderr)
+	}
+
+	for _, want := range []string{
+		"Mark a key of the test's world, then each --also key.",
+		"No other module takes part.",
+		"0  done",
+		"1  failed, and left unfinished for virga operation resume",
+		"2  refused with nothing changed",
+		"  virga ops mark a --also b --also c",
+		"mark <key>",
+		"<key>  the key to mark",
+		"--also",
+		"--fail",
+		"--dry-run",
+		"--yes",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("ops mark --help is\n%s\nwant %q in it", stdout, want)
+		}
+	}
+
+	_, listing, _ := withOps(t, o, nil, "ops", "--help")
+	if !strings.Contains(listing, "Mark a key of the test's world") || !strings.Contains(listing, "Operations and checks of the ops module") {
+		t.Fatalf("ops --help is\n%s\nwant the module's summary and the operation's", listing)
+	}
+
+	modules := []module.Module{incusos.Module{}, cluster.Module{}, o, helper{}}
+
+	_, stdout, _ = runWith(t, cli.Config{Modules: modules, Topology: topology.Reference()}, "ops", "mark", "--help")
+	if !strings.Contains(stdout, "Modules that take part: helper") {
+		t.Fatalf("ops mark --help with the module helper is\n%s\nwant it to name helper", stdout)
+	}
+}

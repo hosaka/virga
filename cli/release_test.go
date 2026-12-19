@@ -15,6 +15,9 @@ import (
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -178,7 +181,7 @@ func TestLinesAreEventsInJSON(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 
-	code = cli.Run(ctx, cli.Config{Topology: topology.Reference()}, []string{"release", "fetch", "200", "--format", "json"}, &out, &errOut)
+	code = cli.Run(ctx, cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference()}, []string{"release", "fetch", "200", "--format", "json"}, &out, &errOut)
 	if code != 0 || !strings.HasPrefix(event(t, out.String(), "release"), "release 200 is in the store, its install ISO at "+filepath.Join(dir, "200")) {
 		t.Fatalf("release fetch 200 --format json = %d, %q, %q, want the release and its ISO as an event", code, out.String(), errOut.String())
 	}

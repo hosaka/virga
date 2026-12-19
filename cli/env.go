@@ -195,7 +195,7 @@ func (a *app) envDelete(name string) error {
 
 	takenFrom, err := env.Delete(h, name)
 	if takenFrom != nil {
-		a.say(envKind, fmt.Sprintf("took over the lock of %s, whose process is gone", holderText(takenFrom)))
+		a.tookOver(takenFrom)
 	}
 
 	if err != nil {
@@ -208,9 +208,10 @@ func (a *app) envDelete(name string) error {
 		return nil
 	}
 
+	// The environment is gone, so an abandon that was refused failed.
 	err = r.Records().Abandon(unfinished.ID)
 	if err != nil {
-		return fmt.Errorf("abandoning the unfinished operation %s: %w", unfinished.ID, err)
+		return fmt.Errorf("abandoning the unfinished operation %s: %v", unfinished.ID, err)
 	}
 
 	a.say(envKind, fmt.Sprintf("abandoned the unfinished operation %s, %s", unfinished.ID, unfinished.Operation))
@@ -435,6 +436,11 @@ func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 	}
 
 	return h, r, nil
+}
+
+// tookOver says whose lock a command took over, a process that is gone.
+func (a *app) tookOver(h *env.Holder) {
+	a.say(envKind, fmt.Sprintf("took over the lock of %s, whose process is gone", holderText(h)))
 }
 
 // lockText is the lock's holder, "-" when it's free.

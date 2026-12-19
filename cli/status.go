@@ -39,7 +39,7 @@ Exit codes:
 
 // status observes the cluster once and prints its nodes and every check's result.
 func (a *app) status(cmd *cobra.Command, _ []string) error {
-	r, _, err := a.start(cmd)
+	r, _, _, err := a.start(cmd)
 	if err != nil {
 		return err
 	}
@@ -98,18 +98,23 @@ func evaluate(modules []module.Module, c *model.Cluster) []result {
 
 	for _, m := range modules {
 		for _, check := range m.Checks() {
-			err := check.Check(c)
-
-			r := result{Name: check.Name, Holds: err == nil}
-			if err != nil {
-				r.Reason = err.Error()
-			}
-
-			results = append(results, r)
+			results = append(results, judge(check, c))
 		}
 	}
 
 	return results
+}
+
+// judge is what check says of c.
+func judge(check model.NamedCheck, c *model.Cluster) result {
+	err := check.Check(c)
+
+	r := result{Name: check.Name, Holds: err == nil}
+	if err != nil {
+		r.Reason = err.Error()
+	}
+
+	return r
 }
 
 // coreColumns are the columns of every node table: its name, its address, and its status and roles as a member.
