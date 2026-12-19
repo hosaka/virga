@@ -1,0 +1,498 @@
+package module_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
+)
+
+const membersRequest = "GET /1.0/cluster/members?recursion=1"
+
+// server is what a node answers on GET /1.0.
+func server(name string, clustered bool, address string) api.Server {
+	s := api.Server{}
+	s.APIExtensions = []string{"clustering"}
+	s.Auth = "trusted"
+	s.Config = api.ConfigMap{
+		"cluster.https_address":                 address,
+		"network.ovn.client_key":                "PRIVATE",
+		"storage.linstor.controller_connection": "10.0.0.9",
+	}
+
+	s.Environment.ServerClustered = clustered
+	s.Environment.ServerName = name
+	s.Environment.ServerVersion = "7.8"
+
+	return s
+}
+
+// member is a cluster member as GET /1.0/cluster/members lists it.
+func member(name string, node *fake.Node, status string, message string, roles ...string) api.ClusterMember {
+	m := api.ClusterMember{ServerName: name, URL: node.URL(), Status: status, Message: message, Architecture: "x86_64"}
+	m.Roles = roles
+	m.FailureDomain = "default"
+	m.Groups = []string{"default"}
+
+	return m
+}
+
+// newCluster is three fakes that answer as the members of one cluster, node-3 offline.
+func newCluster(t *testing.T) []*fake.Node {
+	t.Helper()
+
+	nodes := fake.NewCluster(t, 3)
+	members := []api.ClusterMember{
+		member("node-1", nodes[0], "Online", "Fully operational", "database-leader"),
+		member("node-2", nodes[1], "Online", "Fully operational", "database"),
+		member("node-3", nodes[2], "Offline", "no heartbeat"),
+	}
+
+	for i, n := range nodes {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true, n.Addr()))
+		n.Handle("/1.0/cluster/members", members)
+	}
+
+	return nodes
+}
+
+// envTarget is an environment target whose nodes are the fakes, node-1 first.
+func envTarget(t *testing.T, nodes []*fake.Node) *module.Target {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+	addresses := map[string]string{}
+
+	for i, n := range nodes {
+		addresses[fmt.Sprintf("node-%d", i+1)] = n.Addr()
+	}
+
+	return &module.Target{
+		Name:              "test",
+		Virtual:           true,
+		Topology:          topology.Reference(),
+		Addresses:         addresses,
+		ClientCertificate: cert,
+		ClientKey:         key,
+		Insecure:          true,
+	}
+}
+
+// realTarget is a real cluster's target behind the remote home, pinned to the fakes' shared certificate.
+func realTarget(t *testing.T, nodes ...*fake.Node) *module.Target {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "home", ClientCertificate: cert, ClientKey: key, ServerCertificate: nodes[0].Certificate()}
+
+	for _, n := range nodes {
+		target.Entries = append(target.Entries, n.URL())
+	}
+
+	return target
+}
+
+func nodeNames(c *model.Cluster) []string {
+	return slices.Sorted(maps.Keys(c.Nodes))
+}
+
+func TestObserveRunsInOrder(t *testing.T) {
+	nodes := fake.NewCluster(t, 3)
+	for _, n := range nodes {
+		n.Stop()
+	}
+
+	var ran []string
+
+	a := testModule{name: "a", observe: func(*model.Cluster) (any, error) {
+		ran = append(ran, "a")
+
+		return "A", nil
+	}}
+
+	b := testModule{name: "b", reads: []string{"a"}, observe: func(c *model.Cluster) (any, error) {
+		ran = append(ran, "b")
+
+		return "b saw " + fmt.Sprint(c.Part("a")), nil
+	}}
+
+	target := envTarget(t, nodes)
+
+	c, err := module.Observe(t.Context(), target, []module.Module{b, a})
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if !slices.Equal(ran, []string{"a", "b"}) || c.Part("a") != "A" || c.Part("b") != "b saw A" {
+		t.Fatalf("the observers ran %v and left a %v, b %v, want a then b, A and b saw A", ran, c.Part("a"), c.Part("b"))
+	}
+
+	if !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) || c.Server != nil || len(c.Members) != 0 || c.Topology != target.Topology {
+		t.Fatalf("the core is nodes %v, server %v, members %v, want the topology's three nodes and nothing else", nodeNames(c), c.Server, c.Members)
+	}
+
+	failing := testModule{name: "broken", observe: func(*model.Cluster) (any, error) {
+		return nil, errors.New("no answer")
+	}}
+
+	_, err = module.Observe(t.Context(), target, []module.Module{failing})
+	if err == nil || !strings.Contains(err.Error(), "broken") || !strings.Contains(err.Error(), "no answer") {
+		t.Fatalf("Observe() = %v, want an error naming the module broken and its reason", err)
+	}
+}
+
+func TestCoreObserverReadsACluster(t *testing.T) {
+	nodes := newCluster(t)
+	target := envTarget(t, nodes)
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if c.Server == nil || c.Server.Version != "7.8" || c.Server.Config["storage.linstor.controller_connection"] != "10.0.0.9" {
+		t.Fatalf("Server = %+v, want version 7.8 and the controller connection", c.Server)
+	}
+
+	_, ok := c.Server.Config["network.ovn.client_key"]
+	if ok {
+		t.Fatalf("Server.Config = %v, want no client key", c.Server.Config)
+	}
+
+	offline := c.Members["node-3"]
+	if offline.Status != model.Offline || offline.Message != "no heartbeat" {
+		t.Fatalf("Members[node-3] = %+v, want Offline with the message no heartbeat", offline)
+	}
+
+	leader := c.Members["node-1"]
+	if leader.Address != nodes[0].Addr() || !slices.Equal(leader.Roles, []string{"database-leader"}) || leader.Architecture != "x86_64" ||
+		leader.FailureDomain != "default" || !slices.Equal(leader.Groups, []string{"default"}) || leader.Status != model.Online {
+		t.Fatalf("Members[node-1] = %+v, want the member at %s", leader, nodes[0].Addr())
+	}
+
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	if strings.Contains(string(data), "PRIVATE") {
+		t.Fatalf("the model holds the client key:\n%s", data)
+	}
+
+	srv, err := target.Cluster(t.Context(), c)
+	if err != nil {
+		t.Fatalf("Cluster: %v", err)
+	}
+
+	info, err := srv.GetConnectionInfo()
+	if err != nil || info.URL != nodes[0].URL() {
+		t.Fatalf("Cluster() reached %+v, %v, want node-1, the first member online", info, err)
+	}
+}
+
+func TestCoreObserverSkipsADeadNode(t *testing.T) {
+	nodes := newCluster(t)
+	nodes[0].Stop()
+
+	start := time.Now()
+
+	c, err := module.Observe(t.Context(), envTarget(t, nodes), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if time.Since(start) > 10*time.Second || len(c.Members) != 3 || !slices.Contains(nodes[1].Requests(), membersRequest) {
+		t.Fatalf("Observe took %s and read members %v, the second node saw %v, want the three members from node-2 within 10 s", time.Since(start), c.Members, nodes[1].Requests())
+	}
+
+	shorten(t, 200*time.Millisecond)
+
+	target := envTarget(t, nodes)
+	target.Addresses["node-1"] = fake.Stalled(t)
+	start = time.Now()
+
+	c, err = module.Observe(t.Context(), target, nil)
+	if err != nil || time.Since(start) > 2*time.Second || len(c.Members) != 3 {
+		t.Fatalf("with node-1 stalled Observe took %s and read members %v, %v, want the three members within 2 s", time.Since(start), c.Members, err)
+	}
+}
+
+// shorten sets the timeouts to d for the rest of the test.
+func shorten(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	dial, request := module.DialTimeout, module.RequestTimeout
+	module.DialTimeout, module.RequestTimeout = d, d
+
+	t.Cleanup(func() {
+		module.DialTimeout, module.RequestTimeout = dial, request
+	})
+}
+
+func TestCoreObserverUnclustered(t *testing.T) {
+	nodes := fake.NewCluster(t, 3)
+	for i, n := range nodes {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), false, ""))
+	}
+
+	target := envTarget(t, nodes)
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if c.Server != nil || len(c.Members) != 0 || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) {
+		t.Fatalf("the core is nodes %v, server %v, members %v, want three nodes and nothing else", nodeNames(c), c.Server, c.Members)
+	}
+
+	_, err = target.Cluster(t.Context(), c)
+	if !errors.Is(err, module.ErrNoCluster) {
+		t.Fatalf("Cluster() = %v, want ErrNoCluster", err)
+	}
+}
+
+func TestCoreObserverRealCluster(t *testing.T) {
+	nodes := newCluster(t)
+	solo := fake.NewNode(t)
+
+	c, err := module.Observe(t.Context(), realTarget(t, nodes[0]), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	want := map[string]model.Node{}
+	for i, n := range nodes {
+		want[fmt.Sprintf("node-%d", i+1)] = model.Node{Address: n.Addr()}
+	}
+
+	if !reflect.DeepEqual(c.Nodes, want) || c.Topology != nil || len(c.Members) != 3 {
+		t.Fatalf("the core is nodes %v, topology %v, members %v, want the three members at %v", c.Nodes, c.Topology, c.Members, want)
+	}
+
+	nodes[0].Stop()
+
+	again, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if !reflect.DeepEqual(again.Nodes, c.Nodes) || !reflect.DeepEqual(again.Members, c.Members) || !slices.Contains(nodes[1].Requests(), membersRequest) {
+		t.Fatalf("with node-1 stopped the nodes are %v and the members %v, want the same model read from node-2", again.Nodes, again.Members)
+	}
+
+	nodes[1].Stop()
+	nodes[2].Stop()
+
+	_, err = module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err == nil || !strings.Contains(err.Error(), "home") {
+		t.Fatalf("Observe() = %v, want an error naming the remote home", err)
+	}
+
+	untrusted := api.Server{}
+	untrusted.Auth = "untrusted"
+	solo.Handle("/1.0", untrusted)
+
+	_, err = module.Observe(t.Context(), realTarget(t, solo), nil)
+	if err == nil || !strings.Contains(err.Error(), "home") || !strings.Contains(err.Error(), "trust") {
+		t.Fatalf("Observe() = %v, want an error naming the remote home and its trust", err)
+	}
+
+	solo.Handle("/1.0", server("solo", false, ""))
+
+	c, err = module.Observe(t.Context(), realTarget(t, solo), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if !reflect.DeepEqual(c.Nodes, map[string]model.Node{"solo": {Address: solo.Addr()}}) || c.Server != nil || len(c.Members) != 0 {
+		t.Fatalf("the core is nodes %v, server %v, members %v, want the one node solo at %s", c.Nodes, c.Server, c.Members, solo.Addr())
+	}
+}
+
+func TestCoreObserverMixed(t *testing.T) {
+	nodes := fake.NewCluster(t, 3)
+	members := []api.ClusterMember{
+		member("node-2", nodes[1], "Online", "Fully operational", "database-leader"),
+		member("node-3", nodes[2], "Online", "Fully operational", "database"),
+	}
+
+	nodes[0].Handle("/1.0", server("node-1", false, ""))
+
+	for i, n := range nodes[1:] {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+2), true, n.Addr()))
+		n.Handle("/1.0/cluster/members", members)
+	}
+
+	c, err := module.Observe(t.Context(), envTarget(t, nodes), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if c.Server == nil || c.Server.Config["cluster.https_address"] != nodes[1].Addr() || !slices.Contains(nodes[1].Requests(), membersRequest) {
+		t.Fatalf("Server = %+v, want node-2's", c.Server)
+	}
+
+	_, ok := c.Members["node-1"]
+	if ok || len(c.Members) != 2 || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) {
+		t.Fatalf("the core is nodes %v, members %v, want three nodes and the members node-2 and node-3", nodeNames(c), c.Members)
+	}
+}
+
+// roundTripFunc is a function as an http.RoundTripper.
+type roundTripFunc func(r *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestObserveOnlyReads(t *testing.T) {
+	nodes := newCluster(t)
+	target := envTarget(t, nodes)
+
+	var (
+		mu  sync.Mutex
+		log []string
+	)
+
+	target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			log = append(log, r.Method+" "+r.URL.RequestURI())
+			mu.Unlock()
+
+			return next.RoundTrip(r)
+		})
+	}
+
+	_, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	var seen []string
+	for _, n := range nodes {
+		seen = append(seen, n.Requests()...)
+	}
+
+	for _, r := range seen {
+		if !strings.HasPrefix(r, "GET ") {
+			t.Fatalf("the fakes saw %v, want only GET requests", seen)
+		}
+	}
+
+	if len(seen) == 0 || !slices.Equal(log, seen) {
+		t.Fatalf("the request log holds %v and the fakes saw %v, want every request in the log", log, seen)
+	}
+}
+
+func TestTargetPresentsItsCertificate(t *testing.T) {
+	nodes := []*fake.Node{fake.NewNode(t), fake.NewNode(t)}
+	for _, n := range nodes {
+		n.Handle("/1.0", server("node-1", false, ""))
+	}
+
+	target := envTarget(t, nodes)
+
+	fingerprint, err := target.Fingerprint()
+	if err != nil {
+		t.Fatalf("Fingerprint: %v", err)
+	}
+
+	_, err = target.Incus(t.Context(), nodes[0].URL())
+	if err != nil || nodes[0].Peer() != fingerprint {
+		t.Fatalf("Incus() = %v and the node saw %q, want the client certificate %q", err, nodes[0].Peer(), fingerprint)
+	}
+
+	client, err := target.HTTPClient()
+	if err != nil {
+		t.Fatalf("HTTPClient: %v", err)
+	}
+
+	resp, err := client.Get(nodes[1].URL() + "/1.0")
+	if err != nil {
+		t.Fatalf("GET /1.0: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	if nodes[1].Peer() != fingerprint {
+		t.Fatalf("the node saw %q, want the client certificate %q", nodes[1].Peer(), fingerprint)
+	}
+}
+
+func TestTargetPinsTheServerCertificate(t *testing.T) {
+	node := fake.NewNode(t)
+	other := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", false, ""))
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "home", ClientCertificate: cert, ClientKey: key, ServerCertificate: node.Certificate()}
+	url := node.URL()
+
+	if !strings.HasPrefix(url, "https://127.0.0.1:") {
+		t.Fatalf("the fake is at %s, want 127.0.0.1", url)
+	}
+
+	for _, pinned := range []bool{true, false} {
+		if !pinned {
+			target.ServerCertificate = other.Certificate()
+		}
+
+		err := getServer(t.Context(), target, url)
+		if pinned != (err == nil) {
+			t.Fatalf("Incus(%s).GetServer() pinned to the node's certificate %v = %v", url, pinned, err)
+		}
+
+		err = get(target, url+"/1.0")
+		if pinned != (err == nil) {
+			t.Fatalf("HTTPClient().Get(%s/1.0) pinned to the node's certificate %v = %v", url, pinned, err)
+		}
+	}
+}
+
+func getServer(ctx context.Context, target *module.Target, url string) error {
+	srv, err := target.Incus(ctx, url)
+	if err != nil {
+		return err
+	}
+
+	_, _, err = srv.GetServer()
+
+	return err
+}
+
+func get(target *module.Target, url string) error {
+	client, err := target.HTTPClient()
+	if err != nil {
+		return err
+	}
+
+	resp, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %s", resp.Status)
+	}
+
+	return nil
+}
