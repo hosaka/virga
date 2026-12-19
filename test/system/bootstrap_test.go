@@ -37,6 +37,9 @@ const installedSnapshot = "installed"
 // stopGrace is how long a node may take to shut down before it is stopped by force.
 const stopGrace = time.Minute
 
+// joinWait is how long the failed join behind the engine's back may take to end.
+const joinWait = 2 * time.Minute
+
 // bootstrapTest is the environment TestBootstrap's steps share, each working on what the ones before it left.
 type bootstrapTest struct {
 	name     string
@@ -100,13 +103,18 @@ func (b *bootstrapTest) create(t *testing.T) {
 			t.Fatalf("env create printed no line that %s is installed", node)
 		}
 
-		lastStart = max(lastStart, slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "install: "+node+": step 2,") }))
+		start := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "install: "+node+": step 2,") })
+		if start < 0 {
+			t.Fatalf("env create printed no step 2 line of %s", node)
+		}
+
+		lastStart = max(lastStart, start)
 	}
 
 	firstEnd := slices.IndexFunc(lines, func(line string) bool {
 		return strings.HasPrefix(line, "install: ") && strings.Contains(line, ": step 8,")
 	})
-	if lastStart < 0 || lastStart > firstEnd {
+	if lastStart > firstEnd {
 		t.Fatalf("a node's step 8 line comes before another node's step 2 line, the installs didn't run at once")
 	}
 
@@ -160,6 +168,7 @@ func (b *bootstrapTest) dryRun(t *testing.T) {
 }
 
 func (b *bootstrapTest) killedRun(t *testing.T) {
+	before := len(b.log.Lines())
 	b.killed = b.bootstrapKilled(t)
 
 	code, stdout, stderr := b.virga(t, "operation", "list", "--format", "csv")
@@ -167,11 +176,20 @@ func (b *bootstrapTest) killedRun(t *testing.T) {
 		t.Fatalf("operation list = %d, %q, %q, want %s unfinished", code, stdout, stderr, b.killed)
 	}
 
-	lines := b.log.Lines()
+	// The kill stops the run at its first hooked step, so a hooked gate it logged was checked before that step.
+	lines := b.log.Lines()[before:]
 	firstDo := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, " do ") })
 
 	if firstDo < 0 || slices.ContainsFunc(lines[firstDo:], func(line string) bool { return strings.Contains(line, " gate ") }) {
-		t.Fatalf("the hooked log is %q, want every gate before the first do", lines)
+		t.Fatalf("the killed run's hooked log is %q, want every gate before the first do", lines)
+	}
+
+	for _, label := range []string{"a", "b"} {
+		for _, moment := range []string{"formed", "before node-2", "after node-2", "before node-3", "after node-3"} {
+			if !slices.Contains(lines[:firstDo], label+" gate "+moment) {
+				t.Fatalf("the killed run's hooked log is %q, want %s's gate at %s before the first do", lines, label, moment)
+			}
+		}
 	}
 
 	code, _, stderr = b.virga(t, "cluster", "bootstrap")
@@ -280,12 +298,12 @@ func (b *bootstrapTest) hooks(t *testing.T) {
 func (b *bootstrapTest) founder(t *testing.T) {
 	b.restore(t)
 
-	code, _, stderr := b.virga(t, "cluster", "bootstrap", "--founder", "node-2")
-	if code != 0 {
-		t.Fatalf("cluster bootstrap --founder node-2 = %d, %q, want 0", code, stderr)
+	code, stdout, stderr := b.virga(t, "cluster", "bootstrap", "--founder", "node-2")
+	if code != 0 || !hasLine(stdout, "step form the cluster on node-2: done") || !hasLine(stdout, "step join node-1: done") {
+		t.Fatalf("cluster bootstrap --founder node-2 = %d, %q, want 0 with node-2 forming the cluster and node-1 joining", code, stderr)
 	}
 
-	code, stdout, stderr := b.virga(t, "cluster", "healthy")
+	code, stdout, stderr = b.virga(t, "cluster", "healthy")
 	if code != 0 {
 		t.Fatalf("cluster healthy = %d, %q, %q, want 0", code, stdout, stderr)
 	}
@@ -416,11 +434,15 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 		ClusterToken:       token.String(),
 	}, "")
 	if err == nil {
-		err = o.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), joinWait)
+		defer cancel()
+
+		err = o.WaitContext(ctx)
 	}
 
-	if err == nil {
-		t.Fatalf("node-3 joined with nope/incus as the source of pool data")
+	// Failing on its pool, the join failed after Incus trusted node-3, which is what settles asks about.
+	if err == nil || (!strings.Contains(err.Error(), "nope/incus") && !strings.Contains(err.Error(), `storage pool "data"`)) {
+		t.Fatalf("the join of node-3 with nope/incus as the source of pool data = %v, want it to fail on that source", err)
 	}
 
 	t.Logf("the join of node-3 with nope/incus as the source of pool data failed: %v", err)
@@ -598,6 +620,7 @@ func (b *bootstrapTest) record(t *testing.T, file string) {
 	recordModel(t, cli.Config{Modules: modules(), Topology: b.topology}, file)
 }
 
+// nodes are the topology's nodes by name, in its order.
 func (b *bootstrapTest) nodes() []string {
 	var names []string
 	for _, n := range b.topology.Nodes {

@@ -342,10 +342,12 @@ func (c *cliTest) virga(t *testing.T, args ...string) (int, string, string) {
 	return runVirga(t.Context(), t, c.config(), args...)
 }
 
+// config has both modules and the one-node topology under the test's name.
 func (c *cliTest) config() cli.Config {
 	return cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}
 }
 
+// record runs model record into file, as recordModel does.
 func (c *cliTest) record(t *testing.T, file string) {
 	t.Helper()
 
