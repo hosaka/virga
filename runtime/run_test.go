@@ -137,9 +137,9 @@ func TestRunLog(t *testing.T) {
 
 	r, _ := start(t, o)
 
-	_, err := r.Observe(t.Context())
-	if err != nil {
-		t.Fatalf("Observe: %v", err)
+	c, err := r.Observe(t.Context())
+	if err != nil || o.Target.Earlier != c {
+		t.Fatalf("Observe() = %v with the target's Earlier %p, want nil and Earlier the model %p", err, o.Target.Earlier, c)
 	}
 
 	want := filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", r.ID)

@@ -71,9 +71,9 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "wait", "diagnosis", "log", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "diagnosis", "log", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "waiting", "done", "failed"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -143,14 +143,20 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules. The first whole one names the cluster Keep saves under.
+// Observe builds the model of the run's target with its modules. A whole one becomes the target's Earlier, and the first names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	c, err := module.Observe(ctx, r.target, r.modules)
-	if err == nil && ctx.Err() == nil && r.cluster == "" {
+	if err != nil || ctx.Err() != nil {
+		return c, err
+	}
+
+	r.target.Earlier = c
+
+	if r.cluster == "" {
 		r.cluster = r.target.Identity(c)
 	}
 
-	return c, err
+	return c, nil
 }
 
 // action is what a Do works with, its lines printed as events of kind and name.
