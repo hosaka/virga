@@ -73,12 +73,12 @@ func (p *Plan) Notes() []string {
 	return p.notes
 }
 
-// Validate refuses a plan with a name that is empty or repeated within its kind, or an entry that can't be carried out.
+// Validate refuses a plan with a name that is empty or repeated within its kind, a gate or postcondition without a check, or an entry that can't be carried out.
 func (p *Plan) Validate() error {
 	seen := names{}
 
 	for _, g := range p.gates {
-		err := seen.add("gate", g.Name)
+		err := seen.addCheck("gate", g)
 		if err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func (p *Plan) Validate() error {
 	}
 
 	for _, post := range p.posts {
-		err := seen.add("postcondition", post.Name)
+		err := seen.addCheck("postcondition", post)
 		if err != nil {
 			return err
 		}
@@ -121,6 +121,20 @@ func (n names) add(kind, name string) error {
 	}
 
 	n[key] = true
+
+	return nil
+}
+
+// addCheck refuses what add refuses and a check that is nil.
+func (n names) addCheck(kind string, c model.NamedCheck) error {
+	err := n.add(kind, c.Name)
+	if err != nil {
+		return err
+	}
+
+	if c.Check == nil {
+		return fmt.Errorf("%s %s has no check", kind, c.Name)
+	}
 
 	return nil
 }

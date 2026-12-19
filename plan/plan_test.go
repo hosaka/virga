@@ -100,6 +100,12 @@ func TestValidate(t *testing.T) {
 		{"a wait with a remedy and no stall", func(p *plan.Plan) {
 			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Step{Name: "reattach", Do: do}})
 		}, "replicas in sync"},
+		{"a gate without a check", func(p *plan.Plan) {
+			p.Gate("one release", nil)
+		}, "gate one release"},
+		{"a postcondition without a check", func(p *plan.Plan) {
+			p.Post("every node is an online member", nil)
+		}, "postcondition every node is an online member"},
 	}
 
 	for _, tc := range refused {
