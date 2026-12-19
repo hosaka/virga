@@ -1,0 +1,108 @@
+package incusos_test
+
+import (
+	"maps"
+	"strings"
+	"testing"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+)
+
+// edited is a copy of c whose incusos part change edits, node-1 with it. c is left as it was.
+func edited(c *model.Cluster, change func(s *incusos.State, n *incusos.Node)) *model.Cluster {
+	s := *incusos.From(c)
+	s.Nodes = maps.Clone(s.Nodes)
+
+	n := s.Nodes["node-1"]
+	change(&s, &n)
+	s.Nodes["node-1"] = n
+
+	copied := model.New()
+	copied.Nodes = c.Nodes
+	copied.SetPart("incusos", &s)
+
+	return copied
+}
+
+// requireFails fails the test unless err is an error that contains want.
+func requireFails(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the check returned %v, want an error that contains %q", err, want)
+	}
+}
+
+func unread(_ *incusos.State, n *incusos.Node) {
+	n.Unread = "connection refused"
+}
+
+func TestReady(t *testing.T) {
+	c := fixture(t)
+
+	err := incusos.Ready(c)
+	if err != nil {
+		t.Fatalf("Ready on the fixture: %v", err)
+	}
+
+	requireFails(t, incusos.Ready(edited(c, func(_ *incusos.State, n *incusos.Node) { n.Ready = false })), "node-1 isn't ready yet")
+	requireFails(t, incusos.Ready(edited(c, unread)), "node-1 doesn't answer: connection refused")
+}
+
+func TestNodeReady(t *testing.T) {
+	c := fixture(t)
+
+	err := incusos.NodeReady("node-1")(c)
+	if err != nil {
+		t.Fatalf("NodeReady(node-1) on the fixture: %v", err)
+	}
+
+	requireFails(t, incusos.NodeReady("node-9")(c), "node-9")
+}
+
+func TestDiagnosable(t *testing.T) {
+	c := fixture(t)
+
+	err := incusos.Diagnosable(c)
+	if err != nil {
+		t.Fatalf("Diagnosable on the fixture: %v", err)
+	}
+
+	requireFails(t, incusos.Diagnosable(edited(c, func(_ *incusos.State, n *incusos.Node) { n.Fallback.Address = "" })), "random port")
+	requireFails(t, incusos.Diagnosable(edited(c, func(_ *incusos.State, n *incusos.Node) { n.Fallback.Trusted = []string{"other"} })), "doesn't trust")
+	requireFails(t, incusos.Diagnosable(edited(c, unread)), "node-1 doesn't answer")
+}
+
+func TestTrusted(t *testing.T) {
+	c := fixture(t)
+
+	cases := []struct {
+		virtual bool
+		trusted bool
+		status  string
+		want    string // "" when the check holds
+	}{
+		{true, false, "using swtpm, incus-agent is/was fully enabled", ""},
+		{true, false, "using swtpm, Secure Boot is disabled", "Secure Boot is disabled"},
+		{false, true, "system state is fully trusted", ""},
+		{false, false, "using swtpm", "using swtpm"},
+	}
+
+	for _, tc := range cases {
+		err := incusos.Trusted(edited(c, func(s *incusos.State, n *incusos.Node) {
+			s.Virtual = tc.virtual
+			n.Security.Trusted, n.Security.Status = tc.trusted, tc.status
+		}))
+
+		if tc.want == "" && err != nil {
+			t.Fatalf("Trusted with virtual %t and %q: %v, want it to hold", tc.virtual, tc.status, err)
+		}
+
+		if tc.want != "" {
+			requireFails(t, err, tc.want)
+		}
+	}
+
+	requireFails(t, incusos.Trusted(edited(c, unread)), "node-1 doesn't answer")
+}

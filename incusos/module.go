@@ -1,0 +1,404 @@
+package incusos
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"path"
+	"slices"
+	"sync"
+
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// fallbackPort is the port a virtual node's fallback listener is fixed to at install.
+const fallbackPort = "8445"
+
+// journalEntries is how many entries of each journal a diagnosis shows.
+const journalEntries = 20
+
+// Module is the incusos module.
+type Module struct{}
+
+var (
+	_ module.Module        = Module{}
+	_ module.Diagnoser     = Module{}
+	_ module.StatusColumns = Module{}
+)
+
+// Name is the key of its part in the model.
+func (Module) Name() string {
+	return moduleName
+}
+
+// Reads is nil: incusos reads only the core.
+func (Module) Reads() []string {
+	return nil
+}
+
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout. A node that doesn't answer is recorded with the reason.
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (any, error) {
+	fingerprint, err := t.Fingerprint()
+	if err != nil {
+		return nil, err
+	}
+
+	clients := map[string]*Client{}
+
+	for name := range c.Nodes {
+		clients[name], err = NewClient(t, endpoint(t, c, name))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	s := &State{Virtual: t.Virtual, Client: fingerprint, Nodes: map[string]Node{}}
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+
+	for name, client := range clients {
+		wg.Go(func() {
+			n := observeNode(ctx, client)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			s.Nodes[name] = n
+		})
+	}
+
+	wg.Wait()
+
+	// A cancelled observation is no model, rather than one where nothing answered.
+	err = ctx.Err()
+	if err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// DecodePart reads the part from a recorded model.
+func (Module) DecodePart(data []byte) (any, error) {
+	var s State
+
+	err := json.Unmarshal(data, &s)
+	if err != nil {
+		return nil, err
+	}
+
+	return &s, nil
+}
+
+// Checks are what virga status evaluates.
+func (Module) Checks() []model.NamedCheck {
+	return []model.NamedCheck{
+		{Name: "incusos.ready", Check: Ready},
+		{Name: "incusos.diagnosable", Check: Diagnosable},
+		{Name: "incusos.trusted", Check: Trusted},
+	}
+}
+
+// StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
+func (Module) StatusColumns() []module.Column {
+	return []module.Column{
+		readColumn("RELEASE", func(_ *State, n Node) string { return n.Release }),
+		readColumn("NEXT", func(_ *State, n Node) string { return dash(n.NextRelease) }),
+		{Header: "READY", Value: readiness},
+		readColumn("ROUTE", func(_ *State, n Node) string { return string(n.Route) }),
+		readColumn("FALLBACK", fallbackListener),
+	}
+}
+
+// readColumn is a column whose value is "-" for a node that wasn't read.
+func readColumn(header string, value func(s *State, n Node) string) module.Column {
+	return module.Column{Header: header, Value: func(c *model.Cluster, node string) string {
+		s := From(c)
+
+		n, ok := s.Nodes[node]
+		if !ok || n.Unread != "" {
+			return "-"
+		}
+
+		return value(s, n)
+	}}
+}
+
+func dash(value string) string {
+	if value == "" {
+		return "-"
+	}
+
+	return value
+}
+
+func readiness(c *model.Cluster, node string) string {
+	n, ok := From(c).Nodes[node]
+
+	switch {
+	case !ok || n.Unread != "":
+		return "no answer"
+	case n.Ready:
+		return "yes"
+	default:
+		return "no"
+	}
+}
+
+// fallbackListener is the listener's address or "random port", followed by "untrusted" when it doesn't trust the observation's certificate.
+func fallbackListener(s *State, n Node) string {
+	value := n.Fallback.Address
+	if value == "" {
+		value = "random port"
+	}
+
+	if !slices.Contains(n.Fallback.Trusted, s.Client) {
+		value += " untrusted"
+	}
+
+	return value
+}
+
+// Diagnose says whether the node answers on its IncusOS API and by which route, and when it does the tail of its incus-osd and incus journals.
+func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
+	client, err := NewClient(t, endpoint(t, c, node))
+	if err != nil {
+		return module.Diagnosis{Lines: []string{"doesn't answer on its IncusOS API: " + err.Error()}}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	err = client.Get(ctx, "/1.0", nil)
+	if client.Route() == "" {
+		return module.Diagnosis{Lines: []string{"doesn't answer on its IncusOS API: " + err.Error()}}
+	}
+
+	lines := []string{fmt.Sprintf("answers on its IncusOS API by the %s route", client.Route())}
+
+	for _, unit := range []string{"incus-osd", "incus"} {
+		lines = append(lines, unit+" journal:")
+
+		entries, err := client.Journal(ctx, unit, journalEntries)
+		if err != nil {
+			entries = []string{err.Error()}
+		}
+
+		for _, entry := range entries {
+			lines = append(lines, "  "+entry)
+		}
+	}
+
+	return module.Diagnosis{Lines: lines, Answered: true}
+}
+
+// endpoint is where node's IncusOS API is reached: by the other members online when it's a member, and on a virtual cluster by its fallback listener.
+func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
+	e := Endpoint{Name: node, Address: c.Nodes[node].Address}
+
+	_, member := c.Members[node]
+	if member {
+		for _, other := range slices.Sorted(maps.Keys(c.Members)) {
+			if other != node && c.Members[other].Status == model.Online {
+				e.Via = append(e.Via, c.Nodes[other].Address)
+			}
+		}
+	}
+
+	host, _, err := net.SplitHostPort(e.Address)
+	if t.Virtual && err == nil {
+		e.Fallback = net.JoinHostPort(host, fallbackPort)
+	}
+
+	return e
+}
+
+// observeNode reads the node within RequestTimeout, whole or not at all.
+func observeNode(ctx context.Context, client *Client) Node {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	n, err := readNode(ctx, client)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("the read took over %s: %w", module.RequestTimeout, err)
+		}
+
+		return Node{Unread: err.Error(), Route: client.Route()}
+	}
+
+	n.Route = client.Route()
+
+	return n
+}
+
+// root is what GET /1.0 says, as far as the module reads it.
+type root struct {
+	Environment struct {
+		OSVersion     string `json:"os_version"`
+		OSVersionNext string `json:"os_version_next"`
+		SystemIsReady bool   `json:"system_is_ready"`
+		Uptime        int64  `json:"uptime"`
+	} `json:"environment"`
+}
+
+// readNode reads every endpoint of the node's state, stopping at the first that fails.
+func readNode(ctx context.Context, client *Client) (Node, error) {
+	var (
+		r        root
+		update   osapi.SystemUpdate
+		provider osapi.SystemProvider
+		apps     []string
+		storage  osapi.SystemStorage
+		security osapi.SystemSecurity
+		fallback osapi.SystemFallbackListener
+	)
+
+	reads := []struct {
+		path string
+		out  any
+	}{
+		{"/1.0", &r},
+		{"/1.0/system/update", &update},
+		{"/1.0/system/provider", &provider},
+		{"/1.0/applications", &apps},
+		{"/1.0/system/storage", &storage},
+		{"/1.0/system/security", &security},
+		{"/1.0/system/fallback-listener", &fallback},
+	}
+
+	for _, read := range reads {
+		err := client.Get(ctx, read.path, read.out)
+		if err != nil {
+			return Node{}, err
+		}
+	}
+
+	applications, err := readApplications(ctx, client, apps)
+	if err != nil {
+		return Node{}, err
+	}
+
+	trusted, err := fingerprints(fallback.Config.TrustedClientCertificates)
+	if err != nil {
+		return Node{}, err
+	}
+
+	return Node{
+		Release:     r.Environment.OSVersion,
+		NextRelease: r.Environment.OSVersionNext,
+		Ready:       r.Environment.SystemIsReady,
+		Uptime:      r.Environment.Uptime,
+		Update: Update{
+			Channel:        update.Config.Channel,
+			CheckFrequency: update.Config.CheckFrequency,
+			Status:         update.State.Status,
+			LastCheck:      update.State.LastCheck,
+			NeedsReboot:    update.State.NeedsReboot,
+		},
+		Provider:     Provider{Name: provider.Config.Name, Config: withoutSecrets(provider.Config.Config)},
+		Applications: applications,
+		Drives:       drives(storage.State.Drives),
+		Pools:        pools(storage.Config.Pools),
+		Security: Security{
+			SecureBoot: security.State.SecureBootEnabled,
+			TPM:        string(security.State.TPMStatus),
+			Trusted:    security.State.SystemStateIsTrusted,
+			Status:     security.State.SystemStateStatus,
+		},
+		Fallback: Fallback{
+			Active:     fallback.State.Active,
+			Address:    fallback.Config.ListenAddress,
+			Persistent: fallback.Config.Persistent,
+			Trusted:    trusted,
+		},
+	}, nil
+}
+
+// readApplications reads each application GET /1.0/applications listed, by name.
+func readApplications(ctx context.Context, client *Client, urls []string) (map[string]Application, error) {
+	applications := map[string]Application{}
+
+	for _, u := range urls {
+		name := path.Base(u)
+
+		var app osapi.Application
+
+		err := client.Get(ctx, "/1.0/applications/"+name, &app)
+		if err != nil {
+			return nil, err
+		}
+
+		applications[name] = Application{
+			Version:         app.State.Version,
+			FriendlyVersion: app.State.FriendlyVersion,
+			Pinned:          app.Config.PinCurrentVersions,
+		}
+	}
+
+	return applications, nil
+}
+
+// fingerprints are the fingerprints of PEM certificates.
+func fingerprints(certificates []string) ([]string, error) {
+	var out []string
+
+	for _, certificate := range certificates {
+		fingerprint, err := incustls.CertFingerprintStr(certificate)
+		if err != nil {
+			return nil, fmt.Errorf("a certificate the fallback listener trusts: %w", err)
+		}
+
+		out = append(out, fingerprint)
+	}
+
+	return out, nil
+}
+
+// withoutSecrets is config without the keys model.Secret names.
+func withoutSecrets(config map[string]string) map[string]string {
+	kept := map[string]string{}
+
+	for key, value := range config {
+		if !model.Secret(key) {
+			kept[key] = value
+		}
+	}
+
+	return kept
+}
+
+func drives(in []osapi.SystemStorageDrive) []Drive {
+	var out []Drive
+
+	for _, d := range in {
+		out = append(out, Drive{ID: d.ID, Boot: d.Boot, MemberPool: d.MemberPool})
+	}
+
+	return out
+}
+
+func pools(in []osapi.SystemStoragePool) []Pool {
+	var out []Pool
+
+	for _, p := range in {
+		var volumes []string
+		for _, v := range p.Volumes {
+			volumes = append(volumes, v.Name)
+		}
+
+		out = append(out, Pool{Name: p.Name, Type: p.Type, Drives: p.Devices, Volumes: volumes})
+	}
+
+	return out
+}

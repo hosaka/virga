@@ -1,0 +1,100 @@
+package incusos
+
+import (
+	"fmt"
+	"time"
+
+	"hosaka.cc/virga/model"
+)
+
+// moduleName is the key of the module's part in the model.
+const moduleName = "incusos"
+
+// State is the module's part: each node's IncusOS, by node name.
+type State struct {
+	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
+	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
+	Nodes   map[string]Node `json:"nodes"`
+}
+
+// Node is what one node's IncusOS API says, or why it couldn't be read.
+type Node struct {
+	Unread       string                 `json:"unread,omitempty"` // why the node couldn't be read
+	Route        Route                  `json:"route,omitempty"`
+	Release      string                 `json:"release"`
+	NextRelease  string                 `json:"next_release"`
+	Ready        bool                   `json:"ready"`
+	Uptime       int64                  `json:"uptime"` // seconds
+	Update       Update                 `json:"update"`
+	Provider     Provider               `json:"provider"`
+	Applications map[string]Application `json:"applications"`
+	Drives       []Drive                `json:"drives"`
+	Pools        []Pool                 `json:"pools"`
+	Security     Security               `json:"security"`
+	Fallback     Fallback               `json:"fallback"`
+}
+
+// Update is the node's update policy and the state of its last check.
+type Update struct {
+	Channel        string    `json:"channel"`
+	CheckFrequency string    `json:"check_frequency"`
+	Status         string    `json:"status"`
+	LastCheck      time.Time `json:"last_check"`
+	NeedsReboot    bool      `json:"needs_reboot"`
+}
+
+// Provider is where the node gets its updates, its config without secrets.
+type Provider struct {
+	Name   string            `json:"name"`
+	Config map[string]string `json:"config"`
+}
+
+// Application is an installed application's version.
+type Application struct {
+	Version         string `json:"version"`
+	FriendlyVersion string `json:"friendly_version"`
+	Pinned          bool   `json:"pinned"`
+}
+
+// Drive is one of the node's drives.
+type Drive struct {
+	ID         string `json:"id"`
+	Boot       bool   `json:"boot"`
+	MemberPool string `json:"member_pool"`
+}
+
+// Pool is one of the node's local storage pools.
+type Pool struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Drives  []string `json:"drives"`
+	Volumes []string `json:"volumes"`
+}
+
+// Security is the node's security state, without its recovery keys.
+type Security struct {
+	SecureBoot bool   `json:"secure_boot"`
+	TPM        string `json:"tpm"`
+	Trusted    bool   `json:"trusted"`
+	Status     string `json:"status"`
+}
+
+// Fallback is the node's fallback listener.
+type Fallback struct {
+	Active     bool     `json:"active"`
+	Address    string   `json:"address"`
+	Persistent bool     `json:"persistent"`
+	Trusted    []string `json:"trusted"` // fingerprints
+}
+
+// From is the module's part of c, and panics when c has none.
+func From(c *model.Cluster) *State {
+	part := c.Part(moduleName)
+
+	s, ok := part.(*State)
+	if !ok {
+		panic(fmt.Sprintf("incusos: the model's part of module %s is a %T", moduleName, part))
+	}
+
+	return s
+}
