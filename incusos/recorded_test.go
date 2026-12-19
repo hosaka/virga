@@ -46,4 +46,17 @@ func TestChecksOnRecordedModels(t *testing.T) {
 	requireFails(t, incusos.Ready(paused), "node-1 doesn't answer")
 	requireFails(t, incusos.Diagnosable(paused), "node-1 doesn't answer")
 	requireFails(t, incusos.Trusted(paused), "node-1 doesn't answer")
+
+	fallback := recorded(t, "fallback.json")
+	requireHold(t, fallback, map[string]model.Check{"Ready": incusos.Ready, "Trusted": incusos.Trusted})
+
+	n := incusos.From(fallback).Nodes["node-1"]
+	if n.Route != incusos.RouteFallback || !n.Fallback.Active || !n.Fallback.Persistent {
+		t.Fatalf("node-1 answered by the %q route with its fallback listener %+v, want the fallback route, active and persistent", n.Route, n.Fallback)
+	}
+
+	// incus-osd asks Incus how it is, and Incus is stopped.
+	if n.Applications["incus"].Unread == "" {
+		t.Fatalf("incus on fallback.json is %+v, want it unread", n.Applications["incus"])
+	}
 }
