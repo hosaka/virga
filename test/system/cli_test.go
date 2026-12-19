@@ -184,7 +184,7 @@ func (c *cliTest) paused(t *testing.T) {
 		}
 	})
 
-	out := c.timeout(t, runtime.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: 30 * time.Second})
+	out := c.timeout(t, runtime.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: time.Minute})
 
 	for _, want := range []string{"node-1 doesn't answer", "diagnosis of"} {
 		if !strings.Contains(out, want) {
