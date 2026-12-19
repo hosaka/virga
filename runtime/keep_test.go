@@ -59,4 +59,16 @@ func TestFileKeeper(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Save of a cluster without a name succeeded")
 	}
+
+	for _, name := range []string{".", "..", "../f1", "f1/x"} {
+		_, err = k.Load(ctx, name)
+		if err == nil {
+			t.Fatalf("Load of the cluster %q succeeded, want it refused as more than a directory's name", name)
+		}
+
+		err = k.Save(ctx, name, "incusos", doc)
+		if err == nil {
+			t.Fatalf("Save of the cluster %q succeeded, want it refused as more than a directory's name", name)
+		}
+	}
 }

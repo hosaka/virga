@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,13 +27,26 @@ type fileKeeper struct {
 	dir string
 }
 
-// Load is every module's document, by module name. A cluster never saved has none.
-func (k fileKeeper) Load(_ context.Context, cluster string) (map[string]json.RawMessage, error) {
-	if cluster == "" {
-		return nil, errNoName
+// clusterDir is the directory of cluster's documents. It refuses a cluster without a name and one whose name isn't a directory's.
+func (k fileKeeper) clusterDir(cluster string) (string, error) {
+	switch {
+	case cluster == "":
+		return "", errNoName
+	case cluster == "." || cluster == ".." || filepath.Base(cluster) != cluster:
+		return "", fmt.Errorf("the cluster's name %q isn't one a directory can have", cluster)
 	}
 
-	entries, err := os.ReadDir(filepath.Join(k.dir, cluster))
+	return filepath.Join(k.dir, cluster), nil
+}
+
+// Load is every module's document, by module name. A cluster never saved has none.
+func (k fileKeeper) Load(_ context.Context, cluster string) (map[string]json.RawMessage, error) {
+	dir, err := k.clusterDir(cluster)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -45,7 +59,7 @@ func (k fileKeeper) Load(_ context.Context, cluster string) (map[string]json.Raw
 			continue
 		}
 
-		data, err := os.ReadFile(filepath.Join(k.dir, cluster, entry.Name()))
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			return nil, err
 		}
@@ -58,15 +72,15 @@ func (k fileKeeper) Load(_ context.Context, cluster string) (map[string]json.Raw
 
 // Save replaces a module's document through a temporary file. A nil or empty one removes it.
 func (k fileKeeper) Save(_ context.Context, cluster, name string, doc json.RawMessage) error {
-	if cluster == "" {
-		return errNoName
+	dir, err := k.clusterDir(cluster)
+	if err != nil {
+		return err
 	}
 
-	dir := filepath.Join(k.dir, cluster)
 	path := filepath.Join(dir, name+keptSuffix)
 
 	if len(doc) == 0 {
-		err := os.Remove(path)
+		err = os.Remove(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -74,7 +88,7 @@ func (k fileKeeper) Save(_ context.Context, cluster, name string, doc json.RawMe
 		return err
 	}
 
-	err := os.MkdirAll(dir, 0o700)
+	err = os.MkdirAll(dir, 0o700)
 	if err != nil {
 		return err
 	}
