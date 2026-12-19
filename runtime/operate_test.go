@@ -479,6 +479,24 @@ func TestRealClusterNeedsConfirmation(t *testing.T) {
 			t.Fatalf("%s: the output is %q, want the header %q first", tc.name, lines(out), header)
 		}
 	}
+
+	// An interrupt at the prompt, then a yes, starts nothing.
+	ctx, cancel := context.WithCancel(t.Context())
+	w := newWorld()
+	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Target: target(), Modules: []module.Module{worldModule{w: w}}})
+
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", Confirm: func(string) (bool, error) {
+		cancel()
+
+		return true, nil
+	}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+	})})
+
+	records, listErr := r.Records().List()
+	if !errors.Is(err, runtime.ErrRefused) || !errors.Is(err, context.Canceled) || w.has("a") || len(records) != 0 || listErr != nil {
+		t.Fatalf("Operate() cancelled at the prompt = %v with a's Do run %t and the records %+v, %v, want ErrRefused, the cancel, no Do and no record", err, w.has("a"), records, listErr)
+	}
 }
 
 func TestKeep(t *testing.T) {

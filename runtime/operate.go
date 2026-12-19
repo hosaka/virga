@@ -99,6 +99,11 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return err
 	}
 
+	// An interrupt at the prompt cancels ctx, and a yes typed after it still comes back.
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, ctx.Err())
+	}
+
 	err = o.begin(c)
 	if err != nil {
 		return err
