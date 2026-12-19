@@ -1,0 +1,432 @@
+//go:build system
+
+package system
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
+)
+
+// cliTest is the environment TestCLI's steps share, each working on what the ones before it left.
+type cliTest struct {
+	name string
+	env  *env.Env // set by create
+}
+
+func TestCLI(t *testing.T) {
+	c := &cliTest{name: name(t)}
+
+	steps := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"create", c.create},
+		{"list", c.list},
+		{"status", c.status},
+		{"record", func(t *testing.T) { c.record(t, "installed.json") }},
+		{"paused", c.paused},
+		{"fallback", c.fallback},
+		{"delete", c.delete},
+	}
+
+	for _, step := range steps {
+		if !t.Run(step.name, step.run) {
+			t.FailNow()
+		}
+	}
+}
+
+func (c *cliTest) create(t *testing.T) {
+	s := settings(t)
+	args := []string{"env", "create", c.name, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+
+	code, stdout, stderr := c.virga(t, args...)
+	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
+		t.Fatalf("env create = %d, %q, %q, want 0 with node-1's step 8 and the release", code, stdout, stderr)
+	}
+
+	requireUnlocked(t, c.name)
+
+	c.env = open(t, c.name)
+	before := projectConfig(t, c.name)
+
+	code, _, stderr = c.virga(t, args...)
+	if code != 2 || !strings.Contains(stderr, "virga env delete") {
+		t.Fatalf("a second env create = %d, %q, want 2 naming virga env delete", code, stderr)
+	}
+
+	if !maps.Equal(projectConfig(t, c.name), before) {
+		t.Fatalf("a refused env create changed the environment's keys")
+	}
+
+	requireUnlocked(t, c.name)
+}
+
+func (c *cliTest) list(t *testing.T) {
+	code, stdout, stderr := c.virga(t, "env", "list", "--format", "csv")
+	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == c.name && slices.Contains(r, c.env.Release) }) {
+		t.Fatalf("env list = %d, %q, %q, want a record of %s at %s", code, stdout, stderr, c.name, c.env.Release)
+	}
+
+	address := c.env.NodeAddress("node-1").Addr().String()
+
+	code, stdout, stderr = c.virga(t, "env", "show", c.name)
+	if code != 0 || !strings.Contains(stdout, "subnet: "+c.env.Subnet.String()) || !strings.Contains(stdout, "address: "+address) || strings.Contains(stdout, "PRIVATE KEY") {
+		t.Fatalf("env show = %d, %q, %q, want the subnet %s and node-1 at %s, and no key", code, stdout, stderr, c.env.Subnet, address)
+	}
+
+	code, stdout, stderr = c.virga(t, "release", "list", "--format", "csv")
+	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == c.env.Release && r[2] == "yes" }) {
+		t.Fatalf("release list = %d, %q, %q, want %s with its ISO", code, stdout, stderr, c.env.Release)
+	}
+}
+
+func (c *cliTest) status(t *testing.T) {
+	out := map[string]string{}
+
+	for _, format := range []string{"table", "compact", "csv", "json", "yaml"} {
+		code, stdout, stderr := c.virga(t, "status", "--format", format)
+		if code != 0 || strings.Contains(stdout, "PRIVATE KEY") {
+			t.Fatalf("status --format %s = %d, %q, %q, want 0 and no key", format, code, stdout, stderr)
+		}
+
+		out[format] = stdout
+	}
+
+	row := tableRow(out["table"], "node-1")
+	for _, cell := range []string{c.env.Release, "yes", "direct", ":8445"} {
+		if !slices.Contains(row, cell) {
+			t.Fatalf("node-1's row is %q, want %s in it", row, cell)
+		}
+	}
+
+	for _, line := range []string{"ok    incusos.ready", "ok    incusos.diagnosable", "ok    incusos.trusted", "fail  cluster.healthy: no cluster is formed"} {
+		if !strings.Contains(out["table"], line+"\n") {
+			t.Fatalf("status has no line %q:\n%s", line, out["table"])
+		}
+	}
+
+	var doc struct {
+		Model struct {
+			Incusos incusos.State `json:"incusos"`
+			Cluster cluster.State `json:"cluster"`
+		} `json:"model"`
+	}
+
+	err := json.Unmarshal([]byte(out["json"]), &doc)
+	if err != nil {
+		t.Fatalf("status --format json: %v", err)
+	}
+
+	n := doc.Model.Incusos.Nodes["node-1"]
+	if !n.Ready || n.Route != incusos.RouteDirect || n.Uptime <= 0 || n.Applications["incus"].Version != c.env.Release || !doc.Model.Incusos.Virtual {
+		t.Fatalf("node-1's IncusOS is %+v on a virtual cluster %v, want ready by the direct route, up, with incus at %s", n, doc.Model.Incusos.Virtual, c.env.Release)
+	}
+
+	if !slices.ContainsFunc(n.Drives, func(d incusos.Drive) bool { return d.Boot }) || n.Fallback.Address != ":8445" || n.Fallback.Active {
+		t.Fatalf("node-1's drives are %+v and its fallback listener %+v, want a boot drive and an inactive listener on :8445", n.Drives, n.Fallback)
+	}
+
+	if doc.Model.Cluster.Nodes["node-1"] != (cluster.Node{Answers: true}) {
+		t.Fatalf("node-1's Incus is %+v, want it answering and not clustered", doc.Model.Cluster.Nodes["node-1"])
+	}
+}
+
+func (c *cliTest) paused(t *testing.T) {
+	r := raw(t).UseProject(env.ProjectName(c.name))
+
+	err := setState(r, "freeze")
+	if err != nil {
+		t.Fatalf("freezing node-1: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = setState(r, "unfreeze")
+		}
+	})
+
+	out := c.timeout(t, runtime.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: 30 * time.Second})
+
+	for _, want := range []string{"node-1 doesn't answer", "diagnosis of"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the wait on a paused node printed no %q", want)
+		}
+	}
+
+	requireLinesUnder(t, out, "console:")
+
+	if strings.Contains(out, "journal") {
+		t.Fatalf("the diagnosis of a paused node has a journal")
+	}
+
+	c.record(t, "paused.json")
+
+	err = setState(r, "unfreeze")
+	if err != nil {
+		t.Fatalf("unfreezing node-1: %v", err)
+	}
+
+	err = install.Ready(t.Context(), c.env, "node-1")
+	if err != nil {
+		t.Fatalf("node-1 after its pause: %v", err)
+	}
+}
+
+func (c *cliTest) fallback(t *testing.T) {
+	ctx := t.Context()
+	at := c.env.NodeAddress("node-1").Addr()
+	direct := netip.AddrPortFrom(at, 8443).String()
+
+	client, err := incusos.NewClient(runtime.ForEnv(c.env), incusos.Endpoint{Name: "node-1", Address: direct, Fallback: netip.AddrPortFrom(at, 8445).String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const listener = "/1.0/system/fallback-listener"
+
+	var f osapi.SystemFallbackListener
+
+	err = client.Get(ctx, listener, &f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The PUT replaces the whole configuration, and is refused without the trusted certificates.
+	f.Config.Persistent = true
+
+	err = client.Do(ctx, http.MethodPut, listener, osapi.SystemFallbackListener{Config: f.Config}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	poll(t, "the fallback listener is active", func() bool {
+		var f osapi.SystemFallbackListener
+
+		return client.Get(ctx, listener, &f) == nil && f.State.Active
+	})
+
+	err = client.Do(ctx, http.MethodPost, "/1.0/applications/incus/:stop", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// :stop returns before Incus is down.
+	poll(t, "port 8443 refuses", func() bool {
+		conn, err := net.DialTimeout("tcp", direct, 5*time.Second)
+		if err == nil {
+			_ = conn.Close()
+		}
+
+		return errors.Is(err, syscall.ECONNREFUSED)
+	})
+
+	byDirect := func(m *model.Cluster) error {
+		route := incusos.From(m).Nodes["node-1"].Route
+		if route != incusos.RouteDirect {
+			return fmt.Errorf("node-1 answers by the %q route", route)
+		}
+
+		return nil
+	}
+
+	out := c.timeout(t, runtime.Wait{Name: "direct", Check: byDirect, Deadline: 30 * time.Second})
+
+	if !strings.Contains(out, "answers on its IncusOS API by the fallback route") {
+		t.Fatalf("the diagnosis doesn't say node-1 answers by its fallback listener")
+	}
+
+	requireLinesUnder(t, out, "incus-osd journal:")
+
+	if strings.Contains(out, "console:") {
+		t.Fatalf("the diagnosis of a node that answers has its console")
+	}
+
+	c.record(t, "fallback.json")
+}
+
+func (c *cliTest) delete(t *testing.T) {
+	code, stdout, stderr := c.virga(t, "env", "delete", c.name)
+	if code != 0 {
+		t.Fatalf("env delete = %d, %q, %q", code, stdout, stderr)
+	}
+
+	requireGone(t, c.name, c.env.Settings.Pool)
+}
+
+// virga runs a command line with both modules and the environment's topology, so --env names it, and returns the exit code, stdout and stderr.
+func (c *cliTest) virga(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	code := cli.Run(t.Context(), cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}, args, &stdout, &stderr)
+	t.Logf("virga %s = %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
+
+	return code, stdout.String(), stderr.String()
+}
+
+// record runs model record into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
+func (c *cliTest) record(t *testing.T, file string) {
+	t.Helper()
+
+	path := filepath.Join(cmp.Or(os.Getenv("VIRGA_RECORD"), t.TempDir()), file)
+
+	code, stdout, stderr := c.virga(t, "model", "record", path)
+	if code != 0 {
+		t.Fatalf("model record = %d, %q, %q", code, stdout, stderr)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(data, []byte("PRIVATE KEY")) {
+		t.Fatalf("the recorded model %s holds a key or can't be read: %v", path, err)
+	}
+}
+
+// timeout waits on the environment for w, which has to time out, and returns what the run printed.
+func (c *cliTest) timeout(t *testing.T, w runtime.Wait) string {
+	t.Helper()
+
+	var out bytes.Buffer
+
+	r, err := runtime.Start(runtime.Options{
+		Out:     &out,
+		Target:  runtime.ForEnv(c.env),
+		Modules: modules(),
+		Machine: func(node string) runtime.Machine { return c.env.Machine(node) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = errors.Join(r.Wait(t.Context(), w), r.Close())
+	t.Logf("the wait printed:\n%s", out.String())
+
+	if !errors.Is(err, runtime.ErrTimeout) {
+		t.Fatalf("the wait for %s = %v, want ErrTimeout", w.Name, err)
+	}
+
+	return out.String()
+}
+
+// modules are both of Virga's modules.
+func modules() []module.Module {
+	return []module.Module{incusos.Module{}, cluster.Module{}}
+}
+
+func open(t *testing.T, name string) *env.Env {
+	t.Helper()
+
+	e, err := env.Open(host(t), name)
+	if err != nil {
+		t.Fatalf("Open %s: %v", name, err)
+	}
+
+	return e
+}
+
+func projectConfig(t *testing.T, name string) map[string]string {
+	t.Helper()
+
+	p, _, err := raw(t).GetProject(env.ProjectName(name))
+	if err != nil {
+		t.Fatalf("raw GetProject %s: %v", env.ProjectName(name), err)
+	}
+
+	return p.Config
+}
+
+func records(t *testing.T, text string) [][]string {
+	t.Helper()
+
+	r, err := csv.NewReader(strings.NewReader(text)).ReadAll()
+	if err != nil {
+		t.Fatalf("reading %q as csv: %v", text, err)
+	}
+
+	return r
+}
+
+// tableRow is the cells of the table's first row that holds cell.
+func tableRow(table, cell string) []string {
+	for line := range strings.Lines(table) {
+		cells := strings.Fields(strings.ReplaceAll(line, "│", " "))
+		if slices.Contains(cells, cell) {
+			return cells
+		}
+	}
+
+	return nil
+}
+
+// requireLinesUnder checks that out has the line head, its indent aside, and that a line indented deeper follows it.
+func requireLinesUnder(t *testing.T, out, head string) {
+	t.Helper()
+
+	lines := strings.Split(out, "\n")
+
+	for i, line := range lines[:len(lines)-1] {
+		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
+		next := lines[i+1]
+
+		if strings.TrimSpace(line) == head && strings.HasPrefix(next, indent+"  ") && strings.TrimSpace(next) != "" {
+			return
+		}
+	}
+
+	t.Fatalf("no line %q with a line under it", head)
+}
+
+// setState freezes or unfreezes node-1 behind the substrate's back.
+func setState(r incus.InstanceServer, action string) error {
+	op, err := r.UpdateInstanceState("node-1", api.InstanceStatePut{Action: action, Timeout: -1}, "")
+	if err != nil {
+		return err
+	}
+
+	return op.Wait()
+}
+
+// poll checks every second until done holds, and fails the test after a minute.
+func poll(t *testing.T, what string, done func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Minute)
+
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within a minute: %s", what)
+		}
+
+		time.Sleep(time.Second)
+	}
+}
