@@ -33,7 +33,7 @@ func TestDocumentRoundTrips(t *testing.T) {
 	c := model.New()
 	c.Topology = topology.Reference()
 	c.Nodes["node-1"] = model.Node{Address: "10.171.0.11:8443"}
-	c.Server = &model.Server{Version: "7.8", Config: map[string]string{"cluster.https_address": "x"}}
+	c.Server = &model.Server{Version: "7.8", Config: map[string]string{"cluster.https_address": "x"}, Address: "10.171.0.11:8443", Fingerprint: "1a2b"}
 	c.Members["node-1"] = model.Member{Status: model.Online, Roles: []string{"database-leader"}}
 	c.SetPart("fake", &fakePart{N: 3})
 
@@ -108,6 +108,19 @@ func TestDecodeRefuses(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Decode(%s) succeeded, want an error", data)
 		}
+	}
+}
+
+func TestHasPart(t *testing.T) {
+	c := model.New()
+	if c.HasPart("m") {
+		t.Fatalf("HasPart(m) = true before SetPart, want false")
+	}
+
+	c.SetPart("m", nil)
+
+	if !c.HasPart("m") {
+		t.Fatalf("HasPart(m) = false after SetPart, want true")
 	}
 }
 

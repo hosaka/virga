@@ -45,10 +45,12 @@ type Node struct {
 	Address string `json:"address"` // host:port of its Incus API
 }
 
-// Server is the server's version and its cluster-wide config keys.
+// Server is the server's version, its cluster-wide config keys and where it answered.
 type Server struct {
-	Version string            `json:"version"`
-	Config  map[string]string `json:"config"`
+	Version     string            `json:"version"`
+	Config      map[string]string `json:"config"`
+	Address     string            `json:"address"`     // host:port of the server that answered
+	Fingerprint string            `json:"fingerprint"` // of the cluster's certificate
 }
 
 // Member is a node that Incus counts in the cluster.
@@ -88,6 +90,13 @@ func (c *Cluster) Part(module string) any {
 	}
 
 	return part
+}
+
+// HasPart reports whether the model has a part of module.
+func (c *Cluster) HasPart(module string) bool {
+	_, ok := c.parts[module]
+
+	return ok
 }
 
 // Modules names the modules the model has parts of, sorted.

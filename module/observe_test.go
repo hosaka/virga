@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
@@ -64,11 +65,26 @@ func newCluster(t *testing.T) []*fake.Node {
 	}
 
 	for i, n := range nodes {
-		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true, n.Addr()))
+		s := server(fmt.Sprintf("node-%d", i+1), true, n.Addr())
+		s.Environment.CertificateFingerprint = fingerprint(t, n.Certificate())
+
+		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
 	}
 
 	return nodes
+}
+
+// fingerprint is the hex SHA-256 of a PEM certificate.
+func fingerprint(t *testing.T, certificate string) string {
+	t.Helper()
+
+	f, err := incustls.CertFingerprintStr(certificate)
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	return f
 }
 
 // envTarget is an environment target whose nodes are the fakes, node-1 first.
@@ -167,6 +183,10 @@ func TestCoreObserverReadsACluster(t *testing.T) {
 
 	if c.Server == nil || c.Server.Version != "7.8" || c.Server.Config["storage.linstor.controller_connection"] != "10.0.0.9" {
 		t.Fatalf("Server = %+v, want version 7.8 and the controller connection", c.Server)
+	}
+
+	if c.Server.Address != nodes[0].Addr() || c.Server.Fingerprint != fingerprint(t, nodes[0].Certificate()) {
+		t.Fatalf("Server answered at %s with fingerprint %s, want node-1 at %s with its certificate's", c.Server.Address, c.Server.Fingerprint, nodes[0].Addr())
 	}
 
 	_, ok := c.Server.Config["network.ovn.client_key"]
