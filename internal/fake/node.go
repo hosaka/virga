@@ -2,6 +2,7 @@
 package fake
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -25,6 +27,7 @@ type Node struct {
 	mu       sync.Mutex
 	routes   map[string]func(r *http.Request) (int, any)
 	requests []string
+	bodies   map[string][]string // by path
 	peer     string
 }
 
@@ -52,7 +55,7 @@ func NewCluster(t testing.TB, n int) []*Node {
 }
 
 func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
-	n := &Node{certificate: cert, routes: map[string]func(r *http.Request) (int, any){}}
+	n := &Node{certificate: cert, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
 	n.server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAnyClientCert}
@@ -106,12 +109,41 @@ func (n *Node) Handle(path string, metadata any) {
 	})
 }
 
-// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text.
+// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text, and 202 with an api.Operation is that operation's creation.
 func (n *Node) HandleFunc(path string, fn func(r *http.Request) (status int, metadata any)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	n.routes[path] = fn
+}
+
+// Operation answers path with an operation that has ended in success with metadata, as Incus answers a change. Its id is path's last element.
+func (n *Node) Operation(path string, metadata map[string]any) {
+	n.operation(path, api.Operation{Status: api.Success.String(), StatusCode: api.Success, Metadata: metadata})
+}
+
+// FailedOperation answers path with an operation that has ended in failure with reason.
+func (n *Node) FailedOperation(path string, reason string) {
+	n.operation(path, api.Operation{Status: api.Failure.String(), StatusCode: api.Failure, Err: reason})
+}
+
+// operation answers path with an operation that is running, and its GET /1.0/operations/<id>/wait with it as ended.
+func (n *Node) operation(path string, ended api.Operation) {
+	ended.ID, ended.Class = path[strings.LastIndexByte(path, '/')+1:], api.OperationClassTask
+
+	running := ended
+	running.Status, running.StatusCode, running.Err = api.Running.String(), api.Running, ""
+
+	n.Handle("/1.0/operations/"+ended.ID+"/wait", ended)
+	n.HandleFunc(path, func(*http.Request) (int, any) { return http.StatusAccepted, running })
+}
+
+// Bodies are the bodies of the requests to path that had one, in order.
+func (n *Node) Bodies(path string) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return append([]string(nil), n.bodies[path]...)
 }
 
 // Requests are the requests the node saw in order, each as "GET /os/1.0?target=node-2".
@@ -136,9 +168,17 @@ func (n *Node) Stop() {
 }
 
 func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
 	n.mu.Lock()
 	n.requests = append(n.requests, r.Method+" "+r.RequestURI)
 	n.peer = incustls.CertFingerprint(r.TLS.PeerCertificates[0])
+
+	if len(body) > 0 {
+		n.bodies[r.URL.Path] = append(n.bodies[r.URL.Path], string(body))
+	}
+
 	fn := n.routes[r.URL.Path]
 	n.mu.Unlock()
 
@@ -148,8 +188,14 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := api.ResponseRaw{Type: api.SyncResponse, Status: api.Success.String(), StatusCode: int(api.Success), Metadata: metadata}
-	if status >= http.StatusBadRequest {
+
+	op, async := metadata.(api.Operation)
+
+	switch {
+	case status >= http.StatusBadRequest:
 		resp = api.ResponseRaw{Type: api.ErrorResponse, Code: status, Error: fmt.Sprint(metadata)}
+	case status == http.StatusAccepted && async:
+		resp = api.ResponseRaw{Type: api.AsyncResponse, Status: api.OperationCreated.String(), StatusCode: int(api.OperationCreated), Operation: "/1.0/operations/" + op.ID, Metadata: op}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
