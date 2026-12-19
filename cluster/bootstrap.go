@@ -63,7 +63,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		named = []string{a.Founder}
 	}
 
-	s, ok := topologyGate(p, c, "bootstrap", named, a.Wipe)
+	s, ok := topologyGate(p, c, "bootstrap", named, a.Wipe, "")
 	if !ok {
 		return
 	}

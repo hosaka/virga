@@ -77,6 +77,13 @@ func TestJoinGates(t *testing.T) {
 
 		requireFails(t, err, tc.want...)
 	}
+
+	c := formed(nodes(3), "node-1", "node-2")
+	requireHold(t, joinPlan(c, cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:data"}}).Gates(), c)
+
+	p := joinPlan(c, cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:data", "node-2:data"}})
+	requireFails(t, gateOf(t, p, "topology")(c), "--wipe node-2:data")
+	requireOnlyTopology(t, p)
 }
 
 // offline is c with node an Offline member that its own Incus doesn't know of.

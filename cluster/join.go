@@ -60,7 +60,7 @@ source for each pool. A drive is wiped only when --wipe names it.`,
 
 // planJoin joins a.Node to the cluster, reached at its members that are online.
 func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
-	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe)
+	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe, a.Node)
 	if !ok {
 		return
 	}
@@ -335,20 +335,20 @@ type scope struct {
 }
 
 // topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c.
-func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string) (scope, bool) {
+func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
 	p.Gate("topology", func(c *model.Cluster) error {
-		_, err := scopeOf(c.Topology, operation, named, wipe)
+		_, err := scopeOf(c.Topology, operation, named, wipe, only)
 
 		return err
 	})
 
-	s, err := scopeOf(c.Topology, operation, named, wipe)
+	s, err := scopeOf(c.Topology, operation, named, wipe, only)
 
 	return s, err == nil
 }
 
-// scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks and a value that isn't <node>:<drive> of a node of t and a drive of its pools.
-func scopeOf(t *topology.Topology, operation string, named, wipe []string) (scope, error) {
+// scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
+func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
 	if t == nil {
 		return scope{}, fmt.Errorf("%s needs the cluster's topology. A real cluster gets one from an adapter, which this Virga doesn't have yet", operation)
 	}
@@ -382,6 +382,8 @@ func scopeOf(t *topology.Topology, operation string, named, wipe []string) (scop
 			return scope{}, fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
 		case !slices.Contains(s.nodes, node):
 			return scope{}, fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, t.Name)
+		case only != "" && node != only:
+			return scope{}, fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
 		case !pooled:
 			return scope{}, fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s is on", value, drive, t.Name)
 		}
