@@ -1,6 +1,7 @@
 package topology_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,5 +94,45 @@ func TestValidateRefuses(t *testing.T) {
 	_, err := topology.Parse([]byte("name: one\nnodez: []\n"))
 	if err == nil {
 		t.Fatalf("Parse accepted the unknown key nodez")
+	}
+}
+
+func TestJSONMatchesYAML(t *testing.T) {
+	data, err := json.Marshal(topology.Reference())
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	keys := map[string]json.RawMessage{}
+
+	err = json.Unmarshal(data, &keys)
+	if err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+
+	for _, key := range []string{"name", "nodes", "virtual", "modules"} {
+		_, ok := keys[key]
+		require(t, ok)
+	}
+
+	got := &topology.Topology{}
+
+	err = json.Unmarshal(data, got)
+	if err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+
+	gotYAML, err := got.YAML()
+	if err != nil {
+		t.Fatalf("YAML: %v", err)
+	}
+
+	wantYAML, err := topology.Reference().YAML()
+	if err != nil {
+		t.Fatalf("YAML: %v", err)
+	}
+
+	if string(gotYAML) != string(wantYAML) {
+		t.Fatalf("the topology read back from JSON differs:\n%s\nwant:\n%s", gotYAML, wantYAML)
 	}
 }
