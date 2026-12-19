@@ -45,7 +45,7 @@ type operation struct {
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules)}
 
-	recorded, err := o.resumable()
+	recorded, err := o.loadRecord()
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return ctx.Err()
 	}
 
-	err = o.claim(c)
+	err = o.checkCluster(c)
 	if err != nil {
 		return err
 	}
@@ -107,8 +107,8 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	return o.end(o.walk(ctx))
 }
 
-// resumable is the recorded model of the operation a resume goes on with, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
-func (o *operation) resumable() (*model.Cluster, error) {
+// loadRecord loads the record a resume goes on with and the steps its log has done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
+func (o *operation) loadRecord() (*model.Cluster, error) {
 	id := o.q.Resume
 	if id == "" {
 		return nil, nil
@@ -127,7 +127,7 @@ func (o *operation) resumable() (*model.Cluster, error) {
 		return nil, refused(fmt.Sprintf("operation %s is %s, not %s", id, rec.Operation, o.q.Name))
 	}
 
-	err = held(rec)
+	err = checkHolder(rec)
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +147,8 @@ func (o *operation) resumable() (*model.Cluster, error) {
 	return recorded, nil
 }
 
-// held refuses a record whose process may still run it: a live one of this host, or any of another.
-func held(rec Record) error {
+// checkHolder refuses a record whose process may still run it: a live one of this host, or any of another.
+func checkHolder(rec Record) error {
 	if rec.Host == "" {
 		return nil
 	}
@@ -181,11 +181,13 @@ func doneSteps(log []Outcome) map[string]bool {
 	return done
 }
 
-// claim refuses a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
-func (o *operation) claim(c *model.Cluster) error {
+// checkCluster refuses a cluster without a name, a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
+func (o *operation) checkCluster(c *model.Cluster) error {
 	identity := o.r.target.Identity(c)
 
 	switch {
+	case identity == "":
+		return fmt.Errorf("%w: %w", ErrRefused, errNoName)
 	case o.rec != nil && o.rec.Cluster != identity:
 		return refused(fmt.Sprintf("operation %s is of %s, %s, not of %s, %s", o.rec.ID, o.rec.Target, o.rec.Cluster, o.r.target.Name, identity))
 	case o.rec != nil:
@@ -308,8 +310,15 @@ func (o *operation) confirm() error {
 	return nil
 }
 
-// begin creates a first run's record from c, or adds this run and its arguments to a resume's, held by this process.
+// begin creates a first run's record from c, or mends a resume's log and adds this run and its arguments to its record, held by this process.
 func (o *operation) begin(c *model.Cluster) error {
+	if o.rec != nil {
+		err := o.r.records.mend(o.rec.ID)
+		if err != nil {
+			return fmt.Errorf("the log of operation %s: %w", o.rec.ID, err)
+		}
+	}
+
 	host, err := os.Hostname()
 	if err != nil {
 		return err
@@ -392,7 +401,7 @@ func (o *operation) end(err error) error {
 	return nil
 }
 
-// logged adds out to the record's log, and is err joined with the failure to.
+// logged adds out to the record's log, and is err, joined with the write's error when it failed.
 func (o *operation) logged(err error, out Outcome) error {
 	out.Time, out.Run = time.Now().UTC(), o.r.ID
 

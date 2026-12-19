@@ -154,25 +154,49 @@ func (s *Records) Log(id string) ([]Outcome, error) {
 		return nil, err
 	}
 
+	outcomes, _, err := parseLog(id, data)
+
+	return outcomes, err
+}
+
+// parseLog is the outcomes in the log data of operation id and the length of their lines, without a last line a kill cut short.
+func parseLog(id string, data []byte) ([]Outcome, int, error) {
 	lines := slices.Collect(bytes.Lines(data))
 	outcomes := make([]Outcome, 0, len(lines))
+	length := 0
 
 	for i, line := range lines {
 		var out Outcome
 
-		err = json.Unmarshal(line, &out)
+		err := json.Unmarshal(line, &out)
 		if i == len(lines)-1 && (err != nil || !bytes.HasSuffix(line, []byte("\n"))) {
 			break
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("line %d of the log of operation %s: %w", i+1, id, err)
+			return nil, 0, fmt.Errorf("line %d of the log of operation %s: %w", i+1, id, err)
 		}
 
 		outcomes = append(outcomes, out)
+		length += len(line)
 	}
 
-	return outcomes, nil
+	return outcomes, length, nil
+}
+
+// mend cuts a last line a kill cut short off the log of operation id, so the next outcome appended is a line of its own.
+func (s *Records) mend(id string) error {
+	data, err := s.read(id, logFile)
+	if err != nil {
+		return err
+	}
+
+	_, length, err := parseLog(id, data)
+	if err != nil || length == len(data) {
+		return err
+	}
+
+	return os.Truncate(filepath.Join(s.dir, id, logFile), int64(length))
 }
 
 // Unfinished is the unfinished operation of cluster, nil when it has none.
@@ -221,7 +245,7 @@ func (s *Records) Delete(id string) error {
 	return os.RemoveAll(filepath.Join(s.dir, id))
 }
 
-// read is the file name of operation id's record, ErrNoRecord when there is none.
+// read is the contents of the file name in operation id's record, ErrNoRecord when there is none.
 func (s *Records) read(id, name string) ([]byte, error) {
 	if !runID.MatchString(id) {
 		return nil, fmt.Errorf("%w: %s", ErrNoRecord, id)

@@ -1,6 +1,7 @@
 package runtime_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,6 +221,61 @@ func TestLogSurvivesAKill(t *testing.T) {
 	log, err = records.Log(id)
 	if err == nil {
 		t.Fatalf("with its first line broken Log() = %q, want an error", outcomes(log))
+	}
+
+	// A resume after the kill fails again, and the one after it still reads the log.
+	state = t.TempDir()
+	w := newWorld()
+	ranA, fixed := 0, false
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+			ranA++
+
+			return nil
+		}})
+		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error {
+			if !fixed {
+				return plan.Final(errors.New("boom"))
+			}
+
+			w.put("b")
+
+			return nil
+		}, Done: is("b")})
+	}
+
+	id = unfinished(t, state, w, build)
+
+	f, err := os.OpenFile(filepath.Join(state, "operations", id, "log.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+
+	_, err = f.WriteString(cut)
+	if err != nil {
+		t.Fatalf("WriteString: %v", err)
+	}
+
+	_ = f.Close()
+
+	_, _, err = operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("the first resume's Operate() = %v, want boom", err)
+	}
+
+	fixed = true
+
+	_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || ranA != 1 {
+		t.Fatalf("the second resume's Operate() = %v with a's Do run %d times, want nil and once", err, ranA)
+	}
+
+	log, err = r.Records().Log(id)
+
+	want := []string{"step a: done", "step b: failed", "step a: skipped", "step b: failed", "step a: skipped", "step b: done"}
+	if err != nil || !slices.Equal(outcomes(log), want) {
+		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
 	}
 }
 
