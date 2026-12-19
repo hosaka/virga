@@ -184,6 +184,9 @@ func TestNewPanics(t *testing.T) {
 			Members []string `arg:"members"`
 			Pool    string   `arg:"pool"`
 		}]("t"), "Members"},
+		{"a tagged unexported field", newOf[struct {
+			member string `arg:"member"` //nolint:revive // the mistake New refuses
+		}]("t"), "member"},
 		{"a positional bool", newOf[struct {
 			Force bool `arg:"force"`
 		}]("t"), "Force"},

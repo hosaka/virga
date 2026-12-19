@@ -75,12 +75,12 @@ func fieldsOf(t reflect.Type) (fields, error) {
 
 	var fs fields
 
-	named := map[string]bool{}
-	list := "" // the positional list so far, which no positional may follow
+	named := map[string]string{} // the field of each argument so far, by the argument's name
+	list := ""                   // the field of the positional list so far, which no positional may follow
 
 	for i := range t.NumField() {
 		sf := t.Field(i)
-		if !sf.IsExported() {
+		if !sf.IsExported() && !tagged(sf) {
 			continue
 		}
 
@@ -90,19 +90,27 @@ func fieldsOf(t reflect.Type) (fields, error) {
 		}
 
 		switch {
-		case named[f.Name]:
-			return nil, fmt.Errorf("field %s is named %s, as an argument before it is", sf.Name, f.Name)
+		case named[f.Name] != "":
+			return nil, fmt.Errorf("field %s is named %s, as field %s is", sf.Name, f.Name, named[f.Name])
 		case f.Positional && list != "":
-			return nil, fmt.Errorf("field %s is a positional list before the positional %s", list, f.Name)
+			return nil, fmt.Errorf("field %s is a positional list before the positional field %s", list, sf.Name)
 		case f.Positional && f.List:
 			list = sf.Name
 		}
 
-		named[f.Name] = true
+		named[f.Name] = sf.Name
 		fs = append(fs, f)
 	}
 
 	return fs, nil
+}
+
+// tagged reports whether sf carries an arg or a flag tag.
+func tagged(sf reflect.StructField) bool {
+	_, positional := sf.Tag.Lookup("arg")
+	_, flag := sf.Tag.Lookup("flag")
+
+	return positional || flag
 }
 
 // fieldOf is the argument of sf, the field at index i.
@@ -115,6 +123,8 @@ func fieldOf(sf reflect.StructField, i int) (field, error) {
 		return field{}, fmt.Errorf("field %s has neither an arg nor a flag tag", sf.Name)
 	case positional && flag:
 		return field{}, fmt.Errorf("field %s has both an arg and a flag tag", sf.Name)
+	case !sf.IsExported():
+		return field{}, fmt.Errorf("field %s is unexported, so it can't be set", sf.Name)
 	}
 
 	name := flagName
