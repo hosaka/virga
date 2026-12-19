@@ -81,6 +81,12 @@ func TestDecideOnRecordedModels(t *testing.T) {
 
 	requireHold(t, joinPlan(founded, cluster.JoinArgs{Node: "node-2"}).Gates(), founded)
 
+	// node-1 formed the cluster, and node-2 would form a second one, on a first run and on a resume of a run planned before.
+	for _, from := range []*model.Cluster{founded, installed} {
+		p = bootstrapPlan(from, cluster.BootstrapArgs{Founder: "node-2"})
+		requireFails(t, gateOf(t, p, "node-2 founds the cluster")(founded), "node-1", "node-2", "--founder")
+	}
+
 	clustered := recorded(t, "clustered.json")
 
 	p = bootstrapPlan(clustered, cluster.BootstrapArgs{})

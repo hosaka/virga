@@ -232,6 +232,7 @@ func TestBootstrapPlan(t *testing.T) {
 
 	requireNames(t, "gates", namesOf(p.Gates()), []string{
 		"topology",
+		"node-1 founds the cluster",
 		"node node-1 can cluster", "node node-2 can cluster", "node node-3 can cluster",
 		"one release",
 		"drive node-1:data", "drive node-2:data", "drive node-3:data",

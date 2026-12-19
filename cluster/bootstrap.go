@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -68,6 +69,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	}
 
 	founder := cmp.Or(a.Founder, s.nodes[0])
+	p.Gate(founder+" founds the cluster", founds(founder))
 
 	for _, node := range s.nodes {
 		p.Gate(fmt.Sprintf("node %s can cluster", node), joinable(node))
@@ -175,6 +177,20 @@ func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
 			return answered(nil, srv.CreateStoragePool(api.StoragePoolsPost{Name: pool.Name, Driver: pool.Driver}))
 		},
 		Done: poolCreated(pool.Name, founder),
+	}
+}
+
+// founds holds when no cluster is formed yet or founder is a member of it, so the form step can't form a second one.
+func founds(founder string) model.Check {
+	return func(c *model.Cluster) error {
+		_, member := c.Members[founder]
+		if c.Server == nil || member {
+			return nil
+		}
+
+		members := strings.Join(slices.Sorted(maps.Keys(c.Members)), ", ")
+
+		return fmt.Errorf("a cluster of %s is formed already and %s isn't a member, so %s would form a second one. Name one of its members with --founder", members, founder, founder)
 	}
 }
 
