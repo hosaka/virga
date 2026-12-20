@@ -60,14 +60,13 @@ func (e *Env) Snapshot(name string) error {
 		return fmt.Errorf("snapshot %s needs every machine stopped, running: %s", name, strings.Join(running, ", "))
 	}
 
-	return e.each(func(m *substrate.Machine) error {
-		err := m.DeleteSnapshot(name)
-		if err != nil {
-			return err
-		}
+	// Every machine loses the old snapshot before any takes the new, so a failure leaves the name off some machine.
+	err = e.DeleteSnapshot(name)
+	if err != nil {
+		return err
+	}
 
-		return m.Snapshot(name)
-	})
+	return e.each(func(m *substrate.Machine) error { return m.Snapshot(name) })
 }
 
 // Restore stops every machine by force and brings each back to the snapshot name, all at once.
