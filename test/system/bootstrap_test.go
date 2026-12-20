@@ -5,7 +5,6 @@ package system
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,18 +22,11 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 	"hosaka.cc/virga/topology"
 )
-
-// installedSnapshot is the snapshot of every node as env create left it, which restore goes back to.
-const installedSnapshot = "installed"
-
-// stopGrace is how long a node may take to shut down before it is stopped by force.
-const stopGrace = time.Minute
 
 // joinWait is how long the failed join behind the engine's back may take to end.
 const joinWait = 2 * time.Minute
@@ -124,22 +115,6 @@ func (b *bootstrapTest) create(t *testing.T) {
 	if version != "" && b.env.Release != version {
 		t.Fatalf("the environment is at %s, VIRGA_RELEASE names %s", b.env.Release, version)
 	}
-
-	b.eachNode(t, func(node string) error {
-		m := b.env.Machine(node)
-
-		err := m.Stop(stopGrace)
-		if err != nil {
-			return err
-		}
-
-		err = m.Snapshot(installedSnapshot)
-		if err != nil {
-			return err
-		}
-
-		return b.start(t.Context(), node)
-	})
 }
 
 func (b *bootstrapTest) dryRun(t *testing.T) {
@@ -532,74 +507,26 @@ func (b *bootstrapTest) requireClustered(t *testing.T, node string) {
 	}
 }
 
-// restore brings every node back to its installed snapshot, with nothing kept and no operation unfinished, and starts it until it's ready.
+// restore brings the environment back to its installed layer, with nothing kept and no operation unfinished, and starts it.
 func (b *bootstrapTest) restore(t *testing.T) {
 	t.Helper()
 
-	ctx := t.Context()
-
-	b.eachNode(t, func(node string) error {
-		m := b.env.Machine(node)
-
-		err := m.Stop(stopGrace)
-		if err != nil {
-			return err
-		}
-
-		return m.Restore(installedSnapshot)
-	})
-
-	target := runtime.ForEnv(b.env)
-
-	err := target.Keeper.Save(ctx, "", "incusos", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	records := runtime.OpenRecords("")
-
-	rec, err := records.Unfinished(target.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if rec != nil {
-		err = records.Abandon(rec.ID)
-		if err != nil {
-			t.Fatal(err)
+	for _, args := range [][]string{{"env", "snapshot", "restore", "installed"}, {"env", "start"}} {
+		code, stdout, stderr := b.virga(t, args...)
+		if code != 0 {
+			t.Fatalf("%s = %d, %q, %q, want 0", strings.Join(args, " "), code, stdout, stderr)
 		}
 	}
 
-	b.eachNode(t, func(node string) error { return b.start(ctx, node) })
-}
-
-// start starts node's machine and waits until its IncusOS is ready.
-func (b *bootstrapTest) start(ctx context.Context, node string) error {
-	err := b.env.Machine(node).Start()
-	if err != nil {
-		return err
+	for key := range projectConfig(t, b.name) {
+		if strings.HasPrefix(key, "user.virga.kept.") {
+			t.Fatalf("the project has %s after the restore of installed, which kept nothing", key)
+		}
 	}
 
-	return install.Ready(ctx, b.env, node)
-}
-
-// eachNode runs do on every node at once, and fails the test with every error.
-func (b *bootstrapTest) eachNode(t *testing.T, do func(node string) error) {
-	t.Helper()
-
-	nodes := b.nodes()
-	errs := make([]error, len(nodes))
-
-	var wg sync.WaitGroup
-	for i, node := range nodes {
-		wg.Go(func() { errs[i] = do(node) })
-	}
-
-	wg.Wait()
-
-	err := errors.Join(errs...)
-	if err != nil {
-		t.Fatal(err)
+	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
+	if err != nil || rec != nil {
+		t.Fatalf("after the restore the environment's unfinished operation is %+v, %v, want none", rec, err)
 	}
 }
 
