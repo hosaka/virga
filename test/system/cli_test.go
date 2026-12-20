@@ -83,7 +83,7 @@ func (c *cliTest) create(t *testing.T) {
 	}
 
 	log := newestLog(t)
-	for _, want := range []string{"/1.0/instances", "agent node-1: journalctl", "console node-1: "} {
+	for _, want := range []string{"/1.0/instances", ":8443/os/1.0", "agent node-1: journalctl", "console node-1: "} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("the log of env create has no line with %q", want)
 		}
