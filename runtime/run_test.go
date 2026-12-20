@@ -172,6 +172,56 @@ func TestRunLog(t *testing.T) {
 	}
 }
 
+func TestSetTarget(t *testing.T) {
+	node := fake.NewNode(t)
+
+	s := api.Server{}
+	s.Environment.ServerName = "node-1"
+	node.Handle("/1.0", s)
+
+	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = r.Close()
+	})
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{
+		Name:              "test",
+		Addresses:         map[string]string{"node-1": node.Addr()},
+		ClientCertificate: cert,
+		ClientKey:         key,
+		Insecure:          true,
+	}
+
+	r.SetTarget(target, nil)
+
+	_, err = r.Observe(t.Context())
+	if err != nil {
+		t.Fatalf("Observe() after SetTarget = %v, want nil", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+	if err != nil {
+		t.Fatalf("the log: %v", err)
+	}
+
+	if !hasRequest(string(data), "GET", node.URL()+"/1.0", "200") {
+		t.Fatalf("the log is\n%s\nwant the line of GET %s/1.0 with 200", data, node.URL())
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("a second SetTarget didn't panic")
+		}
+	}()
+
+	r.SetTarget(target, nil)
+}
+
 func TestEarlierFollowsAnEnvironment(t *testing.T) {
 	node := fake.NewNode(t)
 

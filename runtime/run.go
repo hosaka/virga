@@ -46,8 +46,8 @@ type Machine interface {
 type Options struct {
 	StateDir string // "" is StateDir()
 	Out      io.Writer
-	JSON     bool // events as JSON lines
-	Target   *module.Target
+	JSON     bool           // events as JSON lines
+	Target   *module.Target // nil until SetTarget gives the run one
 	Modules  []module.Module
 	Machine  func(node string) Machine // nil for a real cluster
 }
@@ -72,9 +72,9 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", "env", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "started"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -94,7 +94,7 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
-// Start makes the run's directory, opens its log and sets the target's Wrap to its Transport.
+// Start makes the run's directory, opens its log and sets the run's target through SetTarget when Options has one.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
 	if err != nil {
@@ -126,18 +126,26 @@ func Start(o Options) (*Run, error) {
 		Dir:     dir,
 		out:     cmp.Or[io.Writer](o.Out, io.Discard),
 		json:    o.JSON,
-		target:  o.Target,
 		modules: modules,
-		machine: o.Machine,
 		records: OpenRecords(o.StateDir),
 		log:     log,
 	}
 
-	if r.target != nil {
-		r.target.Wrap = r.Transport
+	if o.Target != nil {
+		r.SetTarget(o.Target, o.Machine)
 	}
 
 	return r, nil
+}
+
+// SetTarget gives a run that started without a target the cluster it works on, once, before its first observation. It sets the target's Wrap to the run's Transport.
+func (r *Run) SetTarget(t *module.Target, machine func(node string) Machine) {
+	if r.target != nil {
+		panic("runtime: SetTarget on a run that has a target already")
+	}
+
+	r.target, r.machine = t, machine
+	r.target.Wrap = r.Transport
 }
 
 // Records are the operation records of the run's machine.
