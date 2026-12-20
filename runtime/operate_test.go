@@ -386,8 +386,8 @@ func TestInvalidPlanFails(t *testing.T) {
 	}
 }
 
-// home is a new target of the real cluster behind the remote home each call, three fakes that answer as its members, and the address and fingerprint they answer with.
-func home(t *testing.T) (func() *module.Target, string, string) {
+// home is a new target of the real cluster behind the remote home each call, the address and fingerprint its members answer with, and the three fakes that are its members.
+func home(t *testing.T) (func() *module.Target, string, string, []*fake.Node) {
 	t.Helper()
 
 	nodes := fake.NewCluster(t, 3)
@@ -424,11 +424,11 @@ func home(t *testing.T) (func() *module.Target, string, string) {
 		return home
 	}
 
-	return target, nodes[0].Addr(), fingerprint
+	return target, nodes[0].Addr(), fingerprint, nodes
 }
 
 func TestRealClusterNeedsConfirmation(t *testing.T) {
-	target, address, fingerprint := home(t)
+	target, address, fingerprint, _ := home(t)
 
 	var prompt string
 
@@ -496,6 +496,51 @@ func TestRealClusterNeedsConfirmation(t *testing.T) {
 	records, listErr := r.Records().List()
 	if !errors.Is(err, runtime.ErrRefused) || !errors.Is(err, context.Canceled) || w.has("a") || len(records) != 0 || listErr != nil {
 		t.Fatalf("Operate() cancelled at the prompt = %v with a's Do run %t and the records %+v, %v, want ErrRefused, the cancel, no Do and no record", err, w.has("a"), records, listErr)
+	}
+}
+
+func TestResumeADarkCluster(t *testing.T) {
+	state := t.TempDir()
+	remote, _, fingerprint, nodes := home(t)
+	fixed := false
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "power off", Do: func(context.Context, *plan.Action) error {
+			for _, n := range nodes {
+				n.Stop()
+			}
+
+			return nil
+		}})
+		p.Step(plan.Step{Name: "note", Do: func(_ context.Context, a *plan.Action) error {
+			if !fixed {
+				return plan.Final(errors.New("boom"))
+			}
+
+			return a.Keep("m", struct{ N int }{1})
+		}})
+	}
+
+	target := remote()
+	target.Keeper = runtime.FileKeeper(state)
+
+	_, r, err := operateIn(t, state, target, newWorld(), runtime.Request{Intent: intent(build), Yes: true})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want boom")
+	}
+
+	fixed = true
+	target = remote()
+	target.Keeper = runtime.FileKeeper(state)
+
+	_, _, err = operateIn(t, state, target, newWorld(), runtime.Request{Intent: intent(build), Yes: true, Resume: r.ID})
+	if err != nil {
+		t.Fatalf("the resume's Operate() with every member off = %v, want nil", err)
+	}
+
+	docs, err := target.Keeper.Load(t.Context(), fingerprint)
+	if err != nil || string(docs["m"]) != `{"N":1}` {
+		t.Fatalf("Load(%s) = %s, %v, want m's document under the cluster's fingerprint", fingerprint, docs, err)
 	}
 }
 
