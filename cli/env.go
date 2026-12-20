@@ -182,8 +182,9 @@ and leave the environment stopped at it.
 
 rebuild restores the highest layer below whose key matches and builds every layer from
 there up, each ending with the cluster stopped and its snapshot taken. The environment's
-unfinished operation is abandoned, with a line saying so. Rebuilding empty deletes the
-environment and creates it again under its name, with a new id.
+unfinished operation is abandoned, with a line saying so. Rebuilding empty, or any layer
+once empty's key no longer matches, deletes the environment with every snapshot it has,
+the named layers among them, and creates it again under its name, with a new id.
 
 The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
 
