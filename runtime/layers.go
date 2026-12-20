@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -319,14 +320,23 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		}
 	}
 
-	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
-
 	if rt.restore != nil {
 		err = r.restore(e, *rt.restore, rt.stale)
 		if err != nil {
 			return e, err
 		}
 	}
+
+	// A layer restored by its key reads the setup's sections, one reused stale maybe not.
+	if rt.restore != nil && len(rt.stale) == 0 {
+		err = keepTopology(e, w.Topology)
+		if err != nil {
+			return e, afterChange(err)
+		}
+	}
+
+	// After keepTopology, since the target holds the environment's topology.
+	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
 
 	for _, m := range rt.build {
 		err = r.build(ctx, e, w.Layers, m, version)
@@ -433,7 +443,7 @@ func recreating(empty layer.Manifest, stored []layer.Manifest) string {
 	return "its empty layer is stale, " + strings.Join(changed, ", ") + ". Deleting it and creating it again"
 }
 
-// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then. stale is what changed, for a stale snapshot that is reused.
+// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then and the release it was built on. stale is what changed, for a stale snapshot that is reused.
 func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
@@ -452,6 +462,13 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
 		return err
 	}
 
+	if m.Release != "" && m.Release != e.Release {
+		err = e.SetRelease(m.Release)
+		if err != nil {
+			return err
+		}
+	}
+
 	err = e.SetLayer(ref)
 	if err != nil {
 		return err
@@ -466,6 +483,21 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
 	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "restored", Message: "key " + short(m.Key)})
 
 	return nil
+}
+
+// keepTopology makes top the topology e keeps when it differs.
+func keepTopology(e *env.Env, top *topology.Topology) error {
+	want, err := top.YAML()
+	if err != nil {
+		return err
+	}
+
+	have, err := e.Topology.YAML()
+	if err != nil || bytes.Equal(want, have) {
+		return err
+	}
+
+	return e.SetTopology(top)
 }
 
 // build builds the layer of m on what e is now, at the release version, then takes its snapshot.
