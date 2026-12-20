@@ -370,7 +370,7 @@ func (b *bootstrapTest) settles(t *testing.T) {
 	b.restore(t)
 
 	id := b.bootstrapKilled(t, "formed")
-	founder := b.client(t, "node-1")
+	founder := nodeClient(t, b.env, "node-1")
 	b.failJoin(t, founder)
 
 	certificates, err := founder.GetCertificates()
@@ -476,7 +476,7 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 
 	addresses := runtime.ForEnv(b.env).Addresses
 
-	o, err = b.client(t, "node-3").UpdateCluster(api.ClusterPut{
+	o, err = nodeClient(t, b.env, "node-3").UpdateCluster(api.ClusterPut{
 		Cluster: api.Cluster{
 			ServerName:   "node-3",
 			Enabled:      true,
@@ -506,7 +506,7 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 func (b *bootstrapTest) requireClustered(t *testing.T, node string) {
 	t.Helper()
 
-	srv := b.client(t, node)
+	srv := nodeClient(t, b.env, node)
 
 	members, err := srv.GetClusterMembers()
 	if err != nil {
@@ -631,13 +631,13 @@ func (b *bootstrapTest) changes(log string) []string {
 	return changes
 }
 
-// client is a plain Incus client of node's own API with the environment's certificate.
-func (b *bootstrapTest) client(t *testing.T, node string) incus.InstanceServer {
+// nodeClient is a plain Incus client of node's own API with the environment's certificate.
+func nodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
 	t.Helper()
 
-	srv, err := incus.ConnectIncus("https://"+runtime.ForEnv(b.env).Addresses[node], &incus.ConnectionArgs{
-		TLSClientCert:      string(b.env.ClientCertificate),
-		TLSClientKey:       string(b.env.ClientKey),
+	srv, err := incus.ConnectIncus("https://"+runtime.ForEnv(e).Addresses[node], &incus.ConnectionArgs{
+		TLSClientCert:      string(e.ClientCertificate),
+		TLSClientKey:       string(e.ClientKey),
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
