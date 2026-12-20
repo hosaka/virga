@@ -1310,7 +1310,7 @@ A dry run, a run on a real cluster and a resume list the plan before any step, a
 
 A first run on an environment asks no confirmation and lists nothing, since its lines say the same as each entry ends. A refusal is one error, `refused, nothing changed: <reason>`, with exit code 2.
 
-Everything else goes to the run's log: every API request, every command and its full output. Each run has a directory, `<state>/virga/runs/<id>/`, and a failure prints its path.
+Everything else goes to the run's log: every request Virga sends, every command and its full output. Each run has a directory, `<state>/virga/runs/<id>/`, and a failure prints its path.
 
 #### Errors name the next step
 
@@ -1664,7 +1664,7 @@ The real cluster is read for status only. The recorded models committed to the r
 
 ### Phase 3: operations and bootstrap
 
-**Delivers:** plans, the runtime, operation records and resuming. Operation specs and their path to the CLI, with `--dry-run`, `--yes` and the exit codes. Hooks and the order among modules. Parallel installs. `virga cluster bootstrap` and `join` with the incusos module's storage part. A wait's remedy, `virga <module> <check>` and what a module keeps. When no observation finished, the cluster module's diagnosis of a wait behind `--cluster` names each member by its member name. The run's log holds the requests the `virga env` commands send to the `virga` host, the commands run through the Incus agent, and the console reads, as section 7.4 says.
+**Delivers:** plans, the runtime, operation records and resuming. Operation specs and their path to the CLI, with `--dry-run`, `--yes` and the exit codes. Hooks and the order among modules. Parallel installs. `virga cluster bootstrap` and `join` with the incusos module's storage part. A wait's remedy, `virga <module> <check>` and what a module keeps. When no observation finished, the cluster module's diagnosis of a wait behind `--cluster` names each member by its member name. The run's log holds the requests the `virga env` commands send to the `virga` host, to each node's IncusOS API and to the release server, the commands run through the Incus agent, and the console reads, as section 7.4 says.
 
 Bootstrap's step 6 and its `--cluster <name>` need a real topology and come with phase 7, section 6.3.
 
@@ -1719,7 +1719,11 @@ Every step of `TestBootstrap` ran on release 202612151427, with Incus 7.7.
 
 ### Phase 7: the adapter
 
-**Delivers:** the launcher, `virga init`, `virga test`, and `virga incusos media`. Real topologies, with bootstrap's step 6 and its `--cluster <name>`, section 6.3.
+**Delivers:** the launcher, `virga init`, `virga test`, and `virga incusos media`. Real topologies, with bootstrap's step 6 and its `--cluster <name>`, section 6.3. With them come three fixes an operation needs on a real cluster:
+
+- **An operation's holder on macOS,** section 5.6: the boot from `sysctl kern.bootsessionuuid` and the process's start time from `kern.proc.pid`. `just check` cross-builds for darwin.
+- **The pool step keeps what it doesn't know** of a node's storage config, section 6.2. IncusOS reads the `PUT` body into a fresh struct and applies every field: it replaces `device_rules` and registers the scrub and trim schedules again, so a field newer than the vendored API is reset. The step keeps `config` as raw JSON and replaces only `pools`, and a test shows a field Virga doesn't know survives.
+- **The wipe's request gets a timeout of a few minutes,** within the step's deadline. The wipe step has no `Done`, so the 30 s default fails it, and IncusOS wipes under the request's context, so a client that gives up can kill the wipe.
 
 **Proven by:**
 - A `virga/` directory in a second repository builds through the launcher and passes its scenario.
