@@ -71,6 +71,13 @@ func (f *fakeNode) put() [][]byte {
 func testAPI(t *testing.T, node *fakeNode) (*nodeAPI, []byte) {
 	t.Helper()
 
+	return wrappedAPI(t, node, nil)
+}
+
+// wrappedAPI is testAPI with its transport given to wrap.
+func wrappedAPI(t *testing.T, node *fakeNode, wrap func(http.RoundTripper) http.RoundTripper) (*nodeAPI, []byte) {
+	t.Helper()
+
 	srv := httptest.NewUnstartedServer(node)
 	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
 	srv.StartTLS()
@@ -81,7 +88,7 @@ func testAPI(t *testing.T, node *fakeNode) (*nodeAPI, []byte) {
 		t.Fatal(err)
 	}
 
-	a, err := newNodeAPI(netip.MustParseAddr("192.0.2.1"), cert, key)
+	a, err := newNodeAPI(netip.MustParseAddr("192.0.2.1"), cert, key, wrap)
 	if err != nil {
 		t.Fatalf("newNodeAPI: %v", err)
 	}
@@ -93,6 +100,34 @@ func testAPI(t *testing.T, node *fakeNode) (*nodeAPI, []byte) {
 	a.base = srv.URL + "/os"
 
 	return a, cert
+}
+
+// roundTripFunc is a function as an http.RoundTripper.
+type roundTripFunc func(r *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestRequestsGoThroughWrap(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": true}},
+	}}
+
+	var seen []string
+
+	a, _ := wrappedAPI(t, node, func(next http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seen = append(seen, r.Method+" "+r.URL.Path)
+
+			return next.RoundTrip(r)
+		})
+	})
+
+	_, _, err := a.system(context.Background())
+	if err != nil || !slices.Equal(seen, []string{"GET /os/1.0"}) {
+		t.Fatalf("system() = %v, wrap saw %q, want GET /os/1.0", err, seen)
+	}
 }
 
 func TestSystem(t *testing.T) {

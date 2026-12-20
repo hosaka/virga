@@ -31,18 +31,22 @@ type nodeAPI struct {
 }
 
 // newNodeAPI presents the environment's certificate. It doesn't verify the node's, which doesn't exist before first boot.
-func newNodeAPI(address netip.Addr, certPEM, keyPEM []byte) (*nodeAPI, error) {
+func newNodeAPI(address netip.Addr, certPEM, keyPEM []byte, wrap func(http.RoundTripper) http.RoundTripper) (*nodeAPI, error) {
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("the environment's client certificate: %w", err)
 	}
 
-	transport := &http.Transport{
+	var transport http.RoundTripper = &http.Transport{
 		TLSClientConfig: &tls.Config{
 			Certificates:       []tls.Certificate{cert},
 			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS12,
 		},
+	}
+
+	if wrap != nil {
+		transport = wrap(transport)
 	}
 
 	return &nodeAPI{
