@@ -180,7 +180,7 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online, whose remedy passes over the members its check last saw Online.
+// membersOnline is the wait for every member of c to be online and answer through the cluster, whose remedy passes over the members its check last saw Online.
 func membersOnline(c *model.Cluster) plan.Wait {
 	var last *model.Cluster
 
@@ -189,7 +189,7 @@ func membersOnline(c *model.Cluster) plan.Wait {
 		Check: func(now *model.Cluster) error {
 			last = now
 
-			return everyMemberOnline(now)
+			return everyMemberAnswers(now)
 		},
 		Deadline: membersDeadline,
 		Remedy:   restartStep(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
@@ -197,10 +197,15 @@ func membersOnline(c *model.Cluster) plan.Wait {
 	}
 }
 
-// everyMemberOnline holds when the cluster is formed and every member is Online. It leaves out a member's message, which Incus words with the age of its last heartbeat, so the report stays the same while nothing changes.
-func everyMemberOnline(c *model.Cluster) error {
+// everyMemberAnswers holds when the cluster is formed, every member is Online and each pool was read on it, so the cluster answers for every member. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so the report stays the same while nothing changes.
+func everyMemberAnswers(c *model.Cluster) error {
 	if c.Server == nil {
 		return module.ErrNoCluster
+	}
+
+	s := From(c)
+	if s.Unread != "" {
+		return errors.New("the cluster's pools weren't read")
 	}
 
 	var errs []error
@@ -209,6 +214,15 @@ func everyMemberOnline(c *model.Cluster) error {
 		status := c.Members[name].Status
 		if status != Online {
 			errs = append(errs, fmt.Errorf("%s is %s", name, status))
+
+			continue
+		}
+
+		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
+			p, read := s.Pools[pool][name]
+			if !read || p.Unread != "" {
+				errs = append(errs, fmt.Errorf("pool %s on %s wasn't read", pool, name))
+			}
 		}
 	}
 

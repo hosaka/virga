@@ -239,6 +239,29 @@ func TestPowerOnWaitStallsWhileTheHeartbeatAges(t *testing.T) {
 	}
 }
 
+func TestPowerOnWaitsForEveryMemberToAnswer(t *testing.T) {
+	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online").Check
+
+	var reports []string
+
+	// node-2 is Online, and node-1 doesn't forward to it yet.
+	for _, why := range []string{"Target cluster member is unavailable", "the read took over 30s: context deadline exceeded"} {
+		c := poweredOff()
+		cluster.From(c).Pools["data"]["node-2"] = cluster.Pool{Unread: why}
+
+		err := check(c)
+		if err == nil {
+			t.Fatalf("with pool data unread on node-2 because %s the wait holds", why)
+		}
+
+		reports = append(reports, err.Error())
+	}
+
+	if reports[0] != reports[1] || !strings.Contains(reports[0], "pool data on node-2 wasn't read") {
+		t.Fatalf("the wait reports %q, want one report that names pool data on node-2", reports)
+	}
+}
+
 func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 	fakes := fake.NewCluster(t, 3)
 	c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
