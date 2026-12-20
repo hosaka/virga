@@ -279,7 +279,8 @@ func (b *bootstrapTest) hooks(t *testing.T) {
 }
 
 func (b *bootstrapTest) founder(t *testing.T) {
-	b.restore(t)
+	// A bootstrap killed on the formed cluster leaves an operation for the restore to abandon.
+	b.restore(t, b.bootstrapKilled(t, "formed"))
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap", "--founder", "node-2")
 	if code != 0 || !hasLine(stdout, "step form the cluster on node-2: done") || !hasLine(stdout, "step join node-1: done") {
@@ -296,7 +297,7 @@ func (b *bootstrapTest) founder(t *testing.T) {
 
 // join joins node-3, its drive wiped, to the cluster a bootstrap killed before node-3's storage left.
 func (b *bootstrapTest) join(t *testing.T) {
-	b.restore(t)
+	b.restore(t, "")
 
 	id := b.bootstrapKilled(t, "before node-3")
 
@@ -342,7 +343,7 @@ func (b *bootstrapTest) join(t *testing.T) {
 
 // settles is what a join that fails on its pools leaves in the trust store, and whether the resume's clear step deletes it.
 func (b *bootstrapTest) settles(t *testing.T) {
-	b.restore(t)
+	b.restore(t, "")
 
 	id := b.bootstrapKilled(t, "formed")
 	founder := nodeClient(t, b.env, "node-1")
@@ -507,15 +508,25 @@ func (b *bootstrapTest) requireClustered(t *testing.T, node string) {
 	}
 }
 
-// restore brings the environment back to its installed layer, with nothing kept and no operation unfinished, and starts it.
-func (b *bootstrapTest) restore(t *testing.T) {
+// restore brings the environment back to its installed layer, with nothing kept and no operation unfinished, and starts it. unfinished is the id of the operation the restore abandons, "" for none.
+func (b *bootstrapTest) restore(t *testing.T, unfinished string) {
 	t.Helper()
 
-	for _, args := range [][]string{{"env", "snapshot", "restore", "installed"}, {"env", "start"}} {
-		code, stdout, stderr := b.virga(t, args...)
-		if code != 0 {
-			t.Fatalf("%s = %d, %q, %q, want 0", strings.Join(args, " "), code, stdout, stderr)
+	code, stdout, stderr := b.virga(t, "env", "snapshot", "restore", "installed")
+	if code != 0 || (unfinished != "" && !strings.Contains(stdout, "abandoned the unfinished operation "+unfinished)) {
+		t.Fatalf("env snapshot restore installed = %d, %q, %q, want 0 abandoning the unfinished operation %q", code, stdout, stderr, unfinished)
+	}
+
+	if unfinished != "" {
+		rec, err := runtime.OpenRecords("").Get(unfinished)
+		if err != nil || rec.Status != runtime.Abandoned {
+			t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", unfinished, rec, err)
 		}
+	}
+
+	code, stdout, stderr = b.virga(t, "env", "start")
+	if code != 0 {
+		t.Fatalf("env start = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
 	for key := range projectConfig(t, b.name) {
