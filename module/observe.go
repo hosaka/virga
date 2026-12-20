@@ -71,7 +71,7 @@ func (t *Target) given() *model.Cluster {
 	return c
 }
 
-// observeCore reads the core from the first candidate that answers as a cluster member.
+// observeCore reads the core from the first candidate that answers as a cluster member. A real cluster that answers at none of its entries has the earlier model's nodes, and fails before there is one.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	c := t.given()
 
@@ -106,7 +106,10 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 		return c, nil
 	}
 
-	if len(t.Entries) > 0 {
+	switch {
+	case len(t.Entries) > 0 && t.Earlier != nil:
+		maps.Copy(c.Nodes, t.Earlier.Nodes)
+	case len(t.Entries) > 0:
 		return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
 	}
 

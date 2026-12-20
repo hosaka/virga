@@ -428,6 +428,57 @@ func TestCoreObserverRealCluster(t *testing.T) {
 	}
 }
 
+func TestObserveARealClusterThatWentDown(t *testing.T) {
+	nodes := fake.NewCluster(t, 2)
+	members := []api.ClusterMember{
+		member("node-1", nodes[0], "Online", "Fully operational", "database-leader"),
+		member("node-2", nodes[1], "Online", "Fully operational", "database"),
+	}
+
+	for i, n := range nodes {
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true, n.Addr()))
+		n.Handle("/1.0/cluster/members", members)
+	}
+
+	target := realTarget(t, nodes...)
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	if c.Server == nil || len(c.Members) != 2 || len(c.Nodes) != 2 {
+		t.Fatalf("the core is server %v, members %v and nodes %v, want the two members", c.Server, c.Members, c.Nodes)
+	}
+
+	target.Earlier = c
+
+	for _, n := range nodes {
+		n.Stop()
+	}
+
+	down, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("with both stopped Observe() = %v, want the earlier model's nodes", err)
+	}
+
+	if down.Server != nil || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
+		t.Fatalf("with both stopped the core is server %v, members %v and nodes %v, want no server, no members and the nodes %v", down.Server, down.Members, down.Nodes, c.Nodes)
+	}
+}
+
+func TestObserveARealClusterThatNeverAnswered(t *testing.T) {
+	nodes := fake.NewCluster(t, 2)
+	for _, n := range nodes {
+		n.Stop()
+	}
+
+	_, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err == nil || !strings.Contains(err.Error(), "home") || !strings.Contains(err.Error(), "answers at none of its addresses") {
+		t.Fatalf("Observe() = %v, want an error that the remote home answers at none of its addresses", err)
+	}
+}
+
 func TestCoreObserverMixed(t *testing.T) {
 	nodes := fake.NewCluster(t, 3)
 	members := []api.ClusterMember{
