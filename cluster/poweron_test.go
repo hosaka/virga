@@ -404,6 +404,8 @@ func TestStartPicksWhenItBegins(t *testing.T) {
 }
 
 func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
+	cluster.ShortenStart(t, 50*time.Millisecond, 10*time.Millisecond)
+
 	node := fake.NewNode(t)
 	node.Handle("/1.0", server("node-1", true))
 	served(node, "p", "Stopped", t0)
