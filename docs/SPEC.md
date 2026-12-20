@@ -1719,11 +1719,12 @@ Every step of `TestBootstrap` ran on release 202612151427, with Incus 7.7.
 
 ### Phase 7: the adapter
 
-**Delivers:** the launcher, `virga init`, `virga test`, and `virga incusos media`. Real topologies, with bootstrap's step 6 and its `--cluster <name>`, section 6.3. With them come three fixes an operation needs on a real cluster:
+**Delivers:** the launcher, `virga init`, `virga test`, and `virga incusos media`. Real topologies, with bootstrap's step 6 and its `--cluster <name>`, section 6.3. With them come four fixes to operations:
 
 - **An operation's holder on macOS,** section 5.6: the boot from `sysctl kern.bootsessionuuid` and the process's start time from `kern.proc.pid`. `just check` cross-builds for darwin.
 - **The pool step keeps what it doesn't know** of a node's storage config, section 6.2. IncusOS reads the `PUT` body into a fresh struct and applies every field: it replaces `device_rules` and registers the scrub and trim schedules again, so a field newer than the vendored API is reset. The step keeps `config` as raw JSON and replaces only `pools`, and a test shows a field Virga doesn't know survives.
 - **The wipe's request gets a timeout of a few minutes,** within the step's deadline. The wipe step has no `Done`, so the 30 s default fails it, and IncusOS wipes under the request's context, so a client that gives up can kill the wipe.
+- **A resume refuses a record whose model lacks one of the binary's modules,** section 5.6. A repository's own module first joins the binary here, and its part of the recorded model would be missing. The refusal, exit code 2, names the module and says to resume with the binary that made the record, or to abandon it.
 
 **Proven by:**
 - A `virga/` directory in a second repository builds through the launcher and passes its scenario.
