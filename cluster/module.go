@@ -41,9 +41,18 @@ func (Module) Reads() []string {
 	return []string{"incusos"}
 }
 
-// Observe reads every node and, once the cluster is formed, its lists, all in parallel and each within RequestTimeout.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
+// Observe reads every node and, once the cluster is formed, its lists, all in parallel and each within RequestTimeout, and what the module kept.
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}}
+
+	if len(kept) > 0 {
+		s.Kept = &Kept{}
+
+		err := json.Unmarshal(kept, s.Kept)
+		if err != nil {
+			return nil, fmt.Errorf("what cluster kept: %w", err)
+		}
+	}
 
 	var (
 		mu sync.Mutex
@@ -277,6 +286,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 			StopPriority:        i.ExpandedConfig["boot.stop.priority"],
 			AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
 			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
+			LastUsed:            i.LastUsedAt,
 		})
 	}
 

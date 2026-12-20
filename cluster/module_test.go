@@ -348,6 +348,44 @@ func TestDiagnoseNamesTheMember(t *testing.T) {
 	}
 }
 
+func TestObserveReadsWhatItKept(t *testing.T) {
+	kept := json.RawMessage(`{"stopped":[{"project":"default","name":"a","last_used":"2026-10-24T08:00:00Z"}]}`)
+
+	part, err := cluster.Module{}.Observe(t.Context(), &module.Target{}, model.New(), kept)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	k := part.(*cluster.State).Kept
+	if k == nil || len(k.Stopped) != 1 || k.Stopped[0].Name != "a" || !k.Stopped[0].LastUsed.Equal(time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the part keeps %+v, want default/a last used at 2026-10-24T08:00:00Z", k)
+	}
+
+	part, err = cluster.Module{}.Observe(t.Context(), &module.Target{}, model.New(), nil)
+	if err != nil || part.(*cluster.State).Kept != nil {
+		t.Fatalf("with nothing kept the part is %+v, %v, want no list", part, err)
+	}
+
+	k = cluster.From(recorded(t, "clustered.json")).Kept
+	if k != nil {
+		t.Fatalf("clustered.json, which has no kept, keeps %+v", k)
+	}
+}
+
+func TestObserveReadsLastUsed(t *testing.T) {
+	nodes := threeMembers(t)
+	lastUsed := time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)
+
+	for _, n := range nodes {
+		n.Handle("/1.0/instances", []api.Instance{{Name: "web", Project: "default", Status: "Running", LastUsedAt: lastUsed}})
+	}
+
+	s := cluster.From(observe(t, envTarget(t, nodes)))
+	if len(s.Instances) != 1 || !s.Instances[0].LastUsed.Equal(lastUsed) {
+		t.Fatalf("the instances are %+v, want web last used at %s", s.Instances, lastUsed)
+	}
+}
+
 func TestReads(t *testing.T) {
 	reads := cluster.Module{}.Reads()
 	if !slices.Equal(reads, []string{"incusos"}) {
