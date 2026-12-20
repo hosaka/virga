@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"strconv"
 
@@ -111,6 +112,7 @@ func (a *app) envCreate(ctx context.Context, name, want string, settings env.Set
 	}
 
 	releases := store()
+	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
 
 	version, err := releases.Resolve(ctx, cmp.Or(want, a.topology.Release))
 	if err != nil {
@@ -133,7 +135,7 @@ func (a *app) envCreate(ctx context.Context, name, want string, settings env.Set
 		return err
 	}
 
-	err = install.Nodes(ctx, e, install.Options{Store: releases, Log: r.Lines("install")})
+	err = install.Nodes(ctx, e, install.Options{Store: releases, Log: r.Lines("install"), Wrap: r.Transport})
 	unlockErr := e.Unlock()
 
 	if err != nil {
