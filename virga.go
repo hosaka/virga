@@ -13,13 +13,15 @@ import (
 	"golang.org/x/term"
 
 	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
-// Setup is what a binary is built with: its modules and the topology of its environments.
+// Setup is what a binary is built with: its modules, the layers it knows above the engine's and the topology of its environments.
 type Setup struct {
 	Modules  []module.Module
+	Layers   []layer.Layer
 	Topology *topology.Topology
 }
 
@@ -30,7 +32,7 @@ func Run(s Setup) {
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)
 
-	c := cli.Config{Modules: s.Modules, Topology: s.Topology}
+	c := cli.Config{Modules: s.Modules, Topology: s.Topology, Layers: s.Layers}
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		c.Confirm = confirm
 	}
