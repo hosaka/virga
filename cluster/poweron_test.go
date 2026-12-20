@@ -219,6 +219,26 @@ func journal(node *fake.Node, messages ...string) {
 	})
 }
 
+func TestPowerOnWaitStallsWhileTheHeartbeatAges(t *testing.T) {
+	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online").Check
+
+	var reports []string
+
+	// Incus words an Offline member's message with its last heartbeat's age at each request.
+	for _, age := range []string{"7m56s", "8m40s"} {
+		c := memberAs(poweredOff(), "node-2", cluster.Offline, false)
+		m := c.Members["node-2"]
+		m.Message = "No heartbeat for " + age + " (2026-12-20 18:02:11.123456789 +0000 UTC)"
+		c.Members["node-2"] = m
+
+		reports = append(reports, check(c).Error())
+	}
+
+	if reports[0] != reports[1] || !strings.Contains(reports[0], "node-2 is Offline") {
+		t.Fatalf("as node-2's heartbeat ages the wait reports %q, want one report that names node-2 Offline, so the remedy's stall comes", reports)
+	}
+}
+
 func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 	fakes := fake.NewCluster(t, 3)
 	c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
@@ -228,14 +248,19 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		n.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) { return http.StatusOK, nil })
 	}
 
-	journal(fakes[0], "Started Incus")
+	// node-1 lost the leader too, and is Online since.
+	journal(fakes[0], "Failed to get leader cluster member address: context deadline exceeded", "Started Incus")
 	journal(fakes[1], "Starting Incus", "Failed to get leader cluster member address: context deadline exceeded")
 	fakes[2].Stop()
 
 	memberAs(c, "node-3", cluster.Offline, false)
 
+	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online")
+	last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", cluster.Offline, true), "node-3", cluster.Offline, false)
+	requireFails(t, w.Check(last), "node-2", "node-3")
+
 	a, got := action(envTarget(t, fakes))
-	err := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online").Remedy.Do(t.Context(), a)
+	err := w.Remedy.Do(t.Context(), a)
 
 	restart := []string{"POST /os/1.0/applications/incus/:restart"}
 	if err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {

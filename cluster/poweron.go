@@ -82,13 +82,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 		p.Note("stopped and left alone: " + strings.Join(left, ", "))
 	}
 
-	p.Wait(plan.Wait{
-		Name:     "every member is online",
-		Check:    everyMemberOnline,
-		Deadline: membersDeadline,
-		Remedy:   restartStep(c),
-		Stall:    leaderStall,
-	})
+	p.Wait(membersOnline(c))
 	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p), Deadline: infraDeadline})
 
 	for _, h := range plan.Hooks[PowerOner](p) {
@@ -186,29 +180,54 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// everyMemberOnline holds when the cluster is formed and every member is Online.
+// membersOnline is the wait for every member of c to be online, whose remedy passes over the members its check last saw Online.
+func membersOnline(c *model.Cluster) plan.Wait {
+	var last *model.Cluster
+
+	return plan.Wait{
+		Name: "every member is online",
+		Check: func(now *model.Cluster) error {
+			last = now
+
+			return everyMemberOnline(now)
+		},
+		Deadline: membersDeadline,
+		Remedy:   restartStep(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
+		Stall:    leaderStall,
+	}
+}
+
+// everyMemberOnline holds when the cluster is formed and every member is Online. It leaves out a member's message, which Incus words with the age of its last heartbeat, so the report stays the same while nothing changes.
 func everyMemberOnline(c *model.Cluster) error {
 	if c.Server == nil {
 		return module.ErrNoCluster
 	}
 
 	var errs []error
+
 	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-		errs = append(errs, online(name, c.Members[name]))
+		status := c.Members[name].Status
+		if status != Online {
+			errs = append(errs, fmt.Errorf("%s is %s", name, status))
+		}
 	}
 
 	return join(errs)
 }
 
-// restartStep restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader. A member whose journal can't be read is passed over.
-func restartStep(c *model.Cluster) *plan.Step {
+// restartStep restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over.
+func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.Step {
 	return &plan.Step{
 		Name: "restart Incus where it lost the leader",
-		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member whose journal has %s", leaderLost),
+		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online and whose journal has %s", leaderLost),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			var errs []error
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+				if seenOnline(member) {
+					continue
+				}
+
 				lines, err := incusos.Journal(ctx, a, c, member, "incus", 50)
 				if err != nil || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, leaderLost) }) {
 					continue
