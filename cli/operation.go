@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -135,16 +134,7 @@ func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.
 		return r.Operate(cmd.Context(), q)
 	}
 
-	takenFrom, err := e.Lock(cmd.CommandPath())
-	if takenFrom != nil {
-		a.tookOver(takenFrom)
-	}
-
-	if err != nil {
-		return err
-	}
-
-	return errors.Join(r.Operate(cmd.Context(), q), e.Unlock())
+	return a.locked(cmd, e, func() error { return r.Operate(cmd.Context(), q) })
 }
 
 // use is the operation's name, then each of its positionals.
