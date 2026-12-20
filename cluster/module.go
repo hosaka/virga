@@ -29,6 +29,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ op.Owner             = Module{}
+	_ op.Power             = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -109,9 +110,19 @@ func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
 }
 
-// Operations are bootstrap and join.
+// Operations are bootstrap, join, poweroff and poweron.
 func (Module) Operations() []op.Definition {
-	return []op.Definition{Bootstrap, Join}
+	return []op.Definition{Bootstrap, Join, PowerOff, PowerOn}
+}
+
+// PowerOff is the intent of a poweroff, which virga env stop runs.
+func (Module) PowerOff() op.Intent {
+	return PowerOff.With(PowerOffArgs{})
+}
+
+// PowerOn is the intent of a poweron, which virga env start runs.
+func (Module) PowerOn() op.Intent {
+	return PowerOn.With(PowerOnArgs{})
 }
 
 // StatusColumns are whether something answers at each node's address and whether its Incus says it's clustered.
