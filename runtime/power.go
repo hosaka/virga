@@ -83,7 +83,7 @@ func (r *Run) powerOff(ctx context.Context) error {
 	return r.power(ctx, op.Power.PowerOff)
 }
 
-// StartEnv starts every machine that doesn't run, powers the cluster on when one is formed, and waits until every node is ready.
+// StartEnv starts every machine that doesn't run, powers the cluster on when one is formed, and waits until every node is ready. A power-on that refuses is a refusal only when every machine ran already.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	running, err := e.Running()
 	if err != nil {
@@ -111,6 +111,10 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 
 	if clustered {
 		err = r.power(ctx, op.Power.PowerOn)
+		if err != nil && len(stopped) > 0 {
+			return afterChange(err)
+		}
+
 		if err != nil {
 			return err
 		}
