@@ -1,0 +1,260 @@
+package layer
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"testing"
+)
+
+// devel is the build info of a development build of example.test/m.
+var devel = &debug.BuildInfo{Main: debug.Module{Path: "example.test/m", Version: "(devel)"}}
+
+// goTool is the go tool on the path. The test is skipped without one.
+func goTool(t *testing.T) string {
+	t.Helper()
+
+	path, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go tool on the path")
+	}
+
+	return path
+}
+
+// tree writes the module example.test/m to a new directory and gives the directory. Package a imports b and embeds a/data.txt, a/a_test.go is a test and c is imported by nothing.
+func tree(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":      "module example.test/m\n\ngo 1.26\n",
+		"a/a.go":      "package a\n\nimport (\n\t_ \"embed\"\n\n\t_ \"example.test/m/b\"\n)\n\n//go:embed data.txt\nvar data string\n",
+		"a/data.txt":  "data\n",
+		"a/a_test.go": "package a\n",
+		"b/b.go":      "package b\n",
+		"c/c.go":      "package c\n",
+	}
+
+	for name, content := range files {
+		write(t, filepath.Join(dir, name), content)
+	}
+
+	return dir
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, []byte(content), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendTo(t *testing.T, path, content string) {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write(t, path, string(data)+content)
+}
+
+// code is what h gives for roots, each input's hash by its name. A name given twice fails the test.
+func code(t *testing.T, h *Hasher, roots ...string) map[string]string {
+	t.Helper()
+
+	inputs, err := h.Code(roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hashes := map[string]string{}
+	for _, in := range inputs {
+		_, ok := hashes[in.Name]
+		if ok {
+			t.Fatalf("%s is given twice in %v", in.Name, inputs)
+		}
+
+		hashes[in.Name] = in.Hash
+	}
+
+	return hashes
+}
+
+func TestCodeOfLocalPackages(t *testing.T) {
+	h := newHasher(tree(t), devel, goTool(t))
+
+	got := code(t, h, "example.test/m/a")
+
+	b := sha256.Sum256([]byte("b.go\x00package b\n"))
+	want := map[string]string{
+		"package example.test/m/a": got["package example.test/m/a"],
+		"package example.test/m/b": hex.EncodeToString(b[:]),
+		"the Go version":           runtime.Version(),
+	}
+
+	if !maps.Equal(got, want) || len(got["package example.test/m/a"]) != 64 {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestCodeSeesAComment(t *testing.T) {
+	dir := tree(t)
+	h := newHasher(dir, devel, goTool(t))
+	before := code(t, h, "example.test/m/a")
+
+	appendTo(t, filepath.Join(dir, "b/b.go"), "// a comment\n")
+
+	after := code(t, h, "example.test/m/a")
+	if after["package example.test/m/b"] == before["package example.test/m/b"] {
+		t.Errorf("b's hash stayed %s", before["package example.test/m/b"])
+	}
+
+	if after["package example.test/m/a"] != before["package example.test/m/a"] {
+		t.Errorf("a's hash changed from %s to %s", before["package example.test/m/a"], after["package example.test/m/a"])
+	}
+}
+
+func TestCodeIgnoresTests(t *testing.T) {
+	dir := tree(t)
+	h := newHasher(dir, devel, goTool(t))
+	before := code(t, h, "example.test/m/a")
+
+	appendTo(t, filepath.Join(dir, "a/a_test.go"), "\nvar tested = true\n")
+	write(t, filepath.Join(dir, "a/b_test.go"), "package a\n")
+
+	after := code(t, h, "example.test/m/a")
+	if !maps.Equal(after, before) {
+		t.Fatalf("got %v, want %v", after, before)
+	}
+}
+
+func TestCodeSeesEmbeddedFiles(t *testing.T) {
+	dir := tree(t)
+	h := newHasher(dir, devel, goTool(t))
+	before := code(t, h, "example.test/m/a")
+
+	write(t, filepath.Join(dir, "a/data.txt"), "other data\n")
+
+	after := code(t, h, "example.test/m/a")
+	if after["package example.test/m/a"] == before["package example.test/m/a"] {
+		t.Fatalf("a's hash stayed %s", before["package example.test/m/a"])
+	}
+}
+
+// syncSum is the version of golang.org/x/sync this repository requires, the hash go.sum has for it and its go.sum lines.
+func syncSum(t *testing.T) (version, sum, lines string) {
+	t.Helper()
+
+	data, err := os.ReadFile("../go.sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for line := range strings.Lines(string(data)) {
+		f := strings.Fields(line)
+		if len(f) == 3 && f[0] == "golang.org/x/sync" && !strings.HasSuffix(f[1], "/go.mod") {
+			version, sum = f[1], f[2]
+		}
+	}
+
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "golang.org/x/sync "+version+" ") || strings.HasPrefix(line, "golang.org/x/sync "+version+"/go.mod ") {
+			lines += line
+		}
+	}
+
+	if version == "" {
+		t.Fatal("go.sum has no hash for golang.org/x/sync")
+	}
+
+	return version, sum, lines
+}
+
+func TestCodeOfAReleasedModule(t *testing.T) {
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOPROXY", "off")
+
+	version, sum, lines := syncSum(t)
+	dir := tree(t)
+	appendTo(t, filepath.Join(dir, "go.mod"), "\nrequire golang.org/x/sync "+version+"\n")
+	write(t, filepath.Join(dir, "go.sum"), lines)
+	write(t, filepath.Join(dir, "a/a.go"), "package a\n\nimport (\n\t_ \"embed\"\n\n\t_ \"golang.org/x/sync/errgroup\"\n\n\t_ \"example.test/m/b\"\n)\n\n//go:embed data.txt\nvar data string\n")
+
+	got := code(t, newHasher(dir, devel, goTool(t)), "example.test/m/a")
+
+	hash, ok := got["module golang.org/x/sync@"+version]
+	if !ok || hash != sum {
+		t.Errorf("module golang.org/x/sync@%s is %q, want %s, in %v", version, hash, sum, got)
+	}
+
+	_, ok = got["package golang.org/x/sync/errgroup"]
+	if ok {
+		t.Errorf("package golang.org/x/sync/errgroup is in %v", got)
+	}
+}
+
+func TestCodeOfAReleasedBinary(t *testing.T) {
+	info := &debug.BuildInfo{
+		Main: debug.Module{Path: "example.test/m", Version: "v1.2.3"},
+		Deps: []*debug.Module{{Path: "x", Version: "v1.0.0", Sum: "h1:x"}},
+	}
+
+	got := code(t, newHasher(t.TempDir(), info, goTool(t)), "anything")
+
+	want := map[string]string{
+		"module example.test/m@v1.2.3": "v1.2.3",
+		"module x@v1.0.0":              "h1:x",
+		"the Go version":               runtime.Version(),
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestUnknownCode(t *testing.T) {
+	tool := goTool(t)
+
+	at := func(version string, deps ...*debug.Module) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Path: "example.test/m", Version: version}, Deps: deps}
+	}
+
+	tests := []struct {
+		name   string
+		dir    string
+		info   *debug.BuildInfo
+		goTool string
+		want   string
+	}{
+		{"outside its source", t.TempDir(), devel, tool, "outside its source"},
+		{"dirty", t.TempDir(), at("v1.2.3+dirty"), tool, "weren't committed"},
+		{"no go tool", tree(t), devel, filepath.Join(t.TempDir(), "go"), "no go tool"},
+		{"a dependency without a hash", t.TempDir(), at("v1.2.3", &debug.Module{Path: "x", Version: "v1.0.0"}), tool, "outside its source"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newHasher(tt.dir, tt.info, tt.goTool).Code([]string{"example.test/m/a"})
+			if !errors.Is(err, ErrUnknownCode) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want %v saying %q", err, ErrUnknownCode, tt.want)
+			}
+		})
+	}
+}
