@@ -72,9 +72,9 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", "env", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", "env", "layer", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "started"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "started", "restored", "stale", "building", "built", "taken"
 	Message string    `json:"message,omitempty"`
 }
 

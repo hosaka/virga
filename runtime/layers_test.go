@@ -1,0 +1,210 @@
+package runtime_test
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/runtime"
+)
+
+// chainNames are the layers chain builds, in order.
+var chainNames = []string{"empty", "installed", "clustered"}
+
+// chain is the wanted manifests of empty, installed and clustered with those keys, each with one input of its key.
+func chain(keys ...string) []layer.Manifest {
+	var wanted []layer.Manifest
+
+	for i, key := range keys {
+		m := layer.Manifest{Layer: chainNames[i], Key: key, Inputs: []layer.Input{{Name: "the input of " + chainNames[i], Hash: key}}}
+		if i > 0 {
+			m.Below, m.BelowKey = chainNames[i-1], keys[i-1]
+		}
+
+		wanted = append(wanted, m)
+	}
+
+	return wanted
+}
+
+// storedAt is a stored manifest of the layer with that key, taken then.
+func storedAt(name, key string, taken time.Time) layer.Manifest {
+	m := layer.Manifest{Layer: name, Key: key, Inputs: []layer.Input{{Name: "the input of " + name, Hash: key}}, Taken: taken}
+
+	i := slices.Index(chainNames, name)
+	if i > 0 {
+		m.Below = chainNames[i-1]
+	}
+
+	return m
+}
+
+// stored are the stored manifests of empty, installed and clustered with those keys, taken at noon.
+func stored(keys ...string) []layer.Manifest {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	var ms []layer.Manifest
+	for i, key := range keys {
+		ms = append(ms, storedAt(chainNames[i], key, noon))
+	}
+
+	return ms
+}
+
+// layers are the names of the manifests.
+func layers(ms []layer.Manifest) []string {
+	names := []string{}
+	for _, m := range ms {
+		names = append(names, m.Layer)
+	}
+
+	return names
+}
+
+func TestRouteTo(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	wanted := chain("e1", "i1", "c1")
+
+	for _, tc := range []struct {
+		name                string
+		wanted, stored      []layer.Manifest
+		rebuild, reuseStale bool
+		recreate            bool
+		restore             string // the layer and key restored, "" for none
+		stale               bool
+		build               []string
+	}{
+		{name: "all current", wanted: wanted, stored: stored("e1", "i1", "c1"), restore: "clustered c1", build: []string{}},
+		{name: "clustered stale", wanted: wanted, stored: stored("e1", "i1", "c0"), restore: "installed i1", build: []string{"clustered"}},
+		{name: "installed stale", wanted: wanted, stored: stored("e1", "i0", "c0"), restore: "empty e1", build: []string{"installed", "clustered"}},
+		{name: "empty stale", wanted: wanted, stored: stored("e0", "i0", "c0"), recreate: true, build: []string{"installed", "clustered"}},
+		{name: "nothing stored", wanted: wanted, recreate: true, build: []string{"installed", "clustered"}},
+		{name: "rebuild", wanted: wanted, stored: stored("e1", "i1", "c1"), rebuild: true, restore: "installed i1", build: []string{"clustered"}},
+		{name: "rebuild empty", wanted: chain("e1"), stored: stored("e1"), rebuild: true, recreate: true, build: []string{}},
+		{
+			name: "reuse the newest stale", wanted: wanted, reuseStale: true,
+			stored:  append(stored("e1", "i1", "c0"), storedAt("clustered", "c9", noon.Add(time.Hour))),
+			restore: "clustered c9", stale: true, build: []string{},
+		},
+		{name: "reuse with none of the name", wanted: wanted, stored: stored("e1", "i1"), reuseStale: true, restore: "installed i1", build: []string{"clustered"}},
+		{name: "reuse when current", wanted: wanted, stored: stored("e1", "i1", "c1"), reuseStale: true, restore: "clustered c1", build: []string{}},
+		{name: "no keys", wanted: chain("", "", ""), stored: stored("e1", "i1", "c1"), recreate: true, build: []string{"installed", "clustered"}},
+		{name: "no keys, reuse", wanted: chain("", "", ""), stored: stored("e1", "i1", "c1"), reuseStale: true, restore: "clustered c1", stale: true, build: []string{}},
+	} {
+		r := runtime.RouteTo(tc.wanted, tc.stored, tc.rebuild, tc.reuseStale)
+
+		restore := ""
+		if r.Restore != nil {
+			restore = r.Restore.Layer + " " + r.Restore.Key
+		}
+
+		if r.Recreate != tc.recreate || restore != tc.restore || (len(r.Stale) > 0) != tc.stale || !slices.Equal(layers(r.Build), tc.build) {
+			t.Errorf("%s: routeTo = recreate %t, restore %q, stale %q, build %q, want recreate %t, restore %q, stale %t, build %q",
+				tc.name, r.Recreate, restore, r.Stale, layers(r.Build), tc.recreate, tc.restore, tc.stale, tc.build)
+		}
+	}
+}
+
+func TestWhole(t *testing.T) {
+	e1, i1, c1 := "1111111111110000", "2222222222220000", "3333333333330000"
+
+	manifests := map[env.LayerRef]json.RawMessage{}
+	for _, m := range stored(e1, i1, c1) {
+		doc, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+
+		manifests[env.LayerRef{Name: m.Layer, Key: m.Key}] = doc
+	}
+
+	snapshots := []string{"empty", env.SnapshotName(env.LayerRef{Name: "installed", Key: i1})}
+
+	got, err := runtime.Whole(manifests, snapshots)
+	if err != nil || !slices.Equal(layers(got), []string{"empty", "installed"}) {
+		t.Fatalf("whole() = %q, %v, want empty and installed", layers(got), err)
+	}
+
+	manifests[env.LayerRef{Name: "clustered", Key: c1}] = json.RawMessage("{")
+	snapshots = append(snapshots, env.SnapshotName(env.LayerRef{Name: "clustered", Key: c1}))
+
+	_, err = runtime.Whole(manifests, snapshots)
+	if err == nil || !strings.Contains(err.Error(), "clustered") || !strings.Contains(err.Error(), c1) {
+		t.Fatalf("whole() with a manifest that isn't JSON = %v, want an error that names clustered and %s", err, c1)
+	}
+}
+
+func TestCurrent(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	wanted := map[string]string{"empty": "e1", "installed": "i1", "clustered": "c1"}
+
+	c1, c0 := storedAt("clustered", "c1", noon), storedAt("clustered", "c0", noon)
+	mine := layer.Named("mine", c1)
+	more := layer.Named("more", mine)
+	old := layer.Named("old", c0)
+	older := layer.Named("older", old)
+	orphan := layer.Named("orphan", storedAt("clustered", "c7", noon))
+
+	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan}
+
+	for _, tc := range []struct {
+		name string
+		m    layer.Manifest
+		want bool
+	}{
+		{"clustered c1", c1, true},
+		{"clustered c0", c0, false},
+		{"a named layer on c1", mine, true},
+		{"a named layer on that", more, true},
+		{"a named layer on c0", old, false},
+		{"a named layer on that", older, false},
+		{"a named layer whose manifest below isn't stored", orphan, false},
+	} {
+		got := runtime.Current(tc.m, all, wanted)
+		if got != tc.want {
+			t.Errorf("current(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAbandonUnfinished(t *testing.T) {
+	state := t.TempDir()
+	id := "20261220-120000-0000000a"
+	dir := writeRecord(t, state, runtime.Record{ID: id, Operation: "test.op", Cluster: "env:a:1", Target: "a", Status: runtime.Unfinished})
+
+	r, out := start(t, runtime.Options{StateDir: state})
+
+	err := r.AbandonUnfinished("env:a:1")
+
+	rec, getErr := r.Records().Get(id)
+	if err != nil || getErr != nil || rec.Status != runtime.Abandoned || !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "abandoned") {
+		t.Fatalf("abandonUnfinished() = %v, then the record %+v, %v and the output %q, want it abandoned with a line that names %s", err, rec, getErr, out, id)
+	}
+
+	out.Reset()
+
+	err = r.AbandonUnfinished("env:a:1")
+	if err != nil || out.Len() != 0 {
+		t.Fatalf("abandonUnfinished() with no unfinished record = %v with the output %q, want nil and nothing printed", err, out)
+	}
+
+	holder, err := runtime.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatalf("HolderOf: %v", err)
+	}
+
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Status, rec.Holder = runtime.Unfinished, holder })
+
+	err = r.AbandonUnfinished("env:a:1")
+
+	rec, getErr = r.Records().Get(id)
+	if !errors.Is(err, runtime.ErrRefused) || getErr != nil || rec.Status != runtime.Unfinished {
+		t.Fatalf("abandonUnfinished() of a record this process holds = %v, then the record %+v, %v, want ErrRefused and it still unfinished", err, rec, getErr)
+	}
+}

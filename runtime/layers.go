@@ -1,0 +1,903 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/topology"
+)
+
+// layerKind is the kind of the lines that restore, build and take a layer.
+const layerKind = "layer"
+
+// Layers is what an environment's layers are judged and built with.
+type Layers struct {
+	Known    []layer.Layer      // the setup's
+	Topology *topology.Topology // the setup's, which empty's key is judged by
+	Release  string             // the wanted release, "" for the environment's own
+	Store    *release.Store     // for a build of installed
+	Code     layer.Coder
+}
+
+// LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
+type LayerState struct {
+	Layer   string    `json:"layer"`
+	Key     string    `json:"key"` // "" when the layer was never built
+	Below   string    `json:"below"`
+	Taken   time.Time `json:"taken"`
+	Current bool      `json:"current"` // its key is the one this binary gives the layer
+	Running bool      `json:"running"` // the machines run from it
+	Changed []string  `json:"changed"` // what changed since it was taken, when it isn't current
+}
+
+// Want is the environment a command or a test asks for.
+type Want struct {
+	Name       string
+	Settings   env.Settings // a new environment's host settings
+	Layer      string
+	Rebuild    bool   // build Layer even when its key matches
+	ReuseStale bool   // restore the newest snapshot of Layer whatever its key
+	Command    string // the lock's holder
+	Layers
+}
+
+// route is how an environment gets to a layer.
+type route struct {
+	recreate bool             // no snapshot of the chain matches, empty's included
+	restore  *layer.Manifest  // the stored manifest to restore, nil with recreate
+	stale    []string         // what changed, when restore is a stale snapshot that is reused
+	build    []layer.Manifest // the wanted manifests to build above it, lowest first
+}
+
+// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name.
+func (r *Run) LayerStates(e *env.Env, l Layers) ([]LayerState, error) {
+	j, err := r.judge(e, l)
+	if err != nil {
+		return nil, err
+	}
+
+	running, err := e.Layer()
+	if err != nil {
+		return nil, err
+	}
+
+	states := []LayerState{}
+
+	for _, k := range j.known {
+		of := j.of(k.Name())
+		if len(of) == 0 {
+			states = append(states, LayerState{Layer: k.Name(), Below: belowName(k)})
+		}
+
+		for _, m := range of {
+			states = append(states, j.state(m, running))
+		}
+	}
+
+	for _, m := range j.stored {
+		if !j.knows(m.Layer) {
+			states = append(states, j.state(m, running))
+		}
+	}
+
+	return states, nil
+}
+
+// RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
+func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
+	j, err := r.judge(e, l)
+	if err != nil {
+		return err
+	}
+
+	_, known := layer.Find(l.Known, name)
+
+	of := j.of(name)
+	if len(of) == 0 {
+		text := fmt.Sprintf("layer %s has no snapshot in environment %s", name, e.Name)
+		if known {
+			text += ". Build it with virga env rebuild " + name
+		}
+
+		return refused(text)
+	}
+
+	i := slices.IndexFunc(of, j.current)
+	if i >= 0 {
+		return r.restore(e, of[i], nil)
+	}
+
+	m, _ := newest(of, name)
+	changed := j.changed(m)
+
+	if !reuseStale {
+		text := fmt.Sprintf("layer %s is stale: %s. Restore it anyway with --reuse-stale", name, strings.Join(changed, ", "))
+		if known {
+			text += ", or build it again with virga env rebuild " + name
+		}
+
+		return refused(text)
+	}
+
+	return r.restore(e, m, changed)
+}
+
+// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from.
+func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string) error {
+	_, known := layer.Find(l.Known, name)
+	if known {
+		return refused(fmt.Sprintf("layer %s is one this binary builds. Give the snapshot another name", name))
+	}
+
+	err := layer.CheckName(name)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+
+	stored, err := storedOf(e)
+	if err != nil {
+		return err
+	}
+
+	running, err := e.Layer()
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(stored, func(m layer.Manifest) bool { return refOf(m) == running })
+	if i < 0 {
+		return refused(fmt.Sprintf("environment %s runs from no layer it has a snapshot of. Restore one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
+	}
+
+	err = r.StopEnv(ctx, e, false)
+	if err != nil {
+		return err
+	}
+
+	m := layer.Named(name, stored[i])
+
+	err = take(ctx, e, m)
+	if err != nil {
+		return err
+	}
+
+	r.event(Event{Kind: layerKind, Name: name, Status: "taken", Message: "key " + short(m.Key)})
+
+	return nil
+}
+
+// DeleteLayer deletes the snapshots of the layer and their manifests, the ones whose key starts with key, every one with "", and is what it deleted.
+func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) {
+	if name == layer.Empty.Name() {
+		return nil, refused(fmt.Sprintf("empty is the environment itself, virga env delete %s deletes it", e.Name))
+	}
+
+	manifests, err := e.Manifests()
+	if err != nil {
+		return nil, err
+	}
+
+	refs := slices.DeleteFunc(sortedRefs(manifests), func(ref env.LayerRef) bool {
+		return ref.Name != name || !strings.HasPrefix(ref.Key, key)
+	})
+	if len(refs) == 0 {
+		return nil, refused(fmt.Sprintf("environment %s has no snapshot of layer %s whose key starts with %q. virga env snapshot list %s shows the ones it has", e.Name, name, key, e.Name))
+	}
+
+	var deleted []env.LayerRef
+
+	for _, ref := range refs {
+		err = drop(e, ref)
+		if err != nil {
+			return deleted, err
+		}
+
+		deleted = append(deleted, ref)
+	}
+
+	return deleted, nil
+}
+
+// PruneLayers deletes every snapshot that isn't current, and is what it deleted.
+func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
+	j, err := r.judge(e, l)
+	if err != nil {
+		return nil, err
+	}
+
+	if j.unknown != nil {
+		return nil, fmt.Errorf("%w: %w, so it can't tell which layers are current. Run it from its source tree", ErrRefused, j.unknown)
+	}
+
+	manifests, err := e.Manifests()
+	if err != nil {
+		return nil, err
+	}
+
+	snapshots, err := anySnapshots(e)
+	if err != nil {
+		return nil, err
+	}
+
+	var deleted []env.LayerRef
+
+	named := map[string]bool{}
+
+	for _, ref := range sortedRefs(manifests) {
+		named[env.SnapshotName(ref)] = true
+
+		i := slices.IndexFunc(j.stored, func(m layer.Manifest) bool { return refOf(m) == ref })
+		if i >= 0 && (ref.Name == layer.Empty.Name() || j.current(j.stored[i])) {
+			continue
+		}
+
+		err = drop(e, ref)
+		if err != nil {
+			return deleted, err
+		}
+
+		deleted = append(deleted, ref)
+	}
+
+	for _, s := range snapshots {
+		if s == env.EmptySnapshot || named[s] {
+			continue
+		}
+
+		err = e.DeleteSnapshot(s)
+		if err != nil {
+			return deleted, err
+		}
+
+		deleted = append(deleted, leftover(s))
+	}
+
+	return deleted, nil
+}
+
+// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
+func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
+	top, ok := layer.Find(w.Known, w.Layer)
+	if !ok {
+		return nil, refused(fmt.Sprintf("this binary knows no layer %s, only %s", w.Layer, strings.Join(knownNames(w.Known), ", ")))
+	}
+
+	name := cmp.Or(w.Name, w.Topology.Name)
+
+	e, err := r.openLocked(h, name, w.Command)
+	if err != nil {
+		return nil, err
+	}
+
+	version, settings, err := r.keyedHost(ctx, h, e, w)
+	if err != nil {
+		return e, err
+	}
+
+	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
+		return e, codeErr
+	}
+
+	var stored []layer.Manifest
+
+	if e != nil {
+		stored, err = storedOf(e)
+		if err != nil {
+			return e, err
+		}
+	}
+
+	rt := routeTo(wanted, stored, w.Rebuild, w.ReuseStale)
+
+	if codeErr != nil {
+		// No key matches, so only a stale snapshot that is reused gets there.
+		if rt.restore == nil {
+			return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree, or restore a snapshot with --reuse-stale", ErrRefused, codeErr)
+		}
+
+		rt.stale = []string{codeErr.Error()}
+	}
+
+	if rt.recreate {
+		spec := env.Spec{Name: name, Topology: w.Topology, Release: version, Settings: settings, Command: w.Command}
+
+		e, err = r.recreate(h, e, spec, wanted[0], stored)
+		if err != nil {
+			return e, err
+		}
+	}
+
+	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
+
+	if rt.restore != nil {
+		err = r.restore(e, *rt.restore, rt.stale)
+		if err != nil {
+			return e, err
+		}
+	}
+
+	for _, m := range rt.build {
+		err = r.build(ctx, e, w.Layers, m, version)
+		if err != nil {
+			return e, fmt.Errorf("layer %s: %w", m.Layer, afterChange(err))
+		}
+	}
+
+	return e, nil
+}
+
+// openLocked is the environment with its lock taken for command, saying whose dead lock it took over, and nil when the host has none.
+func (r *Run) openLocked(h *substrate.Host, name, command string) (*env.Env, error) {
+	e, err := env.Open(h, name)
+	if errors.Is(err, env.ErrNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	takenFrom, err := e.Lock(command)
+	if err != nil {
+		return nil, err
+	}
+
+	if takenFrom != nil {
+		r.Say(envKind, fmt.Sprintf("took over the lock of %s (pid %d on %s), whose process is gone", takenFrom.Command, takenFrom.PID, takenFrom.Host))
+	}
+
+	return e, nil
+}
+
+// keyedHost is the release and the host settings the keys are made of: e's, the wanted release resolved over its own, or with no e a new environment's, whose pool it makes sure of.
+func (r *Run) keyedHost(ctx context.Context, h *substrate.Host, e *env.Env, w Want) (string, env.Settings, error) {
+	if e != nil {
+		if w.Release == "" {
+			return e.Release, e.Settings, nil
+		}
+
+		version, err := w.Store.Resolve(ctx, w.Release)
+
+		return version, e.Settings, err
+	}
+
+	version, err := w.Store.Resolve(ctx, cmp.Or(w.Release, w.Topology.Release))
+	if err != nil {
+		return "", env.Settings{}, err
+	}
+
+	pool, created, err := h.EnsurePool(w.Settings.Pool)
+	if err != nil {
+		return "", env.Settings{}, err
+	}
+
+	if created {
+		r.Say(envKind, "created the storage pool "+pool+", which every environment shares")
+	}
+
+	settings := w.Settings
+	settings.Pool = pool
+
+	return version, settings, nil
+}
+
+// recreate deletes old, when there is one, after saying why and giving up its unfinished operation, then creates the environment of s with empty's manifest.
+func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layer.Manifest, stored []layer.Manifest) (*env.Env, error) {
+	if old != nil {
+		r.event(Event{Kind: envKind, Name: old.Name, Message: recreating(empty, stored)})
+
+		err := r.abandonUnfinished(ForEnv(old).ID)
+		if err != nil {
+			return old, err
+		}
+
+		_, err = env.Delete(h, old.Name)
+		if err != nil {
+			return old, err
+		}
+	}
+
+	e, err := env.Create(h, s)
+	if err != nil && old != nil {
+		return nil, afterChange(err)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	empty.Taken = time.Now().UTC()
+
+	return e, writeLayer(e, empty)
+}
+
+// recreating is the line that says why the environment is deleted and created again.
+func recreating(empty layer.Manifest, stored []layer.Manifest) string {
+	changed := layer.Explain([]layer.Manifest{empty}, func(name string) (layer.Manifest, bool) { return newest(stored, name) })
+	if len(changed) == 0 {
+		return "rebuilding its empty layer. Deleting it and creating it again"
+	}
+
+	return "its empty layer is stale, " + strings.Join(changed, ", ") + ". Deleting it and creating it again"
+}
+
+// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then. stale is what changed, for a stale snapshot that is reused.
+func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
+	err := r.abandonUnfinished(ForEnv(e).ID)
+	if err != nil {
+		return err
+	}
+
+	ref := refOf(m)
+
+	err = e.Restore(env.SnapshotName(ref))
+	if err != nil {
+		return err
+	}
+
+	err = e.SetKept(m.Kept)
+	if err != nil {
+		return err
+	}
+
+	err = e.SetLayer(ref)
+	if err != nil {
+		return err
+	}
+
+	if len(stale) > 0 {
+		r.event(Event{Kind: layerKind, Name: m.Layer, Status: "stale", Message: "reused: " + strings.Join(stale, ", ")})
+
+		return nil
+	}
+
+	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "restored", Message: "key " + short(m.Key)})
+
+	return nil
+}
+
+// build builds the layer of m on what e is now, at the release version, then takes its snapshot.
+func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest, version string) error {
+	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "building"})
+
+	built, _ := layer.Find(l.Known, m.Layer)
+
+	var err error
+	if built == layer.Installed {
+		err = r.installNodes(ctx, e, l.Store, version)
+	} else {
+		err = r.runIntents(ctx, e, built)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	err = take(ctx, e, m)
+	if err != nil {
+		return err
+	}
+
+	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "built", Message: "key " + short(m.Key)})
+
+	return nil
+}
+
+// installNodes pins e to the release version and installs it on every node, then stops every machine.
+func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store, version string) error {
+	if version != e.Release {
+		err := e.SetRelease(version)
+		if err != nil {
+			return err
+		}
+	}
+
+	err := install.Nodes(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport})
+	if err != nil {
+		return err
+	}
+
+	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(stopGrace) })
+}
+
+// runIntents starts e, carries out each intent of l in order and stops e.
+func (r *Run) runIntents(ctx context.Context, e *env.Env, l layer.Layer) error {
+	err := r.StartEnv(ctx, e)
+	if err != nil {
+		return err
+	}
+
+	for _, i := range l.Intents() {
+		err = r.operate(ctx, i)
+		if err != nil {
+			return err
+		}
+	}
+
+	return r.StopEnv(ctx, e, false)
+}
+
+// take snapshots e as the layer of m, with what the modules keep, and makes it the layer e runs from.
+func take(ctx context.Context, e *env.Env, m layer.Manifest) error {
+	err := e.Snapshot(env.SnapshotName(refOf(m)))
+	if err != nil {
+		return err
+	}
+
+	m.Kept, err = e.Keeper().Load(ctx, "")
+	if err != nil {
+		return err
+	}
+
+	m.Taken = time.Now().UTC()
+
+	return writeLayer(e, m)
+}
+
+// writeLayer writes m's manifest and makes it the layer e runs from.
+func writeLayer(e *env.Env, m layer.Manifest) error {
+	doc, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+
+	err = e.SetManifest(refOf(m), doc)
+	if err != nil {
+		return err
+	}
+
+	return e.SetLayer(refOf(m))
+}
+
+// drop deletes the snapshot of ref from every machine, empty's excepted, then its manifest.
+func drop(e *env.Env, ref env.LayerRef) error {
+	snapshot := env.SnapshotName(ref)
+	if snapshot != env.EmptySnapshot {
+		err := e.DeleteSnapshot(snapshot)
+		if err != nil {
+			return err
+		}
+	}
+
+	return e.SetManifest(ref, nil)
+}
+
+// afterChange is err of a step that came after the environment changed, so no refusal it holds says that nothing changed.
+func afterChange(err error) error {
+	return errors.New(err.Error())
+}
+
+// abandonUnfinished gives up the unfinished operation of cluster, when it has one, and says so. It refuses one a live process of this host holds.
+func (r *Run) abandonUnfinished(cluster string) error {
+	rec, err := r.records.Unfinished(cluster)
+	if err != nil || rec == nil {
+		return err
+	}
+
+	err = r.records.Abandon(rec.ID)
+	if err != nil {
+		return err
+	}
+
+	r.Say(envKind, fmt.Sprintf("abandoned the unfinished operation %s, %s", rec.ID, rec.Operation))
+
+	return nil
+}
+
+// routeTo decides how to get to the last of wanted, a chain from empty up, given the stored manifests whose snapshots are whole.
+func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
+	last := wanted[len(wanted)-1]
+
+	if reuseStale && !rebuild && !slices.ContainsFunc(stored, matches(last)) {
+		m, ok := newest(stored, last.Layer)
+		if ok {
+			return route{restore: &m, stale: explain(wanted, m, stored)}
+		}
+	}
+
+	top := len(wanted) - 1
+	if rebuild {
+		top--
+	}
+
+	for i := top; i >= 0; i-- {
+		j := slices.IndexFunc(stored, matches(wanted[i]))
+		if j >= 0 {
+			m := stored[j]
+
+			return route{restore: &m, build: wanted[i+1:]}
+		}
+	}
+
+	return route{recreate: true, build: wanted[1:]}
+}
+
+// matches reports whether a stored manifest is of w's layer and key. A key of "" matches nothing.
+func matches(w layer.Manifest) func(layer.Manifest) bool {
+	return func(s layer.Manifest) bool { return w.Key != "" && s.Layer == w.Layer && s.Key == w.Key }
+}
+
+// newest is the stored manifest of the layer name taken last.
+func newest(stored []layer.Manifest, name string) (layer.Manifest, bool) {
+	var found layer.Manifest
+
+	ok := false
+
+	for _, m := range stored {
+		if m.Layer == name && (!ok || m.Taken.After(found.Taken)) {
+			found, ok = m, true
+		}
+	}
+
+	return found, ok
+}
+
+// explain is what changed since the snapshot of m was taken: each layer of wanted against m and the stored manifests below it.
+func explain(wanted []layer.Manifest, m layer.Manifest, stored []layer.Manifest) []string {
+	chain := down(m, stored)
+
+	return layer.Explain(wanted, func(name string) (layer.Manifest, bool) {
+		i := slices.IndexFunc(chain, func(c layer.Manifest) bool { return c.Layer == name })
+		if i < 0 {
+			return layer.Manifest{}, false
+		}
+
+		return chain[i], true
+	})
+}
+
+// down is m and the stored manifests below it, m first, as far as stored has them.
+func down(m layer.Manifest, stored []layer.Manifest) []layer.Manifest {
+	chain := []layer.Manifest{m}
+
+	// No chain is longer than stored, and one of manifests edited by hand can loop.
+	for len(chain) <= len(stored) {
+		i := slices.IndexFunc(stored, func(s layer.Manifest) bool { return s.Layer == m.Below && s.Key == m.BelowKey })
+		if i < 0 {
+			break
+		}
+
+		m = stored[i]
+		chain = append(chain, m)
+	}
+
+	return chain
+}
+
+// whole are the manifests whose snapshot every machine has, by layer and the newest first.
+func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
+	var stored []layer.Manifest
+
+	for _, ref := range sortedRefs(manifests) {
+		if !slices.Contains(snapshots, env.SnapshotName(ref)) {
+			continue
+		}
+
+		var m layer.Manifest
+
+		err := json.Unmarshal(manifests[ref], &m)
+		if err != nil {
+			return nil, fmt.Errorf("the manifest of layer %s, key %s: %w. virga env snapshot delete %s --key %s deletes it", ref.Name, ref.Key, err, ref.Name, ref.Key)
+		}
+
+		stored = append(stored, m)
+	}
+
+	slices.SortStableFunc(stored, func(a, b layer.Manifest) int {
+		return cmp.Or(strings.Compare(a.Layer, b.Layer), b.Taken.Compare(a.Taken))
+	})
+
+	return stored, nil
+}
+
+// current reports whether a stored manifest is the one this binary gives its layer: a known layer's by its wanted key, a named one's when the manifest below it is current.
+func current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string) bool {
+	for _, c := range down(m, stored) {
+		key, known := wanted[c.Layer]
+		if known {
+			return key != "" && c.Key == key
+		}
+	}
+
+	return false
+}
+
+// judgement is what an environment's layers are judged by.
+type judgement struct {
+	known   []layer.Layer               // every layer the binary knows, in chain order
+	wanted  map[string][]layer.Manifest // each known layer's wanted chain, empty's first
+	keys    map[string]string           // each known layer's wanted key
+	stored  []layer.Manifest            // the manifests whose snapshots are whole, as whole orders them
+	unknown error                       // why the binary can't tell its code, nil when it can
+}
+
+// judge reads e's layers and the wanted keys of the layers the binary knows.
+func (r *Run) judge(e *env.Env, l Layers) (*judgement, error) {
+	stored, err := storedOf(e)
+	if err != nil {
+		return nil, err
+	}
+
+	j := &judgement{wanted: map[string][]layer.Manifest{}, keys: map[string]string{}, stored: stored}
+
+	for _, k := range append([]layer.Layer{layer.Installed}, l.Known...) {
+		for _, c := range k.Chain() {
+			if !slices.Contains(j.known, c) {
+				j.known = append(j.known, c)
+			}
+		}
+	}
+
+	// Resolve gives a release that is named as it is, so the keys need no lookup.
+	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings}
+
+	// The highest first, so a layer below one has its chain already.
+	for _, k := range slices.Backward(j.known) {
+		if j.knows(k.Name()) {
+			continue
+		}
+
+		chain, err := layer.Wanted(k, data, r.modules, l.Code)
+
+		switch {
+		case errors.Is(err, layer.ErrUnknownCode):
+			j.unknown = err
+		case err != nil:
+			return nil, err
+		}
+
+		for i, m := range chain {
+			j.wanted[m.Layer], j.keys[m.Layer] = chain[:i+1], m.Key
+		}
+	}
+
+	return j, nil
+}
+
+// knows reports whether the layer name is one the binary knows.
+func (j *judgement) knows(name string) bool {
+	_, ok := j.wanted[name]
+
+	return ok
+}
+
+// of are the stored manifests of the layer name, the newest first.
+func (j *judgement) of(name string) []layer.Manifest {
+	return slices.DeleteFunc(slices.Clone(j.stored), func(m layer.Manifest) bool { return m.Layer != name })
+}
+
+// current reports whether m is the manifest the binary gives its layer.
+func (j *judgement) current(m layer.Manifest) bool {
+	return current(m, j.stored, j.keys)
+}
+
+// changed is what changed since the snapshot of m was taken, for one that isn't current.
+func (j *judgement) changed(m layer.Manifest) []string {
+	if j.unknown != nil {
+		return []string{j.unknown.Error()}
+	}
+
+	chain := down(m, j.stored)
+
+	for _, c := range chain {
+		wanted, known := j.wanted[c.Layer]
+		if known {
+			return explain(wanted, c, j.stored)
+		}
+	}
+
+	return []string{"the snapshot of layer " + chain[len(chain)-1].Below + " it was taken on is gone"}
+}
+
+// state is the state of the stored manifest m, given the layer the machines run from.
+func (j *judgement) state(m layer.Manifest, running env.LayerRef) LayerState {
+	s := LayerState{Layer: m.Layer, Key: m.Key, Below: m.Below, Taken: m.Taken, Current: j.current(m), Running: refOf(m) == running}
+	if !s.Current {
+		s.Changed = j.changed(m)
+	}
+
+	return s
+}
+
+// storedOf are e's manifests whose snapshots are whole.
+func storedOf(e *env.Env) ([]layer.Manifest, error) {
+	manifests, err := e.Manifests()
+	if err != nil {
+		return nil, err
+	}
+
+	snapshots, err := e.Snapshots()
+	if err != nil {
+		return nil, err
+	}
+
+	return whole(manifests, snapshots)
+}
+
+// anySnapshots are the names of the snapshots one machine or more has, each once.
+func anySnapshots(e *env.Env) ([]string, error) {
+	var names []string
+
+	for _, node := range nodesOf(e) {
+		has, err := e.Machine(node).Snapshots()
+		if err != nil {
+			return nil, err
+		}
+
+		for _, name := range has {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+
+	slices.Sort(names)
+
+	return names, nil
+}
+
+// leftover is the layer of a snapshot no manifest names, read from its name, <layer>-<the key's first 12>.
+func leftover(snapshot string) env.LayerRef {
+	i := strings.LastIndexByte(snapshot, '-')
+	if i <= 0 || len(snapshot)-i-1 != 12 {
+		return env.LayerRef{Name: snapshot}
+	}
+
+	return env.LayerRef{Name: snapshot[:i], Key: snapshot[i+1:]}
+}
+
+// sortedRefs are the layers of the manifests, by name and key.
+func sortedRefs(manifests map[env.LayerRef]json.RawMessage) []env.LayerRef {
+	refs := make([]env.LayerRef, 0, len(manifests))
+	for ref := range manifests {
+		refs = append(refs, ref)
+	}
+
+	slices.SortFunc(refs, func(a, b env.LayerRef) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Key, b.Key))
+	})
+
+	return refs
+}
+
+// refOf names m's snapshot and manifest.
+func refOf(m layer.Manifest) env.LayerRef {
+	return env.LayerRef{Name: m.Layer, Key: m.Key}
+}
+
+// belowName is the name of the layer l is built on, "" for empty.
+func belowName(l layer.Layer) string {
+	below, ok := l.Below()
+	if !ok {
+		return ""
+	}
+
+	return below.Name()
+}
+
+// knownNames are the names of the engine's layers and of known.
+func knownNames(known []layer.Layer) []string {
+	names := []string{layer.Empty.Name(), layer.Installed.Name()}
+	for _, l := range known {
+		names = append(names, l.Name())
+	}
+
+	return names
+}
+
+// short is a key's first 12 characters, as its snapshot's name has them.
+func short(key string) string {
+	return key[:min(len(key), 12)]
+}

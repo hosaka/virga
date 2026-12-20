@@ -90,11 +90,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		return err
 	}
 
-	nodes := make([]string, 0, len(e.Topology.Nodes))
-	for _, n := range e.Topology.Nodes {
-		nodes = append(nodes, n.Name)
-	}
-
+	nodes := nodesOf(e)
 	stopped := slices.DeleteFunc(slices.Clone(nodes), func(node string) bool { return slices.Contains(running, node) })
 
 	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start() })
@@ -130,21 +126,34 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	return nil
 }
 
-// power runs the intent pick gives of the module that implements op.Power, when one does, under the name of the module that owns it.
+// power runs the intent pick gives of the module that implements op.Power, when one does.
 func (r *Run) power(ctx context.Context, pick func(op.Power) op.Intent) error {
 	p, ok := op.PowerOf(r.modules)
 	if !ok {
 		return nil
 	}
 
-	intent := pick(p)
+	return r.operate(ctx, pick(p))
+}
 
+// operate runs intent with Operate under the name of the module that owns it.
+func (r *Run) operate(ctx context.Context, intent op.Intent) error {
 	_, name, ok := op.OwnerOf(r.modules, intent.Definition())
 	if !ok {
 		return fmt.Errorf("no module owns the operation %s", intent.Definition().Name())
 	}
 
 	return r.Operate(ctx, Request{Name: name, Intent: intent})
+}
+
+// nodesOf are the names of e's nodes.
+func nodesOf(e *env.Env) []string {
+	nodes := make([]string, 0, len(e.Topology.Nodes))
+	for _, n := range e.Topology.Nodes {
+		nodes = append(nodes, n.Name)
+	}
+
+	return nodes
 }
 
 // eachNode runs do for every node at once, and is every error, each named by its node.

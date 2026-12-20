@@ -2,9 +2,12 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 )
 
@@ -36,4 +39,34 @@ func SetPostDeadline(t *testing.T, d time.Duration) {
 	t.Cleanup(func() {
 		postDeadline = before
 	})
+}
+
+// Route is how routeTo says an environment gets to a layer.
+type Route struct {
+	Recreate bool
+	Restore  *layer.Manifest
+	Stale    []string
+	Build    []layer.Manifest
+}
+
+// RouteTo decides how to get to the last of wanted.
+func RouteTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) Route {
+	r := routeTo(wanted, stored, rebuild, reuseStale)
+
+	return Route{Recreate: r.recreate, Restore: r.restore, Stale: r.stale, Build: r.build}
+}
+
+// Whole are the manifests whose snapshot every machine has.
+func Whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
+	return whole(manifests, snapshots)
+}
+
+// Current reports whether a stored manifest is the one this binary gives its layer.
+func Current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string) bool {
+	return current(m, stored, wanted)
+}
+
+// AbandonUnfinished gives up the unfinished operation of cluster.
+func (r *Run) AbandonUnfinished(cluster string) error {
+	return r.abandonUnfinished(cluster)
 }
