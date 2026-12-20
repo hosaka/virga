@@ -150,15 +150,15 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules. A whole one becomes the target's Earlier, unless it has no server and Earlier has one, and the first names the cluster Keep saves under.
+// Observe builds the model of the run's target with its modules. A whole one that isn't Dark becomes the target's Earlier, and the first names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	c, err := module.Observe(ctx, r.target, r.modules)
 	if err != nil || ctx.Err() != nil {
 		return c, err
 	}
 
-	// The earlier server names a real cluster gone dark.
-	if c.Server != nil || r.target.Earlier == nil || r.target.Earlier.Server == nil {
+	// A Dark one leaves Earlier, which names the cluster.
+	if !r.target.Dark(c) {
 		r.target.Earlier = c
 	}
 
