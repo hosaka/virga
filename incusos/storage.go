@@ -296,7 +296,7 @@ func (n Node) drive(id string) (Drive, bool) {
 	return n.Drives[i], true
 }
 
-// keptNow is what the module kept as the newest model shows it: the run's last observation, or before any the plan's model c.
+// keptNow is what the module kept as the newest model shows it: the target's Earlier, which a Dark observation leaves, or before any the plan's model c.
 func keptNow(a *plan.Action, c *model.Cluster) Kept {
 	if a.Target.Earlier != nil && a.Target.Earlier.HasPart(moduleName) {
 		return From(a.Target.Earlier).Kept
