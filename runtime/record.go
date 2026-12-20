@@ -55,7 +55,7 @@ type Outcome struct {
 	Run     string    `json:"run"`
 	Kind    string    `json:"kind"` // "gate", "step", "wait", "post"
 	Name    string    `json:"name"`
-	Outcome string    `json:"outcome"` // "ok", "skipped", "done", "failed"
+	Outcome string    `json:"outcome"` // "ok", "skipped", "started", "done", "failed"
 	Message string    `json:"message,omitempty"`
 }
 

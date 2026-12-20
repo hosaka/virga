@@ -611,8 +611,8 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 
 	log, err := r.Records().Log(r.ID)
-	if err != nil || !slices.Equal(outcomes(log), []string{"step a: done", "step b: failed"}) {
-		t.Fatalf("Log() = %q, %v, want a done and b failed", outcomes(log), err)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step a: started", "step a: done", "step b: started", "step b: failed"}) {
+		t.Fatalf("Log() = %q, %v, want a done and b failed, each after its start", outcomes(log), err)
 	}
 
 	// A cancel, as an interrupt gives, cuts step c short after its Do.
@@ -631,8 +631,8 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 
 	log, err = r.Records().Log(r.ID)
-	if err != nil || !slices.Equal(outcomes(log), []string{"step c: failed"}) {
-		t.Fatalf("a cancelled run's Log() = %q, %v, want c failed", outcomes(log), err)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step c: started", "step c: failed"}) {
+		t.Fatalf("a cancelled run's Log() = %q, %v, want c started and failed", outcomes(log), err)
 	}
 }
 
@@ -722,6 +722,43 @@ func TestResumeSkipsWhatTheRecordSaysRan(t *testing.T) {
 
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestAResumeKnowsWhatBegan(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld("a")
+
+	var began map[string]bool
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		began = map[string]bool{}
+		for _, name := range []string{"a", "b", "c"} {
+			began[name] = p.Began(name)
+		}
+
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error {
+			return plan.Final(errors.New("boom"))
+		}, Done: is("b")})
+		p.Step(plan.Step{Name: "c", Do: w.set("c"), Done: is("c")})
+	}
+
+	id := unfinished(t, state, w, build)
+	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false}) {
+		t.Fatalf("while the first run planned Began was %v, want false for all three", began)
+	}
+
+	log, err := runtime.OpenRecords(state).Log(id)
+
+	want := []string{"step a: skipped", "step b: started", "step b: failed"}
+	if err != nil || !slices.Equal(outcomes(log), want) {
+		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
+	}
+
+	_, _, err = operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false}) {
+		t.Fatalf("the resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
 	}
 }
 

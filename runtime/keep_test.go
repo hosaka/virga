@@ -1,11 +1,14 @@
 package runtime_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -70,5 +73,40 @@ func TestFileKeeper(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Save of the cluster %q succeeded, want it refused as more than a directory's name", name)
 		}
+	}
+}
+
+func TestKeepNilRemoves(t *testing.T) {
+	k := runtime.FileKeeper(t.TempDir())
+	target := lab()
+	target.ID = "env:lab:1"
+	target.Keeper = k
+
+	var before map[string]json.RawMessage
+
+	_, _, err := operate(t, target, newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "keep", Do: func(_ context.Context, a *plan.Action) error {
+			return a.Keep("m", struct{ N int }{1})
+		}})
+		p.Step(plan.Step{Name: "remove", Do: func(ctx context.Context, a *plan.Action) error {
+			var err error
+
+			before, err = k.Load(ctx, target.ID)
+			if err != nil {
+				return err
+			}
+
+			return a.Keep("m", nil)
+		}})
+	})
+	if err != nil || string(before["m"]) != `{"N":1}` {
+		t.Fatalf("Operate() = %v and before the removal m kept %s, want nil and {\"N\":1}", err, before["m"])
+	}
+
+	docs, err := k.Load(t.Context(), target.ID)
+
+	_, kept := docs["m"]
+	if err != nil || kept {
+		t.Fatalf("after keeping nil Load() = %s, %v, want nothing for m", docs, err)
 	}
 }

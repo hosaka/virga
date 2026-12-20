@@ -37,6 +37,7 @@ type operation struct {
 	q      Request
 	rec    *Record         // a resume's from the start, a first run's once it begins
 	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
+	began  []string        // the steps the record's log has started in an earlier run
 	p      *plan.Plan
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
@@ -68,6 +69,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return err
 	}
 
+	o.p.SetBegan(o.began)
 	q.Intent.Plan(o.p, cmp.Or(recorded, c))
 
 	err = o.p.Validate()
@@ -112,7 +114,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	return o.end(o.walk(ctx))
 }
 
-// loadRecord loads the record a resume goes on with and the steps its log has done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
+// loadRecord loads the record a resume goes on with and the steps its log has started and done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
 func (o *operation) loadRecord() (*model.Cluster, error) {
 	id := o.q.Resume
 	if id == "" {
@@ -147,7 +149,7 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 
-	o.rec, o.ran = &rec, doneSteps(log)
+	o.rec, o.ran, o.began = &rec, doneSteps(log), startedSteps(log)
 
 	return recorded, nil
 }
@@ -179,6 +181,19 @@ func doneSteps(log []Outcome) map[string]bool {
 	}
 
 	return done
+}
+
+// startedSteps are the names of the steps log has as started, in the order they started.
+func startedSteps(log []Outcome) []string {
+	var started []string
+
+	for _, out := range log {
+		if out.Kind == "step" && out.Outcome == "started" {
+			started = append(started, out.Name)
+		}
+	}
+
+	return started
 }
 
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
@@ -434,7 +449,7 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	return o.logged(err, outcome("wait", e.Wait.Name, err))
 }
 
-// step runs s's Do unless it is done already, then decides from Do's error and Done whether it took effect.
+// step logs that s started and runs its Do unless it is done already, then decides from Do's error and Done whether it took effect.
 func (o *operation) step(ctx context.Context, s *plan.Step) error {
 	if s.Done == nil && o.ran[s.Name] {
 		return o.skipped(s)
@@ -451,7 +466,12 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 		}
 	}
 
-	err := s.Do(ctx, o.r.action(ctx, "step", s.Name))
+	err := o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "started"})
+	if err != nil {
+		return o.ended(s, err)
+	}
+
+	err = s.Do(ctx, o.r.action(ctx, "step", s.Name))
 	o.newest = nil
 
 	if s.Done == nil || plan.IsFinal(err) {

@@ -175,13 +175,13 @@ func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
 	}
 }
 
-// keep replaces what the module owner keeps about the run's cluster with doc. Every error is final, since no observation undoes a document that wasn't saved.
+// keep replaces what the module owner keeps about the run's cluster with doc, and a nil doc removes it. Every error is final, since no observation undoes a document that wasn't saved.
 func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	if r.target.Keeper == nil {
 		return plan.Final(fmt.Errorf("module %s can't keep its document, %s keeps nothing", owner, r.target.Name))
 	}
 
-	data, err := json.Marshal(doc)
+	data, err := document(doc)
 	if err != nil {
 		return plan.Final(fmt.Errorf("the document of module %s: %w", owner, err))
 	}
@@ -192,6 +192,15 @@ func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	}
 
 	return nil
+}
+
+// document is doc as JSON, nil for a nil doc.
+func document(doc any) (json.RawMessage, error) {
+	if doc == nil {
+		return nil, nil
+	}
+
+	return json.Marshal(doc)
 }
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.
