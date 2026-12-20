@@ -19,12 +19,16 @@ type Module struct {
 	After []string // its Reads
 	Log   *Log
 	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
+	Infra []cluster.Instance                             // what it names as infrastructure
 }
 
 var (
-	_ module.Module        = Module{}
-	_ cluster.Bootstrapper = Module{}
-	_ cluster.Joiner       = Module{}
+	_ module.Module          = Module{}
+	_ cluster.Bootstrapper   = Module{}
+	_ cluster.Joiner         = Module{}
+	_ cluster.PowerOffer     = Module{}
+	_ cluster.PowerOner      = Module{}
+	_ cluster.Infrastructure = Module{}
 )
 
 // Name is its Label.
@@ -65,6 +69,21 @@ func (m Module) BeforeJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
 // AfterJoin adds the moment after <node>.
 func (m Module) AfterJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
 	m.moment(p, "after "+a.Node)
+}
+
+// AppsStopped adds the moment apps stopped.
+func (m Module) AppsStopped(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOffArgs) {
+	m.moment(p, "apps stopped")
+}
+
+// InfrastructureRunning adds the moment infrastructure running.
+func (m Module) InfrastructureRunning(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOnArgs) {
+	m.moment(p, "infrastructure running")
+}
+
+// Infrastructure is its Infra.
+func (m Module) Infrastructure(*model.Cluster) []cluster.Instance {
+	return m.Infra
 }
 
 // moment adds a gate that logs and holds, a step without a Done that logs and calls OnDo, and a postcondition that holds, each "<label> <moment>".
