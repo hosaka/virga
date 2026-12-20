@@ -44,20 +44,27 @@ type Target struct {
 	Insecure          bool               // skips verification. Environments only.
 	ID                string             // an environment's "env:<name>:<id>", "" for a real cluster
 	Keeper            Keeper             // nil keeps nothing
-	Earlier           *model.Cluster     // the run's last whole observation, the last with a server once one has none, or an operation's recorded model. nil before any.
+	Earlier           *model.Cluster     // the run's last whole observation that isn't Dark, or an operation's recorded model. nil before any.
 
 	// Wrap is the run's request log. nil leaves transports alone.
 	Wrap func(http.RoundTripper) http.RoundTripper
+
+	dark *model.Cluster // the last core made from Earlier as no answer came back from any entry
 }
 
-// Identity names the cluster in records and kept state. A real cluster gone dark keeps the name its earlier model gives it.
+// Dark reports whether c is the core of a real cluster from none of whose entries an answer came back, its nodes taken from Earlier.
+func (t *Target) Dark(c *model.Cluster) bool {
+	return c != nil && c == t.dark
+}
+
+// Identity names the cluster in records and kept state. A Dark one keeps the name of the earlier model.
 func (t *Target) Identity(c *model.Cluster) string {
 	switch {
 	case t.ID != "":
 		return t.ID
 	case c.Server != nil:
 		return c.Server.Fingerprint
-	case t.Earlier != nil && t.Earlier.Server != nil:
+	case t.Dark(c) && t.Earlier != nil && t.Earlier.Server != nil:
 		return t.Earlier.Server.Fingerprint
 	default:
 		return "remote:" + t.Name

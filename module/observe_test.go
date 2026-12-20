@@ -245,8 +245,7 @@ func TestIdentity(t *testing.T) {
 		{module.Target{Name: "lab", ID: "env:lab:1a2b"}, model.New(), "env:lab:1a2b"},
 		{module.Target{Name: "home"}, formed, "f00d"},
 		{module.Target{Name: "home"}, model.New(), "remote:home"},
-		{module.Target{Name: "home", Earlier: formed}, model.New(), "f00d"},
-		{module.Target{Name: "home", Earlier: model.New()}, model.New(), "remote:home"},
+		{module.Target{Name: "home", Earlier: formed}, model.New(), "remote:home"},
 	}
 
 	for _, tc := range cases {
@@ -430,7 +429,10 @@ func TestCoreObserverRealCluster(t *testing.T) {
 	}
 }
 
-func TestObserveARealClusterThatWentDown(t *testing.T) {
+// formedOfTwo is two fakes that answer as the online members of one cluster.
+func formedOfTwo(t *testing.T) []*fake.Node {
+	t.Helper()
+
 	nodes := fake.NewCluster(t, 2)
 	members := []api.ClusterMember{
 		member("node-1", nodes[0], "Online", "Fully operational", "database-leader"),
@@ -438,10 +440,18 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 	}
 
 	for i, n := range nodes {
-		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true, n.Addr()))
+		s := server(fmt.Sprintf("node-%d", i+1), true, n.Addr())
+		s.Environment.CertificateFingerprint = fingerprint(t, n.Certificate())
+
+		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
 	}
 
+	return nodes
+}
+
+func TestObserveARealClusterThatWentDown(t *testing.T) {
+	nodes := formedOfTwo(t)
 	target := realTarget(t, nodes...)
 
 	c, err := module.Observe(t.Context(), target, nil)
@@ -459,13 +469,68 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 		n.Stop()
 	}
 
+	// One refuses the connection and one accepts it and never answers.
+	shorten(t, 200*time.Millisecond)
+	target.Entries = append(target.Entries[:1], "https://"+fake.Stalled(t))
+
 	down, err := module.Observe(t.Context(), target, nil)
 	if err != nil {
-		t.Fatalf("with both stopped Observe() = %v, want the earlier model's nodes", err)
+		t.Fatalf("with no answer from either Observe() = %v, want the earlier model's nodes", err)
 	}
 
 	if down.Server != nil || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
-		t.Fatalf("with both stopped the core is server %v, members %v and nodes %v, want no server, no members and the nodes %v", down.Server, down.Members, down.Nodes, c.Nodes)
+		t.Fatalf("with no answer from either the core is server %v, members %v and nodes %v, want no server, no members and the nodes %v", down.Server, down.Members, down.Nodes, c.Nodes)
+	}
+
+	if !target.Dark(down) || target.Dark(c) || target.Identity(down) != c.Server.Fingerprint {
+		t.Fatalf("Dark() of the core is %t and of the earlier %t, and Identity() is %q, want true, false and the earlier fingerprint %s", target.Dark(down), target.Dark(c), target.Identity(down), c.Server.Fingerprint)
+	}
+
+	// A deadline of the caller's that cuts the observation short isn't the cluster's silence.
+	shorten(t, time.Minute)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	_, err = module.Observe(ctx, target, nil)
+	if err == nil {
+		t.Fatalf("Observe() cut short by its context = nil, want an error")
+	}
+}
+
+func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
+	nodes := formedOfTwo(t)
+	target := realTarget(t, nodes...)
+
+	earlier, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	nodes[1].Stop()
+	other := fake.NewNode(t)
+
+	cases := []struct {
+		name   string
+		answer func(target *module.Target)
+	}{
+		{"a members read that fails", func(*module.Target) {
+			nodes[0].HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+		}},
+		{"another certificate than the pinned one", func(target *module.Target) {
+			target.ServerCertificate = other.Certificate()
+		}},
+	}
+
+	for _, tc := range cases {
+		target := realTarget(t, nodes...)
+		target.Earlier = earlier
+		tc.answer(target)
+
+		_, err := module.Observe(t.Context(), target, nil)
+		if err == nil || !strings.Contains(err.Error(), "home") {
+			t.Fatalf("%s: Observe() = %v, want an error naming the remote home", tc.name, err)
+		}
 	}
 }
 
