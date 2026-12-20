@@ -28,6 +28,7 @@ type Manifest struct {
 	Key      string                     `json:"key"`
 	Below    string                     `json:"below,omitempty"` // "" for empty
 	BelowKey string                     `json:"below_key,omitempty"`
+	Release  string                     `json:"release,omitempty"` // the release it was built on, "" for empty
 	Inputs   []Input                    `json:"inputs"`
 	Kept     map[string]json.RawMessage `json:"kept,omitempty"`
 	Taken    time.Time                  `json:"taken"`
@@ -62,7 +63,7 @@ var packageOf = func(m module.Module) string {
 	return t.PkgPath()
 }
 
-// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
+// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
 	chain := l.Chain()
 	manifests := make([]Manifest, len(chain))
@@ -78,7 +79,7 @@ func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, e
 
 		manifests[i] = Manifest{Layer: c.Name(), Inputs: inputs}
 		if i > 0 {
-			manifests[i].Below = chain[i-1].Name()
+			manifests[i].Below, manifests[i].Release = chain[i-1].Name(), d.Release
 		}
 
 		codes[i], err = code.Code(roots)
@@ -196,9 +197,9 @@ func builds(m module.Module, d op.Definition) bool {
 	return owns || d.TakesPart(m)
 }
 
-// Named is the manifest of a named layer on below: its key is of its name and below's key.
+// Named is the manifest of a named layer on below: its key is of its name and below's key, and its release is below's.
 func Named(name string, below Manifest) Manifest {
-	return Manifest{Layer: name, Key: key(name, below.Key, nil), Below: below.Layer, BelowKey: below.Key, Inputs: []Input{}}
+	return Manifest{Layer: name, Key: key(name, below.Key, nil), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: []Input{}}
 }
 
 // Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input.

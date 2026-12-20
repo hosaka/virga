@@ -81,12 +81,12 @@ func TestWantedChain(t *testing.T) {
 	manifests := wanted(t, l, data(), modules, fakeCoder{})
 
 	want := []struct {
-		layer, below string
-		inputs       []string
+		layer, below, release string
+		inputs                []string
 	}{
-		{"empty", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
-		{"installed", "empty", []string{"the release", "package hosaka.cc/virga/install"}},
-		{"clustered", "installed", []string{
+		{"empty", "", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
+		{"installed", "empty", "202612010000", []string{"the release", "package hosaka.cc/virga/install"}},
+		{"clustered", "installed", "202612010000", []string{
 			"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m",
 		}},
 	}
@@ -98,8 +98,9 @@ func TestWantedChain(t *testing.T) {
 	belowKey := ""
 	for i, m := range manifests {
 		w := want[i]
-		if m.Layer != w.layer || m.Below != w.below || m.BelowKey != belowKey || m.Key == "" || !slices.Equal(names(m), w.inputs) {
-			t.Errorf("manifest %d = %s on %s %q, key %q, inputs %q, want %s on %s %q, a key, inputs %q", i, m.Layer, m.Below, m.BelowKey, m.Key, names(m), w.layer, w.below, belowKey, w.inputs)
+		if m.Layer != w.layer || m.Below != w.below || m.BelowKey != belowKey || m.Key == "" || m.Release != w.release || !slices.Equal(names(m), w.inputs) {
+			t.Errorf("manifest %d = %s on %s %q, key %q, release %q, inputs %q, want %s on %s %q, a key, release %q, inputs %q",
+				i, m.Layer, m.Below, m.BelowKey, m.Key, m.Release, names(m), w.layer, w.below, belowKey, w.release, w.inputs)
 		}
 
 		belowKey = m.Key
@@ -211,9 +212,9 @@ func TestWantedWithUnknownCode(t *testing.T) {
 }
 
 func TestNamed(t *testing.T) {
-	m := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c1"})
-	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" {
-		t.Errorf("Named(broken, clustered c1) = %s on %s %s, key %q, want broken on clustered c1 with a key", m.Layer, m.Below, m.BelowKey, m.Key)
+	m := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"})
+	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {
+		t.Errorf("Named(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
 	}
 
 	other := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c2"})
