@@ -87,13 +87,25 @@ func Check(layers []Layer, modules []module.Module) error {
 	return nil
 }
 
+// CheckName refuses a name no layer can have, one that isn't lower-case letters, digits and hyphens starting with a letter.
+func CheckName(name string) error {
+	if !validName.MatchString(name) {
+		return fmt.Errorf("layer %q: a layer's name is lower-case letters, digits and hyphens, starting with a letter", name)
+	}
+
+	return nil
+}
+
 // check refuses l when it can't be one of layers.
 func (l Layer) check(layers []Layer, modules []module.Module) error {
+	err := CheckName(l.Name())
+	if err != nil {
+		return err
+	}
+
 	_, engine := Find(nil, l.Name())
 
 	switch {
-	case !validName.MatchString(l.Name()):
-		return fmt.Errorf("layer %q: a layer's name is lower-case letters, digits and hyphens, starting with a letter", l.Name())
 	case engine:
 		return fmt.Errorf("layer %s: the engine has a layer of that name", l.Name())
 	case len(l.d.intents) == 0:
