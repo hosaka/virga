@@ -123,7 +123,12 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 
 	if !reuseStale {
 		text := fmt.Sprintf("layer %s is stale: %s. Restore it anyway with --reuse-stale", name, strings.Join(changed, ", "))
-		if known {
+
+		// A rebuild can't key the layer either.
+		switch {
+		case j.unknown != nil:
+			text += ", or run it from its source tree"
+		case known:
 			text += ", or build it again with virga env rebuild " + name
 		}
 
@@ -304,7 +309,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	if codeErr != nil {
 		// No key matches, so only a stale snapshot that is reused gets there.
 		if rt.restore == nil {
-			return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree, or restore a snapshot with --reuse-stale", ErrRefused, codeErr)
+			return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, codeErr)
 		}
 
 		rt.stale = []string{codeErr.Error()}
