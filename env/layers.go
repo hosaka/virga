@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/topology"
 )
 
 const (
@@ -207,6 +208,23 @@ func (e *Env) SetRelease(version string) error {
 	}
 
 	e.Release = version
+
+	return nil
+}
+
+// SetTopology replaces the topology the environment keeps, user.virga.topology.
+func (e *Env) SetTopology(top *topology.Topology) error {
+	data, err := top.YAML()
+	if err != nil {
+		return err
+	}
+
+	err = e.Project.SetKeys(map[string]string{keyTopology: string(data)})
+	if err != nil {
+		return err
+	}
+
+	e.Topology = top
 
 	return nil
 }
