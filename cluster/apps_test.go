@@ -23,20 +23,6 @@ func withInstances(c *model.Cluster, instances ...cluster.Instance) *model.Clust
 	return c
 }
 
-// infra is a module that names its instances as infrastructure.
-type infra struct {
-	hooked.Module
-
-	instances []cluster.Instance
-}
-
-var _ cluster.Infrastructure = infra{}
-
-// Infrastructure is its instances.
-func (m infra) Infrastructure(*model.Cluster) []cluster.Instance {
-	return m.instances
-}
-
 // refs are the instances as <project>/<name>.
 func refs(instances []cluster.Instance) []string {
 	var names []string
@@ -54,7 +40,7 @@ func TestApps(t *testing.T) {
 		cluster.Instance{Project: "default", Name: "a", Status: "Stopped"},
 	)
 
-	named := infra{Module: hooked.Module{Label: "i"}, instances: []cluster.Instance{{Project: "default", Name: "ctl"}}}
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "ctl"}}}
 
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, named})
 	requireNames(t, "apps", refs(cluster.Apps(p, c)), []string{"default/a", "infra/a"})

@@ -1,7 +1,6 @@
 package cluster_test
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/test/hooked"
 )
 
 // powerOffPlan is the plan of a power-off built from c, after an earlier run began the steps began.
@@ -326,30 +324,5 @@ func TestStopTheAppsDone(t *testing.T) {
 	err := done(withA("Error"))
 	if err != nil {
 		t.Fatalf("Done with node-1's power-off begun and a in Error: %v, want it to hold", err)
-	}
-}
-
-// stopper is a module that adds the step <label> apps stopped once the apps have stopped.
-type stopper struct {
-	hooked.Module
-}
-
-var _ cluster.PowerOffer = stopper{}
-
-// AppsStopped adds the step <label> apps stopped.
-func (m stopper) AppsStopped(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOffArgs) {
-	p.Step(plan.Step{Name: m.Label + " apps stopped", Do: func(context.Context, *plan.Action) error { return nil }})
-}
-
-func TestPowerOffHook(t *testing.T) {
-	s := stopper{hooked.Module{Label: "s"}}
-
-	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, s})
-	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
-
-	requireInOrder(t, "entries", entryNames(p), "stop the apps of priority 0", "s apps stopped", "power off node-1")
-
-	if !cluster.PowerOff.TakesPart(s) || cluster.PowerOff.TakesPart(incusos.Module{}) {
-		t.Fatalf("poweroff takes part: stopper %t, incusos %t, want stopper alone", cluster.PowerOff.TakesPart(s), cluster.PowerOff.TakesPart(incusos.Module{}))
 	}
 }

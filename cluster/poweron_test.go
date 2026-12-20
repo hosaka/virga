@@ -185,7 +185,7 @@ func TestPowerOnLeavesInfrastructure(t *testing.T) {
 	s := cluster.From(c)
 	s.Kept.Stopped = append(s.Kept.Stopped, entry("ctl", t0))
 
-	named := infra{Module: hooked.Module{Label: "i"}, instances: []cluster.Instance{{Project: "default", Name: "ctl"}}}
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "ctl"}}}
 	p := powerOnPlan(c, cluster.PowerOnArgs{}, named)
 
 	if strings.Contains(planText(p), "default/ctl") {

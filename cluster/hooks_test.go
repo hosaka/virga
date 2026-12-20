@@ -73,8 +73,33 @@ func TestHooksRunInModuleOrder(t *testing.T) {
 	requireNames(t, "lines the gates logged", log.Lines(), logged)
 }
 
+func TestPowerHooks(t *testing.T) {
+	log := &hooked.Log{}
+
+	modules, err := module.Order([]module.Module{
+		incusos.Module{},
+		cluster.Module{},
+		hooked.Module{Label: "b", After: []string{"a"}, Log: log},
+		hooked.Module{Label: "a", Log: log},
+	})
+	if err != nil {
+		t.Fatalf("Order: %v", err)
+	}
+
+	p := plan.New(modules)
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
+	requireInOrder(t, "entries", entryNames(p), "stop the apps of priority 0", "a apps stopped", "b apps stopped", "power off node-1")
+
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("a", ""))
+	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0)}}
+
+	p = plan.New(modules)
+	cluster.PowerOn.With(cluster.PowerOnArgs{}).Plan(p, c)
+	requireInOrder(t, "entries", entryNames(p), "every infrastructure instance is running", "a infrastructure running", "b infrastructure running", "start the apps of priority 0")
+}
+
 func TestTakesPart(t *testing.T) {
-	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join} {
+	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join, cluster.PowerOff, cluster.PowerOn} {
 		if !d.TakesPart(hooked.Module{Label: "a"}) || d.TakesPart(incusos.Module{}) {
 			t.Fatalf("%s takes part: hooked %t, incusos %t, want hooked alone", d.Name(), d.TakesPart(hooked.Module{Label: "a"}), d.TakesPart(incusos.Module{}))
 		}
