@@ -155,6 +155,13 @@ func entry(name string, lastUsed time.Time) cluster.StoppedApp {
 	return cluster.StoppedApp{Project: "default", Name: name, LastUsed: lastUsed}
 }
 
+// withPriority is e with the boot.autostart.priority priority.
+func withPriority(e cluster.StoppedApp, priority string) cluster.StoppedApp {
+	e.AutostartPriority = priority
+
+	return e
+}
+
 // noted is the list the step note the running apps keeps for a plan built from c, and what it says.
 func noted(t *testing.T, c *model.Cluster) ([]cluster.StoppedApp, []string) {
 	t.Helper()
@@ -177,10 +184,11 @@ func noted(t *testing.T, c *model.Cluster) ([]cluster.StoppedApp, []string) {
 func TestNoteTheRunningApps(t *testing.T) {
 	c := poweredOn()
 	cluster.From(c).Instances[1].LastUsed = t0.Add(time.Minute)
+	cluster.From(c).Instances[1].AutostartPriority = "7"
 
 	list, said := noted(t, c)
 
-	want := []cluster.StoppedApp{entry("a", t0), entry("b", t0.Add(time.Minute)), entry("c", t0)}
+	want := []cluster.StoppedApp{entry("a", t0), withPriority(entry("b", t0.Add(time.Minute)), "7"), entry("c", t0)}
 	if !reflect.DeepEqual(list, want) || len(said) != 1 || !strings.Contains(said[0], "3") {
 		t.Fatalf("the step kept %+v and said %q, want %+v and one line with 3", list, said, want)
 	}
@@ -200,6 +208,7 @@ func TestNoteTheRunningApps(t *testing.T) {
 
 		y, zed := app("y", "Stopped", ""), app("z", "Stopped", "")
 		y.LastUsed, zed.LastUsed = t2, t1
+		zed.AutostartPriority = "2"
 
 		withInstances(c, y, zed)
 		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("gone", t1), entry("y", t1), entry("z", z)}}
@@ -209,7 +218,7 @@ func TestNoteTheRunningApps(t *testing.T) {
 
 	list, said = noted(t, earlier(t1))
 
-	want = []cluster.StoppedApp{entry("a", t3), entry("b", t0), entry("c", t0), entry("z", t1)}
+	want = []cluster.StoppedApp{entry("a", t3), entry("b", t0), entry("c", t0), withPriority(entry("z", t1), "2")}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("with an earlier list the step kept %+v, want %+v", list, want)
 	}

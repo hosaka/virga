@@ -349,7 +349,7 @@ func TestDiagnoseNamesTheMember(t *testing.T) {
 }
 
 func TestObserveReadsWhatItKept(t *testing.T) {
-	kept := json.RawMessage(`{"stopped":[{"project":"default","name":"a","last_used":"2026-10-24T08:00:00Z"}]}`)
+	kept := json.RawMessage(`{"stopped":[{"project":"default","name":"a","last_used":"2026-10-24T08:00:00Z","autostart_priority":"5"}]}`)
 
 	part, err := cluster.Module{}.Observe(t.Context(), &module.Target{}, model.New(), kept)
 	if err != nil {
@@ -357,8 +357,8 @@ func TestObserveReadsWhatItKept(t *testing.T) {
 	}
 
 	k := part.(*cluster.State).Kept
-	if k == nil || len(k.Stopped) != 1 || k.Stopped[0].Name != "a" || !k.Stopped[0].LastUsed.Equal(time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)) {
-		t.Fatalf("the part keeps %+v, want default/a last used at 2026-10-24T08:00:00Z", k)
+	if k == nil || len(k.Stopped) != 1 || k.Stopped[0].Name != "a" || !k.Stopped[0].LastUsed.Equal(time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)) || k.Stopped[0].AutostartPriority != "5" {
+		t.Fatalf("the part keeps %+v, want default/a last used at 2026-10-24T08:00:00Z with the autostart priority 5", k)
 	}
 
 	part, err = cluster.Module{}.Observe(t.Context(), &module.Target{}, model.New(), nil)

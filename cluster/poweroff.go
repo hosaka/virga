@@ -155,13 +155,13 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 }
 
-// noted is the list a power-off keeps, by project and name: c's apps that run, and the entries of the list c's part has that still count. It also says how many of each, and how many of that list it dropped.
+// noted is the list a power-off keeps, by project and name: c's apps that run, and the entries of the list c's part has that still count, each with its app's boot.autostart.priority. It also says how many of each, and how many of that list it dropped.
 func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
 	all := apps(p, c)
 	list := []StoppedApp{}
 
 	for _, i := range running(all) {
-		list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed})
+		list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
 	}
 
 	runs := len(list)
@@ -178,6 +178,7 @@ func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
 
 		switch {
 		case e.counts(i):
+			e.AutostartPriority = i.AutostartPriority
 			list = append(list, e)
 		case i != nil && !i.stopped():
 			// The app runs, and the list has it as such.

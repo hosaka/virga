@@ -33,11 +33,12 @@ type Kept struct {
 	Stopped []StoppedApp `json:"stopped"`
 }
 
-// StoppedApp is an app a power-off stopped, with its LastUsed when the power-off noted it.
+// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it.
 type StoppedApp struct {
-	Project  string    `json:"project"`
-	Name     string    `json:"name"`
-	LastUsed time.Time `json:"last_used"`
+	Project           string    `json:"project"`
+	Name              string    `json:"name"`
+	LastUsed          time.Time `json:"last_used"`
+	AutostartPriority string    `json:"autostart_priority,omitempty"`
 }
 
 // Node is whether a node answers at its address and says it's clustered.
