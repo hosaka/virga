@@ -245,6 +245,8 @@ func TestIdentity(t *testing.T) {
 		{module.Target{Name: "lab", ID: "env:lab:1a2b"}, model.New(), "env:lab:1a2b"},
 		{module.Target{Name: "home"}, formed, "f00d"},
 		{module.Target{Name: "home"}, model.New(), "remote:home"},
+		{module.Target{Name: "home", Earlier: formed}, model.New(), "f00d"},
+		{module.Target{Name: "home", Earlier: model.New()}, model.New(), "remote:home"},
 	}
 
 	for _, tc := range cases {
