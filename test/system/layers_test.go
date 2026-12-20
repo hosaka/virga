@@ -36,8 +36,8 @@ type layersTest struct {
 	name     string
 	setup    virga.Setup
 	source   string            // the copy of the repository the keys are hashed from
-	previous string            // the release create pins, the second newest on stable or the only one
-	newest   string            // the release rebuild moves to, "" with one stable release upstream
+	previous string            // the release create pins, the second newest stable that boots here or the only one
+	newest   string            // the release rebuild moves to, "" when one stable release boots here
 	env      *env.Env          // as create left it
 	keys     map[string]string // each layer's key after create
 	state    []byte            // cluster/state.go of the copy before stale edits it
@@ -527,20 +527,15 @@ func appendLine(t *testing.T, path, line string) {
 	}
 }
 
-// stableReleases are the second newest and the newest release on stable, or the newest and "" when upstream lists one.
+// stableReleases are the second newest and the newest stable release that boot here, or the newest and "" when only one does.
 func stableReleases(t *testing.T) (string, string) {
 	t.Helper()
 
-	idx, err := store().Fetch(t.Context())
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-
-	stable := idx.Stable()
+	stable := bootingStable(t)
 
 	switch len(stable) {
 	case 0:
-		t.Fatal("upstream lists no stable release")
+		t.Fatal("upstream lists no stable release that boots here")
 	case 1:
 		return stable[0], ""
 	}
