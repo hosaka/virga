@@ -1,0 +1,116 @@
+// Package hooked is a test-only module that takes part in every hook and records the order it is called in.
+package hooked
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+)
+
+// Module is a module with an empty part and no checks that adds a gate, a step and a postcondition at each moment of every hook.
+type Module struct {
+	Label string   // its name
+	After []string // its Reads
+	Log   *Log
+	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
+}
+
+var (
+	_ module.Module        = Module{}
+	_ cluster.Bootstrapper = Module{}
+	_ cluster.Joiner       = Module{}
+)
+
+// Name is its Label.
+func (m Module) Name() string {
+	return m.Label
+}
+
+// Reads is its After.
+func (m Module) Reads() []string {
+	return m.After
+}
+
+// Observe is an empty part.
+func (Module) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+	return struct{}{}, nil
+}
+
+// DecodePart is an empty part, whatever was recorded.
+func (Module) DecodePart([]byte) (any, error) {
+	return struct{}{}, nil
+}
+
+// Checks are none.
+func (Module) Checks() []model.NamedCheck {
+	return nil
+}
+
+// ClusterFormed adds the moment formed.
+func (m Module) ClusterFormed(p *plan.Plan, _ *model.Cluster, _ cluster.BootstrapArgs) {
+	m.moment(p, "formed")
+}
+
+// BeforeJoin adds the moment before <node>.
+func (m Module) BeforeJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
+	m.moment(p, "before "+a.Node)
+}
+
+// AfterJoin adds the moment after <node>.
+func (m Module) AfterJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
+	m.moment(p, "after "+a.Node)
+}
+
+// moment adds a gate that logs and holds, a step without a Done that logs and calls OnDo, and a postcondition that holds, each "<label> <moment>".
+func (m Module) moment(p *plan.Plan, moment string) {
+	name := m.Label + " " + moment
+
+	p.Gate(name, func(*model.Cluster) error {
+		m.Log.add(m.Label + " gate " + moment)
+
+		return nil
+	})
+
+	p.Step(plan.Step{
+		Name: name,
+		Say:  "do what module " + m.Label + " does at " + moment,
+		Do: func(ctx context.Context, _ *plan.Action) error {
+			m.Log.add(m.Label + " do " + moment)
+
+			if m.OnDo == nil {
+				return nil
+			}
+
+			return m.OnDo(ctx, moment)
+		},
+	})
+
+	p.Post(name, func(*model.Cluster) error { return nil })
+}
+
+// Log is what the modules sharing it did, in order: "<label> gate <moment>", "<label> do <moment>".
+type Log struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+// Lines are the lines logged so far.
+func (l *Log) Lines() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.lines)
+}
+
+func (l *Log) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.lines = append(l.lines, line)
+}

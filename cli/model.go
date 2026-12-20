@@ -48,7 +48,7 @@ Exit codes:
 
 // record observes the cluster once and writes the model's document to the file, indented.
 func (a *app) record(cmd *cobra.Command, args []string) error {
-	r, target, err := a.start(cmd)
+	r, target, _, err := a.start(cmd)
 	if err != nil {
 		return err
 	}

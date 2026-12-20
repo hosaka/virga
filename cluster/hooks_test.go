@@ -1,0 +1,82 @@
+package cluster_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
+)
+
+// requireInOrder fails the test unless names has every one of want, in that order.
+func requireInOrder(t *testing.T, what string, names []string, want ...string) {
+	t.Helper()
+
+	last := -1
+
+	for _, name := range want {
+		i := slices.Index(names, name)
+		if i <= last {
+			t.Fatalf("the %s are %q, want %q in that order", what, names, want)
+		}
+
+		last = i
+	}
+}
+
+func TestHooksRunInModuleOrder(t *testing.T) {
+	log := &hooked.Log{}
+
+	modules, err := module.Order([]module.Module{
+		incusos.Module{},
+		cluster.Module{},
+		hooked.Module{Label: "b", After: []string{"a"}, Log: log},
+		hooked.Module{Label: "a", Log: log},
+	})
+	if err != nil {
+		t.Fatalf("Order: %v", err)
+	}
+
+	p := plan.New(modules)
+	c := nodes(2)
+	cluster.Bootstrap.With(cluster.BootstrapArgs{}).Plan(p, c)
+
+	entries := entryNames(p)
+	requireInOrder(t, "entries", entries, "create pool data", "a formed", "b formed", "clear node-2's certificate",
+		"a before node-2", "b before node-2", "create pool data on node-2")
+	requireInOrder(t, "entries", entries, "node-2 is online with its pools", "a after node-2", "b after node-2")
+
+	for _, checks := range [][]model.NamedCheck{p.Gates(), p.Posts()} {
+		names := namesOf(checks)
+		for _, moment := range []string{"formed", "before node-2", "after node-2"} {
+			requireInOrder(t, "gates and postconditions", names, "a "+moment, "b "+moment)
+		}
+	}
+
+	requireHold(t, p.Gates(), c)
+
+	var logged []string
+
+	for _, name := range namesOf(p.Gates()) {
+		label, moment, _ := strings.Cut(name, " ")
+		if label == "a" || label == "b" {
+			logged = append(logged, label+" gate "+moment)
+		}
+	}
+
+	requireNames(t, "lines the gates logged", log.Lines(), logged)
+}
+
+func TestTakesPart(t *testing.T) {
+	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join} {
+		if !d.TakesPart(hooked.Module{Label: "a"}) || d.TakesPart(incusos.Module{}) {
+			t.Fatalf("%s takes part: hooked %t, incusos %t, want hooked alone", d.Name(), d.TakesPart(hooked.Module{Label: "a"}), d.TakesPart(incusos.Module{}))
+		}
+	}
+}

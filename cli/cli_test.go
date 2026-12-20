@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
@@ -87,6 +89,11 @@ func lab(t *testing.T) []*fake.Node {
 	nodes := fake.NewCluster(t, 3)
 	cert := clientConfig(t, "remotes:\n  lab:\n    addr: "+nodes[0].URL()+"\n", map[string]string{"lab": nodes[0].Certificate()})
 
+	fingerprint, err := incustls.CertFingerprintStr(nodes[0].Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
 	members := []api.ClusterMember{
 		{ServerName: "node-1", URL: nodes[0].URL(), Status: "Online", Message: "Fully operational"},
 		{ServerName: "node-2", URL: nodes[1].URL(), Status: "Online", Message: "Fully operational"},
@@ -104,9 +111,11 @@ func lab(t *testing.T) []*fake.Node {
 		s.Environment.ServerClustered = true
 		s.Environment.ServerName = fmt.Sprintf("node-%d", i+1)
 		s.Environment.ServerVersion = "7.8"
+		s.Environment.CertificateFingerprint = fingerprint
 
 		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
+		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{{Name: "web", Project: "default", Type: "container", Location: "node-1", Status: "Running"}})
 		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
 		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
@@ -142,9 +151,16 @@ func lab(t *testing.T) []*fake.Node {
 func run(t *testing.T, modules []module.Module, args ...string) (int, string, string) {
 	t.Helper()
 
+	return runWith(t, cli.Config{Modules: modules, Topology: topology.Reference()}, args...)
+}
+
+// runWith runs the command line args with c, and returns its exit code, stdout and stderr.
+func runWith(t *testing.T, c cli.Config, args ...string) (int, string, string) {
+	t.Helper()
+
 	var stdout, stderr bytes.Buffer
 
-	code := cli.Run(t.Context(), cli.Config{Modules: modules, Topology: topology.Reference()}, args, &stdout, &stderr)
+	code := cli.Run(t.Context(), c, args, &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
@@ -309,7 +325,7 @@ func (readsCluster) Reads() []string {
 	return []string{"cluster"}
 }
 
-func (readsCluster) Observe(context.Context, *module.Target, *model.Cluster) (any, error) {
+func (readsCluster) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
 	return nil, nil
 }
 
@@ -351,6 +367,17 @@ func TestHelpIsComplete(t *testing.T) {
 		{"release", "list"},
 		{"release", "fetch"},
 		{"release", "delete"},
+		{"cluster"},
+		{"cluster", "bootstrap"},
+		{"cluster", "healthy"},
+		{"cluster", "join"},
+		{"operation"},
+		{"operation", "list"},
+		{"operation", "show"},
+		{"operation", "log"},
+		{"operation", "resume"},
+		{"operation", "abandon"},
+		{"operation", "delete"},
 	}
 
 	for _, path := range paths {

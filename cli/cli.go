@@ -11,6 +11,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/module"
@@ -25,12 +26,16 @@ type Config struct {
 
 	// Topology is the topology Virga's environments are made from, its name --env's default.
 	Topology *topology.Topology
+
+	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
+	Confirm func(prompt string) (bool, error)
 }
 
 // app is one invocation: its modules, its flags and the run its command started.
 type app struct {
 	modules  []module.Module // in module order
 	topology *topology.Topology
+	confirm  func(prompt string) (bool, error)
 	stdout   io.Writer
 
 	cluster string
@@ -46,16 +51,32 @@ type refusal struct {
 	error
 }
 
+// usage is a usage error a command's own code found, which cobra's parsing couldn't.
+type usage struct {
+	error
+}
+
+// errDoesntHold is a check that doesn't hold, which its command printed on stdout already.
+var errDoesntHold = errors.New("the check doesn't hold")
+
 // Run runs one command and returns its exit code.
 func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int {
 	modules, err := module.Order(c.Modules)
+	if err == nil {
+		err = checkNouns(modules)
+	}
+
+	if err == nil {
+		err = c.Topology.CheckModules(names(modules))
+	}
+
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, confirm: c.Confirm, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -71,14 +92,20 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 0
 	}
 
+	var u usage
+
 	// Every error cobra returns before a command's own code runs is a usage error.
-	if !a.parsed {
-		_, _ = fmt.Fprintf(stderr, "Error: %v. %s --help shows its usage\n", err, cmd.CommandPath())
+	if !a.parsed || errors.As(err, &u) {
+		_, _ = fmt.Fprintf(stderr, "Error: %s. %s --help shows its usage\n", oneLine(err), cmd.CommandPath())
 
 		return 2
 	}
 
-	_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+	if errors.Is(err, errDoesntHold) {
+		return 1
+	}
+
+	_, _ = fmt.Fprintf(stderr, "Error: %s\n", oneLine(err))
 
 	if a.run != nil {
 		_, _ = fmt.Fprintf(stderr, "log: %s\n", filepath.Join(a.run.Dir, "log"))
@@ -93,11 +120,16 @@ func exitCode(err error) int {
 
 	switch {
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound):
+		errors.Is(err, env.ErrNotFound), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
 		return 2
 	default:
 		return 1
 	}
+}
+
+// oneLine is the error's text with its line breaks as commas, as a run prints an event.
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", ", ")
 }
 
 // refusedBeforeReading is exit code 2 of a command that reads a cluster, the end of its description.
@@ -131,30 +163,47 @@ Exit codes:
 	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")
 	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
 
-	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand())
+	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand())
+
+	for _, m := range a.modules {
+		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 {
+			root.AddCommand(a.moduleCommand(m))
+		}
+	}
 
 	return root
 }
 
+// targetFlags are the root's flags that name the cluster a command works on.
+var targetFlags = []string{"cluster", "env"}
+
 // takesNoTarget hides the root's --cluster and --env from the group's commands, and refuses them with why.
 func takesNoTarget(group *cobra.Command, why string) {
-	names := []string{"cluster", "env"}
-
 	// A group's persistent flag shadows the root's of the same name in the group's commands.
-	for _, name := range names {
-		group.PersistentFlags().String(name, "", "")
-		_ = group.PersistentFlags().MarkHidden(name)
-	}
+	hideTarget(group.PersistentFlags())
 
 	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		for _, name := range names {
-			if cmd.Flags().Changed(name) {
-				return fmt.Errorf("%s takes no --%s. %s", cmd.CommandPath(), name, why)
-			}
-		}
-
-		return nil
+		return refuseTarget(cmd.Flags(), cmd.CommandPath(), why)
 	}
+}
+
+// hideTarget adds --cluster and --env to flags, hidden, for refuseTarget.
+func hideTarget(flags *pflag.FlagSet) {
+	for _, name := range targetFlags {
+		flags.String(name, "", "")
+		_ = flags.MarkHidden(name)
+	}
+}
+
+// refuseTarget refuses --cluster and --env when they were set, with why.
+func refuseTarget(flags *pflag.FlagSet, command, why string) error {
+	for _, name := range targetFlags {
+		if flags.Changed(name) {
+			return fmt.Errorf("%s takes no --%s. %s", command, name, why)
+		}
+	}
+
+	return nil
 }
 
 // runs is fn as a command's RunE, noting that the command line parsed.
@@ -171,19 +220,64 @@ func help(cmd *cobra.Command, _ []string) error {
 	return cmd.Help()
 }
 
-// start starts a run on the cluster the flags name.
-func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, error) {
-	target, machine, err := a.target(cmd)
-	if err != nil {
-		return nil, nil, err
+// start starts a run on the cluster the flags name, and is its environment when it's one.
+func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, *env.Env, error) {
+	if !cmd.Flags().Changed("cluster") {
+		return a.startEnv(a.env)
 	}
 
-	r, err := a.startRun(target, machine)
-	if err != nil {
-		return nil, nil, err
+	if cmd.Flags().Changed("env") {
+		return nil, nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
 	}
 
-	return r, target, nil
+	return a.startRemote(a.cluster)
+}
+
+// startEnv starts a run on the environment name, whose diagnosis reads its machines, with the host's trace in the run's log.
+func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, error) {
+	h, err := substrate.Connect()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	e, err := env.Open(h, name)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	target := runtime.ForEnv(e)
+
+	r, err := a.startRun(target, func(node string) runtime.Machine { return e.Machine(node) })
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	err = trace(h, r)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return r, target, e, nil
+}
+
+// startRemote starts a run on the real cluster behind the Incus remote.
+func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env, error) {
+	conf, err := cliconfig.LoadConfig("")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	target, err := runtime.ForRemote(conf, remote)
+	if err != nil {
+		return nil, nil, nil, refusal{err}
+	}
+
+	r, err := a.startRun(target, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return r, target, nil, nil
 }
 
 // startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.
@@ -212,46 +306,19 @@ func (a *app) say(kind, text string) {
 	runtime.Say(a.stdout, a.format == formatJSON, kind, text)
 }
 
-// target is the real cluster behind --cluster's remote, or else --env's environment with the reader of its machines.
-func (a *app) target(cmd *cobra.Command) (*module.Target, func(node string) runtime.Machine, error) {
-	if !cmd.Flags().Changed("cluster") {
-		return a.envTarget()
-	}
-
-	if cmd.Flags().Changed("env") {
-		return nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
-	}
-
-	conf, err := cliconfig.LoadConfig("")
-	if err != nil {
-		return nil, nil, err
-	}
-
-	target, err := runtime.ForRemote(conf, a.cluster)
-	if err != nil {
-		return nil, nil, refusal{err}
-	}
-
-	return target, nil, nil
+// trace sends the requests, agent commands and console reads of the host to the run's log.
+func trace(h *substrate.Host, r *runtime.Run) error {
+	return h.SetTrace(substrate.Trace{Wrap: r.Transport, Note: r.Log})
 }
 
-// envTarget is the target of --env's environment on the virga remote, and the reader of its machines.
-func (a *app) envTarget() (*module.Target, func(node string) runtime.Machine, error) {
-	h, err := substrate.Connect()
-	if err != nil {
-		return nil, nil, err
+// names are the modules' names.
+func names(modules []module.Module) []string {
+	list := make([]string, 0, len(modules))
+	for _, m := range modules {
+		list = append(list, m.Name())
 	}
 
-	e, err := env.Open(h, a.env)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	machine := func(node string) runtime.Machine {
-		return e.Machine(node)
-	}
-
-	return runtime.ForEnv(e), machine, nil
+	return list
 }
 
 // argOr is the command's optional argument, fallback when it isn't given.

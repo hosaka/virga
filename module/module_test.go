@@ -2,6 +2,7 @@ package module_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,11 +13,11 @@ import (
 	"hosaka.cc/virga/module"
 )
 
-// testModule is a module whose observer is a function of the model, and whose part decodes to its name and the data.
+// testModule is a module whose observer is a function of the model and what it kept, and whose part decodes to its name and the data.
 type testModule struct {
 	name    string
 	reads   []string
-	observe func(c *model.Cluster) (any, error)
+	observe func(c *model.Cluster, kept json.RawMessage) (any, error)
 }
 
 func (m testModule) Name() string {
@@ -27,8 +28,8 @@ func (m testModule) Reads() []string {
 	return m.reads
 }
 
-func (m testModule) Observe(_ context.Context, _ *module.Target, c *model.Cluster) (any, error) {
-	return m.observe(c)
+func (m testModule) Observe(_ context.Context, _ *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
+	return m.observe(c, kept)
 }
 
 func (m testModule) DecodePart(data []byte) (any, error) {

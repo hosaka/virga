@@ -2,10 +2,9 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -38,7 +38,7 @@ func never(*model.Cluster) error {
 func TestWaitHolds(t *testing.T) {
 	r, out := start(t, runtime.Options{})
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestWaitHolds(t *testing.T) {
 func TestWaitPrintsChanges(t *testing.T) {
 	r, out := start(t, runtime.Options{})
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a", "b"), Deadline: time.Minute})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: reports("a", "a", "b"), Deadline: time.Minute})
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestWaitWontRecover(t *testing.T) {
 
 	check := func(*model.Cluster) error { return model.WontRecover(errors.New("StandAlone")) }
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: check, Deadline: time.Minute})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute})
 	if err == nil || !strings.Contains(err.Error(), "StandAlone") {
 		t.Fatalf("Wait() = %v, want an error with the reason StandAlone", err)
 	}
@@ -98,7 +98,7 @@ func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
 
 		begin := time.Now()
 
-		err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
+		err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
 		if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1 isn't ready yet") || time.Since(begin) > 2*time.Second {
 			t.Fatalf("Wait() on node-1 at %s = %v after %s, want ErrTimeout with the last report within 2s", address, err, time.Since(begin))
 		}
@@ -116,7 +116,7 @@ type cancellable struct {
 	testModule
 }
 
-func (cancellable) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+func (cancellable) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster, _ json.RawMessage) (any, error) {
 	<-ctx.Done()
 
 	return nil, ctx.Err()
@@ -150,7 +150,7 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 			Modules: []module.Module{cancellable{testModule{diagnosis: module.Diagnosis{Lines: []string{"sees nothing"}, Answered: true}}}},
 		})
 
-		err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
+		err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 300 * time.Millisecond})
 		if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "no observation finished within 300ms") {
 			t.Fatalf("Wait() on %v = %v, want ErrTimeout because no observation finished within 300ms", tc.nodes, err)
 		}
@@ -170,7 +170,7 @@ type slowModule struct {
 	took time.Duration
 }
 
-func (m slowModule) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster) (any, error) {
+func (m slowModule) Observe(ctx context.Context, _ *module.Target, _ *model.Cluster, _ json.RawMessage) (any, error) {
 	select {
 	case <-time.After(m.took):
 		return "isn't ready yet", nil
@@ -184,7 +184,7 @@ func TestWaitKeepsTheLastWholeReport(t *testing.T) {
 
 	check := func(c *model.Cluster) error { return fmt.Errorf("node-1 %s", c.Part("test")) }
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: check, Deadline: 250 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: 250 * time.Millisecond})
 	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1 isn't ready yet") {
 		t.Fatalf("Wait() = %v, want ErrTimeout with the report of the last whole observation", err)
 	}
@@ -211,13 +211,99 @@ func TestWaitHonoursCancel(t *testing.T) {
 
 	begin := time.Now()
 
-	err := r.Wait(ctx, runtime.Wait{Name: "w", Check: never, Deadline: time.Minute})
+	err := r.Wait(ctx, plan.Wait{Name: "w", Check: never, Deadline: time.Minute})
 	if !errors.Is(err, context.Canceled) || time.Since(begin) > 500*time.Millisecond {
 		t.Fatalf("Wait() = %v after %s, want context.Canceled within 500ms", err, time.Since(begin))
 	}
 
 	if strings.Contains(out.String(), "diagnosis") {
 		t.Fatalf("the output is\n%s\nwant no diagnosis", out)
+	}
+}
+
+// remedy is a remedy named unstick that counts its runs and returns err.
+func remedy(runs *int, err error) *plan.Step {
+	return &plan.Step{Name: "unstick", Do: func(context.Context, *plan.Action) error {
+		*runs++
+
+		return err
+	}}
+}
+
+func TestWaitRunsItsRemedy(t *testing.T) {
+	r, out := start(t, runtime.Options{})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	runs := 0
+	check := func(*model.Cluster) error {
+		if runs == 0 {
+			return errors.New("stuck")
+		}
+
+		return nil
+	}
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	if err != nil || runs != 1 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and once", err, runs)
+	}
+
+	want := []string{"wait w: waiting, stuck", "wait w: remedy unstick", "wait w: done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
+	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	runs := 0
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	if !errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "node-1 isn't ready yet") || runs != 1 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrStalled with the last report and the remedy run once", err, runs)
+	}
+
+	for _, want := range []string{"wait w: remedy unstick", "wait w: failed, remedy unstick changed nothing within 50ms", "diagnosis of"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("the output is\n%s\nwant %q in it", out, want)
+		}
+	}
+
+	// A remedy the cluster refused fails the wait at once with its error.
+	r, _ = start(t, runtime.Options{})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	runs = 0
+
+	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, plan.Final(errors.New("boom"))), Stall: 50 * time.Millisecond})
+	if err == nil || errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "boom") || runs != 1 {
+		t.Fatalf("Wait() with a refused remedy = %v with the remedy run %d times, want its error boom after one run", err, runs)
+	}
+}
+
+func TestWaitRestartsTheStall(t *testing.T) {
+	r, _ := start(t, runtime.Options{})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	begin := time.Now()
+	check := func(*model.Cluster) error {
+		switch took := time.Since(begin); {
+		case took < 100*time.Millisecond:
+			return errors.New("one")
+		case took < 200*time.Millisecond:
+			return errors.New("two")
+		default:
+			return nil
+		}
+	}
+
+	runs := 0
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 150 * time.Millisecond})
+	if err != nil || runs != 0 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and never", err, runs)
 	}
 }
 
@@ -252,7 +338,7 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	c := model.New()
 	c.Nodes["node-1"] = model.Node{Address: "10.171.4.11:8443"}
 
-	diagnose := func(answered, ready bool) (*machine, string, string) {
+	diagnose := func(answered, ready bool) (*machine, string) {
 		m := &machine{ready: ready, console: "boot line\nlast line\n"}
 
 		r, out := start(t, runtime.Options{
@@ -262,31 +348,26 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 
 		r.Diagnose(t.Context(), c)
 
-		log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
-		if err != nil {
-			t.Fatalf("the log: %v", err)
-		}
-
-		return m, out.String(), string(log)
+		return m, out.String()
 	}
 
-	m, out, _ := diagnose(false, false)
+	m, out := diagnose(false, false)
 	if !strings.Contains(out, "console:") || !strings.Contains(out, "last line") || len(m.commands) != 0 {
 		t.Fatalf("with the agent down the diagnosis is\n%s\nand ran %v, want the console and no command", out, m.commands)
 	}
 
-	m, out, log := diagnose(false, true)
+	m, out = diagnose(false, true)
 	for _, want := range []string{"incus-osd journal, through the agent:", "entry of incus-osd", "incus journal, through the agent:", "entry of incus", "console:"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("with the agent up the diagnosis is\n%s\nwant %q in it", out, want)
 		}
 	}
 
-	if !strings.Contains(log, "journalctl -b -u incus-osd -n 20 -o cat") || len(m.commands) != 2 {
-		t.Fatalf("with the agent up the diagnosis ran %v and the log is\n%s\nwant both journals and the commands in the log", m.commands, log)
+	if len(m.commands) != 2 || strings.Join(m.commands[0], " ") != "journalctl -b -u incus-osd -n 20 -o cat" {
+		t.Fatalf("with the agent up the diagnosis ran %v, want both journals", m.commands)
 	}
 
-	m, out, _ = diagnose(true, true)
+	m, out = diagnose(true, true)
 	if m.consoleReads != 0 || len(m.commands) != 0 || m.agentQuestions != 0 || !strings.Contains(out, "doesn't answer") {
 		t.Fatalf("with the node answering the diagnosis is\n%s\nand read the console %d times and ran %v, want only the module's lines", out, m.consoleReads, m.commands)
 	}

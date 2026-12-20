@@ -3,6 +3,7 @@ package incusos_test
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -81,7 +82,7 @@ func installedNode(t *testing.T, target *module.Target) *fake.Node {
 func observe(t *testing.T, target *module.Target, c *model.Cluster) *incusos.State {
 	t.Helper()
 
-	part, err := incusos.Module{}.Observe(t.Context(), target, c)
+	part, err := incusos.Module{}.Observe(t.Context(), target, c, nil)
 	if err != nil {
 		t.Fatalf("Observe: %v", err)
 	}
@@ -162,6 +163,29 @@ func TestObserveInstalledNode(t *testing.T) {
 	}
 }
 
+func TestObserveKeeps(t *testing.T) {
+	target := newTarget(t, true)
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: installedNode(t, target).Addr()}
+
+	part, err := incusos.Module{}.Observe(t.Context(), target, c, json.RawMessage(`{"pools":[{"node":"node-1","drive":"data","pool":"data"}]}`))
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	c.SetPart("incusos", part)
+
+	want := incusos.Kept{Pools: []incusos.KeptPool{{Node: "node-1", Drive: "data", Pool: "data"}}}
+	if !reflect.DeepEqual(incusos.From(c).Kept, want) {
+		t.Fatalf("the part keeps %+v, want %+v", incusos.From(c).Kept, want)
+	}
+
+	_, err = incusos.Module{}.Observe(t.Context(), target, c, json.RawMessage("{"))
+	if err == nil || !strings.Contains(err.Error(), "kept") {
+		t.Fatalf("Observe with a kept document that doesn't parse = %v, want an error about what incusos kept", err)
+	}
+}
+
 func TestObserveUnreadNode(t *testing.T) {
 	shorten(t, 200*time.Millisecond, time.Second)
 
@@ -231,6 +255,32 @@ func TestObserveThroughMember(t *testing.T) {
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
 		t.Fatalf("node-1 is\n%+v\nwant it read whole by the member route\n%+v", s.Nodes["node-1"], want)
+	}
+}
+
+func TestFallbackFromAnEarlierObservation(t *testing.T) {
+	target := newTarget(t, false)
+	node, fallback := fake.NewNode(t), installedNode(t, target)
+	answer(node, "/os/1.0", http.StatusServiceUnavailable, "Incus is starting")
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if got.Unread == "" {
+		t.Fatalf("without an earlier observation node-1 is %+v, want it unread", got)
+	}
+
+	_, port, err := net.SplitHostPort(fallback.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target.Earlier = model.New()
+	target.Earlier.SetPart("incusos", &incusos.State{Nodes: map[string]incusos.Node{
+		"node-1": {Fallback: incusos.Fallback{Address: ":" + port}},
+	}})
+
+	got = incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if got.Unread != "" || got.Route != incusos.RouteFallback || !slices.Contains(fallback.Requests(), "GET /os/1.0") {
+		t.Fatalf("with an earlier observation of its listener on :%s node-1 is %+v and the listener saw %v, want it read by the fallback route", port, got, fallback.Requests())
 	}
 }
 

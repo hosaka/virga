@@ -3,6 +3,7 @@ package module
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,14 +19,23 @@ type Module interface {
 	// Reads names the modules whose parts it reads.
 	Reads() []string
 
-	// Observe returns the module's part, given the model built so far.
-	Observe(ctx context.Context, t *Target, c *model.Cluster) (part any, err error)
+	// Observe returns the module's part, given the model built so far and what the module kept, nil when nothing.
+	Observe(ctx context.Context, t *Target, c *model.Cluster, kept json.RawMessage) (part any, err error)
 
 	// DecodePart reads its part from a recorded model.
 	DecodePart(data []byte) (any, error)
 
 	// Checks are what virga status evaluates.
 	Checks() []model.NamedCheck
+}
+
+// Keeper stores what modules keep about one cluster, SPEC 5.5.
+type Keeper interface {
+	// Load is every module's document, by module name.
+	Load(ctx context.Context, cluster string) (map[string]json.RawMessage, error)
+
+	// Save replaces a module's document.
+	Save(ctx context.Context, cluster, module string, doc json.RawMessage) error
 }
 
 // Diagnoser is a module that explains a node's failure.

@@ -1,15 +1,19 @@
 package incusos_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/topology"
 )
 
-// recorded is a model the system test TestCLI recorded of its virtual node.
+// recorded is a model a system test recorded of its virtual nodes, TestCLI of one and TestBootstrap of three.
 func recorded(t *testing.T, file string) *model.Cluster {
 	t.Helper()
 
@@ -58,5 +62,89 @@ func TestChecksOnRecordedModels(t *testing.T) {
 	// incus-osd asks Incus how it is, and Incus is stopped.
 	if n.Applications["incus"].Unread == "" {
 		t.Fatalf("incus on fallback.json is %+v, want it unread", n.Applications["incus"])
+	}
+}
+
+// threeNodes are the nodes TestBootstrap recorded.
+var threeNodes = []string{"node-1", "node-2", "node-3"}
+
+// plannedOn is the plan of pool on node, built from c.
+func plannedOn(c *model.Cluster, node string, pool incusos.PoolSpec) *plan.Plan {
+	p := plan.New(nil)
+	incusos.StorageGates(p, c, node, []incusos.PoolSpec{pool})
+	incusos.StorageSteps(p, c, node, []incusos.PoolSpec{pool}, nil)
+
+	return p
+}
+
+// requireGatesHold fails the test unless every gate of p holds on c.
+func requireGatesHold(t *testing.T, p *plan.Plan, c *model.Cluster) {
+	t.Helper()
+
+	for _, g := range p.Gates() {
+		err := g.Check(c)
+		if err != nil {
+			t.Fatalf("the gate %s: %v, want it to hold", g.Name, err)
+		}
+	}
+}
+
+// onlyGate is the check of p's one gate.
+func onlyGate(t *testing.T, p *plan.Plan) model.Check {
+	t.Helper()
+
+	if len(p.Gates()) != 1 {
+		t.Fatalf("the plan has %d gates, want one", len(p.Gates()))
+	}
+
+	return p.Gates()[0].Check
+}
+
+// poolOn is a pool of one drive, by name and id.
+func poolOn(pool, drive, id string) incusos.PoolSpec {
+	return incusos.PoolSpec{Name: pool, Type: "zfs-raid0", Drives: []incusos.DriveSpec{{Name: drive, ID: id}}}
+}
+
+func TestDriveRuleOnRecordedModels(t *testing.T) {
+	installed := recorded(t, "three-installed.json")
+
+	for _, node := range threeNodes {
+		requireGatesHold(t, plannedOn(installed, node, dataPool), installed)
+	}
+
+	// Pool local is on the boot drive, so a drive in another pool is found in clustered.json.
+	root := incusos.DriveID(true, topology.Drive{Name: "root"})
+	requireFails(t, onlyGate(t, plannedOn(installed, "node-1", poolOn("data", "root", root)))(installed), "boots the node")
+
+	clustered := recorded(t, "clustered.json")
+	requireFails(t, onlyGate(t, plannedOn(clustered, "node-1", poolOn("other", "data", dataID)))(clustered), "belongs to pool data")
+
+	for _, node := range threeNodes {
+		p := plannedOn(clustered, node, dataPool)
+		requireGatesHold(t, p, clustered)
+
+		if len(p.Entries()) != 2 {
+			t.Fatalf("the storage steps of %s are %q, want the pool and its volume", node, stepNames(p))
+		}
+
+		for _, e := range p.Entries() {
+			err := e.Step.Done(clustered)
+			if err != nil {
+				t.Fatalf("step %s on clustered.json: %v, want it done", e.Step.Name, err)
+			}
+		}
+	}
+
+	s := incusos.From(clustered)
+	if len(s.Kept.Pools) != 3 {
+		t.Fatalf("incusos kept %+v on clustered.json, want a pool on each of three nodes", s.Kept.Pools)
+	}
+
+	drives := s.Nodes["node-2"].Drives
+	drives[slices.IndexFunc(drives, func(d incusos.Drive) bool { return d.ID == dataID })].MemberPool = ""
+
+	notes := plannedOn(clustered, "node-2", dataPool).Notes()
+	if !slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, "node-2") }) {
+		t.Fatalf("the notes are %q with node-2's drive free, want one naming node-2", notes)
 	}
 }

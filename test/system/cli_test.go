@@ -5,6 +5,7 @@ package system
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,8 @@ import (
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -77,6 +80,13 @@ func (c *cliTest) create(t *testing.T) {
 	code, stdout, stderr := c.virga(t, args...)
 	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
 		t.Fatalf("env create = %d, %q, %q, want 0 with node-1's step 8 and the release", code, stdout, stderr)
+	}
+
+	log := newestLog(t)
+	for _, want := range []string{"/1.0/instances", ":8443/os/1.0", "agent node-1: journalctl", "console node-1: "} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("the log of env create has no line with %q", want)
+		}
 	}
 
 	requireUnlocked(t, c.name)
@@ -184,7 +194,7 @@ func (c *cliTest) paused(t *testing.T) {
 		}
 	})
 
-	out := c.timeout(t, runtime.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: time.Minute})
+	out := c.timeout(t, plan.Wait{Name: "incusos.ready", Check: incusos.Ready, Deadline: time.Minute})
 
 	for _, want := range []string{"node-1 doesn't answer", "diagnosis of"} {
 		if !strings.Contains(out, want) {
@@ -268,7 +278,7 @@ func (c *cliTest) fallback(t *testing.T) {
 		return nil
 	}
 
-	out := c.timeout(t, runtime.Wait{Name: "direct", Check: byDirect, Deadline: 30 * time.Second})
+	out := c.timeout(t, plan.Wait{Name: "direct", Check: byDirect, Deadline: 30 * time.Second})
 
 	if !strings.Contains(out, "answers on its IncusOS API by the fallback route") {
 		t.Fatalf("the diagnosis doesn't say node-1 answers by its fallback listener")
@@ -284,33 +294,85 @@ func (c *cliTest) fallback(t *testing.T) {
 }
 
 func (c *cliTest) delete(t *testing.T) {
+	id := c.unfinished(t)
+
 	code, stdout, stderr := c.virga(t, "env", "delete", c.name)
-	if code != 0 {
-		t.Fatalf("env delete = %d, %q, %q", code, stdout, stderr)
+	if code != 0 || !strings.Contains(stdout, "abandoned the unfinished operation "+id+", test.fail") {
+		t.Fatalf("env delete = %d, %q, %q, want 0 and operation %s abandoned", code, stdout, stderr, id)
+	}
+
+	rec, err := runtime.OpenRecords("").Get(id)
+	if err != nil || rec.Status != runtime.Abandoned {
+		t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", id, rec, err)
 	}
 
 	requireGone(t, c.name, c.env.Settings.Pool)
+}
+
+// unfinished leaves an unfinished operation on the environment, test.fail, whose one step fails, and returns its id.
+func (c *cliTest) unfinished(t *testing.T) string {
+	t.Helper()
+
+	fail := op.New(op.Spec[struct{}]{Name: "fail", Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		p.Step(plan.Step{Name: "fail", Do: func(context.Context, *plan.Action) error { return plan.Final(errors.New("on purpose")) }})
+	}})
+
+	r, err := runtime.Start(runtime.Options{Target: runtime.ForEnv(c.env), Modules: modules()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = errors.Join(r.Operate(t.Context(), runtime.Request{Name: "test.fail", Intent: fail.With(struct{}{})}), r.Close())
+	if err == nil || !strings.Contains(err.Error(), "on purpose") {
+		t.Fatalf("test.fail = %v, want its step's error", err)
+	}
+
+	rec, err := r.Records().Unfinished(runtime.ForEnv(c.env).ID)
+	if err != nil || rec == nil {
+		t.Fatalf("the environment's unfinished operation is %v, %v, want test.fail's", rec, err)
+	}
+
+	return rec.ID
 }
 
 // virga runs a command line with both modules and the environment's topology, so --env names it, and returns the exit code, stdout and stderr.
 func (c *cliTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
+	return runVirga(t.Context(), t, c.config(), args...)
+}
+
+// config has both modules and the one-node topology under the test's name.
+func (c *cliTest) config() cli.Config {
+	return cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}
+}
+
+// record runs model record into file, as recordModel does.
+func (c *cliTest) record(t *testing.T, file string) {
+	t.Helper()
+
+	recordModel(t, c.config(), file)
+}
+
+// runVirga runs a command line in the test's process, built with config, and returns the exit code, stdout and stderr.
+func runVirga(ctx context.Context, t *testing.T, config cli.Config, args ...string) (int, string, string) {
+	t.Helper()
+
 	var stdout, stderr bytes.Buffer
 
-	code := cli.Run(t.Context(), cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}, args, &stdout, &stderr)
+	code := cli.Run(ctx, config, args, &stdout, &stderr)
 	t.Logf("virga %s = %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 
 	return code, stdout.String(), stderr.String()
 }
 
-// record runs model record into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
-func (c *cliTest) record(t *testing.T, file string) {
+// recordModel runs model record, built with config, into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
+func recordModel(t *testing.T, config cli.Config, file string) {
 	t.Helper()
 
 	path := filepath.Join(cmp.Or(os.Getenv("VIRGA_RECORD"), t.TempDir()), file)
 
-	code, stdout, stderr := c.virga(t, "model", "record", path)
+	code, stdout, stderr := runVirga(t.Context(), t, config, "model", "record", path)
 	if code != 0 {
 		t.Fatalf("model record = %d, %q, %q", code, stdout, stderr)
 	}
@@ -321,8 +383,32 @@ func (c *cliTest) record(t *testing.T, file string) {
 	}
 }
 
+// newestLog is the log of the newest run under $XDG_STATE_HOME/virga/runs.
+func newestLog(t *testing.T) string {
+	t.Helper()
+
+	runs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*"))
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("the runs are %v, %v, want one at least", runs, err)
+	}
+
+	return runLog(t, filepath.Base(slices.Max(runs)))
+}
+
+// runLog is the log of run id under $XDG_STATE_HOME/virga/runs.
+func runLog(t *testing.T, id string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "log"))
+	if err != nil {
+		t.Fatalf("the log of run %s: %v", id, err)
+	}
+
+	return string(data)
+}
+
 // timeout waits on the environment for w, which has to time out, and returns what the run printed.
-func (c *cliTest) timeout(t *testing.T, w runtime.Wait) string {
+func (c *cliTest) timeout(t *testing.T, w plan.Wait) string {
 	t.Helper()
 
 	var out bytes.Buffer
@@ -426,12 +512,12 @@ func requireLineUnder(t *testing.T, out, head, want string) {
 
 // setState freezes or unfreezes node-1 behind the substrate's back.
 func setState(r incus.InstanceServer, action string) error {
-	op, err := r.UpdateInstanceState("node-1", api.InstanceStatePut{Action: action, Timeout: -1}, "")
+	operation, err := r.UpdateInstanceState("node-1", api.InstanceStatePut{Action: action, Timeout: -1}, "")
 	if err != nil {
 		return err
 	}
 
-	return op.Wait()
+	return operation.Wait()
 }
 
 // poll checks every second until done holds, and fails the test after a minute.

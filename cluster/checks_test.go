@@ -64,7 +64,7 @@ func TestHealthy(t *testing.T) {
 
 	c = healthy()
 	cluster.From(c).Unread = "no member of test answers"
-	requireError(t, cluster.Healthy(c), "the cluster's instances and pools weren't read: no member of test answers")
+	requireError(t, cluster.Healthy(c), "the cluster's instances, pools and certificates weren't read: no member of test answers")
 }
 
 func TestMemberIs(t *testing.T) {

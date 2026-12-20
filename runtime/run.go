@@ -21,6 +21,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
 // StateDir is Virga's state, $XDG_STATE_HOME or ~/.local/state, then /virga.
@@ -61,6 +62,8 @@ type Run struct {
 	target  *module.Target
 	modules []module.Module // in module order
 	machine func(node string) Machine
+	cluster string // the identity of the run's first whole observation, which Keep saves under
+	records *Records
 
 	mu  sync.Mutex
 	log *os.File
@@ -69,9 +72,9 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "wait", "diagnosis", "log", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "waiting", "done", "failed"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -91,7 +94,7 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
-// Start makes the run's directory, opens its log and sets the target's Wrap to the request log.
+// Start makes the run's directory, opens its log and sets the target's Wrap to its Transport.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
 	if err != nil {
@@ -126,14 +129,20 @@ func Start(o Options) (*Run, error) {
 		target:  o.Target,
 		modules: modules,
 		machine: o.Machine,
+		records: OpenRecords(o.StateDir),
 		log:     log,
 	}
 
 	if r.target != nil {
-		r.target.Wrap = func(next http.RoundTripper) http.RoundTripper { return logged{next: next, r: r} }
+		r.target.Wrap = r.Transport
 	}
 
 	return r, nil
+}
+
+// Records are the operation records of the run's machine.
+func (r *Run) Records() *Records {
+	return r.records
 }
 
 // Close closes the run's log.
@@ -141,9 +150,48 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules.
+// Observe builds the model of the run's target with its modules. A whole one becomes the target's Earlier, and the first names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
-	return module.Observe(ctx, r.target, r.modules)
+	c, err := module.Observe(ctx, r.target, r.modules)
+	if err != nil || ctx.Err() != nil {
+		return c, err
+	}
+
+	r.target.Earlier = c
+
+	if r.cluster == "" {
+		r.cluster = r.target.Identity(c)
+	}
+
+	return c, nil
+}
+
+// action is what a Do works with, its lines printed as events of kind and name.
+func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
+	return &plan.Action{
+		Target: r.target,
+		Say:    func(text string) { r.event(Event{Kind: kind, Name: name, Message: text}) },
+		Keep:   func(owner string, doc any) error { return r.keep(ctx, owner, doc) },
+	}
+}
+
+// keep replaces what the module owner keeps about the run's cluster with doc. Every error is final, since no observation undoes a document that wasn't saved.
+func (r *Run) keep(ctx context.Context, owner string, doc any) error {
+	if r.target.Keeper == nil {
+		return plan.Final(fmt.Errorf("module %s can't keep its document, %s keeps nothing", owner, r.target.Name))
+	}
+
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return plan.Final(fmt.Errorf("the document of module %s: %w", owner, err))
+	}
+
+	err = r.target.Keeper.Save(ctx, r.cluster, owner, data)
+	if err != nil {
+		return plan.Final(fmt.Errorf("keeping the document of module %s: %w", owner, err))
+	}
+
+	return nil
 }
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.
@@ -223,8 +271,8 @@ func write(w io.Writer, asJSON bool, e Event, text string) {
 	_, _ = fmt.Fprintln(w, text)
 }
 
-// logLines writes lines to the log with one time, each line of them on its own.
-func (r *Run) logLines(lines ...string) {
+// Log writes lines to the run's log with one time, each line of them on its own.
+func (r *Run) Log(lines ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -238,6 +286,11 @@ func (r *Run) writeLog(t time.Time, text string) {
 	for line := range strings.Lines(text) {
 		_, _ = fmt.Fprintf(r.log, "%s %s\n", stamp, strings.TrimSuffix(line, "\n"))
 	}
+}
+
+// Transport is next with each request in the run's log: its method, URL, status or error, and duration, never a body.
+func (r *Run) Transport(next http.RoundTripper) http.RoundTripper {
+	return logged{next: next, r: r}
 }
 
 // logged is a transport that logs each request's method, URL, status or error, and duration, and never a body.
@@ -257,7 +310,7 @@ func (l logged) RoundTrip(req *http.Request) (*http.Response, error) {
 		outcome = strconv.Itoa(resp.StatusCode)
 	}
 
-	l.r.logLines(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
+	l.r.Log(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
 
 	return resp, err
 }

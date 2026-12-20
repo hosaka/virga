@@ -1,0 +1,180 @@
+package plan_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+)
+
+func holds(*model.Cluster) error {
+	return nil
+}
+
+func do(context.Context, *plan.Action) error {
+	return nil
+}
+
+func checkNames(checks []model.NamedCheck) []string {
+	var names []string
+	for _, c := range checks {
+		names = append(names, c.Name)
+	}
+
+	return names
+}
+
+func TestPlanKeepsOrder(t *testing.T) {
+	p := plan.New(nil)
+	p.Gate("g1", holds)
+	p.Step(plan.Step{Name: "s1", Do: do})
+	p.Wait(plan.Wait{Name: "w1", Check: holds, Deadline: time.Second})
+	p.Step(plan.Step{Name: "s2", Do: do})
+	p.Post("p1", holds)
+	p.Note("n1")
+
+	var entries []string
+	for _, e := range p.Entries() {
+		entries = append(entries, e.Kind()+" "+e.Name())
+	}
+
+	gates := checkNames(p.Gates())
+	if !slices.Equal(gates, []string{"g1"}) {
+		t.Errorf("Gates() = %v, want [g1]", gates)
+	}
+
+	want := []string{"step s1", "wait w1", "step s2"}
+	if !slices.Equal(entries, want) {
+		t.Errorf("Entries() = %v, want %v", entries, want)
+	}
+
+	posts := checkNames(p.Posts())
+	if !slices.Equal(posts, []string{"p1"}) {
+		t.Errorf("Posts() = %v, want [p1]", posts)
+	}
+
+	if !slices.Equal(p.Notes(), []string{"n1"}) {
+		t.Errorf("Notes() = %v, want [n1]", p.Notes())
+	}
+}
+
+func TestValidate(t *testing.T) {
+	valid := plan.New(nil)
+	valid.Gate("a", holds)
+	valid.Step(plan.Step{Name: "a", Do: do})
+
+	err := valid.Validate()
+	if err != nil {
+		t.Fatalf("a gate and a step both named a: Validate() = %v, want nil", err)
+	}
+
+	refused := []struct {
+		name  string
+		build func(p *plan.Plan)
+		want  string // in the error, "" for any
+	}{
+		{"two steps named a", func(p *plan.Plan) {
+			p.Step(plan.Step{Name: "a", Do: do})
+			p.Step(plan.Step{Name: "a", Do: do})
+		}, "step a"},
+		{"two waits named w", func(p *plan.Plan) {
+			p.Wait(plan.Wait{Name: "w", Check: holds, Deadline: time.Second})
+			p.Wait(plan.Wait{Name: "w", Check: holds, Deadline: time.Second})
+		}, "wait w"},
+		{"a step without a name", func(p *plan.Plan) {
+			p.Step(plan.Step{Do: do})
+		}, ""},
+		{"a step without Do", func(p *plan.Plan) {
+			p.Step(plan.Step{Name: "join node-2"})
+		}, "join node-2"},
+		{"a wait without a deadline", func(p *plan.Plan) {
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds})
+		}, "replicas in sync"},
+		{"a wait with a remedy and no stall", func(p *plan.Plan) {
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Step{Name: "reattach", Do: do}})
+		}, "replicas in sync"},
+		{"a gate without a check", func(p *plan.Plan) {
+			p.Gate("one release", nil)
+		}, "gate one release"},
+		{"a postcondition without a check", func(p *plan.Plan) {
+			p.Post("every node is an online member", nil)
+		}, "postcondition every node is an online member"},
+	}
+
+	for _, tc := range refused {
+		p := plan.New(nil)
+		tc.build(p)
+
+		err := p.Validate()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate() = %v, want an error naming %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+type greeter interface {
+	Greet() string
+}
+
+// greets is a module that greets with its name.
+type greets struct {
+	module.Module
+	name string
+}
+
+func (g greets) Greet() string {
+	return g.name
+}
+
+// silent is a module that doesn't greet.
+type silent struct {
+	module.Module
+}
+
+func TestHooks(t *testing.T) {
+	p := plan.New([]module.Module{greets{name: "x"}, silent{}, greets{name: "z"}})
+
+	var got []string
+	for _, h := range plan.Hooks[greeter](p) {
+		got = append(got, h.Greet())
+	}
+
+	if !slices.Equal(got, []string{"x", "z"}) {
+		t.Errorf("Hooks = %v, want [x z]", got)
+	}
+
+	none := plan.Hooks[greeter](plan.New(nil))
+	if len(none) != 0 {
+		t.Errorf("Hooks of a plan of no modules = %v, want none", none)
+	}
+}
+
+func TestFinal(t *testing.T) {
+	if plan.Final(nil) != nil {
+		t.Fatal("Final(nil) isn't nil")
+	}
+
+	final := plan.Final(errors.New("boom"))
+	if final.Error() != "boom" {
+		t.Errorf("Final(boom).Error() = %q, want boom", final.Error())
+	}
+
+	for _, err := range []error{final, fmt.Errorf("x: %w", final), errors.Join(errors.New("other"), final)} {
+		if !plan.IsFinal(err) {
+			t.Errorf("IsFinal(%v) is false", err)
+		}
+	}
+
+	for _, err := range []error{errors.New("boom"), nil} {
+		if plan.IsFinal(err) {
+			t.Errorf("IsFinal(%v) is true", err)
+		}
+	}
+}

@@ -4,6 +4,7 @@ package system
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -208,5 +210,58 @@ func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
 	_, err = env.Open(h, n)
 	if err != nil {
 		t.Fatalf("the first environment is gone after a second Create failed: %v", err)
+	}
+}
+
+func TestEnvKeeps(t *testing.T) {
+	ctx := t.Context()
+	n := name(t)
+
+	e, err := env.Create(host(t), env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	target := runtime.ForEnv(e)
+	if target.ID != "env:"+e.Name+":"+e.ID {
+		t.Fatalf("ForEnv().ID = %q, want env:%s:%s", target.ID, e.Name, e.ID)
+	}
+
+	k := target.Keeper
+
+	docs, err := k.Load(ctx, "")
+	if err != nil || len(docs) != 0 {
+		t.Fatalf("Load of a new environment = %s, %v, want nothing kept", docs, err)
+	}
+
+	const doc = `{"pools":[]}`
+
+	err = k.Save(ctx, "", "incusos", json.RawMessage(doc))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	docs, err = k.Load(ctx, "")
+	if err != nil || len(docs) != 1 || string(docs["incusos"]) != doc {
+		t.Fatalf("Load after Save = %s, %v, want incusos's %s", docs, err, doc)
+	}
+
+	if projectConfig(t, n)["user.virga.kept.incusos"] != doc {
+		t.Fatalf("the project's user.virga.kept.incusos isn't %s", doc)
+	}
+
+	err = k.Save(ctx, "", "incusos", nil)
+	if err != nil {
+		t.Fatalf("Save of no document: %v", err)
+	}
+
+	docs, err = k.Load(ctx, "")
+	if err != nil || len(docs) != 0 {
+		t.Fatalf("Load after saving no document = %s, %v, want nothing kept", docs, err)
+	}
+
+	_, found := projectConfig(t, n)["user.virga.kept.incusos"]
+	if found {
+		t.Fatalf("the project still has user.virga.kept.incusos after saving no document")
 	}
 }

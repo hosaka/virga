@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,7 +14,7 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Observe builds the model: the core first, then each module's part after the parts it reads.
+// Observe builds the model: the core first, then each module's part after the parts it reads, given what it kept.
 func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, error) {
 	ordered, err := Order(modules)
 	if err != nil {
@@ -25,8 +26,17 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 		return nil, err
 	}
 
+	var kept map[string]json.RawMessage
+
+	if t.Keeper != nil {
+		kept, err = t.Keeper.Load(ctx, t.Identity(c))
+		if err != nil {
+			return nil, fmt.Errorf("what the modules kept: %w", err)
+		}
+	}
+
 	for _, m := range ordered {
-		part, err := m.Observe(ctx, t, c)
+		part, err := m.Observe(ctx, t, c, kept[m.Name()])
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}
@@ -80,7 +90,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 		}
 
 		if server.Environment.ServerClustered {
-			setCluster(c, server, members)
+			setCluster(c, candidate, server, members)
 
 			return c, nil
 		}
@@ -136,9 +146,14 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	return server, members, nil
 }
 
-// setCluster fills the core from a member's answers. A member no node stands for becomes a node.
-func setCluster(c *model.Cluster, server *api.Server, members []api.ClusterMember) {
-	c.Server = &model.Server{Version: server.Environment.ServerVersion, Config: map[string]string{}}
+// setCluster fills the core from the answers of the member at candidate. A member no node stands for becomes a node.
+func setCluster(c *model.Cluster, candidate string, server *api.Server, members []api.ClusterMember) {
+	c.Server = &model.Server{
+		Version:     server.Environment.ServerVersion,
+		Config:      map[string]string{},
+		Address:     hostPort(candidate),
+		Fingerprint: server.Environment.CertificateFingerprint,
+	}
 
 	for key, value := range server.Config {
 		if !model.Secret(key) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
 // interval is how often a wait observes, which tests shorten.
@@ -30,50 +32,30 @@ const (
 // ErrTimeout means a wait's check didn't hold by its deadline.
 var ErrTimeout = errors.New("the wait's deadline passed")
 
-// Wait is a check to wait for, within a deadline.
-type Wait struct {
-	Name     string
-	Check    model.Check
-	Deadline time.Duration
-}
+// ErrStalled means a wait's remedy ran and its report still didn't change.
+var ErrStalled = errors.New("the wait's remedy changed nothing")
 
-// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished.
-func (r *Run) Wait(ctx context.Context, w Wait) error {
+// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs once when the report stayed the same for the stall period, and the wait fails when it then stays the same for as long again.
+func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
 	var (
-		last    *model.Cluster
-		report  error
-		printed string
-		whole   bool // report is from an observation the deadline didn't cut short
+		last     *model.Cluster
+		report   error
+		printed  string
+		since    = time.Now() // when the report changed last before the remedy, then when the remedy returned
+		remedied bool
+		changed  bool // the report changed after the remedy
 	)
 
-	for {
-		c, err := r.Observe(waitCtx)
+	for c, err := range r.poll(waitCtx, w.Check, w.Deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
-		cut := waitCtx.Err() != nil
-		if cut && whole {
-			break
-		}
-
-		// The error of an observation the deadline cut short is the cut's.
-		if cut && err != nil {
-			report = fmt.Errorf("no observation finished within %s", w.Deadline)
-
-			break
-		}
-
-		whole = !cut
-
-		if err == nil {
-			last, err = c, w.Check(c)
+		if c != nil {
+			last = c
 		}
 
 		report = err
@@ -90,29 +72,103 @@ func (r *Run) Wait(ctx context.Context, w Wait) error {
 		case report.Error() != printed:
 			printed = report.Error()
 			r.event(Event{Kind: "wait", Name: w.Name, Status: "waiting", Message: printed})
+
+			if remedied {
+				changed = true
+			} else {
+				since = time.Now()
+			}
 		}
 
-		select {
-		case <-waitCtx.Done():
-		case <-ticker.C:
+		if w.Remedy == nil || changed || time.Since(since) < w.Stall {
+			continue
 		}
 
-		// A tick and the deadline can be ready together, and the deadline wins.
-		if waitCtx.Err() != nil {
-			break
+		if remedied {
+			r.diagnosed(ctx, w.Name, fmt.Sprintf("remedy %s changed nothing within %s", w.Remedy.Name, w.Stall), last)
+
+			return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
 		}
+
+		err = r.remedy(waitCtx, w)
+		if err != nil {
+			return err
+		}
+
+		remedied, since = true, time.Now()
 	}
 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 
-	return r.timedOut(ctx, w, last, report)
+	r.diagnosed(ctx, w.Name, "not within "+w.Deadline.String(), last)
+
+	return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
 }
 
-// timedOut fails a wait whose deadline passed, with the last report and the diagnosis of the last model, or without one of the core the target knows.
-func (r *Run) timedOut(ctx context.Context, w Wait, last *model.Cluster, report error) error {
-	r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: "not within " + w.Deadline.String()})
+// poll observes within ctx at once and then every interval until ctx is done, yielding each model and check's report on it. Once ctx is done, an observation it cut short is yielded only when no whole one came before, and one it cut short of a model as the report that none finished within deadline.
+func (r *Run) poll(ctx context.Context, check model.Check, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
+	return func(yield func(*model.Cluster, error) bool) {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		whole := false
+
+		for {
+			c, err := r.Observe(ctx)
+			cut := ctx.Err() != nil
+
+			switch {
+			case cut && whole:
+				return
+			case cut && err != nil:
+				err = fmt.Errorf("no observation finished within %s", deadline)
+			case err == nil:
+				err = check(c)
+			}
+
+			if !yield(c, err) || cut {
+				return
+			}
+
+			whole = true
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+
+			// A tick and the deadline can be ready together, and the deadline wins.
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+}
+
+// remedy runs the wait's remedy once. An error the cluster answered fails the wait, and any other goes to the log for the report to decide.
+func (r *Run) remedy(ctx context.Context, w plan.Wait) error {
+	r.event(Event{Kind: "wait", Name: w.Name, Message: "remedy " + w.Remedy.Name})
+
+	err := w.Remedy.Do(ctx, r.action(ctx, "wait", w.Name))
+
+	switch {
+	case plan.IsFinal(err):
+		r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: fmt.Sprintf("remedy %s: %v", w.Remedy.Name, err)})
+
+		return fmt.Errorf("wait %s: remedy %s: %w", w.Name, w.Remedy.Name, err)
+	case err != nil:
+		r.Log(fmt.Sprintf("wait %s: remedy %s: %v", w.Name, w.Remedy.Name, err))
+	}
+
+	return nil
+}
+
+// diagnosed prints why a wait failed, the diagnosis of the last model, or without one of the core the target knows, and the log's path.
+func (r *Run) diagnosed(ctx context.Context, name, why string, last *model.Cluster) {
+	r.event(Event{Kind: "wait", Name: name, Status: "failed", Message: why})
 
 	if last == nil {
 		last = r.target.Known()
@@ -120,8 +176,6 @@ func (r *Run) timedOut(ctx context.Context, w Wait, last *model.Cluster, report 
 
 	r.Diagnose(ctx, last)
 	r.event(Event{Kind: "log", Message: filepath.Join(r.Dir, "log")})
-
-	return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
 }
 
 // Diagnose prints what each node of c sees on its own, the nodes asked in parallel, each within a minute.
@@ -180,11 +234,11 @@ func (r *Run) diagnoseNode(ctx context.Context, c *model.Cluster, node string) [
 		return lines
 	}
 
-	return append(lines, r.fromMachine(ctx, node, r.machine(node))...)
+	return append(lines, fromMachine(ctx, r.machine(node))...)
 }
 
 // fromMachine is the node's journals through its agent when it answers, then the tail of its console log.
-func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string {
+func fromMachine(ctx context.Context, m Machine) []string {
 	var lines []string
 
 	ready, err := m.AgentReady()
@@ -197,7 +251,7 @@ func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string 
 	default:
 		for _, unit := range []string{"incus-osd", "incus"} {
 			lines = append(lines, unit+" journal, through the agent:")
-			lines = append(lines, indent(textLines(r.agent(ctx, node, m, "journalctl", "-b", "-u", unit, "-n", journalEntries, "-o", "cat")))...)
+			lines = append(lines, indent(textLines(agent(ctx, m, "journalctl", "-b", "-u", unit, "-n", journalEntries, "-o", "cat")))...)
 		}
 	}
 
@@ -211,17 +265,9 @@ func (r *Run) fromMachine(ctx context.Context, node string, m Machine) []string 
 	return append(lines, indent(lastLines(console, consoleLines))...)
 }
 
-// agent runs argv through the machine's agent and logs it with its full output. An error is the output.
-func (r *Run) agent(ctx context.Context, node string, m Machine, argv ...string) string {
+// agent runs argv through the machine's agent. An error is the output.
+func agent(ctx context.Context, m Machine, argv ...string) string {
 	out, err := m.Exec(ctx, argv...)
-
-	head := fmt.Sprintf("agent %s: %s", node, strings.Join(argv, " "))
-	if err != nil {
-		head += ": " + err.Error()
-	}
-
-	r.logLines(append([]string{head}, indent(textLines(out))...)...)
-
 	if err != nil {
 		return err.Error()
 	}

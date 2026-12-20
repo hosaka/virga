@@ -1,0 +1,349 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/runtime"
+)
+
+// ownNouns are Virga's own commands, which no module may be named as.
+var ownNouns = []string{"status", "model", "env", "release", "operation", "help", "completion"}
+
+// operationExitCodes are the exit codes of every operation, the end of its description.
+const operationExitCodes = `Exit codes:
+  0  done
+  1  failed, and left unfinished for virga operation resume
+  2  refused with nothing changed`
+
+// checkNouns refuses a module named as one of Virga's own commands, and one with an operation and a check of one name.
+func checkNouns(modules []module.Module) error {
+	for _, m := range modules {
+		if slices.Contains(ownNouns, m.Name()) {
+			return fmt.Errorf("module %s is named as Virga's own command virga %s. Give the module another name", m.Name(), m.Name())
+		}
+
+		for _, d := range operationsOf(m) {
+			if slices.ContainsFunc(m.Checks(), func(check model.NamedCheck) bool { return checkName(m, check) == d.Name() }) {
+				return fmt.Errorf("module %s has an operation and a check named %s, and virga %s %s can't be both", m.Name(), d.Name(), m.Name(), d.Name())
+			}
+		}
+	}
+
+	return nil
+}
+
+// operationsOf are the operations m owns, none when it owns none.
+func operationsOf(m module.Module) []op.Definition {
+	owner, ok := m.(op.Owner)
+	if !ok {
+		return nil
+	}
+
+	return owner.Operations()
+}
+
+// checkName is the check's command, its name without the module's prefix.
+func checkName(m module.Module, check model.NamedCheck) string {
+	return strings.TrimPrefix(check.Name, m.Name()+".")
+}
+
+func (a *app) moduleCommand(m module.Module) *cobra.Command {
+	var examples []string
+
+	for _, d := range operationsOf(m) {
+		examples = append(examples, d.Examples()...)
+	}
+
+	for _, check := range m.Checks() {
+		examples = append(examples, "virga "+m.Name()+" "+checkName(m, check))
+	}
+
+	group := &cobra.Command{
+		Use:   m.Name(),
+		Short: "Operations and checks of the " + m.Name() + " module",
+		Long: `Operations and checks of the ` + m.Name() + ` module.
+
+An operation changes the cluster by a plan: its gates, then its steps and waits, then
+its postconditions. --dry-run prints the plan and changes nothing. A check observes
+the cluster once and says whether it holds.
+
+Exit codes:
+  0  done
+  2  a usage error`,
+		Example: indent(examples),
+		Args:    cobra.NoArgs,
+		RunE:    help,
+	}
+
+	for _, d := range operationsOf(m) {
+		group.AddCommand(a.operationCommand(m, d))
+	}
+
+	for _, check := range m.Checks() {
+		group.AddCommand(a.checkCommand(m, check))
+	}
+
+	return group
+}
+
+func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Command {
+	var dryRun, yes bool
+
+	cmd := &cobra.Command{
+		Use:     use(d),
+		Short:   d.Summary(),
+		Long:    a.operationHelp(owner, d),
+		Example: indent(d.Examples()),
+		Args:    positionals(d.Args()),
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			intent, err := d.Parse(nil, values(cmd.Flags(), d.Args(), args))
+			if err != nil {
+				return usage{err}
+			}
+
+			r, _, e, err := a.start(cmd)
+			if err != nil {
+				return err
+			}
+
+			return a.operate(cmd, r, e, runtime.Request{Name: owner.Name() + "." + d.Name(), Intent: intent, DryRun: dryRun, Yes: yes})
+		}),
+	}
+
+	addArgFlags(cmd.Flags(), d.Args())
+	addRunFlags(cmd.Flags(), &dryRun, &yes)
+
+	return cmd
+}
+
+// operate runs q on r's cluster, holding the environment e's lock unless q is a dry run, and releasing it when q returns.
+func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.Request) error {
+	q.Confirm = a.confirm
+
+	if e == nil || q.DryRun {
+		return r.Operate(cmd.Context(), q)
+	}
+
+	takenFrom, err := e.Lock(cmd.CommandPath())
+	if takenFrom != nil {
+		a.tookOver(takenFrom)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(r.Operate(cmd.Context(), q), e.Unlock())
+}
+
+// use is the operation's name, then each of its positionals.
+func use(d op.Definition) string {
+	parts := []string{d.Name()}
+	for _, arg := range positionalsOf(d) {
+		parts = append(parts, placeholder(arg))
+	}
+
+	return strings.Join(parts, " ")
+}
+
+// positionalsOf are the operation's positionals, in order.
+func positionalsOf(d op.Definition) []op.Arg {
+	return slices.DeleteFunc(d.Args(), func(arg op.Arg) bool { return !arg.Positional })
+}
+
+// placeholder is a positional as its usage shows it, <name>, or <name>... for a list.
+func placeholder(arg op.Arg) string {
+	if arg.List {
+		return "<" + arg.Name + ">..."
+	}
+
+	return "<" + arg.Name + ">"
+}
+
+// operationHelp is the operation's description, its positionals, the other loaded modules that take part in it and its exit codes.
+func (a *app) operationHelp(owner module.Module, d op.Definition) string {
+	var text strings.Builder
+
+	text.WriteString(d.Description() + "\n\n")
+
+	positional := positionalsOf(d)
+	if len(positional) > 0 {
+		width := 0
+		for _, arg := range positional {
+			width = max(width, len(placeholder(arg)))
+		}
+
+		text.WriteString("Arguments:\n")
+
+		for _, arg := range positional {
+			fmt.Fprintf(&text, "  %-*s  %s\n", width, placeholder(arg), arg.Help)
+		}
+
+		text.WriteString("\n")
+	}
+
+	var taking []string
+
+	for _, m := range a.modules {
+		if m.Name() != owner.Name() && d.TakesPart(m) {
+			taking = append(taking, m.Name())
+		}
+	}
+
+	if len(taking) == 0 {
+		text.WriteString("No other module takes part.\n\n")
+	} else {
+		text.WriteString("Modules that take part: " + strings.Join(taking, ", ") + "\n\n")
+	}
+
+	text.WriteString(operationExitCodes)
+
+	return text.String()
+}
+
+// positionals refuses more arguments than the operation's positionals take. Parse names one that is missing.
+func positionals(args []op.Arg) cobra.PositionalArgs {
+	n := 0
+
+	for _, arg := range args {
+		switch {
+		case arg.Positional && arg.List:
+			return cobra.ArbitraryArgs
+		case arg.Positional:
+			n++
+		}
+	}
+
+	return cobra.MaximumNArgs(n)
+}
+
+// addArgFlags adds a flag per argument that isn't a positional: a bool, a list of strings or a string.
+func addArgFlags(flags *pflag.FlagSet, args []op.Arg) {
+	for _, arg := range args {
+		if arg.Positional {
+			continue
+		}
+
+		switch {
+		case arg.Bool:
+			flags.Bool(arg.Name, false, arg.Help)
+		case arg.List:
+			flags.StringArray(arg.Name, nil, arg.Help)
+		default:
+			flags.String(arg.Name, "", arg.Help)
+		}
+	}
+}
+
+// addRunFlags adds the flags every operation has, for a run that changes nothing and one that needs no confirmation.
+func addRunFlags(flags *pflag.FlagSet, dryRun, yes *bool) {
+	flags.BoolVar(dryRun, "dry-run", false, "print the plan and change nothing")
+	flags.BoolVar(yes, "yes", false, "change a real cluster without asking")
+}
+
+// values are the positionals given, in order, and the flags that were set, by argument name. A positional that isn't given is left out.
+func values(flags *pflag.FlagSet, args []op.Arg, given []string) map[string][]string {
+	byName := map[string][]string{}
+
+	for _, arg := range args {
+		switch {
+		case arg.Positional && len(given) > 0:
+			n := 1
+			if arg.List {
+				n = len(given)
+			}
+
+			byName[arg.Name], given = given[:n], given[n:]
+		case !arg.Positional && flags.Changed(arg.Name):
+			byName[arg.Name] = flagValues(flags.Lookup(arg.Name))
+		}
+	}
+
+	return byName
+}
+
+// flagValues are the values a flag was given, each of a list's.
+func flagValues(f *pflag.Flag) []string {
+	list, ok := f.Value.(pflag.SliceValue)
+	if ok {
+		return list.GetSlice()
+	}
+
+	return []string{f.Value.String()}
+}
+
+func (a *app) checkCommand(m module.Module, check model.NamedCheck) *cobra.Command {
+	name := checkName(m, check)
+	line := "virga " + m.Name() + " " + name
+
+	return &cobra.Command{
+		Use:   name,
+		Short: "Observe the cluster once and say whether " + check.Name + " holds",
+		Long: `Observe the cluster once and say whether the check ` + check.Name + ` holds.
+
+It observes with GET requests alone and prints "ok    ` + check.Name + `", or
+"fail  ` + check.Name + `: <reason>". json and yaml print the check's result as a
+document. A check that doesn't hold prints nothing on stderr.
+
+Exit codes:
+  0  the check holds
+  1  the check doesn't hold, or the observation failed
+` + refusedBeforeReading,
+		Example: "  " + line + "\n  " + line + " --cluster home --format json",
+		Args:    cobra.NoArgs,
+		RunE: a.runs(func(cmd *cobra.Command, _ []string) error {
+			return a.check(cmd, check)
+		}),
+	}
+}
+
+// check observes the cluster once and prints what check says of it, and is errDoesntHold when it doesn't hold.
+func (a *app) check(cmd *cobra.Command, check model.NamedCheck) error {
+	r, _, _, err := a.start(cmd)
+	if err != nil {
+		return err
+	}
+
+	c, err := r.Observe(cmd.Context())
+	if err != nil {
+		return err
+	}
+
+	res := judge(check, c)
+
+	if a.format == formatJSON || a.format == formatYAML {
+		err = render(a.stdout, a.format, nil, nil, res)
+	} else {
+		_, err = io.WriteString(a.stdout, checkLines([]result{res}))
+	}
+
+	switch {
+	case err != nil:
+		return err
+	case !res.Holds:
+		return errDoesntHold
+	default:
+		return nil
+	}
+}
+
+// indent is the command lines as a command's examples.
+func indent(lines []string) string {
+	indented := make([]string, 0, len(lines))
+	for _, line := range lines {
+		indented = append(indented, "  "+line)
+	}
+
+	return strings.Join(indented, "\n")
+}

@@ -4,6 +4,7 @@ package cluster
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,6 +18,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // Module is the cluster module.
@@ -26,6 +28,7 @@ var (
 	_ module.Module        = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ op.Owner             = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -33,14 +36,14 @@ func (Module) Name() string {
 	return moduleName
 }
 
-// Reads is nil: cluster reads only the core.
+// Reads names incusos, whose part the module's gates read.
 func (Module) Reads() []string {
-	return nil
+	return []string{"incusos"}
 }
 
-// Observe reads every node and, once the cluster is formed, its instances and pools, all in parallel and each within RequestTimeout.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (any, error) {
-	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}}
+// Observe reads every node and, once the cluster is formed, its lists, all in parallel and each within RequestTimeout.
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
+	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}}
 
 	var (
 		mu sync.Mutex
@@ -60,12 +63,12 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster) (
 
 	if c.Server != nil {
 		wg.Go(func() {
-			instances, pools, unread := observeLists(ctx, t, c)
+			l := observeLists(ctx, t, c)
 
 			mu.Lock()
 			defer mu.Unlock()
 
-			s.Instances, s.Pools, s.Unread = instances, pools, unread
+			s.Instances, s.Pools, s.Certificates, s.Unread = l.Instances, l.Pools, l.Certificates, l.Unread
 		})
 	}
 
@@ -95,6 +98,11 @@ func (Module) DecodePart(data []byte) (any, error) {
 // Checks are what virga status evaluates.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
+}
+
+// Operations are bootstrap and join.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Bootstrap, Join}
 }
 
 // StatusColumns are whether something answers at each node's address and whether its Incus says it's clustered.
@@ -127,7 +135,7 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// Diagnose asks the node's own Incus API whether it's clustered, the members it sees, its roles and the status of each pool on it.
+// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -137,11 +145,25 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + reason(ctx, err)}}
 	}
 
-	if !srv.IsClustered() {
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + reason(ctx, err)}}
+	}
+
+	if !server.Environment.ServerClustered {
 		return module.Diagnosis{Lines: []string{"its Incus answers and isn't clustered"}, Answered: true}
 	}
 
-	lines := append(membership(ctx, srv, node), poolStatuses(ctx, srv, node)...)
+	// The model may know the node only by its address, as it knows a real cluster's.
+	name := server.Environment.ServerName
+
+	var lines []string
+	if name != node {
+		lines = append(lines, "is member "+name)
+	}
+
+	lines = append(lines, membership(ctx, srv, name)...)
+	lines = append(lines, poolStatuses(ctx, srv, name)...)
 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
@@ -208,34 +230,39 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	return Node{Answers: true, Clustered: srv.IsClustered()}
 }
 
-// observeLists reads the instances and each pool's status on each member within RequestTimeout. When a list fails, both are empty and unread says why.
-func observeLists(ctx context.Context, t *module.Target, c *model.Cluster) (instances []Instance, pools map[string]map[string]Pool, unread string) {
+// observeLists reads the instances, each pool's status on each member and the certificates within RequestTimeout. When a list fails, all are empty and Unread says why.
+func observeLists(ctx context.Context, t *module.Target, c *model.Cluster) State {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	instances, pools, err := readLists(ctx, t, c)
+	l, err := readLists(ctx, t, c)
 	if err != nil {
-		return []Instance{}, map[string]map[string]Pool{}, reason(ctx, err)
+		return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}, Unread: reason(ctx, err)}
 	}
 
-	return instances, pools, ""
+	return l
 }
 
-// readLists reads the instances of every project and the pools, through the cluster's API.
-func readLists(ctx context.Context, t *module.Target, c *model.Cluster) ([]Instance, map[string]map[string]Pool, error) {
+// readLists reads the instances of every project, the pools and the trust store, through the cluster's API.
+func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
-		return nil, nil, err
+		return State{}, err
 	}
 
 	all, err := srv.GetInstancesAllProjects(api.InstanceTypeAny)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the instances: %w", err)
+		return State{}, fmt.Errorf("the instances: %w", err)
 	}
 
 	names, err := srv.GetStoragePoolNames()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the storage pools: %w", err)
+		return State{}, fmt.Errorf("the storage pools: %w", err)
+	}
+
+	certificates, err := readCertificates(srv)
+	if err != nil {
+		return State{}, err
 	}
 
 	instances := make([]Instance, 0, len(all))
@@ -253,7 +280,28 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) ([]Insta
 		})
 	}
 
-	return instances, readPools(ctx, srv, names, slices.Sorted(maps.Keys(c.Members))), nil
+	pools := readPools(ctx, srv, names, slices.Sorted(maps.Keys(c.Members)))
+
+	return State{Instances: instances, Pools: pools, Certificates: certificates}, nil
+}
+
+// readCertificates is the trust store by name, then fingerprint, without the certificates themselves.
+func readCertificates(srv incus.InstanceServer) ([]Certificate, error) {
+	all, err := srv.GetCertificates()
+	if err != nil {
+		return nil, fmt.Errorf("the certificates: %w", err)
+	}
+
+	certificates := make([]Certificate, 0, len(all))
+	for _, c := range all {
+		certificates = append(certificates, Certificate{Name: c.Name, Type: c.Type, Fingerprint: c.Fingerprint})
+	}
+
+	slices.SortFunc(certificates, func(a, b Certificate) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Fingerprint, b.Fingerprint))
+	})
+
+	return certificates, nil
 }
 
 // readPools asks each member for each pool in parallel, so a member that doesn't answer holds up only its own entries.

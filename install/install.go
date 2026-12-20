@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -51,6 +52,9 @@ type Options struct {
 
 	// Log gets one line per node and step. nil discards.
 	Log io.Writer
+
+	// Wrap is the run's request log, given the transport of each node's IncusOS API. nil leaves it alone.
+	Wrap func(http.RoundTripper) http.RoundTripper
 }
 
 // Status is one read of a node's IncusOS API.
@@ -100,7 +104,7 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 
 	for _, n := range e.Topology.Nodes {
 		g.Go(func() error {
-			return installNode(gctx, e, n.Name, iso, mirror.URL(), log)
+			return installNode(gctx, e, n.Name, iso, mirror.URL(), log, o.Wrap)
 		})
 	}
 
@@ -140,7 +144,7 @@ func importImage(ctx context.Context, e *env.Env, store *release.Store) (string,
 	return volume, e.Project.ImportISO(e.Settings.Pool, volume, f)
 }
 
-func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, log *logger) error {
+func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, log *logger, wrap func(http.RoundTripper) http.RoundTripper) error {
 	m := e.Machine(node)
 	seedVolume := "seed-" + node
 
@@ -191,17 +195,17 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 
 	log.step(node, 6, "waiting until the node is ready")
 
-	err = Ready(ctx, e, node)
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, wrap)
+	if err != nil {
+		return err
+	}
+
+	err = waitReady(ctx, e, node, a)
 	if err != nil {
 		return err
 	}
 
 	log.step(node, 7, "checking the applications against the pin")
-
-	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
-	if err != nil {
-		return err
-	}
 
 	err = checkPin(ctx, a, node, e.Release)
 	if err != nil {
@@ -307,14 +311,19 @@ func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {
 
 // Ready waits until a node answers on its IncusOS API and reports system_is_ready, step 6 of an install.
 func Ready(ctx context.Context, e *env.Env, node string) error {
-	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, nil)
 	if err != nil {
 		return err
 	}
 
+	return waitReady(ctx, e, node, a)
+}
+
+// waitReady polls a until the node reports system_is_ready, and on the deadline names the last answer and the incus-osd journal.
+func waitReady(ctx context.Context, e *env.Env, node string, a *nodeAPI) error {
 	var last error
 
-	err = poll(ctx, readyInterval, readyDeadline, func(ctx context.Context) (bool, error) {
+	err := poll(ctx, readyInterval, readyDeadline, func(ctx context.Context) (bool, error) {
 		_, ready, err := a.system(ctx)
 		last = err
 
@@ -331,7 +340,7 @@ func Ready(ctx context.Context, e *env.Env, node string) error {
 
 // NodeStatus is one read of a node's IncusOS API.
 func NodeStatus(ctx context.Context, e *env.Env, node string) (Status, error) {
-	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey)
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, nil)
 	if err != nil {
 		return Status{}, err
 	}

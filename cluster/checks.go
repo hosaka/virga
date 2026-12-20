@@ -24,7 +24,7 @@ var Healthy model.Check = func(c *model.Cluster) error {
 	var errs []error
 
 	if s.Unread != "" {
-		errs = append(errs, fmt.Errorf("the cluster's instances and pools weren't read: %s", s.Unread))
+		errs = append(errs, fmt.Errorf("the cluster's instances, pools and certificates weren't read: %s", s.Unread))
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
@@ -53,6 +53,63 @@ func MemberIs(member string, status model.MemberStatus) model.Check {
 		}
 
 		return nil
+	}
+}
+
+// PoolsCreatedOn holds when every pool of the cluster's part is Created on member.
+func PoolsCreatedOn(member string) model.Check {
+	return func(c *model.Cluster) error {
+		if c.Server == nil {
+			return module.ErrNoCluster
+		}
+
+		s := From(c)
+		if s.Unread != "" {
+			return fmt.Errorf("the cluster's pools weren't read: %s", s.Unread)
+		}
+
+		var errs []error
+		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
+			errs = append(errs, poolCreated(pool, member)(c))
+		}
+
+		return join(errs)
+	}
+}
+
+// poolCreated holds when pool is Created on member.
+func poolCreated(pool, member string) model.Check {
+	return func(c *model.Cluster) error {
+		p, ok := From(c).Pools[pool][member]
+		if !ok {
+			return fmt.Errorf("pool %s wasn't read on %s", pool, member)
+		}
+
+		return created(pool, member, p)
+	}
+}
+
+// isMember holds when node is a member, whatever its status.
+func isMember(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, ok := c.Members[node]
+		if !ok {
+			return fmt.Errorf("%s isn't a member", node)
+		}
+
+		return nil
+	}
+}
+
+// every holds when each of checks holds, and is their failures on one line.
+func every(checks ...model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		errs := make([]error, len(checks))
+		for i, check := range checks {
+			errs[i] = check(c)
+		}
+
+		return join(errs)
 	}
 }
 

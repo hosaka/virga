@@ -2,10 +2,15 @@
 package virga
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+
+	"golang.org/x/term"
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/module"
@@ -25,8 +30,27 @@ func Run(s Setup) {
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)
 
-	code := cli.Run(ctx, cli.Config{Modules: s.Modules, Topology: s.Topology}, os.Args[1:], os.Stdout, os.Stderr)
+	c := cli.Config{Modules: s.Modules, Topology: s.Topology}
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		c.Confirm = confirm
+	}
+
+	code := cli.Run(ctx, c, os.Args[1:], os.Stdout, os.Stderr)
 
 	stop()
 	os.Exit(code) //nolint:revive // Run is the binary's main.
+}
+
+// confirm prints the prompt to stderr and is whether the line read from stdin is yes. A line that can't be read isn't.
+func confirm(prompt string) (bool, error) {
+	_, _ = fmt.Fprint(os.Stderr, prompt)
+
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr)
+
+		return false, nil
+	}
+
+	return strings.TrimSpace(line) == "yes", nil
 }

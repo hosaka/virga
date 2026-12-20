@@ -136,3 +136,41 @@ func TestJSONMatchesYAML(t *testing.T) {
 		t.Fatalf("the topology read back from JSON differs:\n%s\nwant:\n%s", gotYAML, wantYAML)
 	}
 }
+
+func TestSection(t *testing.T) {
+	type pool struct {
+		Name, Driver string
+		Drives       []string
+	}
+
+	var full struct{ Pools []pool }
+
+	found, err := topology.Reference().Section("cluster", &full)
+	if err != nil || !found || !reflect.DeepEqual(full.Pools, []pool{{"data", "zfs", []string{"data"}}}) {
+		t.Fatalf("Section(cluster) = %v, %v and pools %v, want found and the pool data", found, err, full.Pools)
+	}
+
+	var short struct{ Pools []struct{ Name string } }
+
+	_, err = topology.Reference().Section("cluster", &short)
+	if err == nil || !strings.Contains(err.Error(), "cluster") {
+		t.Fatalf("Section(cluster) into a type without driver and drives = %v, want an error naming cluster", err)
+	}
+
+	found, err = topology.Reference().Section("linstor", &full)
+	if err != nil || found {
+		t.Fatalf("Section(linstor) = %v, %v, want not found and no error", found, err)
+	}
+}
+
+func TestCheckModules(t *testing.T) {
+	err := topology.Reference().CheckModules([]string{"incusos"})
+	if err == nil || !strings.Contains(err.Error(), "cluster") {
+		t.Fatalf("CheckModules([incusos]) = %v, want an error naming cluster", err)
+	}
+
+	err = topology.Reference().CheckModules([]string{"incusos", "cluster"})
+	if err != nil {
+		t.Fatalf("CheckModules([incusos cluster]) = %v, want nil", err)
+	}
+}

@@ -1,0 +1,441 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/topology"
+)
+
+// The deadlines of the step that joins a node and of the wait for it to be online with its pools.
+const (
+	joinDeadline   = 2 * time.Minute
+	onlineDeadline = 5 * time.Minute
+)
+
+// JoinArgs are the arguments of virga cluster join.
+type JoinArgs struct {
+	Node string   `arg:"node" help:"The node to join, by its name in the topology"`
+	Wipe []string `flag:"wipe" help:"A drive to wipe before its pool is created, as <node>:<drive>. Never implied"`
+}
+
+// Joiner is a module that takes part in a join, bootstrap's joins included.
+type Joiner interface {
+	// BeforeJoin adds what the module does before the node gets its storage and joins.
+	BeforeJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
+
+	// AfterJoin adds what the module does once the node is an online member with its pools.
+	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
+}
+
+// Join joins an installed node to the cluster.
+var Join = op.New(op.Spec[JoinArgs]{
+	Name:    "join",
+	Summary: "Join an installed node to the cluster",
+	Description: `Join an installed node to the cluster under its name in the topology, a new node or one
+rebuilt after a loss once its old member is removed. A server certificate an earlier join
+left under its name is deleted, the node gets its storage, then it joins with its own
+source for each pool. A drive is wiped only when --wipe names it.`,
+	Examples: []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
+	Plan:     planJoin,
+	TakesPart: func(m module.Module) bool {
+		_, ok := m.(Joiner)
+
+		return ok
+	},
+})
+
+// planJoin joins a.Node to the cluster, reached at its members that are online.
+func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
+	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe, a.Node)
+	if !ok {
+		return
+	}
+
+	p.Gate("the cluster is formed", formed)
+	p.Gate(fmt.Sprintf("node %s can join", a.Node), joinable(a.Node))
+	p.Gate("release of "+a.Node, releaseOf(a.Node))
+	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
+
+	joinEntries(p, c, s, a, onlineMembers(c))
+
+	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
+	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
+}
+
+// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers.
+func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string) {
+	p.Step(clearStep(a.Node, members))
+
+	for _, h := range plan.Hooks[Joiner](p) {
+		h.BeforeJoin(p, c, a)
+	}
+
+	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
+	p.Step(joinStep(c, s, a.Node, members))
+	p.Wait(plan.Wait{
+		Name:     a.Node + " is online with its pools",
+		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
+		Deadline: onlineDeadline,
+	})
+
+	for _, h := range plan.Hooks[Joiner](p) {
+		h.AfterJoin(p, c, a)
+	}
+}
+
+// clearStep deletes the server certificates named node that an earlier join left in the trust store, unless node is a member.
+func clearStep(node string, members []string) plan.Step {
+	return plan.Step{
+		Name: fmt.Sprintf("clear %s's certificate", node),
+		Say:  fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>", node),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			srv, _, err := reach(ctx, a, members)
+			if err != nil {
+				return err
+			}
+
+			listed, err := srv.GetClusterMembers()
+			if err != nil {
+				return answered(nil, err)
+			}
+
+			if slices.ContainsFunc(listed, func(m api.ClusterMember) bool { return m.ServerName == node }) {
+				return nil
+			}
+
+			certificates, err := srv.GetCertificates()
+			if err != nil {
+				return answered(nil, err)
+			}
+
+			for _, cert := range certificates {
+				if cert.Type != api.CertificateTypeServer || cert.Name != node {
+					continue
+				}
+
+				err = srv.DeleteCertificate(cert.Fingerprint)
+				if err != nil {
+					return answered(nil, err)
+				}
+
+				a.Say(fmt.Sprintf("deleted the server certificate %s named %s", cert.Fingerprint, node))
+			}
+
+			return nil
+		},
+		Done: noLeftover(node),
+	}
+}
+
+// noLeftover holds when node is a member or the trust store has no server certificate named node.
+func noLeftover(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, member := c.Members[node]
+		s := From(c)
+
+		switch {
+		case member:
+			return nil
+		case c.Server == nil:
+			return module.ErrNoCluster
+		case s.Unread != "":
+			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
+		}
+
+		var leftover []string
+
+		for _, cert := range s.Certificates {
+			if cert.Type == api.CertificateTypeServer && cert.Name == node {
+				leftover = append(leftover, cert.Fingerprint)
+			}
+		}
+
+		if len(leftover) > 0 {
+			return fmt.Errorf("the trust store has the server certificate %s named %s", strings.Join(leftover, ", "), node)
+		}
+
+		return nil
+	}
+}
+
+// joinStep asks the cluster for a join token for node and joins node with it. The token lives in Do alone.
+func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Step {
+	address := c.Nodes[node].Address
+	config := memberConfig(s.settings)
+
+	return plan.Step{
+		Name: "join " + node,
+		Say:  fmt.Sprintf("ask the cluster for a join token for %s with POST /1.0/cluster/members, then join the node at %s with it, as member %s, with PUT /1.0/cluster", node, address, node),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			srv, at, err := reach(ctx, a, members)
+			if err != nil {
+				return err
+			}
+
+			server, _, err := srv.GetServer()
+			if err != nil {
+				return answered(nil, err)
+			}
+
+			joining, _, err := reach(ctx, a, []string{address})
+			if err != nil {
+				return err
+			}
+
+			o, err := srv.CreateClusterMember(api.ClusterMembersPost{ServerName: node})
+			if err != nil {
+				return answered(o, err)
+			}
+
+			given := o.Get()
+
+			token, err := given.ToClusterJoinToken()
+			if err != nil {
+				return plan.Final(fmt.Errorf("the join token the cluster gave: %w", err))
+			}
+
+			o, err = joining.UpdateCluster(api.ClusterPut{
+				Cluster:            api.Cluster{ServerName: node, Enabled: true, MemberConfig: config},
+				ClusterAddress:     at,
+				ClusterCertificate: server.Environment.Certificate,
+				ServerAddress:      address,
+				ClusterToken:       token.String(),
+			}, "")
+			if err != nil {
+				return answered(o, err)
+			}
+
+			return wait(ctx, o, joinDeadline)
+		},
+		Done:     isMember(node),
+		Deadline: joinDeadline,
+	}
+}
+
+// memberConfig is a joining member's own source for each pool of s.
+func memberConfig(s Settings) []api.ClusterMemberConfigKey {
+	config := make([]api.ClusterMemberConfigKey, len(s.Pools))
+	for i, p := range s.Pools {
+		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: p.Name, Key: "source", Value: source(p.Name)}
+	}
+
+	return config
+}
+
+// source is a member's source of the Incus pool named pool: the volume for Incus in its IncusOS pool of that name.
+func source(pool string) string {
+	return pool + "/" + incusos.IncusVolume
+}
+
+// formed holds when the cluster is formed.
+var formed model.Check = func(c *model.Cluster) error {
+	if c.Server == nil {
+		return module.ErrNoCluster
+	}
+
+	return nil
+}
+
+// joinable holds when node is ready and its Incus answers, clustered exactly when it is a member of c's cluster.
+func joinable(node string) model.Check {
+	return func(c *model.Cluster) error {
+		err := answering(c, node)
+		if err != nil {
+			return err
+		}
+
+		_, member := c.Members[node]
+		clustered := From(c).Nodes[node].Clustered
+
+		switch {
+		case member && !clustered:
+			return fmt.Errorf("member %s is still in the cluster and node %s isn't part of it. Remove the old member first, virga cluster remove %s", node, node, node)
+		case clustered && !member:
+			return fmt.Errorf("%s already belongs to another cluster", node)
+		}
+
+		return nil
+	}
+}
+
+// answering holds when node's IncusOS was read and is ready, and its Incus answers.
+func answering(c *model.Cluster, node string) error {
+	err := incusos.NodeReady(node)(c)
+	if err != nil {
+		return err
+	}
+
+	n, ok := From(c).Nodes[node]
+
+	switch {
+	case !ok:
+		return fmt.Errorf("%s isn't in the model", node)
+	case !n.Answers:
+		return fmt.Errorf("nothing answers at %s's address %s: %s", node, c.Nodes[node].Address, n.Unread)
+	case n.Unread != "":
+		return fmt.Errorf("%s's Incus doesn't answer: %s", node, n.Unread)
+	}
+
+	return nil
+}
+
+// releaseOf holds when node runs the release of every member whose IncusOS was read.
+func releaseOf(node string) model.Check {
+	return func(c *model.Cluster) error {
+		s := incusos.From(c)
+
+		n, ok := s.Nodes[node]
+		if !ok || n.Unread != "" {
+			return fmt.Errorf("%s's release wasn't read", node)
+		}
+
+		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+			m, ok := s.Nodes[name]
+			if ok && m.Unread == "" && m.Release != n.Release {
+				return fmt.Errorf("%s runs %s and member %s runs %s", node, n.Release, name, m.Release)
+			}
+		}
+
+		return nil
+	}
+}
+
+// onlineMembers are the addresses of c's members that are Online, by name.
+func onlineMembers(c *model.Cluster) []string {
+	var addresses []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if c.Members[name].Status == Online {
+			addresses = append(addresses, c.Nodes[name].Address)
+		}
+	}
+
+	return addresses
+}
+
+// scope is what an operation takes from the cluster's topology: its nodes in order, its cluster section and the drives --wipe names, by node.
+type scope struct {
+	nodes    []string
+	settings Settings
+	wipe     map[string][]string
+}
+
+// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c.
+func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
+	p.Gate("topology", func(c *model.Cluster) error {
+		_, err := scopeOf(c.Topology, operation, named, wipe, only)
+
+		return err
+	})
+
+	s, err := scopeOf(c.Topology, operation, named, wipe, only)
+
+	return s, err == nil
+}
+
+// scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
+func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
+	if t == nil {
+		return scope{}, fmt.Errorf("%s needs the cluster's topology. A real cluster gets one from an adapter, which this Virga doesn't have yet", operation)
+	}
+
+	settings, err := SettingsOf(t)
+	if err != nil {
+		return scope{}, err
+	}
+
+	s := scope{settings: settings, wipe: map[string][]string{}}
+	for _, n := range t.Nodes {
+		s.nodes = append(s.nodes, n.Name)
+	}
+
+	if len(s.nodes) == 0 {
+		return scope{}, fmt.Errorf("topology %s has no nodes", t.Name)
+	}
+
+	for _, node := range named {
+		if !slices.Contains(s.nodes, node) {
+			return scope{}, fmt.Errorf("topology %s has no node %s", t.Name, node)
+		}
+	}
+
+	for _, value := range wipe {
+		node, drive, ok := strings.Cut(value, ":")
+		pooled := slices.ContainsFunc(settings.Pools, func(p PoolSettings) bool { return slices.Contains(p.Drives, drive) })
+
+		switch {
+		case !ok:
+			return scope{}, fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
+		case !slices.Contains(s.nodes, node):
+			return scope{}, fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, t.Name)
+		case only != "" && node != only:
+			return scope{}, fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
+		case !pooled:
+			return scope{}, fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s is on", value, drive, t.Name)
+		}
+
+		s.wipe[node] = append(s.wipe[node], drive)
+	}
+
+	return s, nil
+}
+
+// pools are the IncusOS pools node has for the scope's pools.
+func (s scope) pools(c *model.Cluster, node string) []incusos.PoolSpec {
+	return s.settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
+}
+
+// reach connects to the own Incus of the first of addresses that answers, and is its address.
+func reach(ctx context.Context, a *plan.Action, addresses []string) (incus.InstanceServer, string, error) {
+	if len(addresses) == 0 {
+		return nil, "", errors.New("no member is online")
+	}
+
+	var errs []error
+
+	for _, address := range addresses {
+		srv, err := a.Target.Incus(ctx, "https://"+address)
+		if err == nil {
+			return srv, address, nil
+		}
+
+		errs = append(errs, fmt.Errorf("%s: %w", address, err))
+	}
+
+	return nil, "", answered(nil, errors.Join(errs...))
+}
+
+// wait waits for o to end within deadline, and is how it ended.
+func wait(ctx context.Context, o incus.Operation, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+
+	return answered(o, o.WaitContext(ctx))
+}
+
+// answered marks err final when Incus answered it, with an error status or as an operation o that ended in failure. Any other error got no answer.
+func answered(o incus.Operation, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	if api.StatusErrorCheck(err) || (o != nil && o.Get().StatusCode.IsFinal()) {
+		return plan.Final(err)
+	}
+
+	return err
+}

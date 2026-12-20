@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
 // root is what GET /1.0 answers, as far as the tests read it.
@@ -205,6 +206,33 @@ func TestWritesStayOnTheRoute(t *testing.T) {
 	err = c.Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
 	if err == nil || len(member.Requests()) != 0 || len(fallback.Requests()) != 0 {
 		t.Fatalf("with the node stopped Do(POST) = %v, the member saw %v and the fallback listener %v, want an error and nothing sent elsewhere", err, member.Requests(), fallback.Requests())
+	}
+}
+
+func TestClientMarksWhatANodeAnswered(t *testing.T) {
+	node := fake.NewNode(t)
+	answerRoot(node)
+	answer(node, "/os/1.0/system/update/:check", http.StatusBadRequest, "nope")
+
+	e := incusos.Endpoint{Name: "node-2", Address: node.Addr()}
+
+	err := newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "nope") || !plan.IsFinal(err) {
+		t.Fatalf("with the node answering 400 Do(POST) = %v, want its answer marked final", err)
+	}
+
+	answer(node, "/os/1.0/system/update/:check", http.StatusServiceUnavailable, "Incus is starting")
+
+	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || plan.IsFinal(err) {
+		t.Fatalf("with Incus answering 503 for the node Do(POST) = %v, want an error that isn't final", err)
+	}
+
+	node.Stop()
+
+	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || plan.IsFinal(err) {
+		t.Fatalf("with no listener Do(POST) = %v, want an error that isn't final", err)
 	}
 }
 

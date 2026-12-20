@@ -31,6 +31,59 @@ var ErrNoRemote = errors.New("the Incus client has no remote named virga, the on
 // Host is the Incus server behind the virga remote.
 type Host struct {
 	server incus.InstanceServer
+	note   func(lines ...string) // nil notes nothing
+}
+
+// Trace is where a host reports what it does: its requests, its agent commands and its console reads.
+type Trace struct {
+	Wrap func(http.RoundTripper) http.RoundTripper
+	Note func(lines ...string)
+}
+
+// SetTrace sends every request the host, its projects and their machines send from now on through t.Wrap, and what they run and read to t.Note.
+func (h *Host) SetTrace(t Trace) error {
+	client, err := h.server.GetHTTPClient()
+	if err != nil {
+		return fmt.Errorf("the %s remote: %w", Remote, err)
+	}
+
+	// The Incus client dials websockets, as exec's, with the *http.Transport under any wrapping.
+	var base *http.Transport
+
+	switch transport := client.Transport.(type) {
+	case *http.Transport:
+		base = transport
+	case incus.HTTPTransporter:
+		base = transport.Transport()
+	default:
+		return fmt.Errorf("the %s remote's client has the transport %T", Remote, client.Transport)
+	}
+
+	if t.Wrap != nil {
+		client.Transport = traced{RoundTripper: t.Wrap(client.Transport), transport: base}
+	}
+
+	h.note = t.Note
+
+	return nil
+}
+
+// traced is a wrapped transport in the shape the Incus client takes it.
+type traced struct {
+	http.RoundTripper
+	transport *http.Transport
+}
+
+// Transport is the transport under the wrapping.
+func (t traced) Transport() *http.Transport {
+	return t.transport
+}
+
+// noted reports lines to the trace's Note, when there is one.
+func (h *Host) noted(lines ...string) {
+	if h.note != nil {
+		h.note(lines...)
+	}
 }
 
 // Connect reaches the virga remote of the Incus client's configuration, INCUS_CONF or the client's default.

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -32,7 +35,7 @@ func (testModule) Reads() []string {
 	return nil
 }
 
-func (testModule) Observe(context.Context, *module.Target, *model.Cluster) (any, error) {
+func (testModule) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
 	return nil, nil
 }
 
@@ -81,7 +84,7 @@ func lines(out *bytes.Buffer) []string {
 func TestEventsAsJSON(t *testing.T) {
 	r, out := start(t, runtime.Options{JSON: true})
 
-	err := r.Wait(t.Context(), runtime.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: reports("a", "a"), Deadline: time.Minute})
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
 	}
@@ -136,9 +139,9 @@ func TestRunLog(t *testing.T) {
 
 	r, _ := start(t, o)
 
-	_, err := r.Observe(t.Context())
-	if err != nil {
-		t.Fatalf("Observe: %v", err)
+	c, err := r.Observe(t.Context())
+	if err != nil || o.Target.Earlier != c {
+		t.Fatalf("Observe() = %v with the target's Earlier %p, want nil and Earlier the model %p", err, o.Target.Earlier, c)
 	}
 
 	want := filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", r.ID)
@@ -186,4 +189,40 @@ func hasRequest(log, method, url, status string) bool {
 	}
 
 	return false
+}
+
+func TestRunTransportAndLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(srv.Close)
+
+	r, _ := start(t, runtime.Options{})
+	client := &http.Client{Transport: r.Transport(http.DefaultTransport)}
+
+	resp, err := client.Get(srv.URL + "/1.0/instances")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	r.Log("agent node-1: uname", "  Linux")
+
+	data, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+	if err != nil {
+		t.Fatalf("the log: %v", err)
+	}
+
+	log := string(data)
+	if !hasRequest(log, "GET", srv.URL+"/1.0/instances", "418") {
+		t.Fatalf("the log is\n%s\nwant the line of GET %s/1.0/instances with 418 and its duration", log, srv.URL)
+	}
+
+	written := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+	stamp, _, _ := strings.Cut(written[len(written)-2], " ")
+
+	if !strings.HasSuffix(log, "\n"+stamp+" agent node-1: uname\n"+stamp+"   Linux\n") {
+		t.Fatalf("the log is\n%s\nwant the lines agent node-1: uname and   Linux with one time", log)
+	}
 }

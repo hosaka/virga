@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
@@ -64,11 +65,26 @@ func newCluster(t *testing.T) []*fake.Node {
 	}
 
 	for i, n := range nodes {
-		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), true, n.Addr()))
+		s := server(fmt.Sprintf("node-%d", i+1), true, n.Addr())
+		s.Environment.CertificateFingerprint = fingerprint(t, n.Certificate())
+
+		n.Handle("/1.0", s)
 		n.Handle("/1.0/cluster/members", members)
 	}
 
 	return nodes
+}
+
+// fingerprint is the hex SHA-256 of a PEM certificate.
+func fingerprint(t *testing.T, certificate string) string {
+	t.Helper()
+
+	f, err := incustls.CertFingerprintStr(certificate)
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	return f
 }
 
 // envTarget is an environment target whose nodes are the fakes, node-1 first.
@@ -119,13 +135,13 @@ func TestObserveRunsInOrder(t *testing.T) {
 
 	var ran []string
 
-	a := testModule{name: "a", observe: func(*model.Cluster) (any, error) {
+	a := testModule{name: "a", observe: func(*model.Cluster, json.RawMessage) (any, error) {
 		ran = append(ran, "a")
 
 		return "A", nil
 	}}
 
-	b := testModule{name: "b", reads: []string{"a"}, observe: func(c *model.Cluster) (any, error) {
+	b := testModule{name: "b", reads: []string{"a"}, observe: func(c *model.Cluster, _ json.RawMessage) (any, error) {
 		ran = append(ran, "b")
 
 		return "b saw " + fmt.Sprint(c.Part("a")), nil
@@ -146,13 +162,96 @@ func TestObserveRunsInOrder(t *testing.T) {
 		t.Fatalf("the core is nodes %v, server %v, members %v, want the topology's three nodes and nothing else", nodeNames(c), c.Server, c.Members)
 	}
 
-	failing := testModule{name: "broken", observe: func(*model.Cluster) (any, error) {
+	failing := testModule{name: "broken", observe: func(*model.Cluster, json.RawMessage) (any, error) {
 		return nil, errors.New("no answer")
 	}}
 
 	_, err = module.Observe(t.Context(), target, []module.Module{failing})
 	if err == nil || !strings.Contains(err.Error(), "broken") || !strings.Contains(err.Error(), "no answer") {
 		t.Fatalf("Observe() = %v, want an error naming the module broken and its reason", err)
+	}
+}
+
+// keeper is a module.Keeper that holds docs, or fails with err, and notes the clusters it was asked for.
+type keeper struct {
+	docs  map[string]json.RawMessage
+	err   error
+	asked []string
+}
+
+func (k *keeper) Load(_ context.Context, cluster string) (map[string]json.RawMessage, error) {
+	k.asked = append(k.asked, cluster)
+
+	return k.docs, k.err
+}
+
+func (k *keeper) Save(context.Context, string, string, json.RawMessage) error {
+	return errors.New("the test keeper saves nothing")
+}
+
+func TestObserveHandsWhatWasKept(t *testing.T) {
+	nodes := newCluster(t)
+
+	got := map[string]json.RawMessage{}
+	keeps := func(name string) module.Module {
+		return testModule{name: name, observe: func(_ *model.Cluster, kept json.RawMessage) (any, error) {
+			got[name] = kept
+
+			return nil, nil
+		}}
+	}
+
+	modules := []module.Module{keeps("m"), keeps("other")}
+	target := realTarget(t, nodes[0])
+	k := &keeper{docs: map[string]json.RawMessage{"m": json.RawMessage(`{"n":1}`)}}
+	target.Keeper = k
+
+	c, err := module.Observe(t.Context(), target, modules)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	cluster := fingerprint(t, nodes[0].Certificate())
+	if string(got["m"]) != `{"n":1}` || got["other"] != nil || !slices.Equal(k.asked, []string{cluster}) || target.Identity(c) != cluster {
+		t.Fatalf("m got %s, other %s, the keeper was asked for %v, want {\"n\":1}, nothing and the cluster %s once", got["m"], got["other"], k.asked, cluster)
+	}
+
+	target.Keeper = &keeper{err: errors.New("unreadable")}
+
+	_, err = module.Observe(t.Context(), target, modules)
+	if err == nil || !strings.Contains(err.Error(), "what the modules kept") || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("Observe() with a failing keeper = %v, want an error about what the modules kept", err)
+	}
+
+	target.Keeper = nil
+	got = map[string]json.RawMessage{"m": json.RawMessage(`{}`), "other": json.RawMessage(`{}`)}
+
+	_, err = module.Observe(t.Context(), target, modules)
+	if err != nil || got["m"] != nil || got["other"] != nil {
+		t.Fatalf("Observe() without a keeper = %v and handed m %s, other %s, want nothing to either", err, got["m"], got["other"])
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	formed := model.New()
+	formed.Server = &model.Server{Fingerprint: "f00d"}
+
+	cases := []struct {
+		target module.Target
+		c      *model.Cluster
+		want   string
+	}{
+		{module.Target{Name: "lab", ID: "env:lab:1a2b"}, formed, "env:lab:1a2b"},
+		{module.Target{Name: "lab", ID: "env:lab:1a2b"}, model.New(), "env:lab:1a2b"},
+		{module.Target{Name: "home"}, formed, "f00d"},
+		{module.Target{Name: "home"}, model.New(), "remote:home"},
+	}
+
+	for _, tc := range cases {
+		got := tc.target.Identity(tc.c)
+		if got != tc.want {
+			t.Errorf("Identity() of %s with server %v = %q, want %q", tc.target.Name, tc.c.Server, got, tc.want)
+		}
 	}
 }
 
@@ -167,6 +266,10 @@ func TestCoreObserverReadsACluster(t *testing.T) {
 
 	if c.Server == nil || c.Server.Version != "7.8" || c.Server.Config["storage.linstor.controller_connection"] != "10.0.0.9" {
 		t.Fatalf("Server = %+v, want version 7.8 and the controller connection", c.Server)
+	}
+
+	if c.Server.Address != nodes[0].Addr() || c.Server.Fingerprint != fingerprint(t, nodes[0].Certificate()) {
+		t.Fatalf("Server answered at %s with fingerprint %s, want node-1 at %s with its certificate's", c.Server.Address, c.Server.Fingerprint, nodes[0].Addr())
 	}
 
 	_, ok := c.Server.Config["network.ovn.client_key"]
