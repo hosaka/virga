@@ -265,3 +265,165 @@ func TestEnvKeeps(t *testing.T) {
 		t.Fatalf("the project still has user.virga.kept.incusos after saving no document")
 	}
 }
+
+func TestEnvLayers(t *testing.T) {
+	ctx := t.Context()
+	h := host(t)
+	n := name(t)
+
+	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	r := raw(t).UseProject(env.ProjectName(n))
+	pool := e.Settings.Pool
+
+	const snap = "a-0123456789ab"
+
+	snaps, err := e.Snapshots()
+	if err != nil || !slices.Equal(snaps, []string{env.EmptySnapshot}) {
+		t.Fatalf("Snapshots of a new environment = %v, %v, want [empty]", snaps, err)
+	}
+
+	err = e.Snapshot(snap)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+
+	requireSnapshot(t, e, snap, true)
+
+	err = e.Snapshot(snap)
+	if err != nil {
+		t.Fatalf("Snapshot of a name the machines have: %v", err)
+	}
+
+	op, err := r.DeleteStoragePoolVolumeSnapshot(pool, "custom", "node-1-data", snap)
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		t.Fatalf("raw DeleteStoragePoolVolumeSnapshot: %v", err)
+	}
+
+	requireSnapshot(t, e, snap, false)
+
+	err = e.Snapshot(snap)
+	if err != nil {
+		t.Fatalf("Snapshot of a name only the machine has: %v", err)
+	}
+
+	requireSnapshot(t, e, snap, true)
+
+	err = e.DeleteSnapshot(snap)
+	if err != nil {
+		t.Fatalf("DeleteSnapshot: %v", err)
+	}
+
+	onMachine, err := r.GetInstanceSnapshotNames("node-1")
+	if err != nil || slices.Contains(onMachine, snap) {
+		t.Fatalf("node-1's snapshots after DeleteSnapshot = %v, %v", onMachine, err)
+	}
+
+	onVolume, err := r.GetStoragePoolVolumeSnapshotNames(pool, "custom", "node-1-data")
+	if err != nil || slices.Contains(onVolume, snap) {
+		t.Fatalf("node-1-data's snapshots after DeleteSnapshot = %v, %v", onVolume, err)
+	}
+
+	err = e.DeleteSnapshot(snap)
+	if err != nil {
+		t.Fatalf("DeleteSnapshot of a snapshot that is gone: %v", err)
+	}
+
+	ref := env.LayerRef{Name: "a", Key: "0123456789abcdef"}
+	doc := json.RawMessage(`{"layer":"a","key":"0123456789abcdef","inputs":[]}`)
+
+	err = e.SetManifest(ref, doc)
+	if err != nil {
+		t.Fatalf("SetManifest: %v", err)
+	}
+
+	manifests, err := e.Manifests()
+	if err != nil || len(manifests) != 1 || !bytes.Equal(manifests[ref], doc) {
+		t.Fatalf("Manifests = %s, %v, want %+v's %s", manifests, err, ref, doc)
+	}
+
+	err = e.SetManifest(ref, nil)
+	if err != nil {
+		t.Fatalf("SetManifest of no document: %v", err)
+	}
+
+	manifests, err = e.Manifests()
+	if err != nil || len(manifests) != 0 {
+		t.Fatalf("Manifests after removing the only one = %s, %v", manifests, err)
+	}
+
+	at, err := e.Layer()
+	if err != nil || at != (env.LayerRef{}) {
+		t.Fatalf("Layer of a new environment = %+v, %v, want the zero value", at, err)
+	}
+
+	err = e.SetLayer(ref)
+	if err != nil {
+		t.Fatalf("SetLayer: %v", err)
+	}
+
+	at, err = e.Layer()
+	if err != nil || at != ref {
+		t.Fatalf("Layer after SetLayer = %+v, %v, want %+v", at, err, ref)
+	}
+
+	err = e.Keeper().Save(ctx, "", "y", json.RawMessage(`{"y":1}`))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	err = e.SetKept(map[string]json.RawMessage{"x": json.RawMessage(`{"x":1}`)})
+	if err != nil {
+		t.Fatalf("SetKept: %v", err)
+	}
+
+	kept, err := e.Keeper().Load(ctx, "")
+	if err != nil || len(kept) != 1 || string(kept["x"]) != `{"x":1}` {
+		t.Fatalf("Load after SetKept = %s, %v, want only x", kept, err)
+	}
+
+	err = e.SetRelease("1")
+	if err != nil {
+		t.Fatalf("SetRelease: %v", err)
+	}
+
+	opened, err := env.Open(h, n)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if opened.Release != "1" {
+		t.Fatalf("Open after SetRelease(1) reads release %q", opened.Release)
+	}
+
+	running, err := e.Running()
+	if err != nil || len(running) != 0 {
+		t.Fatalf("Running of a machine never started = %v, %v", running, err)
+	}
+
+	err = e.Restore(env.EmptySnapshot)
+	if err != nil {
+		t.Fatalf("Restore(empty): %v", err)
+	}
+}
+
+// requireSnapshot checks whether every machine of the environment has the snapshot.
+func requireSnapshot(t *testing.T, e *env.Env, snap string, want bool) {
+	t.Helper()
+
+	snaps, err := e.Snapshots()
+	if err != nil {
+		t.Fatalf("Snapshots: %v", err)
+	}
+
+	if slices.Contains(snaps, snap) != want {
+		t.Fatalf("Snapshots = %v, has %s is %v, want %v", snaps, snap, !want, want)
+	}
+}
