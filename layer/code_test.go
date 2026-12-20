@@ -236,6 +236,9 @@ func TestUnknownCode(t *testing.T) {
 		return &debug.BuildInfo{Main: debug.Module{Path: "example.test/m", Version: version}, Deps: deps}
 	}
 
+	broken := tree(t)
+	appendTo(t, filepath.Join(broken, "go.mod"), "\nrequire (\n")
+
 	tests := []struct {
 		name   string
 		dir    string
@@ -246,6 +249,7 @@ func TestUnknownCode(t *testing.T) {
 		{"outside its source", t.TempDir(), devel, tool, "outside its source"},
 		{"dirty", t.TempDir(), at("v1.2.3+dirty"), tool, "weren't committed"},
 		{"no go tool", tree(t), devel, filepath.Join(t.TempDir(), "go"), "no go tool"},
+		{"go list fails in its source", broken, devel, tool, "go list fails in its source: go: errors parsing go.mod"},
 		{"a dependency without a hash", t.TempDir(), at("v1.2.3", &debug.Module{Path: "x", Version: "v1.0.0"}), tool, "outside its source"},
 	}
 

@@ -44,15 +44,12 @@ func newHasher(dir string, info *debug.BuildInfo, goTool string) *Hasher {
 
 	mains, err := h.goList("-m", "-f", "{{.Path}}")
 
-	var exit *exec.ExitError
-	noGo := err != nil && !errors.As(err, &exit)
-
 	switch {
 	case err == nil && slices.Contains(strings.Fields(string(mains)), info.Main.Path):
 		h.inSource = true
 	case released(info):
-	case noGo && sourceAt(dir, info.Main.Path):
-		h.why = "its source is here and no go tool is on the path"
+	case err != nil && sourceAt(dir, info.Main.Path):
+		h.why = sourceFailure(err)
 	case strings.HasSuffix(info.Main.Version, "+dirty"):
 		h.why = "it was built from a tree with changes that weren't committed"
 	default:
@@ -60,6 +57,16 @@ func newHasher(dir string, info *debug.BuildInfo, goTool string) *Hasher {
 	}
 
 	return h
+}
+
+// sourceFailure is why go list, which failed with err, can't hash a binary's own source.
+func sourceFailure(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return "go list fails in its source: " + stderrOf(exit)
+	}
+
+	return "its source is here and no go tool is on the path"
 }
 
 // Code is one input per package of local source, one per released module and one for the Go version, for roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
@@ -132,15 +139,19 @@ func (h *Hasher) goList(args ...string) ([]byte, error) {
 	cmd := exec.Command(h.goTool, append([]string{"list"}, args...)...)
 	cmd.Dir = h.dir
 
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
 	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil, fmt.Errorf("%w: %s", err, stderrOf(exit))
 	}
 
-	return out, nil
+	return out, err
+}
+
+// stderrOf is what a go command that failed printed on its standard error, trimmed.
+func stderrOf(exit *exec.ExitError) string {
+	return string(bytes.TrimSpace(exit.Stderr))
 }
 
 // listedPackage is what go list says of a package.
