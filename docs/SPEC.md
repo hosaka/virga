@@ -1082,8 +1082,8 @@ Postcondition: no member answers. Step 1 keeps the list of the instances it stop
 Starts the apps once every member is back on. On a real cluster the operator powers the machines on first. On a virtual one `virga env start` does.
 
 1. A wait until every member is `Online`. Its remedy restarts Incus, through the IncusOS API, on a member whose journal shows `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts.
-2. The hooks' entries once the members are online.
-3. A wait until every infrastructure instance is running.
+2. A wait until every infrastructure instance is running.
+3. The hooks' entries once the infrastructure is running. linstor's hook needs its controller and ovn's its centrals, which are infrastructure, so infrastructure can't depend on anything a hook waits for.
 4. Start the apps, one `boot.autostart.priority` at a time from the highest. A start is tried again while it fails, within the step's deadline, because storage and networks come up at their own pace.
 
 It starts what the last `poweroff` of this cluster stopped, from the list that operation kept, and lists the other stopped instances without touching them. Without that list it starts nothing and says so. `--all-stopped` starts every stopped app.
@@ -1138,7 +1138,7 @@ The controller's upgrade is an operation of its own, `virga linstor upgrade-cont
 |---|---|
 | poweroff gates | `Synced`, and `StagedMatchesController` for every member, since each boots what it staged. |
 | poweroff, after the apps have stopped | Clear drift, a wait for `Synced`, a wait for `Idle`. |
-| poweron, once the members are online | A wait for `SatelliteOnline` for every member, then for `Synced`. |
+| poweron, once the infrastructure is running | A wait for `SatelliteOnline` for every member, then for `Synced`. |
 | infrastructure | its controller's instance |
 
 #### Its part in bootstrap, join and remove
@@ -1181,7 +1181,7 @@ Incus's own OVN client lives under `internal/` and can't be imported, which is w
 | join | before the join, enable the node's OVN service. A new central joins the existing databases and never makes its own. |
 | remove | A gate that the other centrals keep a majority. Then kick the lost member's central from both rafts and delete its chassis. |
 | reboot and update | before a member's reboot, a wait for `RaftComplete`, so two centrals are never down together |
-| poweron | once the members are online, a wait for `RaftComplete` |
+| poweron | once the infrastructure is running, a wait for `RaftComplete` |
 | infrastructure | its centrals' instances |
 
 The test LAN's MTU of 9000 is for ovn: the southbound raft never settles over Geneve at 1500.
