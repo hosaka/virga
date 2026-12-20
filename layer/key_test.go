@@ -1,0 +1,291 @@
+package layer_test
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/topology"
+)
+
+// fakeCoder gives one input per root, "package <root>" with its hash in hashes or h0, or fails with err.
+type fakeCoder struct {
+	hashes map[string]string
+	err    error
+}
+
+func (c fakeCoder) Code(roots []string) ([]layer.Input, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+
+	inputs := make([]layer.Input, 0, len(roots))
+	for _, root := range roots {
+		inputs = append(inputs, layer.Input{Name: "package " + root, Hash: cmp.Or(c.hashes[root], "h0")})
+	}
+
+	return inputs, nil
+}
+
+// byName puts each module in a package of its own, example.test/<its name>.
+func byName(m module.Module) string {
+	return "example.test/" + m.Name()
+}
+
+// clustered is a layer on installed built by m's bootstrap on pool, which h takes part in, among the modules m, h and x.
+func clustered(pool string) (layer.Layer, []module.Module) {
+	bootstrap := operation("bootstrap", "h")
+	modules := []module.Module{mod{name: "m", ops: []op.Definition{bootstrap}}, mod{name: "h"}, mod{name: "x"}}
+
+	return layer.New("clustered", layer.Installed, bootstrap.With(args{Pool: pool})), modules
+}
+
+// data is the reference topology with a section for m and one for x, on release 202612010000.
+func data() layer.Data {
+	t := topology.Reference()
+	t.Release = "202612010000"
+	t.Modules = map[string]any{"m": map[string]any{"pool": "local"}, "x": map[string]any{"pool": "remote"}}
+
+	return layer.Data{Topology: t, Release: "202612010000", Host: map[string]any{"pool": "default", "secureboot": true}}
+}
+
+func names(m layer.Manifest) []string {
+	var names []string
+	for _, in := range m.Inputs {
+		names = append(names, in.Name)
+	}
+
+	return names
+}
+
+func wanted(t *testing.T, l layer.Layer, d layer.Data, modules []module.Module, code layer.Coder) []layer.Manifest {
+	t.Helper()
+
+	manifests, err := layer.Wanted(l, d, modules, code)
+	if err != nil {
+		t.Fatalf("Wanted(%s) = %v", l.Name(), err)
+	}
+
+	return manifests
+}
+
+func TestWantedChain(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	l, modules := clustered("local")
+	manifests := wanted(t, l, data(), modules, fakeCoder{})
+
+	want := []struct {
+		layer, below string
+		inputs       []string
+	}{
+		{"empty", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
+		{"installed", "empty", []string{"the release", "package hosaka.cc/virga/install"}},
+		{"clustered", "installed", []string{
+			"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m",
+		}},
+	}
+
+	if len(manifests) != len(want) {
+		t.Fatalf("Wanted(clustered) = %d manifests, want %d", len(manifests), len(want))
+	}
+
+	belowKey := ""
+	for i, m := range manifests {
+		w := want[i]
+		if m.Layer != w.layer || m.Below != w.below || m.BelowKey != belowKey || m.Key == "" || !slices.Equal(names(m), w.inputs) {
+			t.Errorf("manifest %d = %s on %s %q, key %q, inputs %q, want %s on %s %q, a key, inputs %q", i, m.Layer, m.Below, m.BelowKey, m.Key, names(m), w.layer, w.below, belowKey, w.inputs)
+		}
+
+		belowKey = m.Key
+	}
+}
+
+func TestWantedTakesAModulesPackageFromItsType(t *testing.T) {
+	bootstrap := operation("bootstrap", "h")
+	modules := []module.Module{mod{name: "m", ops: []op.Definition{bootstrap}}, &mod{name: "h"}}
+	manifests := wanted(t, layer.New("clustered", layer.Installed, bootstrap.With(args{})), data(), modules, fakeCoder{})
+
+	got := names(manifests[2])
+	want := []string{"the arguments of m.bootstrap", "the section of module m", "package hosaka.cc/virga/layer_test"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("clustered's inputs with a module and a pointer to one = %q, want %q", got, want)
+	}
+}
+
+func TestKeyChangesWithEachInput(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	// setup is what Wanted takes for clustered.
+	type setup struct {
+		pool string
+		data layer.Data
+		code fakeCoder
+	}
+
+	keys := func(s setup) []string {
+		l, modules := clustered(s.pool)
+
+		var keys []string
+		for _, m := range wanted(t, l, s.data, modules, s.code) {
+			keys = append(keys, m.Key)
+		}
+
+		return keys
+	}
+
+	before := keys(setup{pool: "local", data: data()})
+
+	for _, tc := range []struct {
+		name    string
+		change  func(s *setup)
+		changed []bool // empty's, installed's and clustered's
+	}{
+		{"another release", func(s *setup) { s.data.Release = "202612020000" }, []bool{false, true, true}},
+		{"another node count", func(s *setup) { s.data.Topology.Nodes = s.data.Topology.Nodes[:2] }, []bool{true, true, true}},
+		{"other host settings", func(s *setup) { s.data.Host = map[string]any{"pool": "other"} }, []bool{true, true, true}},
+		{"another section of m", func(s *setup) { s.data.Topology.Modules["m"] = map[string]any{"pool": "other"} }, []bool{false, false, true}},
+		{"another topology release", func(s *setup) { s.data.Topology.Release = "202612020000" }, []bool{false, false, false}},
+		{"other arguments", func(s *setup) { s.pool = "other" }, []bool{false, false, true}},
+		{"another hash of h's package", func(s *setup) { s.code.hashes = map[string]string{"example.test/h": "h1"} }, []bool{false, false, true}},
+		{"another hash of install", func(s *setup) { s.code.hashes = map[string]string{"hosaka.cc/virga/install": "h1"} }, []bool{false, true, true}},
+		{"the same inputs", func(*setup) {}, []bool{false, false, false}},
+	} {
+		s := setup{pool: "local", data: data()}
+		tc.change(&s)
+
+		after := keys(s)
+		for i := range before {
+			if (after[i] != before[i]) != tc.changed[i] {
+				t.Errorf("%s: key %d %s to %s, want changed %t", tc.name, i, before[i], after[i], tc.changed[i])
+			}
+		}
+	}
+}
+
+func TestWantedIncludesThePowerModule(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	bootstrap := operation("bootstrap")
+	poweroff := operation("poweroff", "q")
+	poweron := operation("poweron")
+	p := power{mod: mod{name: "p", ops: []op.Definition{poweroff, poweron}}, off: poweroff.With(args{}), on: poweron.With(args{})}
+	modules := []module.Module{mod{name: "m", ops: []op.Definition{bootstrap}}, p, mod{name: "q"}}
+
+	manifests := wanted(t, layer.New("clustered", layer.Installed, bootstrap.With(args{})), data(), modules, fakeCoder{})
+
+	got := names(manifests[2])
+	want := []string{
+		"the arguments of m.bootstrap", "the section of module m", "package example.test/m", "package example.test/p", "package example.test/q",
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("clustered's inputs = %q, want %q", got, want)
+	}
+}
+
+func TestWantedWithUnknownCode(t *testing.T) {
+	l, modules := clustered("local")
+	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)
+
+	manifests, err := layer.Wanted(l, data(), modules, fakeCoder{err: unknown})
+	if !errors.Is(err, layer.ErrUnknownCode) {
+		t.Errorf("Wanted = %v, want ErrUnknownCode", err)
+	}
+
+	if len(manifests) != 3 {
+		t.Fatalf("Wanted = %d manifests, want 3", len(manifests))
+	}
+
+	for _, m := range manifests {
+		if m.Key != "" || m.BelowKey != "" {
+			t.Errorf("%s's key = %q on %q, want none", m.Layer, m.Key, m.BelowKey)
+		}
+	}
+}
+
+func TestNamed(t *testing.T) {
+	m := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c1"})
+	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" {
+		t.Errorf("Named(broken, clustered c1) = %s on %s %s, key %q, want broken on clustered c1 with a key", m.Layer, m.Below, m.BelowKey, m.Key)
+	}
+
+	other := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c2"})
+	if other.Key == m.Key {
+		t.Errorf("Named(broken) on c1 and on c2 have the same key %s", m.Key)
+	}
+}
+
+func TestDiff(t *testing.T) {
+	args := layer.Input{Name: "the arguments of cluster.bootstrap", Hash: "a0"}
+	code := layer.Input{Name: "package hosaka.cc/virga/cluster", Hash: "c0"}
+	stored := layer.Manifest{Layer: "clustered", Key: "k0", Below: "installed", BelowKey: "i0", Inputs: []layer.Input{args, code}}
+
+	with := func(belowKey string, inputs ...layer.Input) layer.Manifest {
+		return layer.Manifest{Layer: "clustered", Key: "k1", Below: "installed", BelowKey: belowKey, Inputs: inputs}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		wanted layer.Manifest
+		want   []string
+	}{
+		{"a hash differs", with("i0", args, layer.Input{Name: code.Name, Hash: "c1"}), []string{"package hosaka.cc/virga/cluster changed"}},
+		{"a new input", with("i0", args, code, layer.Input{Name: "package hosaka.cc/virga/linstor", Hash: "l0"}), []string{"package hosaka.cc/virga/linstor is new"}},
+		{"an input gone", with("i0", args), []string{"package hosaka.cc/virga/cluster is gone"}},
+		{"another key below", with("i1", args, code), []string{"the layer below changed"}},
+		{"the same", stored, nil},
+	} {
+		got := layer.Diff(stored, tc.wanted)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Diff = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	twice := with("i0", args, layer.Input{Name: args.Name, Hash: "a1"})
+
+	got := layer.Diff(twice, twice)
+	if got != nil {
+		t.Errorf("Diff of two intents of one operation with itself = %q, want nothing", got)
+	}
+}
+
+func TestExplain(t *testing.T) {
+	l, modules := clustered("local")
+	current := wanted(t, l, data(), modules, fakeCoder{})
+
+	d := data()
+	d.Release = "202612020000"
+	old := wanted(t, l, d, modules, fakeCoder{})
+
+	storedOf := func(manifests []layer.Manifest) func(string) (layer.Manifest, bool) {
+		return func(name string) (layer.Manifest, bool) {
+			i := slices.IndexFunc(manifests, func(m layer.Manifest) bool { return m.Layer == name })
+			if i < 0 {
+				return layer.Manifest{}, false
+			}
+
+			return manifests[i], true
+		}
+	}
+
+	got := layer.Explain(current, storedOf(old))
+	want := []string{"the release changed"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("Explain(another release) = %q, want %q", got, want)
+	}
+
+	got = layer.Explain(current, storedOf(old[:2]))
+	want = []string{"the release changed", "layer clustered was never built"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("Explain(another release, no clustered) = %q, want %q", got, want)
+	}
+}
