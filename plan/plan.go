@@ -21,11 +21,25 @@ type Plan struct {
 	entries []Entry
 	posts   []model.NamedCheck
 	notes   []string
+	began   map[string]bool // the steps an earlier run of the operation began, by name
 }
 
 // New is an empty plan whose hooks come from modules, given in module order.
 func New(modules []module.Module) *Plan {
 	return &Plan{modules: modules}
+}
+
+// Began reports whether an earlier run of the operation began the step of that name. A first run began none.
+func (p *Plan) Began(step string) bool {
+	return p.began[step]
+}
+
+// SetBegan gives a resume's plan the steps its record has as begun, before the intent plans.
+func (p *Plan) SetBegan(steps []string) {
+	p.began = map[string]bool{}
+	for _, step := range steps {
+		p.began[step] = true
+	}
 }
 
 // Gate adds a condition that must hold before any step.
@@ -268,5 +282,5 @@ func (w *Wait) validate() error {
 type Action struct {
 	Target *module.Target
 	Say    func(text string)                  // a line of the run
-	Keep   func(module string, doc any) error // replaces what the module keeps, SPEC 5.5
+	Keep   func(module string, doc any) error // replaces what the module keeps, a nil doc removes it
 }
