@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"hosaka.cc/virga/model"
@@ -161,6 +162,36 @@ func Find(modules []module.Module, name string) (Definition, bool) {
 			if d.Name() == opName {
 				return d, true
 			}
+		}
+	}
+
+	return nil, false
+}
+
+// OwnerOf is the module among modules that owns d, and d's name as a record has it, "<module>.<operation>".
+func OwnerOf(modules []module.Module, d Definition) (owner module.Module, name string, ok bool) {
+	for _, m := range modules {
+		o, isOwner := m.(Owner)
+		if isOwner && slices.Contains(o.Operations(), d) {
+			return m, m.Name() + "." + d.Name(), true
+		}
+	}
+
+	return nil, "", false
+}
+
+// Power is a module that powers a whole cluster off and on, which virga env stop and start run.
+type Power interface {
+	PowerOff() Intent
+	PowerOn() Intent
+}
+
+// PowerOf is the first of modules that implements Power.
+func PowerOf(modules []module.Module) (Power, bool) {
+	for _, m := range modules {
+		p, ok := m.(Power)
+		if ok {
+			return p, true
 		}
 	}
 

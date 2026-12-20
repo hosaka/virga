@@ -245,3 +245,56 @@ func TestFind(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerOf(t *testing.T) {
+	goA := op.New(op.Spec[args]{Name: "go", Plan: planNothing[args]})
+	goB := op.New(op.Spec[args]{Name: "go", Plan: planNothing[args]})
+	modules := []module.Module{
+		plain{name: "incusos"},
+		owner{plain: plain{name: "a"}, ops: []op.Definition{goA}},
+		owner{plain: plain{name: "b"}, ops: []op.Definition{goB}},
+	}
+
+	for _, tc := range []struct {
+		d    op.Definition
+		want string
+	}{{goA, "a"}, {goB, "b"}} {
+		m, name, ok := op.OwnerOf(modules, tc.d)
+		if !ok || m.Name() != tc.want || name != tc.want+".go" {
+			t.Errorf("OwnerOf(%s's go) = %v, %q, %v, want %s and %s.go", tc.want, m, name, ok, tc.want, tc.want)
+		}
+	}
+
+	m, name, ok := op.OwnerOf(modules, test)
+	if ok {
+		t.Errorf("OwnerOf(an operation no module lists) = %v, %q, want nothing", m, name)
+	}
+}
+
+// power is a module that powers its cluster off and on.
+type power struct {
+	plain
+}
+
+func (power) PowerOff() op.Intent {
+	return nil
+}
+
+func (power) PowerOn() op.Intent {
+	return nil
+}
+
+func TestPowerOf(t *testing.T) {
+	first := power{plain: plain{name: "cluster"}}
+	modules := []module.Module{plain{name: "incusos"}, first, power{plain: plain{name: "other"}}}
+
+	p, ok := op.PowerOf(modules)
+	if !ok || p != first {
+		t.Errorf("PowerOf() = %v, %v, want the module cluster", p, ok)
+	}
+
+	p, ok = op.PowerOf([]module.Module{plain{name: "incusos"}})
+	if ok {
+		t.Errorf("PowerOf(no module with power) = %v, want nothing", p)
+	}
+}
