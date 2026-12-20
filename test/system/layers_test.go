@@ -180,6 +180,11 @@ func (c *layersTest) start(t *testing.T) {
 }
 
 func (c *layersTest) restore(t *testing.T) {
+	// The environment keeps other sections than the ones clustered's key was judged by.
+	other := *c.setup.Topology
+	other.Modules = map[string]any{"cluster": map[string]any{"pools": []any{}}}
+	setProjectKeys(t, c.name, map[string]string{"user.virga.topology": topologyYAML(t, &other)})
+
 	begun := time.Now()
 	code, stdout, stderr := c.virga(t, "env", "snapshot", "restore", "clustered")
 	took := time.Since(begun)
@@ -191,6 +196,10 @@ func (c *layersTest) restore(t *testing.T) {
 	}
 
 	c.requireMachines(t, api.Stopped)
+
+	if projectConfig(t, c.name)["user.virga.topology"] != topologyYAML(t, c.setup.Topology) {
+		t.Fatalf("after the restore by key the environment keeps another topology than the setup's")
+	}
 }
 
 func (c *layersTest) fromHarness(t *testing.T) {
@@ -269,14 +278,19 @@ func (c *layersTest) unknown(t *testing.T) {
 
 	states := c.layers(t)
 	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool {
-		return s.Current || !slices.ContainsFunc(s.Changed, func(why string) bool { return strings.Contains(why, "outside its source") })
+		return s.Current || len(s.Changed) != 1 || !strings.Contains(s.Changed[0], "outside its source")
 	}) {
-		t.Fatalf("outside the source the layers are %+v, want three, none current, each saying it runs outside its source", states)
+		t.Fatalf("outside the source the layers are %+v, want three, none current, each saying only that it runs outside its source", states)
 	}
 
 	code, stdout, stderr := c.virga(t, "env", "snapshot", "restore", "clustered")
-	if code != 2 || !strings.Contains(stderr, "--reuse-stale") {
-		t.Fatalf("env snapshot restore clustered outside the source = %d, %q, %q, want 2 naming --reuse-stale", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "--reuse-stale") || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "virga env rebuild") {
+		t.Fatalf("env snapshot restore clustered outside the source = %d, %q, %q, want 2 naming --reuse-stale and the source tree, not virga env rebuild", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = c.virga(t, "env", "rebuild", "clustered")
+	if code != 2 || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "--reuse-stale") {
+		t.Fatalf("env rebuild clustered outside the source = %d, %q, %q, want 2 naming the source tree and no flag", code, stdout, stderr)
 	}
 }
 
@@ -369,6 +383,38 @@ func (c *layersTest) named(t *testing.T) {
 func (c *layersTest) delete(t *testing.T) {
 	c.requireCode(t, 0, "env", "delete", c.name)
 	requireGone(t, c.name, c.env.Settings.Pool)
+}
+
+// setProjectKeys sets keys on the environment's project, behind Virga's back.
+func setProjectKeys(t *testing.T, name string, keys map[string]string) {
+	t.Helper()
+
+	r := raw(t)
+
+	p, etag, err := r.GetProject(env.ProjectName(name))
+	if err != nil {
+		t.Fatalf("raw GetProject %s: %v", env.ProjectName(name), err)
+	}
+
+	put := p.Writable()
+	maps.Copy(put.Config, keys)
+
+	err = r.UpdateProject(env.ProjectName(name), put, etag)
+	if err != nil {
+		t.Fatalf("raw UpdateProject %s: %v", env.ProjectName(name), err)
+	}
+}
+
+// topologyYAML is top as an environment keeps it.
+func topologyYAML(t *testing.T, top *topology.Topology) string {
+	t.Helper()
+
+	data, err := top.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
 }
 
 // layers are the environment's layers as env snapshot list --format json prints them.

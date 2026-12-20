@@ -363,14 +363,34 @@ func TestEnvLayers(t *testing.T) {
 	ref := env.LayerRef{Name: "a", Key: "0123456789abcdef"}
 	doc := json.RawMessage(`{"layer":"a","key":"0123456789abcdef","inputs":[]}`)
 
-	err = e.SetManifest(ref, doc)
+	at, err := e.Layer()
+	if err != nil || at != (env.LayerRef{}) {
+		t.Fatalf("Layer of a new environment = %+v, %v, want the zero value", at, err)
+	}
+
+	err = e.Taken(ref, doc)
 	if err != nil {
-		t.Fatalf("SetManifest: %v", err)
+		t.Fatalf("Taken: %v", err)
 	}
 
 	manifests, err := e.Manifests()
 	if err != nil || len(manifests) != 1 || !bytes.Equal(manifests[ref], doc) {
 		t.Fatalf("Manifests = %s, %v, want %+v's %s", manifests, err, ref, doc)
+	}
+
+	at, err = e.Layer()
+	if err != nil || at != ref {
+		t.Fatalf("Layer after Taken = %+v, %v, want %+v", at, err, ref)
+	}
+
+	err = e.SetLayer(env.LayerRef{})
+	if err != nil {
+		t.Fatalf("SetLayer of the zero ref: %v", err)
+	}
+
+	_, set := projectConfig(t, n)["user.virga.layer"]
+	if set {
+		t.Fatalf("the project has user.virga.layer after SetLayer of the zero ref")
 	}
 
 	err = e.SetManifest(ref, nil)
@@ -383,39 +403,22 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("Manifests after removing the only one = %s, %v", manifests, err)
 	}
 
-	at, err := e.Layer()
-	if err != nil || at != (env.LayerRef{}) {
-		t.Fatalf("Layer of a new environment = %+v, %v, want the zero value", at, err)
-	}
-
-	err = e.SetLayer(ref)
-	if err != nil {
-		t.Fatalf("SetLayer: %v", err)
-	}
-
-	at, err = e.Layer()
-	if err != nil || at != ref {
-		t.Fatalf("Layer after SetLayer = %+v, %v, want %+v", at, err, ref)
-	}
-
 	err = e.Keeper().Save(ctx, "", "y", json.RawMessage(`{"y":1}`))
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
-	err = e.SetKept(map[string]json.RawMessage{"x": json.RawMessage(`{"x":1}`)})
+	other := *top
+	other.Timezone = "Europe/Berlin"
+
+	err = e.Restored(ref, map[string]json.RawMessage{"x": json.RawMessage(`{"x":1}`)}, "1", &other)
 	if err != nil {
-		t.Fatalf("SetKept: %v", err)
+		t.Fatalf("Restored: %v", err)
 	}
 
 	kept, err := e.Keeper().Load(ctx, "")
 	if err != nil || len(kept) != 1 || string(kept["x"]) != `{"x":1}` {
-		t.Fatalf("Load after SetKept = %s, %v, want only x", kept, err)
-	}
-
-	err = e.SetRelease("1")
-	if err != nil {
-		t.Fatalf("SetRelease: %v", err)
+		t.Fatalf("Load after Restored = %s, %v, want only x", kept, err)
 	}
 
 	opened, err := env.Open(h, n)
@@ -423,8 +426,23 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	if opened.Release != "1" {
-		t.Fatalf("Open after SetRelease(1) reads release %q", opened.Release)
+	at, err = opened.Layer()
+	if err != nil || at != ref || opened.Release != "1" || opened.Topology.Timezone != other.Timezone {
+		t.Fatalf("Open after Restored reads the layer %+v, %v, the release %q and the time zone %q, want %+v, 1 and %s", at, err, opened.Release, opened.Topology.Timezone, ref, other.Timezone)
+	}
+
+	err = e.SetRelease("2")
+	if err != nil {
+		t.Fatalf("SetRelease: %v", err)
+	}
+
+	opened, err = env.Open(h, n)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if opened.Release != "2" {
+		t.Fatalf("Open after SetRelease(2) reads release %q", opened.Release)
 	}
 
 	running, err := e.Running()
