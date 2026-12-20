@@ -375,3 +375,34 @@ func TestStartPicksWhenItBegins(t *testing.T) {
 		"left alone: default/g, it is gone",
 	})
 }
+
+func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "p", "Stopped", t0)
+	node.Operation("/1.0/instances/p/state", nil)
+
+	// node-2 is Offline, and Incus lists its app p in Error, without its config or last_used_at.
+	c := memberAs(listed(node), "node-2", cluster.Offline, false)
+	withInstances(c, cluster.Instance{Project: "default", Name: "p", Type: "container", Member: "node-2", Status: "Error"})
+	cluster.From(c).Kept.Stopped = []cluster.StoppedApp{withPriority(entry("p", t0), "3")}
+
+	p := powerOnPlan(c, cluster.PowerOnArgs{})
+	requireNames(t, "entries", entryNames(p), []string{
+		"every member is online", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
+	})
+
+	if strings.Contains(strings.Join(p.Notes(), "\n"), "default/p") {
+		t.Fatalf("the notes %q name default/p", p.Notes())
+	}
+
+	act, _ := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, p, "start the apps of priority 3").Do(t.Context(), act)
+	if err != nil || len(startsOf(node, "p")) != 1 {
+		t.Fatalf("Do = %v and the node saw %v, want nil and one PUT of p's state", err, node.Requests())
+	}
+
+	back := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("p", "Stopped", ""))
+	requireFails(t, p.Posts()[0].Check(back), "default/p")
+}

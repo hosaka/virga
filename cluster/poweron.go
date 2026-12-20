@@ -71,7 +71,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	all := apps(p, c)
 	kept := From(c).Kept
 	list := listOf(all, kept, a)
-	toStart := counting(all, list)
+	toStart := starting(c, all, list)
 
 	if !a.AllStopped && kept == nil {
 		p.Note("no list of apps a power-off stopped is kept, so none is started. --all-stopped starts every stopped app")
@@ -95,7 +95,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 		h.InfrastructureRunning(p, c, a)
 	}
 
-	groups := byAutostartPriority(all, toStart)
+	groups := byAutostartPriority(c, all, toStart)
 	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
 		p.Step(startStep(c, priority, groups[priority]))
 	}
@@ -130,11 +130,30 @@ func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 
 	for _, i := range all {
 		if i.stopped() {
-			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed})
+			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
 		}
 	}
 
 	return list
+}
+
+// starting are the entries of list a power-on starts: those that still count on the apps all, and the pending ones.
+func starting(c *model.Cluster, all []Instance, list []StoppedApp) []StoppedApp {
+	return slices.DeleteFunc(slices.Clone(list), func(e StoppedApp) bool {
+		return !e.counts(instanceOf(all, e.Project, e.Name)) && !pending(c, all, e)
+	})
+}
+
+// pending reports whether e's app in all is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at.
+func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
+	i := instanceOf(all, e.Project, e.Name)
+	if i == nil {
+		return false
+	}
+
+	m, member := c.Members[i.Member]
+
+	return member && m.Status != Online
 }
 
 // counting are the entries of list that still count on the apps all.
@@ -235,12 +254,17 @@ func infrastructureRunning(p *plan.Plan) model.Check {
 	}
 }
 
-// byAutostartPriority are the entries of list by the boot.autostart.priority of their app in all, 0 when it isn't a number.
-func byAutostartPriority(all []Instance, list []StoppedApp) map[int][]StoppedApp {
+// byAutostartPriority are the entries of list by boot.autostart.priority, 0 when it isn't a number: their app's in all, or the one a pending entry kept.
+func byAutostartPriority(c *model.Cluster, all []Instance, list []StoppedApp) map[int][]StoppedApp {
 	groups := map[int][]StoppedApp{}
 
 	for _, e := range list {
-		priority := number(instanceOf(all, e.Project, e.Name).AutostartPriority, 0)
+		value := e.AutostartPriority
+		if !pending(c, all, e) {
+			value = instanceOf(all, e.Project, e.Name).AutostartPriority
+		}
+
+		priority := number(value, 0)
 		groups[priority] = append(groups[priority], e)
 	}
 
