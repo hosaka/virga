@@ -52,8 +52,6 @@ The spec leaves these open. Task 12 records each in SPEC.md.
 
 The same three things as phases 1 and 2, which the user has done on this workstation: the `virga` remote, `VIRGA_POOL` if an existing pool is used, and `VIRGA_SECUREBOOT=true`. Task 11 runs three nodes at once and needs about 12 GiB of free memory. An executor asks when something is missing, it doesn't do it.
 
-A fourth for this phase: `VIRGA_RELEASE=202612151427`, which the user has set in the workstation's mise environment. IncusOS 202612182214, the newest stable, hangs at boot on this workstation, so Task 6's `TestCLI` and Task 11's `TestBootstrap` install 202612151427 until a newer release boots. That release is in the store. The cause is upstream, the ISO boot path of systemd 263, and not the VMs or Virga. It isn't Virga's to address, so it stays out of `docs/SPEC.md`. A system test that is run without the variable installs the newest stable and hangs at a node's first boot: check `mise env` before reading anything else into that.
-
 ## Review Focus
 
 1. **A wipe nobody asked for, or of the wrong drive.** `--wipe` naming a node or drive the topology lacks, a drive no pool uses, a boot drive, or a drive in another pool is refused in a gate with exit code 2 and no request sent. A plan without `--wipe` holds no wipe step, whatever the model. A resume that adds `--wipe` for a drive an earlier run already put in its pool wipes nothing and says so. Tests in Tasks 8 and 10.
@@ -1395,7 +1393,6 @@ func TestBootstrap(t *testing.T) // the steps below, each a t.Run that stops the
   - `create pool data` fails on `source`: check the volume with `GET /os/1.0/system/storage` on the node, the dataset is `data/incus`.
   - `join` loses its connection and the node is a member a moment later: that is decision 2 working, the step should have passed. Look at the step's deadline.
   - `join` fails at once with an error of Incus and the node is a member a moment later: the error was marked final though the join went on. Report the error's text and which rule of `answered` marked it, don't widen the step.
-  - A node hangs at its first boot during `create`: the test ran without `VIRGA_RELEASE`, see "Before the first system test".
   - A machine doesn't come back ready after `restore`: stop and report it with the diagnosis. Phase 4's layers rest on the same restore. Until it is understood, `founder` and `settles` may each create an environment of their own.
   - `settles`: the failed join leaves `node-3` unable to join again. Report what its Incus answers. The step is last so that nothing else rests on it.
   - `settles` logs `false` for the certificate: the release's Incus differs from v7.8.0 here. Report its version and leave the step as it is.

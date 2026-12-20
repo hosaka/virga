@@ -988,7 +988,7 @@ Whether the node can join is decided by what its own Incus says and whether the 
 5. A wait, `<node> is online with its pools`, until the member is `Online` and every pool is `Created` on it, within 5 minutes.
 6. The hooks' entries after the join.
 
-A failed join leaves the node's certificate in the cluster's trust store, which is what the clear step is for. On Incus 7.7 a join that failed on its pool's source left the node's server certificate trusted, and the resume's clear step deleted it before the node joined. The Incus source, read at 7.7.0 and at 7.8.0 alike, says why: `clusterPutJoin` trusts the node with `cluster.SetupTrust` before `clusterInitMember` creates its pools, and nothing takes the trust back when a later part fails. In the same source `SetupTrust` ignores the 409 of a certificate trusted already, so a retry with the node's own certificate would go through without the step. The step is for a node that comes back with a new certificate under its old name, a reinstalled one.
+A failed join leaves the node's certificate in the cluster's trust store, which is what the clear step is for. On Incus 7.7 and 7.8 a join that failed on its pool's source left the node's server certificate trusted, and the resume's clear step deleted it before the node joined. The Incus source, read at 7.7.0 and at 7.8.0 alike, says why: `clusterPutJoin` trusts the node with `cluster.SetupTrust` before `clusterInitMember` creates its pools, and nothing takes the trust back when a later part fails. In the same source `SetupTrust` ignores the 409 of a certificate trusted already, so a retry with the node's own certificate would go through without the step. The step is for a node that comes back with a new certificate under its old name, a reinstalled one.
 
 The member name is always the node's name in the topology, never what the node calls itself. A member that joins under its fully qualified name gets no LINSTOR pool.
 
@@ -1579,7 +1579,7 @@ Phase 1's system tests run one node at a time, so 4 GiB of memory is enough for 
 
 Phase 2 adds `TestCLI`, which installs one node through the CLI, reads it in every format, times out two waits and records three models. It takes about three and a half minutes, most of it the install and the paused node's one-minute wait. `VIRGA_RELEASE` names the release it installs, the newest stable when it's unset. `VIRGA_RECORD` names a directory for the models it records, `test/models` to record the committed ones again. The system tests keep their run logs under `$TMPDIR/virga-system/state`, apart from the runs of real clusters.
 
-Phase 3 adds `TestBootstrap`, which installs the reference topology's three nodes at once through the CLI and snapshots them. It kills a bootstrap and resumes it, then goes back to the snapshot to bootstrap with another founder, to join a node with its drive wiped and to fail a join, and records three models on the way. Its three nodes run together at the reference sizes, 4 GiB of memory each, which is the 12 GiB of section 3.1, and a 50 GiB root and a 4 GiB data drive each, thin on the pool. That ceiling, 162 GiB, fits in the 200 GiB of the pool Virga creates, section 5.2. It takes four to five minutes, about two and a half of them the installs. `VIRGA_RELEASE` and `VIRGA_RECORD` work as for `TestCLI`.
+Phase 3 adds `TestBootstrap`, which installs the reference topology's three nodes at once through the CLI and snapshots them. It kills a bootstrap and resumes it, then goes back to the snapshot to bootstrap with another founder, to join a node with its drive wiped and to fail a join, and records three models on the way. Its three nodes run together at the reference sizes, 4 GiB of memory each, which is the 12 GiB of section 3.1, and a 50 GiB root and a 4 GiB data drive each, thin on the pool. That ceiling, 162 GiB, fits in the 200 GiB of the pool Virga creates, section 5.2. It takes five to six minutes, about two and a half of them the installs. `VIRGA_RELEASE` and `VIRGA_RECORD` work as for `TestCLI`.
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
@@ -1593,7 +1593,7 @@ Phases 1 to 3 are built. Each roadmap phase updates this section when its proof 
 |---|---|---|---|
 | install | | yes, 2026-12-19, releases 202612151427 and 202612070351 | |
 | status | yes, 2026-12-19 | yes, 2026-12-19, release 202612151427 | yes, 2026-12-19 |
-| bootstrap, join | yes, 2026-12-20 | yes, 2026-12-20, release 202612151427 | |
+| bootstrap, join | yes, 2026-12-20 | yes, 2026-12-20, releases 202612192303 and 202612151427 | |
 | poweroff, poweron | | | |
 | remove | | | |
 | update, reboot | | | |
@@ -1677,9 +1677,9 @@ Bootstrap's step 6 and its `--cluster <name>` need a real topology and come with
 - A test-only module that implements every hook shows that all gates run before any step and that the order among modules holds. That module is `test/hooked`. Loaded twice, as `a` and `b`, it takes part in `TestBootstrap`, whose `killed` step finds every gate logged before the first step and whose `hooks` step finds `a`'s steps before `b`'s. `TestGatesAllRunBeforeAnyStep` and `TestHooksRunInModuleOrder`.
 - A node joins with its drive wiped, after a bootstrap killed before it got its storage, and a join that names another node's drive in `--wipe` is refused with nothing changed. `TestBootstrap`'s `join` step.
 
-Every step of `TestBootstrap` ran on release 202612151427, with Incus 7.7.
+Every step of `TestBootstrap` ran on release 202612192303, with Incus 7.8.
 
-**Settles:** a failed join leaves the node's certificate trusted, as DESIGN.md reports. On Incus 7.7, `TestBootstrap`'s `settles` step saw a join that failed on its pool's source leave the node's server certificate in the trust store, and the resume's clear step delete it. The Incus source at 7.7.0 and 7.8.0 shows the trust set up before the pools and never taken back, and a second trust of the same certificate ignored, which the test didn't reach because the clear step came first. Section 6.3 has what the join does about it.
+**Settles:** a failed join leaves the node's certificate trusted, as DESIGN.md reports. On Incus 7.7 and 7.8, releases 202612151427 and 202612192303, `TestBootstrap`'s `settles` step saw a join that failed on its pool's source leave the node's server certificate in the trust store, and the resume's clear step delete it. The Incus source at 7.7.0 and 7.8.0 shows the trust set up before the pools and never taken back, and a second trust of the same certificate ignored, which the test didn't reach because the clear step came first. Section 6.3 has what the join does about it.
 
 ### Phase 4: power and layers
 
