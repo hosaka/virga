@@ -67,6 +67,15 @@ func layers(ms []layer.Manifest) []string {
 	return names
 }
 
+func TestRecreating(t *testing.T) {
+	for _, empty := range []string{"e", "f"} {
+		line := runtime.Recreating(chain(empty)[0], stored("e", "i"))
+		if !strings.Contains(line, "creating it again") || !strings.Contains(line, "named layers") {
+			t.Fatalf("recreating with empty's key %s says %q, want it to say the named layers go with the environment", empty, line)
+		}
+	}
+}
+
 func TestRouteTo(t *testing.T) {
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	wanted := chain("e1", "i1", "c1")

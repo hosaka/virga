@@ -70,3 +70,8 @@ func Current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string
 func (r *Run) AbandonUnfinished(cluster string) error {
 	return r.abandonUnfinished(cluster)
 }
+
+// Recreating is the line that says why the environment is deleted and created again.
+func Recreating(empty layer.Manifest, stored []layer.Manifest) string {
+	return recreating(empty, stored)
+}

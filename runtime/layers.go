@@ -424,14 +424,16 @@ func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layer.
 	return e, writeLayer(e, empty)
 }
 
-// recreating is the line that says why the environment is deleted and created again.
+// recreating is the line that says why the environment is deleted and created again, and that every snapshot goes with it.
 func recreating(empty layer.Manifest, stored []layer.Manifest) string {
+	const recreate = ". Deleting it with every snapshot it has, the named layers among them, and creating it again"
+
 	changed := layer.Explain([]layer.Manifest{empty}, func(name string) (layer.Manifest, bool) { return newest(stored, name) })
 	if len(changed) == 0 {
-		return "rebuilding its empty layer. Deleting it and creating it again"
+		return "rebuilding its empty layer" + recreate
 	}
 
-	return "its empty layer is stale, " + strings.Join(changed, ", ") + ". Deleting it and creating it again"
+	return "its empty layer is stale, " + strings.Join(changed, ", ") + recreate
 }
 
 // restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
