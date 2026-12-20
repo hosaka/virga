@@ -54,7 +54,9 @@ powered off through its own IncusOS API, one after the other with the database l
 
 // planPowerOff notes the running apps, stops them by priority and powers off every member, the database leader last.
 func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
-	p.Gate("a cluster to power off", clusterToPowerOff)
+	members := powerOffOrder(c)
+
+	p.Gate("a cluster to power off", clusterToPowerOff(p, members))
 	p.Gate("every member is online", onlineOrPoweredOff(p))
 	p.Gate("the cluster's instances were read", instancesRead)
 
@@ -81,7 +83,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	var off []model.Check
 
-	for _, member := range powerOffOrder(c) {
+	for _, member := range members {
 		p.Step(powerOffStep(c, member))
 		off = append(off, Off(member))
 	}
@@ -90,19 +92,22 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	p.Post("no member answers", every(off...))
 }
 
-// clusterToPowerOff holds when the cluster is formed, or when nothing answers at any node's address, as once every member is off.
-func clusterToPowerOff(c *model.Cluster) error {
-	if c.Server != nil {
+// clusterToPowerOff holds when the cluster is formed, when an earlier run of p's operation began the power-off of one of members, or when nothing answers at any node's address.
+func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
+	return func(c *model.Cluster) error {
+		// Once members go off, the last ones lose the quorum, and no Server is read while they still answer.
+		if c.Server != nil || slices.ContainsFunc(members, func(m string) bool { return p.Began(powerOffName(m)) }) {
+			return nil
+		}
+
+		for _, n := range From(c).Nodes {
+			if n.Answers {
+				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", module.ErrNoCluster)
+			}
+		}
+
 		return nil
 	}
-
-	for _, n := range From(c).Nodes {
-		if n.Answers {
-			return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", module.ErrNoCluster)
-		}
-	}
-
-	return nil
 }
 
 // onlineOrPoweredOff holds when every member is Online or an earlier run of p's operation began its power-off.
