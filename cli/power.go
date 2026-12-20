@@ -29,9 +29,11 @@ The environment is locked while start runs.
 
 Exit codes:
   0  every node is ready
-  1  the start or the power-on failed
-  2  refused with nothing changed: a usage error, no virga remote, or an
-     environment that doesn't exist, is of another schema or is in use`,
+  1  the start or the power-on failed, or a power-on refused after start had
+     started a machine
+  2  refused with nothing changed: a usage error, no virga remote, an environment
+     that doesn't exist, is of another schema or is in use, or a power-on that
+     refuses on an environment whose machines all ran already`,
 		Example: `  virga env start
   virga env start lab`,
 		Args: cobra.MaximumNArgs(1),

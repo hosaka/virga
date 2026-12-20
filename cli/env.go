@@ -155,8 +155,7 @@ func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) err
 	unlockErr := e.Unlock()
 
 	if err != nil {
-		// The environment exists now, so no error from here on is a refusal.
-		return errors.Join(fmt.Errorf("%s. Environment %s is left as the failure left it, virga env delete %s removes it", err, w.Name, w.Name), unlockErr)
+		return errors.Join(fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, w.Name, w.Name), unlockErr)
 	}
 
 	if unlockErr != nil {
