@@ -360,10 +360,11 @@ func TestStartPicksWhenItBegins(t *testing.T) {
 	served(node, "a", "Stopped", t0)
 	served(node, "b", "Stopped", t0.Add(time.Minute))
 	served(node, "r", "Running", t0)
+	served(node, "x", "Error", t0)
 	node.Operation("/1.0/instances/a/state", nil)
 
 	act, got := action(envTarget(t, []*fake.Node{node}))
-	err := stepOf(t, powerOnPlan(listed(node, "a", "b", "g", "r"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+	err := stepOf(t, powerOnPlan(listed(node, "a", "b", "g", "r", "x"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
 
 	puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "PUT ") })
 	if err != nil || !slices.Equal(puts, startsOf(node, "a")) || len(puts) != 1 {
@@ -373,6 +374,7 @@ func TestStartPicksWhenItBegins(t *testing.T) {
 	requireNames(t, "lines the step said", got.said, []string{
 		"left alone: default/b, it was started since the power-off",
 		"left alone: default/g, it is gone",
+		"left alone: default/x, it is Error",
 	})
 }
 

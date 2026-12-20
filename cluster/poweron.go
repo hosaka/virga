@@ -321,7 +321,7 @@ func memberAddresses(c *model.Cluster) []string {
 	return addresses
 }
 
-// pick are the entries of group that still count as srv reads their instance now. Each it leaves that is stopped or gone gets a line that says why.
+// pick are the entries of group that still count as srv reads their instance now. Each it leaves that doesn't run gets a line that says why.
 func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]StoppedApp, error) {
 	var picked []StoppedApp
 
@@ -344,6 +344,8 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 			picked = append(picked, e)
 		case i.stopped():
 			a.Say(fmt.Sprintf("left alone: %s, it was started since the power-off", e.ref()))
+		case i.Status != api.Running.String():
+			a.Say(fmt.Sprintf("left alone: %s, it is %s", e.ref(), i.Status))
 		}
 	}
 
