@@ -238,16 +238,6 @@ func layerValue(ref LayerRef) (string, error) {
 	return string(value), err
 }
 
-// SetKept replaces what every module keeps with docs, removing the documents of modules docs lacks.
-func (e *Env) SetKept(docs map[string]json.RawMessage) error {
-	set, err := e.keptKeys(docs)
-	if err != nil {
-		return err
-	}
-
-	return e.Project.SetKeys(set)
-}
-
 // keptKeys are the keys that replace what every module keeps with docs, the documents of modules docs lacks set to "", which Incus removes.
 func (e *Env) keptKeys(docs map[string]json.RawMessage) (map[string]string, error) {
 	keys, err := e.Project.Keys()
@@ -278,23 +268,6 @@ func (e *Env) SetRelease(version string) error {
 	}
 
 	e.Release = version
-
-	return nil
-}
-
-// SetTopology replaces the topology the environment keeps, user.virga.topology.
-func (e *Env) SetTopology(top *topology.Topology) error {
-	data, err := top.YAML()
-	if err != nil {
-		return err
-	}
-
-	err = e.Project.SetKeys(map[string]string{keyTopology: string(data)})
-	if err != nil {
-		return err
-	}
-
-	e.Topology = top
 
 	return nil
 }
