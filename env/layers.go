@@ -1,6 +1,7 @@
 package env
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -167,26 +168,95 @@ func (e *Env) Layer() (LayerRef, error) {
 	return ref, nil
 }
 
-// SetLayer sets the layer the machines run from.
+// SetLayer sets the layer the machines run from. The zero ref removes user.virga.layer, for machines that run from no layer.
 func (e *Env) SetLayer(ref LayerRef) error {
-	value, err := json.Marshal(ref)
+	value, err := layerValue(ref)
 	if err != nil {
 		return err
 	}
 
-	return e.Project.SetKeys(map[string]string{keyLayer: string(value)})
+	return e.Project.SetKeys(map[string]string{keyLayer: value})
+}
+
+// Taken records the snapshot of ref just taken, in one project update: doc is its manifest, and the machines run from it.
+func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
+	value, err := layerValue(ref)
+	if err != nil {
+		return err
+	}
+
+	return e.Project.SetKeys(map[string]string{manifestKey(ref): string(doc), keyLayer: value})
+}
+
+// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
+func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release string, top *topology.Topology) error {
+	set, err := e.keptKeys(kept)
+	if err != nil {
+		return err
+	}
+
+	set[keyLayer], err = layerValue(ref)
+	if err != nil {
+		return err
+	}
+
+	if release != "" {
+		set[keyRelease] = release
+	}
+
+	if top != nil {
+		data, err := top.YAML()
+		if err != nil {
+			return err
+		}
+
+		set[keyTopology] = string(data)
+	}
+
+	err = e.Project.SetKeys(set)
+	if err != nil {
+		return err
+	}
+
+	e.Release = cmp.Or(release, e.Release)
+
+	if top != nil {
+		e.Topology = top
+	}
+
+	return nil
+}
+
+// layerValue is ref as user.virga.layer holds it, "" for the zero ref, which Incus removes.
+func layerValue(ref LayerRef) (string, error) {
+	if ref == (LayerRef{}) {
+		return "", nil
+	}
+
+	value, err := json.Marshal(ref)
+
+	return string(value), err
 }
 
 // SetKept replaces what every module keeps with docs, removing the documents of modules docs lacks.
 func (e *Env) SetKept(docs map[string]json.RawMessage) error {
-	keys, err := e.Project.Keys()
+	set, err := e.keptKeys(docs)
 	if err != nil {
 		return err
 	}
 
+	return e.Project.SetKeys(set)
+}
+
+// keptKeys are the keys that replace what every module keeps with docs, the documents of modules docs lacks set to "", which Incus removes.
+func (e *Env) keptKeys(docs map[string]json.RawMessage) (map[string]string, error) {
+	keys, err := e.Project.Keys()
+	if err != nil {
+		return nil, err
+	}
+
 	set := map[string]string{}
 
-	// A key set to "" is one Incus removes.
 	for key := range keys {
 		if strings.HasPrefix(key, keyKept) {
 			set[key] = ""
@@ -197,7 +267,7 @@ func (e *Env) SetKept(docs map[string]json.RawMessage) error {
 		set[keyKept+name] = string(doc)
 	}
 
-	return e.Project.SetKeys(set)
+	return set, nil
 }
 
 // SetRelease pins the environment to another release, user.virga.release.
