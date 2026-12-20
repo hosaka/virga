@@ -271,7 +271,11 @@ func TestEnvLayers(t *testing.T) {
 	h := host(t)
 	n := name(t)
 
-	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	top := topology.Reference()
+	top.Name = n
+	top.Nodes = top.Nodes[:2]
+
+	e, err := env.Create(h, env.Spec{Topology: top, Release: "test", Settings: settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -311,7 +315,25 @@ func TestEnvLayers(t *testing.T) {
 
 	err = e.Snapshot(snap)
 	if err != nil {
-		t.Fatalf("Snapshot of a name only the machine has: %v", err)
+		t.Fatalf("Snapshot of a name only node-1's machine has: %v", err)
+	}
+
+	requireSnapshot(t, e, snap, true)
+
+	op, err = r.DeleteInstanceSnapshot("node-2", snap)
+	if err == nil {
+		err = op.Wait()
+	}
+
+	if err != nil {
+		t.Fatalf("raw DeleteInstanceSnapshot: %v", err)
+	}
+
+	requireSnapshot(t, e, snap, false)
+
+	err = e.Snapshot(snap)
+	if err != nil {
+		t.Fatalf("Snapshot of a name only one machine has: %v", err)
 	}
 
 	requireSnapshot(t, e, snap, true)
@@ -321,14 +343,16 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("DeleteSnapshot: %v", err)
 	}
 
-	onMachine, err := r.GetInstanceSnapshotNames("node-1")
-	if err != nil || slices.Contains(onMachine, snap) {
-		t.Fatalf("node-1's snapshots after DeleteSnapshot = %v, %v", onMachine, err)
-	}
+	for _, node := range []string{"node-1", "node-2"} {
+		onMachine, err := r.GetInstanceSnapshotNames(node)
+		if err != nil || slices.Contains(onMachine, snap) {
+			t.Fatalf("%s's snapshots after DeleteSnapshot = %v, %v", node, onMachine, err)
+		}
 
-	onVolume, err := r.GetStoragePoolVolumeSnapshotNames(pool, "custom", "node-1-data")
-	if err != nil || slices.Contains(onVolume, snap) {
-		t.Fatalf("node-1-data's snapshots after DeleteSnapshot = %v, %v", onVolume, err)
+		onVolume, err := r.GetStoragePoolVolumeSnapshotNames(pool, "custom", node+"-data")
+		if err != nil || slices.Contains(onVolume, snap) {
+			t.Fatalf("%s-data's snapshots after DeleteSnapshot = %v, %v", node, onVolume, err)
+		}
 	}
 
 	err = e.DeleteSnapshot(snap)
@@ -405,7 +429,7 @@ func TestEnvLayers(t *testing.T) {
 
 	running, err := e.Running()
 	if err != nil || len(running) != 0 {
-		t.Fatalf("Running of a machine never started = %v, %v", running, err)
+		t.Fatalf("Running of machines never started = %v, %v", running, err)
 	}
 
 	err = e.Restore(env.EmptySnapshot)
