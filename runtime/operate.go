@@ -341,8 +341,15 @@ func (o *operation) begin(c *model.Cluster) error {
 
 	first := o.rec == nil
 	if first {
+		var id string
+
+		id, err = o.r.recordID()
+		if err != nil {
+			return fmt.Errorf("the record's id: %w", err)
+		}
+
 		o.rec = &Record{
-			ID:        o.r.ID,
+			ID:        id,
 			Operation: o.q.Name,
 			Cluster:   o.r.target.Identity(c),
 			Target:    o.r.target.Name,

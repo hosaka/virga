@@ -64,6 +64,7 @@ type Run struct {
 	machine func(node string) Machine
 	cluster string // the identity of the run's first whole observation, which Keep saves under
 	records *Records
+	named   bool // a record has the run's id, so the record of a later operation needs its own
 
 	mu  sync.Mutex
 	log *os.File
@@ -101,14 +102,11 @@ func Start(o Options) (*Run, error) {
 		return nil, err
 	}
 
-	random := make([]byte, 4)
-
-	_, err = rand.Read(random)
+	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 
-	id := time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(random)
 	dir := filepath.Join(cmp.Or(o.StateDir, StateDir()), "runs", id)
 
 	err = os.MkdirAll(dir, 0o700)
@@ -136,6 +134,29 @@ func Start(o Options) (*Run, error) {
 	}
 
 	return r, nil
+}
+
+// newID is a new id of a run or a record, the time and 8 random hex digits.
+func newID() (string, error) {
+	random := make([]byte, 4)
+
+	_, err := rand.Read(random)
+	if err != nil {
+		return "", err
+	}
+
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(random), nil
+}
+
+// recordID is the id of a record the run creates: the run's own for the first, a new one for each after it.
+func (r *Run) recordID() (string, error) {
+	if r.named {
+		return newID()
+	}
+
+	r.named = true
+
+	return r.ID, nil
 }
 
 // SetTarget gives a run that started without a target the cluster it works on, once, before its first observation. It sets the target's Wrap to the run's Transport.

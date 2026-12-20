@@ -681,6 +681,31 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 }
 
+func TestARunOperatesTwice(t *testing.T) {
+	w := newWorld()
+
+	_, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+	})
+	if err != nil {
+		t.Fatalf("the first Operate() = %v, want nil", err)
+	}
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "b", Do: w.set("b"), Done: is("b")})
+	})})
+	if err != nil || !w.has("b") {
+		t.Fatalf("the second Operate() of the run = %v with b set %t, want nil and b", err, w.has("b"))
+	}
+
+	records, err := r.Records().List()
+	named := slices.IndexFunc(records, func(rec runtime.Record) bool { return rec.ID == r.ID })
+
+	if err != nil || len(records) != 2 || named < 0 || slices.ContainsFunc(records, func(rec runtime.Record) bool { return !slices.Equal(rec.Runs, []string{r.ID}) }) {
+		t.Fatalf("List() = %+v, %v, want two records of the run, one named by its id", records, err)
+	}
+}
+
 func TestSecondOperationIsRefused(t *testing.T) {
 	state := t.TempDir()
 	f := &flaky{w: newWorld()}
