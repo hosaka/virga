@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -116,7 +115,7 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 
 	i := slices.IndexFunc(of, j.current)
 	if i >= 0 {
-		return r.restore(e, of[i], nil)
+		return r.restore(e, of[i], l.Topology, nil)
 	}
 
 	m, _ := newest(of, name)
@@ -131,7 +130,7 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 		return refused(text)
 	}
 
-	return r.restore(e, m, changed)
+	return r.restore(e, m, l.Topology, changed)
 }
 
 // SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from.
@@ -321,21 +320,13 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	if rt.restore != nil {
-		err = r.restore(e, *rt.restore, rt.stale)
+		err = r.restore(e, *rt.restore, w.Topology, rt.stale)
 		if err != nil {
 			return e, err
 		}
 	}
 
-	// A layer restored by its key reads the setup's sections, one reused stale maybe not.
-	if rt.restore != nil && len(rt.stale) == 0 {
-		err = keepTopology(e, w.Topology)
-		if err != nil {
-			return e, afterChange(err)
-		}
-	}
-
-	// After keepTopology, since the target holds the environment's topology.
+	// After the restore, since the target holds the environment's topology.
 	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
 
 	for _, m := range rt.build {
@@ -443,9 +434,15 @@ func recreating(empty layer.Manifest, stored []layer.Manifest) string {
 	return "its empty layer is stale, " + strings.Join(changed, ", ") + ". Deleting it and creating it again"
 }
 
-// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then and the release it was built on. stale is what changed, for a stale snapshot that is reused.
-func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
+// restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
+func (r *Run) restore(e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
+	if err != nil {
+		return err
+	}
+
+	// Until every machine is back, they run from no layer.
+	err = e.SetLayer(env.LayerRef{})
 	if err != nil {
 		return err
 	}
@@ -457,19 +454,12 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
 		return err
 	}
 
-	err = e.SetKept(m.Kept)
-	if err != nil {
-		return err
+	// A stale snapshot that is reused may come from other sections than top's.
+	if len(stale) > 0 {
+		top = nil
 	}
 
-	if m.Release != "" && m.Release != e.Release {
-		err = e.SetRelease(m.Release)
-		if err != nil {
-			return err
-		}
-	}
-
-	err = e.SetLayer(ref)
+	err = e.Restored(ref, m.Kept, m.Release, top)
 	if err != nil {
 		return err
 	}
@@ -483,21 +473,6 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, stale []string) error {
 	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "restored", Message: "key " + short(m.Key)})
 
 	return nil
-}
-
-// keepTopology makes top the topology e keeps when it differs.
-func keepTopology(e *env.Env, top *topology.Topology) error {
-	want, err := top.YAML()
-	if err != nil {
-		return err
-	}
-
-	have, err := e.Topology.YAML()
-	if err != nil || bytes.Equal(want, have) {
-		return err
-	}
-
-	return e.SetTopology(top)
 }
 
 // build builds the layer of m on what e is now, at the release version, then takes its snapshot.
@@ -578,19 +553,14 @@ func take(ctx context.Context, e *env.Env, m layer.Manifest) error {
 	return writeLayer(e, m)
 }
 
-// writeLayer writes m's manifest and makes it the layer e runs from.
+// writeLayer writes m's manifest and makes it the layer e runs from, in one project update.
 func writeLayer(e *env.Env, m layer.Manifest) error {
 	doc, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
 
-	err = e.SetManifest(refOf(m), doc)
-	if err != nil {
-		return err
-	}
-
-	return e.SetLayer(refOf(m))
+	return e.Taken(refOf(m), doc)
 }
 
 // drop deletes the snapshot of ref from every machine, empty's excepted, then its manifest.
