@@ -69,6 +69,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
 	if c.Server != nil {
+		p.Note(stopsNote(p, c))
 		p.Step(noteStep(p, c))
 	}
 
@@ -90,6 +91,32 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Check: every(off...), Deadline: offDeadline})
 	p.Post("no member answers", every(off...))
+}
+
+// stopsNote names the apps of c that p stops and the infrastructure it leaves running, or says that no module names any.
+func stopsNote(p *plan.Plan, c *model.Cluster) string {
+	stops := "the apps it stops: " + refsOrNone(running(apps(p, c)))
+
+	named := infrastructure(p, c)
+	if len(named) == 0 {
+		return stops + ". No module names any infrastructure"
+	}
+
+	return stops + ". The infrastructure it leaves running: " + refsOrNone(running(named))
+}
+
+// refsOrNone are the instances by project and name, or none.
+func refsOrNone(instances []Instance) string {
+	if len(instances) == 0 {
+		return "none"
+	}
+
+	refs := make([]string, len(instances))
+	for n, i := range instances {
+		refs[n] = i.ref()
+	}
+
+	return strings.Join(refs, ", ")
 }
 
 // clusterToPowerOff holds when the cluster is formed, when an earlier run of p's operation began the power-off of one of members, or when nothing answers at any node's address.

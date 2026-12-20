@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
 )
 
 // powerOffPlan is the plan of a power-off built from c, after an earlier run began the steps began.
@@ -144,9 +145,21 @@ func TestPowerOffNotes(t *testing.T) {
 	c := poweredOn()
 	changeNode(c, "node-2", func(n *incusos.Node) { n.Release, n.NextRelease = "A", "B" })
 
-	notes := powerOffPlan(c).Notes()
-	if !slices.Equal(notes, []string{"node-2 runs A and boots B at its next power-on"}) {
-		t.Fatalf("the notes are %q, want one for node-2 that names A and B", notes)
+	requireNames(t, "notes", powerOffPlan(c).Notes(), []string{
+		"node-2 runs A and boots B at its next power-on",
+		"the apps it stops: default/a, default/b, default/c. No module names any infrastructure",
+	})
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}}}})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
+	requireNames(t, "notes", p.Notes(), []string{"the apps it stops: default/a, default/b. The infrastructure it leaves running: default/c"})
+
+	// Without a cluster no app can be told, so the list an earlier power-off kept stays.
+	p = powerOffPlan(nodes(3))
+	requireNames(t, "notes", p.Notes(), nil)
+
+	if slices.Contains(entryNames(p), "note the running apps") {
+		t.Fatalf("with no cluster formed the entries are %q, want no note the running apps", entryNames(p))
 	}
 }
 

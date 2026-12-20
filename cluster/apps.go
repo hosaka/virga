@@ -19,21 +19,34 @@ type Infrastructure interface {
 
 // apps are c's instances that no module of p names as infrastructure, by project and name.
 func apps(p *plan.Plan, c *model.Cluster) []Instance {
-	infrastructure := map[string]bool{}
+	named := infrastructureNames(p, c)
+
+	return slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return named[i.ref()] })
+}
+
+// infrastructure are c's instances that a module of p names as infrastructure, by project and name.
+func infrastructure(p *plan.Plan, c *model.Cluster) []Instance {
+	named := infrastructureNames(p, c)
+
+	return slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return !named[i.ref()] })
+}
+
+// infrastructureNames are the instances the modules of p name as infrastructure of c, by ref.
+func infrastructureNames(p *plan.Plan, c *model.Cluster) map[string]bool {
+	named := map[string]bool{}
 
 	for _, h := range plan.Hooks[Infrastructure](p) {
 		for _, i := range h.Infrastructure(c) {
-			infrastructure[i.ref()] = true
+			named[i.ref()] = true
 		}
 	}
 
-	var list []Instance
+	return named
+}
 
-	for _, i := range From(c).Instances {
-		if !infrastructure[i.ref()] {
-			list = append(list, i)
-		}
-	}
+// sortedInstances are c's instances by project and name.
+func sortedInstances(c *model.Cluster) []Instance {
+	list := slices.Clone(From(c).Instances)
 
 	slices.SortFunc(list, func(a, b Instance) int {
 		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
