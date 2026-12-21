@@ -394,8 +394,82 @@ func TestStartTheApps(t *testing.T) {
 			requireFails(t, err, "storage not ready", "default/a")
 		case err != nil:
 			t.Fatalf("with %d of a's starts failing Do = %v", tc.failures, err)
-		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1:
-			t.Fatalf("with %d of a's starts failing the node saw %v, want %d PUTs of a's state, one of b's and one GET of a", tc.failures, node.Requests(), tc.startsOfA)
+		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+tc.failures:
+			t.Fatalf("with %d of a's starts failing the node saw %v, want %d PUTs of a's state, one of b's and a GET of a before the first and after each that failed", tc.failures, node.Requests(), tc.startsOfA)
+		}
+	}
+}
+
+func TestStartCountsARunningApp(t *testing.T) {
+	cluster.ShortenStart(t, time.Second, 10*time.Millisecond)
+
+	// a was started between the pick and its start, so Incus answers its start as already running.
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.FailedOperation("/1.0/instances/a/state", "The instance is already running")
+	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+		status := "Stopped"
+		if len(startsOf(node, "a")) > 0 {
+			status = "Running"
+		}
+
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: status, LastUsedAt: t0}
+	})
+
+	act, _ := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+	if err != nil || len(startsOf(node, "a")) != 1 {
+		t.Fatalf("Do = %v and the node saw %v, want nil and one PUT of a's state", err, node.Requests())
+	}
+}
+
+func TestStartTriesWithinItsDeadline(t *testing.T) {
+	cases := []struct {
+		firstFails time.Duration // after which a's first start ends in failure, 0 when it never ends either
+		within     time.Duration
+	}{
+		{0, 400 * time.Millisecond},
+		{150 * time.Millisecond, 300 * time.Millisecond},
+	}
+
+	for _, tc := range cases {
+		cluster.ShortenStart(t, 200*time.Millisecond, 10*time.Millisecond)
+
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		served(node, "a", "Stopped", t0)
+
+		var tries atomic.Int32
+
+		node.HandleFunc("/1.0/instances/a/state", func(*http.Request) (int, any) {
+			id := "endless"
+			if tries.Add(1) == 1 && tc.firstFails > 0 {
+				id = "slow"
+			}
+
+			return http.StatusAccepted, api.Operation{ID: id, Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+		})
+		node.HandleFunc("/1.0/operations/slow/wait", func(*http.Request) (int, any) {
+			time.Sleep(tc.firstFails)
+
+			return http.StatusOK, api.Operation{ID: "slow", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"}
+		})
+		node.HandleFunc("/1.0/operations/endless/wait", func(r *http.Request) (int, any) {
+			<-r.Context().Done()
+
+			return http.StatusGatewayTimeout, "timed out"
+		})
+
+		act, _ := action(envTarget(t, []*fake.Node{node}))
+		began := time.Now()
+		err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+
+		requireFails(t, err, "default/a")
+
+		took := time.Since(began)
+		if took > tc.within {
+			t.Fatalf("with a's first start ending after %s, 0 for never, the step took %s, want it within %s", tc.firstFails, took, tc.within)
 		}
 	}
 }

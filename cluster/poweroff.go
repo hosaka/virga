@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -308,14 +309,18 @@ func appsStopped(p *plan.Plan, group []Instance) model.Check {
 	}
 }
 
-// stopApp stops i unless it is stopped: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline.
+// stopApp stops i unless it is stopped or gone: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline.
 func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration) error {
 	now, _, err := srv.GetInstance(i.Name)
-	if err != nil {
-		return fmt.Errorf("%s: %w", i.ref(), answered(nil, err))
-	}
 
-	if now.Status == api.Stopped.String() {
+	switch {
+	case api.StatusErrorCheck(err, http.StatusNotFound):
+		a.Say(fmt.Sprintf("passed over %s, Incus no longer has it", i.ref()))
+
+		return nil
+	case err != nil:
+		return fmt.Errorf("%s: %w", i.ref(), answered(nil, err))
+	case now.Status == api.Stopped.String():
 		return nil
 	}
 

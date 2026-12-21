@@ -385,17 +385,19 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails until startDeadline has passed. It is the last start's error.
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is the last start's error.
 func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
 	for {
-		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
+		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
 
-		if time.Until(end) < startRetry {
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return err
+		case runs(srv, e.Name):
+			return nil
+		case time.Until(end) < startRetry:
 			return fmt.Errorf("%s: %w", e.ref(), err)
 		}
 
@@ -405,6 +407,13 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 		case <-time.After(startRetry):
 		}
 	}
+}
+
+// runs reports whether srv reads instance name as Running.
+func runs(srv incus.InstanceServer, name string) bool {
+	now, _, err := srv.GetInstance(name)
+
+	return err == nil && now.Status == api.Running.String()
 }
 
 // clearListStep removes the list of the apps a power-off stopped, once they run.

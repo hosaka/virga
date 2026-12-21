@@ -317,6 +317,29 @@ func TestStopTheApps(t *testing.T) {
 	}
 }
 
+func TestStopPassesOverAGoneApp(t *testing.T) {
+	// a was deleted since the plan, so the node answers its GET with 404.
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.Handle("/1.0/instances/b", api.Instance{Name: "b", Project: "default", Status: "Running"})
+	node.Operation("/1.0/instances/b/state", nil)
+
+	c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("a", "Running", ""), app("b", "Running", "")), "node-1", node)
+
+	// The second run is a resume of the step.
+	for run, began := range [][]string{nil, {"stop the apps of priority 0"}} {
+		act, got := action(envTarget(t, []*fake.Node{node}))
+		err := stepOf(t, powerOffPlan(c, began...), "stop the apps of priority 0").Do(t.Context(), act)
+
+		puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "PUT ") })
+		if err != nil || !slices.Equal(puts, slices.Repeat([]string{"PUT /1.0/instances/b/state?project=default"}, run+1)) {
+			t.Fatalf("run %d: Do = %v and the node saw the PUTs %v, want nil and one of b's state a run", run+1, err, puts)
+		}
+
+		requireNames(t, "lines the step said", got.said, []string{"passed over default/a, Incus no longer has it"})
+	}
+}
+
 func TestStopTheAppsDone(t *testing.T) {
 	// withA is three formed nodes with a in status, and without a when status is "".
 	withA := func(status string) *model.Cluster {
