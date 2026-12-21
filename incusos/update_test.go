@@ -192,13 +192,14 @@ func TestUpdatePlan(t *testing.T) {
 	c := updatable(t)
 	p := updatePlan(c, incusos.UpdateArgs{}, nil)
 
-	requireNames(t, "gates", checkNames(p.Gates())[:6], []string{
+	requireNames(t, "gates", checkNames(p.Gates())[:7], []string{
 		"every member is online, answers on its IncusOS API and is ready",
 		"the members agree on provider and channel",
 		"no member is evacuated",
 		"the provider offers a release",
 		"the order among members holds",
 		"no node runs incus-linstor",
+		"no member reboots by itself after an update",
 	})
 	requireNames(t, "entries", entryKinds(p), slices.Concat([]string{
 		"step check node-1", "wait node-1 staged B",
@@ -516,6 +517,17 @@ func TestUpdateGates(t *testing.T) {
 	linstor := withNode(updatable(t), "node-1", func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} })
 	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
 		requireFails(t, gateOf(t, updatePlan(linstor, a, nil), "no node runs incus-linstor")(linstor), "node-1 runs incus-linstor")
+	}
+
+	rebooting := updatable(t)
+	for _, node := range []string{"node-1", "node-3"} {
+		withNode(rebooting, node, func(n *incusos.Node) { n.Update.AutoReboot = true })
+	}
+
+	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+		err := gateOf(t, updatePlan(rebooting, a, nil), "no member reboots by itself after an update")(rebooting)
+		requireFails(t, err, "IncusOS on node-1, node-3 reboots by itself once it has staged an update, with no evacuation")
+		requireFails(t, err, "Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)")
 	}
 }
 

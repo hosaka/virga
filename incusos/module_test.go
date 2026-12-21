@@ -550,9 +550,15 @@ func TestObserveUnreadApplication(t *testing.T) {
 }
 
 func TestPartRoundTrips(t *testing.T) {
-	s := incusos.From(fixture(t))
-	if len(s.Offers) == 0 || s.Nodes["node-1"].Booted.IsZero() || s.Nodes["node-1"].BootSpread == 0 {
-		t.Fatalf("the fixture has the offers %+v and node-1 booted at %s, %s earlier at the earliest, want all", s.Offers, s.Nodes["node-1"].Booted, s.Nodes["node-1"].BootSpread)
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	node.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{AutoReboot: true, Channel: "virga-pinned"}})
+
+	s := incusos.From(observed(t, target, node.Addr()))
+
+	n := s.Nodes["node-1"]
+	if len(s.Offers) == 0 || n.Booted.IsZero() || n.BootSpread == 0 || !n.Update.AutoReboot {
+		t.Fatalf("the part has the offers %+v and node-1 booted at %s, %s earlier at the earliest, with auto_reboot %t, want all set", s.Offers, n.Booted, n.BootSpread, n.Update.AutoReboot)
 	}
 
 	first, err := json.Marshal(s)

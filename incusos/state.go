@@ -60,6 +60,7 @@ type Node struct {
 
 // Updates is the node's update policy and the state of its last check.
 type Updates struct {
+	AutoReboot     bool      `json:"auto_reboot"` // IncusOS reboots by itself once it has staged an update
 	Channel        string    `json:"channel"`
 	CheckFrequency string    `json:"check_frequency"`
 	Status         string    `json:"status"`

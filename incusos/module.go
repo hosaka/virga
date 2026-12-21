@@ -462,6 +462,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		Booted:      booted,
 		BootSpread:  spread,
 		Update: Updates{
+			AutoReboot:     update.Config.AutoReboot,
 			Channel:        update.Config.Channel,
 			CheckFrequency: update.Config.CheckFrequency,
 			Status:         update.State.Status,

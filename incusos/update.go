@@ -96,6 +96,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Gate("the provider offers a release", offersRelease(release, a))
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
 	p.Gate("no node runs "+linstorApplication, noLinstor)
+	p.Gate("no member reboots by itself after an update", noAutoReboot)
 
 	// A target its gate refuses leaves nothing to plan after the gates.
 	stages := err == nil || unknown && a.StageOnly
@@ -446,6 +447,23 @@ func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 // evacuatedEarlier reports whether member is Evacuated and an earlier run of p's operation began its evacuation.
 func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
 	return c.Members[member].Status == model.Evacuated && p.Began(evacuateName(member))
+}
+
+// noAutoReboot holds when no member read has auto_reboot set, which reboots it unevacuated as soon as a check stages an update.
+func noAutoReboot(c *model.Cluster) error {
+	var members []string
+
+	for _, name := range membersRead(c) {
+		if From(c).Nodes[name].Update.AutoReboot {
+			members = append(members, name)
+		}
+	}
+
+	if len(members) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("IncusOS on %s reboots by itself once it has staged an update, with no evacuation, and Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)", strings.Join(members, ", "))
 }
 
 // offersRelease holds when the plan's model gave release, else when target on the live model does, or doesn't tell under --stage-only.
