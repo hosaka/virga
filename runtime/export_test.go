@@ -112,3 +112,8 @@ func SetPauseInterval(t *testing.T, d time.Duration) {
 func CheckNoneLost(name string, lost []string) error {
 	return checkNoneLost(name, lost)
 }
+
+// OperateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q planned from the model they held on.
+func (r *Run) OperateOnceGatesHold(ctx context.Context, q Request, deadline time.Duration) error {
+	return r.operateOnceGatesHold(ctx, q, deadline)
+}

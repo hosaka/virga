@@ -35,8 +35,15 @@ var ErrTimeout = errors.New("the wait's deadline passed")
 // ErrStalled means a wait's remedy ran and its report still didn't change.
 var ErrStalled = errors.New("the wait's remedy changed nothing")
 
-// Wait observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs once when the report stayed the same for the stall period, and the wait fails when it then stays the same for as long again.
+// Wait waits as held does, without the model.
 func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
+	_, err := r.held(ctx, w)
+
+	return err
+}
+
+// held observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs once when the report stayed the same for the stall period, and the wait fails when it then stays the same for as long again.
+func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
 
@@ -51,7 +58,7 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 
 	for c, err := range r.poll(waitCtx, w.Check, w.Deadline) {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 
 		if c != nil {
@@ -64,11 +71,11 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 		case report == nil:
 			r.event(Event{Kind: "wait", Name: w.Name, Status: "done"})
 
-			return nil
+			return c, nil
 		case errors.Is(report, model.ErrWontRecover):
 			r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: report.Error()})
 
-			return fmt.Errorf("wait %s: %w", w.Name, report)
+			return nil, fmt.Errorf("wait %s: %w", w.Name, report)
 		case report.Error() != printed:
 			printed = report.Error()
 			r.event(Event{Kind: "wait", Name: w.Name, Status: "waiting", Message: printed})
@@ -87,24 +94,24 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 		if remedied {
 			r.diagnosed(ctx, w.Name, fmt.Sprintf("remedy %s changed nothing within %s", w.Remedy.Name, w.Stall), last)
 
-			return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
+			return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
 		}
 
 		err = r.remedy(waitCtx, w)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		remedied, since = true, time.Now()
 	}
 
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 
 	r.diagnosed(ctx, w.Name, "not within "+w.Deadline.String(), last)
 
-	return fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
+	return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
 }
 
 // poll observes within ctx at once and then every interval until ctx is done, yielding each model and check's report on it. Once ctx is done, an observation it cut short is yielded only when no whole one came before, and one it cut short of a model as the report that none finished within deadline.
