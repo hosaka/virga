@@ -152,21 +152,23 @@ func TestClientConfigOfARealCluster(t *testing.T) {
 func TestClientEnv(t *testing.T) {
 	t.Setenv("INCUS_REMOTE", "prod")
 	t.Setenv("INCUS_CONF", "/home/x")
+	t.Setenv("INCUS_GLOBAL_CONF", "/etc/x")
 
 	dir := t.TempDir()
 	environ := runtime.ClientEnv(dir)
 
-	var incus []string
+	values := map[string][]string{}
 
 	for _, kv := range environ {
-		if strings.HasPrefix(kv, "INCUS_") {
-			incus = append(incus, kv)
-		}
+		name, value, _ := strings.Cut(kv, "=")
+		values[name] = append(values[name], value)
 	}
 
-	want := []string{"INCUS_CONF=" + dir, "INCUS_GLOBAL_CONF=" + filepath.Join(dir, "global")}
-	if !slices.Equal(slices.Sorted(slices.Values(incus)), want) || !slices.Contains(environ, "PATH="+os.Getenv("PATH")) {
-		t.Fatalf("ClientEnv(%s) has %v and PATH %v, want %v and the process's PATH", dir, incus, slices.Contains(environ, "PATH="+os.Getenv("PATH")), want)
+	want := map[string][]string{"INCUS_REMOTE": nil, "INCUS_CONF": {dir}, "INCUS_GLOBAL_CONF": {filepath.Join(dir, "global")}, "PATH": {os.Getenv("PATH")}}
+	for name, value := range want {
+		if !slices.Equal(values[name], value) {
+			t.Errorf("ClientEnv(%s) has %s %q, want %q", dir, name, values[name], value)
+		}
 	}
 }
 
