@@ -45,6 +45,39 @@ func cells(table string) [][]string {
 	return rows
 }
 
+// withoutBooted is the status document data, decoded as decoded does, with no node's booted.
+func withoutBooted(t *testing.T, data []byte) any {
+	t.Helper()
+
+	doc := decoded(t, data)
+	nodes := doc
+
+	for _, key := range []string{"model", "incusos", "nodes"} {
+		m, ok := nodes.(map[string]any)
+		if !ok {
+			t.Fatalf("the document %s has no %s", data, key)
+		}
+
+		nodes = m[key]
+	}
+
+	all, ok := nodes.(map[string]any)
+	if !ok {
+		t.Fatalf("the document %s has the nodes %v", data, nodes)
+	}
+
+	for name, n := range all {
+		node, ok := n.(map[string]any)
+		if !ok {
+			t.Fatalf("the document %s has node %s as %v", data, name, n)
+		}
+
+		delete(node, "booted")
+	}
+
+	return doc
+}
+
 // document is the JSON document status prints, decoded.
 type document struct {
 	Model struct {
@@ -142,7 +175,8 @@ func TestStatusFormats(t *testing.T) {
 	}
 
 	again, err := json.Marshal(fromYAML)
-	if err != nil || !reflect.DeepEqual(decoded(t, again), decoded(t, []byte(jsonOut))) {
+	// The two formats come from two observations, a second apart at most, and booted is each read's time less the uptime.
+	if err != nil || !reflect.DeepEqual(withoutBooted(t, again), withoutBooted(t, []byte(jsonOut))) {
 		t.Fatalf("status --format yaml decodes to %s, %v, want the JSON document\n%s", again, err, jsonOut)
 	}
 }
