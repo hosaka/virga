@@ -75,7 +75,7 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 		grace = 0
 	}
 
-	err = eachNode(running, func(node string) error { return e.Machine(node).Stop(grace) })
+	err = eachNode(running, func(node string) error { return e.Machine(node).Stop(ctx, grace) })
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	nodes := nodesOf(e)
 	stopped := slices.DeleteFunc(slices.Clone(nodes), func(node string) bool { return slices.Contains(running, node) })
 
-	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start() })
+	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start(ctx) })
 	if err != nil {
 		return err
 	}

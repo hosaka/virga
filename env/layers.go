@@ -2,6 +2,7 @@ package env
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,10 +72,10 @@ func (e *Env) Snapshot(name string) error {
 	return e.each(func(m *substrate.Machine) error { return m.Snapshot(name) })
 }
 
-// Restore stops every machine by force and brings each back to the snapshot name, all at once.
-func (e *Env) Restore(name string) error {
+// Restore stops every machine by force and brings each back to the snapshot name, all at once, each stop ended by ctx.
+func (e *Env) Restore(ctx context.Context, name string) error {
 	return e.each(func(m *substrate.Machine) error {
-		err := m.Stop(0)
+		err := m.Stop(ctx, 0)
 		if err != nil {
 			return err
 		}

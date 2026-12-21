@@ -97,7 +97,7 @@ func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, e
 }
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
-func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
+func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
 	j, err := judge(e, r.modules, l)
 	if err != nil {
 		return err
@@ -117,7 +117,7 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 
 	i := slices.IndexFunc(of, j.current)
 	if i >= 0 {
-		return r.restore(e, of[i], l.Topology, nil)
+		return r.restore(ctx, e, of[i], l.Topology, nil)
 	}
 
 	m, _ := newest(of, name)
@@ -137,7 +137,7 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 		return refused(text)
 	}
 
-	return r.restore(e, m, l.Topology, changed)
+	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
 // SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from.
@@ -335,7 +335,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	if rt.restore != nil {
-		err = r.restore(e, *rt.restore, w.Topology, rt.stale)
+		err = r.restore(ctx, e, *rt.restore, w.Topology, rt.stale)
 		if err != nil {
 			return e, err
 		}
@@ -466,7 +466,7 @@ func recreating(empty layer.Manifest, stored []layer.Manifest) string {
 }
 
 // restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
-func (r *Run) restore(e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
+func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
 		return err
@@ -480,7 +480,7 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, top *topology.Topology, stal
 
 	ref := refOf(m)
 
-	err = e.Restore(env.SnapshotName(ref))
+	err = e.Restore(ctx, env.SnapshotName(ref))
 	if err != nil {
 		return err
 	}
@@ -547,7 +547,7 @@ func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store
 		return err
 	}
 
-	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(stopGrace) })
+	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(ctx, stopGrace) })
 }
 
 // runIntents starts e, carries out each intent of l in order and stops e.

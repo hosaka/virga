@@ -128,19 +128,24 @@ func (m *Machine) update(change func(*api.InstancePut)) error {
 	return m.wait(m.project.server.UpdateInstance(m.name, put, etag))
 }
 
-// Start starts the machine.
-func (m *Machine) Start() error {
-	return m.wait(m.project.server.UpdateInstanceState(m.name, api.InstanceStatePut{Action: "start", Timeout: -1}, ""))
+// Start starts the machine, its wait ended by ctx.
+func (m *Machine) Start(ctx context.Context) error {
+	err := m.project.changeState(ctx, m.name, api.InstanceStatePut{Action: "start", Timeout: -1})
+	if err != nil {
+		return fmt.Errorf("machine %s: %w", m.name, err)
+	}
+
+	return nil
 }
 
-// Stop shuts the machine down within grace, then stops it by force. A stopped machine is fine.
-func (m *Machine) Stop(grace time.Duration) error {
+// Stop shuts the machine down within grace, then stops it by force, each wait ended by ctx. A stopped machine is fine.
+func (m *Machine) Stop(ctx context.Context, grace time.Duration) error {
 	seconds := int(grace.Seconds())
-	if seconds > 0 && m.project.stop(m.name, false, seconds) == nil {
+	if seconds > 0 && m.project.stop(ctx, m.name, false, seconds) == nil {
 		return nil
 	}
 
-	return m.project.stop(m.name, true, -1)
+	return m.project.stop(ctx, m.name, true, -1)
 }
 
 // Running tells whether the machine runs.
@@ -155,7 +160,12 @@ func (m *Machine) Running() (bool, error) {
 
 // Snapshot snapshots the stopped machine and each of its drive volumes under one name.
 func (m *Machine) Snapshot(name string) error {
-	volumes, err := m.stoppedDrives()
+	err := m.stopped()
+	if err != nil {
+		return err
+	}
+
+	volumes, err := m.drives()
 	if err != nil {
 		return err
 	}
@@ -177,14 +187,9 @@ func (m *Machine) Snapshot(name string) error {
 
 // Restore brings the stopped machine and each of its drive volumes back to a snapshot, without recreating the machine.
 func (m *Machine) Restore(name string) error {
-	_, err := m.stoppedDrives()
+	err := m.RestoreSystem(name)
 	if err != nil {
 		return err
-	}
-
-	err = m.wait(m.project.server.UpdateInstance(m.name, api.InstancePut{Restore: name}, ""))
-	if err != nil {
-		return fmt.Errorf("restoring snapshot %s: %w", name, err)
 	}
 
 	volumes, err := m.drives()
@@ -205,6 +210,21 @@ func (m *Machine) Restore(name string) error {
 		if err != nil {
 			return fmt.Errorf("restoring snapshot %s of volume %s: %w", name, v.name, err)
 		}
+	}
+
+	return nil
+}
+
+// RestoreSystem brings the stopped machine back to a snapshot, its root disk, TPM and firmware variables, and leaves its drive volumes as they are.
+func (m *Machine) RestoreSystem(name string) error {
+	err := m.stopped()
+	if err != nil {
+		return err
+	}
+
+	err = m.wait(m.project.server.UpdateInstance(m.name, api.InstancePut{Restore: name}, ""))
+	if err != nil {
+		return fmt.Errorf("restoring snapshot %s: %w", name, err)
 	}
 
 	return nil
@@ -276,17 +296,18 @@ func (m *Machine) drives() ([]volumeRef, error) {
 	return volumes, nil
 }
 
-func (m *Machine) stoppedDrives() ([]volumeRef, error) {
+// stopped refuses a machine that runs.
+func (m *Machine) stopped() error {
 	running, err := m.Running()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if running {
-		return nil, fmt.Errorf("machine %s runs, stop it first", m.name)
+		return fmt.Errorf("machine %s runs, stop it first", m.name)
 	}
 
-	return m.drives()
+	return nil
 }
 
 // ConsoleLog is what the machine has written to its console, noted by its size.

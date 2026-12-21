@@ -150,7 +150,7 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 
 	log.step(node, 1, "restoring the empty snapshot")
 
-	err := m.Stop(0)
+	err := m.Stop(ctx, 0)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 		return err
 	}
 
-	err = m.Start()
+	err = m.Start(ctx)
 	if err != nil {
 		return err
 	}
@@ -274,7 +274,7 @@ func firstBoot(ctx context.Context, e *env.Env, m *substrate.Machine, seedVolume
 		return err
 	}
 
-	err = m.Stop(stopGrace)
+	err = m.Stop(ctx, stopGrace)
 	if err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func firstBoot(ctx context.Context, e *env.Env, m *substrate.Machine, seedVolume
 		return err
 	}
 
-	return m.Start()
+	return m.Start(ctx)
 }
 
 func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {

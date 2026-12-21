@@ -287,7 +287,7 @@ func TestEnvSnapshotRefusesARunningMachine(t *testing.T) {
 		t.Fatalf("Snapshots: %v", err)
 	}
 
-	err = m.Start()
+	err = m.Start(t.Context())
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("Running of machines never started = %v, %v", running, err)
 	}
 
-	err = e.Restore(env.EmptySnapshot)
+	err = e.Restore(t.Context(), env.EmptySnapshot)
 	if err != nil {
 		t.Fatalf("Restore(empty): %v", err)
 	}

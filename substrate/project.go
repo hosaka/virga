@@ -1,6 +1,7 @@
 package substrate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -311,7 +312,7 @@ func (p *Project) deleteInstances() error {
 	}
 
 	for _, name := range names {
-		err := p.stop(name, true, 0)
+		err := p.stop(context.Background(), name, true, 0)
 		if err != nil {
 			return err
 		}
@@ -398,8 +399,8 @@ func (p *Project) deleteProfiles() error {
 	return nil
 }
 
-// stop stops an instance, gracefully within timeout seconds or at once by force. A stopped instance is fine.
-func (p *Project) stop(name string, force bool, timeout int) error {
+// stop stops an instance, gracefully within timeout seconds or at once by force, its wait ended by ctx. A stopped instance is fine.
+func (p *Project) stop(ctx context.Context, name string, force bool, timeout int) error {
 	state, _, err := p.server.GetInstanceState(name)
 	if err != nil {
 		return fmt.Errorf("instance %s: %w", name, err)
@@ -409,14 +410,25 @@ func (p *Project) stop(name string, force bool, timeout int) error {
 		return nil
 	}
 
-	op, err := p.server.UpdateInstanceState(name, api.InstanceStatePut{Action: "stop", Force: force, Timeout: timeout}, "")
-	if err == nil {
-		err = op.Wait()
-	}
-
+	err = p.changeState(ctx, name, api.InstanceStatePut{Action: "stop", Force: force, Timeout: timeout})
 	if err != nil {
 		return fmt.Errorf("stopping instance %s: %w", name, err)
 	}
 
 	return nil
+}
+
+// changeState asks for an instance's state change unless ctx has ended, and waits for it until ctx ends.
+func (p *Project) changeState(ctx context.Context, name string, put api.InstanceStatePut) error {
+	err := ctx.Err()
+	if err != nil {
+		return err
+	}
+
+	op, err := p.server.UpdateInstanceState(name, put, "")
+	if err != nil {
+		return err
+	}
+
+	return op.WaitContext(ctx)
 }
