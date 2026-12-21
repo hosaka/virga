@@ -1,4 +1,4 @@
-// Package fake is a fake Incus node for unit tests: a TLS server that answers in Incus's response envelope.
+// Package fake has fakes for unit tests: an Incus node, a TLS server that answers in Incus's response envelope, and IncusOS's signed index.
 package fake
 
 import (

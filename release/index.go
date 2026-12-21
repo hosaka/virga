@@ -3,18 +3,21 @@ package release
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/mail"
 	"slices"
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
 )
 
-const stableChannel = "stable"
+// StableChannel is the channel of IncusOS's stable releases.
+const StableChannel = "stable"
 
 // Index is a release index and the signed message it was read from.
 type Index struct {
@@ -22,6 +25,25 @@ type Index struct {
 
 	// Signed is index.sjson exactly as fetched.
 	Signed []byte
+}
+
+// ReadIndex reads <serverURL>/index.sjson through client, http.DefaultClient when nil.
+func ReadIndex(ctx context.Context, client *http.Client, serverURL string) (*Index, error) {
+	url := serverURL + "/" + indexFile
+
+	body, err := get(ctx, client, url)
+	if err != nil {
+		return nil, err
+	}
+
+	defer body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(body, maxIndexSize))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", url, err)
+	}
+
+	return ParseIndex(data)
 }
 
 // ParseIndex reads the JSON index out of a signed index.sjson. It doesn't verify the signature, nodes do.
@@ -65,12 +87,23 @@ func (i *Index) Stable() []string {
 	var versions []string
 
 	for _, u := range i.Updates {
-		if slices.Contains(u.Channels, stableChannel) {
+		if slices.Contains(u.Channels, StableChannel) {
 			versions = append(versions, u.Version)
 		}
 	}
 
 	return versions
+}
+
+// Newest is the first version in index order that carries channel, the newest on it.
+func (i *Index) Newest(channel string) (string, bool) {
+	for _, u := range i.Updates {
+		if slices.Contains(u.Channels, channel) {
+			return u.Version, true
+		}
+	}
+
+	return "", false
 }
 
 // Update is the index's entry for a version.
