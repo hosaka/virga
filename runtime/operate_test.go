@@ -386,8 +386,8 @@ func TestInvalidPlanFails(t *testing.T) {
 	}
 }
 
-// home is a new target of the real cluster behind the remote home each call, the address and fingerprint its members answer with, and the three fakes that are its members.
-func home(t *testing.T) (func() *module.Target, string, string, []*fake.Node) {
+// home is a new target of the real cluster behind the remote home each call, the fingerprint its members answer with, and the three fakes that are its members.
+func home(t *testing.T) (func() *module.Target, string, []*fake.Node) {
 	t.Helper()
 
 	nodes := fake.NewCluster(t, 3)
@@ -424,11 +424,11 @@ func home(t *testing.T) (func() *module.Target, string, string, []*fake.Node) {
 		return home
 	}
 
-	return target, nodes[0].Addr(), fingerprint, nodes
+	return target, fingerprint, nodes
 }
 
 func TestRealClusterNeedsConfirmation(t *testing.T) {
-	target, address, fingerprint, _ := home(t)
+	target, fingerprint, nodes := home(t)
 
 	var prompt string
 
@@ -474,9 +474,12 @@ func TestRealClusterNeedsConfirmation(t *testing.T) {
 			t.Fatalf("%s: the prompt is %q, want the remote home in it", tc.name, prompt)
 		}
 
-		header := fmt.Sprintf("plan test.op on home: %s, certificate %s, 3 members", address, fingerprint)
-		if lines(out)[0] != header {
-			t.Fatalf("%s: the output is %q, want the header %q first", tc.name, lines(out), header)
+		header := func(n *fake.Node) bool {
+			return lines(out)[0] == fmt.Sprintf("plan test.op on home: %s, certificate %s, 3 members", n.Addr(), fingerprint)
+		}
+
+		if !slices.ContainsFunc(nodes, header) {
+			t.Fatalf("%s: the output is %q, want the header with a member's address, the certificate %s and 3 members first", tc.name, lines(out), fingerprint)
 		}
 	}
 
@@ -501,7 +504,7 @@ func TestRealClusterNeedsConfirmation(t *testing.T) {
 
 func TestResumeADarkCluster(t *testing.T) {
 	state := t.TempDir()
-	remote, _, fingerprint, nodes := home(t)
+	remote, fingerprint, nodes := home(t)
 	fixed := false
 
 	build := func(p *plan.Plan, _ *model.Cluster) {

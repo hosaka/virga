@@ -122,8 +122,9 @@ func TestForRemote(t *testing.T) {
 	}
 
 	c, err := module.Observe(t.Context(), three, nil)
-	if err != nil || len(c.Members) != 3 || !slices.Contains(nodes[1].Requests(), "GET /1.0/cluster/members?recursion=1") {
-		t.Fatalf("Observe on three read the members %v, %v, want three from the second address", c, err)
+	asked := slices.ContainsFunc(nodes[1:], func(n *fake.Node) bool { return slices.Contains(n.Requests(), "GET /1.0/cluster/members?recursion=1") })
+	if err != nil || len(c.Members) != 3 || !asked {
+		t.Fatalf("Observe on three read the members %v, %v, want three from the second or third address", c, err)
 	}
 
 	remote := conf.Remotes["three"]

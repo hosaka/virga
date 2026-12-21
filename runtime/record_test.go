@@ -177,7 +177,7 @@ func TestRecordIsWritten(t *testing.T) {
 }
 
 func TestRefusedLeavesNoRecord(t *testing.T) {
-	remote, _, _, _ := home(t)
+	remote, _, _ := home(t)
 	no := func(string) (bool, error) { return false, nil }
 
 	cases := []struct {
