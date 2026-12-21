@@ -220,6 +220,28 @@ func TestRouteToANamedLayer(t *testing.T) {
 	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "none was taken") {
 		t.Errorf("routeToNamed(mine, none stored) = %v, want a refusal that says none was taken", err)
 	}
+
+	want, codeErr := runtime.NamedWant("mine", clustered, k1.Inputs, nil)
+	if want.Key != k1.Key || codeErr != nil {
+		t.Errorf("namedWant(mine, t1) = key %q, %v, want %q", want.Key, codeErr, k1.Key)
+	}
+
+	// The command line takes a named layer of no code, which only a stale reuse restores for a test that couldn't tell its own.
+	byHand := layer.NamedManifest("mine", clustered, nil)
+
+	want, codeErr = runtime.NamedWant("mine", clustered, nil, nil)
+	_, _, err = runtime.RouteToNamed(want, append(others, byHand), false, "lab")
+
+	if want.Key != "" || !errors.Is(codeErr, layer.ErrUnknownCode) || !errors.Is(err, runtime.ErrRefused) {
+		t.Errorf("namedWant(mine, no code) = key %q, %v, then routeToNamed with a snapshot of no code = %v, want no key, ErrUnknownCode and a refusal", want.Key, codeErr, err)
+	}
+
+	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)
+
+	want, codeErr = runtime.NamedWant("mine", clustered, k1.Inputs, unknown)
+	if want.Key != "" || !errors.Is(codeErr, unknown) {
+		t.Errorf("namedWant(mine, t1) on layers of unknown code = key %q, %v, want no key and %v", want.Key, codeErr, unknown)
+	}
 }
 
 func TestAbandonUnfinished(t *testing.T) {

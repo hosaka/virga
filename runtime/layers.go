@@ -408,11 +408,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, codeErr
 	}
 
-	want := layer.NamedManifest(w.Layer, wanted[len(wanted)-1], w.Named.Code)
-	if codeErr != nil {
-		// A layer on one with no key has none.
-		want.Key = ""
-	}
+	want, codeErr := namedWant(w.Layer, wanted[len(wanted)-1], w.Named.Code, codeErr)
 
 	stored, err := storedOf(e)
 	if err != nil {
@@ -747,6 +743,23 @@ func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
 	}
 
 	return route{recreate: true, build: wanted[1:]}
+}
+
+// errNoTestCode is why a named layer a test of no code wants has no key.
+var errNoTestCode = fmt.Errorf("%w: the test gave none of its own", layer.ErrUnknownCode)
+
+// namedWant is the manifest of the named layer name a test of code wants on below, and why it has no key: codeErr, the layers' code unknown, or a test of no code. A successful Tests has the Go version at least, so a test of none couldn't tell its code, and the command line takes a named layer of none.
+func namedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
+	if codeErr == nil && len(code) == 0 {
+		codeErr = errNoTestCode
+	}
+
+	want := layer.NamedManifest(name, below, code)
+	if codeErr != nil {
+		want.Key = ""
+	}
+
+	return want, codeErr
 }
 
 // noneTaken is what a refusal of a named layer says when no snapshot of it was taken.
