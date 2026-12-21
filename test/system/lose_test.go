@@ -263,11 +263,11 @@ func (l *loseTest) byHand(t *testing.T) {
 
 	lose(t, c)
 
-	keys := raw(t)
+	server := raw(t)
 	ended := make(chan struct{})
 	person := make(chan error, 1)
 
-	go func() { person <- l.person(t, keys, ended) }()
+	go func() { person <- l.person(t, server, ended) }()
 
 	r := recording(t, func(tb testing.TB) { c.Do(tb, removeNode1) })
 	close(ended)
@@ -298,47 +298,59 @@ func (l *loseTest) byHand(t *testing.T) {
 	l.requireLost(t, "node-1")
 }
 
-// person waits until the test waits on them, removes node-1 with incus in virga env shell and runs virga env continue. It gives up once ended is closed or after personDeadline.
-func (l *loseTest) person(t *testing.T, r incus.InstanceServer, ended <-chan struct{}) error {
+// person waits until the test waits on them, removes node-1 with incus in virga env shell and runs virga env continue, after a removal that failed too. It gives up once ended is closed or after personDeadline.
+func (l *loseTest) person(t *testing.T, server incus.InstanceServer, ended <-chan struct{}) (err error) {
+	// Logged at once, since the removal may still wait.
+	defer func() {
+		if err != nil {
+			t.Logf("the person: %v", err)
+		}
+	}()
+
+	err = l.awaitPause(server, ended)
+	if err != nil {
+		return err
+	}
+
+	code, stdout, stderr := l.virga(t, "env", "shell", l.name, "--", "incus", "cluster", "remove", "--force", "--yes", l.name+":node-1")
+	if code != 0 {
+		err = fmt.Errorf("env shell -- incus cluster remove = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	// So the removal fails on its postconditions rather than waiting.
+	code, stdout, stderr = l.virga(t, "env", "continue", l.name)
+	if code != 0 {
+		err = errors.Join(err, fmt.Errorf("env continue = %d, %q, %q, want 0", code, stdout, stderr))
+	}
+
+	return err
+}
+
+// awaitPause waits until user.virga.continue is waiting. It gives up once ended is closed or after personDeadline.
+func (l *loseTest) awaitPause(server incus.InstanceServer, ended <-chan struct{}) error {
 	deadline := time.After(personDeadline)
 	tick := time.NewTicker(time.Second)
 
 	defer tick.Stop()
 
 	for {
-		p, _, err := r.GetProject(env.ProjectName(l.name))
+		p, _, err := server.GetProject(env.ProjectName(l.name))
 		if err != nil {
 			return err
 		}
 
 		if p.Config["user.virga.continue"] == "waiting" {
-			break
+			return nil
 		}
 
 		select {
 		case <-ended:
 			return errors.New("the removal ended before it waited for virga env continue")
 		case <-deadline:
-			// The removal may still wait, so the keys are logged now.
-			err := fmt.Errorf("user.virga.continue isn't waiting within %s, the project's keys are %v", personDeadline, slices.Sorted(maps.Keys(p.Config)))
-			t.Log(err)
-
-			return err
+			return fmt.Errorf("user.virga.continue isn't waiting within %s, the project's keys are %v", personDeadline, slices.Sorted(maps.Keys(p.Config)))
 		case <-tick.C:
 		}
 	}
-
-	code, stdout, stderr := l.virga(t, "env", "shell", l.name, "--", "incus", "cluster", "remove", "--force", "--yes", l.name+":node-1")
-	if code != 0 {
-		return fmt.Errorf("env shell -- incus cluster remove = %d, %q, %q, want 0", code, stdout, stderr)
-	}
-
-	code, stdout, stderr = l.virga(t, "env", "continue", l.name)
-	if code != 0 {
-		return fmt.Errorf("env continue = %d, %q, %q, want 0", code, stdout, stderr)
-	}
-
-	return nil
 }
 
 // envStart stops and starts the environment by hand left with node-1 lost.
