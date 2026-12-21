@@ -298,6 +298,22 @@ func TestRebootSteps(t *testing.T) {
 	if err == nil || plan.IsFinal(err) || time.Since(start) > 5*time.Second {
 		t.Fatalf("a restore whose operation doesn't end = %v after %s, want an error that isn't final within the deadline", err, time.Since(start))
 	}
+
+	// A member that just booted is offline to the others until a heartbeat reaches it, and Incus answers 503.
+	incusos.ShortenMemberRetry(t, time.Millisecond)
+
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
+			n.Operation("/1.0/cluster/members/node-2/state", nil)
+
+			return http.StatusServiceUnavailable, `Cluster member "node-2" is offline`
+		})
+	}
+
+	err = stepOf(t, p, "restore node-2").Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("a restore Incus answers 503 first = %v, want it asked again and done", err)
+	}
 }
 
 // requestsOf are the requests every fake saw.

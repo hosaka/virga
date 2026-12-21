@@ -19,3 +19,15 @@ func ShortenReboot(t *testing.T, deadline time.Duration) {
 
 // Target is target, the release the update brings every member to.
 var Target = target
+
+// ShortenMemberRetry sets how long a change of a member's state waits before it asks again, for the test.
+func ShortenMemberRetry(t *testing.T, retry time.Duration) {
+	t.Helper()
+
+	saved := memberRetry
+	memberRetry = retry
+
+	t.Cleanup(func() {
+		memberRetry = saved
+	})
+}
