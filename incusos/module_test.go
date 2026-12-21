@@ -195,6 +195,7 @@ func TestObserveInstalledNode(t *testing.T) {
 		Ready:        true,
 		Uptime:       300,
 		Booted:       got.Booted, // TestObserveBooted checks it
+		BootSpread:   got.BootSpread,
 		Update:       incusos.Updates{Channel: "virga-pinned", CheckFrequency: "never"},
 		Provider:     incusos.Provider{Name: "images", Config: map[string]string{"server_url": mirror.serverURL()}},
 		Applications: map[string]incusos.Application{"incus": {Version: release}},
@@ -269,11 +270,16 @@ func TestObserveBooted(t *testing.T) {
 	node := installedNode(t, target)
 	node.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "uptime": 100}})
 
-	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"].Booted
+	n := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
 	want := time.Now().Add(-100 * time.Second)
 
-	if got.Sub(want).Abs() > 5*time.Second || got.Location() != time.UTC || got.Nanosecond() != 0 {
-		t.Fatalf("with an uptime of 100 s node-1 booted at %s, want %s to the second, in UTC", got, want)
+	if n.Booted.Sub(want).Abs() > 5*time.Second || n.Booted.Location() != time.UTC || n.Booted.Nanosecond() != 0 {
+		t.Fatalf("with an uptime of 100 s node-1 booted at %s, want %s to the second, in UTC", n.Booted, want)
+	}
+
+	// The fake answers within a second or so, and the uptime is truncated to one.
+	if n.BootSpread < 2*time.Second || n.BootSpread > 5*time.Second || n.BootSpread%time.Second != 0 {
+		t.Fatalf("node-1's boot spreads over %s, want its round trip up to the second and a second, 2s or a few more", n.BootSpread)
 	}
 }
 
@@ -376,7 +382,7 @@ func readThroughMember(t *testing.T, status model.MemberStatus) {
 	// node-2 answers every request for node-1 with its own state, the two boot times maybe a second apart.
 	want := s.Nodes["node-2"]
 	want.Route = incusos.RouteMember
-	want.Booted = s.Nodes["node-1"].Booted
+	want.Booted, want.BootSpread = s.Nodes["node-1"].Booted, s.Nodes["node-1"].BootSpread
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
 		t.Fatalf("with node-2 %s node-1 is\n%+v\nwant it read whole by the member route\n%+v", status, s.Nodes["node-1"], want)
@@ -545,8 +551,8 @@ func TestObserveUnreadApplication(t *testing.T) {
 
 func TestPartRoundTrips(t *testing.T) {
 	s := incusos.From(fixture(t))
-	if len(s.Offers) == 0 || s.Nodes["node-1"].Booted.IsZero() {
-		t.Fatalf("the fixture has the offers %+v and node-1 booted at %s, want both", s.Offers, s.Nodes["node-1"].Booted)
+	if len(s.Offers) == 0 || s.Nodes["node-1"].Booted.IsZero() || s.Nodes["node-1"].BootSpread == 0 {
+		t.Fatalf("the fixture has the offers %+v and node-1 booted at %s, %s earlier at the earliest, want all", s.Offers, s.Nodes["node-1"].Booted, s.Nodes["node-1"].BootSpread)
 	}
 
 	first, err := json.Marshal(s)

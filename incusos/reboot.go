@@ -17,9 +17,6 @@ import (
 // rebootDeadline is how long each of the reboot's steps and waits may take. Tests shorten it.
 var rebootDeadline = 15 * time.Minute
 
-// bootMargin is how much later than in the plan's model a node has to have booted to count as rebooted, more than its boot's time jitters between two reads.
-const bootMargin = time.Minute
-
 // linstorApplication is the IncusOS application of LINSTOR, whose replicas nothing waits for yet.
 const linstorApplication = "incus-linstor"
 
@@ -240,7 +237,7 @@ func hasStatus(member string, status model.MemberStatus) model.Check {
 	}
 }
 
-// rebooted holds when node was read and booted more than bootMargin after it had in planned.
+// rebooted holds when node was read and booted after it had in planned: the earliest it may have booted is after the latest it may have in planned.
 func rebooted(planned *model.Cluster, node string) model.Check {
 	before := From(planned).Nodes[node].Booted
 
@@ -250,8 +247,9 @@ func rebooted(planned *model.Cluster, node string) model.Check {
 			return err
 		}
 
-		if !n.Booted.After(before.Add(bootMargin)) {
-			return fmt.Errorf("%s hasn't booted again: it booted at %s, within %s of its boot the plan saw at %s", node, n.Booted.Format(time.RFC3339), bootMargin, before.Format(time.RFC3339))
+		earliest := n.Booted.Add(-n.BootSpread)
+		if !earliest.After(before) {
+			return fmt.Errorf("%s hasn't booted again: it booted between %s and %s, and the plan saw it boot at %s", node, earliest.Format(time.RFC3339), n.Booted.Format(time.RFC3339), before.Format(time.RFC3339))
 		}
 
 		return nil

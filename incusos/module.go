@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"path"
@@ -408,12 +409,17 @@ type root struct {
 func readNode(ctx context.Context, client *Client) (Node, error) {
 	var r root
 
+	sent := time.Now()
+
 	err := client.Get(ctx, "/1.0", &r)
 	if err != nil {
 		return Node{}, err
 	}
 
-	booted := time.Now().UTC().Add(-time.Duration(r.Environment.Uptime) * time.Second).Truncate(time.Second)
+	answered := time.Now()
+	booted := answered.UTC().Add(-time.Duration(r.Environment.Uptime) * time.Second).Truncate(time.Second)
+	// The uptime is read at some moment of the round trip, truncated to the second.
+	spread := time.Duration(math.Ceil(answered.Sub(sent).Seconds())+1) * time.Second
 
 	var (
 		update   osapi.SystemUpdate
@@ -454,6 +460,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		Ready:       r.Environment.SystemIsReady,
 		Uptime:      r.Environment.Uptime,
 		Booted:      booted,
+		BootSpread:  spread,
 		Update: Updates{
 			Channel:        update.Config.Channel,
 			CheckFrequency: update.Config.CheckFrequency,

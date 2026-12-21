@@ -172,17 +172,20 @@ func TestRebooted(t *testing.T) {
 
 	cases := []struct {
 		booted time.Time
+		spread time.Duration
 		done   bool
 	}{
-		{booted, false},
-		{booted.Add(30 * time.Second), false},
-		{booted.Add(2 * time.Minute), true},
+		{booted, time.Second, false},
+		{booted.Add(time.Second), time.Second, false},
+		{booted.Add(35 * time.Second), time.Second, true},
+		{booted.Add(35 * time.Second), 40 * time.Second, false},
+		{booted.Add(2 * time.Minute), 2 * time.Second, true},
 	}
 
 	for _, tc := range cases {
-		err := done(withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted = tc.booted }))
+		err := done(withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootSpread = tc.booted, tc.spread }))
 		if (err == nil) != tc.done {
-			t.Fatalf("with node-2 booted at %s the step's Done = %v, want it done %t", tc.booted, err, tc.done)
+			t.Fatalf("with node-2 booted at %s at the latest and %s earlier at the earliest the step's Done = %v, want it done %t", tc.booted, tc.spread, err, tc.done)
 		}
 	}
 
