@@ -29,7 +29,7 @@ const commandGrace = 10 * time.Second
 
 // Carrier carries an operation out in place of its plan's gates and steps, an external command or a person.
 type Carrier interface {
-	// Entry is the line the plan's listing has for it, "command <path>" or "by hand".
+	// Entry names who carries it out, "command <path>" or "by hand".
 	Entry() string
 
 	// event is its line with status and message.
