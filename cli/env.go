@@ -34,7 +34,9 @@ commands take it as their argument, not --env.
 An environment keeps its layers as snapshots, each the whole cluster at one point of
 its build. create builds an environment up to a layer and starts it, stop and start
 power its cluster off and on, reinstall installs one node again, rebuild builds a layer
-again, and virga env snapshot restores, takes, lists and deletes the snapshots.
+again, and virga env snapshot restores, takes, lists and deletes the snapshots. shell
+opens a shell whose incus reaches the cluster, and continue lets a test go on that
+waits on a person.
 
 The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
 
@@ -55,7 +57,7 @@ Exit codes:
 
 	takesNoTarget(group, "An env command takes the environment's name as its argument, and works on the virga remote alone")
 	group.AddCommand(a.envCreateCommand(), a.envDeleteCommand(), a.envListCommand(), a.envShowCommand(), a.envStartCommand(), a.envStopCommand(),
-		a.envReinstallCommand(), a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
+		a.envShellCommand(), a.envContinueCommand(), a.envReinstallCommand(), a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
 
 	return group
 }

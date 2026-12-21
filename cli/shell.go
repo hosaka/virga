@@ -1,15 +1,216 @@
 package cli
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
+
+func (a *app) envShellCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "shell [name] [-- <command>...]",
+		Short: "Open a shell, or run a command, whose incus reaches an environment's cluster",
+		Long: `Open a local shell, or run one command, whose Incus client reaches the environment's
+cluster and nothing else.
+
+shell writes an Incus client configuration whose only remote, and its default, is the
+environment's cluster under the environment's name, and points INCUS_CONF at it, as an
+external command gets its target. A plain incus then reaches the cluster under test,
+whatever INCUS_REMOTE or a system-wide configuration says. Its address is that of a
+member that answers, or on nodes that aren't clustered of the first node by name that
+answers. It is a shell on this machine, not inside a node.
+
+A command after -- runs in place of the shell, which is how a script or an agent uses
+shell. Without one, shell runs $SHELL, /bin/sh when it's unset, and needs a terminal on
+stdin. The configuration holds the environment's client key, in a directory only you
+can read, and is removed when the shell or the command ends.
+
+shell takes no lock, so it opens on an environment a test holds, such as one whose test
+waits on a person for virga env continue.
+
+Exit codes:
+  n  the shell's or the command's own exit code, once it ran
+  1  the configuration couldn't be written, or the shell or the command couldn't
+     start
+  2  refused before anything ran: a usage error, no -- <command> on a stdin that
+     isn't a terminal, no virga remote, or an environment that doesn't exist or is
+     of another schema`,
+		Example: `  virga env shell
+  virga env shell lab
+  virga env shell lab -- incus cluster list lab:
+  virga env shell lab -- sh -c 'incus list lab: --all-projects'`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			return cobra.MaximumNArgs(1)(cmd, beforeDash(cmd, args))
+		},
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			names := beforeDash(cmd, args)
+
+			return a.envShell(cmd, argOr(names, a.topology.Name), args[len(names):])
+		}),
+	}
+}
+
+// beforeDash are the arguments before --, every one when there's none.
+func beforeDash(cmd *cobra.Command, args []string) []string {
+	dash := cmd.ArgsLenAtDash()
+	if dash < 0 {
+		return args
+	}
+
+	return args[:dash]
+}
+
+// envShell runs command, or a shell when there's none, with an Incus client configuration that reaches the environment name's cluster, and removes the configuration once it ends.
+func (a *app) envShell(cmd *cobra.Command, name string, command []string) (err error) {
+	// Confirm is nil when stdin isn't a terminal.
+	if len(command) == 0 && a.confirm == nil {
+		return refusal{fmt.Errorf("stdin isn't a terminal, and a shell would wait on it. Give the command to run after --, as virga env shell %s -- <command>", name)}
+	}
+
+	_, target, _, err := a.startEnv(name)
+	if err != nil {
+		return err
+	}
+
+	// The core alone, which is all the configuration needs.
+	c, err := module.Observe(cmd.Context(), target, nil)
+	if err != nil {
+		return err
+	}
+
+	dir, remote, err := runtime.ClientConfig(cmd.Context(), target, c)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		removed := os.RemoveAll(dir)
+		if removed != nil {
+			err = fmt.Errorf("%s holds the client key of environment %s and is left behind: %w", dir, name, removed)
+		}
+	}()
+
+	if len(command) == 0 {
+		a.say(envKind, fmt.Sprintf("INCUS_CONF names environment %s's cluster as remote %s", name, remote))
+		command = []string{cmp.Or(os.Getenv("SHELL"), "/bin/sh")}
+	}
+
+	return runChild(cmd, command, runtime.ClientEnv(dir))
+}
+
+// runChild runs argv with environ and the command's stdin, stdout and stderr, and is its exit code as a childExit unless it's 0.
+func runChild(cmd *cobra.Command, argv, environ []string) error {
+	child := exec.Command(argv[0], argv[1:]...)
+	child.Env = environ
+	child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+
+	// Virga outlives the child to remove the configuration. The terminal sends SIGINT and SIGQUIT to the child itself.
+	held := make(chan os.Signal, 1)
+	signal.Notify(held, os.Interrupt, syscall.SIGQUIT)
+
+	defer signal.Stop(held)
+
+	relayed := make(chan os.Signal, 1)
+	signal.Notify(relayed, syscall.SIGTERM, syscall.SIGHUP)
+
+	defer signal.Stop(relayed)
+
+	err := child.Start()
+	if err != nil {
+		return err
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+
+	for {
+		select {
+		case sig := <-relayed:
+			_ = child.Process.Signal(sig)
+		case err = <-done:
+			return exitOf(err)
+		}
+	}
+}
+
+// exitOf is a child's end as a childExit: its exit code, or 128 and the signal that killed it. nil and an error that isn't an exit stay as they are.
+func exitOf(err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if ok && status.Signaled() {
+		return childExit{code: 128 + int(status.Signal())}
+	}
+
+	return childExit{code: exit.ExitCode()}
+}
+
+func (a *app) envContinueCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "continue [name]",
+		Short: "Let a test go on that waits on a person",
+		Long: `Let the test go on that waits on a person in the environment.
+
+A test that leaves an operation to a person prints the operation's runbook and waits
+until continue is run. Carry the operation out, with virga env shell for a shell on the
+cluster meanwhile, then run continue: the test goes on and checks the operation's
+postconditions. A person at a terminal and an agent finish the pause the same way.
+
+continue takes no lock, since the test that waits holds it. It refuses when no test
+waits, so a continue run too early or twice lets no later pause pass.
+
+Exit codes:
+  0  the test that waits goes on
+  1  the continue failed
+  2  refused with nothing changed: a usage error, no virga remote, an environment
+     that doesn't exist or is of another schema, or no test waits on it`,
+		Example: `  virga env continue
+  virga env continue lab`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: a.runs(func(_ *cobra.Command, args []string) error {
+			return a.envContinue(argOr(args, a.topology.Name))
+		}),
+	}
+}
+
+// envContinue lets the test go on that waits on a person in the environment name.
+func (a *app) envContinue(name string) error {
+	h, _, err := a.hostRun()
+	if err != nil {
+		return err
+	}
+
+	e, err := env.Open(h, name)
+	if err != nil {
+		return err
+	}
+
+	err = e.Continue()
+	if err != nil {
+		return err
+	}
+
+	a.say(envKind, fmt.Sprintf("the test that waits on environment %s goes on", name))
+
+	return nil
+}
 
 func (a *app) envReinstallCommand() *cobra.Command {
 	return &cobra.Command{

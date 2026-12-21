@@ -226,6 +226,8 @@ func TestMissingEnvironment(t *testing.T) {
 		{"env", "start", "lab"},
 		{"env", "rebuild", "clustered", "lab"},
 		{"env", "reinstall", "node-1", "lab"},
+		{"env", "shell", "lab", "--", "true"},
+		{"env", "continue", "lab"},
 		{"env", "snapshot", "list", "lab"},
 	} {
 		code, _, stderr := virga(t, args...)
@@ -403,6 +405,8 @@ func TestHelpIsComplete(t *testing.T) {
 		{"env", "start"},
 		{"env", "stop"},
 		{"env", "reinstall"},
+		{"env", "shell"},
+		{"env", "continue"},
 		{"env", "rebuild"},
 		{"env", "unlock"},
 		{"env", "snapshot"},

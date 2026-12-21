@@ -68,6 +68,15 @@ type usage struct {
 // errDoesntHold is a check that doesn't hold, which its command printed on stdout already.
 var errDoesntHold = errors.New("the check doesn't hold")
 
+// childExit is the exit code of a process a command ran in its own place, which the command exits with.
+type childExit struct {
+	code int
+}
+
+func (c childExit) Error() string {
+	return fmt.Sprintf("exit status %d", c.code)
+}
+
 // Run runs one command and returns its exit code.
 func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int {
 	modules, err := module.Order(c.Modules)
@@ -118,6 +127,11 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 
+	var child childExit
+	if errors.As(err, &child) {
+		return child.code
+	}
+
 	_, _ = fmt.Fprintf(stderr, "Error: %s\n", oneLine(err))
 
 	if a.run != nil {
@@ -133,7 +147,7 @@ func exitCode(err error) int {
 
 	switch {
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
+		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
 		return 2
 	default:
 		return 1
