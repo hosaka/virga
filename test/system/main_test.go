@@ -14,14 +14,22 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/cliconfig"
 
+	"hosaka.cc/virga"
+	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/hooked"
+	"hosaka.cc/virga/topology"
 )
 
-// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is.
+// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdate's setup.
 func TestMain(m *testing.M) {
 	err := os.Setenv("XDG_STATE_HOME", filepath.Join(os.TempDir(), "virga-system", "state"))
 	if err != nil {
 		panic(err)
+	}
+
+	if cli.Detached() {
+		virga.Run(updateSetup(topology.Reference(), &hooked.Log{}))
 	}
 
 	m.Run()
