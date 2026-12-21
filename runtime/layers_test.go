@@ -293,3 +293,16 @@ func TestAfterChange(t *testing.T) {
 		t.Fatalf("AfterChange(boom) = %q, want boom", err)
 	}
 }
+
+func TestCheckNoneLost(t *testing.T) {
+	err := runtime.CheckNoneLost("lab", []string{})
+	if err != nil {
+		t.Fatalf("checkNoneLost(none lost) = %v, want nil", err)
+	}
+
+	err = runtime.CheckNoneLost("lab", []string{"node-1", "node-3"})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "env lab: node-1, node-3 lost") ||
+		!strings.Contains(err.Error(), "virga env reinstall <node> lab rebuilds one") {
+		t.Fatalf("checkNoneLost(node-1 and node-3 lost) = %v, want a refusal that names them and virga env reinstall", err)
+	}
+}

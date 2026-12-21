@@ -107,3 +107,8 @@ func SetPauseInterval(t *testing.T, d time.Duration) {
 		pauseInterval = before
 	})
 }
+
+// CheckNoneLost refuses a layer of the environment name while any node is lost.
+func CheckNoneLost(name string, lost []string) error {
+	return checkNoneLost(name, lost)
+}

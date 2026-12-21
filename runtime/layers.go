@@ -147,9 +147,19 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
-// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line.
+// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line. It refuses while a node is lost.
 func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
 	err := checkNamed(l.Known, name)
+	if err != nil {
+		return err
+	}
+
+	lost, err := e.Lost()
+	if err != nil {
+		return err
+	}
+
+	err = checkNoneLost(e.Name, lost)
 	if err != nil {
 		return err
 	}
@@ -199,6 +209,15 @@ func checkNamed(known []layer.Layer, name string) error {
 	}
 
 	return nil
+}
+
+// checkNoneLost refuses a layer of the environment name while the nodes lost are any, since a layer doesn't keep which are.
+func checkNoneLost(name string, lost []string) error {
+	if len(lost) == 0 {
+		return nil
+	}
+
+	return refused(fmt.Sprintf("env %s: %s lost, and a layer doesn't keep that. virga env reinstall <node> %s rebuilds one", name, strings.Join(lost, ", "), name))
 }
 
 // DeleteLayer deletes the snapshots of the layer and their manifests, the ones whose key starts with key, every one with "", and is what it deleted.
