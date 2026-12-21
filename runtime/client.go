@@ -21,7 +21,7 @@ import (
 // globalDir is the empty directory of a client configuration that INCUS_GLOBAL_CONF names, so no system-wide remote is merged in.
 const globalDir = "global"
 
-// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. The caller removes dir.
+// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. An environment's remote lists every member online. The caller removes dir.
 func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
 	remote = t.Name
 
@@ -60,7 +60,7 @@ func ClientEnv(dir string) []string {
 	return append(environ, "INCUS_CONF="+dir, "INCUS_GLOBAL_CONF="+filepath.Join(dir, globalDir))
 }
 
-// endpoint is where a configuration reaches t's cluster and the certificate it pins, "" for the system's roots: a real cluster's entries, or the environment's server that answers.
+// endpoint is where a configuration reaches t's cluster and the certificate it pins, "" for the system's roots: a real cluster's entries, the environment's members online once one answers, or its first node that answers.
 func endpoint(ctx context.Context, t *module.Target, c *model.Cluster) ([]string, string, error) {
 	if len(t.Entries) > 0 {
 		return t.Entries, t.ServerCertificate, nil
@@ -69,7 +69,7 @@ func endpoint(ctx context.Context, t *module.Target, c *model.Cluster) ([]string
 	var urls []string
 
 	if c.Server != nil {
-		urls = []string{"https://" + c.Server.Address}
+		urls = memberURLs(c)
 	} else {
 		for _, node := range slices.Sorted(maps.Keys(t.Addresses)) {
 			urls = append(urls, "https://"+t.Addresses[node])
@@ -80,14 +80,35 @@ func endpoint(ctx context.Context, t *module.Target, c *model.Cluster) ([]string
 
 	for _, url := range urls {
 		server, err := serverCertificate(ctx, t, url)
-		if err == nil {
-			return []string{url}, cmp.Or(t.ServerCertificate, server), nil
+		if err != nil {
+			reasons = append(reasons, fmt.Errorf("%s: %w", url, err))
+
+			continue
 		}
 
-		reasons = append(reasons, fmt.Errorf("%s: %w", url, err))
+		// A cluster's members share its certificate, and a node of no cluster is reached alone.
+		if c.Server == nil {
+			urls = []string{url}
+		}
+
+		return urls, cmp.Or(t.ServerCertificate, server), nil
 	}
 
 	return nil, "", fmt.Errorf("no node of %s answers: %w", t.Name, errors.Join(reasons...))
+}
+
+// memberURLs are the URLs of c's server, then of its other members online by name.
+func memberURLs(c *model.Cluster) []string {
+	urls := []string{"https://" + c.Server.Address}
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		m := c.Members[name]
+		if m.Status == model.Online && m.Address != "" && m.Address != c.Server.Address {
+			urls = append(urls, "https://"+m.Address)
+		}
+	}
+
+	return urls
 }
 
 // serverCertificate is the certificate the server at url presents, its own or its cluster's, once its GET /1.0 answers within module.RequestTimeout.

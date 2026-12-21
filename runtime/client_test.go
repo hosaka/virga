@@ -45,6 +45,12 @@ func TestClientConfigOfAnEnvironment(t *testing.T) {
 	target := &module.Target{Name: "lab", Addresses: map[string]string{"node-1": node.Addr()}, ClientCertificate: cert, ClientKey: key, Insecure: true}
 	c := model.New()
 	c.Server = &model.Server{Address: node.Addr()}
+	c.Members = map[string]model.Member{
+		"node-0": {Address: "10.0.0.10:8443", Status: model.Online},
+		"node-1": {Address: node.Addr(), Status: model.Online},
+		"node-2": {Address: "10.0.0.12:8443", Status: model.Offline},
+		"node-3": {Address: "10.0.0.13:8443", Status: model.Online},
+	}
 
 	dir, remote, err := runtime.ClientConfig(t.Context(), target, c)
 	if err != nil {
@@ -55,9 +61,12 @@ func TestClientConfigOfAnEnvironment(t *testing.T) {
 
 	conf := loadClientConfig(t, dir)
 
+	// The server that answered first, then the other members online.
+	addrs := []string{node.URL(), "https://10.0.0.10:8443", "https://10.0.0.13:8443"}
+
 	if remote != "lab" || conf.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(conf.Remotes)), []string{"lab", "local"}) ||
-		!slices.Equal(conf.Remotes["lab"].Addrs, []string{node.URL()}) {
-		t.Fatalf("ClientConfig gave the remote %s and the configuration %+v, want lab at %s alone as its default, beside the static local", remote, conf, node.URL())
+		!slices.Equal(conf.Remotes["lab"].Addrs, addrs) {
+		t.Fatalf("ClientConfig gave the remote %s and the configuration %+v, want lab at %v as its default, beside the static local", remote, conf, addrs)
 	}
 
 	server, err := os.ReadFile(filepath.Join(dir, "servercerts", "lab.crt"))
