@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/model"
 )
@@ -71,7 +72,7 @@ func (t *Target) given() *model.Cluster {
 	return c
 }
 
-// observeCore reads the core from the first candidate that answers as a cluster member.
+// observeCore reads the core from the first candidate that answers as a cluster member. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	c := t.given()
 
@@ -106,11 +107,39 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 		return c, nil
 	}
 
-	if len(t.Entries) > 0 {
-		return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
+	switch {
+	case len(t.Entries) == 0:
+		return c, nil
+	case t.Earlier != nil && !slices.ContainsFunc(reasons, answered):
+		maps.Copy(c.Nodes, t.Earlier.Nodes)
+		t.dark = c
+
+		return c, nil
 	}
 
-	return c, nil
+	return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
+}
+
+// unanswered is a candidate's error when no answer came back from it: its dial failed, or it timed out first.
+type unanswered struct {
+	err error
+}
+
+// Error is the text of the candidate's error.
+func (u unanswered) Error() string {
+	return u.err.Error()
+}
+
+// Unwrap gives the candidate's error.
+func (u unanswered) Unwrap() error {
+	return u.err
+}
+
+// answered reports whether err, a candidate's, came after an answer from it.
+func answered(err error) bool {
+	_, ok := errors.AsType[unanswered](err)
+
+	return !ok
 }
 
 // candidates are a real cluster's entries, then the environment's nodes by name.
@@ -124,12 +153,16 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. Its error is unanswered when no answer to GET /1.0 came back before RequestTimeout, while ctx went on.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
-	srv, server, err := t.connect(ctx, candidate)
+	srv, server, err := t.connect(probe, candidate)
+	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || errors.Is(err, context.DeadlineExceeded)) {
+		return nil, nil, unanswered{err}
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}

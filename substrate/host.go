@@ -2,6 +2,7 @@
 package substrate
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -110,12 +111,14 @@ func connect(configPath string) (*Host, error) {
 	return &Host{server: server.UseProject(api.ProjectDefaultName)}, nil
 }
 
+// PoolName is the pool an environment gets: the given one, or with none given Virga's own.
+func PoolName(given string) string {
+	return cmp.Or(given, DefaultPool)
+}
+
 // EnsurePool checks the given pool, or with none given uses Virga's own pool and creates it when missing.
 func (h *Host) EnsurePool(given string) (string, bool, error) {
-	name := given
-	if name == "" {
-		name = DefaultPool
-	}
+	name := PoolName(given)
 
 	created := false
 

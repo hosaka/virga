@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
@@ -27,6 +28,12 @@ type Config struct {
 	// Topology is the topology Virga's environments are made from, its name --env's default.
 	Topology *topology.Topology
 
+	// Layers are the layers above the engine's the binary knows, which env create --layer and env rebuild name.
+	Layers []layer.Layer
+
+	// Code hashes the code that builds a layer, nil for layer.NewHasher("").
+	Code layer.Coder
+
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
 	Confirm func(prompt string) (bool, error)
 }
@@ -35,6 +42,8 @@ type Config struct {
 type app struct {
 	modules  []module.Module // in module order
 	topology *topology.Topology
+	layers   []layer.Layer
+	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
 	stdout   io.Writer
 
@@ -70,13 +79,17 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		err = c.Topology.CheckModules(names(modules))
 	}
 
+	if err == nil {
+		err = layer.Check(c.Layers, modules)
+	}
+
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, confirm: c.Confirm, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)

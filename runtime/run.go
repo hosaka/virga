@@ -46,8 +46,8 @@ type Machine interface {
 type Options struct {
 	StateDir string // "" is StateDir()
 	Out      io.Writer
-	JSON     bool // events as JSON lines
-	Target   *module.Target
+	JSON     bool           // events as JSON lines
+	Target   *module.Target // nil until SetTarget gives the run one
 	Modules  []module.Module
 	Machine  func(node string) Machine // nil for a real cluster
 }
@@ -64,6 +64,7 @@ type Run struct {
 	machine func(node string) Machine
 	cluster string // the identity of the run's first whole observation, which Keep saves under
 	records *Records
+	named   bool // a record has the run's id, so the record of a later operation needs its own
 
 	mu  sync.Mutex
 	log *os.File
@@ -72,9 +73,9 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", "env", "layer", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "started", "restored", "stale", "building", "built", "taken"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -94,21 +95,18 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
-// Start makes the run's directory, opens its log and sets the target's Wrap to its Transport.
+// Start makes the run's directory, opens its log and sets the run's target through SetTarget when Options has one.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
 	if err != nil {
 		return nil, err
 	}
 
-	random := make([]byte, 4)
-
-	_, err = rand.Read(random)
+	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 
-	id := time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(random)
 	dir := filepath.Join(cmp.Or(o.StateDir, StateDir()), "runs", id)
 
 	err = os.MkdirAll(dir, 0o700)
@@ -126,18 +124,49 @@ func Start(o Options) (*Run, error) {
 		Dir:     dir,
 		out:     cmp.Or[io.Writer](o.Out, io.Discard),
 		json:    o.JSON,
-		target:  o.Target,
 		modules: modules,
-		machine: o.Machine,
 		records: OpenRecords(o.StateDir),
 		log:     log,
 	}
 
-	if r.target != nil {
-		r.target.Wrap = r.Transport
+	if o.Target != nil {
+		r.SetTarget(o.Target, o.Machine)
 	}
 
 	return r, nil
+}
+
+// newID is a new id of a run or a record, the time and 8 random hex digits.
+func newID() (string, error) {
+	random := make([]byte, 4)
+
+	_, err := rand.Read(random)
+	if err != nil {
+		return "", err
+	}
+
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(random), nil
+}
+
+// recordID is the id of a record the run creates: the run's own for the first, a new one for each after it.
+func (r *Run) recordID() (string, error) {
+	if r.named {
+		return newID()
+	}
+
+	r.named = true
+
+	return r.ID, nil
+}
+
+// SetTarget gives a run that started without a target the cluster it works on, once, before its first observation. It sets the target's Wrap to the run's Transport.
+func (r *Run) SetTarget(t *module.Target, machine func(node string) Machine) {
+	if r.target != nil {
+		panic("runtime: SetTarget on a run that has a target already")
+	}
+
+	r.target, r.machine = t, machine
+	r.target.Wrap = r.Transport
 }
 
 // Records are the operation records of the run's machine.
@@ -150,14 +179,17 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules. A whole one becomes the target's Earlier, and the first names the cluster Keep saves under.
+// Observe builds the model of the run's target with its modules. A whole one that isn't Dark becomes the target's Earlier, and the first names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	c, err := module.Observe(ctx, r.target, r.modules)
 	if err != nil || ctx.Err() != nil {
 		return c, err
 	}
 
-	r.target.Earlier = c
+	// A Dark one leaves Earlier, which names the cluster.
+	if !r.target.Dark(c) {
+		r.target.Earlier = c
+	}
 
 	if r.cluster == "" {
 		r.cluster = r.target.Identity(c)
@@ -175,13 +207,13 @@ func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
 	}
 }
 
-// keep replaces what the module owner keeps about the run's cluster with doc. Every error is final, since no observation undoes a document that wasn't saved.
+// keep replaces what the module owner keeps about the run's cluster with doc, and a nil doc removes it. Every error is final, since no observation undoes a document that wasn't saved.
 func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	if r.target.Keeper == nil {
 		return plan.Final(fmt.Errorf("module %s can't keep its document, %s keeps nothing", owner, r.target.Name))
 	}
 
-	data, err := json.Marshal(doc)
+	data, err := document(doc)
 	if err != nil {
 		return plan.Final(fmt.Errorf("the document of module %s: %w", owner, err))
 	}
@@ -192,6 +224,15 @@ func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	}
 
 	return nil
+}
+
+// document is doc as JSON, nil for a nil doc.
+func document(doc any) (json.RawMessage, error) {
+	if doc == nil {
+		return nil, nil
+	}
+
+	return json.Marshal(doc)
 }
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.

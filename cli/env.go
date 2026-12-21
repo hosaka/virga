@@ -1,18 +1,18 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -24,18 +24,30 @@ const envKind = "env"
 func (a *app) envCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "env",
-		Short: "Create, list, show and delete environments, the virtual clusters Virga tests on",
-		Long: `Create, list, show and delete environments, the virtual clusters Virga tests on.
+		Short: "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
+		Long: `Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on.
 
 An environment is the Incus project virga-<name> on the Incus server of the virga
 remote, with its machines, its test LAN and everything Virga knows about it as the
 project's config keys. Its name is the topology's unless another is given. The env
 commands take it as their argument, not --env.
 
+An environment keeps its layers as snapshots, each the whole cluster at one point of
+its build. create builds an environment up to a layer and starts it, stop and start
+power its cluster off and on, rebuild builds a layer again, and virga env snapshot
+restores, takes, lists and deletes the snapshots.
+
+The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
+
 Exit codes:
   0  done
   2  a usage error`,
 		Example: `  virga env create
+  virga env create --layer clustered
+  virga env stop
+  virga env start
+  virga env snapshot restore clustered
+  virga env rebuild clustered
   virga env list
   virga env delete ` + a.topology.Name,
 		Args: cobra.NoArgs,
@@ -43,110 +55,191 @@ Exit codes:
 	}
 
 	takesNoTarget(group, "An env command takes the environment's name as its argument, and works on the virga remote alone")
-	group.AddCommand(a.envCreateCommand(), a.envDeleteCommand(), a.envListCommand(), a.envShowCommand(), a.envUnlockCommand())
+	group.AddCommand(a.envCreateCommand(), a.envDeleteCommand(), a.envListCommand(), a.envShowCommand(), a.envStartCommand(), a.envStopCommand(),
+		a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
 
 	return group
 }
 
 func (a *app) envCreateCommand() *cobra.Command {
 	var (
-		want     string
-		settings env.Settings
+		top, version string
+		settings     env.Settings
 	)
+
+	// The machines of empty have no system to start.
+	built := a.knownLayers()[1:]
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create an environment and install its release on every node",
-		Long: `Create an environment and install its release on every node.
+		Short: "Create an environment, build it to a layer and start it",
+		Long: `Create an environment, install its release on every node, build it to the layer
+--layer names, installed when it isn't given, and start it.
 
-create makes the environment's project, test LAN and machines, then installs IncusOS
-on every node at once, and ends with the nodes running. It pins the release --release
-names, else the topology's, else the newest on stable, and fetches what the install
-needs into the release store.
+create makes the environment's project, test LAN and machines and keeps them as the
+layer empty, then installs IncusOS on every node at once and keeps the nodes as the
+layer installed. It builds each layer above that up to --layer's, keeping each as a
+snapshot, and ends with the nodes running. It pins the release --release names, else
+the topology's, else the newest on stable, and fetches what the install needs into the
+release store.
+
+The layers create builds to are ` + layerNames(built) + `.
 
 The machines are on the storage pool --pool names, which Virga uses and never changes.
 Without --pool they are on Virga's own pool, virga, created the first time it's needed.
 --secureboot gives them Incus's Secure Boot firmware, for a host whose generic firmware
 has no Secure Boot, as on Void Linux. Both settings are stored with the environment.
 
-The environment is locked while create runs. A failed install leaves the environment
+The environment is locked while create runs. A failed create leaves the environment
 as the failure left it, for virga env delete <name> to remove.
 
 Exit codes:
-  0  the environment is installed
-  1  the create or the install failed
-  2  refused with nothing changed: a usage error, no virga remote, or an
-     environment of that name exists`,
+  0  the environment is at the layer, and runs
+  1  the create, the install, a build or the start failed
+  2  refused with nothing changed: a usage error, a layer this binary doesn't
+     know, no virga remote, an environment of that name exists, or a binary that
+     can't tell what code it was built from`,
 		Example: `  virga env create
+  virga env create --layer clustered
   virga env create lab --release 202612151427
   virga env create --pool fast --secureboot`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.envCreate(cmd.Context(), argOr(args, a.topology.Name), want, settings)
+			if top == layer.Empty.Name() {
+				return usage{errors.New("env create builds installed or a layer above it, since the machines of empty have no system to start")}
+			}
+
+			w := runtime.Want{Name: argOr(args, a.topology.Name), Settings: settings, Layer: top, Command: cmd.CommandPath()}
+
+			return a.envCreate(cmd.Context(), w, version)
 		}),
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&want, "release", "", "the release to pin, else the topology's, else the newest on stable")
+	flags.StringVar(&top, "layer", layer.Installed.Name(), "the layer to build to, one of "+layerNames(built))
+	flags.StringVar(&version, "release", "", "the release to pin, else the topology's, else the newest on stable")
 	flags.StringVar(&settings.Pool, "pool", "", "an existing storage pool for the machines, else Virga's own pool virga")
 	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware")
 
 	return cmd
 }
 
-// envCreate creates the environment with its lock, installs its release on every node and unlocks it.
-func (a *app) envCreate(ctx context.Context, name, want string, settings env.Settings) error {
+// envCreate creates the environment w names with its lock at the release version, builds it to w's layer, starts it and unlocks it.
+func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) error {
 	h, r, err := a.hostRun()
 	if err != nil {
 		return err
 	}
 
-	// Before EnsurePool below, so a name that's taken creates no pool. env.Create checks it again.
-	exists, err := env.Exists(h, name)
+	// Before Ensure, so a name that's taken is refused before any pool is made.
+	exists, err := env.Exists(h, w.Name)
 	if err != nil {
 		return err
 	}
 
 	if exists {
-		return refusal{fmt.Errorf("environment %s already exists. Delete it with virga env delete %s, or give another name", name, name)}
+		return refusal{fmt.Errorf("environment %s already exists. Delete it with virga env delete %s, or give another name", w.Name, w.Name)}
 	}
 
-	releases := store()
-	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
+	w.Layers = a.layersAt(r, version)
 
-	version, err := releases.Resolve(ctx, cmp.Or(want, a.topology.Release))
-	if err != nil {
+	e, err := r.Ensure(ctx, h, w)
+	if e == nil {
 		return err
 	}
 
-	pool, created, err := h.EnsurePool(settings.Pool)
-	if err != nil {
-		return err
+	if err == nil {
+		err = r.StartEnv(ctx, e)
 	}
 
-	if created {
-		a.say(envKind, "created the storage pool "+pool+", which every environment shares")
-	}
-
-	settings.Pool = pool
-
-	e, err := env.Create(h, env.Spec{Name: name, Topology: a.topology, Release: version, Settings: settings, Command: "virga env create"})
-	if err != nil {
-		return err
-	}
-
-	err = install.Nodes(ctx, e, install.Options{Store: releases, Log: r.Lines("install"), Wrap: r.Transport})
 	unlockErr := e.Unlock()
 
 	if err != nil {
-		return errors.Join(fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, name, name), unlockErr)
+		return errors.Join(fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, w.Name, w.Name), unlockErr)
 	}
 
 	if unlockErr != nil {
 		return unlockErr
 	}
 
-	a.say(envKind, fmt.Sprintf("environment %s is installed at %s", name, version))
+	a.say(envKind, fmt.Sprintf("environment %s is installed at %s", w.Name, e.Release))
+
+	if w.Layer != layer.Installed.Name() {
+		a.say(envKind, fmt.Sprintf("environment %s is at layer %s", w.Name, w.Layer))
+	}
+
+	return nil
+}
+
+func (a *app) envRebuildCommand() *cobra.Command {
+	var version string
+
+	cmd := &cobra.Command{
+		Use:   "rebuild <layer> [name]",
+		Short: "Build a layer of an environment again and leave it stopped there",
+		Long: `Build a layer of an environment again, even when its snapshot's key still matches,
+and leave the environment stopped at it.
+
+rebuild restores the highest layer below whose key matches and builds every layer from
+there up, each ending with the cluster stopped and its snapshot taken. The environment's
+unfinished operation is abandoned, with a line saying so. Rebuilding empty, or any layer
+once empty's key no longer matches, deletes the environment with every snapshot it has,
+the named layers among them, and creates it again under its name, with a new id.
+
+The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
+
+--release builds on another release: it pins the environment to it and builds from
+installed up. The snapshots of the old release stay, for virga env snapshot prune to
+delete.
+
+The environment is locked while rebuild runs.
+
+Exit codes:
+  0  the layer is built, and the environment is stopped at it
+  1  a build failed
+  2  refused with nothing changed: a usage error, a layer this binary doesn't
+     know, no virga remote, an environment that doesn't exist, is of another schema
+     or is in use, or a binary that can't tell what code it was built from`,
+		Example: `  virga env rebuild clustered
+  virga env rebuild clustered lab --release 202612151427`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			w := runtime.Want{Name: argOr(args[1:], a.topology.Name), Layer: args[0], Rebuild: true, Command: cmd.CommandPath()}
+
+			return a.envRebuild(cmd.Context(), w, version)
+		}),
+	}
+
+	cmd.Flags().StringVar(&version, "release", "", "the release to build on, else the environment's own")
+
+	return cmd
+}
+
+// envRebuild builds w's layer again on the environment w names at the release version, and leaves it stopped and unlocked.
+func (a *app) envRebuild(ctx context.Context, w runtime.Want, version string) error {
+	h, r, err := a.hostRun()
+	if err != nil {
+		return err
+	}
+
+	// Ensure would create an environment the host has none of.
+	_, err = env.Open(h, w.Name)
+	if err != nil {
+		return err
+	}
+
+	w.Layers = a.layersAt(r, version)
+
+	e, err := r.Ensure(ctx, h, w)
+	if e != nil {
+		err = errors.Join(err, e.Unlock())
+	}
+
+	if err != nil {
+		return err
+	}
+
+	a.stoppedAt(w.Name, w.Layer)
 
 	return nil
 }
@@ -294,9 +387,9 @@ func (a *app) envShowCommand() *cobra.Command {
 		Use:   "show [name]",
 		Short: "Show an environment as a document",
 		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
-release, subnet, host settings and lock, each node's address and MAC, and the topology
-it was created from. The environment's client key is never shown, and its certificate
-is left out.
+release, the layer its machines run from, subnet, host settings and lock, each node's
+address and MAC, and the topology it was created from. The environment's client key is
+never shown, and its certificate is left out.
 
 Exit codes:
   0  shown
@@ -321,7 +414,12 @@ Exit codes:
 				return err
 			}
 
-			return render(a.stdout, f, nil, nil, envDocumentOf(e))
+			doc, err := envDocumentOf(e)
+			if err != nil {
+				return err
+			}
+
+			return render(a.stdout, f, nil, nil, doc)
 		}),
 	}
 
@@ -337,6 +435,7 @@ type envDocument struct {
 	ID         string             `json:"id"`
 	Schema     string             `json:"schema"`
 	Release    string             `json:"release"`
+	Layer      *env.LayerRef      `json:"layer"` // nil when none is set
 	Subnet     netip.Prefix       `json:"subnet"`
 	Pool       string             `json:"pool"`
 	SecureBoot bool               `json:"secureboot"`
@@ -353,13 +452,18 @@ type nodeDocument struct {
 }
 
 // envDocumentOf is the document of an environment Open read, whose schema is this Virga's.
-func envDocumentOf(e *env.Env) envDocument {
+func envDocumentOf(e *env.Env) (envDocument, error) {
+	running, err := e.Layer()
+	if err != nil {
+		return envDocument{}, err
+	}
+
 	nodes := make([]nodeDocument, 0, len(e.Topology.Nodes))
 	for _, n := range e.Topology.Nodes {
 		nodes = append(nodes, nodeDocument{Name: n.Name, Address: e.NodeAddress(n.Name).Addr(), MAC: e.MAC(n.Name)})
 	}
 
-	return envDocument{
+	doc := envDocument{
 		Name:       e.Name,
 		ID:         e.ID,
 		Schema:     env.Schema,
@@ -371,6 +475,12 @@ func envDocumentOf(e *env.Env) envDocument {
 		Nodes:      nodes,
 		Topology:   e.Topology,
 	}
+
+	if running != (env.LayerRef{}) {
+		doc.Layer = &running
+	}
+
+	return doc, nil
 }
 
 func (a *app) envUnlockCommand() *cobra.Command {
@@ -438,6 +548,58 @@ func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 	}
 
 	return h, r, nil
+}
+
+// lockedEnv starts a run on the environment name and runs do on it with its lock taken for cmd, releasing it when do returns.
+func (a *app) lockedEnv(cmd *cobra.Command, name string, do func(r *runtime.Run, e *env.Env) error) error {
+	r, _, e, err := a.startEnv(name)
+	if err != nil {
+		return err
+	}
+
+	return a.locked(cmd, e, func() error { return do(r, e) })
+}
+
+// locked runs do holding the environment's lock for cmd, and releases it when do returns.
+func (a *app) locked(cmd *cobra.Command, e *env.Env, do func() error) error {
+	takenFrom, err := e.Lock(cmd.CommandPath())
+	if takenFrom != nil {
+		a.tookOver(takenFrom)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(do(), e.Unlock())
+}
+
+// layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store.
+func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
+	releases := store()
+	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
+
+	// Built here and not in Run, since it runs go list.
+	if a.code == nil {
+		a.code = layer.NewHasher("")
+	}
+
+	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: releases, Code: a.code}
+}
+
+// knownLayers are the layers the binary knows, the engine's first.
+func (a *app) knownLayers() []layer.Layer {
+	return append([]layer.Layer{layer.Empty, layer.Installed}, a.layers...)
+}
+
+// layerNames are the layers' names, with commas between them.
+func layerNames(layers []layer.Layer) string {
+	names := make([]string, 0, len(layers))
+	for _, l := range layers {
+		names = append(names, l.Name())
+	}
+
+	return strings.Join(names, ", ")
 }
 
 // tookOver says whose lock a command took over, a process that is gone.

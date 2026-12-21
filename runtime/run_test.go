@@ -172,6 +172,92 @@ func TestRunLog(t *testing.T) {
 	}
 }
 
+func TestSetTarget(t *testing.T) {
+	node := fake.NewNode(t)
+
+	s := api.Server{}
+	s.Environment.ServerName = "node-1"
+	node.Handle("/1.0", s)
+
+	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = r.Close()
+	})
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{
+		Name:              "test",
+		Addresses:         map[string]string{"node-1": node.Addr()},
+		ClientCertificate: cert,
+		ClientKey:         key,
+		Insecure:          true,
+	}
+
+	r.SetTarget(target, nil)
+
+	_, err = r.Observe(t.Context())
+	if err != nil {
+		t.Fatalf("Observe() after SetTarget = %v, want nil", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+	if err != nil {
+		t.Fatalf("the log: %v", err)
+	}
+
+	if !hasRequest(string(data), "GET", node.URL()+"/1.0", "200") {
+		t.Fatalf("the log is\n%s\nwant the line of GET %s/1.0 with 200", data, node.URL())
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("a second SetTarget didn't panic")
+		}
+	}()
+
+	r.SetTarget(target, nil)
+}
+
+func TestEarlierFollowsAnEnvironment(t *testing.T) {
+	node := fake.NewNode(t)
+
+	s := api.Server{}
+	s.APIExtensions = []string{"clustering"}
+	s.Environment.ServerName = "node-1"
+	s.Environment.ServerClustered = true
+	node.Handle("/1.0", s)
+	node.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: node.URL(), Status: "Online"}})
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{
+		Name:              "lab",
+		Virtual:           true,
+		ID:                "env:lab:1",
+		Addresses:         map[string]string{"node-1": node.Addr()},
+		ClientCertificate: cert,
+		ClientKey:         key,
+		Insecure:          true,
+	}
+
+	r, _ := start(t, runtime.Options{Target: target})
+
+	formed, err := r.Observe(t.Context())
+	if err != nil || formed.Server == nil || target.Earlier != formed {
+		t.Fatalf("Observe() = %v with Earlier %p, want the formed model %p as Earlier", err, target.Earlier, formed)
+	}
+
+	node.Stop()
+
+	off, err := r.Observe(t.Context())
+	if err != nil || off.Server != nil || target.Earlier != off {
+		t.Fatalf("with the node stopped Observe() = %v with Earlier %p, want the model without a server %p as Earlier", err, target.Earlier, off)
+	}
+}
+
 // hasRequest reports whether log has a request's line: its time, method, URL, status and duration.
 func hasRequest(log, method, url, status string) bool {
 	for line := range strings.Lines(log) {

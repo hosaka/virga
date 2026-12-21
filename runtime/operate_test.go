@@ -386,8 +386,8 @@ func TestInvalidPlanFails(t *testing.T) {
 	}
 }
 
-// home is a new target of the real cluster behind the remote home each call, three fakes that answer as its members, and the address and fingerprint they answer with.
-func home(t *testing.T) (func() *module.Target, string, string) {
+// home is a new target of the real cluster behind the remote home each call, the address and fingerprint its members answer with, and the three fakes that are its members.
+func home(t *testing.T) (func() *module.Target, string, string, []*fake.Node) {
 	t.Helper()
 
 	nodes := fake.NewCluster(t, 3)
@@ -424,11 +424,11 @@ func home(t *testing.T) (func() *module.Target, string, string) {
 		return home
 	}
 
-	return target, nodes[0].Addr(), fingerprint
+	return target, nodes[0].Addr(), fingerprint, nodes
 }
 
 func TestRealClusterNeedsConfirmation(t *testing.T) {
-	target, address, fingerprint := home(t)
+	target, address, fingerprint, _ := home(t)
 
 	var prompt string
 
@@ -496,6 +496,51 @@ func TestRealClusterNeedsConfirmation(t *testing.T) {
 	records, listErr := r.Records().List()
 	if !errors.Is(err, runtime.ErrRefused) || !errors.Is(err, context.Canceled) || w.has("a") || len(records) != 0 || listErr != nil {
 		t.Fatalf("Operate() cancelled at the prompt = %v with a's Do run %t and the records %+v, %v, want ErrRefused, the cancel, no Do and no record", err, w.has("a"), records, listErr)
+	}
+}
+
+func TestResumeADarkCluster(t *testing.T) {
+	state := t.TempDir()
+	remote, _, fingerprint, nodes := home(t)
+	fixed := false
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "power off", Do: func(context.Context, *plan.Action) error {
+			for _, n := range nodes {
+				n.Stop()
+			}
+
+			return nil
+		}})
+		p.Step(plan.Step{Name: "note", Do: func(_ context.Context, a *plan.Action) error {
+			if !fixed {
+				return plan.Final(errors.New("boom"))
+			}
+
+			return a.Keep("m", struct{ N int }{1})
+		}})
+	}
+
+	target := remote()
+	target.Keeper = runtime.FileKeeper(state)
+
+	_, r, err := operateIn(t, state, target, newWorld(), runtime.Request{Intent: intent(build), Yes: true})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want boom")
+	}
+
+	fixed = true
+	target = remote()
+	target.Keeper = runtime.FileKeeper(state)
+
+	_, _, err = operateIn(t, state, target, newWorld(), runtime.Request{Intent: intent(build), Yes: true, Resume: r.ID})
+	if err != nil {
+		t.Fatalf("the resume's Operate() with every member off = %v, want nil", err)
+	}
+
+	docs, err := target.Keeper.Load(t.Context(), fingerprint)
+	if err != nil || string(docs["m"]) != `{"N":1}` {
+		t.Fatalf("Load(%s) = %s, %v, want m's document under the cluster's fingerprint", fingerprint, docs, err)
 	}
 }
 
@@ -611,8 +656,8 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 
 	log, err := r.Records().Log(r.ID)
-	if err != nil || !slices.Equal(outcomes(log), []string{"step a: done", "step b: failed"}) {
-		t.Fatalf("Log() = %q, %v, want a done and b failed", outcomes(log), err)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step a: started", "step a: done", "step b: started", "step b: failed"}) {
+		t.Fatalf("Log() = %q, %v, want a done and b failed, each after its start", outcomes(log), err)
 	}
 
 	// A cancel, as an interrupt gives, cuts step c short after its Do.
@@ -631,8 +676,33 @@ func TestFailedOperationIsUnfinished(t *testing.T) {
 	}
 
 	log, err = r.Records().Log(r.ID)
-	if err != nil || !slices.Equal(outcomes(log), []string{"step c: failed"}) {
-		t.Fatalf("a cancelled run's Log() = %q, %v, want c failed", outcomes(log), err)
+	if err != nil || !slices.Equal(outcomes(log), []string{"step c: started", "step c: failed"}) {
+		t.Fatalf("a cancelled run's Log() = %q, %v, want c started and failed", outcomes(log), err)
+	}
+}
+
+func TestARunOperatesTwice(t *testing.T) {
+	w := newWorld()
+
+	_, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+	})
+	if err != nil {
+		t.Fatalf("the first Operate() = %v, want nil", err)
+	}
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "b", Do: w.set("b"), Done: is("b")})
+	})})
+	if err != nil || !w.has("b") {
+		t.Fatalf("the second Operate() of the run = %v with b set %t, want nil and b", err, w.has("b"))
+	}
+
+	records, err := r.Records().List()
+	named := slices.IndexFunc(records, func(rec runtime.Record) bool { return rec.ID == r.ID })
+
+	if err != nil || len(records) != 2 || named < 0 || slices.ContainsFunc(records, func(rec runtime.Record) bool { return !slices.Equal(rec.Runs, []string{r.ID}) }) {
+		t.Fatalf("List() = %+v, %v, want two records of the run, one named by its id", records, err)
 	}
 }
 
@@ -722,6 +792,43 @@ func TestResumeSkipsWhatTheRecordSaysRan(t *testing.T) {
 
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
+func TestAResumeKnowsWhatBegan(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld("a")
+
+	var began map[string]bool
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		began = map[string]bool{}
+		for _, name := range []string{"a", "b", "c"} {
+			began[name] = p.Began(name)
+		}
+
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error {
+			return plan.Final(errors.New("boom"))
+		}, Done: is("b")})
+		p.Step(plan.Step{Name: "c", Do: w.set("c"), Done: is("c")})
+	}
+
+	id := unfinished(t, state, w, build)
+	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false}) {
+		t.Fatalf("while the first run planned Began was %v, want false for all three", began)
+	}
+
+	log, err := runtime.OpenRecords(state).Log(id)
+
+	want := []string{"step a: skipped", "step b: started", "step b: failed"}
+	if err != nil || !slices.Equal(outcomes(log), want) {
+		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
+	}
+
+	_, _, err = operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false}) {
+		t.Fatalf("the resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
 	}
 }
 

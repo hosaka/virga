@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -202,6 +204,52 @@ func (m *Machine) Restore(name string) error {
 		err = m.project.server.UpdateStoragePoolVolume(v.pool, "custom", v.name, put, etag)
 		if err != nil {
 			return fmt.Errorf("restoring snapshot %s of volume %s: %w", name, v.name, err)
+		}
+	}
+
+	return nil
+}
+
+// Snapshots are the names of the snapshots the machine and each of its drive volumes all have.
+func (m *Machine) Snapshots() ([]string, error) {
+	names, err := m.project.server.GetInstanceSnapshotNames(m.name)
+	if err != nil {
+		return nil, fmt.Errorf("snapshots of machine %s: %w", m.name, err)
+	}
+
+	volumes, err := m.drives()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, v := range volumes {
+		has, err := m.project.server.GetStoragePoolVolumeSnapshotNames(v.pool, "custom", v.name)
+		if err != nil {
+			return nil, fmt.Errorf("snapshots of volume %s: %w", v.name, err)
+		}
+
+		names = slices.DeleteFunc(names, func(n string) bool { return !slices.Contains(has, n) })
+	}
+
+	return names, nil
+}
+
+// DeleteSnapshot deletes the snapshot of the machine and of each of its drive volumes. A missing one is fine.
+func (m *Machine) DeleteSnapshot(name string) error {
+	err := m.wait(m.project.server.DeleteInstanceSnapshot(m.name, name))
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return fmt.Errorf("deleting snapshot %s: %w", name, err)
+	}
+
+	volumes, err := m.drives()
+	if err != nil {
+		return err
+	}
+
+	for _, v := range volumes {
+		err := m.wait(m.project.server.DeleteStoragePoolVolumeSnapshot(v.pool, "custom", v.name, name))
+		if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+			return fmt.Errorf("deleting snapshot %s of volume %s: %w", name, v.name, err)
 		}
 	}
 

@@ -131,7 +131,11 @@ func TestRecordIsWritten(t *testing.T) {
 
 	log, err := r.Records().Log(r.ID)
 
-	want := []string{"gate g1: ok", "gate g2: ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok"}
+	want := []string{
+		"gate g1: ok", "gate g2: ok", "step a: started", "step a: done", "wait w: done",
+		"step b: started", "step b: done", "wait postconditions: done", "post p: ok",
+	}
+
 	if err != nil || !slices.Equal(outcomes(log), want) {
 		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
 	}
@@ -173,7 +177,7 @@ func TestRecordIsWritten(t *testing.T) {
 }
 
 func TestRefusedLeavesNoRecord(t *testing.T) {
-	remote, _, _ := home(t)
+	remote, _, _, _ := home(t)
 	no := func(string) (bool, error) { return false, nil }
 
 	cases := []struct {
@@ -285,7 +289,12 @@ func TestLogSurvivesAKill(t *testing.T) {
 
 	log, err = r.Records().Log(id)
 
-	want := []string{"step a: done", "step b: failed", "step a: skipped", "step b: failed", "step a: skipped", "step b: done"}
+	want := []string{
+		"step a: started", "step a: done", "step b: started", "step b: failed",
+		"step a: skipped", "step b: started", "step b: failed",
+		"step a: skipped", "step b: started", "step b: done",
+	}
+
 	if err != nil || !slices.Equal(outcomes(log), want) {
 		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
 	}

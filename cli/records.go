@@ -152,7 +152,8 @@ func (a *app) operationLogCommand() *cobra.Command {
 		Use:   "log <id>",
 		Short: "Print an operation's log, a line per outcome",
 		Long: `Print an operation's log, a line per gate, step, wait and postcondition of each
-run as it ended: "<time> <kind> <name>: <outcome>, <message>". A step an earlier run
+run as it ended: "<time> <kind> <name>: <outcome>, <message>". A step that ran also
+has a line from when it began, with the outcome started. A step an earlier run
 did is skipped in a later one, and its line says so. json and yaml print the outcomes
 as a document.
 

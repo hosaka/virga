@@ -89,6 +89,22 @@ func poolCreated(pool, member string) model.Check {
 	}
 }
 
+// Off holds when nothing answers at node's address.
+func Off(node string) model.Check {
+	return func(c *model.Cluster) error {
+		n, ok := From(c).Nodes[node]
+
+		switch {
+		case !ok:
+			return fmt.Errorf("%s isn't in the model", node)
+		case n.Answers:
+			return fmt.Errorf("%s still answers at %s", node, c.Nodes[node].Address)
+		}
+
+		return nil
+	}
+}
+
 // isMember holds when node is a member, whatever its status.
 func isMember(node string) model.Check {
 	return func(c *model.Cluster) error {

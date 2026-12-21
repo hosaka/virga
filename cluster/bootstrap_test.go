@@ -191,19 +191,24 @@ func requireOnlyTopology(t *testing.T, p *plan.Plan) {
 	}
 }
 
-// acted is what a step's Do said.
+// acted is what a step's Do said and the last document it kept, by module.
 type acted struct {
 	said []string
+	kept map[string]any
 }
 
-// action is an action on target that records what the step says.
+// action is an action on target that records what the step says and keeps.
 func action(target *module.Target) (*plan.Action, *acted) {
-	got := &acted{}
+	got := &acted{kept: map[string]any{}}
 
 	return &plan.Action{
 		Target: target,
 		Say:    func(text string) { got.said = append(got.said, text) },
-		Keep:   func(string, any) error { return nil },
+		Keep: func(owner string, doc any) error {
+			got.kept[owner] = doc
+
+			return nil
+		},
 	}, got
 }
 

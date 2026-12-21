@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,23 @@ import (
 
 func store() *release.Store {
 	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
+}
+
+// unbooted are the stable releases whose install ISO doesn't boot from a CD-ROM, on any machine.
+var unbooted = []string{
+	"202612182214", // lxc/incus-os#1588, fixed in 202612192303. Remove it once upstream lists a newer stable.
+}
+
+// bootingStable are upstream's stable releases newest first, passing over the unbooted ones.
+func bootingStable(t *testing.T) []string {
+	t.Helper()
+
+	idx, err := store().Fetch(t.Context())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	return slices.DeleteFunc(idx.Stable(), func(v string) bool { return slices.Contains(unbooted, v) })
 }
 
 // testLog writes the install's progress lines to the test's log.
@@ -144,20 +162,15 @@ func TestSecureBootIsDetected(t *testing.T) {
 func TestPinHoldsThePreviousStable(t *testing.T) {
 	ctx := context.Background()
 
-	idx, err := store().Fetch(ctx)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-
-	stable := idx.Stable()
+	stable := bootingStable(t)
 	if len(stable) < 2 {
-		t.Skipf("upstream lists one stable release, %v, so there is no previous one", stable)
+		t.Skipf("upstream lists one stable release that boots here, %v, so there is no previous one", stable)
 	}
 
 	newest, previous := stable[0], stable[1]
 	e := oneNode(t, previous, settings(t))
 
-	err = install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
+	err := install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
 	if err != nil {
 		t.Fatalf("Nodes: %v", err)
 	}

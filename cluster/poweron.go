@@ -1,0 +1,445 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+)
+
+// The deadlines of poweron, which tests shorten.
+var (
+	membersDeadline = 15 * time.Minute // every member online
+	leaderStall     = 2 * time.Minute  // before the remedy
+	infraDeadline   = 10 * time.Minute // every infrastructure instance running
+	startDeadline   = 10 * time.Minute // a group of apps started
+	startRetry      = 10 * time.Second // between tries of a start that failed
+)
+
+// leaderLost is the journal line of a member whose Incus stays stuck until it restarts.
+const leaderLost = "Failed to get leader cluster member address"
+
+// PowerOnArgs are the arguments of virga cluster poweron.
+type PowerOnArgs struct {
+	AllStopped bool `flag:"all-stopped" help:"Start every stopped app, not only the ones the last power-off stopped"`
+}
+
+// PowerOner is a module that takes part in a power-on.
+type PowerOner interface {
+	// InfrastructureRunning adds what the module does once every infrastructure instance runs, before any app starts.
+	InfrastructureRunning(p *plan.Plan, c *model.Cluster, a PowerOnArgs)
+}
+
+// PowerOn starts the apps once every member is back on.
+var PowerOn = op.New(op.Spec[PowerOnArgs]{
+	Name:    "poweron",
+	Summary: "Start the apps once every member is back on",
+	Description: `Start the apps once every member is back on, after the machines were powered on. It
+waits for every member to be online, restarting Incus on a member whose journal shows it
+lost the cluster's leader, then for every infrastructure instance to run. Then it starts the
+apps the last virga cluster poweroff stopped, one boot.autostart.priority at a time from the
+highest, and removes that list. Other stopped apps, and those started since the power-off,
+are named and left alone. --all-stopped starts every stopped app.`,
+	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
+	Plan:     planPowerOn,
+	TakesPart: func(m module.Module) bool {
+		_, powersOn := m.(PowerOner)
+		_, names := m.(Infrastructure)
+
+		return powersOn || names
+	},
+})
+
+// planPowerOn waits for every member and the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept.
+func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
+	p.Gate("the cluster is formed and its instances were read", formedAndRead)
+
+	all := apps(p, c)
+	kept := From(c).Kept
+	list := listOf(all, kept, a)
+	toStart := starting(c, all, list)
+
+	if !a.AllStopped && kept == nil {
+		p.Note("no list of apps a power-off stopped is kept, so none is started. --all-stopped starts every stopped app")
+	}
+
+	left := leftAlone(all, list, toStart)
+	if len(left) > 0 {
+		p.Note("stopped and left alone: " + strings.Join(left, ", "))
+	}
+
+	p.Wait(membersOnline(c))
+	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p), Deadline: infraDeadline})
+
+	for _, h := range plan.Hooks[PowerOner](p) {
+		h.InfrastructureRunning(p, c, a)
+	}
+
+	groups := byAutostartPriority(c, all, toStart)
+	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
+		p.Step(startStep(c, priority, groups[priority]))
+	}
+
+	if kept != nil {
+		p.Step(clearListStep())
+	}
+
+	p.Post("no app of its list is left to start", nothingLeftToStart(p, toStart))
+}
+
+// formedAndRead holds when the cluster is formed and its instances were read.
+func formedAndRead(c *model.Cluster) error {
+	if c.Server == nil {
+		return module.ErrNoCluster
+	}
+
+	return instancesRead(c)
+}
+
+// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed.
+func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
+	if !a.AllStopped {
+		if kept == nil {
+			return nil
+		}
+
+		return kept.Stopped
+	}
+
+	var list []StoppedApp
+
+	for _, i := range all {
+		if i.stopped() {
+			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+		}
+	}
+
+	return list
+}
+
+// starting are the entries of list a power-on starts: those that still count on the apps all, and the pending ones.
+func starting(c *model.Cluster, all []Instance, list []StoppedApp) []StoppedApp {
+	return slices.DeleteFunc(slices.Clone(list), func(e StoppedApp) bool {
+		return !e.counts(instanceOf(all, e.Project, e.Name)) && !pending(c, all, e)
+	})
+}
+
+// pending reports whether e's app in all is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at.
+func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
+	i := instanceOf(all, e.Project, e.Name)
+	if i == nil {
+		return false
+	}
+
+	m, member := c.Members[i.Member]
+
+	return member && m.Status != Online
+}
+
+// counting are the entries of list that still count on the apps all.
+func counting(all []Instance, list []StoppedApp) []StoppedApp {
+	return slices.DeleteFunc(slices.Clone(list), func(e StoppedApp) bool { return !e.counts(instanceOf(all, e.Project, e.Name)) })
+}
+
+// leftAlone are the stopped apps of all that toStart lacks, by project and name, each that list names marked as started since the power-off.
+func leftAlone(all []Instance, list, toStart []StoppedApp) []string {
+	var left []string
+
+	for _, i := range all {
+		if !i.stopped() || named(toStart, i) {
+			continue
+		}
+
+		ref := i.ref()
+		if named(list, i) {
+			ref += " (started since the power-off)"
+		}
+
+		left = append(left, ref)
+	}
+
+	return left
+}
+
+// named reports whether list has an entry of i's project and name.
+func named(list []StoppedApp, i Instance) bool {
+	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
+}
+
+// membersOnline is the wait for every member of c to be online and answer through the cluster, whose remedy passes over the members its check last saw Online.
+func membersOnline(c *model.Cluster) plan.Wait {
+	var last *model.Cluster
+
+	return plan.Wait{
+		Name: "every member is online",
+		Check: func(now *model.Cluster) error {
+			last = now
+
+			return everyMemberAnswers(now)
+		},
+		Deadline: membersDeadline,
+		Remedy:   restartStep(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
+		Stall:    leaderStall,
+	}
+}
+
+// everyMemberAnswers holds when the cluster is formed, every member is Online and each pool was read on it, so the cluster answers for every member. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so the report stays the same while nothing changes.
+func everyMemberAnswers(c *model.Cluster) error {
+	if c.Server == nil {
+		return module.ErrNoCluster
+	}
+
+	s := From(c)
+	if s.Unread != "" {
+		return errors.New("the cluster's pools weren't read")
+	}
+
+	var errs []error
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		status := c.Members[name].Status
+		if status != Online {
+			errs = append(errs, fmt.Errorf("%s is %s", name, status))
+
+			continue
+		}
+
+		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
+			p, read := s.Pools[pool][name]
+			if !read || p.Unread != "" {
+				errs = append(errs, fmt.Errorf("pool %s on %s wasn't read", pool, name))
+			}
+		}
+	}
+
+	return join(errs)
+}
+
+// restartStep restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over.
+func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.Step {
+	return &plan.Step{
+		Name: "restart Incus where it lost the leader",
+		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online and whose journal has %s", leaderLost),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			var errs []error
+
+			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+				if seenOnline(member) {
+					continue
+				}
+
+				lines, err := incusos.Journal(ctx, a, c, member, "incus", 50)
+				if err != nil || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, leaderLost) }) {
+					continue
+				}
+
+				a.Say(fmt.Sprintf("restarting %s's Incus, its journal has %s", member, leaderLost))
+
+				err = incusos.RestartIncus(ctx, a, c, member)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", member, err))
+				}
+			}
+
+			return errors.Join(errs...)
+		},
+	}
+}
+
+// infrastructureRunning holds when the cluster's instances were read and every instance a module of p names as infrastructure is Running.
+func infrastructureRunning(p *plan.Plan) model.Check {
+	return func(c *model.Cluster) error {
+		err := formedAndRead(c)
+		if err != nil {
+			return err
+		}
+
+		var errs []error
+
+		for _, h := range plan.Hooks[Infrastructure](p) {
+			for _, i := range h.Infrastructure(c) {
+				now := instanceOf(From(c).Instances, i.Project, i.Name)
+
+				switch {
+				case now == nil:
+					errs = append(errs, fmt.Errorf("%s isn't in the cluster", i.ref()))
+				case now.Status != api.Running.String():
+					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
+				}
+			}
+		}
+
+		return join(errs)
+	}
+}
+
+// byAutostartPriority are the entries of list by boot.autostart.priority, 0 when it isn't a number: their app's in all, or the one a pending entry kept.
+func byAutostartPriority(c *model.Cluster, all []Instance, list []StoppedApp) map[int][]StoppedApp {
+	groups := map[int][]StoppedApp{}
+
+	for _, e := range list {
+		value := e.AutostartPriority
+		if !pending(c, all, e) {
+			value = instanceOf(all, e.Project, e.Name).AutostartPriority
+		}
+
+		priority := number(value, 0)
+		groups[priority] = append(groups[priority], e)
+	}
+
+	return groups
+}
+
+// startStep starts the apps of group that still count when it begins, all at once, reached at c's members.
+func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
+	names := make([]string, len(group))
+	for n, e := range group {
+		names[n] = e.ref()
+	}
+
+	members := memberAddresses(c)
+
+	return plan.Step{
+		Name: fmt.Sprintf("start the apps of priority %d", priority),
+		Say:  fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			srv, _, err := reach(ctx, a, members)
+			if err != nil {
+				return err
+			}
+
+			picked, err := pick(a, srv, group)
+			if err != nil {
+				return err
+			}
+
+			errs := make([]error, len(picked))
+
+			var wg sync.WaitGroup
+			for n, e := range picked {
+				wg.Go(func() { errs[n] = startApp(ctx, srv.UseProject(e.Project), e) })
+			}
+
+			wg.Wait()
+
+			return errors.Join(errs...)
+		},
+	}
+}
+
+// memberAddresses are the addresses of c's members, the Online ones first, each by name. Every member is online once poweron's first wait holds.
+func memberAddresses(c *model.Cluster) []string {
+	addresses := onlineMembers(c)
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if c.Members[name].Status != Online {
+			addresses = append(addresses, c.Nodes[name].Address)
+		}
+	}
+
+	return addresses
+}
+
+// pick are the entries of group that still count as srv reads their instance now. Each it leaves that doesn't run gets a line that says why.
+func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]StoppedApp, error) {
+	var picked []StoppedApp
+
+	for _, e := range group {
+		now, _, err := srv.UseProject(e.Project).GetInstance(e.Name)
+
+		switch {
+		case api.StatusErrorCheck(err, http.StatusNotFound):
+			a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
+
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", e.ref(), answered(nil, err))
+		}
+
+		i := Instance{Project: e.Project, Name: e.Name, Status: now.Status, LastUsed: now.LastUsedAt}
+
+		switch {
+		case e.counts(&i):
+			picked = append(picked, e)
+		case i.stopped():
+			a.Say(fmt.Sprintf("left alone: %s, it was started since the power-off", e.ref()))
+		case i.Status != api.Running.String():
+			a.Say(fmt.Sprintf("left alone: %s, it is %s", e.ref(), i.Status))
+		}
+	}
+
+	return picked, nil
+}
+
+// startApp starts e's instance, trying again every startRetry while a start fails until startDeadline has passed. It is the last start's error.
+func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
+	end := time.Now().Add(startDeadline)
+
+	for {
+		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+
+		if time.Until(end) < startRetry {
+			return fmt.Errorf("%s: %w", e.ref(), err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(startRetry):
+		}
+	}
+}
+
+// clearListStep removes the list of the apps a power-off stopped, once they run.
+func clearListStep() plan.Step {
+	return plan.Step{
+		Name: "clear the list of stopped apps",
+		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them",
+		Do: func(_ context.Context, a *plan.Action) error {
+			return a.Keep(moduleName, nil)
+		},
+	}
+}
+
+// nothingLeftToStart holds when no entry of toStart still counts on c, and when toStart is empty.
+func nothingLeftToStart(p *plan.Plan, toStart []StoppedApp) model.Check {
+	return func(c *model.Cluster) error {
+		if len(toStart) == 0 {
+			return nil
+		}
+
+		err := formedAndRead(c)
+		if err != nil {
+			return err
+		}
+
+		var errs []error
+		for _, e := range counting(apps(p, c), toStart) {
+			errs = append(errs, fmt.Errorf("%s is still stopped", e.ref()))
+		}
+
+		return join(errs)
+	}
+}
+
+// ref is the entry as <project>/<name>.
+func (e StoppedApp) ref() string {
+	return e.Project + "/" + e.Name
+}

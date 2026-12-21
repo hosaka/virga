@@ -1,0 +1,397 @@
+package cluster
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+)
+
+// offDeadline is how long a member has to go off once it is asked, and all of them at the end. Tests shorten it.
+var offDeadline = 15 * time.Minute
+
+// PowerOffArgs are the arguments of virga cluster poweroff, of which it has none.
+type PowerOffArgs struct{}
+
+// PowerOffer is a module that takes part in a power-off.
+type PowerOffer interface {
+	// AppsStopped adds what the module does once the apps have stopped, before any member is powered off.
+	AppsStopped(p *plan.Plan, c *model.Cluster, a PowerOffArgs)
+}
+
+// PowerOff stops the apps and powers off every member.
+var PowerOff = op.New(op.Spec[PowerOffArgs]{
+	Name:    "poweroff",
+	Summary: "Stop the apps and power off every member",
+	Description: `Stop the apps and power off every member, for maintenance. It first keeps the list of the
+apps that run, which virga cluster poweron starts. The apps stop one boot.stop.priority at
+a time from the highest, each cleanly within its boot.host_shutdown_timeout and then by
+force. Infrastructure isn't stopped, it goes down with its member. Then each member is
+powered off through its own IncusOS API, one after the other with the database leader last.`,
+	Examples: []string{"virga cluster poweroff", "virga cluster poweroff --dry-run"},
+	Plan:     planPowerOff,
+	TakesPart: func(m module.Module) bool {
+		_, powersOff := m.(PowerOffer)
+		_, names := m.(Infrastructure)
+
+		return powersOff || names
+	},
+})
+
+// planPowerOff notes the running apps, stops them by priority and powers off every member, the database leader last.
+func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
+	members := powerOffOrder(c)
+
+	p.Gate("a cluster to power off", clusterToPowerOff(p, members))
+	p.Gate("every member is online", onlineOrPoweredOff(p))
+	p.Gate("the cluster's instances were read", instancesRead)
+
+	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		next, ok := incusos.BootsAnother(c, member)
+		if ok {
+			p.Note(fmt.Sprintf("%s runs %s and boots %s at its next power-on", member, incusos.From(c).Nodes[member].Release, next))
+		}
+	}
+
+	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
+	if c.Server != nil {
+		p.Note(stopsNote(p, c))
+		p.Step(noteStep(p, c))
+	}
+
+	groups := byStopPriority(running(apps(p, c)))
+	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
+		p.Step(stopStep(p, c, priority, groups[priority]))
+	}
+
+	for _, h := range plan.Hooks[PowerOffer](p) {
+		h.AppsStopped(p, c, a)
+	}
+
+	var off []model.Check
+
+	for _, member := range members {
+		p.Step(powerOffStep(c, member))
+		off = append(off, Off(member))
+	}
+
+	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Check: every(off...), Deadline: offDeadline})
+	p.Post("no member answers", every(off...))
+}
+
+// stopsNote names the apps of c that p stops and the infrastructure it leaves running, or says that no module names any.
+func stopsNote(p *plan.Plan, c *model.Cluster) string {
+	stops := "the apps it stops: " + refsOrNone(running(apps(p, c)))
+
+	named := infrastructure(p, c)
+	if len(named) == 0 {
+		return stops + ". No module names any infrastructure"
+	}
+
+	return stops + ". The infrastructure it leaves running: " + refsOrNone(running(named))
+}
+
+// refsOrNone are the instances by project and name, or none.
+func refsOrNone(instances []Instance) string {
+	if len(instances) == 0 {
+		return "none"
+	}
+
+	refs := make([]string, len(instances))
+	for n, i := range instances {
+		refs[n] = i.ref()
+	}
+
+	return strings.Join(refs, ", ")
+}
+
+// clusterToPowerOff holds when the cluster is formed, when an earlier run of p's operation began the power-off of one of members, or when nothing answers at any node's address.
+func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
+	return func(c *model.Cluster) error {
+		// Once members go off, the last ones lose the quorum, and no Server is read while they still answer.
+		if c.Server != nil || slices.ContainsFunc(members, func(m string) bool { return p.Began(powerOffName(m)) }) {
+			return nil
+		}
+
+		for _, n := range From(c).Nodes {
+			if n.Answers {
+				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", module.ErrNoCluster)
+			}
+		}
+
+		return nil
+	}
+}
+
+// onlineOrPoweredOff holds when every member is Online or an earlier run of p's operation began its power-off.
+func onlineOrPoweredOff(p *plan.Plan) model.Check {
+	return func(c *model.Cluster) error {
+		var errs []error
+
+		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+			if !p.Began(powerOffName(name)) {
+				errs = append(errs, online(name, c.Members[name]))
+			}
+		}
+
+		return join(errs)
+	}
+}
+
+// instancesRead holds when the cluster's instances were read, or no cluster is formed to read them from.
+func instancesRead(c *model.Cluster) error {
+	s := From(c)
+	if c.Server == nil || s.Unread == "" {
+		return nil
+	}
+
+	return fmt.Errorf("the cluster's instances weren't read: %s", s.Unread)
+}
+
+// noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count.
+func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
+	return plan.Step{
+		Name: "note the running apps",
+		Say:  "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
+		Do: func(_ context.Context, a *plan.Action) error {
+			list, said := noted(p, c)
+
+			err := a.Keep(moduleName, Kept{Stopped: list})
+			if err != nil {
+				return err
+			}
+
+			a.Say(said)
+
+			return nil
+		},
+	}
+}
+
+// noted is the list a power-off keeps, by project and name: c's apps that run, and the entries of the list c's part has that still count, each with its app's boot.autostart.priority. It also says how many of each, and how many of that list it dropped.
+func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
+	all := apps(p, c)
+	list := []StoppedApp{}
+
+	for _, i := range running(all) {
+		list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+	}
+
+	runs := len(list)
+
+	var earlier []StoppedApp
+	if From(c).Kept != nil {
+		earlier = From(c).Kept.Stopped
+	}
+
+	dropped := 0
+
+	for _, e := range earlier {
+		i := instanceOf(all, e.Project, e.Name)
+
+		switch {
+		case e.counts(i):
+			e.AutostartPriority = i.AutostartPriority
+			list = append(list, e)
+		case i != nil && !i.stopped():
+			// The app runs, and the list has it as such.
+		default:
+			dropped++
+		}
+	}
+
+	slices.SortFunc(list, func(a, b StoppedApp) int {
+		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
+	})
+
+	return list, fmt.Sprintf("apps running: %d, kept from an earlier power-off's list: %d, dropped from that list as started since or gone: %d", runs, len(list)-runs, dropped)
+}
+
+// running are the apps whose status isn't Stopped.
+func running(apps []Instance) []Instance {
+	return slices.DeleteFunc(slices.Clone(apps), Instance.stopped)
+}
+
+// byStopPriority are apps by their boot.stop.priority, 0 when it isn't a number.
+func byStopPriority(apps []Instance) map[int][]Instance {
+	groups := map[int][]Instance{}
+
+	for _, i := range apps {
+		priority := number(i.StopPriority, 0)
+		groups[priority] = append(groups[priority], i)
+	}
+
+	return groups
+}
+
+// stopStep stops the apps of group, all at once, reached at c's online members. Its deadline is the group's longest shutdown timeout and a minute.
+func stopStep(p *plan.Plan, c *model.Cluster, priority int, group []Instance) plan.Step {
+	longest := 0
+	names := make([]string, len(group))
+
+	for n, i := range group {
+		longest = max(longest, i.shutdownTimeout())
+		names[n] = i.ref()
+	}
+
+	deadline := time.Duration(longest)*time.Second + time.Minute
+	members := onlineMembers(c)
+
+	return plan.Step{
+		Name: fmt.Sprintf("stop the apps of priority %d", priority),
+		Say:  fmt.Sprintf("stop %s at once with PUT /1.0/instances/<name>/state, each cleanly within its boot.host_shutdown_timeout, then by force", strings.Join(names, ", ")),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			pending := toStop(p, group)
+			if len(pending) == 0 {
+				return nil
+			}
+
+			srv, _, err := reach(ctx, a, members)
+			if err != nil {
+				return err
+			}
+
+			errs := make([]error, len(pending))
+
+			var wg sync.WaitGroup
+			for n, i := range pending {
+				wg.Go(func() { errs[n] = stopApp(ctx, a, srv.UseProject(i.Project), i, deadline) })
+			}
+
+			wg.Wait()
+
+			return errors.Join(errs...)
+		},
+		Done:     appsStopped(p, group),
+		Deadline: deadline,
+	}
+}
+
+// toStop are the instances of group a stop step still stops: those on a member whose power-off no earlier run began, since the others went down with it.
+func toStop(p *plan.Plan, group []Instance) []Instance {
+	return slices.DeleteFunc(slices.Clone(group), func(i Instance) bool { return p.Began(powerOffName(i.Member)) })
+}
+
+// appsStopped holds when every instance of group that toStop has is Stopped in c, or gone from it.
+func appsStopped(p *plan.Plan, group []Instance) model.Check {
+	return func(c *model.Cluster) error {
+		s := From(c)
+		if s.Unread != "" {
+			return fmt.Errorf("the cluster's instances weren't read: %s", s.Unread)
+		}
+
+		var errs []error
+
+		for _, i := range toStop(p, group) {
+			now := instanceOf(s.Instances, i.Project, i.Name)
+			if now != nil && !now.stopped() {
+				errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
+			}
+		}
+
+		return join(errs)
+	}
+}
+
+// stopApp stops i unless it is stopped: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline.
+func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration) error {
+	now, _, err := srv.GetInstance(i.Name)
+	if err != nil {
+		return fmt.Errorf("%s: %w", i.ref(), answered(nil, err))
+	}
+
+	if now.Status == api.Stopped.String() {
+		return nil
+	}
+
+	put := api.InstanceStatePut{Action: "stop", Timeout: i.shutdownTimeout()}
+
+	err = changeState(ctx, srv, i.Name, put, deadline)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+
+	a.Say(fmt.Sprintf("%s didn't stop cleanly, stopping it by force: %v", i.ref(), err))
+
+	put.Force = true
+
+	err = changeState(ctx, srv, i.Name, put, deadline)
+	if err != nil {
+		return fmt.Errorf("%s: %w", i.ref(), err)
+	}
+
+	return nil
+}
+
+// changeState sends the state change put to instance name and waits for its operation within deadline.
+func changeState(ctx context.Context, srv incus.InstanceServer, name string, put api.InstanceStatePut, deadline time.Duration) error {
+	o, err := srv.UpdateInstanceState(name, put, "")
+	if err != nil {
+		return answered(nil, err)
+	}
+
+	return wait(ctx, o, deadline)
+}
+
+// shutdownTimeout is i's boot.host_shutdown_timeout in seconds, 30 when it has none or one that isn't a number.
+func (i Instance) shutdownTimeout() int {
+	return number(i.HostShutdownTimeout, 30)
+}
+
+// number is value as an integer, fallback when it isn't one.
+func number(value string, fallback int) int {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return fallback
+	}
+
+	return n
+}
+
+// powerOffOrder are c's members by name, the one whose roles have database-leader last.
+func powerOffOrder(c *model.Cluster) []string {
+	var order, leaders []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if slices.Contains(c.Members[name].Roles, "database-leader") {
+			leaders = append(leaders, name)
+		} else {
+			order = append(order, name)
+		}
+	}
+
+	return append(order, leaders...)
+}
+
+// powerOffStep powers member off through its IncusOS API, done once nothing answers at its address.
+func powerOffStep(c *model.Cluster, member string) plan.Step {
+	return plan.Step{
+		Name: powerOffName(member),
+		Say:  fmt.Sprintf("power %s off with POST /1.0/system/:poweroff on its IncusOS API, done once nothing answers at %s", member, c.Nodes[member].Address),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			return incusos.PowerOff(ctx, a, c, member)
+		},
+		Done:     Off(member),
+		Deadline: offDeadline,
+	}
+}
+
+// powerOffName is the name of the step that powers member off.
+func powerOffName(member string) string {
+	return "power off " + member
+}

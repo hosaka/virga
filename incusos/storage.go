@@ -178,9 +178,9 @@ func volumeStep(c *model.Cluster, node, pool string) plan.Step {
 		Name: fmt.Sprintf("create volume %s/%s on %s", pool, IncusVolume, node),
 		Say:  fmt.Sprintf("create the volume %s for Incus in %s's pool %s, with POST /1.0/system/storage/:create-volume", IncusVolume, node, pool),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := NewClient(a.Target, endpoint(a.Target, c, node))
+			client, err := clientOf(a, c, node)
 			if err != nil {
-				return plan.Final(err)
+				return err
 			}
 
 			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", volume{Pool: pool, Name: IncusVolume, Use: "incus"}, nil)
@@ -211,9 +211,9 @@ type volume struct {
 func readStorage(ctx context.Context, a *plan.Action, c *model.Cluster, node string) (*Client, osapi.SystemStorage, error) {
 	var storage osapi.SystemStorage
 
-	client, err := NewClient(a.Target, endpoint(a.Target, c, node))
+	client, err := clientOf(a, c, node)
 	if err != nil {
-		return nil, storage, plan.Final(err)
+		return nil, storage, err
 	}
 
 	err = client.Get(ctx, "/1.0/system/storage", &storage)
@@ -296,7 +296,7 @@ func (n Node) drive(id string) (Drive, bool) {
 	return n.Drives[i], true
 }
 
-// keptNow is what the module kept as the newest model shows it: the run's last observation, or before any the plan's model c.
+// keptNow is what the module kept as the newest model shows it: the target's Earlier, which a Dark observation leaves, or before any the plan's model c.
 func keptNow(a *plan.Action, c *model.Cluster) Kept {
 	if a.Target.Earlier != nil && a.Target.Earlier.HasPart(moduleName) {
 		return From(a.Target.Earlier).Kept

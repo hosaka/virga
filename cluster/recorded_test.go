@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,4 +147,58 @@ func TestChecksOnRecordedModels(t *testing.T) {
 			t.Fatalf("MemberIs(node-1, Online) on %s = %v, want node-1 isn't a member", file, err)
 		}
 	}
+}
+
+func TestPowerOnRecordedModels(t *testing.T) {
+	clustered := recorded(t, "clustered.json")
+
+	p := powerOffPlan(clustered)
+	requireHold(t, p.Gates(), clustered)
+
+	var off []string
+
+	for _, name := range entryNames(p) {
+		if strings.HasPrefix(name, "power off ") {
+			off = append(off, name)
+		}
+	}
+
+	leader := ""
+
+	for name, m := range clustered.Members {
+		if slices.Contains(m.Roles, "database-leader") {
+			leader = name
+		}
+	}
+
+	if leader == "" || len(off) != len(clustered.Members) || off[len(off)-1] != "power off "+leader {
+		t.Fatalf("the power-off steps on clustered.json are %q, want one per member, the database leader %q last", off, leader)
+	}
+
+	done, _ := stepsDone(p, clustered)
+	if len(done) > 0 {
+		t.Fatalf("the steps %q of poweroff are done on clustered.json, want none", done)
+	}
+
+	err := p.Validate()
+	if err != nil {
+		t.Fatalf("the plan of poweroff on clustered.json: %v", err)
+	}
+
+	p = powerOnPlan(clustered, cluster.PowerOnArgs{})
+	requireHold(t, p.Gates(), clustered)
+
+	err = waitOf(t, p, "every member is online").Check(clustered)
+	if err != nil {
+		t.Fatalf("every member is online on clustered.json: %v, want it to hold", err)
+	}
+
+	starts := slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "start the apps") })
+	if len(starts) > 0 || len(p.Notes()) != 1 || !strings.Contains(p.Notes()[0], "--all-stopped") {
+		t.Fatalf("poweron on clustered.json has the start steps %q and the notes %q, want none and one that names --all-stopped", starts, p.Notes())
+	}
+
+	installed := recorded(t, "three-installed.json")
+	requireFails(t, gateOf(t, powerOffPlan(installed), "a cluster to power off")(installed), "no cluster is formed")
+	requireFails(t, gateOf(t, powerOnPlan(installed, cluster.PowerOnArgs{}), "the cluster is formed and its instances were read")(installed), "no cluster is formed")
 }

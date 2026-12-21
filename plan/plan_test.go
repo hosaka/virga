@@ -156,6 +156,19 @@ func TestHooks(t *testing.T) {
 	}
 }
 
+func TestBegan(t *testing.T) {
+	p := plan.New(nil)
+	if p.Began("a") {
+		t.Errorf("a new plan began a")
+	}
+
+	p.SetBegan([]string{"a"})
+
+	if !p.Began("a") || p.Began("b") {
+		t.Errorf("after SetBegan([a]) Began(a) = %t and Began(b) = %t, want true and false", p.Began("a"), p.Began("b"))
+	}
+}
+
 func TestFinal(t *testing.T) {
 	if plan.Final(nil) != nil {
 		t.Fatal("Final(nil) isn't nil")

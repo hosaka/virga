@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
@@ -165,11 +166,11 @@ func runWith(t *testing.T, c cli.Config, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// virga runs the command line args with both of Virga's modules.
+// virga runs the command line args with both of Virga's modules and the clustered layer, as cmd/virga does.
 func virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
-	return run(t, []module.Module{incusos.Module{}, cluster.Module{}}, args...)
+	return runWith(t, cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Layers: []layer.Layer{cluster.Clustered}}, args...)
 }
 
 // requests are the requests every fake saw.
@@ -207,7 +208,15 @@ func TestMissingEnvironment(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "lab.json")
 
-	for _, args := range [][]string{{"status", "--env", "lab"}, {"model", "record", file, "--env", "lab"}, {"env", "show", "lab"}, {"env", "unlock", "lab"}} {
+	for _, args := range [][]string{
+		{"status", "--env", "lab"},
+		{"model", "record", file, "--env", "lab"},
+		{"env", "show", "lab"},
+		{"env", "unlock", "lab"},
+		{"env", "start", "lab"},
+		{"env", "rebuild", "clustered", "lab"},
+		{"env", "snapshot", "list", "lab"},
+	} {
 		code, _, stderr := virga(t, args...)
 		if code != 2 || !strings.Contains(stderr, "environment lab doesn't exist") || !strings.Contains(stderr, "virga env create lab") || !strings.Contains(stderr, "virga env list") {
 			t.Fatalf("%v = %d, %q, want 2 naming virga env create lab and virga env list", args, code, stderr)
@@ -352,6 +361,24 @@ func TestMissingModule(t *testing.T) {
 	}
 }
 
+func TestLayersAreChecked(t *testing.T) {
+	nodes := lab(t)
+
+	twice := layer.New("clustered", layer.Installed, cluster.Bootstrap.With(cluster.BootstrapArgs{}))
+	c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Layers: []layer.Layer{cluster.Clustered, twice}}
+
+	for _, args := range [][]string{{"status", "--cluster", "lab"}, {"--help"}} {
+		code, stdout, stderr := runWith(t, c, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "clustered") {
+			t.Fatalf("%v with two layers named clustered = %d, %q, %q, want 2 naming clustered and nothing on stdout", args, code, stdout, stderr)
+		}
+	}
+
+	if len(requests(nodes)) != 0 {
+		t.Fatalf("the fakes saw %v, want nothing", requests(nodes))
+	}
+}
+
 func TestHelpIsComplete(t *testing.T) {
 	paths := [][]string{
 		{"status"},
@@ -362,7 +389,16 @@ func TestHelpIsComplete(t *testing.T) {
 		{"env", "delete"},
 		{"env", "list"},
 		{"env", "show"},
+		{"env", "start"},
+		{"env", "stop"},
+		{"env", "rebuild"},
 		{"env", "unlock"},
+		{"env", "snapshot"},
+		{"env", "snapshot", "create"},
+		{"env", "snapshot", "restore"},
+		{"env", "snapshot", "list"},
+		{"env", "snapshot", "delete"},
+		{"env", "snapshot", "prune"},
 		{"release"},
 		{"release", "list"},
 		{"release", "fetch"},
@@ -371,6 +407,8 @@ func TestHelpIsComplete(t *testing.T) {
 		{"cluster", "bootstrap"},
 		{"cluster", "healthy"},
 		{"cluster", "join"},
+		{"cluster", "poweroff"},
+		{"cluster", "poweron"},
 		{"operation"},
 		{"operation", "list"},
 		{"operation", "show"},
