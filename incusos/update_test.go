@@ -340,6 +340,15 @@ func TestUpdateGates(t *testing.T) {
 	withNode(blocked, "node-1", func(n *incusos.Node) { n.NextRelease = "B" })
 	requireHolds(t, "with node-1's B staged, the first gate", gateOf(t, updatePlan(blocked, incusos.UpdateArgs{}, nil), first)(blocked))
 
+	for what, change := range map[string]func(n *incusos.Node){
+		"unread":    func(n *incusos.Node) { n.Unread = "connection refused" },
+		"not ready": func(n *incusos.Node) { n.Ready = false },
+	} {
+		down := withNode(updatable(t), "node-2", change)
+		requireFails(t, gateOf(t, updatePlan(down, incusos.UpdateArgs{}, nil), first)(down), "node-2")
+		requireHolds(t, "with node-2 "+what+" once its reboot began, the first gate", gateOf(t, updatePlan(down, incusos.UpdateArgs{}, []string{"reboot node-2"}), first)(down))
+	}
+
 	evacuated := withStatus(updatable(t), "node-2", model.Evacuated)
 	requireHolds(t, "with node-2 Evacuated, the first gate", gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), first)(evacuated))
 	requireFails(t, gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), "no member is evacuated")(evacuated), "virga incusos reboot node-2")

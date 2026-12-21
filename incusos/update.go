@@ -388,7 +388,7 @@ func finished(status string) bool {
 	return status == checkCompleted || strings.Contains(status, checkStaged)
 }
 
-// membersReady holds when each member was read and is ready, and is Online, Evacuated, which another gate judges, or Blocked once a stage began.
+// membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, or Blocked once a stage began.
 func membersReady(p *plan.Plan) model.Check {
 	return func(c *model.Cluster) error {
 		staging := stageBegan(p, c)
@@ -398,7 +398,7 @@ func membersReady(p *plan.Plan) model.Check {
 			status := c.Members[name].Status
 
 			switch {
-			case err != nil:
+			case err != nil && !p.Began(rebootName(name)):
 				return err
 			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging:
 				return nil
