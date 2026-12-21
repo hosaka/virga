@@ -32,8 +32,9 @@ type Probe struct {
 	Marker   string // what it wrote to its volume
 
 	target  *module.Target
-	cluster *model.Cluster // the model it was started on, which Gone reaches the cluster by
-	url     string         // its member's own Incus API
+	cluster *model.Cluster                // the model it was started on, which Gone reaches the cluster by
+	url     string                        // its member's own Incus API
+	fail    func(t testing.TB, err error) // how a check that doesn't hold fails the test, nil for t.Fatal
 }
 
 // Check is what a scenario asks of a probe.
@@ -82,7 +83,7 @@ var Gone Check = func(ctx context.Context, p *Probe) error {
 	return errors.Join(left...)
 }
 
-// Start uploads the probe's image when the cluster lacks it, starts the probe on node, writes its marker and syncs it.
+// Start uploads the probe's image when the cluster lacks it, starts the probe on node, writes its marker and syncs it. A check of the probe that doesn't hold fails the test with t.Fatal.
 func Start(ctx context.Context, t *module.Target, c *model.Cluster, node string) (*Probe, error) {
 	_, ok := c.Members[node]
 	if !ok {
@@ -142,14 +143,34 @@ func Start(ctx context.Context, t *module.Target, c *model.Cluster, node string)
 	return p, nil
 }
 
+// StartWithFail is Start whose probe fails a test through fail when a check doesn't hold, as the harness fails one.
+func StartWithFail(ctx context.Context, t *module.Target, c *model.Cluster, node string, fail func(t testing.TB, err error)) (*Probe, error) {
+	p, err := Start(ctx, t, c, node)
+	if err != nil {
+		return nil, err
+	}
+
+	p.fail = fail
+
+	return p, nil
+}
+
 // Check fails the test when check doesn't hold.
 func (p *Probe) Check(t testing.TB, check Check) {
 	t.Helper()
 
 	err := check(t.Context(), p)
-	if err != nil {
-		t.Fatalf("probe %s on %s: %v", p.Instance, p.Node, err)
+	if err == nil {
+		return
 	}
+
+	err = fmt.Errorf("probe %s on %s: %w", p.Instance, p.Node, err)
+
+	if p.fail == nil {
+		t.Fatal(err)
+	}
+
+	p.fail(t, err)
 }
 
 // upload gives the cluster the image unless it has it, and checks that Incus fingerprints it the same.
