@@ -20,6 +20,9 @@ const (
 	projectKey = "user.virga.project"
 )
 
+// ErrProjectExists means the host has a project of that name already.
+var ErrProjectExists = errors.New("the project exists already")
+
 // Project is a project Virga made, and what it holds.
 type Project struct {
 	host   *Host
@@ -38,7 +41,7 @@ type Bridge struct {
 	DHCPTo   netip.Addr
 }
 
-// CreateProject creates a marked project with the given keys.
+// CreateProject creates a marked project with the given keys, refused with ErrProjectExists when the host has one of its name.
 func (h *Host) CreateProject(name string, keys map[string]string) (*Project, error) {
 	config := map[string]string{
 		"features.profiles":        "true",
@@ -53,6 +56,10 @@ func (h *Host) CreateProject(name string, keys map[string]string) (*Project, err
 		Name:       name,
 		ProjectPut: api.ProjectPut{Config: config, Description: "A Virga environment"},
 	})
+	if api.StatusErrorCheck(err, http.StatusConflict) {
+		return nil, fmt.Errorf("creating project %s: %w", name, ErrProjectExists)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("creating project %s: %w", name, err)
 	}
