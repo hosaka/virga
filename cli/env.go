@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -34,8 +33,8 @@ commands take it as their argument, not --env.
 
 An environment keeps its layers as snapshots, each the whole cluster at one point of
 its build. create builds an environment up to a layer and starts it, stop and start
-power its cluster off and on, rebuild builds a layer again, and virga env snapshot
-restores, takes, lists and deletes the snapshots.
+power its cluster off and on, reinstall installs one node again, rebuild builds a layer
+again, and virga env snapshot restores, takes, lists and deletes the snapshots.
 
 The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
 
@@ -56,7 +55,7 @@ Exit codes:
 
 	takesNoTarget(group, "An env command takes the environment's name as its argument, and works on the virga remote alone")
 	group.AddCommand(a.envCreateCommand(), a.envDeleteCommand(), a.envListCommand(), a.envShowCommand(), a.envStartCommand(), a.envStopCommand(),
-		a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
+		a.envReinstallCommand(), a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
 
 	return group
 }
@@ -383,9 +382,10 @@ func (a *app) envShowCommand() *cobra.Command {
 		Use:   "show [name]",
 		Short: "Show an environment as a document",
 		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
-release, the layer its machines run from, subnet, host settings and lock, each node's
-address and MAC, and the topology it was created from. The environment's client key is
-never shown, and its certificate is left out.
+release, the layer its machines run from, subnet, host settings and lock, the nodes a
+fault destroyed, which virga env start leaves down, each node's address and MAC, and the
+topology it was created from. The environment's client key is never shown, and its
+certificate is left out.
 
 Exit codes:
   0  shown
@@ -436,6 +436,7 @@ type envDocument struct {
 	Pool       string             `json:"pool"`
 	SecureBoot bool               `json:"secureboot"`
 	Lock       *env.Holder        `json:"lock"`
+	Lost       []string           `json:"lost"` // empty, not null, when no node is lost
 	Nodes      []nodeDocument     `json:"nodes"`
 	Topology   *topology.Topology `json:"topology"`
 }
@@ -454,6 +455,11 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 		return envDocument{}, err
 	}
 
+	lost, err := e.Lost()
+	if err != nil {
+		return envDocument{}, err
+	}
+
 	nodes := make([]nodeDocument, 0, len(e.Topology.Nodes))
 	for _, n := range e.Topology.Nodes {
 		nodes = append(nodes, nodeDocument{Name: n.Name, Address: e.NodeAddress(n.Name).Addr(), MAC: e.MAC(n.Name)})
@@ -468,6 +474,7 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 		Pool:       e.Settings.Pool,
 		SecureBoot: e.Settings.SecureBoot,
 		Lock:       e.Holder,
+		Lost:       lost,
 		Nodes:      nodes,
 		Topology:   e.Topology,
 	}
@@ -572,17 +579,12 @@ func (a *app) locked(cmd *cobra.Command, e *env.Env, do func() error) error {
 
 // layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store unless r is nil.
 func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
-	releases := store()
-	if r != nil {
-		releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
-	}
-
 	// Built here and not in Run, since it runs go list.
 	if a.code == nil {
 		a.code = layer.NewHasher("")
 	}
 
-	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: releases, Code: a.code}
+	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code}
 }
 
 // knownLayers are the layers the binary knows, the engine's first.

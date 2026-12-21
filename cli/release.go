@@ -2,12 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/units"
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/runtime"
 )
 
 // releaseKind is the kind of the events the release commands print of their own.
@@ -16,6 +18,16 @@ const releaseKind = "release"
 // store is the user's release store.
 func store() *release.Store {
 	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
+}
+
+// runStore is the user's release store with r's request log, without one when r is nil.
+func runStore(r *runtime.Run) *release.Store {
+	s := store()
+	if r != nil {
+		s.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
+	}
+
+	return s
 }
 
 func (a *app) releaseCommand() *cobra.Command {
