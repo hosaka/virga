@@ -13,14 +13,16 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// Spec is an operation's name, its help and the plan that carries it out, typed by its arguments struct A.
+// Spec is an operation's name, its help and the plan or external command that carries it out, typed by its arguments struct A.
 type Spec[A any] struct {
 	Name        string // "bootstrap", as in virga <module> bootstrap
 	Summary     string
 	Description string
 	Examples    []string // command lines, without indent
 	Plan        func(p *plan.Plan, c *model.Cluster, a A)
-	TakesPart   func(m module.Module) bool // whether m implements one of the operation's hooks. nil: none does.
+	Command     string                       // the path of the external command that carries it out, in place of Plan, SPEC 7.1
+	Posts       func(a A) []model.NamedCheck // a command's postconditions, with Command only
+	TakesPart   func(m module.Module) bool   // whether m implements one of the operation's hooks. nil: none does.
 }
 
 // New makes the operation of a spec. It panics on a spec or an arguments struct it can't use.
@@ -30,8 +32,12 @@ func New[A any](s Spec[A]) *Operation[A] {
 	switch {
 	case s.Name == "":
 		panic(fmt.Sprintf("op.New: a spec with arguments %s has no Name", t))
-	case s.Plan == nil:
-		panic(fmt.Sprintf("op.New: operation %s has no Plan", s.Name))
+	case s.Plan == nil && s.Command == "":
+		panic(fmt.Sprintf("op.New: operation %s has no Plan or Command", s.Name))
+	case s.Plan != nil && s.Command != "":
+		panic(fmt.Sprintf("op.New: operation %s has both a Plan and a Command", s.Name))
+	case s.Posts != nil && s.Command == "":
+		panic(fmt.Sprintf("op.New: operation %s has Posts and no Command", s.Name))
 	}
 
 	fs, err := fieldsOf(t)
@@ -73,6 +79,11 @@ func (o *Operation[A]) Examples() []string {
 	return o.spec.Examples
 }
 
+// Command is the external command that carries the operation out, "" when its plan does.
+func (o *Operation[A]) Command() string {
+	return o.spec.Command
+}
+
 // Args are the operation's arguments, in field order.
 func (o *Operation[A]) Args() []Arg {
 	args := make([]Arg, 0, len(o.fields))
@@ -106,7 +117,8 @@ type Definition interface {
 	Summary() string
 	Description() string
 	Examples() []string
-	Args() []Arg // in field order
+	Command() string // the external command that carries it out, "" when its plan does
+	Args() []Arg     // in field order
 	TakesPart(m module.Module) bool
 	// Parse is the intent of base, the JSON of an earlier intent or nil, with each of values set over it.
 	Parse(base json.RawMessage, values map[string][]string) (Intent, error)
@@ -135,9 +147,18 @@ func (i intent[A]) JSON() json.RawMessage {
 	return i.op.fields.json(reflect.ValueOf(&i.args).Elem())
 }
 
-// Plan adds the operation's entries for the intent's arguments to p.
+// Plan adds the operation's entries for the intent's arguments to p, only its postconditions when a command carries it out.
 func (i intent[A]) Plan(p *plan.Plan, c *model.Cluster) {
-	i.op.spec.Plan(p, c, i.args)
+	s := i.op.spec
+
+	switch {
+	case s.Command == "":
+		s.Plan(p, c, i.args)
+	case s.Posts != nil:
+		for _, post := range s.Posts(i.args) {
+			p.Post(post.Name, post.Check)
+		}
+	}
 }
 
 // Owner is a module that owns operations.
