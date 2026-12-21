@@ -75,7 +75,7 @@ func (i Instance) stopped() bool {
 	return i.Status == api.Stopped.String()
 }
 
-// counts reports whether the entry still stands for an app a power-off stopped. i is the app of its project and name, nil when there is none, and the entry counts while i is Stopped and has its LastUsed, by time.Time.Equal.
+// counts reports whether the entry still stands for an app a power-off stopped. i is the app of its project and name, nil when there is none, and the entry counts while i is Stopped and has its LastUsed, by time.Time.Equal, or any when the entry has none.
 func (e StoppedApp) counts(i *Instance) bool {
-	return i != nil && i.stopped() && i.LastUsed.Equal(e.LastUsed)
+	return i != nil && i.stopped() && (e.LastUsed.IsZero() || i.LastUsed.Equal(e.LastUsed))
 }

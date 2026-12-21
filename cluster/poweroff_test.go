@@ -248,6 +248,23 @@ func TestNoteTheRunningApps(t *testing.T) {
 	}
 }
 
+func TestNoteTakesTheAppsPriorityNow(t *testing.T) {
+	t1 := t0.Add(time.Hour)
+
+	z := app("z", "Stopped", "")
+	z.LastUsed, z.AutostartPriority = t1, "7"
+
+	c := withInstances(poweredOn(), z)
+	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{withPriority(entry("z", t1), "3")}}
+
+	list, _ := noted(t, c)
+
+	i := slices.IndexFunc(list, func(e cluster.StoppedApp) bool { return e.Name == "z" })
+	if i < 0 || list[i].AutostartPriority != "7" {
+		t.Fatalf("the step kept %+v, want z with the autostart priority 7 its app has now", list)
+	}
+}
+
 // stopsOf are the bodies of the PUTs of a's state node saw.
 func stopsOf(t *testing.T, node *fake.Node) []api.InstanceStatePut {
 	t.Helper()

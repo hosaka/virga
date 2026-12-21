@@ -70,7 +70,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	all := apps(p, c)
 	kept := From(c).Kept
-	list := listOf(all, kept, a)
+	list := listOf(c, all, kept, a)
 	toStart := starting(c, all, list)
 
 	if !a.AllStopped && kept == nil {
@@ -110,8 +110,8 @@ func formedAndRead(c *model.Cluster) error {
 	return instancesRead(c)
 }
 
-// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed.
-func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
+// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed, and every other on a member of c that isn't Online, with none.
+func listOf(c *model.Cluster, all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 	if !a.AllStopped {
 		if kept == nil {
 			return nil
@@ -123,8 +123,11 @@ func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 	var list []StoppedApp
 
 	for _, i := range all {
-		if i.stopped() {
+		switch {
+		case i.stopped():
 			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+		case onMemberNotOnline(c, i):
+			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, AutostartPriority: i.AutostartPriority})
 		}
 	}
 
@@ -138,13 +141,15 @@ func starting(c *model.Cluster, all []Instance, list []StoppedApp) []StoppedApp 
 	})
 }
 
-// pending reports whether e's app in all is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at.
+// pending reports whether e's app in all is on a member of c that isn't Online.
 func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
 	i := instanceOf(all, e.Project, e.Name)
-	if i == nil {
-		return false
-	}
 
+	return i != nil && onMemberNotOnline(c, *i)
+}
+
+// onMemberNotOnline reports whether i is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at. An instance whose location names no member isn't.
+func onMemberNotOnline(c *model.Cluster, i Instance) bool {
 	m, member := c.Members[i.Member]
 
 	return member && m.Status != Online

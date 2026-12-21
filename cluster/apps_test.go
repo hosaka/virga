@@ -73,3 +73,23 @@ func TestCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestCountsAnEntryWithNoLastUse(t *testing.T) {
+	e := cluster.StoppedApp{Project: "default", Name: "a"}
+	t1 := t0.Add(time.Hour)
+
+	cases := []struct {
+		app  *cluster.Instance
+		want bool
+	}{
+		{nil, false},
+		{&cluster.Instance{Project: "default", Name: "a", Status: "Running", LastUsed: t1}, false},
+		{&cluster.Instance{Project: "default", Name: "a", Status: "Stopped", LastUsed: t1}, true},
+	}
+
+	for _, tc := range cases {
+		if e.Counts(tc.app) != tc.want {
+			t.Fatalf("the entry %+v with no last use counts for %+v: %t, want %t", e, tc.app, !tc.want, tc.want)
+		}
+	}
+}

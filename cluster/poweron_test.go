@@ -532,3 +532,68 @@ func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
 	back := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("p", "Stopped", ""))
 	requireFails(t, p.Posts()[0].Check(back), "default/p")
 }
+
+// starts are the names of p's start steps.
+func starts(p *plan.Plan) []string {
+	return slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "start the apps") })
+}
+
+func TestPowerOnAnAppOfNoMember(t *testing.T) {
+	cases := []struct {
+		lastUsed time.Time // n's, where its entry has t0
+		starts   []string
+		notes    []string
+	}{
+		{t0, []string{"start the apps of priority 0"}, nil},
+		{t0.Add(time.Minute), nil, []string{"stopped and left alone: default/n (started since the power-off)"}},
+	}
+
+	for _, tc := range cases {
+		// Incus locates n on no member.
+		n := stoppedApp("n", "")
+		n.Member, n.LastUsed = "none", tc.lastUsed
+
+		c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), n)
+		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{entry("n", t0)}}
+
+		p := powerOnPlan(c, cluster.PowerOnArgs{})
+		requireNames(t, "start steps", starts(p), tc.starts)
+		requireNames(t, "notes", p.Notes(), tc.notes)
+	}
+}
+
+func TestPowerOnAllStoppedTakesAnOfflineMembersApps(t *testing.T) {
+	cluster.ShortenStart(t, 50*time.Millisecond, 10*time.Millisecond)
+
+	cases := []struct {
+		status string // c's, as the node serves it when the step begins
+		puts   int
+	}{
+		{"Stopped", 1},
+		{"Running", 0},
+	}
+
+	for _, tc := range cases {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		served(node, "c", tc.status, t0.Add(time.Minute))
+		node.Operation("/1.0/instances/c/state", nil)
+
+		// node-3 is Offline, and Incus lists its app c in Error, without its config or last_used_at.
+		off := memberAs(at(formed(nodes(3), "node-1", "node-2", "node-3"), "node-1", node), "node-3", cluster.Offline, false)
+		withInstances(off, cluster.Instance{Project: "default", Name: "c", Type: "container", Member: "node-3", Status: "Error"})
+
+		step := stepOf(t, powerOnPlan(off, cluster.PowerOnArgs{AllStopped: true}), "start the apps of priority 0")
+		if !strings.Contains(step.Say, "default/c") {
+			t.Fatalf("the step %s says %q, want it to start default/c", step.Name, step.Say)
+		}
+
+		act, got := action(envTarget(t, []*fake.Node{node}))
+		err := step.Do(t.Context(), act)
+
+		said := slices.ContainsFunc(got.said, func(line string) bool { return strings.Contains(line, "default/c") })
+		if err != nil || len(startsOf(node, "c")) != tc.puts || said {
+			t.Fatalf("with c %s Do = %v, the node saw %v and the step said %q, want nil, %d PUTs of c's state and no line for c", tc.status, err, node.Requests(), got.said, tc.puts)
+		}
+	}
+}
