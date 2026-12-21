@@ -141,11 +141,13 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	return exitCode(err)
 }
 
-// exitCode is 2 for an error that refused the command before it changed anything, else 1.
+// exitCode is 3 for an operation a wait's timeout found still running, 2 for an error that refused the command before it changed anything, else 1.
 func exitCode(err error) int {
 	var r refusal
 
 	switch {
+	case errors.Is(err, runtime.ErrRunning):
+		return 3
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
 		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
 		return 2
@@ -177,7 +179,9 @@ through the Incus client's default remote. Without --cluster it works on the env
 Exit codes:
   0  done
   1  failed
-  2  refused with nothing changed`,
+  2  refused with nothing changed
+  3  virga operation wait's own: the operation was still running when its timeout
+     passed`,
 		Example: `  virga status
   virga status --cluster home --format json`,
 		SilenceUsage:      true,

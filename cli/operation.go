@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -21,7 +22,7 @@ var ownNouns = []string{"status", "model", "env", "release", "operation", "help"
 
 // operationExitCodes are the exit codes of every operation, the end of its description.
 const operationExitCodes = `Exit codes:
-  0  done
+  0  done, or with --detach going on in the background
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed`
 
@@ -80,8 +81,9 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 		Long: `Operations and checks of the ` + m.Name() + ` module.
 
 An operation changes the cluster by a plan: its gates, then its steps and waits, then
-its postconditions. --dry-run prints the plan and changes nothing. A check observes
-the cluster once and says whether it holds.
+its postconditions. --dry-run prints the plan and changes nothing, and --detach
+carries it out in the background. A check observes the cluster once and says whether
+it holds.
 
 Exit codes:
   0  done
@@ -103,7 +105,7 @@ Exit codes:
 }
 
 func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Command {
-	var dryRun, yes bool
+	var run runFlags
 
 	cmd := &cobra.Command{
 		Use:     use(d),
@@ -112,6 +114,11 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 		Example: indent(d.Examples()),
 		Args:    positionals(d.Args()),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			err := run.check()
+			if err != nil {
+				return err
+			}
+
 			intent, err := d.Parse(nil, values(cmd.Flags(), d.Args(), args))
 			if err != nil {
 				return usage{err}
@@ -122,25 +129,39 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 				return err
 			}
 
-			return a.operate(cmd, r, e, runtime.Request{Name: owner.Name() + "." + d.Name(), Intent: intent, DryRun: dryRun, Yes: yes})
+			return a.operate(cmd, r, e, runtime.Request{Name: owner.Name() + "." + d.Name(), Intent: intent, DryRun: run.dryRun, Yes: run.yes}, run.detach)
 		}),
 	}
 
 	addArgFlags(cmd.Flags(), d.Args())
-	addRunFlags(cmd.Flags(), &dryRun, &yes)
+	addRunFlags(cmd.Flags(), &run)
 
 	return cmd
 }
 
-// operate runs q on r's cluster, holding the environment e's lock unless q is a dry run, and releasing it when q returns.
-func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.Request) error {
+// operate runs q on r's cluster, holding the environment e's lock unless q is a dry run, and releasing it when q returns. With detach it hands the record over to a process of its own once the lock is released.
+func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.Request, detach bool) error {
 	q.Confirm = a.confirm
 
-	if e == nil || q.DryRun {
-		return r.Operate(cmd.Context(), q)
+	var id string
+	if detach {
+		q.Detach = func(detached string) { id = detached }
 	}
 
-	return a.locked(cmd, e, func() error { return r.Operate(cmd.Context(), q) })
+	operate := func() error { return r.Operate(cmd.Context(), q) }
+
+	var err error
+	if e == nil || q.DryRun {
+		err = operate()
+	} else {
+		err = a.locked(cmd, e, operate)
+	}
+
+	if err != nil || id == "" {
+		return err
+	}
+
+	return a.handOver(cmd, id)
 }
 
 // use is the operation's name, then each of its positionals.
@@ -250,10 +271,25 @@ func addArgFlags(flags *pflag.FlagSet, args []op.Arg) {
 	}
 }
 
-// addRunFlags adds the flags every operation has, for a run that changes nothing and one that needs no confirmation.
-func addRunFlags(flags *pflag.FlagSet, dryRun, yes *bool) {
-	flags.BoolVar(dryRun, "dry-run", false, "print the plan and change nothing")
-	flags.BoolVar(yes, "yes", false, "change a real cluster without asking")
+// runFlags are the flags every operation has.
+type runFlags struct {
+	dryRun, yes, detach bool
+}
+
+// addRunFlags adds the flags every operation has, for a run that changes nothing, one that needs no confirmation and one in the background.
+func addRunFlags(flags *pflag.FlagSet, f *runFlags) {
+	flags.BoolVar(&f.dryRun, "dry-run", false, "print the plan and change nothing")
+	flags.BoolVar(&f.yes, "yes", false, "change a real cluster without asking")
+	flags.BoolVar(&f.detach, "detach", false, "run in the background and print the operation's id, which virga operation wait waits for")
+}
+
+// check refuses --detach with --dry-run.
+func (f runFlags) check() error {
+	if f.detach && f.dryRun {
+		return usage{errors.New("--detach runs in the background and --dry-run changes nothing. Give one of them")}
+	}
+
+	return nil
 }
 
 // values are the positionals given, in order, and the flags that were set, by argument name. A positional that isn't given is left out.

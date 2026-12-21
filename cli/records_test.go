@@ -1,10 +1,12 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,5 +157,111 @@ func TestAbandonAndDelete(t *testing.T) {
 	code, _, stderr = withOps(t, o, nil, "operation", "show", id)
 	if code != 2 || !strings.Contains(stderr, "no operation has that id") {
 		t.Fatalf("operation show of the deleted %s = %d, %q, want 2 saying no operation has that id", id, code, stderr)
+	}
+}
+
+// thisProcess is the holder that names this test's process, as a record names the process that runs it.
+func thisProcess(t *testing.T) runtime.Holder {
+	t.Helper()
+
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("Hostname: %v", err)
+	}
+
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	// The start is field 22, counted after the command in parentheses.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		t.Fatalf("the start in /proc/self/stat: %v", err)
+	}
+
+	return runtime.Holder{Host: host, PID: os.Getpid(), Boot: strings.TrimSpace(string(boot)), Start: start}
+}
+
+// hold rewrites the record of operation id as held by holder.
+func hold(t *testing.T, id string, holder runtime.Holder) {
+	t.Helper()
+
+	rec, err := runtime.OpenRecords("").Get(id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	rec.Holder = holder
+
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	write(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "operations", id, "record.json"), string(data))
+}
+
+func TestOperationWait(t *testing.T) {
+	lab(t)
+	o := newOps()
+
+	code, _, stderr := withOps(t, o, nil, "ops", "mark", "a", "--cluster", "lab", "--yes")
+	if code != 0 {
+		t.Fatalf("ops mark a = %d, %q, want 0", code, stderr)
+	}
+
+	done := listed(t, o)[0][0]
+
+	code, stdout, stderr := withOps(t, o, nil, "operation", "wait", done)
+	if code != 0 || stdout != "operation "+done+": done\n" {
+		t.Fatalf("operation wait of the done %s = %d, %q, %q, want 0 and it done", done, code, stdout, stderr)
+	}
+
+	id := failed(t, o, "b")
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "operation "+id+" is unfinished") || !strings.Contains(stderr, "it fails") || !strings.Contains(stderr, "virga operation resume "+id) {
+		t.Fatalf("operation wait of the unfinished %s = %d, %q, want 1 with its failure and how to go on", id, code, stderr)
+	}
+
+	for _, holder := range []runtime.Holder{thisProcess(t), {Host: "elsewhere", PID: 1}} {
+		hold(t, id, holder)
+
+		code, _, stderr = withOps(t, o, nil, "operation", "wait", id, "--timeout", "100ms")
+		if code != 3 || !strings.Contains(stderr, "operation "+id+" is still running after 100ms, at step fail") {
+			t.Fatalf("operation wait of %s held on %s = %d, %q, want 3 with the timeout and its last step", id, holder.Host, code, stderr)
+		}
+	}
+
+	code, _, stderr = withOps(t, o, nil, "operation", "abandon", id)
+	if code != 0 {
+		t.Fatalf("operation abandon %s = %d, %q, want 0", id, code, stderr)
+	}
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "operation "+id+" was abandoned") {
+		t.Fatalf("operation wait of the abandoned %s = %d, %q, want 1 saying it was abandoned", id, code, stderr)
+	}
+
+	for _, args := range [][]string{{"20261219-101530-00000000"}, {id, "--timeout", "0"}, {id, "--timeout", "nonsense"}} {
+		code, _, stderr = withOps(t, o, nil, append([]string{"operation", "wait"}, args...)...)
+		if code != 2 {
+			t.Fatalf("operation wait %v = %d, %q, want 2", args, code, stderr)
+		}
+	}
+
+	code, stdout, _ = withOps(t, o, nil, "operation", "wait", "--help")
+	for _, want := range []string{"\n  0  ", "\n  1  ", "\n  2  ", "\n  3  "} {
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Fatalf("operation wait --help = %d, %q, want the exit codes 0, 1, 2 and 3", code, stdout)
+		}
 	}
 }

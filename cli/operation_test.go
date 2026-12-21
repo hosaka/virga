@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -83,11 +85,14 @@ func newOps() ops {
 	return ops{w: w, operations: []op.Definition{mark}}
 }
 
-// planMark refuses the key "blocked", marks the key, fails with --fail, and marks each --also key.
+// planMark refuses the key "blocked", and "foreground" in a process --detach started, marks the key, fails with --fail, and marks each --also key.
 func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
 	p.Gate("key isn't blocked", func(*model.Cluster) error {
-		if a.Key == "blocked" {
+		switch {
+		case a.Key == "blocked":
 			return errors.New("the key is blocked")
+		case a.Key == "foreground" && cli.Detached():
+			return errors.New("the key is blocked in the background")
 		}
 
 		return nil
@@ -191,13 +196,16 @@ func (bare) Checks() []model.NamedCheck {
 	return nil
 }
 
+// opsConfig is the configuration of Virga's modules and o, asking confirm.
+func opsConfig(o ops, confirm func(string) (bool, error)) cli.Config {
+	return cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}, o}, Topology: topology.Reference(), Confirm: confirm}
+}
+
 // withOps runs the command line args with Virga's modules and o, asking confirm.
 func withOps(t *testing.T, o ops, confirm func(string) (bool, error), args ...string) (int, string, string) {
 	t.Helper()
 
-	modules := []module.Module{incusos.Module{}, cluster.Module{}, o}
-
-	return runWith(t, cli.Config{Modules: modules, Topology: topology.Reference(), Confirm: confirm}, args...)
+	return runWith(t, opsConfig(o, confirm), args...)
 }
 
 // records are the operation records of the test's state.
@@ -377,6 +385,7 @@ func TestOperationHelp(t *testing.T) {
 		"--fail",
 		"--dry-run",
 		"--yes",
+		"--detach",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("ops mark --help is\n%s\nwant %q in it", stdout, want)
@@ -410,5 +419,122 @@ func TestCommandOperationHelp(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
 		strings.Contains(stdout, "left unfinished") {
 		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
+	}
+}
+
+// detachedOutput is what the process that operation id's first run detached printed on stdout.
+func detachedOutput(t *testing.T, id string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "detached.stdout"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	return string(data)
+}
+
+func TestDetachAsksThenHandsOver(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+	asked := 0
+	confirm := func(string) (bool, error) {
+		asked++
+
+		return true, nil
+	}
+
+	code, stdout, stderr := withOps(t, o, confirm, "ops", "mark", "a", "--cluster", "lab", "--detach")
+
+	detached := regexp.MustCompile(`operation (\S+): detached, virga operation wait (\S+) waits for it\n$`).FindStringSubmatch(stdout)
+	if code != 0 || !strings.Contains(stdout, "step mark a: to do\n") || detached == nil || detached[1] != detached[2] || asked != 1 {
+		t.Fatalf("ops mark a --detach = %d, %q, %q with %d confirmations, want 0, the plan, the detached line last and one confirmation", code, stdout, stderr, asked)
+	}
+
+	id := detached[1]
+
+	code, stdout, stderr = withOps(t, o, nil, "operation", "wait", id, "--timeout", "1m")
+	if code != 0 || stdout != "operation "+id+": done\n" {
+		t.Fatalf("operation wait %s = %d, %q, %q, want 0 and it done", id, code, stdout, stderr)
+	}
+
+	rec, err := runtime.OpenRecords("").Get(id)
+	if err != nil || len(rec.Runs) != 2 || rec.Runs[0] != id {
+		t.Fatalf("Get() = %+v, %v, want the foreground's run and the detached process's", rec, err)
+	}
+
+	cli.WaitForChildren()
+
+	if !strings.Contains(detachedOutput(t, id), "operation "+id+": done\n") {
+		t.Fatalf("the detached process printed %q, want operation %s: done", detachedOutput(t, id), id)
+	}
+}
+
+func TestDetachRefusedInTheForeground(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+	o.operations = append(o.operations, op.New(op.Spec[struct{}]{
+		Name:        "carry",
+		Summary:     "Carry the test's world by a script",
+		Description: "Carry the test's world by a script.",
+		Examples:    []string{"virga ops carry"},
+		Command:     "./carry.sh",
+	}))
+
+	no := func(string) (bool, error) { return false, nil }
+
+	cases := []struct {
+		name    string
+		confirm func(string) (bool, error)
+		args    []string
+		want    string // in stderr
+	}{
+		{"a gate that fails", nil, []string{"ops", "mark", "blocked"}, "the key is blocked"},
+		{"a confirmation that says no", no, []string{"ops", "mark", "a"}, "not confirmed"},
+		{"a dry run", nil, []string{"ops", "mark", "a", "--dry-run"}, "--detach runs in the background and --dry-run changes nothing"},
+		{"an operation a command carries out", nil, []string{"ops", "carry"}, "keeps no record"},
+	}
+
+	for _, tc := range cases {
+		code, stdout, stderr := withOps(t, o, tc.confirm, slices.Concat(tc.args, []string{"--cluster", "lab", "--detach"})...)
+		if code != 2 || !strings.Contains(stderr, tc.want) || strings.Contains(stdout, "detached") || len(records(t)) != 0 || len(o.w.copy()) != 0 {
+			t.Fatalf("%s: %v --detach = %d, %q, %q, the world %v, want 2 with %q, no detached line, no record and nothing set", tc.name, tc.args, code, stdout, stderr, o.w.copy(), tc.want)
+		}
+	}
+
+	id := failed(t, o, "b")
+
+	code, _, stderr := withOps(t, o, nil, "operation", "resume", id, "--detach", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, "--detach runs in the background and --dry-run changes nothing") {
+		t.Fatalf("operation resume %s --detach --dry-run = %d, %q, want 2 saying --detach and --dry-run exclude", id, code, stderr)
+	}
+}
+
+func TestDetachWhoseChildIsRefused(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "foreground", "--cluster", "lab", "--detach", "--yes")
+
+	list := records(t)
+	if len(list) != 1 {
+		t.Fatalf("the records are %+v, want the one the foreground wrote", list)
+	}
+
+	id := list[0].ID
+
+	if code != 1 || strings.Contains(stdout, "detached") || !strings.Contains(stderr, "the key is blocked in the background") ||
+		!strings.Contains(stderr, "ended before it took operation "+id) || !strings.Contains(stderr, "virga operation resume "+id) {
+		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it took %s and how to go on", code, stdout, stderr, id)
+	}
+
+	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {
+		t.Fatalf("the record is %+v, want it unfinished and held by no process", list[0])
 	}
 }

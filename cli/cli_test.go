@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
@@ -30,8 +32,17 @@ import (
 // release is the IncusOS release lab's nodes run.
 const release = "202612151427"
 
-// TestMain points the Incus client's configuration, Virga's state and its release store into a directory of the tests', so no test reaches a real remote.
+// TestMain points the Incus client's configuration, Virga's state and its release store into a directory of the tests', so no test reaches a real remote. In a process --detach started it runs that process's command line.
 func TestMain(m *testing.M) {
+	// It works on the configuration, the state and the fakes of the test that started it.
+	if cli.Detached() {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		code := cli.Run(ctx, opsConfig(newOps(), nil), os.Args[1:], os.Stdout, os.Stderr)
+
+		stop()
+		os.Exit(code)
+	}
+
 	dir, err := os.MkdirTemp("", "virga-cli-")
 	if err != nil {
 		panic(err)
@@ -429,6 +440,7 @@ func TestHelpIsComplete(t *testing.T) {
 		{"operation", "list"},
 		{"operation", "show"},
 		{"operation", "log"},
+		{"operation", "wait"},
 		{"operation", "resume"},
 		{"operation", "abandon"},
 		{"operation", "delete"},
