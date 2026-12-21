@@ -48,12 +48,16 @@ the member's address.`,
 	},
 })
 
-// planRemove removes a.Member by force through the members online, says what that deletes and, on a real cluster, repoints the client's remote off it.
+// planRemove removes a.Member by force through the members online, notes a fallback listener it couldn't try and what the removal deletes, and, on a real cluster, repoints the client's remote off it.
 func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 	member := a.Member
 
 	p.Gate(member+" is lost", isLost(c, member))
 	p.Gate("the database keeps a majority without "+member, keepsMajority(member))
+
+	if incusos.FallbackUntried(c, member) {
+		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
+	}
 
 	notesDeleted(p, c, member)
 
@@ -187,12 +191,8 @@ func noCertificateNamed(name string) model.Check {
 	}
 }
 
-// notesDeleted notes from c what the forced removal of member deletes: its instances and custom volumes, and the data of those on its local pools. A real member's fallback listener that couldn't be tried comes first.
+// notesDeleted notes from c what the forced removal of member deletes: its instances and custom volumes, and the data of those on its local pools.
 func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
-	if incusos.FallbackUntried(c, member) {
-		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
-	}
-
 	s := From(c)
 	if s.Unread != "" {
 		p.Note("the cluster's instances weren't read, so what the forced removal deletes is unknown: " + s.Unread)
