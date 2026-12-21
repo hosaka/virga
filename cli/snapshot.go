@@ -56,7 +56,8 @@ func (a *app) snapshotCreateCommand() *cobra.Command {
 create powers the cluster off as virga env stop does, then snapshots every machine
 under the name with what the modules keep, and makes it the layer the machines run
 from. Its key is of its name and the key of the layer it was taken on, so it is current
-for as long as that layer is. A snapshot of the name on the same layer is replaced.
+for as long as that layer is. A snapshot create took of the name on the same layer is
+replaced, and one a test took, whose key is of the test's code too, is kept.
 A poweroff that refuses changes nothing, and names virga env stop --force, after which
 create takes the layer.
 
@@ -77,7 +78,7 @@ Exit codes:
 			name := argOr(args[1:], a.topology.Name)
 
 			err := a.lockedEnv(cmd, name, func(r *runtime.Run, e *env.Env) error {
-				err := r.SnapshotLayer(cmd.Context(), e, a.layersAt(r, ""), args[0])
+				err := r.SnapshotLayer(cmd.Context(), e, a.layersAt(r, ""), args[0], nil)
 				if errors.Is(err, runtime.ErrPowerOffRefused) {
 					return fmt.Errorf("%w. %s, and virga env snapshot create %s %s after it takes the layer", err, forceHint(e.Name), args[0], e.Name)
 				}

@@ -183,6 +183,45 @@ func TestCurrent(t *testing.T) {
 	}
 }
 
+func TestRouteToANamedLayer(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clustered := storedAt("clustered", "c1", noon)
+
+	// mine is the named layer on clustered taken by tests whose hash is code, then.
+	mine := func(code string, taken time.Time) layer.Manifest {
+		m := layer.NamedManifest("mine", clustered, []layer.Input{{Name: "the tests of example.test/p", Hash: code}})
+		m.Taken = taken
+
+		return m
+	}
+
+	k1, k2 := mine("t1", noon), mine("t2", noon.Add(time.Hour))
+	others := []layer.Manifest{clustered, layer.NamedManifest("other", clustered, nil)}
+
+	m, stale, err := runtime.RouteToNamed(k1, append(others, k1), false, "lab")
+	if err != nil || m == nil || m.Key != k1.Key || stale != nil {
+		t.Fatalf("routeToNamed(mine at its key) = %v, %q, %v, want it restored by its key", m, stale, err)
+	}
+
+	stored := append(others, k1, mine("t0", noon.Add(-time.Hour)))
+
+	_, _, err = runtime.RouteToNamed(k2, stored, false, "lab")
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), `c.Snapshot(t, "mine")`) || !strings.Contains(err.Error(), "VIRGA_REUSE_STALE") ||
+		!strings.Contains(err.Error(), "environment lab") || !strings.Contains(err.Error(), "the tests of example.test/p changed") {
+		t.Errorf("routeToNamed(mine at another key) = %v, want a refusal in environment lab that says what changed and names c.Snapshot and VIRGA_REUSE_STALE", err)
+	}
+
+	m, stale, err = runtime.RouteToNamed(k2, stored, true, "lab")
+	if err != nil || m == nil || m.Key != k1.Key || !slices.Equal(stale, []string{"the tests of example.test/p changed"}) {
+		t.Errorf("routeToNamed(mine at another key, reusing a stale one) = %v, %q, %v, want the newest restored, saying what changed", m, stale, err)
+	}
+
+	_, _, err = runtime.RouteToNamed(k2, others, true, "lab")
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "none was taken") {
+		t.Errorf("routeToNamed(mine, none stored) = %v, want a refusal that says none was taken", err)
+	}
+}
+
 func TestAbandonUnfinished(t *testing.T) {
 	state := t.TempDir()
 	id := "20261220-120000-0000000a"
