@@ -61,3 +61,14 @@ func readIndex(ctx context.Context, client *http.Client, url string) (*release.I
 
 	return release.ReadIndex(ctx, client, url)
 }
+
+// serverURL is the server the node's provider names, release.Upstream for an images provider that names none.
+func serverURL(n Node) string {
+	url := n.Provider.Config["server_url"]
+	if url == "" && n.Provider.Name == imagesProvider {
+		// incus-osd's images provider falls back to the same server, internal/providers/provider_images.go at f64ffc4.
+		return release.Upstream
+	}
+
+	return url
+}

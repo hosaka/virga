@@ -183,7 +183,7 @@ func target(c *model.Cluster) (release string, unknown bool, err error) {
 	}
 
 	n := s.Nodes[read[0]]
-	url, channel := n.Provider.Config["server_url"], n.Update.Channel
+	url, channel := serverURL(n), n.Update.Channel
 	i := slices.IndexFunc(s.Offers, func(o Offer) bool { return o.ServerURL == url && o.Channel == channel })
 
 	var why string
@@ -256,7 +256,7 @@ func agree(c *model.Cluster) error {
 
 // follows is the node's provider, server URL and channel.
 func follows(n Node) string {
-	return fmt.Sprintf("channel %s of provider %s at %s", n.Update.Channel, n.Provider.Name, n.Provider.Config["server_url"])
+	return fmt.Sprintf("channel %s of provider %s at %s", n.Update.Channel, n.Provider.Name, serverURL(n))
 }
 
 // rollOrder is the members in the order they reboot, and why the hooks' constraints can't hold together, when they reboot in the preferred order.

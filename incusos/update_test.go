@@ -17,6 +17,9 @@ import (
 // mirror is the server URL of the images provider the update tests offer a release from.
 const mirror = "http://10.171.0.1:41234/os"
 
+// upstream is the server incus-osd's images provider reads when it names no server_url, internal/providers/provider_images.go at f64ffc4.
+const upstream = "https://images.linuxcontainers.org/os"
+
 // checked is when the nodes of the update tests last began a check, as the plan's model has it.
 var checked = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 
@@ -102,6 +105,16 @@ func requireHolds(t *testing.T, what string, err error) {
 	}
 }
 
+// onDefaultServer is c a real cluster whose nodes' images provider names no server_url, as a node installed from upstream has it.
+func onDefaultServer(c *model.Cluster) {
+	s := incusos.From(c)
+	s.Virtual, s.Offers = false, nil
+
+	for _, node := range threeNodes {
+		withNode(c, node, func(n *incusos.Node) { n.Provider.Config = map[string]string{} })
+	}
+}
+
 func TestTarget(t *testing.T) {
 	const (
 		stageOnly = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
@@ -148,6 +161,13 @@ func TestTarget(t *testing.T) {
 		{name: "two channels", change: func(c *model.Cluster) {
 			withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" })
 		}, has: []string{"node-1", "node-2", "daily"}},
+		{name: "a real cluster on the default server", change: func(c *model.Cluster) {
+			onDefaultServer(c)
+		}, unknown: true, has: []string{"what " + upstream + " offers isn't read on a real cluster"}, suffix: stageOnly},
+		{name: "two channels on the default server", change: func(c *model.Cluster) {
+			onDefaultServer(c)
+			withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" })
+		}, has: []string{"node-1 follows channel stable of provider images at " + upstream + " and node-2 follows channel daily"}},
 	}
 
 	for _, tc := range cases {
@@ -529,6 +549,68 @@ func TestUpdateGates(t *testing.T) {
 		requireFails(t, err, "IncusOS on node-1, node-3 reboots by itself once it has staged an update, with no evacuation")
 		requireFails(t, err, "Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)")
 	}
+}
+
+// postOf is the check of p's postcondition name.
+func postOf(t *testing.T, p *plan.Plan, name string) model.Check {
+	t.Helper()
+
+	for _, post := range p.Posts() {
+		if post.Name == name {
+			return post.Check
+		}
+	}
+
+	t.Fatalf("the plan has no postcondition %s, it has %q", name, checkNames(p.Posts()))
+
+	return nil
+}
+
+func TestStageWithTheTargetUnknown(t *testing.T) {
+	// onReal is a real cluster's model, where what the provider offers isn't read, with node-1's last check begun at when, its status status.
+	onReal := func(when time.Time, status string) *model.Cluster {
+		c := updatable(t)
+		s := incusos.From(c)
+		s.Virtual, s.Offers = false, nil
+
+		return lastChecked(c, "node-1", when, status)
+	}
+
+	p := updatePlan(onReal(checked, "OS update check completed"), incusos.UpdateArgs{StageOnly: true}, nil)
+	finished := waitOf(t, p, "node-1 finished its check").Check
+	later := checked.Add(time.Minute)
+
+	for _, status := range []string{"OS update check completed", "IncusOS has been updated to version B"} {
+		requireHolds(t, "with a check since that ended "+status+", the wait", finished(onReal(later, status)))
+	}
+
+	err := finished(onReal(later, "Failed to check for OS updates"))
+	if !errors.Is(err, model.ErrWontRecover) {
+		t.Fatalf("a check since that failed: %v, want the wait to give up", err)
+	}
+
+	for what, c := range map[string]*model.Cluster{
+		"a check under way":                          onReal(later, "Checking for OS updates"),
+		"the check the plan saw finished":            onReal(checked, "OS update check completed"),
+		"an older check finished":                    onReal(checked.Add(-time.Hour), "OS update check completed"),
+		"node-1 unread":                              withNode(onReal(later, "OS update check completed"), "node-1", func(n *incusos.Node) { n.Unread = "connection refused" }),
+		"an application's reload failed since":       onReal(later, "Failed to reload application 'incus'"),
+		"an application's update check failed since": onReal(later, "Failed to check for update for application 'incus'"),
+	} {
+		err = finished(c)
+		if err == nil || errors.Is(err, model.ErrWontRecover) {
+			t.Fatalf("with %s the wait: %v, want an error that waiting may fix", what, err)
+		}
+	}
+
+	staged := postOf(t, p, "the members staged one release")
+	requireHolds(t, "with B staged on every member, the postcondition", staged(stagedOnAll(onReal(later, "OS update check completed"), "B")))
+
+	two := withNode(stagedOnAll(onReal(later, "OS update check completed"), "B"), "node-2", func(n *incusos.Node) { n.NextRelease = "C" })
+	requireFails(t, staged(two), "node-1 has staged B, node-2 has staged C, node-3 has staged B")
+
+	unread := withNode(stagedOnAll(onReal(later, "OS update check completed"), "B"), "node-3", func(n *incusos.Node) { n.Unread = "connection refused" })
+	requireFails(t, staged(unread), "node-3 doesn't answer: connection refused")
 }
 
 // lastChecked is c with node's last check begun at when, its status status.
