@@ -115,9 +115,9 @@ func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
 }
 
-// Operations are bootstrap, join, poweroff and poweron.
+// Operations are bootstrap, join, remove, poweroff and poweron.
 func (Module) Operations() []op.Definition {
-	return []op.Definition{Bootstrap, Join, PowerOff, PowerOn}
+	return []op.Definition{Bootstrap, Join, Remove, PowerOff, PowerOn}
 }
 
 // PowerOff is the intent of a poweroff, which virga env stop runs.
