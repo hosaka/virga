@@ -3,11 +3,15 @@ package harness
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +19,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/release"
@@ -36,13 +41,23 @@ type Bindings map[op.Definition]Binding
 type Cluster struct {
 	env *env.Env
 	run *runtime.Run
+	out *output
 }
 
 // Start takes the environment's lock, restores the layer by its key or builds it, and starts the cluster. It fails the test when any of that fails. The lock is released when the test ends, and the environment stays as the test left it.
 func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 	t.Helper()
 
-	err := layer.Check(s.Layers, s.Modules)
+	if l == (layer.Layer{}) {
+		t.Fatal("harness.Start needs a layer, cluster.Clustered for one")
+	}
+
+	err := s.Topology.CheckModules(names(s.Modules))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = layer.Check(s.Layers, s.Modules)
 	if err != nil {
 		t.Fatalf("the setup's layers: %v", err)
 	}
@@ -66,23 +81,25 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	r, err := runtime.Start(runtime.Options{Out: t.Output(), Modules: s.Modules})
+	out := &output{w: t.Output()}
+
+	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	c := &Cluster{run: r}
+	c := &Cluster{run: r, out: out}
 
 	t.Cleanup(func() {
 		err := r.Close()
 		if err != nil {
-			t.Errorf("closing the run's log: %v", err)
+			t.Errorf("closing the run's log: %v. log: %s", err, c.logPath())
 		}
 	})
 
 	err = h.SetTrace(substrate.Trace{Wrap: r.Transport, Note: r.Log})
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	releases := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Client: &http.Client{Transport: r.Transport(http.DefaultTransport)}}
@@ -101,18 +118,22 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 		t.Cleanup(func() {
 			err := c.env.Unlock()
 			if err != nil {
-				t.Errorf("unlocking environment %s: %v", c.env.Name, err)
+				t.Errorf("unlocking environment %s: %v. log: %s", c.env.Name, err, c.logPath())
 			}
 		})
 	}
 
+	if errors.Is(err, layer.ErrUnknownCode) {
+		err = fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
+	}
+
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	err = r.StartEnv(t.Context(), c.env)
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	return c
@@ -122,14 +143,17 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 func (c *Cluster) Check(t testing.TB, check model.Check) {
 	t.Helper()
 
+	restore := c.out.to(t)
+	defer restore()
+
 	m, err := c.run.Observe(t.Context())
 	if err != nil {
-		c.fatal(t, fmt.Errorf("observing the cluster: %w", err))
+		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
 	}
 
 	err = check(m)
 	if err != nil {
-		c.fatal(t, fmt.Errorf("the check doesn't hold: %w", err))
+		c.fail(t, fmt.Errorf("the check doesn't hold: %w", err))
 	}
 }
 
@@ -137,9 +161,12 @@ func (c *Cluster) Check(t testing.TB, check model.Check) {
 func (c *Cluster) Eventually(t testing.TB, check model.Check) {
 	t.Helper()
 
+	restore := c.out.to(t)
+	defer restore()
+
 	err := c.run.Wait(t.Context(), plan.Wait{Name: "eventually", Check: check, Deadline: eventuallyDeadline})
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 }
 
@@ -148,10 +175,83 @@ func (c *Cluster) Env() *env.Env {
 	return c.env
 }
 
-// fatal fails the test with err and the path of the run's log.
-func (c *Cluster) fatal(t testing.TB, err error) {
+// fail prints the diagnosis, unless a wait printed it already, and the shell command, then fails the test with err and the run's log.
+func (c *Cluster) fail(t testing.TB, err error) {
 	t.Helper()
-	t.Fatalf("%v\nlog: %s", err, filepath.Join(c.run.Dir, "log"))
+
+	if !errors.Is(err, runtime.ErrTimeout) && !errors.Is(err, runtime.ErrStalled) {
+		c.diagnose(t.Context())
+	}
+
+	if c.env != nil {
+		c.run.Say("env", fmt.Sprintf("virga env shell %s opens a shell on its cluster", c.env.Name))
+	}
+
+	t.Fatalf("%v\nlog: %s", err, c.logPath())
+}
+
+// diagnose prints the diagnosis of the last whole observation, else of one made now, else of the nodes the target knows. A run with no target has nothing to diagnose.
+func (c *Cluster) diagnose(ctx context.Context) {
+	target := c.run.Target()
+	if target == nil {
+		return
+	}
+
+	last := target.Earlier
+	if last == nil {
+		last, _ = c.run.Observe(ctx)
+	}
+
+	if last == nil {
+		last = target.Known()
+	}
+
+	c.run.Diagnose(ctx, last)
+}
+
+// logPath is the path of the run's log.
+func (c *Cluster) logPath() string {
+	return filepath.Join(c.run.Dir, "log")
+}
+
+// output is the run's writer, each call's lines going to the test that made it.
+type output struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+// Write writes p to the test the lines go to now.
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.w.Write(p)
+}
+
+// to sends the run's lines to t's output until the call returns, then back to the test that called Start.
+func (o *output) to(t testing.TB) (restore func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	before := o.w
+	o.w = t.Output()
+
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+
+		o.w = before
+	}
+}
+
+// names are the modules' names.
+func names(modules []module.Module) []string {
+	list := make([]string, 0, len(modules))
+	for _, m := range modules {
+		list = append(list, m.Name())
+	}
+
+	return list
 }
 
 // options are what a test run's environment variables ask for.
