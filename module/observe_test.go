@@ -269,8 +269,9 @@ func TestCoreObserverReadsACluster(t *testing.T) {
 		t.Fatalf("Server = %+v, want version 7.8 and the controller connection", c.Server)
 	}
 
-	if c.Server.Address != nodes[0].Addr() || c.Server.Fingerprint != fingerprint(t, nodes[0].Certificate()) {
-		t.Fatalf("Server answered at %s with fingerprint %s, want node-1 at %s with its certificate's", c.Server.Address, c.Server.Fingerprint, nodes[0].Addr())
+	answered := slices.ContainsFunc(nodes, func(n *fake.Node) bool { return c.Server.Address == n.Addr() })
+	if !answered || c.Server.Fingerprint != fingerprint(t, nodes[0].Certificate()) {
+		t.Fatalf("Server answered at %s with fingerprint %s, want a member's address with the cluster's certificate's", c.Server.Address, c.Server.Fingerprint)
 	}
 
 	_, ok := c.Server.Config["network.ovn.client_key"]
@@ -320,8 +321,8 @@ func TestCoreObserverSkipsADeadNode(t *testing.T) {
 		t.Fatalf("Observe: %v", err)
 	}
 
-	if time.Since(start) > 10*time.Second || len(c.Members) != 3 || !slices.Contains(nodes[1].Requests(), membersRequest) {
-		t.Fatalf("Observe took %s and read members %v, the second node saw %v, want the three members from node-2 within 10 s", time.Since(start), c.Members, nodes[1].Requests())
+	if time.Since(start) > 10*time.Second || len(c.Members) != 3 || !askedForMembers(nodes[1:]...) {
+		t.Fatalf("Observe took %s and read members %v, want the three members from node-2 or node-3 within 10 s", time.Since(start), c.Members)
 	}
 
 	shorten(t, 200*time.Millisecond)
@@ -334,6 +335,11 @@ func TestCoreObserverSkipsADeadNode(t *testing.T) {
 	if err != nil || time.Since(start) > 2*time.Second || len(c.Members) != 3 {
 		t.Fatalf("with node-1 stalled Observe took %s and read members %v, %v, want the three members within 2 s", time.Since(start), c.Members, err)
 	}
+}
+
+// askedForMembers reports whether any of nodes was asked for the members.
+func askedForMembers(nodes ...*fake.Node) bool {
+	return slices.ContainsFunc(nodes, func(n *fake.Node) bool { return slices.Contains(n.Requests(), membersRequest) })
 }
 
 // shorten sets the timeouts to d for the rest of the test.
@@ -396,8 +402,8 @@ func TestCoreObserverRealCluster(t *testing.T) {
 		t.Fatalf("Observe: %v", err)
 	}
 
-	if !reflect.DeepEqual(again.Nodes, c.Nodes) || !reflect.DeepEqual(again.Members, c.Members) || !slices.Contains(nodes[1].Requests(), membersRequest) {
-		t.Fatalf("with node-1 stopped the nodes are %v and the members %v, want the same model read from node-2", again.Nodes, again.Members)
+	if !reflect.DeepEqual(again.Nodes, c.Nodes) || !reflect.DeepEqual(again.Members, c.Members) || !askedForMembers(nodes[1:]...) {
+		t.Fatalf("with node-1 stopped the nodes are %v and the members %v, want the same model read from node-2 or node-3", again.Nodes, again.Members)
 	}
 
 	nodes[1].Stop()
@@ -429,29 +435,106 @@ func TestCoreObserverRealCluster(t *testing.T) {
 	}
 }
 
-// formedOfTwo is two fakes that answer as the online members of one cluster.
-func formedOfTwo(t *testing.T) []*fake.Node {
+// formed is n fakes that answer as the online members of one cluster, node-1 its leader.
+func formed(t *testing.T, n int) []*fake.Node {
 	t.Helper()
 
-	nodes := fake.NewCluster(t, 2)
-	members := []api.ClusterMember{
-		member("node-1", nodes[0], "Online", "Fully operational", "database-leader"),
-		member("node-2", nodes[1], "Online", "Fully operational", "database"),
+	nodes := fake.NewCluster(t, n)
+	members := make([]api.ClusterMember, n)
+
+	for i, node := range nodes {
+		members[i] = member(fmt.Sprintf("node-%d", i+1), node, "Online", "Fully operational", "database")
 	}
 
-	for i, n := range nodes {
-		s := server(fmt.Sprintf("node-%d", i+1), true, n.Addr())
-		s.Environment.CertificateFingerprint = fingerprint(t, n.Certificate())
+	members[0].Roles = []string{"database-leader"}
 
-		n.Handle("/1.0", s)
-		n.Handle("/1.0/cluster/members", members)
+	for i, node := range nodes {
+		s := server(fmt.Sprintf("node-%d", i+1), true, node.Addr())
+		s.Environment.CertificateFingerprint = fingerprint(t, node.Certificate())
+
+		node.Handle("/1.0", s)
+		node.Handle("/1.0/cluster/members", members)
 	}
 
 	return nodes
 }
 
+func TestObserveDoesntWaitOnACandidateThatHangs(t *testing.T) {
+	shorten(t, 10*time.Second)
+
+	nodes := formed(t, 2)
+
+	remote := realTarget(t, nodes[0])
+	remote.Entries = append([]string{"https://" + fake.Stalled(t)}, remote.Entries...)
+
+	env := envTarget(t, nodes)
+	env.Addresses["node-1"] = fake.Stalled(t)
+
+	cases := []struct {
+		name   string
+		target *module.Target
+		member string
+		node   *fake.Node
+	}{
+		{"a real cluster", remote, "node-1", nodes[0]},
+		{"an environment", env, "node-2", nodes[1]},
+	}
+
+	for _, tc := range cases {
+		start := time.Now()
+
+		c, err := module.Observe(t.Context(), tc.target, nil)
+		took := time.Since(start)
+
+		if err != nil {
+			t.Fatalf("%s: Observe: %v", tc.name, err)
+		}
+
+		_, ok := c.Members[tc.member]
+		if took > 2*time.Second || c.Server == nil || c.Server.Address != tc.node.Addr() || !ok {
+			t.Fatalf("%s: with the first candidate stalled Observe took %s, the server is %+v and the members %v, want %s at %s within 2 s", tc.name, took, c.Server, c.Members, tc.member, tc.node.Addr())
+		}
+	}
+}
+
+func TestObserveFromAnyMember(t *testing.T) {
+	nodes := formed(t, 3)
+
+	c, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	answered := slices.ContainsFunc(nodes, func(n *fake.Node) bool { return c.Server != nil && c.Server.Address == n.Addr() })
+	if !answered || !slices.Equal(slices.Sorted(maps.Keys(c.Members)), []string{"node-1", "node-2", "node-3"}) {
+		t.Fatalf("the server is %+v and the members %v, want one of the three members and all three", c.Server, c.Members)
+	}
+}
+
+func TestObserveStandaloneByOrder(t *testing.T) {
+	nodes := fake.NewCluster(t, 2)
+
+	// The first entry answers last.
+	nodes[0].HandleFunc("/1.0", func(*http.Request) (int, any) {
+		time.Sleep(100 * time.Millisecond)
+
+		return http.StatusOK, server("first", false, "")
+	})
+	nodes[1].Handle("/1.0", server("second", false, ""))
+
+	c, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	want := map[string]model.Node{"first": {Address: nodes[0].Addr()}}
+	if !reflect.DeepEqual(c.Nodes, want) || c.Server != nil {
+		t.Fatalf("the core is nodes %v and server %v, want the one node first at %s", c.Nodes, c.Server, nodes[0].Addr())
+	}
+}
+
 func TestObserveARealClusterThatWentDown(t *testing.T) {
-	nodes := formedOfTwo(t)
+	nodes := formed(t, 2)
 	target := realTarget(t, nodes...)
 
 	c, err := module.Observe(t.Context(), target, nil)
@@ -499,7 +582,7 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 }
 
 func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
-	nodes := formedOfTwo(t)
+	nodes := formed(t, 2)
 	target := realTarget(t, nodes...)
 
 	earlier, err := module.Observe(t.Context(), target, nil)
@@ -565,8 +648,8 @@ func TestCoreObserverMixed(t *testing.T) {
 		t.Fatalf("Observe: %v", err)
 	}
 
-	if c.Server == nil || c.Server.Config["cluster.https_address"] != nodes[1].Addr() || !slices.Contains(nodes[1].Requests(), membersRequest) {
-		t.Fatalf("Server = %+v, want node-2's", c.Server)
+	if c.Server == nil || !slices.Contains([]string{nodes[1].Addr(), nodes[2].Addr()}, c.Server.Config["cluster.https_address"]) || !askedForMembers(nodes[1:]...) {
+		t.Fatalf("Server = %+v, want node-2's or node-3's", c.Server)
 	}
 
 	_, ok := c.Members["node-1"]
@@ -611,14 +694,24 @@ func TestObserveOnlyReads(t *testing.T) {
 		seen = append(seen, n.Requests()...)
 	}
 
-	for _, r := range seen {
-		if !strings.HasPrefix(r, "GET ") {
-			t.Fatalf("the fakes saw %v, want only GET requests", seen)
-		}
+	mu.Lock()
+	logged := slices.Clone(log)
+	mu.Unlock()
+
+	if len(seen) == 0 || slices.ContainsFunc(logged, func(r string) bool { return !strings.HasPrefix(r, "GET ") }) {
+		t.Fatalf("the request log holds %v and the fakes saw %v, want only GET requests", logged, seen)
 	}
 
-	if len(seen) == 0 || !slices.Equal(log, seen) {
-		t.Fatalf("the request log holds %v and the fakes saw %v, want every request in the log", log, seen)
+	// A request is logged before a fake sees it, and one the first member's answer cancelled may never reach it.
+	unseen := slices.Clone(logged)
+
+	for _, r := range seen {
+		i := slices.Index(unseen, r)
+		if i < 0 {
+			t.Fatalf("the request log holds %v and the fakes saw %v, want every request in the log", logged, seen)
+		}
+
+		unseen = slices.Delete(unseen, i, i+1)
 	}
 }
 
