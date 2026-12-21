@@ -114,12 +114,12 @@ func TestInstallNewestStable(t *testing.T) {
 		func() error { return m.Stop(ctx, 120*time.Second) },
 		func() error { return m.Snapshot("installed") },
 		func() error { return m.Start(ctx) },
-		func() error { return install.Ready(ctx, e, "node-1") },
+		func() error { return install.Ready(ctx, e, "node-1", nil) },
 		func() error { return m.Stop(ctx, 120*time.Second) },
 		func() error { return m.Restore("installed") },
 		func() error { return m.Start(ctx) },
 		// Without its TPM state the node couldn't unlock its disk and would never be ready.
-		func() error { return install.Ready(ctx, e, "node-1") },
+		func() error { return install.Ready(ctx, e, "node-1", nil) },
 	} {
 		err := step()
 		if err != nil {

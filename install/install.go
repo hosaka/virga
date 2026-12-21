@@ -55,6 +55,9 @@ type Options struct {
 
 	// Wrap is the run's request log, given the transport of each node's IncusOS API. nil leaves it alone.
 	Wrap func(http.RoundTripper) http.RoundTripper
+
+	// Nodes are the nodes to install, every node of the topology when nil.
+	Nodes []string
 }
 
 // Status is one read of a node's IncusOS API.
@@ -71,7 +74,7 @@ type Status struct {
 	FallbackActive  bool
 }
 
-// machine is what steps 3 and 4 need of a machine.
+// machine is what steps 3, 4 and 6 need of a machine.
 type machine interface {
 	Name() string
 	AgentReady() (bool, error)
@@ -80,7 +83,7 @@ type machine interface {
 	Exec(ctx context.Context, argv ...string) (string, error)
 }
 
-// Nodes installs the environment's release on every node of its topology, in parallel. One failure cancels the rest.
+// Nodes installs the environment's release on o.Nodes, every node of its topology when nil, in parallel. One failure cancels the rest.
 func Nodes(ctx context.Context, e *env.Env, o Options) error {
 	_, err := o.Store.Ensure(ctx, e.Release)
 	if err != nil {
@@ -102,9 +105,9 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 	log := &logger{w: o.Log}
 	g, gctx := errgroup.WithContext(ctx)
 
-	for _, n := range e.Topology.Nodes {
+	for _, node := range o.nodes(e) {
 		g.Go(func() error {
-			return installNode(gctx, e, n.Name, iso, mirror.URL(), log, o.Wrap)
+			return installNode(gctx, e, node, iso, mirror.URL(), log, o.Wrap)
 		})
 	}
 
@@ -118,6 +121,20 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// nodes are the nodes o installs.
+func (o Options) nodes(e *env.Env) []string {
+	if o.Nodes != nil {
+		return o.Nodes
+	}
+
+	nodes := make([]string, 0, len(e.Topology.Nodes))
+	for _, n := range e.Topology.Nodes {
+		nodes = append(nodes, n.Name)
+	}
+
+	return nodes
 }
 
 // importImage imports the release's install ISO into the environment once, shared by every node.
@@ -148,14 +165,15 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 	m := e.Machine(node)
 	seedVolume := "seed-" + node
 
-	log.step(node, 1, "restoring the empty snapshot")
+	log.step(node, 1, "restoring the empty snapshot of its system")
 
 	err := m.Stop(ctx, 0)
 	if err != nil {
 		return err
 	}
 
-	err = m.Restore(env.EmptySnapshot)
+	// The drives stay as they are: a layer's restore brought them back, and a reinstall keeps them.
+	err = m.RestoreSystem(env.EmptySnapshot)
 	if err != nil {
 		return err
 	}
@@ -200,9 +218,9 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 		return err
 	}
 
-	err = waitReady(ctx, e, node, a)
+	err = waitReady(ctx, m, a)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", node, err)
 	}
 
 	log.step(node, 7, "checking the applications against the pin")
@@ -309,18 +327,18 @@ func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {
 	return nil
 }
 
-// Ready waits until a node answers on its IncusOS API and reports system_is_ready, step 6 of an install.
-func Ready(ctx context.Context, e *env.Env, node string) error {
-	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, nil)
+// Ready waits until a node answers on its IncusOS API and reports system_is_ready, step 6 of an install, with each request through wrap when it isn't nil.
+func Ready(ctx context.Context, e *env.Env, node string, wrap func(http.RoundTripper) http.RoundTripper) error {
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, wrap)
 	if err != nil {
 		return err
 	}
 
-	return waitReady(ctx, e, node, a)
+	return waitReady(ctx, e.Machine(node), a)
 }
 
-// waitReady polls a until the node reports system_is_ready, and on the deadline names the last answer and the incus-osd journal.
-func waitReady(ctx context.Context, e *env.Env, node string, a *nodeAPI) error {
+// waitReady polls a until m's node reports system_is_ready, and on the deadline names the last answer and m's incus-osd journal.
+func waitReady(ctx context.Context, m machine, a *nodeAPI) error {
 	var last error
 
 	err := poll(ctx, readyInterval, readyDeadline, func(ctx context.Context) (bool, error) {
@@ -330,9 +348,9 @@ func waitReady(ctx context.Context, e *env.Env, node string, a *nodeAPI) error {
 		return ready, nil
 	})
 	if errors.Is(err, errDeadline) {
-		journal, _ := e.Machine(node).Exec(ctx, journalCommand...)
+		journal, _ := m.Exec(ctx, journalCommand...)
 
-		return fmt.Errorf("%s: not ready within %s, the last answer: %v. The incus-osd journal's last lines:\n%s", node, readyDeadline, last, lastLines(journal, 20))
+		return fmt.Errorf("not ready within %s, the last answer: %v. The incus-osd journal's last lines:\n%s", readyDeadline, last, lastLines(journal, 20))
 	}
 
 	return err

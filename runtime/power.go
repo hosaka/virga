@@ -141,7 +141,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		}
 	}
 
-	err = eachNode(nodes, func(node string) error { return install.Ready(ctx, e, node) })
+	err = eachNode(nodes, func(node string) error { return install.Ready(ctx, e, node, r.Transport) })
 	if err != nil {
 		return err
 	}

@@ -215,7 +215,7 @@ func (c *cliTest) paused(t *testing.T) {
 		t.Fatalf("unfreezing node-1: %v", err)
 	}
 
-	err = install.Ready(t.Context(), c.env, "node-1")
+	err = install.Ready(t.Context(), c.env, "node-1", nil)
 	if err != nil {
 		t.Fatalf("node-1 after its pause: %v", err)
 	}

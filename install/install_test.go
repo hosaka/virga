@@ -164,6 +164,21 @@ func TestWaitInstalledHonoursCancel(t *testing.T) {
 	}
 }
 
+func TestReadyNamesNoNode(t *testing.T) {
+	shortWaits(t)
+
+	readyDeadline = 50 * time.Millisecond
+	a, _ := testAPI(t, &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": false}},
+	}})
+	m := &fakeMachine{name: "node-1", journal: func(int) string { return "incus-osd is starting\n" }}
+
+	err := waitReady(context.Background(), m, a)
+	if err == nil || strings.Contains(err.Error(), "node-1") || !strings.Contains(err.Error(), "incus-osd is starting") {
+		t.Fatalf("waitReady = %v, want a timeout with the journal that doesn't name node-1", err)
+	}
+}
+
 func TestLastLines(t *testing.T) {
 	if lastLines("a\nb\nc\n", 2) != "b\nc" || lastLines("a", 5) != "a" {
 		t.Fatalf("lastLines = %q, %q", lastLines("a\nb\nc\n", 2), lastLines("a", 5))
