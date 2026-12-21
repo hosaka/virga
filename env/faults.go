@@ -2,6 +2,7 @@ package env
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -46,4 +47,60 @@ func lostValue(nodes []string) string {
 	value, _ := json.Marshal(slices.Compact(slices.Sorted(slices.Values(nodes))))
 
 	return string(value)
+}
+
+// keyContinue is where a test that waits on a person learns it may go on.
+const keyContinue = "user.virga.continue"
+
+// What user.virga.continue holds while a test waits on a person, and once it may go on.
+const (
+	waiting   = "waiting"
+	continued = "continued"
+)
+
+// ErrNotWaiting means no test waits on a person in the environment.
+var ErrNotWaiting = errors.New("no test waits on the environment")
+
+// Pause marks that a test waits on a person, user.virga.continue set to waiting.
+func (e *Env) Pause() error {
+	return e.Project.SetKeys(map[string]string{keyContinue: waiting})
+}
+
+// Continue lets the test that waits on a person go on, user.virga.continue set to continued, and refuses with ErrNotWaiting unless one waits.
+func (e *Env) Continue() error {
+	keys, err := e.Project.Keys()
+	if err != nil {
+		return err
+	}
+
+	value, err := continueFrom(keys[keyContinue])
+	if err != nil {
+		return &refusal{fmt.Sprintf("no test waits on environment %s. A test that leaves an operation to you prints its runbook, then says it waits for virga env continue", e.Name), err}
+	}
+
+	return e.Project.SetKeys(map[string]string{keyContinue: value})
+}
+
+// Continued reports whether virga env continue was run since Pause.
+func (e *Env) Continued() (bool, error) {
+	keys, err := e.Project.Keys()
+	if err != nil {
+		return false, err
+	}
+
+	return keys[keyContinue] == continued, nil
+}
+
+// Unpause removes user.virga.continue.
+func (e *Env) Unpause() error {
+	return e.Project.SetKeys(map[string]string{keyContinue: ""})
+}
+
+// continueFrom is what virga env continue sets user.virga.continue to, from what it holds.
+func continueFrom(value string) (string, error) {
+	if value != waiting {
+		return "", ErrNotWaiting
+	}
+
+	return continued, nil
 }
