@@ -504,7 +504,7 @@ A wait polls its check every 10 seconds until it holds or its deadline passes.
 
 - **It says why it's still waiting,** printing what the check reports whenever that changes, and nothing while it stays the same.
 - **A check can say that waiting won't help.** The wait then fails at once with the check's reason. A DRBD connection that went `StandAlone` never recovers by waiting.
-- **A wait can carry one remedy,** a step that runs once when the check's report hasn't changed for a stall period. If the report still doesn't change for as long again, the wait fails and prints the diagnosis, as a timeout does. A remedy that fails on an error the cluster answered, as a step does below, fails the wait at once. LINSTOR's sync wait re-attaches replicas that stopped resyncing.
+- **A wait can carry one remedy,** a step that runs when the check's report hasn't changed for a stall period, and says whether it found anything to fix. Only a remedy that did something leads to a stall failure: if the report still doesn't change for as long again, the wait fails and prints the diagnosis, as a timeout does. A remedy that found nothing to fix leaves the wait running to its deadline, and runs again after the next stall period without a change, since what the wait waits for may still be on its way. A remedy that fails on an error the cluster answered, as a step does below, fails the wait at once. LINSTOR's sync wait re-attaches replicas that stopped resyncing.
 - **On a timeout it prints a diagnosis:** what each member sees on its own, as section 7.4 describes.
 
 #### Order among members
@@ -622,7 +622,7 @@ One function computes the keys, whoever asks, so the CLI and a test run on the s
 - **A released binary** hashes nothing. It is one whose build info gives its main module a version that isn't `(devel)` and doesn't end in `+dirty`, and a hash for every dependency. Every layer takes the whole binary as its code: its main module at that version, each dependency with its hash, and the Go version.
 - **Any other binary can't tell what it was built from,** and says why: `go list` fails in its source, with go's error, its source is there and no go tool is on the path, it was built from a tree with changes that weren't committed, or it is a development build run outside its source.
 
-A binary that can't tell its code keys no layer. Every snapshot is stale and what changed is that reason alone. A restore needs `--reuse-stale`. A build or a prune is refused with exit code 2, and the error says to run it from its source tree.
+A binary that can't tell its code keys no layer. Every snapshot is stale and what changed is that reason alone. A restore needs `--reuse-stale`. A build or a prune is refused with exit code 2, and the error says to run it from its source tree. `virga env create` refuses before it makes sure of the pool, so nothing has changed.
 
 A named layer's key is a hash of its name and the key of the layer it was taken on, and its manifest holds that layer's release. The hash of the test package that made it joins the key with `c.Snapshot` in phase 5, because the steps that led to it are that package's code.
 
@@ -1131,7 +1131,7 @@ Starts the apps once every member is back on. On a real cluster the operator pow
 
 Its list is the one the last `poweroff` of this cluster kept, or with `--all-stopped` every stopped app with its `last_used_at`. It starts the entries that still count, as poweroff's first step counts them, and those whose instance is on a member that isn't `Online` yet, which Incus lists in `Error` without its config or `last_used_at`. Without a kept list it starts nothing, and a note says so and names `--all-stopped`. Another note names the stopped apps it leaves alone, marking those of the list that were started since the power-off.
 
-1. A wait until every member is `Online` and each pool was read on every member, so the cluster answers for each, 15 minutes. Its report leaves out what Incus says, a member's message with its heartbeat's age and why a pool read failed, so it stays the same while nothing changes. Its remedy, after 2 minutes without a change, restarts Incus through the IncusOS API, `POST /1.0/applications/incus/:restart`, on each member that isn't `Online` and whose last 50 lines of the `incus` journal show `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts. A report that still doesn't change for 2 minutes more fails the wait, section 5.6, and a resume waits again.
+1. A wait until every member is `Online` and each pool was read on every member, so the cluster answers for each, 15 minutes. Its report leaves out what Incus says, a member's message with its heartbeat's age and why a pool read failed, so it stays the same while nothing changes. Its remedy, after 2 minutes without a change, restarts Incus through the IncusOS API, `POST /1.0/applications/incus/:restart`, on each member that isn't `Online` and whose last 50 lines of the `incus` journal show `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts. When it restarted one, a report that still doesn't change for 2 minutes more fails the wait. When no member needs it the wait runs on to its 15 minutes, and the remedy looks again after the next 2 minutes without a change, section 5.6. On a real cluster the operator switches the machines on by hand, so a member can stay down for minutes, still booting or not yet switched on, and no remedy helps a member that isn't up. On the real cluster's power-on of 2026-10-24, Incus's startup also hung on two members for about 10 minutes until systemd restarted it. That rule comes with phase 7, section 14. Until then the wait fails once a report has stayed the same for 4 minutes, and a resume waits again.
 2. A wait until every infrastructure instance is running, 10 minutes. An instance a module names that isn't in the cluster fails it.
 3. The hooks' entries once the infrastructure is running. linstor's hook needs its controller and ovn's its centrals, which are infrastructure, so infrastructure can't depend on anything a hook waits for.
 4. Start the apps, one `boot.autostart.priority` at a time from the highest, all of a priority at once, an entry of a member that wasn't `Online` by the priority it kept. A step picks its apps once, when it begins, from what each instance says then, and names each other one that doesn't run: gone, started since the power-off, or in another state. It doesn't pick again on a retry, since Incus sets `last_used_at` partway through a start. A start that fails is tried again every 10 seconds within 10 minutes, because storage and networks come up at their own pace. The step reaches the cluster at any member, the `Online` ones first. It has no `Done`, so the record decides whether it ran, and one that runs again on resume picks again.
@@ -1139,7 +1139,7 @@ Its list is the one the last `poweroff` of this cluster kept, or with `--all-sto
 
 Postcondition: no entry it set out to start still counts. It can't tell an app that stopped right after its start from one that was left alone, since both are stopped with another `last_used_at`.
 
-The hooks are `PowerOffer.AppsStopped`, once the apps have stopped and before any member goes off, and `PowerOner.InfrastructureRunning`, once the infrastructure runs and before any app starts. A module that implements `Infrastructure` takes part in poweron too, through the wait for its instances.
+The hooks are `PowerOffer.AppsStopped`, once the apps have stopped and before any member goes off, and `PowerOner.InfrastructureRunning`, once the infrastructure runs and before any app starts. A module that implements `Infrastructure` takes part in both: poweroff leaves its instances running and poweron waits for them. ovn has no power hook, yet poweroff leaves its centrals running, so both operations' help names it.
 
 `virga env stop` and `virga env start` run these two operations on a virtual cluster, section 5.8. The engine imports no module, so it defines an interface, `op.Power`, that gives it the two intents, and the cluster module implements it. Nodes that aren't clustered are stopped and started through the host. A layer's snapshot is taken with the members stopped, so every layer build from `clustered` up exercises both.
 
@@ -1640,7 +1640,7 @@ Phase 3 adds `TestBootstrap`, which creates the reference topology's environment
 
 Phase 4 adds `TestLayers`, which takes the reference topology through its layers on the two newest stable releases, keyed from a copy of the repository that it edits. It creates the environment at `clustered` on the older release, stops, starts and restores it, starts it with `harness.Start`, makes it stale and reuses it, rebuilds it on the newer release and prunes, and takes, lists and deletes a named layer. It takes about 21 minutes, most of it the two builds of `installed` and `clustered`, and `just system` about 35.
 
-The system tests pass over the stable releases they list as not booting in an Incus VM on the development workstation, 202612182214 alone, section 15.2. A test that needs two releases takes the two newest of the others.
+The system tests pass over 202612182214, whose install ISO doesn't boot from a CD-ROM on any machine, lxc/incus-os#1588, section 15.2. A test that needs two releases takes the two newest of the others. The entry goes once upstream lists a stable release after 202612192303, which has the fix.
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
@@ -1667,7 +1667,7 @@ Phases 1 to 4 are built. Each roadmap phase updates this section when its proof 
 
 Everything else. Two things wait for the first real power-off and power-on:
 
-- **A real power-on whose machines come back minutes apart** fails its member wait as stalled once a member has stayed down for 4 minutes with no leader line in its journal, section 6.3. A resume waits again.
+- **A real power-on whose machines come back minutes apart** needs phase 7's fix, section 14: until then its member wait fails as stalled once a member has stayed down for 4 minutes with no leader line in its journal, section 6.3, and a resume waits again.
 - **A real power-off of a remote reached by name** needs phase 7's fix, section 14: a name that stops resolving counts as an answer, so the cluster isn't observed from the earlier model once it is off, section 5.5.
 
 ## 12. Limitations
@@ -1756,7 +1756,7 @@ Every step of `TestBootstrap` ran on release 202612192303, with Incus 7.8.
 - Editing a test rebuilds none of the declared layers. `TestLayers`' `tests` step, and `TestCodeIgnoresTests`.
 - Another release rebuilds everything from `installed` up. `TestLayers`' `release` step, and `TestKeyChangesWithEachInput`.
 - Three members power off one after the other with the database leader last, and power on with every member answering. `TestLayers`' `stop` and `start` steps, and in `cluster` `TestPowerOffPlan`, `TestPowerOnPlan`, `TestPowerHooks` and `TestPowerOnRecordedModels`. A virtual cluster has no app until the probe, so the stops and starts of apps and a resume's gates are proven on fakes: `TestStopTheApps`, `TestStartTheApps`, `TestStartPicksWhenItBegins`, `TestPowerOnStartsTheAppsOfAnOfflineMember` and `TestPowerOffGatesOnResume`. The member wait's remedy is reached and its pools are waited for, `TestPowerOnWaitStallsWhileTheHeartbeatAges` and `TestPowerOnWaitsForEveryMemberToAnswer`.
-- A binary run outside its source says so for every layer, and refuses to build. `TestLayers`' `unknown` step, and `TestUnknownCode`.
+- A binary run outside its source says so for every layer, and refuses to build, a new environment before its pool is checked. `TestLayers`' `unknown` step, and `TestUnknownCode`.
 - A named layer is taken, listed and deleted, and `empty` can't be deleted. `TestLayers`' `named` step.
 - A restore puts back what was kept and abandons the unfinished operation. `TestBootstrap`, whose `founder`, `join` and `settles` steps restore `installed`. A restore by key puts back the setup's topology, `TestLayers`' `restore` step.
 
@@ -1822,6 +1822,7 @@ Beside the scenario, a power-off stops the probe and the power-on starts it agai
 - **The wipe's request gets a timeout of a few minutes,** within the step's deadline. The wipe step has no `Done`, so the 30 s default fails it, and IncusOS wipes under the request's context, so a client that gives up can kill the wipe.
 - **A resume refuses a record whose model lacks one of the binary's modules,** section 5.6. A repository's own module first joins the binary here, and its part of the recorded model would be missing. The refusal, exit code 2, names the module and says to resume with the binary that made the record, or to abandon it.
 - **A cluster whose names stop resolving once it is off is observed from the earlier model,** section 5.5. A failed lookup of a remote's address counts as an answer now, so such a cluster fails its observation, and a real poweroff's last wait can't hold. It lands before the first real poweroff.
+- **A remedy that finds nothing to fix doesn't fail its wait,** section 5.6. A remedy says whether it did something, and only one that did leads to a stall failure. Otherwise the wait runs on to its deadline and tries the remedy again after the next stall period. Now every remedy counts, so poweron's member wait fails after 4 minutes while a member is still booting or not yet switched on, section 6.3. It lands before the first real power-on.
 - **The pool reads get a timeout of their own.** They share the instance list's 30 seconds now, so a slow list on a large real cluster leaves the pools unread and every poweron's member wait fails.
 
 A repository's own modules and builds first reach the layer keys here, and these fixes come with them:
@@ -1895,7 +1896,7 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | An application with no reload of its own, `incus-linstor`, starts its new version only at the next boot. | `common.Update` in `incus-osd/internal/applications/app_common.go` | linstor's wait for `StagedMatchesController` before a reboot, section 6.4. |
 | An Incus that has lost the database's quorum, or is shutting down, still serves the IncusOS API, so the last member of a power-off can be asked. Seen on Incus 7.7 and 7.8, section 14. | the shutdown check in `cmd/incusd/daemon.go`, which lets the `os` API through | The last member's power-off step fails with no route to the node, section 6.3. |
 | Incus sets an instance's `last_used_at` only when it starts it. | `recordLastState` in `internal/server/instance/drivers/driver_common.go` at 7.8.0 | A power-on leaves the apps of its list stopped as started since the power-off, section 6.3. Phase 5's power-off and power-on of the probe fail on it. |
-| A stable release boots in an Incus virtual machine. Release 202612182214 doesn't on the development workstation: it hangs after `IncusOS is starting...` and its agent never comes up. The system tests pass over it, section 10.2. | the release's install image | Install step 3 fails after 5 minutes without the agent, section 5.4. |
+| A stable release's install ISO boots from a CD-ROM. 202612182214's doesn't, on any machine, lxc/incus-os#1588: it stops after `IncusOS is starting...`, while its raw image attached as a disk boots. 202612192303 has the fix. The system tests pass over 202612182214, section 10.2, until upstream lists a stable release after 202612192303. | the release's install image | Install step 3 fails after 5 minutes without the agent, section 5.4. |
 
 ### 15.3 Where this departs from DESIGN.md
 
