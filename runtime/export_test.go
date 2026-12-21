@@ -87,3 +87,13 @@ func Recreating(empty layer.Manifest, stored []layer.Manifest) string {
 func AfterChange(err error) error {
 	return afterChange(err)
 }
+
+// SetPauseInterval sets how often a test that waits on a person reads whether it may go on, for the rest of the test.
+func SetPauseInterval(t *testing.T, d time.Duration) {
+	before := pauseInterval
+	pauseInterval = d
+
+	t.Cleanup(func() {
+		pauseInterval = before
+	})
+}

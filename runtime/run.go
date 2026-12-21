@@ -74,7 +74,7 @@ type Run struct {
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "operation", "diagnosis", "log", "env", "layer", or what Lines was given
+	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", or what Lines was given
 	Name    string    `json:"name,omitempty"`
 	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "left down", "started", "restored", "stale", "building", "built", "taken"
 	Message string    `json:"message,omitempty"`
@@ -253,7 +253,7 @@ func isNil(v reflect.Value) bool {
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.
 func (r *Run) Lines(kind string) io.Writer {
-	return &lineWriter{r: r, kind: kind}
+	return &lineWriter{line: func(text string) { r.event(Event{Kind: kind, Message: text}) }}
 }
 
 // Say prints text as it is, or in JSON an event of kind with text as its message.
@@ -262,16 +262,15 @@ func (r *Run) Say(kind, text string) {
 	r.print(Event{Kind: kind, Message: text}, text)
 }
 
-// lineWriter makes each line written to it an event.
+// lineWriter calls line with each line written to it, without its newline.
 type lineWriter struct {
-	r    *Run
-	kind string
+	line func(text string)
 
 	mu      sync.Mutex
 	partial []byte
 }
 
-// Write makes an event of each line p completes.
+// Write calls line with each line p completes.
 func (l *lineWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -284,8 +283,19 @@ func (l *lineWriter) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 
-		l.r.event(Event{Kind: l.kind, Message: string(line)})
+		l.line(string(line))
 		l.partial = rest
+	}
+}
+
+// flush calls line with what was written after the last newline, if anything was.
+func (l *lineWriter) flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.partial) > 0 {
+		l.line(string(l.partial))
+		l.partial = nil
 	}
 }
 
