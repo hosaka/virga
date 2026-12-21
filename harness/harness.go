@@ -228,7 +228,7 @@ func (c *Cluster) inflict(t testing.TB, name, node string, f func(ctx context.Co
 	c.run.Say("fault", fmt.Sprintf("fault %s %s: done", name, node))
 }
 
-// Probe starts a probe on node, with its marker written and synced.
+// Probe starts a probe on node, with its marker written and synced. A check of it that doesn't hold fails the test as the cluster's own calls do.
 func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
 	t.Helper()
 
@@ -240,7 +240,7 @@ func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
 		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
 	}
 
-	p, err := probe.Start(t.Context(), c.run.Target(), m, node)
+	p, err := probe.StartWithFail(t.Context(), c.run.Target(), m, node, c.failCall)
 	if err != nil {
 		c.fail(t, fmt.Errorf("starting a probe on %s: %w", node, err))
 	}
@@ -303,6 +303,16 @@ func (c *Cluster) fail(t testing.TB, err error) {
 	}
 
 	t.Fatalf("%v\nlog: %s", err, c.logPath())
+}
+
+// failCall is fail for a call the harness doesn't make itself, such as a probe's check, its lines going to t.
+func (c *Cluster) failCall(t testing.TB, err error) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	c.fail(t, err)
 }
 
 // diagnose prints the diagnosis of the last whole observation, else of one made now, else of the nodes the target knows. A run with no target has nothing to diagnose.
