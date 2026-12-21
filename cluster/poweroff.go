@@ -46,9 +46,10 @@ powered off through its own IncusOS API, one after the other with the database l
 	Examples: []string{"virga cluster poweroff", "virga cluster poweroff --dry-run"},
 	Plan:     planPowerOff,
 	TakesPart: func(m module.Module) bool {
-		_, ok := m.(PowerOffer)
+		_, powersOff := m.(PowerOffer)
+		_, names := m.(Infrastructure)
 
-		return ok
+		return powersOff || names
 	},
 })
 

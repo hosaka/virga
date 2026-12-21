@@ -104,4 +104,15 @@ func TestTakesPart(t *testing.T) {
 			t.Fatalf("%s takes part: hooked %t, incusos %t, want hooked alone", d.Name(), d.TakesPart(hooked.Module{Label: "a"}), d.TakesPart(incusos.Module{}))
 		}
 	}
+
+	for _, d := range []op.Definition{cluster.PowerOff, cluster.PowerOn} {
+		if !d.TakesPart(namer{}) {
+			t.Fatalf("%s takes no part with a module that only names infrastructure, want it to", d.Name())
+		}
+	}
 }
+
+// namer only names infrastructure, as ovn names its centrals.
+type namer struct{ incusos.Module }
+
+func (namer) Infrastructure(*model.Cluster) []cluster.Instance { return nil }
