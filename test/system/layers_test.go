@@ -5,6 +5,7 @@ package system
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,6 +292,19 @@ func (c *layersTest) unknown(t *testing.T) {
 	code, stdout, stderr = c.virga(t, "env", "rebuild", "clustered")
 	if code != 2 || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "--reuse-stale") {
 		t.Fatalf("env rebuild clustered outside the source = %d, %q, %q, want 2 naming the source tree and no flag", code, stdout, stderr)
+	}
+
+	// A pool that isn't there fails a create that gets as far as checking it.
+	other, missing := c.name+"u", c.name+"-missing"
+
+	code, stdout, stderr = c.virga(t, "env", "create", other, "--layer", "installed", "--pool", missing)
+	if code != 2 || !strings.Contains(stderr, "source tree") {
+		t.Fatalf("env create outside the source = %d, %q, %q, want 2 naming the source tree before the pool is checked", code, stdout, stderr)
+	}
+
+	_, _, err := raw(t).GetProject(env.ProjectName(other))
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		t.Fatalf("the refused env create left a project: %v", err)
 	}
 }
 
