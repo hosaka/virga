@@ -74,7 +74,7 @@ func TestLoseANode(t *testing.T) {
 	})
 }
 
-// plan loses node-1, removes it, rebuilds it and joins it again, with the cluster harness.Start gives.
+// plan loses node-1, removes it, rebuilds it and joins it again, with the cluster harness.Start gives, then keeps the cluster as a named layer.
 func (l *loseTest) plan(t *testing.T) {
 	l.c = harness.Start(t, l.setup, cluster.Clustered, nil)
 
@@ -87,6 +87,7 @@ func (l *loseTest) plan(t *testing.T) {
 		{"reinstall", l.reinstall},
 		{"rejoin", l.rejoin},
 		{"marker", l.marker},
+		{"named", l.named},
 	})
 }
 
@@ -216,6 +217,20 @@ func (l *loseTest) marker(t *testing.T) {
 	l.own.Check(t, probe.Gone)
 
 	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.own.Check(tb, probe.MarkerIntact) }), l.own.Instance)
+}
+
+// named takes the rejoined cluster as a named layer and starts from it, keyed by this binary's code both times.
+func (l *loseTest) named(t *testing.T) {
+	l.c.Snapshot(t, "rejoined")
+
+	c := harness.Start(t, l.setup, layer.Named("rejoined", cluster.Clustered), nil)
+
+	log := newestLog(t)
+	if !strings.Contains(log, "layer rejoined: restored") || strings.Contains(log, ": building") {
+		t.Fatal("the log of harness.Start has no line that rejoined is restored, or one that a layer is building")
+	}
+
+	c.Check(t, cluster.Healthy)
 }
 
 // command removes node-1 again with the removal bound to the test script.
