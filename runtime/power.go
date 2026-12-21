@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,7 +114,7 @@ func (r *Run) powerOff(ctx context.Context) error {
 	return err
 }
 
-// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, powers the cluster on, and waits until every node is ready. A power-on that refuses is a refusal only when every machine ran already.
+// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, powers the cluster on, and waits until every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	end := time.Now().Add(FormedDeadline)
 
@@ -122,7 +123,16 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		return err
 	}
 
-	nodes := nodesOf(e)
+	lost, err := e.Lost()
+	if err != nil {
+		return err
+	}
+
+	if len(lost) > 0 {
+		r.event(Event{Kind: envKind, Name: e.Name, Status: "left down", Message: "lost: " + strings.Join(lost, ", ") + ". virga env reinstall <node> " + e.Name + " rebuilds one"})
+	}
+
+	nodes := slices.DeleteFunc(nodesOf(e), func(node string) bool { return slices.Contains(lost, node) })
 	stopped := slices.DeleteFunc(slices.Clone(nodes), func(node string) bool { return slices.Contains(running, node) })
 
 	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start(ctx) })
