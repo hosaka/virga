@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -392,12 +393,17 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is the last start's error.
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
 func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
+	var said error
+
 	for {
 		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+		if plan.IsFinal(err) {
+			said = err
+		}
 
 		switch {
 		case err == nil || ctx.Err() != nil:
@@ -405,7 +411,7 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 		case runs(srv, e.Name):
 			return nil
 		case time.Until(end) < startRetry:
-			return fmt.Errorf("%s: %w", e.ref(), err)
+			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
 
 		select {

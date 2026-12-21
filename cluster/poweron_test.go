@@ -432,9 +432,10 @@ func TestStartTriesWithinItsDeadline(t *testing.T) {
 	cases := []struct {
 		firstFails time.Duration // after which a's first start ends in failure, 0 when it never ends either
 		within     time.Duration
+		says       string // what the error says of a
 	}{
-		{0, 400 * time.Millisecond},
-		{150 * time.Millisecond, 300 * time.Millisecond},
+		{0, 400 * time.Millisecond, "default/a"},
+		{150 * time.Millisecond, 300 * time.Millisecond, "default/a: storage not ready"},
 	}
 
 	for _, tc := range cases {
@@ -469,7 +470,7 @@ func TestStartTriesWithinItsDeadline(t *testing.T) {
 		began := time.Now()
 		err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
 
-		requireFails(t, err, "default/a")
+		requireFails(t, err, tc.says)
 
 		took := time.Since(began)
 		if took > tc.within {
