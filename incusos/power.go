@@ -14,6 +14,11 @@ func PowerOff(ctx context.Context, a *plan.Action, c *model.Cluster, node string
 	return post(ctx, a, c, node, "/1.0/system/:poweroff")
 }
 
+// RebootNode asks node's IncusOS to reboot the machine, POST /1.0/system/:reboot.
+func RebootNode(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
+	return post(ctx, a, c, node, "/1.0/system/:reboot")
+}
+
 // RestartIncus asks node's IncusOS to restart its Incus, POST /1.0/applications/incus/:restart.
 func RestartIncus(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
 	return post(ctx, a, c, node, "/1.0/applications/incus/:restart")

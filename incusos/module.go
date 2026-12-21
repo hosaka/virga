@@ -19,6 +19,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // virtualFallbackPort is the port a virtual node's fallback listener is fixed to at install.
@@ -34,6 +35,7 @@ var (
 	_ module.Module        = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ op.Owner             = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -231,6 +233,11 @@ func (Module) Checks() []model.NamedCheck {
 		{Name: "incusos.diagnosable", Check: Diagnosable},
 		{Name: "incusos.trusted", Check: Trusted},
 	}
+}
+
+// Operations are reboot.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Reboot}
 }
 
 // StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
