@@ -16,3 +16,6 @@ func ShortenReboot(t *testing.T, deadline time.Duration) {
 		rebootDeadline = saved
 	})
 }
+
+// Target is target, the release the update brings every member to.
+var Target = target

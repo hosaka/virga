@@ -91,7 +91,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 // evacuateStep evacuates member through the cluster's API, done once it is Evacuated.
 func evacuateStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
-		Name: "evacuate " + member,
+		Name: evacuateName(member),
 		Say:  fmt.Sprintf("evacuate %s through Incus, POST /1.0/cluster/members/%s/state with action evacuate, each instance moving or stopping as its cluster.evacuate says", member, member),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return memberState(ctx, a, c, member, "evacuate")
@@ -127,6 +127,11 @@ func restoreStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
+// evacuateName is the name of the step that evacuates member.
+func evacuateName(member string) string {
+	return "evacuate " + member
+}
+
 // rebootName is the name of the step that reboots member.
 func rebootName(member string) string {
 	return "reboot " + member
@@ -157,18 +162,13 @@ func answers(p *plan.Plan, member string) model.Check {
 
 // othersOnline holds when every member but member is Online.
 func othersOnline(member string) model.Check {
-	return func(c *model.Cluster) error {
-		var errs []error
-
-		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-			m := c.Members[name]
-			if name != member && m.Status != model.Online {
-				errs = append(errs, fmt.Errorf("%s is %s: %s", name, m.Status, m.Message))
-			}
+	return eachMember(func(c *model.Cluster, name string) error {
+		if name == member {
+			return nil
 		}
 
-		return join(errs...)
-	}
+		return online(c, name)
+	})
 }
 
 // noLinstor holds when no node that was read has the application incus-linstor.

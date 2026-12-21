@@ -195,7 +195,7 @@ func TestObserveInstalledNode(t *testing.T) {
 		Ready:        true,
 		Uptime:       300,
 		Booted:       got.Booted, // TestObserveBooted checks it
-		Update:       incusos.Update{Channel: "virga-pinned", CheckFrequency: "never"},
+		Update:       incusos.Updates{Channel: "virga-pinned", CheckFrequency: "never"},
 		Provider:     incusos.Provider{Name: "images", Config: map[string]string{"server_url": mirror.serverURL()}},
 		Applications: map[string]incusos.Application{"incus": {Version: release}},
 		Drives:       []incusos.Drive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}},

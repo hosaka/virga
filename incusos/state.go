@@ -48,7 +48,7 @@ type Node struct {
 	Ready        bool                   `json:"ready"`
 	Uptime       int64                  `json:"uptime"` // seconds
 	Booted       time.Time              `json:"booted"` // when it booted: the read's time less its uptime, to the second, UTC
-	Update       Update                 `json:"update"`
+	Update       Updates                `json:"update"`
 	Provider     Provider               `json:"provider"`
 	Applications map[string]Application `json:"applications"`
 	Drives       []Drive                `json:"drives"`
@@ -57,8 +57,8 @@ type Node struct {
 	Fallback     Fallback               `json:"fallback"`
 }
 
-// Update is the node's update policy and the state of its last check.
-type Update struct {
+// Updates is the node's update policy and the state of its last check.
+type Updates struct {
 	Channel        string    `json:"channel"`
 	CheckFrequency string    `json:"check_frequency"`
 	Status         string    `json:"status"`

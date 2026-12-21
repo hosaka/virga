@@ -1,0 +1,413 @@
+package incusos_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+)
+
+// mirror is the server URL of the images provider the update tests offer a release from.
+const mirror = "http://10.171.0.1:41234/os"
+
+// checked is when the nodes of the update tests last began a check, as the plan's model has it.
+var checked = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+
+// offered is c with every node on the images provider at mirror on stable, and the model that one offer of release.
+func offered(c *model.Cluster, release string) *model.Cluster {
+	s := incusos.From(c)
+
+	for name := range s.Nodes {
+		withNode(c, name, func(n *incusos.Node) {
+			n.Provider = incusos.Provider{Name: "images", Config: map[string]string{"server_url": mirror}}
+			n.Update.Channel = "stable"
+		})
+	}
+
+	s.Offers = []incusos.Offer{{ServerURL: mirror, Channel: "stable", Release: release}}
+
+	return c
+}
+
+// running is c with nodes running release and staging none, every node when none is named.
+func running(c *model.Cluster, release string, nodes ...string) *model.Cluster {
+	if len(nodes) == 0 {
+		nodes = threeNodes
+	}
+
+	for _, name := range nodes {
+		withNode(c, name, func(n *incusos.Node) { n.Release, n.NextRelease = release, "" })
+	}
+
+	return c
+}
+
+// updatable is the recorded model of three nodes that run A, with B offered.
+func updatable(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	return offered(running(recorded(t, "clustered.json"), "A"), "B")
+}
+
+// updatePlan is the plan of an update built from c, with the modules incusos, cluster and extra, after an earlier run began the steps began.
+func updatePlan(c *model.Cluster, a incusos.UpdateArgs, began []string, extra ...module.Module) *plan.Plan {
+	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, extra...))
+	p.SetBegan(began)
+	incusos.Update.With(a).Plan(p, c)
+
+	return p
+}
+
+// waitOf is p's wait name.
+func waitOf(t *testing.T, p *plan.Plan, name string) *plan.Wait {
+	t.Helper()
+
+	for _, e := range p.Entries() {
+		if e.Wait != nil && e.Wait.Name == name {
+			return e.Wait
+		}
+	}
+
+	t.Fatalf("the plan has no wait %s, it has %q", name, entryKinds(p))
+
+	return nil
+}
+
+// stepsNamed are the names of p's steps that start with prefix.
+func stepsNamed(p *plan.Plan, prefix string) []string {
+	var names []string
+
+	for _, e := range p.Entries() {
+		if e.Step != nil && strings.HasPrefix(e.Step.Name, prefix) {
+			names = append(names, e.Step.Name)
+		}
+	}
+
+	return names
+}
+
+// requireHolds fails the test unless err is nil.
+func requireHolds(t *testing.T, what string, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("%s: %v, want it to hold", what, err)
+	}
+}
+
+func TestTarget(t *testing.T) {
+	const (
+		stageOnly = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
+		pinned    = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
+	)
+
+	cases := []struct {
+		name    string
+		change  func(c *model.Cluster)
+		release string
+		unknown bool
+		has     []string
+		suffix  string
+	}{
+		{name: "all run A, offer B", change: func(*model.Cluster) {}, release: "B"},
+		{name: "all staged B, node-1 runs it, offer C", change: func(c *model.Cluster) {
+			offered(c, "C")
+			running(c, "B", "node-1")
+
+			for _, node := range []string{"node-2", "node-3"} {
+				withNode(c, node, func(n *incusos.Node) { n.NextRelease = "B" })
+			}
+		}, release: "B"},
+		{name: "all run B, offer B", change: func(c *model.Cluster) { running(c, "B") }, release: "B"},
+		{name: "a channel no release carries", change: func(c *model.Cluster) {
+			for _, node := range threeNodes {
+				withNode(c, node, func(n *incusos.Node) { n.Update.Channel = "virga-pinned" })
+			}
+
+			incusos.From(c).Offers = []incusos.Offer{{ServerURL: mirror, Channel: "virga-pinned"}}
+		}, has: []string{"no release carries", "virga-pinned", mirror}, suffix: pinned},
+		{name: "another provider", change: func(c *model.Cluster) {
+			for _, node := range threeNodes {
+				withNode(c, node, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+			}
+		}, unknown: true, has: []string{"provider operations-center doesn't say what it offers", stageOnly}, suffix: pinned},
+		{name: "a real cluster", change: func(c *model.Cluster) {
+			s := incusos.From(c)
+			s.Virtual, s.Offers = false, nil
+		}, unknown: true, has: []string{"isn't read on a real cluster", mirror}, suffix: stageOnly},
+		{name: "an index that couldn't be read", change: func(c *model.Cluster) {
+			incusos.From(c).Offers[0] = incusos.Offer{ServerURL: mirror, Channel: "stable", Unread: "connection refused"}
+		}, unknown: true, has: []string{"connection refused", mirror, stageOnly}, suffix: pinned},
+		{name: "two channels", change: func(c *model.Cluster) {
+			withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" })
+		}, has: []string{"node-1", "node-2", "daily"}},
+	}
+
+	for _, tc := range cases {
+		c := updatable(t)
+		tc.change(c)
+
+		release, unknown, err := incusos.Target(c)
+		if tc.release != "" {
+			if release != tc.release || unknown || err != nil {
+				t.Fatalf("%s: the target is %q, unknown %t, %v, want %s", tc.name, release, unknown, err, tc.release)
+			}
+
+			continue
+		}
+
+		if err == nil || unknown != tc.unknown || release != "" {
+			t.Fatalf("%s: the target is %q, unknown %t, %v, want an error, unknown %t", tc.name, release, unknown, err, tc.unknown)
+		}
+
+		for _, want := range tc.has {
+			requireFails(t, err, want)
+		}
+
+		if !strings.HasSuffix(err.Error(), tc.suffix) {
+			t.Fatalf("%s: the target's error is %q, want it to end with %q", tc.name, err, tc.suffix)
+		}
+	}
+}
+
+// rolled are the entries of one member's reboot.
+func rolled(member string) []string {
+	return []string{
+		"wait every member but " + member + " is online",
+		"step evacuate " + member,
+		"step reboot " + member,
+		"wait " + member + " is ready and back in the cluster",
+		"step restore " + member,
+	}
+}
+
+func TestUpdatePlan(t *testing.T) {
+	c := updatable(t)
+	p := updatePlan(c, incusos.UpdateArgs{}, nil)
+
+	requireNames(t, "gates", checkNames(p.Gates())[:6], []string{
+		"every member is online, answers on its IncusOS API and is ready",
+		"the members agree on provider and channel",
+		"no member is evacuated",
+		"the provider offers a release",
+		"the order among members holds",
+		"no node runs incus-linstor",
+	})
+	requireNames(t, "entries", entryKinds(p), slices.Concat([]string{
+		"step check node-1", "wait node-1 staged B",
+		"step check node-2", "wait node-2 staged B",
+		"step check node-3", "wait node-3 staged B",
+		"wait every member is online",
+	}, rolled("node-2"), rolled("node-3"), rolled("node-1")))
+
+	posts := checkNames(p.Posts())
+	for _, want := range []string{"every member runs B", "every member is online", "what ran on node-1 runs again", "what ran on node-2 runs again", "what ran on node-3 runs again"} {
+		if !slices.Contains(posts, want) {
+			t.Fatalf("the postconditions are %q, want %q among them", posts, want)
+		}
+	}
+
+	requireGatesHold(t, p, c)
+	requireHolds(t, "Validate", p.Validate())
+
+	say := stepOf(t, p, "check node-2").Say
+	if say != "check node-2 for updates with POST /1.0/system/update/:check on its IncusOS API, which updates its applications at once and stages the OS" {
+		t.Fatalf("the step check node-2 says %q", say)
+	}
+
+	if waitOf(t, p, "node-2 staged B").Deadline != 30*time.Minute {
+		t.Fatalf("the wait node-2 staged B has the deadline %s, want 30m", waitOf(t, p, "node-2 staged B").Deadline)
+	}
+
+	if !slices.ContainsFunc(p.Notes(), func(note string) bool { return strings.Contains(note, "Blocked until the last one is staged") }) {
+		t.Fatalf("the notes are %q, want the one on the members a stage blocks", p.Notes())
+	}
+}
+
+func TestUpdateStageOnly(t *testing.T) {
+	p := updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil)
+
+	entries := entryKinds(p)
+	if entries[len(entries)-1] != "wait every member is online" {
+		t.Fatalf("the entries are %q, want them to end with the wait that every member is online", entries)
+	}
+
+	for _, prefix := range []string{"evacuate", "reboot", "restore"} {
+		if len(stepsNamed(p, prefix)) > 0 {
+			t.Fatalf("the entries are %q, want no step named %s", entries, prefix)
+		}
+	}
+
+	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"every member staged B", "every member is online"})
+
+	onReal := updatable(t)
+	s := incusos.From(onReal)
+	s.Virtual, s.Offers = false, nil
+
+	p = updatePlan(onReal, incusos.UpdateArgs{StageOnly: true}, nil)
+	requireNames(t, "entries with the target unknown", entryKinds(p), []string{
+		"step check node-1", "wait node-1 finished its check",
+		"step check node-2", "wait node-2 finished its check",
+		"step check node-3", "wait node-3 finished its check",
+		"wait every member is online",
+	})
+	requireNames(t, "postconditions with the target unknown", checkNames(p.Posts()), []string{"the members staged one release", "every member is online"})
+	requireGatesHold(t, p, onReal)
+}
+
+func TestUpdateRollsOnlyWhatIsBehind(t *testing.T) {
+	c := updatable(t)
+	running(c, "B", "node-1")
+	withNode(c, "node-2", func(n *incusos.Node) { n.NextRelease = "B" })
+
+	p := updatePlan(c, incusos.UpdateArgs{}, nil)
+	requireNames(t, "checks", stepsNamed(p, "check "), []string{"check node-3"})
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-2", "reboot node-3"})
+
+	done := running(updatable(t), "B")
+	p = updatePlan(done, incusos.UpdateArgs{}, nil)
+
+	if len(p.Entries()) > 0 {
+		t.Fatalf("with every member on B the entries are %q, want none", entryKinds(p))
+	}
+
+	for _, post := range p.Posts() {
+		requireHolds(t, "the postcondition "+post.Name, post.Check(done))
+	}
+}
+
+// orderer constrains the order an update reboots the members in.
+type orderer struct {
+	incusos.Module
+
+	before []plan.Before
+}
+
+func (o orderer) MemberOrder(*model.Cluster) []plan.Before {
+	return o.before
+}
+
+func TestRollOrder(t *testing.T) {
+	c := updatable(t)
+	roles := map[string][]string{"node-1": {"database-leader"}, "node-2": {"database"}, "node-3": nil}
+
+	for name, r := range roles {
+		m := c.Members[name]
+		m.Roles = r
+		c.Members[name] = m
+	}
+
+	requireNames(t, "reboots", stepsNamed(updatePlan(c, incusos.UpdateArgs{}, nil), "reboot "), []string{"reboot node-3", "reboot node-2", "reboot node-1"})
+
+	c = updatable(t)
+	for name, r := range map[string][]string{"node-1": {"database"}, "node-2": {"database-leader", "database"}, "node-3": {"database"}} {
+		m := c.Members[name]
+		m.Roles = r
+		c.Members[name] = m
+	}
+
+	requireNames(t, "reboots", stepsNamed(updatePlan(c, incusos.UpdateArgs{}, nil), "reboot "), []string{"reboot node-1", "reboot node-3", "reboot node-2"})
+
+	c = updatable(t)
+	first := orderer{before: []plan.Before{{First: "node-1", Then: "node-2", Why: "node-1 runs the controller"}, {First: "node-9", Then: "node-3", Why: "gone"}}}
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, first)
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-3", "reboot node-1", "reboot node-2"})
+	requireGatesHold(t, p, c)
+
+	loop := orderer{before: []plan.Before{{First: "node-2", Then: "node-1", Why: "x"}}}
+	p = updatePlan(c, incusos.UpdateArgs{}, nil, first, loop)
+	requireFails(t, gateOf(t, p, "the order among members holds")(c), "node-1 before node-2 (node-1 runs the controller), node-2 before node-1 (x)")
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-2", "reboot node-3", "reboot node-1"})
+}
+
+func TestUpdateGates(t *testing.T) {
+	const first = "every member is online, answers on its IncusOS API and is ready"
+
+	offline := withStatus(updatable(t), "node-2", model.Offline)
+	requireFails(t, gateOf(t, updatePlan(offline, incusos.UpdateArgs{}, nil), first)(offline), "node-2")
+
+	blocked := withStatus(updatable(t), "node-2", model.Blocked)
+	requireFails(t, gateOf(t, updatePlan(blocked, incusos.UpdateArgs{}, nil), first)(blocked), "node-2 is Blocked")
+	requireHolds(t, "with a check begun, the first gate", gateOf(t, updatePlan(blocked, incusos.UpdateArgs{}, []string{"check node-1"}), first)(blocked))
+
+	withNode(blocked, "node-1", func(n *incusos.Node) { n.NextRelease = "B" })
+	requireHolds(t, "with node-1's B staged, the first gate", gateOf(t, updatePlan(blocked, incusos.UpdateArgs{}, nil), first)(blocked))
+
+	evacuated := withStatus(updatable(t), "node-2", model.Evacuated)
+	requireHolds(t, "with node-2 Evacuated, the first gate", gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), first)(evacuated))
+	requireFails(t, gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), "no member is evacuated")(evacuated), "virga incusos reboot node-2")
+	requireHolds(t, "with node-2's evacuation begun, no member is evacuated", gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, []string{"evacuate node-2"}), "no member is evacuated")(evacuated))
+
+	unknown := updatable(t)
+	withNode(unknown, "node-1", func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+	withNode(unknown, "node-2", func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+	withNode(unknown, "node-3", func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+
+	p := updatePlan(unknown, incusos.UpdateArgs{}, nil)
+	requireFails(t, gateOf(t, p, "the provider offers a release")(unknown), "provider operations-center doesn't say what it offers")
+
+	if len(p.Entries()) > 0 {
+		t.Fatalf("with the target unknown the entries are %q, want none", entryKinds(p))
+	}
+
+	requireHolds(t, "with --stage-only, the provider offers a release", gateOf(t, updatePlan(unknown, incusos.UpdateArgs{StageOnly: true}, nil), "the provider offers a release")(unknown))
+
+	linstor := withNode(updatable(t), "node-1", func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} })
+	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+		requireFails(t, gateOf(t, updatePlan(linstor, a, nil), "no node runs incus-linstor")(linstor), "node-1 runs incus-linstor")
+	}
+}
+
+// lastChecked is c with node's last check begun at when, its status status.
+func lastChecked(c *model.Cluster, node string, when time.Time, status string) *model.Cluster {
+	return withNode(c, node, func(n *incusos.Node) { n.Update.LastCheck, n.Update.Status = when, status })
+}
+
+func TestCheckStepDone(t *testing.T) {
+	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
+	done := stepOf(t, updatePlan(planned, incusos.UpdateArgs{}, nil), "check node-1").Done
+	later := checked.Add(time.Minute)
+
+	requireHolds(t, "with B staged, the check's Done", done(withNode(lastChecked(updatable(t), "node-1", checked, "OS update check completed"), "node-1", func(n *incusos.Node) { n.NextRelease = "B" })))
+	requireFails(t, done(lastChecked(updatable(t), "node-1", checked, "OS update check completed")), "node-1")
+	requireHolds(t, "with a check begun since, the check's Done", done(lastChecked(updatable(t), "node-1", later, "Checking for OS updates")))
+	requireFails(t, done(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates")), "Failed to check for OS updates")
+	requireHolds(t, "with an application's reload failed since, the check's Done", done(lastChecked(updatable(t), "node-1", later, "Failed to reload application 'incus'")))
+}
+
+func TestStageWaitGivesUpWhenTheCheckStagedNothing(t *testing.T) {
+	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
+	check := waitOf(t, updatePlan(planned, incusos.UpdateArgs{}, nil), "node-1 staged B").Check
+	later := checked.Add(time.Minute)
+
+	err := check(lastChecked(updatable(t), "node-1", later, "OS update check completed"))
+	if !errors.Is(err, model.ErrWontRecover) {
+		t.Fatalf("a check that finished with nothing staged: %v, want it to give up", err)
+	}
+
+	requireFails(t, err, "node-1 finished its check and staged A, not B")
+
+	err = check(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates"))
+	if !errors.Is(err, model.ErrWontRecover) {
+		t.Fatalf("a check that failed: %v, want it to give up", err)
+	}
+
+	requireFails(t, err, "Failed to check for OS updates")
+
+	for _, status := range []string{"Checking for application updates", "Failed to reload application 'incus'", "Failed to check for update for application 'incus'"} {
+		err = check(lastChecked(updatable(t), "node-1", later, status))
+		if err == nil || errors.Is(err, model.ErrWontRecover) {
+			t.Fatalf("a check under way, %q: %v, want an error that waiting may fix", status, err)
+		}
+	}
+
+	staged := withNode(lastChecked(updatable(t), "node-1", later, "IncusOS has been updated to version B"), "node-1", func(n *incusos.Node) { n.NextRelease = "B" })
+	requireHolds(t, "with B staged, the wait", check(staged))
+}

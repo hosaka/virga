@@ -235,9 +235,9 @@ func (Module) Checks() []model.NamedCheck {
 	}
 }
 
-// Operations are reboot.
+// Operations are reboot and update.
 func (Module) Operations() []op.Definition {
-	return []op.Definition{Reboot}
+	return []op.Definition{Reboot, Update}
 }
 
 // StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
@@ -454,7 +454,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		Ready:       r.Environment.SystemIsReady,
 		Uptime:      r.Environment.Uptime,
 		Booted:      booted,
-		Update: Update{
+		Update: Updates{
 			Channel:        update.Config.Channel,
 			CheckFrequency: update.Config.CheckFrequency,
 			Status:         update.State.Status,
