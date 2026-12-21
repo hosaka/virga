@@ -23,7 +23,7 @@ import (
 // server is what a node answers on GET /1.0.
 func server(name string, clustered bool) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "storage"}
+	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "storage", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
 	s.Environment.ServerClustered = clustered
 	s.Environment.ServerName = name
@@ -72,11 +72,27 @@ func threeMembers(t *testing.T) []*fake.Node {
 		n.Handle("/1.0/cluster/members", members)
 		n.Handle("/1.0/certificates", certificates)
 		n.Handle("/1.0/instances", instances)
-		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
-		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
+		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
 	}
 
 	return nodes
+}
+
+// listPools makes node answer for each of pools, its list by URL or whole with recursion, and the pool itself.
+func listPools(node *fake.Node, pools ...api.StoragePool) {
+	var urls []string
+	for _, p := range pools {
+		urls = append(urls, "/1.0/storage-pools/"+p.Name)
+		node.Handle("/1.0/storage-pools/"+p.Name, p)
+	}
+
+	node.HandleFunc("/1.0/storage-pools", func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("recursion") == "1" {
+			return http.StatusOK, pools
+		}
+
+		return http.StatusOK, urls
+	})
 }
 
 // certificate is an entry of the trust store, with node's certificate as its PEM.
@@ -402,6 +418,66 @@ func TestObserveReadsLastUsed(t *testing.T) {
 	s := cluster.From(observe(t, envTarget(t, nodes)))
 	if len(s.Instances) != 1 || !s.Instances[0].LastUsed.Equal(lastUsed) {
 		t.Fatalf("the instances are %+v, want web last used at %s", s.Instances, lastUsed)
+	}
+}
+
+func TestReadPoolsAndDrivers(t *testing.T) {
+	node := fake.NewNode(t)
+	s := server("node-1", true)
+	s.Environment.StorageSupportedDrivers = []api.ServerStorageDriverInfo{{Name: "zfs"}, {Name: "linstor", Remote: true}}
+
+	root := map[string]string{"type": "disk", "path": "/", "pool": "local"}
+
+	node.Handle("/1.0", s)
+	node.Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", node, "Online", "Fully operational", "database-leader")})
+	node.Handle("/1.0/certificates", []api.Certificate{})
+	node.Handle("/1.0/instances", []api.Instance{
+		{Name: "a", Project: "default", Location: "node-1", ExpandedDevices: map[string]map[string]string{
+			"root": root,
+			"data": {"type": "disk", "path": "/data", "pool": "linstor", "source": "data"},
+			"eth0": {"type": "nic", "network": "incusbr0"},
+		}},
+		{Name: "b", Project: "default", Location: "node-1", ExpandedDevices: map[string]map[string]string{"root": root}},
+		{Name: "c", Project: "default", Location: "node-1"},
+	})
+	listPools(node, api.StoragePool{Name: "local", Driver: "zfs", Status: "Created"}, api.StoragePool{Name: "linstor", Driver: "linstor", Status: "Created"})
+	node.Handle("/1.0/storage-pools/local/volumes", []api.StorageVolume{
+		{Name: "backup", Type: "custom", Project: "default", Location: "node-1"},
+		{Name: "data", Type: "custom", Project: "default", Location: "node-2"},
+		{Name: "a", Type: "container", Project: "default", Location: "node-1"},
+	})
+
+	target := envTarget(t, []*fake.Node{node})
+	got := cluster.From(observe(t, target))
+
+	pools := map[string][]string{}
+	for _, i := range got.Instances {
+		pools[i.Name] = i.Pools
+	}
+
+	if !reflect.DeepEqual(pools, map[string][]string{"a": {"linstor", "local"}, "b": {"local"}, "c": nil}) || got.Unread != "" {
+		t.Fatalf("the instances' pools are %v, unread %q, want a on linstor and local, b on local and c on none", pools, got.Unread)
+	}
+
+	drivers := map[string]cluster.Driver{"local": {Name: "zfs"}, "linstor": {Name: "linstor", Remote: true}}
+	if !reflect.DeepEqual(got.Drivers, drivers) {
+		t.Fatalf("the drivers are %+v, want %+v", got.Drivers, drivers)
+	}
+
+	volumes := []cluster.Volume{{Pool: "local", Project: "default", Name: "backup", Member: "node-1"}, {Pool: "local", Project: "default", Name: "data", Member: "node-2"}}
+	if !reflect.DeepEqual(got.Volumes, volumes) || got.VolumesUnread != "" {
+		t.Fatalf("the volumes are %+v, unread %q, want %+v", got.Volumes, got.VolumesUnread, volumes)
+	}
+
+	if slices.ContainsFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET /1.0/storage-pools/linstor/volumes") }) {
+		t.Fatalf("the member saw %v, want the volumes of linstor, a remote pool, not asked for", node.Requests())
+	}
+
+	node.HandleFunc("/1.0/storage-pools/local/volumes", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+
+	got = cluster.From(observe(t, target))
+	if !strings.Contains(got.VolumesUnread, "local") || !strings.Contains(got.VolumesUnread, "boom") || got.Unread != "" || len(got.Instances) != 3 || len(got.Pools) != 2 {
+		t.Fatalf("with local's volumes failing the part is %+v, want the volumes unread naming local and the rest read", got)
 	}
 }
 

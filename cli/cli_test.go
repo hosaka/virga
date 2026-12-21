@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -104,9 +105,11 @@ func lab(t *testing.T) []*fake.Node {
 	members[0].Roles = []string{"database-leader"}
 	members[1].Roles = []string{"database"}
 
+	data := api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"}
+
 	for i, n := range nodes {
 		s := api.Server{}
-		s.APIExtensions = []string{"clustering", "instance_all_projects", "storage"}
+		s.APIExtensions = []string{"clustering", "instance_all_projects", "storage", "storage_volumes_all_projects"}
 		s.Auth = "trusted"
 		s.Config = map[string]string{"network.ovn.client_key": "PRIVATE-OVN"}
 		s.Environment.ServerClustered = true
@@ -118,8 +121,15 @@ func lab(t *testing.T) []*fake.Node {
 		n.Handle("/1.0/cluster/members", members)
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{{Name: "web", Project: "default", Type: "container", Location: "node-1", Status: "Running"}})
-		n.Handle("/1.0/storage-pools", []string{"/1.0/storage-pools/data"})
-		n.Handle("/1.0/storage-pools/data", api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"})
+		n.HandleFunc("/1.0/storage-pools", func(r *http.Request) (int, any) {
+			if r.URL.Query().Get("recursion") == "1" {
+				return http.StatusOK, []api.StoragePool{data}
+			}
+
+			return http.StatusOK, []string{"/1.0/storage-pools/data"}
+		})
+		n.Handle("/1.0/storage-pools/data", data)
+		n.Handle("/1.0/storage-pools/data/volumes", []api.StorageVolume{})
 
 		n.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "system_is_ready": true, "uptime": 300}})
 		n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "stable", CheckFrequency: "6h"}})

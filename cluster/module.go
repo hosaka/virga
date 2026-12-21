@@ -21,6 +21,9 @@ import (
 	"hosaka.cc/virga/op"
 )
 
+// customVolume is the type Incus gives a custom volume.
+const customVolume = "custom"
+
 // Module is the cluster module.
 type Module struct{}
 
@@ -44,7 +47,8 @@ func (Module) Reads() []string {
 
 // Observe reads every node and, once the cluster is formed, its lists, all in parallel and each within RequestTimeout, and what the module kept.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
-	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}}
+	s := emptyLists()
+	s.Nodes = map[string]Node{}
 
 	if len(kept) > 0 {
 		s.Kept = &Kept{}
@@ -78,7 +82,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			mu.Lock()
 			defer mu.Unlock()
 
-			s.Instances, s.Pools, s.Certificates, s.Unread = l.Instances, l.Pools, l.Certificates, l.Unread
+			s.Instances, s.Pools, s.Drivers, s.Certificates, s.Unread = l.Instances, l.Pools, l.Drivers, l.Certificates, l.Unread
+			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
 		})
 	}
 
@@ -90,7 +95,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		return nil, err
 	}
 
-	return s, nil
+	return &s, nil
 }
 
 // DecodePart reads the part from a recorded model, refusing a field it doesn't know.
@@ -271,20 +276,26 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	return Node{Answers: true, Clustered: srv.IsClustered()}
 }
 
-// observeLists reads the instances, each pool's status on each member and the certificates within RequestTimeout. When a list fails, all are empty and Unread says why.
+// observeLists reads the instances, each pool's status on each member and its driver, the custom volumes of the local pools and the certificates within RequestTimeout. When a list other than the volumes' fails, all are empty and Unread says why.
 func observeLists(ctx context.Context, t *module.Target, c *model.Cluster) State {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
 	l, err := readLists(ctx, t, c)
 	if err != nil {
-		return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}, Unread: reason(ctx, err)}
+		l = emptyLists()
+		l.Unread = reason(ctx, err)
 	}
 
 	return l
 }
 
-// readLists reads the instances of every project, the pools and the trust store, through the cluster's API.
+// emptyLists is a part whose lists are empty.
+func emptyLists() State {
+	return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Drivers: map[string]Driver{}, Volumes: []Volume{}, Certificates: []Certificate{}}
+}
+
+// readLists reads the instances of every project, the pools and their drivers, the custom volumes of the pools that aren't remote and the trust store, through the cluster's API.
 func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
@@ -296,7 +307,12 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 		return State{}, fmt.Errorf("the instances: %w", err)
 	}
 
-	names, err := srv.GetStoragePoolNames()
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return State{}, fmt.Errorf("the storage drivers: %w", err)
+	}
+
+	listed, err := srv.GetStoragePools()
 	if err != nil {
 		return State{}, fmt.Errorf("the storage pools: %w", err)
 	}
@@ -319,12 +335,77 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 			AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
 			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
 			LastUsed:            i.LastUsedAt,
+			Pools:               diskPools(i.ExpandedDevices),
 		})
 	}
 
-	pools := readPools(ctx, srv, names, slices.Sorted(maps.Keys(c.Members)))
+	drivers := driversOf(listed, server.Environment.StorageSupportedDrivers)
+	pools := readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members)))
+	volumes, unread := readVolumes(ctx, srv, drivers)
 
-	return State{Instances: instances, Pools: pools, Certificates: certificates}, nil
+	return State{Instances: instances, Pools: pools, Drivers: drivers, Volumes: volumes, VolumesUnread: unread, Certificates: certificates}, nil
+}
+
+// diskPools are the pools of the disk devices, by name and none twice.
+func diskPools(devices map[string]map[string]string) []string {
+	var pools []string
+
+	for _, d := range devices {
+		if d["type"] == "disk" && d["pool"] != "" {
+			pools = append(pools, d["pool"])
+		}
+	}
+
+	slices.Sort(pools)
+
+	return slices.Compact(pools)
+}
+
+// driversOf is each pool's driver, remote when the server's supported drivers say so.
+func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
+	remote := map[string]bool{}
+	for _, d := range supported {
+		remote[d.Name] = d.Remote
+	}
+
+	drivers := map[string]Driver{}
+	for _, p := range pools {
+		drivers[p.Name] = Driver{Name: p.Driver, Remote: remote[p.Driver]}
+	}
+
+	return drivers
+}
+
+// readVolumes are the custom volumes of each pool whose driver isn't remote, by pool, project and name, and why the lists that failed did.
+func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, string) {
+	volumes := []Volume{}
+
+	var unread []string
+
+	for _, pool := range slices.Sorted(maps.Keys(drivers)) {
+		if drivers[pool].Remote {
+			continue
+		}
+
+		listed, err := srv.GetStoragePoolVolumesAllProjects(pool)
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("pool %s: %s", pool, reason(ctx, err)))
+
+			continue
+		}
+
+		for _, v := range listed {
+			if v.Type == customVolume {
+				volumes = append(volumes, Volume{Pool: pool, Project: v.Project, Name: v.Name, Member: v.Location})
+			}
+		}
+	}
+
+	slices.SortFunc(volumes, func(a, b Volume) int {
+		return cmp.Or(strings.Compare(a.Pool, b.Pool), strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
+	})
+
+	return volumes, strings.Join(unread, ", ")
 }
 
 // readCertificates is the trust store by name, then fingerprint, without the certificates themselves.
