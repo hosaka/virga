@@ -148,3 +148,37 @@ func TestDriveRuleOnRecordedModels(t *testing.T) {
 		t.Fatalf("the notes are %q with node-2's drive free, want one naming node-2", notes)
 	}
 }
+
+func TestUpdateRollsWhatIsStaged(t *testing.T) {
+	c := recorded(t, "three-staged.json")
+	s := incusos.From(c)
+
+	// The mirror that offered the release is gone once the stage's test ends.
+	for i, o := range s.Offers {
+		s.Offers[i] = incusos.Offer{ServerURL: o.ServerURL, Channel: o.Channel, Unread: "connection refused"}
+	}
+
+	staged := s.Nodes["node-1"].NextRelease
+
+	release, unknown, err := incusos.Target(c)
+	if staged == "" || release != staged || unknown || err != nil {
+		t.Fatalf("the target on three-staged.json is %q, unknown %v, %v, want %q, which node-1 has staged", release, unknown, err, staged)
+	}
+
+	for _, node := range threeNodes {
+		if s.Nodes[node].NextRelease != staged || s.Nodes[node].Release == staged {
+			t.Fatalf("%s runs %s and has staged %s, want it to have staged %s", node, s.Nodes[node].Release, s.Nodes[node].NextRelease, staged)
+		}
+	}
+
+	p := updatePlan(c, incusos.UpdateArgs{}, nil)
+	requireGatesHold(t, p, c)
+
+	if len(stepsNamed(p, "check ")) > 0 {
+		t.Fatalf("the update's plan on three-staged.json checks %q, want no member checked", stepsNamed(p, "check "))
+	}
+
+	reboots := stepsNamed(p, "reboot ")
+	slices.Sort(reboots)
+	requireNames(t, "reboot steps", reboots, []string{"reboot node-1", "reboot node-2", "reboot node-3"})
+}
