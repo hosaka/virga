@@ -211,7 +211,7 @@ func checkNamed(known []layer.Layer, name string) error {
 	return nil
 }
 
-// checkNoneLost refuses a layer of the environment name while the nodes lost are any, since a layer doesn't keep which are.
+// checkNoneLost refuses a layer of environment name while any node is lost, since a layer doesn't keep which are.
 func checkNoneLost(name string, lost []string) error {
 	if len(lost) == 0 {
 		return nil
