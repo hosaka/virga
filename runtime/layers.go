@@ -285,7 +285,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return nil, err
 	}
 
-	version, settings, err := r.keyedHost(ctx, h, e, w)
+	version, settings, err := keyedHost(ctx, e, w)
 	if err != nil {
 		return e, err
 	}
@@ -313,6 +313,14 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		}
 
 		rt.stale = []string{codeErr.Error()}
+	}
+
+	// A new environment's pool, once nothing refused it.
+	if e == nil {
+		err = r.ensurePool(h, w.Settings.Pool)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if rt.recreate {
@@ -367,8 +375,8 @@ func (r *Run) openLocked(h *substrate.Host, name, command string) (*env.Env, err
 	return e, nil
 }
 
-// keyedHost is the release and the host settings the keys are made of: e's, the wanted release resolved over its own, or with no e a new environment's, whose pool it makes sure of.
-func (r *Run) keyedHost(ctx context.Context, h *substrate.Host, e *env.Env, w Want) (string, env.Settings, error) {
+// keyedHost is the release and the host settings the keys are made of: e's, the wanted release resolved over its own, or with no e a new environment's.
+func keyedHost(ctx context.Context, e *env.Env, w Want) (string, env.Settings, error) {
 	if e != nil {
 		if w.Release == "" {
 			return e.Release, e.Settings, nil
@@ -384,19 +392,24 @@ func (r *Run) keyedHost(ctx context.Context, h *substrate.Host, e *env.Env, w Wa
 		return "", env.Settings{}, err
 	}
 
-	pool, created, err := h.EnsurePool(w.Settings.Pool)
+	settings := w.Settings
+	settings.Pool = substrate.PoolName(w.Settings.Pool)
+
+	return version, settings, nil
+}
+
+// ensurePool makes sure of the pool a new environment gets, given as it was asked for.
+func (r *Run) ensurePool(h *substrate.Host, given string) error {
+	pool, created, err := h.EnsurePool(given)
 	if err != nil {
-		return "", env.Settings{}, err
+		return err
 	}
 
 	if created {
 		r.Say(envKind, "created the storage pool "+pool+", which every environment shares")
 	}
 
-	settings := w.Settings
-	settings.Pool = pool
-
-	return version, settings, nil
+	return nil
 }
 
 // recreate deletes old, when there is one, after saying why and giving up its unfinished operation, then creates the environment of s with empty's manifest.
