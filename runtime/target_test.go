@@ -193,6 +193,40 @@ func TestForRemoteKeepsInFiles(t *testing.T) {
 	}
 }
 
+func TestForRemoteNamesItsConfig(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := fake.ClientCertificate(t)
+	labCert, labKey := fake.ClientCertificate(t)
+
+	write(t, filepath.Join(dir, "client.crt"), cert)
+	write(t, filepath.Join(dir, "client.key"), key)
+	write(t, filepath.Join(dir, "clientcerts", "lab.crt"), labCert)
+	write(t, filepath.Join(dir, "clientcerts", "lab.key"), labKey)
+	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: https://10.0.0.1:8443\n  lab:\n    addr: https://10.0.0.2:8443\n  held:\n    addr: https://10.0.0.3:8443\n")
+
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	held := conf.Remotes["held"]
+	held.TLS = &cliconfig.RemoteTLS{Certificate: cert, Key: key}
+	conf.Remotes["held"] = held
+
+	for remote, want := range map[string]string{"home": filepath.Join(dir, "client.key"), "lab": filepath.Join(dir, "clientcerts", "lab.key"), "held": ""} {
+		target, err := runtime.ForRemote(conf, remote)
+		if err != nil {
+			t.Fatalf("ForRemote(%s): %v", remote, err)
+		}
+
+		if target.Config != filepath.Join(dir, "config.yml") || target.ClientKeyFile != want {
+			t.Fatalf("ForRemote(%s) has the configuration %s and the key file %q, want %s and %q", remote, target.Config, target.ClientKeyFile, filepath.Join(dir, "config.yml"), want)
+		}
+	}
+}
+
 func TestForEnv(t *testing.T) {
 	cert, key := fake.ClientCertificate(t)
 	e := &env.Env{
