@@ -28,7 +28,23 @@ const formedWait = "the nodes say whether they are a cluster"
 // envKind is the kind of the lines that stop and start an environment.
 const envKind = "env"
 
-// StopEnv powers the environment's cluster off when one is formed, then stops every machine that still runs through the host. With force it stops every machine at once and runs no operation.
+// ErrPowerOffRefused means the poweroff of a stop refused, so nothing changed. It comes with ErrRefused.
+var ErrPowerOffRefused = errors.New("the poweroff refused")
+
+// powerOffRefusal is the refusal of a stop's poweroff, with that refusal's text.
+type powerOffRefusal struct {
+	refusal error
+}
+
+func (p powerOffRefusal) Error() string {
+	return p.refusal.Error()
+}
+
+func (p powerOffRefusal) Unwrap() []error {
+	return []error{ErrPowerOffRefused, p.refusal}
+}
+
+// StopEnv powers the environment's cluster off when one is formed, then stops every machine that still runs through the host. A poweroff that refuses is ErrPowerOffRefused. With force it stops every machine at once and runs no operation.
 func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	running, err := e.Running()
 	if err != nil {
@@ -69,7 +85,7 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	return nil
 }
 
-// powerOff runs the power-off of the module that implements op.Power, when the cluster is formed.
+// powerOff runs the power-off of the module that implements op.Power, when the cluster is formed. Its refusal is ErrPowerOffRefused.
 func (r *Run) powerOff(ctx context.Context) error {
 	c, err := r.Observe(ctx)
 	if err != nil {
@@ -80,7 +96,12 @@ func (r *Run) powerOff(ctx context.Context) error {
 		return nil
 	}
 
-	return r.power(ctx, op.Power.PowerOff)
+	err = r.power(ctx, op.Power.PowerOff)
+	if errors.Is(err, ErrRefused) {
+		return powerOffRefusal{err}
+	}
+
+	return err
 }
 
 // StartEnv starts every machine that doesn't run, powers the cluster on when one is formed, and waits until every node is ready. A power-on that refuses is a refusal only when every machine ran already.

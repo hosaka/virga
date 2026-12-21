@@ -179,7 +179,7 @@ Exit codes:
 				return err
 			}
 
-			states, err := r.LayerStates(e, a.layersAt(r, ""))
+			states, err := runtime.LayerStates(e, a.modules, a.layersAt(r, ""))
 			if err != nil {
 				return err
 			}

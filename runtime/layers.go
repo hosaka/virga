@@ -13,6 +13,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -46,6 +47,7 @@ type Want struct {
 	Name       string
 	Settings   env.Settings // a new environment's host settings
 	Layer      string
+	New        bool   // create the environment, refused with env.ErrExists when one of its name is there
 	Rebuild    bool   // build Layer even when its key matches
 	ReuseStale bool   // restore the newest snapshot of Layer whatever its key
 	Command    string // the lock's holder
@@ -60,9 +62,9 @@ type route struct {
 	build    []layer.Manifest // the wanted manifests to build above it, lowest first
 }
 
-// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name.
-func (r *Run) LayerStates(e *env.Env, l Layers) ([]LayerState, error) {
-	j, err := r.judge(e, l)
+// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name. It starts no run.
+func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, error) {
+	j, err := judge(e, modules, l)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +98,7 @@ func (r *Run) LayerStates(e *env.Env, l Layers) ([]LayerState, error) {
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
 func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := r.judge(e, l)
+	j, err := judge(e, r.modules, l)
 	if err != nil {
 		return err
 	}
@@ -216,7 +218,7 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
 func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := r.judge(e, l)
+	j, err := judge(e, r.modules, l)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +273,7 @@ func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
 	return deleted, nil
 }
 
-// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
+// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none or New asks for it, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
 func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
 	top, ok := layer.Find(w.Known, w.Layer)
 	if !ok {
@@ -280,7 +282,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 	name := cmp.Or(w.Name, w.Topology.Name)
 
-	e, err := r.openLocked(h, name, w.Command)
+	e, err := r.existing(h, name, w)
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +352,15 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	return e, nil
+}
+
+// existing is the environment of name, locked for w's Command, nil when the host has none. With New it opens none, and refuses a name an environment has.
+func (r *Run) existing(h *substrate.Host, name string, w Want) (*env.Env, error) {
+	if w.New {
+		return nil, env.CheckFree(h, name)
+	}
+
+	return r.openLocked(h, name, w.Command)
 }
 
 // openLocked is the environment with its lock taken for command, saying whose dead lock it took over, and nil when the host has none.
@@ -750,8 +761,8 @@ type judgement struct {
 	unknown error                       // why the binary can't tell its code, nil when it can
 }
 
-// judge reads e's layers and the wanted keys of the layers the binary knows.
-func (r *Run) judge(e *env.Env, l Layers) (*judgement, error) {
+// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules.
+func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
 	stored, err := storedOf(e)
 	if err != nil {
 		return nil, err
@@ -776,7 +787,7 @@ func (r *Run) judge(e *env.Env, l Layers) (*judgement, error) {
 			continue
 		}
 
-		chain, err := layer.Wanted(k, data, r.modules, l.Code)
+		chain, err := layer.Wanted(k, data, modules, l.Code)
 
 		switch {
 		case errors.Is(err, layer.ErrUnknownCode):
