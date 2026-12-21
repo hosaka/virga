@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
@@ -20,6 +21,7 @@ type Module struct {
 	Log   *Log
 	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
 	Infra []cluster.Instance                             // what it names as infrastructure
+	Order func(c *model.Cluster) []plan.Before           // what it says of the order among members. nil: nothing.
 }
 
 var (
@@ -30,6 +32,9 @@ var (
 	_ cluster.PowerOffer     = Module{}
 	_ cluster.PowerOner      = Module{}
 	_ cluster.Infrastructure = Module{}
+	_ incusos.Updater        = Module{}
+	_ incusos.Orderer        = Module{}
+	_ incusos.Rebooter       = Module{}
 )
 
 // Name is its Label.
@@ -85,6 +90,35 @@ func (m Module) AppsStopped(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOffAr
 // InfrastructureRunning adds the moment infrastructure running.
 func (m Module) InfrastructureRunning(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOnArgs) {
 	m.moment(p, "infrastructure running")
+}
+
+// BeforeCheck adds the moment before check <member>.
+func (m Module) BeforeCheck(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs, member string) {
+	m.moment(p, "before check "+member)
+}
+
+// BeforeFirstReboot adds the moment before first reboot.
+func (m Module) BeforeFirstReboot(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
+	m.moment(p, "before first reboot")
+}
+
+// MemberOrder is what its Order says of c, nothing when it is nil.
+func (m Module) MemberOrder(c *model.Cluster) []plan.Before {
+	if m.Order == nil {
+		return nil
+	}
+
+	return m.Order(c)
+}
+
+// BeforeReboot adds the moment before reboot <member>.
+func (m Module) BeforeReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
+	m.moment(p, "before reboot "+a.Member)
+}
+
+// AfterReboot adds the moment after reboot <member>.
+func (m Module) AfterReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
+	m.moment(p, "after reboot "+a.Member)
 }
 
 // Infrastructure is its Infra.
