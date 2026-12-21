@@ -170,12 +170,12 @@ func keepFallbackAddresses(t *module.Target, nodes map[string]Node) {
 	}
 }
 
-// FallbackUntried reports whether node of a real cluster went unanswered by every route while no node read reports the port of its fallback listener, so its own listener couldn't be tried.
+// FallbackUntried reports whether node of a real cluster went unanswered by every route while neither its kept address nor a node read gives the port of its fallback listener, so its own listener couldn't be tried.
 func FallbackUntried(c *model.Cluster, node string) bool {
 	s := From(c)
 	n, ok := s.Nodes[node]
 
-	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && len(reportedPorts(s.Nodes)) == 0
+	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == "" && len(reportedPorts(s.Nodes)) == 0
 }
 
 // reportedPorts are the ports of the fallback listeners of the nodes read, in order and none twice.

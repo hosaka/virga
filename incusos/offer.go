@@ -24,7 +24,7 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 		}
 	}
 
-	transport := http.DefaultTransport
+	transport := direct()
 	if t.Wrap != nil {
 		transport = t.Wrap(transport)
 	}
@@ -52,6 +52,19 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 	}
 
 	return offers
+}
+
+// direct is the default transport without a proxy, since a virtual cluster's mirror is on the host's bridge.
+func direct() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Transport{}
+	}
+
+	transport := base.Clone()
+	transport.Proxy = nil
+
+	return transport
 }
 
 // readIndex reads the index of the images server at url within RequestTimeout.

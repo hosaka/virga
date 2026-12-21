@@ -627,7 +627,9 @@ func TestCheckStepDone(t *testing.T) {
 	requireFails(t, done(lastChecked(updatable(t), "node-1", checked, "OS update check completed")), "node-1")
 	requireHolds(t, "with a check begun since, the check's Done", done(lastChecked(updatable(t), "node-1", later, "Checking for OS updates")))
 	requireFails(t, done(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates")), "Failed to check for OS updates")
-	requireHolds(t, "with an application's reload failed since, the check's Done", done(lastChecked(updatable(t), "node-1", later, "Failed to reload application 'incus'")))
+	for _, status := range []string{"Failed to reload application 'incus'", "Failed to reload application", "Failed to load application", "Failed to start application"} {
+		requireHolds(t, "with "+status+" since, the check's Done", done(lastChecked(updatable(t), "node-1", later, status)))
+	}
 }
 
 func TestStageWaitGivesUpWhenTheCheckStagedNothing(t *testing.T) {
@@ -649,7 +651,14 @@ func TestStageWaitGivesUpWhenTheCheckStagedNothing(t *testing.T) {
 
 	requireFails(t, err, "Failed to check for OS updates")
 
-	for _, status := range []string{"Checking for application updates", "Failed to reload application 'incus'", "Failed to check for update for application 'incus'"} {
+	for _, status := range []string{
+		"Checking for application updates",
+		"Failed to reload application 'incus'",
+		"Failed to check for update for application 'incus'",
+		"Failed to reload application",
+		"Failed to load application",
+		"Failed to start application",
+	} {
 		err = check(lastChecked(updatable(t), "node-1", later, status))
 		if err == nil || errors.Is(err, model.ErrWontRecover) {
 			t.Fatalf("a check under way, %q: %v, want an error that waiting may fix", status, err)

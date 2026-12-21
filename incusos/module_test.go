@@ -471,6 +471,27 @@ func TestAnUnreadNodeKeepsItsFallbackAddress(t *testing.T) {
 	}
 }
 
+func TestFallbackUntried(t *testing.T) {
+	c := recorded(t, "clustered.json")
+	incusos.From(c).Virtual = false
+
+	for _, node := range threeNodes {
+		withNode(c, node, func(n *incusos.Node) { n.Fallback.Address = "" })
+	}
+
+	withNode(c, "node-1", func(n *incusos.Node) { n.Unread, n.Route = "connection refused", "" })
+
+	if !incusos.FallbackUntried(c, "node-1") {
+		t.Fatal("with no listener's port known node-1's listener was tried, want it untried")
+	}
+
+	withNode(c, "node-1", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
+
+	if incusos.FallbackUntried(c, "node-1") {
+		t.Fatal("with node-1's listener kept at :8445 from an earlier observation it went untried, want it tried")
+	}
+}
+
 func TestObserveTriesTheFallbackPortOthersReport(t *testing.T) {
 	// node1 is node-1 observed through target, its Incus address refusing connections and node-2 reporting its listener at listen.
 	node1 := func(target *module.Target, listen string) incusos.Node {

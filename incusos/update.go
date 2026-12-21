@@ -24,8 +24,8 @@ const (
 	checkStaged    = " has been updated to version "
 )
 
-// applicationFailures begin the statuses past which CheckApplications goes on to the OS, incus-osd's internal/update/update.go at f64ffc4.
-var applicationFailures = []string{"Failed to check for update for application '", "Failed to reload application '"}
+// applicationFailures begin the statuses past which CheckApplications goes on to the OS, its own and reloadApplication's, incus-osd's internal/update/update.go at f64ffc4.
+var applicationFailures = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application"}
 
 // stageOnlyHint ends why the provider doesn't tell what it offers.
 const stageOnlyHint = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
