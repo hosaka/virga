@@ -125,11 +125,16 @@ func (l *loseTest) answers(t *testing.T) {
 }
 
 func (l *loseTest) fails(t *testing.T) {
-	r := recording(t, func(tb testing.TB) { l.c.Check(tb, cluster.MemberIs("node-1", cluster.Offline)) })
+	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.c.Check(tb, cluster.MemberIs("node-1", cluster.Offline)) }), "node-1")
+}
+
+// requireDiagnosed checks that the call r recorded failed naming what and the run's log, after a diagnosis and the command that opens a shell.
+func (l *loseTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
+	t.Helper()
 
 	_, log, named := strings.Cut(r.failed, "\nlog: ")
-	if !named || !strings.Contains(r.failed, "node-1") {
-		t.Fatalf("the check failed with %q, want it to name node-1 and the run's log", r.failed)
+	if !named || !strings.Contains(r.failed, what) {
+		t.Fatalf("the call failed with %q, want it to name %s and the run's log", r.failed, what)
 	}
 
 	_, err := os.Stat(log)
@@ -141,7 +146,7 @@ func (l *loseTest) fails(t *testing.T) {
 	diagnosed := slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis of ") })
 
 	if !diagnosed || !hasLine(out, "virga env shell "+l.name+" opens a shell on its cluster") {
-		t.Fatalf("the failed check printed %q, want a diagnosis and the command that opens a shell", out)
+		t.Fatalf("the failed call printed %q, want a diagnosis and the command that opens a shell", out)
 	}
 }
 
@@ -209,6 +214,8 @@ func (l *loseTest) marker(t *testing.T) {
 
 	// On plain ZFS node-1's own data went with the wipe.
 	l.own.Check(t, probe.Gone)
+
+	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.own.Check(tb, probe.MarkerIntact) }), l.own.Instance)
 }
 
 // command removes node-1 again with the removal bound to the test script.
