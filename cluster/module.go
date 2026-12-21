@@ -299,7 +299,7 @@ func emptyLists() State {
 	return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Drivers: map[string]Driver{}, Volumes: []Volume{}, Certificates: []Certificate{}}
 }
 
-// readLists reads the instances of every project, the pools and their drivers, every pool's volumes and the trust store, through the cluster's API.
+// readLists reads the instances of every project, the pools and their drivers, the trust store and every pool's volumes, through the cluster's API.
 func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
@@ -327,6 +327,9 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 	}
 
 	drivers := driversOf(listed, server.Environment.StorageSupportedDrivers)
+
+	// Before the volumes, so slow volume lists can't spend the time the pools' gates need.
+	pools := readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members)))
 	volumes, owned, unread := readVolumes(ctx, srv, drivers)
 
 	instances := make([]Instance, 0, len(all))
@@ -345,8 +348,6 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 			Pools:               instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}]),
 		})
 	}
-
-	pools := readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members)))
 
 	return State{Instances: instances, Pools: pools, Drivers: drivers, Volumes: volumes, VolumesUnread: unread, Certificates: certificates}, nil
 }
