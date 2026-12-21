@@ -1,0 +1,171 @@
+package runtime_test
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/cliconfig"
+	incustls "github.com/lxc/incus/v7/shared/tls"
+
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
+)
+
+// loadClientConfig loads the configuration in dir as an incus run with ClientEnv(dir) does.
+func loadClientConfig(t *testing.T, dir string) *cliconfig.Config {
+	t.Helper()
+
+	t.Setenv("INCUS_GLOBAL_CONF", filepath.Join(dir, "global"))
+	t.Setenv("INCUS_REMOTE", "")
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	return conf
+}
+
+func TestClientConfigOfAnEnvironment(t *testing.T) {
+	node := fake.NewNode(t)
+	cert, key := fake.ClientCertificate(t)
+
+	s := api.Server{}
+	s.Auth = "trusted"
+	s.Environment.Certificate = node.Certificate()
+	node.Handle("/1.0", s)
+
+	target := &module.Target{Name: "lab", Addresses: map[string]string{"node-1": node.Addr()}, ClientCertificate: cert, ClientKey: key, Insecure: true}
+	c := model.New()
+	c.Server = &model.Server{Address: node.Addr()}
+
+	dir, remote, err := runtime.ClientConfig(t.Context(), target, c)
+	if err != nil {
+		t.Fatalf("ClientConfig: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	conf := loadClientConfig(t, dir)
+
+	if remote != "lab" || conf.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(conf.Remotes)), []string{"lab", "local"}) ||
+		!slices.Equal(conf.Remotes["lab"].Addrs, []string{node.URL()}) {
+		t.Fatalf("ClientConfig gave the remote %s and the configuration %+v, want lab at %s alone as its default, beside the static local", remote, conf, node.URL())
+	}
+
+	server, err := os.ReadFile(filepath.Join(dir, "servercerts", "lab.crt"))
+	if err != nil || string(server) != node.Certificate() {
+		t.Fatalf("servercerts/lab.crt = %q, %v, want the node's certificate", server, err)
+	}
+
+	info, err := os.Lstat(filepath.Join(dir, "client.key"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("client.key is %v, %v, want a file of mode 0600", info, err)
+	}
+
+	info, err = os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the configuration's directory is %v, %v, want mode 0700", info, err)
+	}
+
+	// The configuration reaches the node as incus does, with the environment's client certificate.
+	before := len(node.Requests())
+	_, err = conf.GetInstanceServer("lab")
+
+	fingerprint, _ := incustls.CertFingerprintStr(cert)
+	if err != nil || len(node.Requests()) == before || node.Peer() != fingerprint {
+		t.Fatalf("GetInstanceServer(lab) = %v, the node saw %v from %s, want it reached with the client certificate %s", err, node.Requests()[before:], node.Peer(), fingerprint)
+	}
+}
+
+func TestClientConfigOfARealCluster(t *testing.T) {
+	nodes := fake.NewCluster(t, 2)
+	cert, key := fake.ClientCertificate(t)
+
+	keyFile := filepath.Join(t.TempDir(), "client.key")
+	write(t, keyFile, key)
+
+	target := &module.Target{
+		Name:              "home",
+		Entries:           []string{nodes[1].URL(), nodes[0].URL()},
+		ClientCertificate: cert,
+		ClientKey:         key,
+		ClientKeyFile:     keyFile,
+		ServerCertificate: nodes[0].Certificate(),
+	}
+
+	dir, _, err := runtime.ClientConfig(t.Context(), target, model.New())
+	if err != nil {
+		t.Fatalf("ClientConfig: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	conf := loadClientConfig(t, dir)
+
+	if conf.DefaultRemote != "home" || !slices.Equal(conf.Remotes["home"].Addrs, target.Entries) {
+		t.Fatalf("the configuration is %+v, want home at %v as its default", conf, target.Entries)
+	}
+
+	server, err := os.ReadFile(filepath.Join(dir, "servercerts", "home.crt"))
+	if err != nil || string(server) != target.ServerCertificate {
+		t.Fatalf("servercerts/home.crt = %q, %v, want the pinned certificate", server, err)
+	}
+
+	seen := slices.Concat(nodes[0].Requests(), nodes[1].Requests())
+	if len(seen) != 0 {
+		t.Fatalf("the cluster saw %v, want nothing", seen)
+	}
+
+	link, err := os.Readlink(filepath.Join(dir, "client.key"))
+	if err != nil || link != keyFile {
+		t.Fatalf("client.key links to %q, %v, want %s", link, err, keyFile)
+	}
+
+	err = os.RemoveAll(dir)
+	if err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+
+	kept, err := os.ReadFile(keyFile)
+	if err != nil || string(kept) != key {
+		t.Fatalf("the remote's key after the directory went is %q, %v, want it as it was", kept, err)
+	}
+}
+
+func TestClientEnv(t *testing.T) {
+	t.Setenv("INCUS_REMOTE", "prod")
+	t.Setenv("INCUS_CONF", "/home/x")
+
+	dir := t.TempDir()
+	environ := runtime.ClientEnv(dir)
+
+	var incus []string
+
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "INCUS_") {
+			incus = append(incus, kv)
+		}
+	}
+
+	want := []string{"INCUS_CONF=" + dir, "INCUS_GLOBAL_CONF=" + filepath.Join(dir, "global")}
+	if !slices.Equal(slices.Sorted(slices.Values(incus)), want) || !slices.Contains(environ, "PATH="+os.Getenv("PATH")) {
+		t.Fatalf("ClientEnv(%s) has %v and PATH %v, want %v and the process's PATH", dir, incus, slices.Contains(environ, "PATH="+os.Getenv("PATH")), want)
+	}
+}
+
+func TestClientConfigRefusesALocalName(t *testing.T) {
+	target := &module.Target{Name: "local", Entries: []string{"https://10.0.0.1:8443"}}
+
+	dir, _, err := runtime.ClientConfig(t.Context(), target, model.New())
+	if err == nil || dir != "" || !strings.Contains(err.Error(), "local") {
+		t.Fatalf("ClientConfig of a cluster named local = %q, %v, want it refused", dir, err)
+	}
+}

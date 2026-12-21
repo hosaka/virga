@@ -1,0 +1,162 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/cliconfig"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// globalDir is the empty directory of a client configuration that INCUS_GLOBAL_CONF names, so no system-wide remote is merged in.
+const globalDir = "global"
+
+// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. The caller removes dir.
+func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
+	remote = t.Name
+
+	// The Incus client puts its own in place of a remote of such a name.
+	_, static := cliconfig.StaticRemotes[remote]
+	if static {
+		return "", "", fmt.Errorf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote)
+	}
+
+	addrs, server, err := endpoint(ctx, t, c)
+	if err != nil {
+		return "", "", err
+	}
+
+	dir, err = os.MkdirTemp("", "virga-incus-")
+	if err != nil {
+		return "", "", fmt.Errorf("the client configuration of %s: %w", t.Name, err)
+	}
+
+	err = writeClientConfig(dir, t, remote, addrs, server)
+	if err != nil {
+		return "", "", errors.Join(fmt.Errorf("the client configuration of %s: %w", t.Name, err), os.RemoveAll(dir))
+	}
+
+	return dir, remote, nil
+}
+
+// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
+func ClientEnv(dir string) []string {
+	environ := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+
+		return name == "INCUS_REMOTE" || name == "INCUS_CONF" || name == "INCUS_GLOBAL_CONF"
+	})
+
+	return append(environ, "INCUS_CONF="+dir, "INCUS_GLOBAL_CONF="+filepath.Join(dir, globalDir))
+}
+
+// endpoint is where a configuration reaches t's cluster and the certificate it pins, "" for the system's roots: a real cluster's entries, or the environment's server that answers.
+func endpoint(ctx context.Context, t *module.Target, c *model.Cluster) ([]string, string, error) {
+	if len(t.Entries) > 0 {
+		return t.Entries, t.ServerCertificate, nil
+	}
+
+	var urls []string
+
+	if c.Server != nil {
+		urls = []string{"https://" + c.Server.Address}
+	} else {
+		for _, node := range slices.Sorted(maps.Keys(t.Addresses)) {
+			urls = append(urls, "https://"+t.Addresses[node])
+		}
+	}
+
+	var reasons []error
+
+	for _, url := range urls {
+		server, err := serverCertificate(ctx, t, url)
+		if err == nil {
+			return []string{url}, cmp.Or(t.ServerCertificate, server), nil
+		}
+
+		reasons = append(reasons, fmt.Errorf("%s: %w", url, err))
+	}
+
+	return nil, "", fmt.Errorf("no node of %s answers: %w", t.Name, errors.Join(reasons...))
+}
+
+// serverCertificate is the certificate the server at url presents, its own or its cluster's, once its GET /1.0 answers within module.RequestTimeout.
+func serverCertificate(ctx context.Context, t *module.Target, url string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	srv, err := t.Incus(ctx, url)
+	if err != nil {
+		return "", err
+	}
+
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return "", err
+	}
+
+	if server.Environment.Certificate == "" {
+		return "", errors.New("it gives no certificate")
+	}
+
+	return server.Environment.Certificate, nil
+}
+
+// writeClientConfig writes the configuration of remote at addrs into dir, with t's client certificate and server pinned unless it's "".
+func writeClientConfig(dir string, t *module.Target, remote string, addrs []string, server string) error {
+	conf := cliconfig.NewConfig(dir, false)
+	conf.Remotes = map[string]cliconfig.Remote{remote: {Addrs: addrs, Protocol: "incus", AuthType: api.AuthenticationMethodTLS}}
+	conf.SetDefaultRemote(remote)
+
+	err := os.WriteFile(conf.ConfigPath("client.crt"), []byte(t.ClientCertificate), 0o600)
+	if err != nil {
+		return err
+	}
+
+	err = writeClientKey(conf.ConfigPath("client.key"), t)
+	if err != nil {
+		return err
+	}
+
+	if server != "" {
+		err = os.Mkdir(conf.ConfigPath("servercerts"), 0o700)
+		if err == nil {
+			err = os.WriteFile(conf.ServerCertPath(remote), []byte(server), 0o600)
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	err = os.Mkdir(conf.ConfigPath(globalDir), 0o700)
+	if err != nil {
+		return err
+	}
+
+	return conf.SaveConfig(conf.ConfigPath("config.yml"))
+}
+
+// writeClientKey links path to the file t's key was read from, so removing the configuration leaves the key, or writes the key there when it's in no file.
+func writeClientKey(path string, t *module.Target) error {
+	if t.ClientKeyFile == "" {
+		return os.WriteFile(path, []byte(t.ClientKey), 0o600)
+	}
+
+	file, err := filepath.Abs(t.ClientKeyFile)
+	if err != nil {
+		return err
+	}
+
+	return os.Symlink(file, path)
+}
