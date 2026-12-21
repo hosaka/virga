@@ -1,0 +1,398 @@
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/cliconfig"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+)
+
+// RemoveArgs are the arguments of virga cluster remove.
+type RemoveArgs struct {
+	Member string `arg:"member" help:"The member to remove"`
+}
+
+// Remover is a module that takes part in a removal.
+type Remover interface {
+	// RemoveMember adds what the module does once the member is out of the cluster.
+	RemoveMember(p *plan.Plan, c *model.Cluster, a RemoveArgs)
+}
+
+// Remove removes a member that is lost for good.
+var Remove = op.New(op.Spec[RemoveArgs]{
+	Name:    "remove",
+	Summary: "Remove a member that's lost for good",
+	Description: `Remove a member that is lost for good, by force since it can't take part. The member has
+to be Offline, or in a maintenance status it keeps once it dies. A member that still
+answers, on its Incus or on its IncusOS API by any route, isn't lost and is refused, and so
+is a removal that would leave the database without a majority. Incus deletes the member's
+instances and custom volumes from the cluster, and the data of those on its local pools
+with them, which the plan lists. On a real cluster the client's remote is repointed off
+the member's address.`,
+	Examples: []string{"virga cluster remove node-1", "virga cluster remove node-1 --dry-run"},
+	Plan:     planRemove,
+	TakesPart: func(m module.Module) bool {
+		_, ok := m.(Remover)
+
+		return ok
+	},
+})
+
+// planRemove removes a.Member by force through the members online, notes a fallback listener it couldn't try and what the removal deletes, and, on a real cluster, repoints the client's remote off it.
+func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
+	member := a.Member
+
+	p.Gate(member+" is lost", isLost(c, member))
+	p.Gate("the database keeps a majority without "+member, keepsMajority(member))
+
+	if incusos.FallbackUntried(c, member) {
+		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
+	}
+
+	notesDeleted(p, c, member)
+
+	p.Step(removeStep(c, member))
+
+	if !incusos.From(c).Virtual {
+		p.Step(repointStep(c, member))
+	}
+
+	for _, h := range plan.Hooks[Remover](p) {
+		h.RemoveMember(p, c, a)
+	}
+
+	p.Post(member+" isn't a member", removed(member))
+	p.Post("no trusted certificate is named "+member, noCertificateNamed(member))
+}
+
+// maintenance are the statuses Incus gives a member under maintenance before it looks at the heartbeat, so a member that dies in one keeps it.
+var maintenance = []model.MemberStatus{Evacuated, "Evacuating", "Restoring"}
+
+// isLost holds when member is a member of planned, and is either gone from the cluster, as a resume finds it, or Offline or under maintenance with nothing answering for it, at its address or on its IncusOS API by any route.
+func isLost(planned *model.Cluster, member string) model.Check {
+	_, wasMember := planned.Members[member]
+
+	return func(c *model.Cluster) error {
+		if !wasMember {
+			return fmt.Errorf("%s isn't a member of the cluster", member)
+		}
+
+		m, ok := c.Members[member]
+		if !ok {
+			return nil
+		}
+
+		n, probed := From(c).Nodes[member]
+		o, observed := incusos.From(c).Nodes[member]
+
+		switch {
+		case m.Status != Offline && !slices.Contains(maintenance, m.Status):
+			return fmt.Errorf("%s is %s, and a member that answers isn't lost", member, m.Status)
+		case !probed:
+			return fmt.Errorf("nothing probed %s's address, so it may still answer", member)
+		case n.Answers:
+			return fmt.Errorf("Incus answers at %s, so %s isn't lost", c.Nodes[member].Address, member)
+		case !observed:
+			return fmt.Errorf("IncusOS on %s wasn't observed, so it may still answer", member)
+		case o.Unread == "" || o.Route != "":
+			return fmt.Errorf("IncusOS on %s answers by route %s, so %s isn't lost. Its Incus may only need a restart", member, o.Route, member)
+		}
+
+		return nil
+	}
+}
+
+// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online.
+func keepsMajority(member string) model.Check {
+	return func(c *model.Cluster) error {
+		if c.Server == nil {
+			return module.ErrNoCluster
+		}
+
+		voters, online := 0, 0
+
+		for name, m := range c.Members {
+			if name == member || !votes(m) {
+				continue
+			}
+
+			voters++
+
+			if m.Status == Online {
+				online++
+			}
+		}
+
+		majority := voters/2 + 1
+		if online < majority {
+			return fmt.Errorf("without %s, %d of %d database voters left are online and a majority needs %d", member, online, voters, majority)
+		}
+
+		return nil
+	}
+}
+
+// votes reports whether m is a voter of the cluster's database.
+func votes(m model.Member) bool {
+	return slices.Contains(m.Roles, "database") || slices.Contains(m.Roles, "database-leader")
+}
+
+// removed holds when the cluster is formed and member isn't a member of it.
+func removed(member string) model.Check {
+	return func(c *model.Cluster) error {
+		_, ok := c.Members[member]
+
+		switch {
+		case c.Server == nil:
+			return module.ErrNoCluster
+		case ok:
+			return fmt.Errorf("%s is still a member", member)
+		}
+
+		return nil
+	}
+}
+
+// noCertificateNamed holds when the cluster's trust store, once read, has no certificate named name.
+func noCertificateNamed(name string) model.Check {
+	return func(c *model.Cluster) error {
+		s := From(c)
+
+		switch {
+		case c.Server == nil:
+			return module.ErrNoCluster
+		case s.Unread != "":
+			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
+		}
+
+		var named []string
+
+		for _, cert := range s.Certificates {
+			if cert.Name == name {
+				named = append(named, cert.Fingerprint)
+			}
+		}
+
+		if len(named) > 0 {
+			return fmt.Errorf("the trust store has the certificate %s named %s", strings.Join(named, ", "), name)
+		}
+
+		return nil
+	}
+}
+
+// notesDeleted notes from c what the forced removal of member deletes: its instances and custom volumes, and the data of those on its local pools.
+func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
+	s := From(c)
+	if s.Unread != "" {
+		p.Note("the cluster's instances weren't read, so what the forced removal deletes is unknown: " + s.Unread)
+
+		return
+	}
+
+	instances := slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return i.Member != member })
+	volumes := slices.DeleteFunc(slices.Clone(s.Volumes), func(v Volume) bool { return v.Member != member })
+
+	if len(instances) == 0 && len(volumes) == 0 {
+		p.Note(member + " has no instances and no custom volumes, so the forced removal deletes none")
+	} else {
+		p.Note(fmt.Sprintf("the forced removal deletes the instances and custom volumes on %s from the cluster, and the data of those on %s's local pools with them:", member, member))
+	}
+
+	for _, i := range instances {
+		p.Note(s.instanceNote(i))
+	}
+
+	for _, v := range volumes {
+		verb := "loses"
+		if s.remote(v.Pool) {
+			verb = "keeps"
+		}
+
+		p.Note(fmt.Sprintf("custom volume %s/%s %s its data on pool %s", v.Project, v.Name, verb, v.Pool))
+	}
+
+	if s.VolumesUnread != "" {
+		p.Note("the pools' volumes weren't all listed, so some instances' pools and some custom volumes the forced removal deletes may be missing here: " + s.VolumesUnread)
+	}
+}
+
+// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, and its volumes are kept on the remote ones.
+func (s *State) instanceNote(i Instance) string {
+	if len(i.Pools) == 0 {
+		return i.ref() + " has no volume"
+	}
+
+	remote := slices.DeleteFunc(slices.Clone(i.Pools), func(pool string) bool { return !s.remote(pool) })
+	local := slices.DeleteFunc(slices.Clone(i.Pools), s.remote)
+
+	var parts []string
+
+	if len(local) > 0 {
+		parts = append(parts, "loses its data on pool "+strings.Join(local, ", "))
+	}
+
+	if len(remote) > 0 {
+		parts = append(parts, "keeps its volumes on pool "+strings.Join(remote, ", "))
+	}
+
+	return i.ref() + " " + strings.Join(parts, ", and ")
+}
+
+// remote reports whether the volumes of pool live off the members. A pool without a driver is local.
+func (s *State) remote(pool string) bool {
+	return s.Drivers[pool].Remote
+}
+
+// removeStep deletes member from the cluster by force, through the first of c's members online that answers.
+func removeStep(c *model.Cluster, member string) plan.Step {
+	members := onlineMembers(c)
+
+	return plan.Step{
+		Name: "remove " + member,
+		Say:  fmt.Sprintf("remove %s from the cluster by force, DELETE /1.0/cluster/members/%s?force=1", member, member),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			srv, _, err := reach(ctx, a, members)
+			if err != nil {
+				return err
+			}
+
+			return answered(nil, srv.DeleteClusterMember(member, true))
+		},
+		Done: removed(member),
+	}
+}
+
+// repointStep drops member's address from the Incus client's remote of the cluster, pointing it at c's first member online when none is left.
+func repointStep(c *model.Cluster, member string) plan.Step {
+	address := "https://" + c.Nodes[member].Address
+
+	fallback := ""
+
+	online := onlineMembers(c)
+	if len(online) > 0 {
+		fallback = "https://" + online[0]
+	}
+
+	return plan.Step{
+		Name: "repoint the client's remote off " + member,
+		Say:  fmt.Sprintf("drop %s from the addresses of the Incus client's remote, adding %s when none is left, and save the client's configuration", address, fallback),
+		Do: func(_ context.Context, a *plan.Action) error {
+			return repoint(a, address, fallback)
+		},
+	}
+}
+
+// repoint drops address from the addresses of the target's remote and from its last working address, adding fallback when none is left, and saves the client's configuration.
+func repoint(a *plan.Action, address, fallback string) error {
+	name, path := a.Target.Name, a.Target.Config
+	if path == "" {
+		return fmt.Errorf("target %s names no Incus client configuration to repoint", name)
+	}
+
+	conf, err := cliconfig.LoadConfig(path)
+	if err != nil {
+		return fmt.Errorf("the Incus client's configuration %s: %w", path, err)
+	}
+
+	r, ok := conf.Remotes[name]
+	if !ok {
+		return fmt.Errorf("the Incus client's configuration %s has no remote %s", path, name)
+	}
+
+	addresses := slices.DeleteFunc(slices.Clone(r.Addrs), func(addr string) bool { return addr == address })
+	if len(addresses) == len(r.Addrs) && r.LastWorkingAddr != address {
+		a.Say(fmt.Sprintf("remote %s doesn't name %s, so the client's configuration is left as it is", name, address))
+
+		return nil
+	}
+
+	if len(addresses) == 0 {
+		if fallback == "" {
+			return fmt.Errorf("remote %s is at %s alone and no member is online to point it at", name, address)
+		}
+
+		addresses = []string{fallback}
+	}
+
+	r.Addrs = addresses
+	if r.LastWorkingAddr == address {
+		r.LastWorkingAddr = ""
+	}
+
+	conf.Remotes[name] = r
+
+	err = saveConfig(conf, path)
+	if err != nil {
+		return fmt.Errorf("saving the Incus client's configuration %s: %w", path, err)
+	}
+
+	a.Say(fmt.Sprintf("dropped %s from remote %s, which is now at %s", address, name, strings.Join(addresses, ", ")))
+
+	return nil
+}
+
+// saveConfig replaces the file at path, a link's target when it is a symlink, with conf: written to a file of the same mode beside it and synced, then renamed over it, so a write cut off halfway leaves the old file.
+func saveConfig(conf *cliconfig.Config, path string) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(path)
+
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+
+	_ = f.Close()
+
+	defer os.Remove(f.Name()) // gone once renamed
+
+	err = conf.SaveConfig(f.Name())
+	if err == nil {
+		err = os.Chmod(f.Name(), info.Mode().Perm())
+	}
+
+	if err == nil {
+		err = flush(f.Name())
+	}
+
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return flush(dir)
+}
+
+// flush syncs the file or directory at path to disk.
+func flush(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+
+	defer f.Close()
+
+	return f.Sync()
+}

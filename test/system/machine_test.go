@@ -4,12 +4,15 @@ package system
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -126,6 +129,8 @@ func TestMachineLifecycle(t *testing.T) {
 		t.Fatalf("a second snapshot named empty succeeded")
 	}
 
+	requireStopEndsWithItsContext(t, m)
+
 	running, err := m.Running()
 	if err != nil || running {
 		t.Fatalf("Running() = %v, %v", running, err)
@@ -144,5 +149,40 @@ func TestMachineLifecycle(t *testing.T) {
 	_, _, err = raw(t).GetNetwork(bridge)
 	if !api.StatusErrorCheck(err, http.StatusNotFound) {
 		t.Fatalf("the bridge %s is still there: %v", bridge, err)
+	}
+}
+
+// requireStopEndsWithItsContext starts m and checks that a stop whose context ends returns before m has stopped, then stops it.
+func requireStopEndsWithItsContext(t *testing.T, m *substrate.Machine) {
+	err := m.Start(t.Context())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err = m.Stop(cancelled, 0)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Stop with a cancelled context = %v, want context.Canceled", err)
+	}
+
+	// The firmware ignores a shutdown, so the graceful stop waits until its context ends.
+	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	err = m.Stop(short, time.Minute)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop whose context ends during the shutdown = %v, want context.DeadlineExceeded", err)
+	}
+
+	running, err := m.Running()
+	if err != nil || !running {
+		t.Fatalf("Running() after the stops cut short = %v, %v, want true", running, err)
+	}
+
+	err = m.Stop(t.Context(), 0)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 }

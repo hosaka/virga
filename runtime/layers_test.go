@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -154,11 +155,11 @@ func TestCurrent(t *testing.T) {
 	wanted := map[string]string{"empty": "e1", "installed": "i1", "clustered": "c1"}
 
 	c1, c0 := storedAt("clustered", "c1", noon), storedAt("clustered", "c0", noon)
-	mine := layer.Named("mine", c1)
-	more := layer.Named("more", mine)
-	old := layer.Named("old", c0)
-	older := layer.Named("older", old)
-	orphan := layer.Named("orphan", storedAt("clustered", "c7", noon))
+	mine := layer.NamedManifest("mine", c1, nil)
+	more := layer.NamedManifest("more", mine, nil)
+	old := layer.NamedManifest("old", c0, nil)
+	older := layer.NamedManifest("older", old, nil)
+	orphan := layer.NamedManifest("orphan", storedAt("clustered", "c7", noon), nil)
 
 	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan}
 
@@ -179,6 +180,67 @@ func TestCurrent(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("current(%s) = %t, want %t", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestRouteToANamedLayer(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clustered := storedAt("clustered", "c1", noon)
+
+	// mine is the named layer on clustered taken by tests whose hash is code, then.
+	mine := func(code string, taken time.Time) layer.Manifest {
+		m := layer.NamedManifest("mine", clustered, []layer.Input{{Name: "the tests of example.test/p", Hash: code}})
+		m.Taken = taken
+
+		return m
+	}
+
+	k1, k2 := mine("t1", noon), mine("t2", noon.Add(time.Hour))
+	others := []layer.Manifest{clustered, layer.NamedManifest("other", clustered, nil)}
+
+	m, stale, err := runtime.RouteToNamed(k1, append(others, k1), false, "lab")
+	if err != nil || m == nil || m.Key != k1.Key || stale != nil {
+		t.Fatalf("routeToNamed(mine at its key) = %v, %q, %v, want it restored by its key", m, stale, err)
+	}
+
+	stored := append(others, k1, mine("t0", noon.Add(-time.Hour)))
+
+	_, _, err = runtime.RouteToNamed(k2, stored, false, "lab")
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), `c.Snapshot(t, "mine")`) || !strings.Contains(err.Error(), "VIRGA_REUSE_STALE") ||
+		!strings.Contains(err.Error(), "environment lab") || !strings.Contains(err.Error(), "the tests of example.test/p changed") {
+		t.Errorf("routeToNamed(mine at another key) = %v, want a refusal in environment lab that says what changed and names c.Snapshot and VIRGA_REUSE_STALE", err)
+	}
+
+	m, stale, err = runtime.RouteToNamed(k2, stored, true, "lab")
+	if err != nil || m == nil || m.Key != k1.Key || !slices.Equal(stale, []string{"the tests of example.test/p changed"}) {
+		t.Errorf("routeToNamed(mine at another key, reusing a stale one) = %v, %q, %v, want the newest restored, saying what changed", m, stale, err)
+	}
+
+	_, _, err = runtime.RouteToNamed(k2, others, true, "lab")
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "none was taken") {
+		t.Errorf("routeToNamed(mine, none stored) = %v, want a refusal that says none was taken", err)
+	}
+
+	want, codeErr := runtime.NamedWant("mine", clustered, k1.Inputs, nil)
+	if want.Key != k1.Key || codeErr != nil {
+		t.Errorf("namedWant(mine, t1) = key %q, %v, want %q", want.Key, codeErr, k1.Key)
+	}
+
+	// The command line takes a named layer of no code, which only a stale reuse restores for a test that couldn't tell its own.
+	byHand := layer.NamedManifest("mine", clustered, nil)
+
+	want, codeErr = runtime.NamedWant("mine", clustered, nil, nil)
+	_, _, err = runtime.RouteToNamed(want, append(others, byHand), false, "lab")
+
+	if want.Key != "" || !errors.Is(codeErr, layer.ErrUnknownCode) || !errors.Is(err, runtime.ErrRefused) {
+		t.Errorf("namedWant(mine, no code) = key %q, %v, then routeToNamed with a snapshot of no code = %v, want no key, ErrUnknownCode and a refusal", want.Key, codeErr, err)
+	}
+
+	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)
+
+	want, codeErr = runtime.NamedWant("mine", clustered, k1.Inputs, unknown)
+	if want.Key != "" || !errors.Is(codeErr, unknown) {
+		t.Errorf("namedWant(mine, t1) on layers of unknown code = key %q, %v, want no key and %v", want.Key, codeErr, unknown)
 	}
 }
 
@@ -215,5 +277,32 @@ func TestAbandonUnfinished(t *testing.T) {
 	rec, getErr = r.Records().Get(id)
 	if !errors.Is(err, runtime.ErrRefused) || getErr != nil || rec.Status != runtime.Unfinished {
 		t.Fatalf("abandonUnfinished() of a record this process holds = %v, then the record %+v, %v, want ErrRefused and it still unfinished", err, rec, getErr)
+	}
+}
+
+func TestAfterChange(t *testing.T) {
+	refusal := fmt.Errorf("layer clustered: %w", fmt.Errorf("%w: gate topology: no nodes", runtime.ErrRefused))
+
+	err := runtime.AfterChange(refusal)
+	if err.Error() != "layer clustered: refused after the environment changed: gate topology: no nodes" || errors.Is(err, runtime.ErrRefused) {
+		t.Fatalf("AfterChange(%q) = %q, a refusal %t, want it said after the change and no refusal", refusal, err, errors.Is(err, runtime.ErrRefused))
+	}
+
+	err = runtime.AfterChange(errors.New("boom"))
+	if err.Error() != "boom" {
+		t.Fatalf("AfterChange(boom) = %q, want boom", err)
+	}
+}
+
+func TestCheckNoneLost(t *testing.T) {
+	err := runtime.CheckNoneLost("lab", []string{})
+	if err != nil {
+		t.Fatalf("checkNoneLost(none lost) = %v, want nil", err)
+	}
+
+	err = runtime.CheckNoneLost("lab", []string{"node-1", "node-3"})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "env lab: node-1, node-3 lost") ||
+		!strings.Contains(err.Error(), "virga env reinstall <node> lab rebuilds one") {
+		t.Fatalf("checkNoneLost(node-1 and node-3 lost) = %v, want a refusal that names them and virga env reinstall", err)
 	}
 }

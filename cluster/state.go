@@ -18,14 +18,17 @@ const (
 	Blocked   = model.Blocked
 )
 
-// State is the module's part: each node's answer, the cluster's instances, each pool's status on each member, the trust store and what the module kept.
+// State is the module's part: each node's answer, the cluster's instances, each pool's status on each member and its driver, the custom volumes of the local pools, the trust store and what the module kept.
 type State struct {
-	Unread       string                     `json:"unread,omitempty"` // why the cluster's lists couldn't be read
-	Nodes        map[string]Node            `json:"nodes"`
-	Instances    []Instance                 `json:"instances"`
-	Pools        map[string]map[string]Pool `json:"pools"`          // pool, then member
-	Certificates []Certificate              `json:"certificates"`   // by name, then fingerprint
-	Kept         *Kept                      `json:"kept,omitempty"` // nil when no list is kept
+	Unread        string                     `json:"unread,omitempty"` // why the cluster's lists couldn't be read
+	Nodes         map[string]Node            `json:"nodes"`
+	Instances     []Instance                 `json:"instances"`
+	Pools         map[string]map[string]Pool `json:"pools"`                    // pool, then member
+	Drivers       map[string]Driver          `json:"drivers"`                  // pool, then its driver
+	Volumes       []Volume                   `json:"volumes"`                  // the custom volumes of the pools that aren't remote, by pool, project and name
+	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes couldn't be listed
+	Certificates  []Certificate              `json:"certificates"`             // by name, then fingerprint
+	Kept          *Kept                      `json:"kept,omitempty"`           // nil when no list is kept
 }
 
 // Kept is what the module keeps: the apps a power-off stopped that no power-on has started yet.
@@ -60,12 +63,27 @@ type Instance struct {
 	AutostartPriority   string    `json:"autostart_priority"`    // boot.autostart.priority
 	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
+	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
 }
 
 // Pool is a storage pool's status on one member.
 type Pool struct {
 	Status string `json:"status"`
 	Unread string `json:"unread,omitempty"`
+}
+
+// Driver is a storage pool's driver.
+type Driver struct {
+	Name   string `json:"name"`
+	Remote bool   `json:"remote"` // its volumes live off the members, as Incus's storage_supported_drivers says
+}
+
+// Volume is a custom volume on one member's local pool.
+type Volume struct {
+	Pool    string `json:"pool"`
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	Member  string `json:"member"` // the volume's location
 }
 
 // Certificate is a certificate of the cluster's trust store.

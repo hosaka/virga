@@ -13,6 +13,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -46,10 +47,18 @@ type Want struct {
 	Name       string
 	Settings   env.Settings // a new environment's host settings
 	Layer      string
+	New        bool   // create the environment, refused with env.ErrExists when one of its name is there
 	Rebuild    bool   // build Layer even when its key matches
 	ReuseStale bool   // restore the newest snapshot of Layer whatever its key
 	Command    string // the lock's holder
+	Named      *Named // Layer is a named layer, restored only by its whole key
 	Layers
+}
+
+// Named is a named layer as a test wants it.
+type Named struct {
+	Below string        // the layer it is taken on
+	Code  []layer.Input // the test binary's, Hasher.Tests
 }
 
 // route is how an environment gets to a layer.
@@ -60,9 +69,9 @@ type route struct {
 	build    []layer.Manifest // the wanted manifests to build above it, lowest first
 }
 
-// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name.
-func (r *Run) LayerStates(e *env.Env, l Layers) ([]LayerState, error) {
-	j, err := r.judge(e, l)
+// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name. It starts no run.
+func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, error) {
+	j, err := judge(e, modules, l)
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +104,8 @@ func (r *Run) LayerStates(e *env.Env, l Layers) ([]LayerState, error) {
 }
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
-func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := r.judge(e, l)
+func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
+	j, err := judge(e, r.modules, l)
 	if err != nil {
 		return err
 	}
@@ -115,7 +124,7 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 
 	i := slices.IndexFunc(of, j.current)
 	if i >= 0 {
-		return r.restore(e, of[i], l.Topology, nil)
+		return r.restore(ctx, e, of[i], l.Topology, nil)
 	}
 
 	m, _ := newest(of, name)
@@ -135,19 +144,24 @@ func (r *Run) RestoreLayer(_ context.Context, e *env.Env, l Layers, name string,
 		return refused(text)
 	}
 
-	return r.restore(e, m, l.Topology, changed)
+	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
-// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from.
-func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string) error {
-	_, known := layer.Find(l.Known, name)
-	if known {
-		return refused(fmt.Sprintf("layer %s is one this binary builds. Give the snapshot another name", name))
+// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line. It refuses while a node is lost.
+func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
+	err := checkNamed(l.Known, name)
+	if err != nil {
+		return err
 	}
 
-	err := layer.CheckName(name)
+	lost, err := e.Lost()
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrRefused, err)
+		return err
+	}
+
+	err = checkNoneLost(e.Name, lost)
+	if err != nil {
+		return err
 	}
 
 	stored, err := storedOf(e)
@@ -170,7 +184,7 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return err
 	}
 
-	m := layer.Named(name, stored[i])
+	m := layer.NamedManifest(name, stored[i], code)
 
 	err = take(ctx, e, m)
 	if err != nil {
@@ -180,6 +194,30 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 	r.event(Event{Kind: layerKind, Name: name, Status: "taken", Message: "key " + short(m.Key)})
 
 	return nil
+}
+
+// checkNamed refuses a name no named layer can have: one the binary builds, or one no layer can have.
+func checkNamed(known []layer.Layer, name string) error {
+	_, builds := layer.Find(known, name)
+	if builds {
+		return refused(fmt.Sprintf("layer %s is one this binary builds. Give the snapshot another name", name))
+	}
+
+	err := layer.CheckName(name)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+
+	return nil
+}
+
+// checkNoneLost refuses a layer of environment name while any node is lost, since a layer doesn't keep which are.
+func checkNoneLost(name string, lost []string) error {
+	if len(lost) == 0 {
+		return nil
+	}
+
+	return refused(fmt.Sprintf("env %s: %s lost, and a layer doesn't keep that. virga env reinstall <node> %s rebuilds one", name, strings.Join(lost, ", "), name))
 }
 
 // DeleteLayer deletes the snapshots of the layer and their manifests, the ones whose key starts with key, every one with "", and is what it deleted.
@@ -216,7 +254,7 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
 func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := r.judge(e, l)
+	j, err := judge(e, r.modules, l)
 	if err != nil {
 		return nil, err
 	}
@@ -271,8 +309,12 @@ func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
 	return deleted, nil
 }
 
-// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
+// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none or New asks for it, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. A named layer is restored and never built. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
 func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
+	if w.Named != nil {
+		return r.ensureNamed(ctx, h, w)
+	}
+
 	top, ok := layer.Find(w.Known, w.Layer)
 	if !ok {
 		return nil, refused(fmt.Sprintf("this binary knows no layer %s, only %s", w.Layer, strings.Join(knownNames(w.Known), ", ")))
@@ -280,7 +322,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 	name := cmp.Or(w.Name, w.Topology.Name)
 
-	e, err := r.openLocked(h, name, w.Command)
+	e, err := r.existing(h, name, w)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +375,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	if rt.restore != nil {
-		err = r.restore(e, *rt.restore, w.Topology, rt.stale)
+		err = r.restore(ctx, e, *rt.restore, w.Topology, rt.stale)
 		if err != nil {
 			return e, err
 		}
@@ -350,6 +392,77 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	return e, nil
+}
+
+// ensureNamed is the environment at the named layer w asks for, restored by its whole key, or with ReuseStale its newest, and stopped and locked for Command. Nothing below it is built.
+func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
+	below, ok := layer.Find(w.Known, w.Named.Below)
+	if !ok {
+		return nil, refused(fmt.Sprintf("layer %s is taken on layer %s, and this binary knows no layer %s, only %s", w.Layer, w.Named.Below, w.Named.Below, strings.Join(knownNames(w.Known), ", ")))
+	}
+
+	err := checkNamed(w.Known, w.Layer)
+	if err != nil {
+		return nil, err
+	}
+
+	name := cmp.Or(w.Name, w.Topology.Name)
+
+	e, err := r.existing(h, name, w)
+	if err != nil {
+		return nil, err
+	}
+
+	if e == nil {
+		return nil, noNamedSnapshot(w.Layer, name, noneTaken)
+	}
+
+	version, settings, err := keyedHost(ctx, e, w)
+	if err != nil {
+		return e, err
+	}
+
+	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
+		return e, codeErr
+	}
+
+	want, codeErr := namedWant(w.Layer, wanted[len(wanted)-1], w.Named.Code, codeErr)
+
+	stored, err := storedOf(e)
+	if err != nil {
+		return e, err
+	}
+
+	m, stale, err := routeToNamed(want, stored, w.ReuseStale, e.Name)
+
+	// No key matches without the code, so only a stale snapshot that is reused gets there.
+	switch {
+	case codeErr != nil && err != nil:
+		return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, codeErr)
+	case codeErr != nil:
+		stale = []string{codeErr.Error()}
+	case err != nil:
+		return e, err
+	}
+
+	err = r.restore(ctx, e, *m, w.Topology, stale)
+	if err != nil {
+		return e, err
+	}
+
+	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
+
+	return e, nil
+}
+
+// existing is the environment of name, locked for w's Command, nil when the host has none. With New it opens none, and refuses a name an environment has.
+func (r *Run) existing(h *substrate.Host, name string, w Want) (*env.Env, error) {
+	if w.New {
+		return nil, env.CheckFree(h, name)
+	}
+
+	return r.openLocked(h, name, w.Command)
 }
 
 // openLocked is the environment with its lock taken for command, saying whose dead lock it took over, and nil when the host has none.
@@ -455,7 +568,7 @@ func recreating(empty layer.Manifest, stored []layer.Manifest) string {
 }
 
 // restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
-func (r *Run) restore(e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
+func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
 		return err
@@ -469,7 +582,7 @@ func (r *Run) restore(e *env.Env, m layer.Manifest, top *topology.Topology, stal
 
 	ref := refOf(m)
 
-	err = e.Restore(env.SnapshotName(ref))
+	err = e.Restore(ctx, env.SnapshotName(ref))
 	if err != nil {
 		return err
 	}
@@ -536,7 +649,7 @@ func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store
 		return err
 	}
 
-	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(stopGrace) })
+	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(ctx, stopGrace) })
 }
 
 // runIntents starts e, carries out each intent of l in order and stops e.
@@ -596,9 +709,14 @@ func drop(e *env.Env, ref env.LayerRef) error {
 	return e.SetManifest(ref, nil)
 }
 
-// afterChange is err of a step that came after the environment changed, so no refusal it holds says that nothing changed.
+// afterChange is err of a step after the environment changed, kept as text so it refuses nothing, with a refusal's text saying it came after the change.
 func afterChange(err error) error {
-	return errors.New(err.Error())
+	text := err.Error()
+	if errors.Is(err, ErrRefused) {
+		text = strings.Replace(text, ErrRefused.Error(), "refused after the environment changed", 1)
+	}
+
+	return errors.New(text)
 }
 
 // abandonUnfinished gives up the unfinished operation of cluster, when it has one, and says so. It refuses one a live process of this host holds.
@@ -644,6 +762,53 @@ func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
 	}
 
 	return route{recreate: true, build: wanted[1:]}
+}
+
+// errNoTestCode is why a named layer a test of no code wants has no key.
+var errNoTestCode = fmt.Errorf("%w: the test gave none of its own", layer.ErrUnknownCode)
+
+// namedWant is the manifest of the named layer name a test of code wants on below, and why it has no key: codeErr, the layers' code unknown, or a test of no code. A successful Tests has the Go version at least, so a test of none couldn't tell its code, and the command line takes a named layer of none.
+func namedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
+	if codeErr == nil && len(code) == 0 {
+		codeErr = errNoTestCode
+	}
+
+	want := layer.NamedManifest(name, below, code)
+	if codeErr != nil {
+		want.Key = ""
+	}
+
+	return want, codeErr
+}
+
+// noneTaken is what a refusal of a named layer says when no snapshot of it was taken.
+const noneTaken = "none was taken"
+
+// routeToNamed is the stored manifest to restore of want's named layer, the one of its key, else with reuseStale its newest and what changed since it was taken. Otherwise it refuses, naming environment envName.
+func routeToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
+	i := slices.IndexFunc(stored, matches(want))
+	if i >= 0 {
+		m := stored[i]
+
+		return &m, nil, nil
+	}
+
+	m, ok := newest(stored, want.Layer)
+	if !ok {
+		return nil, nil, noNamedSnapshot(want.Layer, envName, noneTaken)
+	}
+
+	changed := layer.Diff(m, want)
+	if !reuseStale {
+		return nil, nil, noNamedSnapshot(want.Layer, envName, strings.Join(changed, ", "))
+	}
+
+	return &m, changed, nil
+}
+
+// noNamedSnapshot refuses the named layer of environment envName, saying why no snapshot of it matches.
+func noNamedSnapshot(name, envName, why string) error {
+	return refused(fmt.Sprintf("layer %s has no snapshot whose key matches in environment %s: %s. The test that calls c.Snapshot(t, %q) takes it, and VIRGA_REUSE_STALE=1 restores a stale one", name, envName, why, name))
 }
 
 // matches reports whether a stored manifest is of w's layer and key. A key of "" matches nothing.
@@ -745,8 +910,8 @@ type judgement struct {
 	unknown error                       // why the binary can't tell its code, nil when it can
 }
 
-// judge reads e's layers and the wanted keys of the layers the binary knows.
-func (r *Run) judge(e *env.Env, l Layers) (*judgement, error) {
+// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules.
+func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
 	stored, err := storedOf(e)
 	if err != nil {
 		return nil, err
@@ -771,7 +936,7 @@ func (r *Run) judge(e *env.Env, l Layers) (*judgement, error) {
 			continue
 		}
 
-		chain, err := layer.Wanted(k, data, r.modules, l.Code)
+		chain, err := layer.Wanted(k, data, modules, l.Code)
 
 		switch {
 		case errors.Is(err, layer.ErrUnknownCode):

@@ -20,6 +20,7 @@ type declaration struct {
 	name    string
 	below   Layer // the zero Layer for Empty
 	intents []op.Intent
+	named   bool // a test takes it with c.Snapshot
 }
 
 // The engine's layers.
@@ -40,9 +41,23 @@ func New(name string, below Layer, intents ...op.Intent) Layer {
 	return Layer{&declaration{name: name, below: below, intents: slices.Clone(intents)}}
 }
 
+// Named declares a layer a test takes with c.Snapshot on below, which harness.Start restores and never builds. It panics on a zero below.
+func Named(name string, below Layer) Layer {
+	if below.d == nil {
+		panic(fmt.Sprintf("layer.Named: layer %s is on the zero Layer", name))
+	}
+
+	return Layer{&declaration{name: name, below: below, named: true}}
+}
+
 // Name is the layer's name.
 func (l Layer) Name() string {
 	return l.d.name
+}
+
+// IsNamed reports whether the layer is one a test takes.
+func (l Layer) IsNamed() bool {
+	return l.d.named
 }
 
 // Below is the layer it is built on, false for Empty.
@@ -67,7 +82,7 @@ func (l Layer) Chain() []Layer {
 	return chain
 }
 
-// Check refuses a layer the binary can't build: a name twice, one of the engine's names, a name that isn't lower-case letters, digits and hyphens starting with a letter, a layer with no intent, an intent no module owns, and a layer below that isn't the engine's or one of layers.
+// Check refuses a layer the binary can't build: a name twice, one of the engine's names, a name that isn't lower-case letters, digits and hyphens starting with a letter, a named layer, a layer with no intent, an intent no module owns, and a layer below that isn't the engine's or one of layers.
 func Check(layers []Layer, modules []module.Module) error {
 	seen := map[string]bool{}
 
@@ -108,6 +123,8 @@ func (l Layer) check(layers []Layer, modules []module.Module) error {
 	switch {
 	case engine:
 		return fmt.Errorf("layer %s: the engine has a layer of that name", l.Name())
+	case l.IsNamed():
+		return fmt.Errorf("layer %s is one a test takes with c.Snapshot, and a setup lists only layers it builds", l.Name())
 	case len(l.d.intents) == 0:
 		return fmt.Errorf("layer %s has no intent", l.Name())
 	}

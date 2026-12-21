@@ -32,7 +32,7 @@ const (
 // Endpoint is where a node's IncusOS API can be reached.
 type Endpoint struct {
 	Name     string   // the node's member name, for ?target=
-	Address  string   // host:port of its Incus API
+	Address  string   // host:port of its Incus API, "" when the node is reached by its other routes alone
 	Via      []string // other members' host:port, tried in order. Empty when the node isn't a member.
 	Fallback string   // host:port of its fallback listener, "" when unknown
 }
@@ -127,7 +127,11 @@ func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out an
 
 // hops are the node's routes in the order they are tried: the one that answered last, then the others in order.
 func (c *Client) hops() []hop {
-	hops := []hop{{route: RouteDirect, host: c.endpoint.Address}}
+	var hops []hop
+
+	if c.endpoint.Address != "" {
+		hops = append(hops, hop{route: RouteDirect, host: c.endpoint.Address})
+	}
 
 	for _, host := range c.endpoint.Via {
 		hops = append(hops, hop{route: RouteMember, host: host, target: c.endpoint.Name})

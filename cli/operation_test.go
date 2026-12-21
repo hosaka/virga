@@ -395,3 +395,20 @@ func TestOperationHelp(t *testing.T) {
 		t.Fatalf("ops mark --help with the module helper is\n%s\nwant it to name helper", stdout)
 	}
 }
+
+func TestCommandOperationHelp(t *testing.T) {
+	o := newOps()
+	o.operations = append(o.operations, op.New(op.Spec[struct{}]{
+		Name:        "carry",
+		Summary:     "Carry the test's world by a script",
+		Description: "Carry the test's world by a script.",
+		Examples:    []string{"virga ops carry"},
+		Command:     "./carry.sh",
+	}))
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "carry", "--help")
+	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
+		strings.Contains(stdout, "left unfinished") {
+		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
+	}
+}

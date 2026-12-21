@@ -1,0 +1,421 @@
+package runtime_test
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
+)
+
+// memberArgs are the arguments of an operation on one member.
+type memberArgs struct {
+	Member string `arg:"member" help:"the member"`
+}
+
+// memberIntent is the intent of an operation on node-3 whose plan is build's.
+func memberIntent(build func(p *plan.Plan, c *model.Cluster)) op.Intent {
+	return op.New(op.Spec[memberArgs]{Name: "op", Plan: func(p *plan.Plan, c *model.Cluster, _ memberArgs) { build(p, c) }}).With(memberArgs{Member: "node-3"})
+}
+
+// served is lab with one node a fake answers for, so that a client configuration of it can be written, and the new TMPDIR that configuration goes in.
+func served(t *testing.T) (*module.Target, string) {
+	t.Helper()
+
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	node := fake.NewNode(t)
+	cert, key := fake.ClientCertificate(t)
+
+	s := api.Server{}
+	s.Auth = "trusted"
+	s.Environment.Certificate = node.Certificate()
+	node.Handle("/1.0", s)
+
+	target := lab()
+	target.Addresses = map[string]string{"node-1": node.Addr()}
+	target.ClientCertificate, target.ClientKey, target.Insecure = cert, key, true
+
+	return target, tmp
+}
+
+// carryScript writes a script that writes the INCUS_CONF it got to $DIR/conf, then runs body. It is the script's path and DIR, a new directory.
+func carryScript(t *testing.T, body string) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "carry.sh")
+
+	err := os.WriteFile(path, []byte("#!/bin/sh\nDIR='"+dir+"'\nprintf %s \"$INCUS_CONF\" > \"$DIR/conf\"\n"+body), 0o700)
+	if err != nil {
+		t.Fatalf("writing the script: %v", err)
+	}
+
+	return path, dir
+}
+
+// gone fails the test unless the script of dir saw a client configuration with a config.yml in tmp, and tmp is empty now.
+func gone(t *testing.T, dir, tmp string) {
+	t.Helper()
+
+	conf, err := os.ReadFile(filepath.Join(dir, "conf"))
+	if err != nil || !strings.HasPrefix(string(conf), tmp+string(filepath.Separator)) {
+		t.Fatalf("the script's INCUS_CONF is %q, %v, want a directory in %s", conf, err, tmp)
+	}
+
+	left, err := os.ReadDir(tmp)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("%s has %v, %v after the command, want the client configuration gone", tmp, left, err)
+	}
+}
+
+// exists is the check that the file at path exists.
+func exists(path string) model.Check {
+	return func(*model.Cluster) error {
+		_, err := os.Stat(path)
+
+		return err
+	}
+}
+
+// runLog is what the run's log holds.
+func runLog(t *testing.T, r *runtime.Run) string {
+	t.Helper()
+
+	log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+	if err != nil {
+		t.Fatalf("reading the run's log: %v", err)
+	}
+
+	return string(log)
+}
+
+func TestCommandCarriesItOut(t *testing.T) {
+	target, tmp := served(t)
+	t.Setenv("INCUS_REMOTE", "prod")
+
+	script, dir := carryScript(t, `cp -R "$INCUS_CONF" "$DIR/incus"
+cat > "$DIR/args"
+echo '{"message":"working"}'
+echo 'not json'
+env | grep -E '^(INCUS|VIRGA)_' > "$DIR/env"
+touch "$DIR/done"
+`)
+
+	w := newWorld()
+	intent := memberIntent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("g", fails("it was evaluated"))
+		p.Step(plan.Step{Name: "a", Do: w.set("a")})
+		p.Post("ran", exists(filepath.Join(dir, "done")))
+	})
+
+	out, r, err := operateIn(t, "", target, w, runtime.Request{Name: "x.y", Intent: intent, By: runtime.Command{Path: script}})
+
+	want := []string{"command " + script + ": working", "command " + script + ": done", "wait postconditions: done", "post ran: ok", "operation x.y: done"}
+	if err != nil || !slices.Equal(lines(out), want) || w.has("a") {
+		t.Fatalf("Operate() = %v with the output %q and the step a run %t, want nil, %q and no step", err, lines(out), w.has("a"), want)
+	}
+
+	if !strings.Contains(runLog(t, r), "not json") {
+		t.Fatalf("the run's log is\n%s\nwant the line not json in it", runLog(t, r))
+	}
+
+	args, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil || string(args) != string(intent.JSON())+"\n" {
+		t.Fatalf("the command's stdin is %q, %v, want %s", args, err, intent.JSON())
+	}
+
+	conf, _ := os.ReadFile(filepath.Join(dir, "conf"))
+	environ, _ := os.ReadFile(filepath.Join(dir, "env"))
+	got := strings.Split(string(environ), "\n")
+
+	for _, kv := range []string{"VIRGA_OPERATION=x.y", "VIRGA_TARGET=virtual", "INCUS_CONF=" + string(conf), "INCUS_GLOBAL_CONF=" + filepath.Join(string(conf), "global")} {
+		if !slices.Contains(got, kv) {
+			t.Fatalf("the command's environment is\n%s\nwant %s in it", environ, kv)
+		}
+	}
+
+	if slices.ContainsFunc(got, func(kv string) bool { return strings.HasPrefix(kv, "INCUS_REMOTE=") }) {
+		t.Fatalf("the command's environment is\n%s\nwant no INCUS_REMOTE in it", environ)
+	}
+
+	// A plain incus in the script reaches the cluster under test and nothing else.
+	client := loadClientConfig(t, filepath.Join(dir, "incus"))
+	if client.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(client.Remotes)), []string{"lab", "local"}) ||
+		!slices.Equal(client.Remotes["lab"].Addrs, []string{"https://" + target.Addresses["node-1"]}) {
+		t.Fatalf("the command's configuration is %+v, want lab at its node alone as its default, beside the static local", client)
+	}
+
+	gone(t, dir, tmp)
+
+	records, err := r.Records().List()
+	if err != nil || len(records) != 0 {
+		t.Fatalf("the records are %+v, %v, want none", records, err)
+	}
+}
+
+func TestCommandRefuses(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, "echo 'a first line' >&2\necho 'member answers' >&2\nexit 2\n")
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("p", fails("never checked"))
+	})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "the command "+script+" refused: member answers") {
+		t.Fatalf("Operate() = %v, want ErrRefused with the command's refusal and its stderr's last line", err)
+	}
+
+	want := []string{"command " + script + ": refused, member answers"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestCommandFails(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, `i=1
+while [ "$i" -le 25 ]; do echo "line $i" >&2; i=$((i + 1)); done
+exit 3
+`)
+
+	_, r, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("p", fails("never checked"))
+	})
+	if err == nil || errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "command "+script+": exit status 3") ||
+		!strings.Contains(err.Error(), "line 25") || !strings.Contains(err.Error(), "line 6") || strings.Contains(err.Error(), "line 5") {
+		t.Fatalf("Operate() = %v, want a failure with exit status 3 and stderr's last 20 lines, line 6 to line 25", err)
+	}
+
+	if !strings.Contains(runLog(t, r), "line 1\n") {
+		t.Fatalf("the run's log is\n%s\nwant all of stderr in it", runLog(t, r))
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestCommandInterrupted(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, "sleep 30\n")
+
+	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+	}()
+
+	// The script runs once it wrote its INCUS_CONF.
+	deadline := time.Now().Add(10 * time.Second)
+	for exists(filepath.Join(dir, "conf"))(nil) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the script didn't start within 10s")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Operate() = %v, want the context's error", err)
+		}
+
+	case <-time.After(time.Second):
+		t.Fatal("Operate() goes on a second after its context ended")
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestCommandOfASpec(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, "touch \"$DIR/done\"\n")
+
+	// A command of the same name on PATH that fails.
+	other, _ := carryScript(t, "exit 3\n")
+	t.Setenv("PATH", filepath.Dir(other)+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	t.Chdir(filepath.Dir(script))
+
+	carry := op.New(op.Spec[struct{}]{Name: "op", Command: filepath.Base(script), Posts: func(struct{}) []model.NamedCheck {
+		return []model.NamedCheck{{Name: "ran", Check: exists(filepath.Join(dir, "done"))}}
+	}})
+
+	out, _, err := operateIn(t, "", target, newWorld(), runtime.Request{Intent: carry.With(struct{}{})})
+
+	want := []string{"command carry.sh: done", "wait postconditions: done", "post ran: ok", "operation test.op: done"}
+	if err != nil || !slices.Equal(lines(out), want) {
+		t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestCarriedDryRun(t *testing.T) {
+	remote, fingerprint, _ := home(t)
+	script, dir := carryScript(t, "touch \"$DIR/ran\"\n")
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("g", fails("it was evaluated"))
+		p.Note("node-3 goes with its volumes")
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }})
+		p.Post("p", holds)
+	}
+
+	listed := []string{"command " + script + ": to do", "post p: to check"}
+
+	out, r, err := operate(t, lab(), newWorld(), runtime.Request{DryRun: true, By: runtime.Command{Path: script}}, build)
+
+	want := slices.Concat([]string{"note node-3 goes with its volumes", "plan test.op on lab: 0 nodes"}, listed)
+	if err != nil || !slices.Equal(lines(out), want) {
+		t.Fatalf("Operate() of a dry run = %v with the output %q, want nil and %q", err, lines(out), want)
+	}
+
+	records, err := r.Records().List()
+	if err != nil || len(records) != 0 {
+		t.Fatalf("the records are %+v, %v, want none", records, err)
+	}
+
+	// A real cluster lists it too, before the confirmation.
+	out, _, err = operate(t, remote(), newWorld(), runtime.Request{By: runtime.Command{Path: script}}, build)
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "--yes") || len(lines(out)) != 4 ||
+		!strings.HasPrefix(lines(out)[1], "plan test.op on home: ") || !strings.HasSuffix(lines(out)[1], fingerprint+", 3 members") || !slices.Equal(lines(out)[2:], listed) {
+		t.Fatalf("Operate() on a real cluster without a terminal = %v with the output %q, want it refused for --yes after the note, the header and %q", err, lines(out), listed)
+	}
+
+	_, err = os.Stat(filepath.Join(dir, "ran"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the script ran: %v", err)
+	}
+}
+
+func TestCarriedResumeIsRefused(t *testing.T) {
+	w := newWorld()
+
+	_, _, err := operate(t, lab(), w, runtime.Request{Resume: "20261221-101530-00000000", By: runtime.Command{Path: "./remove.sh"}}, func(*plan.Plan, *model.Cluster) {})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "test.op is carried out by command ./remove.sh, which keeps no record to resume") || w.observed() != 0 {
+		t.Fatalf("Operate() of a resume by a command = %v after %d observations, want it refused before any", err, w.observed())
+	}
+}
+
+// pauser is a Pauser whose user.virga.continue is a map's.
+type pauser struct {
+	mu   sync.Mutex
+	keys map[string]string
+}
+
+func (p *pauser) set(value string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.keys["user.virga.continue"] = value
+}
+
+func (p *pauser) value() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.keys["user.virga.continue"]
+}
+
+func (p *pauser) Pause() error {
+	p.set("waiting")
+
+	return nil
+}
+
+func (p *pauser) Continued() (bool, error) {
+	return p.value() == "continued", nil
+}
+
+func (p *pauser) Unpause() error {
+	p.set("")
+
+	return nil
+}
+
+func TestByHand(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	// A continue left from an earlier pause.
+	env := &pauser{keys: map[string]string{"user.virga.continue": "continued"}}
+
+	r, out := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+	q := runtime.Request{Name: "test.op", By: runtime.ByHand{Env: env}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("g", fails("it was evaluated"))
+		p.Step(plan.Step{Name: "a", Say: "do a", Do: func(context.Context, *plan.Action) error { return nil }})
+		p.Step(plan.Step{Name: "b", Say: "do b", Do: func(context.Context, *plan.Action) error { return nil }})
+		p.Wait(plan.Wait{Name: "w", Check: holds, Deadline: time.Minute})
+		p.Post("p", holds)
+	})}
+
+	waiting := func(ctx context.Context) <-chan error {
+		ended := make(chan error, 1)
+		go func() { ended <- r.Operate(ctx, q) }()
+
+		select {
+		case err := <-ended:
+			t.Fatalf("Operate() = %v before anyone continued, want it to wait", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		if env.value() != "waiting" {
+			t.Fatalf("user.virga.continue is %q while the test waits, want waiting", env.value())
+		}
+
+		return ended
+	}
+
+	ended := waiting(t.Context())
+	env.set("continued")
+
+	err := <-ended
+	if err != nil || env.value() != "" {
+		t.Fatalf("Operate() = %v with user.virga.continue %q once continued, want nil and none", err, env.value())
+	}
+
+	want := []string{
+		"check first: g",
+		"1. do a",
+		"2. do b",
+		"3. wait until w, within 1m0s",
+		"then Virga checks: p",
+		"waiting for virga env continue lab. virga env shell lab opens a shell on its cluster",
+		"by hand: done",
+		"wait postconditions: done",
+		"post p: ok",
+		"operation test.op: done",
+	}
+
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ended = waiting(ctx)
+	cancel()
+
+	err = <-ended
+	if !errors.Is(err, context.Canceled) || env.value() != "" {
+		t.Fatalf("Operate() = %v with user.virga.continue %q once its context ended, want the context's error and none", err, env.value())
+	}
+}

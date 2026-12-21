@@ -39,7 +39,7 @@ func ForEnv(e *env.Env) *module.Target {
 	}
 }
 
-// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It keeps in FileKeeper's files.
+// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It names the configuration's file and the key's, and keeps in FileKeeper's files.
 func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 	r, ok := conf.Remotes[remote]
 	if !ok {
@@ -61,6 +61,9 @@ func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 		}
 	}
 
+	// Before GetClientCertificate, which caches the key in the remote's TLS.
+	keyFile := clientKeyFile(conf, remote)
+
 	cert, key, _, err := conf.GetClientCertificate(remote)
 	if err != nil {
 		return nil, fmt.Errorf("the client certificate of remote %s: %w", remote, err)
@@ -74,11 +77,32 @@ func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 	return &module.Target{
 		Name:              remote,
 		Entries:           entries,
+		Config:            conf.ConfigPath("config.yml"),
 		ClientCertificate: cert,
 		ClientKey:         key,
+		ClientKeyFile:     keyFile,
 		ServerCertificate: string(server),
 		Keeper:            FileKeeper(""),
 	}, nil
+}
+
+// clientKeyFile is the file cliconfig reads the remote's client key from, "" when the remote holds the key itself or the file doesn't exist.
+func clientKeyFile(conf *cliconfig.Config, remote string) string {
+	if conf.Remotes[remote].TLS != nil {
+		return ""
+	}
+
+	path := conf.ConfigPath("client.key")
+	if conf.HasRemoteClientCertificate(remote) {
+		path = conf.ConfigPath("clientcerts", remote+".key")
+	}
+
+	_, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+
+	return path
 }
 
 // entries are the remote's last working address, then its addresses in order, none twice.

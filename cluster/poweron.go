@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,11 +50,13 @@ var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Name:    "poweron",
 	Summary: "Start the apps once every member is back on",
 	Description: `Start the apps once every member is back on, after the machines were powered on. It
-waits for every member to be online, restarting Incus on a member whose journal shows it
-lost the cluster's leader, then for every infrastructure instance to run. Then it starts the
-apps the last virga cluster poweroff stopped, one boot.autostart.priority at a time from the
-highest, and removes that list. Other stopped apps, and those started since the power-off,
-are named and left alone. --all-stopped starts every stopped app.`,
+waits for every member to be online and for each pool to be read on every member, so the
+cluster answers for each. Meanwhile it restarts Incus on a member that isn't online and
+whose journal shows it lost the cluster's leader, and on no other. Then it waits for every
+infrastructure instance to run, and starts the apps the last virga cluster poweroff
+stopped, one boot.autostart.priority at a time from the highest, and removes that list.
+Other stopped apps, and those started since the power-off, are named and left alone.
+--all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -70,7 +73,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	all := apps(p, c)
 	kept := From(c).Kept
-	list := listOf(all, kept, a)
+	list := listOf(c, all, kept, a)
 	toStart := starting(c, all, list)
 
 	if !a.AllStopped && kept == nil {
@@ -110,8 +113,8 @@ func formedAndRead(c *model.Cluster) error {
 	return instancesRead(c)
 }
 
-// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed.
-func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
+// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed, and every other on a member of c that isn't Online, with none.
+func listOf(c *model.Cluster, all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 	if !a.AllStopped {
 		if kept == nil {
 			return nil
@@ -123,8 +126,11 @@ func listOf(all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 	var list []StoppedApp
 
 	for _, i := range all {
-		if i.stopped() {
+		switch {
+		case i.stopped():
 			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+		case onMemberNotOnline(c, i):
+			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, AutostartPriority: i.AutostartPriority})
 		}
 	}
 
@@ -138,13 +144,15 @@ func starting(c *model.Cluster, all []Instance, list []StoppedApp) []StoppedApp 
 	})
 }
 
-// pending reports whether e's app in all is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at.
+// pending reports whether e's app in all is on a member of c that isn't Online.
 func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
 	i := instanceOf(all, e.Project, e.Name)
-	if i == nil {
-		return false
-	}
 
+	return i != nil && onMemberNotOnline(c, *i)
+}
+
+// onMemberNotOnline reports whether i is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at. An instance whose location names no member isn't.
+func onMemberNotOnline(c *model.Cluster, i Instance) bool {
 	m, member := c.Members[i.Member]
 
 	return member && m.Status != Online
@@ -180,12 +188,12 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online and answer through the cluster, whose remedy passes over the members its check last saw Online.
+// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members its check last saw Online.
 func membersOnline(c *model.Cluster) plan.Wait {
 	var last *model.Cluster
 
 	return plan.Wait{
-		Name: "every member is online",
+		Name: "every member is online and answers for its pools",
 		Check: func(now *model.Cluster) error {
 			last = now
 
@@ -385,18 +393,25 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails until startDeadline has passed. It is the last start's error.
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
 func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
+	var said error
+
 	for {
-		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
-		if err == nil || ctx.Err() != nil {
-			return err
+		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+		if plan.IsFinal(err) {
+			said = err
 		}
 
-		if time.Until(end) < startRetry {
-			return fmt.Errorf("%s: %w", e.ref(), err)
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return err
+		case runs(srv, e.Name):
+			return nil
+		case time.Until(end) < startRetry:
+			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
 
 		select {
@@ -405,6 +420,13 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 		case <-time.After(startRetry):
 		}
 	}
+}
+
+// runs reports whether srv reads instance name as Running.
+func runs(srv incus.InstanceServer, name string) bool {
+	now, _, err := srv.GetInstance(name)
+
+	return err == nil && now.Status == api.Running.String()
 }
 
 // clearListStep removes the list of the apps a power-off stopped, once they run.

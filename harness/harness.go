@@ -3,18 +3,26 @@ package harness
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/fault"
+	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/release"
@@ -26,7 +34,7 @@ import (
 // eventuallyDeadline bounds the wait of Eventually.
 const eventuallyDeadline = 5 * time.Minute
 
-// Binding says who carries an operation out. The bindings come with phase 5.
+// Binding says who carries an operation out: Command, ByHand, or none for the operation as its spec declares it.
 type Binding interface{ binding() }
 
 // Bindings are a scenario's bindings, by operation.
@@ -34,21 +42,39 @@ type Bindings map[op.Definition]Binding
 
 // Cluster is a test's virtual cluster.
 type Cluster struct {
-	env *env.Env
-	run *runtime.Run
+	env     *env.Env
+	run     *runtime.Run
+	out     *output
+	modules []module.Module
+	bind    Bindings
+	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
+	code    *layer.Hasher  // which keys a named layer on the test's code
 }
 
-// Start takes the environment's lock, restores the layer by its key or builds it, and starts the cluster. It fails the test when any of that fails. The lock is released when the test ends, and the environment stays as the test left it.
-func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
+// Start takes the environment's lock, restores the layer by its key or builds it, and starts the cluster. A named layer is restored by its whole key and never built. It fails the test when any of that fails. The lock is released when the test ends, and the environment stays as the test left it.
+func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	t.Helper()
 
-	err := layer.Check(s.Layers, s.Modules)
+	if l == (layer.Layer{}) {
+		t.Fatal("harness.Start needs a layer, cluster.Clustered for one")
+	}
+
+	err := s.Topology.CheckModules(names(s.Modules))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = layer.Check(s.Layers, s.Modules)
 	if err != nil {
 		t.Fatalf("the setup's layers: %v", err)
 	}
 
-	found, ok := layer.Find(s.Layers, l.Name())
-	if !ok || found != l {
+	below, _ := l.Below()
+
+	switch {
+	case l.IsNamed() && !listed(s.Layers, below):
+		t.Fatalf("layer %s is taken on layer %s, which isn't one of the setup's Layers", l.Name(), below.Name())
+	case !l.IsNamed() && !listed(s.Layers, l):
 		t.Fatalf("layer %s isn't one of the setup's Layers", l.Name())
 	}
 
@@ -66,26 +92,30 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	r, err := runtime.Start(runtime.Options{Out: t.Output(), Modules: s.Modules})
+	out := &output{w: t.Output()}
+
+	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	c := &Cluster{run: r}
+	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layer.NewHasher("")}
 
 	t.Cleanup(func() {
 		err := r.Close()
 		if err != nil {
-			t.Errorf("closing the run's log: %v", err)
+			t.Errorf("closing the run's log: %v. log: %s", err, c.logPath())
 		}
 	})
 
 	err = h.SetTrace(substrate.Trace{Wrap: r.Transport, Note: r.Log})
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	releases := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Client: &http.Client{Transport: r.Transport(http.DefaultTransport)}}
+
+	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code}
 
 	w := runtime.Want{
 		Name:       o.env,
@@ -93,7 +123,14 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 		Layer:      l.Name(),
 		ReuseStale: o.reuseStale,
 		Command:    "go test " + t.Name(),
-		Layers:     runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: layer.NewHasher("")},
+		Layers:     c.layers,
+	}
+
+	if l.IsNamed() {
+		w.Named, err = c.named(l)
+		if err != nil {
+			c.fail(t, err)
+		}
 	}
 
 	c.env, err = r.Ensure(t.Context(), h, w)
@@ -101,18 +138,22 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 		t.Cleanup(func() {
 			err := c.env.Unlock()
 			if err != nil {
-				t.Errorf("unlocking environment %s: %v", c.env.Name, err)
+				t.Errorf("unlocking environment %s: %v. log: %s", c.env.Name, err, c.logPath())
 			}
 		})
 	}
 
+	if errors.Is(err, layer.ErrUnknownCode) {
+		err = fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
+	}
+
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	err = r.StartEnv(t.Context(), c.env)
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
 	}
 
 	return c
@@ -122,14 +163,17 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, _ Bindings) *Cluster {
 func (c *Cluster) Check(t testing.TB, check model.Check) {
 	t.Helper()
 
+	restore := c.out.to(t)
+	defer restore()
+
 	m, err := c.run.Observe(t.Context())
 	if err != nil {
-		c.fatal(t, fmt.Errorf("observing the cluster: %w", err))
+		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
 	}
 
 	err = check(m)
 	if err != nil {
-		c.fatal(t, fmt.Errorf("the check doesn't hold: %w", err))
+		c.fail(t, fmt.Errorf("the check doesn't hold: %w", err))
 	}
 }
 
@@ -137,9 +181,95 @@ func (c *Cluster) Check(t testing.TB, check model.Check) {
 func (c *Cluster) Eventually(t testing.TB, check model.Check) {
 	t.Helper()
 
+	restore := c.out.to(t)
+	defer restore()
+
 	err := c.run.Wait(t.Context(), plan.Wait{Name: "eventually", Check: check, Deadline: eventuallyDeadline})
 	if err != nil {
-		c.fatal(t, err)
+		c.fail(t, err)
+	}
+}
+
+// Kill stops the node's machine by force, as a power cut does, and records it as lost, SPEC 5.9.
+func (c *Cluster) Kill(t testing.TB, node string) {
+	t.Helper()
+	c.inflict(t, "kill", node, fault.Kill)
+}
+
+// Start powers a killed node on again with its disks as they were, and it is no longer lost, SPEC 5.9.
+func (c *Cluster) Start(t testing.TB, node string) {
+	t.Helper()
+	c.inflict(t, "start", node, fault.Start)
+}
+
+// Reinstall installs the node again from its empty snapshot, its data drives as they were, and it is no longer lost, SPEC 5.9.
+func (c *Cluster) Reinstall(t testing.TB, node string) {
+	t.Helper()
+
+	o := install.Options{Store: c.layers.Store, Log: c.run.Lines("install"), Wrap: c.run.Transport}
+
+	c.inflict(t, "reinstall", node, func(ctx context.Context, e *env.Env, node string) error {
+		return fault.Reinstall(ctx, e, node, o)
+	})
+}
+
+// inflict does the fault f to node and says it did, or fails the test.
+func (c *Cluster) inflict(t testing.TB, name, node string, f func(ctx context.Context, e *env.Env, node string) error) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	err := f(t.Context(), c.env, node)
+	if err != nil {
+		c.fail(t, fmt.Errorf("fault %s %s: %w", name, node, err))
+	}
+
+	c.run.Say("fault", fmt.Sprintf("fault %s %s: done", name, node))
+}
+
+// Probe starts a probe on node, with its marker written and synced. A check of it that doesn't hold fails the test as the cluster's own calls do.
+func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	m, err := c.run.Observe(t.Context())
+	if err != nil {
+		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
+	}
+
+	p, err := probe.StartWithFail(t.Context(), c.run.Target(), m, node, c.failCall)
+	if err != nil {
+		c.fail(t, fmt.Errorf("starting a probe on %s: %w", node, err))
+	}
+
+	c.run.Say("probe", fmt.Sprintf("probe %s on %s: started, its marker written and synced", p.Instance, node))
+
+	return p
+}
+
+// Snapshot stops the cluster, keeps it as the named layer, keyed by this test binary's code, and starts it again.
+func (c *Cluster) Snapshot(t testing.TB, name string) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	code, err := c.code.Tests()
+	if err != nil {
+		c.fail(t, fmt.Errorf("layer %s: %w, so it can't key a layer", name, err))
+	}
+
+	err = c.run.SnapshotLayer(t.Context(), c.env, c.layers, name, code)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	err = c.run.StartEnv(t.Context(), c.env)
+	if err != nil {
+		c.fail(t, err)
 	}
 }
 
@@ -148,10 +278,112 @@ func (c *Cluster) Env() *env.Env {
 	return c.env
 }
 
-// fatal fails the test with err and the path of the run's log.
-func (c *Cluster) fatal(t testing.TB, err error) {
+// named is the named layer l as Ensure wants it: the layer it is taken on and the test's code, none when the test can't tell it, which only VIRGA_REUSE_STALE gets past.
+func (c *Cluster) named(l layer.Layer) (*runtime.Named, error) {
+	below, _ := l.Below()
+
+	code, err := c.code.Tests()
+	if err != nil && !errors.Is(err, layer.ErrUnknownCode) {
+		return nil, fmt.Errorf("layer %s: %w", l.Name(), err)
+	}
+
+	return &runtime.Named{Below: below.Name(), Code: code}, nil
+}
+
+// fail prints the diagnosis, unless a wait printed it already, and the shell command, then fails the test with err and the run's log.
+func (c *Cluster) fail(t testing.TB, err error) {
 	t.Helper()
-	t.Fatalf("%v\nlog: %s", err, filepath.Join(c.run.Dir, "log"))
+
+	if !errors.Is(err, runtime.ErrTimeout) && !errors.Is(err, runtime.ErrStalled) {
+		c.diagnose(t.Context())
+	}
+
+	if c.env != nil {
+		c.run.Say("env", fmt.Sprintf("virga env shell %s opens a shell on its cluster", c.env.Name))
+	}
+
+	t.Fatalf("%v\nlog: %s", err, c.logPath())
+}
+
+// failCall is fail for a call the harness doesn't make itself, such as a probe's check, its lines going to t.
+func (c *Cluster) failCall(t testing.TB, err error) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	c.fail(t, err)
+}
+
+// diagnose prints the diagnosis of the last whole observation, else of one made now, else of the nodes the target knows. A run with no target has nothing to diagnose.
+func (c *Cluster) diagnose(ctx context.Context) {
+	target := c.run.Target()
+	if target == nil {
+		return
+	}
+
+	last := target.Earlier
+	if last == nil {
+		last, _ = c.run.Observe(ctx)
+	}
+
+	if last == nil {
+		last = target.Known()
+	}
+
+	c.run.Diagnose(ctx, last)
+}
+
+// logPath is the path of the run's log.
+func (c *Cluster) logPath() string {
+	return filepath.Join(c.run.Dir, "log")
+}
+
+// output is the run's writer, each call's lines going to the test that made it.
+type output struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+// Write writes p to the test the lines go to now.
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.w.Write(p)
+}
+
+// to sends the run's lines to t's output until the call returns, then back to the test that called Start.
+func (o *output) to(t testing.TB) (restore func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	before := o.w
+	o.w = t.Output()
+
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+
+		o.w = before
+	}
+}
+
+// listed reports whether l is one of known or the engine's.
+func listed(known []layer.Layer, l layer.Layer) bool {
+	found, ok := layer.Find(known, l.Name())
+
+	return ok && found == l
+}
+
+// names are the modules' names.
+func names(modules []module.Module) []string {
+	list := make([]string, 0, len(modules))
+	for _, m := range modules {
+		list = append(list, m.Name())
+	}
+
+	return list
 }
 
 // options are what a test run's environment variables ask for.

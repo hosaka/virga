@@ -69,13 +69,44 @@ func sourceFailure(err error) string {
 	return "its source is here and no go tool is on the path"
 }
 
+// listedFields are the fields of go list's JSON that a package's input is made of.
+const listedFields = "ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles"
+
 // Code is one input per package of local source, one per released module and one for the Go version, for roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
 func (h *Hasher) Code(roots []string) ([]Input, error) {
-	switch {
-	case h.why != "":
+	if !h.inSource {
+		return h.withoutSource()
+	}
+
+	return h.listed(roots)
+}
+
+// Tests is one input per package the running test binary is built from, its test package's test files included, built with its tags. A binary that isn't a test, or can't tell its code, fails.
+func (h *Hasher) Tests() ([]Input, error) {
+	pkg, ok := strings.CutSuffix(h.info.Path, ".test")
+	if !ok {
+		return nil, fmt.Errorf("this binary isn't a test, its main package is %q", h.info.Path)
+	}
+
+	if !h.inSource {
+		return h.withoutSource()
+	}
+
+	packages, err := h.packages("-test", "-deps", "-tags", tagsOf(h.info), "-json="+listedFields+",ForTest", pkg)
+	if err != nil {
+		return nil, fmt.Errorf("go list -test %s: %w", pkg, err)
+	}
+
+	// The test's generated main package, whose files are in go's build cache.
+	packages = slices.DeleteFunc(packages, func(p listedPackage) bool { return p.ImportPath == pkg+".test" })
+
+	return inputsOf(packages)
+}
+
+// withoutSource is the code of a binary that doesn't hash its source: a released binary's, else ErrUnknownCode and the reason.
+func (h *Hasher) withoutSource() ([]Input, error) {
+	if h.why != "" {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownCode, h.why)
-	case h.inSource:
-		return h.listed(roots)
 	}
 
 	return h.fromBuildInfo(), nil
@@ -95,12 +126,23 @@ func (h *Hasher) fromBuildInfo() []Input {
 
 // listed is the code of roots as go list gives it.
 func (h *Hasher) listed(roots []string) ([]Input, error) {
-	out, err := h.goList(append([]string{"-deps", "-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles"}, roots...)...)
+	packages, err := h.packages(append([]string{"-deps", "-json=" + listedFields}, roots...)...)
 	if err != nil {
 		return nil, fmt.Errorf("go list %s: %w", strings.Join(roots, " "), err)
 	}
 
-	inputs := []Input{goVersion()}
+	return inputsOf(packages)
+}
+
+// packages are what go list with args says of each package.
+func (h *Hasher) packages(args ...string) ([]listedPackage, error) {
+	out, err := h.goList(args...)
+	if err != nil {
+		return nil, err
+	}
+
+	var packages []listedPackage
+
 	dec := json.NewDecoder(bytes.NewReader(out))
 
 	for {
@@ -108,13 +150,22 @@ func (h *Hasher) listed(roots []string) ([]Input, error) {
 
 		err := dec.Decode(&p)
 		if errors.Is(err, io.EOF) {
-			return inputs, nil
+			return packages, nil
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("go list %s: %w", strings.Join(roots, " "), err)
+			return nil, err
 		}
 
+		packages = append(packages, p)
+	}
+}
+
+// inputsOf is the Go version and the input of each package that isn't the standard library's, each once.
+func inputsOf(packages []listedPackage) ([]Input, error) {
+	inputs := []Input{goVersion()}
+
+	for _, p := range packages {
 		if p.Standard {
 			continue
 		}
@@ -128,6 +179,8 @@ func (h *Hasher) listed(roots []string) ([]Input, error) {
 			inputs = append(inputs, in)
 		}
 	}
+
+	return inputs, nil
 }
 
 // goList runs go list with args in h.dir and gives what it prints.
@@ -168,6 +221,7 @@ type listedPackage struct {
 	SFiles     []string
 	SysoFiles  []string
 	EmbedFiles []string
+	ForTest    string // the package whose test it is built for, "" outside go list -test
 }
 
 // listedModule is what go list says of a package's module.
@@ -179,11 +233,16 @@ type listedModule struct {
 	Replace *listedModule
 }
 
-// input is the package's own when its source is local, else its module's.
+// input is the tests of the test package p is, else the package's own when its source is local, else its module's.
 func (p listedPackage) input() (Input, error) {
+	tested := p.tested()
+	if tested != "" {
+		return p.files("the tests of " + tested)
+	}
+
 	m := p.Module
 	if m == nil || m.Main || m.Replace != nil && m.Replace.Version == "" {
-		return p.files()
+		return p.files("package " + p.ImportPath)
 	}
 
 	sum := m.Sum
@@ -199,8 +258,18 @@ func (p listedPackage) input() (Input, error) {
 	return Input{Name: name, Hash: sum}, nil
 }
 
-// files is the package's input: the hash of its files in name order, each as its name, a zero byte and its content.
-func (p listedPackage) files() (Input, error) {
+// tested is the path of the test package p is, the tested package's variant for its tests or its external test package, "" for any other.
+func (p listedPackage) tested() string {
+	path, _, _ := strings.Cut(p.ImportPath, " [")
+	if p.ForTest == "" || path != p.ForTest && path != p.ForTest+"_test" {
+		return ""
+	}
+
+	return path
+}
+
+// files is the package's input of that name: the hash of its files in name order, each as its name, a zero byte and its content.
+func (p listedPackage) files(name string) (Input, error) {
 	names := slices.Concat(p.GoFiles, p.CgoFiles, p.CFiles, p.CXXFiles, p.HFiles, p.SFiles, p.SysoFiles, p.EmbedFiles)
 	slices.Sort(names)
 
@@ -217,7 +286,7 @@ func (p listedPackage) files() (Input, error) {
 		sum.Write(data)
 	}
 
-	return Input{Name: "package " + p.ImportPath, Hash: hex.EncodeToString(sum.Sum(nil))}, nil
+	return Input{Name: name, Hash: hex.EncodeToString(sum.Sum(nil))}, nil
 }
 
 // released reports whether info is of a released binary: its main module has a version that isn't (devel) and doesn't end in +dirty, and every dependency has a hash.
@@ -228,6 +297,17 @@ func released(info *debug.BuildInfo) bool {
 	}
 
 	return !slices.ContainsFunc(info.Deps, func(d *debug.Module) bool { return sumOf(d) == "" })
+}
+
+// tagsOf is the build tags info was built with, comma-separated.
+func tagsOf(info *debug.BuildInfo) string {
+	for _, s := range info.Settings {
+		if s.Key == "-tags" {
+			return s.Value
+		}
+	}
+
+	return ""
 }
 
 // sumOf is the hash go.sum has for d, its replacement's when it is replaced.

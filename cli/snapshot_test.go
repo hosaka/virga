@@ -25,6 +25,8 @@ func TestEnvCommandsNeedTheVirgaRemote(t *testing.T) {
 		{"env", "snapshot", "list"},
 		{"env", "snapshot", "delete", "clustered"},
 		{"env", "snapshot", "prune"},
+		{"env", "shell", "--", "true"},
+		{"env", "continue"},
 	} {
 		code, _, stderr := virga(t, args...)
 		if code != 2 || !strings.Contains(stderr, "incus remote add virga unix://") {
@@ -44,6 +46,9 @@ func TestEnvCommandUsage(t *testing.T) {
 		{"env", "snapshot", "create"},
 		{"env", "snapshot", "delete"},
 		{"env", "start", "a", "b"},
+		{"env", "shell", "a", "b"},
+		{"env", "shell", "a", "b", "--", "true"},
+		{"env", "continue", "a", "b"},
 		{"env", "snapshot", "list", "--cluster", "home"},
 		{"env", "stop", "--env", "lab"},
 		{"env", "create", "--layer", "empty"},

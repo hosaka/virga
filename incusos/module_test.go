@@ -284,6 +284,60 @@ func TestFallbackFromAnEarlierObservation(t *testing.T) {
 	}
 }
 
+func TestObserveTriesTheFallbackPortOthersReport(t *testing.T) {
+	// node1 is node-1 observed through target, its Incus address refusing connections and node-2 reporting its listener at listen.
+	node1 := func(target *module.Target, listen string) incusos.Node {
+		down, other := fake.NewNode(t), installedNode(t, target)
+		down.Stop()
+		other.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{ListenAddress: listen}})
+
+		c := model.New()
+		c.Nodes["node-1"] = model.Node{Address: down.Addr()}
+		c.Nodes["node-2"] = model.Node{Address: other.Addr()}
+
+		return observe(t, target, c).Nodes["node-1"]
+	}
+
+	target := newTarget(t, false)
+	fallback := installedNode(t, target)
+
+	got := node1(target, fallback.Addr())
+	if got.Unread != "" || got.Route != incusos.RouteFallback || !slices.Contains(fallback.Requests(), "GET /os/1.0") {
+		t.Fatalf("with node-2 reporting the port of node-1's listener node-1 is %+v, want it read by the fallback route", got)
+	}
+
+	refusing := fake.NewNode(t)
+	refusing.Stop()
+
+	got = node1(target, refusing.Addr())
+	if !strings.Contains(got.Unread, ", its fallback listener at "+refusing.Addr()+": ") || got.Route != "" {
+		t.Fatalf("with node-2 reporting a port where nothing answers node-1 is %+v, want it unread, saying why its listener there didn't answer", got)
+	}
+
+	refused := fake.NewNode(t)
+	answer(refused, "/os/1.0", http.StatusForbidden, "not authorized")
+
+	got = node1(target, refused.Addr())
+	if !strings.Contains(got.Unread, "not authorized") || got.Route != incusos.RouteFallback {
+		t.Fatalf("with node-1's listener refusing the certificate node-1 is %+v, want its answer by the fallback route", got)
+	}
+
+	fallback = installedNode(t, target)
+
+	got = node1(target, "")
+	if got.Unread == "" || len(fallback.Requests()) != 0 {
+		t.Fatalf("with no node reporting its listener's address node-1 is %+v and the listener saw %v, want it unread and nothing asked", got, fallback.Requests())
+	}
+
+	virtual := newTarget(t, true)
+	fallback = installedNode(t, virtual)
+
+	got = node1(virtual, fallback.Addr())
+	if !strings.Contains(got.Unread, "fallback 127.0.0.1:8445") || len(fallback.Requests()) != 0 {
+		t.Fatalf("on a virtual target node-1 is %+v and the reported listener saw %v, want it unread at the fixed port and nothing asked", got, fallback.Requests())
+	}
+}
+
 func TestObserveHalfRead(t *testing.T) {
 	target := newTarget(t, true)
 	node := installedNode(t, target)

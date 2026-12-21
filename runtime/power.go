@@ -4,23 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
 )
 
-// The bounds of stopping and starting, which tests shorten.
-var (
-	stopGrace      = 2 * time.Minute  // a machine's shutdown before it is stopped by force
-	formedDeadline = 15 * time.Minute // until the nodes say whether they are a cluster
-)
+// stopGrace is a machine's shutdown before it is stopped by force.
+var stopGrace = 2 * time.Minute
+
+// FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster and for poweron's gates. Tests shorten it.
+var FormedDeadline = 15 * time.Minute
 
 // formedWait names the wait until the nodes say whether they are a cluster.
 const formedWait = "the nodes say whether they are a cluster"
@@ -28,7 +30,23 @@ const formedWait = "the nodes say whether they are a cluster"
 // envKind is the kind of the lines that stop and start an environment.
 const envKind = "env"
 
-// StopEnv powers the environment's cluster off when one is formed, then stops every machine that still runs through the host. With force it stops every machine at once and runs no operation.
+// ErrPowerOffRefused means the poweroff of a stop refused, so nothing changed. It comes with ErrRefused.
+var ErrPowerOffRefused = errors.New("the poweroff refused")
+
+// powerOffRefusal is the refusal of a stop's poweroff, with that refusal's text.
+type powerOffRefusal struct {
+	refusal error
+}
+
+func (p powerOffRefusal) Error() string {
+	return p.refusal.Error()
+}
+
+func (p powerOffRefusal) Unwrap() []error {
+	return []error{ErrPowerOffRefused, p.refusal}
+}
+
+// StopEnv powers the environment's cluster off when one is formed, then stops every machine that still runs through the host. A poweroff that refuses is ErrPowerOffRefused. With force it stops every machine at once and runs no operation.
 func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	running, err := e.Running()
 	if err != nil {
@@ -59,7 +77,7 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 		grace = 0
 	}
 
-	err = eachNode(running, func(node string) error { return e.Machine(node).Stop(grace) })
+	err = eachNode(running, func(node string) error { return e.Machine(node).Stop(ctx, grace) })
 	if err != nil {
 		return err
 	}
@@ -69,48 +87,66 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	return nil
 }
 
-// powerOff runs the power-off of the module that implements op.Power, when the cluster is formed.
+// powerOff runs the power-off of the module that implements op.Power from the model it observes, when the cluster is formed. Its refusal is ErrPowerOffRefused.
 func (r *Run) powerOff(ctx context.Context) error {
 	c, err := r.Observe(ctx)
 	if err != nil {
 		return err
 	}
 
-	if c.Server == nil {
+	p, ok := op.PowerOf(r.modules)
+	if c.Server == nil || !ok {
 		return nil
 	}
 
-	return r.power(ctx, op.Power.PowerOff)
+	q, err := r.request(p.PowerOff())
+	if err != nil {
+		return err
+	}
+
+	q.Observed = c
+
+	err = r.Operate(ctx, q)
+	if errors.Is(err, ErrRefused) {
+		return powerOffRefusal{err}
+	}
+
+	return err
 }
 
-// StartEnv starts every machine that doesn't run, powers the cluster on when one is formed, and waits until every node is ready. A power-on that refuses is a refusal only when every machine ran already.
+// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, powers the cluster on, and waits until every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
+	end := time.Now().Add(FormedDeadline)
+
 	running, err := e.Running()
 	if err != nil {
 		return err
 	}
 
-	nodes := nodesOf(e)
+	lost, err := e.Lost()
+	if err != nil {
+		return err
+	}
+
+	if len(lost) > 0 {
+		r.event(Event{Kind: envKind, Name: e.Name, Status: "left down", Message: "lost: " + strings.Join(lost, ", ") + ". virga env reinstall <node> " + e.Name + " rebuilds one"})
+	}
+
+	nodes := slices.DeleteFunc(nodesOf(e), func(node string) bool { return slices.Contains(lost, node) })
 	stopped := slices.DeleteFunc(slices.Clone(nodes), func(node string) bool { return slices.Contains(running, node) })
 
-	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start() })
+	err = eachNode(stopped, func(node string) error { return e.Machine(node).Start(ctx) })
 	if err != nil {
 		return err
 	}
 
-	clustered, err := formed(ctx, r.target, formedDeadline)
-	if errors.Is(err, ErrTimeout) {
-		r.diagnosed(ctx, formedWait, "not within "+formedDeadline.String(), nil)
-
-		return fmt.Errorf("env %s: %w. virga env stop --force %s stops its machines, as a power cut does", e.Name, err, e.Name)
-	}
-
+	clustered, err := r.formed(ctx, nodes, left(end))
 	if err != nil {
-		return err
+		return stuck(e, err)
 	}
 
 	if clustered {
-		err = r.power(ctx, op.Power.PowerOn)
+		err = r.powerOn(ctx, e, left(end))
 		if err != nil && len(stopped) > 0 {
 			return afterChange(err)
 		}
@@ -120,7 +156,14 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		}
 	}
 
-	err = eachNode(nodes, func(node string) error { return install.Ready(ctx, e, node) })
+	err = eachNode(nodes, func(node string) error {
+		err := install.Ready(ctx, e, node, r.Transport)
+		if err != nil {
+			return fmt.Errorf("%s: %w", node, err)
+		}
+
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -130,24 +173,77 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	return nil
 }
 
-// power runs the intent pick gives of the module that implements op.Power, when one does.
-func (r *Run) power(ctx context.Context, pick func(op.Power) op.Intent) error {
+// left is the time until end, to the millisecond.
+func left(end time.Time) time.Duration {
+	return time.Until(end).Round(time.Millisecond)
+}
+
+// stuck is err of a wait of virga env start on e, naming the way out when it timed out.
+func stuck(e *env.Env, err error) error {
+	if errors.Is(err, ErrTimeout) {
+		return fmt.Errorf("env %s: %w. virga env stop --force %s stops its machines, as a power cut does", e.Name, err, e.Name)
+	}
+
+	return err
+}
+
+// powerOn waits within deadline until the gates of the power-on of the module that implements op.Power hold, then runs it.
+func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) error {
 	p, ok := op.PowerOf(r.modules)
 	if !ok {
 		return nil
 	}
 
-	return r.operate(ctx, pick(p))
+	q, err := r.request(p.PowerOn())
+	if err != nil {
+		return err
+	}
+
+	err = r.Wait(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: gatesHold(r.modules, q.Intent), Deadline: deadline})
+	if err != nil {
+		return stuck(e, err)
+	}
+
+	return r.Operate(ctx, q)
+}
+
+// gatesHold holds when every gate of intent's plan on the model holds, and is their failures.
+func gatesHold(modules []module.Module, intent op.Intent) model.Check {
+	return func(c *model.Cluster) error {
+		p := plan.New(modules)
+		intent.Plan(p, c)
+
+		var failures []error
+
+		for _, g := range p.Gates() {
+			err := g.Check(c)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("gate %s: %w", g.Name, err))
+			}
+		}
+
+		return errors.Join(failures...)
+	}
 }
 
 // operate runs intent with Operate under the name of the module that owns it.
 func (r *Run) operate(ctx context.Context, intent op.Intent) error {
-	_, name, ok := op.OwnerOf(r.modules, intent.Definition())
-	if !ok {
-		return fmt.Errorf("no module owns the operation %s", intent.Definition().Name())
+	q, err := r.request(intent)
+	if err != nil {
+		return err
 	}
 
-	return r.Operate(ctx, Request{Name: name, Intent: intent})
+	return r.Operate(ctx, q)
+}
+
+// request is the request that runs intent under the name of the module that owns it.
+func (r *Run) request(intent op.Intent) (Request, error) {
+	_, name, ok := op.OwnerOf(r.modules, intent.Definition())
+	if !ok {
+		return Request{}, fmt.Errorf("no module owns the operation %s", intent.Definition().Name())
+	}
+
+	return Request{Name: name, Intent: intent}, nil
 }
 
 // nodesOf are the names of e's nodes.
@@ -160,7 +256,7 @@ func nodesOf(e *env.Env) []string {
 	return nodes
 }
 
-// eachNode runs do for every node at once, and is every error, each named by its node.
+// eachNode runs do for every node at once, and is every error do gave, each of which names its node.
 func eachNode(nodes []string, do func(node string) error) error {
 	errs := make([]error, len(nodes))
 
@@ -168,10 +264,7 @@ func eachNode(nodes []string, do func(node string) error) error {
 
 	for i, node := range nodes {
 		wg.Go(func() {
-			err := do(node)
-			if err != nil {
-				errs[i] = fmt.Errorf("%s: %w", node, err)
-			}
+			errs[i] = do(node)
 		})
 	}
 
@@ -180,33 +273,36 @@ func eachNode(nodes []string, do func(node string) error) error {
 	return errors.Join(errs...)
 }
 
-// formed waits until one node's own Incus answers clustered, true, or every node's answers unclustered, false.
-func formed(ctx context.Context, t *module.Target, deadline time.Duration) (bool, error) {
+// formed waits until one of nodes answers clustered, true, or every one answers unclustered, false, printing the round's report whenever it changes. On a timeout it prints the diagnosis and is the last whole round's report, or a cut one's when no round was whole.
+func (r *Run) formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	nodes := slices.Sorted(maps.Keys(t.Addresses))
+	var (
+		report  error // the last whole round's
+		printed string
+	)
 
 	for {
-		var clustered atomic.Bool
-
-		report := eachNode(nodes, func(node string) error {
-			srv, err := t.Incus(waitCtx, "https://"+t.Addresses[node])
-			if err == nil && srv.IsClustered() {
-				clustered.Store(true)
-			}
-
-			return err
-		})
+		a := r.ask(waitCtx, nodes)
+		whole := waitCtx.Err() == nil
 
 		switch {
-		case clustered.Load():
-			return true, nil
-		case report == nil:
-			return false, nil
+		case a.clustered || !a.failed:
+			r.event(Event{Kind: "wait", Name: formedWait, Status: "done"})
+
+			return a.clustered, nil
+		case whole && a.report.Error() != printed:
+			printed = a.report.Error()
+			r.event(Event{Kind: "wait", Name: formedWait, Status: "waiting", Message: printed})
+		}
+
+		// A round the deadline cut short reports only when no round was whole.
+		if whole || report == nil {
+			report = a.report
 		}
 
 		select {
@@ -219,7 +315,44 @@ func formed(ctx context.Context, t *module.Target, deadline time.Duration) (bool
 		case ctx.Err() != nil:
 			return false, ctx.Err()
 		case waitCtx.Err() != nil:
+			r.diagnosed(ctx, formedWait, "not within "+deadline.String(), nil)
+
 			return false, fmt.Errorf("wait %s: %w, the last report: %w", formedWait, ErrTimeout, report)
 		}
 	}
+}
+
+// answers are what the nodes of one round of formed answered.
+type answers struct {
+	clustered bool  // a node answered clustered
+	failed    bool  // the ask of a node failed
+	report    error // every failure and every node that isn't clustered, each named by its node
+}
+
+// ask asks every one of nodes at once whether it is clustered, and ends at the first that answers it is, cancelling the others.
+func (r *Run) ask(ctx context.Context, nodes []string) answers {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var clustered, failed atomic.Bool
+
+	report := eachNode(nodes, func(node string) error {
+		srv, err := r.target.Incus(ctx, "https://"+r.target.Addresses[node])
+
+		switch {
+		case err != nil:
+			failed.Store(true)
+
+			return fmt.Errorf("%s: %w", node, err)
+		case srv.IsClustered():
+			clustered.Store(true)
+			cancel()
+
+			return nil
+		default:
+			return fmt.Errorf("%s isn't clustered", node)
+		}
+	})
+
+	return answers{clustered: clustered.Load(), failed: failed.Load(), report: report}
 }

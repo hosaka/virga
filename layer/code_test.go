@@ -158,6 +158,78 @@ func TestCodeSeesEmbeddedFiles(t *testing.T) {
 	}
 }
 
+func TestTestsOfAPackage(t *testing.T) {
+	dir := tree(t)
+	write(t, filepath.Join(dir, "p/p.go"), "package p\n")
+	write(t, filepath.Join(dir, "p/p_test.go"), "//go:build virga\n\npackage p\n")
+	write(t, filepath.Join(dir, "p/x_test.go"), "//go:build virga\n\npackage p_test\n")
+
+	info := &debug.BuildInfo{Path: "example.test/m/p.test", Main: devel.Main, Settings: []debug.BuildSetting{{Key: "-tags", Value: "virga"}}}
+	h := newHasher(dir, info, goTool(t))
+
+	tests := func() map[string]string {
+		t.Helper()
+
+		inputs, err := h.Tests()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		hashes := map[string]string{}
+		for _, in := range inputs {
+			hashes[in.Name] = in.Hash
+		}
+
+		return hashes
+	}
+
+	const (
+		internal = "the tests of example.test/m/p"
+		external = "the tests of example.test/m/p_test"
+	)
+
+	// edited is what Tests gives after the edit of the file, which has to change only the input of that name.
+	edited := func(before map[string]string, file, name string) map[string]string {
+		t.Helper()
+
+		appendTo(t, filepath.Join(dir, "p", file), "\nvar tested = true\n")
+
+		after := tests()
+		if after[name] == before[name] {
+			t.Errorf("%s stayed %s after an edit to %s", name, before[name], file)
+		}
+
+		others := func(m map[string]string) map[string]string {
+			m = maps.Clone(m)
+			delete(m, name)
+
+			return m
+		}
+
+		if !maps.Equal(others(after), others(before)) {
+			t.Errorf("after an edit to %s, Tests() = %v, want only %s changed from %v", file, after, name, before)
+		}
+
+		return after
+	}
+
+	before := tests()
+
+	_, hasInternal := before[internal]
+	_, hasExternal := before[external]
+
+	if !hasInternal || !hasExternal {
+		t.Fatalf("Tests() = %v, want %s and %s", before, internal, external)
+	}
+
+	edited(edited(before, "p_test.go", internal), "x_test.go", external)
+
+	_, err := newHasher(dir, devel, goTool(t)).Tests()
+	if err == nil || !strings.Contains(err.Error(), "isn't a test") {
+		t.Errorf("Tests() of a binary that isn't a test = %v, want an error that says it isn't a test", err)
+	}
+}
+
 // syncSum is the version of golang.org/x/sync this repository requires, the hash go.sum has for it and its go.sum lines.
 func syncSum(t *testing.T) (version, sum, lines string) {
 	t.Helper()

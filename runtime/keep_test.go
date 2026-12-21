@@ -77,16 +77,36 @@ func TestFileKeeper(t *testing.T) {
 }
 
 func TestKeepNilRemoves(t *testing.T) {
+	keepThenRemove(t, struct{ N int }{1}, nil)
+}
+
+func TestKeepTypedNilRemoves(t *testing.T) {
+	type app struct{ Name string }
+
+	keepThenRemove(t, []app{{Name: "web"}}, []app(nil))
+	keepThenRemove(t, &struct{}{}, (*struct{})(nil))
+	keepThenRemove(t, map[string]int{"n": 1}, map[string]int(nil))
+}
+
+// keepThenRemove has one step keep doc for module m and a later one keep none, and fails t unless m keeps nothing after them.
+func keepThenRemove(t *testing.T, doc, none any) {
+	t.Helper()
+
 	k := runtime.FileKeeper(t.TempDir())
 	target := lab()
 	target.ID = "env:lab:1"
 	target.Keeper = k
 
+	want, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal(%v): %v", doc, err)
+	}
+
 	var before map[string]json.RawMessage
 
-	_, _, err := operate(t, target, newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+	_, _, err = operate(t, target, newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Step(plan.Step{Name: "keep", Do: func(_ context.Context, a *plan.Action) error {
-			return a.Keep("m", struct{ N int }{1})
+			return a.Keep("m", doc)
 		}})
 		p.Step(plan.Step{Name: "remove", Do: func(ctx context.Context, a *plan.Action) error {
 			var err error
@@ -96,17 +116,17 @@ func TestKeepNilRemoves(t *testing.T) {
 				return err
 			}
 
-			return a.Keep("m", nil)
+			return a.Keep("m", none)
 		}})
 	})
-	if err != nil || string(before["m"]) != `{"N":1}` {
-		t.Fatalf("Operate() = %v and before the removal m kept %s, want nil and {\"N\":1}", err, before["m"])
+	if err != nil || string(before["m"]) != string(want) {
+		t.Fatalf("Operate() = %v and before the removal m kept %s, want nil and %s", err, before["m"], want)
 	}
 
 	docs, err := k.Load(t.Context(), target.ID)
 
 	_, kept := docs["m"]
 	if err != nil || kept {
-		t.Fatalf("after keeping nil Load() = %s, %v, want nothing for m", docs, err)
+		t.Fatalf("after keeping %#v Load() = %s, %v, want nothing for m", none, docs, err)
 	}
 }

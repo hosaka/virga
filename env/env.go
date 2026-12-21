@@ -99,13 +99,9 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		e.Name = s.Topology.Name
 	}
 
-	exists, err := Exists(h, e.Name)
+	err = CheckFree(h, e.Name)
 	if err != nil {
 		return nil, err
-	}
-
-	if exists {
-		return nil, &refusal{fmt.Sprintf("environment %s already exists. Delete it with virga env delete %s, or give another name", e.Name, e.Name), ErrExists}
 	}
 
 	e.Settings.Pool, _, err = h.EnsurePool(s.Settings.Pool)
@@ -135,6 +131,10 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 
 	// A project that already exists isn't this call's to delete, so cleanup starts once it's made.
 	e.Project, err = h.CreateProject(ProjectName(e.Name), keys)
+	if errors.Is(err, substrate.ErrProjectExists) {
+		return nil, taken(e.Name)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +277,25 @@ func Exists(h *substrate.Host, name string) (bool, error) {
 	}
 
 	return err == nil, err
+}
+
+// CheckFree refuses with ErrExists when the host has an environment of the name.
+func CheckFree(h *substrate.Host, name string) error {
+	exists, err := Exists(h, name)
+	if err != nil {
+		return err
+	}
+
+	if exists {
+		return taken(name)
+	}
+
+	return nil
+}
+
+// taken is the refusal of a name an environment has, ErrExists.
+func taken(name string) error {
+	return &refusal{fmt.Sprintf("environment %s already exists. Delete it with virga env delete %s, or give another name", name, name), ErrExists}
 }
 
 // openProject opens the environment's project, refusing with ErrNotFound when the host has none of its name.

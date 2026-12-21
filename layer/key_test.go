@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"hosaka.cc/virga/layer"
@@ -211,15 +214,82 @@ func TestWantedWithUnknownCode(t *testing.T) {
 	}
 }
 
-func TestNamed(t *testing.T) {
-	m := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"})
-	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {
-		t.Errorf("Named(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
+func TestKeyTakesACommand(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	script := filepath.Join(t.TempDir(), "remove.sh")
+	write := func(text string) {
+		err := os.WriteFile(script, []byte(text), 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	other := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c2"})
+	removed := func(path string) (layer.Layer, []module.Module) {
+		remove := op.New(op.Spec[args]{Name: "remove", Command: path})
+		modules := []module.Module{mod{name: "m", ops: []op.Definition{remove}}}
+
+		return layer.New("removed", layer.Installed, remove.With(args{})), modules
+	}
+
+	write("#!/bin/sh\nexit 0\n")
+
+	l, modules := removed(script)
+	before := wanted(t, l, data(), modules, fakeCoder{})[2]
+
+	want := []string{"the arguments of m.remove", "command " + script, "the section of module m", "package example.test/m"}
+	if !slices.Equal(names(before), want) {
+		t.Errorf("removed's inputs = %q, want %q", names(before), want)
+	}
+
+	write("#!/bin/sh\nexit 2\n")
+
+	after := wanted(t, l, data(), modules, fakeCoder{})[2]
+	if after.Key == before.Key {
+		t.Errorf("removed's key after an edit to its command = %s, want another", after.Key)
+	}
+
+	diff := layer.Diff(before, after)
+	if !slices.Equal(diff, []string{"command " + script + " changed"}) {
+		t.Errorf("Diff after an edit to the command = %q, want command %s changed", diff, script)
+	}
+
+	missing := filepath.Join(filepath.Dir(script), "nope.sh")
+	l, modules = removed(missing)
+
+	_, err := layer.Wanted(l, data(), modules, fakeCoder{})
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Wanted with a command that doesn't exist = %v, want an error naming %s", err, missing)
+	}
+}
+
+func TestNamedManifest(t *testing.T) {
+	m := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"}, nil)
+	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {
+		t.Errorf("NamedManifest(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
+	}
+
+	other := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c2"}, nil)
 	if other.Key == m.Key {
-		t.Errorf("Named(broken) on c1 and on c2 have the same key %s", m.Key)
+		t.Errorf("NamedManifest(broken) on c1 and on c2 have the same key %s", m.Key)
+	}
+}
+
+func TestNamedManifestTakesItsCode(t *testing.T) {
+	below := layer.Manifest{Layer: "clustered", Key: "k"}
+	a := []layer.Input{{Name: "a", Hash: "a1"}}
+
+	none := layer.NamedManifest("mine", below, nil)
+	coded := layer.NamedManifest("mine", below, a)
+	again := layer.NamedManifest("mine", below, a)
+
+	if none.Key == coded.Key || coded.Key != again.Key {
+		t.Errorf("NamedManifest(mine) keys: no code %s, code a %s, code a again %s, want no code apart and code a the same twice", none.Key, coded.Key, again.Key)
+	}
+
+	diff := layer.Diff(none, coded)
+	if !slices.Equal(diff, []string{"a is new"}) {
+		t.Errorf("Diff(no code, code a) = %q, want a is new", diff)
 	}
 }
 

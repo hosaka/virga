@@ -153,6 +153,45 @@ func TestWith(t *testing.T) {
 	}
 }
 
+func TestCommandSpec(t *testing.T) {
+	var gotArgs args
+
+	remove := op.New(op.Spec[args]{Name: "remove", Command: "./remove.sh", Posts: func(a args) []model.NamedCheck {
+		gotArgs = a
+
+		return []model.NamedCheck{{Name: "gone", Check: func(*model.Cluster) error { return nil }}}
+	}})
+
+	if remove.Command() != "./remove.sh" {
+		t.Errorf("Command() = %q, want ./remove.sh", remove.Command())
+	}
+
+	a := args{Member: "node-1"}
+	p := plan.New(nil)
+	remove.With(a).Plan(p, model.New())
+
+	var posts []string
+	for _, post := range p.Posts() {
+		posts = append(posts, post.Name)
+	}
+
+	if len(p.Gates()) != 0 || len(p.Entries()) != 0 || !slices.Equal(posts, []string{"gone"}) || !reflect.DeepEqual(gotArgs, a) {
+		t.Errorf("a command spec's plan for %+v = %d gates, %d entries, posts %q from %+v, want only the post gone", a, len(p.Gates()), len(p.Entries()), posts, gotArgs)
+	}
+
+	bare := op.New(op.Spec[args]{Name: "bare", Command: "./bare.sh"})
+	p = plan.New(nil)
+	bare.With(a).Plan(p, model.New())
+
+	if len(p.Gates()) != 0 || len(p.Entries()) != 0 || len(p.Posts()) != 0 {
+		t.Errorf("a command spec without Posts plans %d gates, %d entries and %d posts, want none", len(p.Gates()), len(p.Entries()), len(p.Posts()))
+	}
+
+	if test.Command() != "" {
+		t.Errorf("Command() of a spec with a Plan = %q, want none", test.Command())
+	}
+}
+
 // newOf is a New of a spec named name with arguments A.
 func newOf[A any](name string) func() {
 	return func() {
@@ -191,7 +230,11 @@ func TestNewPanics(t *testing.T) {
 			Force bool `arg:"force"`
 		}]("t"), "Force"},
 		{"arguments that aren't a struct", newOf[string]("strings"), "strings"},
-		{"a nil Plan", func() { op.New(op.Spec[args]{Name: "noplan"}) }, "noplan"},
+		{"neither Plan nor Command", func() { op.New(op.Spec[args]{Name: "noplan"}) }, "noplan"},
+		{"both Plan and Command", func() { op.New(op.Spec[args]{Name: "twice", Plan: planNothing[args], Command: "./twice.sh"}) }, "twice"},
+		{"Posts without Command", func() {
+			op.New(op.Spec[args]{Name: "posts", Plan: planNothing[args], Posts: func(args) []model.NamedCheck { return nil }})
+		}, "posts"},
 		{"an empty Name", func() { op.New(op.Spec[args]{Plan: planNothing[args]}) }, "op_test.args"},
 	}
 

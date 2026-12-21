@@ -248,6 +248,23 @@ func TestNoteTheRunningApps(t *testing.T) {
 	}
 }
 
+func TestNoteTakesTheAppsPriorityNow(t *testing.T) {
+	t1 := t0.Add(time.Hour)
+
+	z := app("z", "Stopped", "")
+	z.LastUsed, z.AutostartPriority = t1, "7"
+
+	c := withInstances(poweredOn(), z)
+	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{withPriority(entry("z", t1), "3")}}
+
+	list, _ := noted(t, c)
+
+	i := slices.IndexFunc(list, func(e cluster.StoppedApp) bool { return e.Name == "z" })
+	if i < 0 || list[i].AutostartPriority != "7" {
+		t.Fatalf("the step kept %+v, want z with the autostart priority 7 its app has now", list)
+	}
+}
+
 // stopsOf are the bodies of the PUTs of a's state node saw.
 func stopsOf(t *testing.T, node *fake.Node) []api.InstanceStatePut {
 	t.Helper()
@@ -314,6 +331,29 @@ func TestStopTheApps(t *testing.T) {
 		if tc.puts != nil && !slices.Contains(node.Requests(), "PUT /1.0/instances/a/state?project=default") {
 			t.Fatalf("the node saw %v, want a's state PUT in project default", node.Requests())
 		}
+	}
+}
+
+func TestStopPassesOverAGoneApp(t *testing.T) {
+	// a was deleted since the plan, so the node answers its GET with 404.
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.Handle("/1.0/instances/b", api.Instance{Name: "b", Project: "default", Status: "Running"})
+	node.Operation("/1.0/instances/b/state", nil)
+
+	c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("a", "Running", ""), app("b", "Running", "")), "node-1", node)
+
+	// The second run is a resume of the step.
+	for run, began := range [][]string{nil, {"stop the apps of priority 0"}} {
+		act, got := action(envTarget(t, []*fake.Node{node}))
+		err := stepOf(t, powerOffPlan(c, began...), "stop the apps of priority 0").Do(t.Context(), act)
+
+		puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "PUT ") })
+		if err != nil || !slices.Equal(puts, slices.Repeat([]string{"PUT /1.0/instances/b/state?project=default"}, run+1)) {
+			t.Fatalf("run %d: Do = %v and the node saw the PUTs %v, want nil and one of b's state a run", run+1, err, puts)
+		}
+
+		requireNames(t, "lines the step said", got.said, []string{"passed over default/a, Incus no longer has it"})
 	}
 }
 

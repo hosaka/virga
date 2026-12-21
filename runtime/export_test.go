@@ -8,7 +8,9 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // SetInterval sets the wait's interval for the rest of the test.
@@ -26,9 +28,14 @@ func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)
 }
 
-// Formed waits until the target's nodes say whether they are a cluster, within deadline.
-func Formed(ctx context.Context, t *module.Target, deadline time.Duration) (bool, error) {
-	return formed(ctx, t, deadline)
+// Formed waits until nodes say whether they are a cluster, within deadline.
+func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
+	return r.formed(ctx, nodes, deadline)
+}
+
+// GatesHold holds when every gate of intent's plan on the model holds.
+func GatesHold(modules []module.Module, intent op.Intent) model.Check {
+	return gatesHold(modules, intent)
 }
 
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.
@@ -56,6 +63,16 @@ func RouteTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) Route {
 	return Route{Recreate: r.recreate, Restore: r.restore, Stale: r.stale, Build: r.build}
 }
 
+// RouteToNamed is the stored manifest of want's named layer to restore, and what changed when it is stale.
+func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
+	return routeToNamed(want, stored, reuseStale, envName)
+}
+
+// NamedWant is the manifest of the named layer a test of code wants on below, and why it has no key.
+func NamedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
+	return namedWant(name, below, code, codeErr)
+}
+
 // Whole are the manifests whose snapshot every machine has.
 func Whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
 	return whole(manifests, snapshots)
@@ -74,4 +91,24 @@ func (r *Run) AbandonUnfinished(cluster string) error {
 // Recreating is the line that says why the environment is deleted and created again.
 func Recreating(empty layer.Manifest, stored []layer.Manifest) string {
 	return recreating(empty, stored)
+}
+
+// AfterChange is err of a step that came after the environment changed.
+func AfterChange(err error) error {
+	return afterChange(err)
+}
+
+// SetPauseInterval sets how often a test that waits on a person reads whether it may go on, for the rest of the test.
+func SetPauseInterval(t *testing.T, d time.Duration) {
+	before := pauseInterval
+	pauseInterval = d
+
+	t.Cleanup(func() {
+		pauseInterval = before
+	})
+}
+
+// CheckNoneLost refuses a layer of the environment name while any node is lost.
+func CheckNoneLost(name string, lost []string) error {
+	return checkNoneLost(name, lost)
 }

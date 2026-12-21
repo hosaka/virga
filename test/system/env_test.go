@@ -11,11 +11,14 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
@@ -210,6 +213,93 @@ func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
 	_, err = env.Open(h, n)
 	if err != nil {
 		t.Fatalf("the first environment is gone after a second Create failed: %v", err)
+	}
+}
+
+func TestEnvCreateRace(t *testing.T) {
+	n := name(t)
+	s := settings(t)
+	config := cli.Config{Modules: modules(), Topology: oneNodeTopology(n)}
+
+	args := []string{"env", "create", n, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	version := testRelease()
+	if version != "" {
+		args = append(args, "--release", version)
+	}
+
+	type exit struct {
+		code           int
+		stdout, stderr string
+	}
+
+	exits := make([]exit, 2)
+
+	var wg sync.WaitGroup
+
+	for i := range exits {
+		wg.Go(func() { exits[i].code, exits[i].stdout, exits[i].stderr = runVirga(t.Context(), t, config, args...) })
+	}
+
+	wg.Wait()
+
+	won := slices.IndexFunc(exits, func(x exit) bool { return x.code == 0 })
+	if won < 0 {
+		t.Fatalf("neither env create exited 0: %+v", exits)
+	}
+
+	lost := exits[1-won]
+	if lost.code != 2 || !strings.Contains(lost.stderr, "already exists") || strings.Contains(lost.stderr, "left as the failure left it") {
+		t.Fatalf("the other env create = %d, %q, want 2 saying %s already exists, not that it is left as the failure left it", lost.code, lost.stderr, n)
+	}
+
+	e := open(t, n)
+
+	code, stdout, stderr := runVirga(t.Context(), t, config, "env", "show", n)
+	if code != 0 {
+		t.Fatalf("env show = %d, %q", code, stderr)
+	}
+
+	for _, node := range e.Topology.Nodes {
+		address := e.NodeAddress(node.Name).Addr().String()
+		if !strings.Contains(stdout, "address: "+address) {
+			t.Fatalf("env show lists no node at %s, the address of %s:\n%s", address, node.Name, stdout)
+		}
+	}
+}
+
+func TestEnvSnapshotRefusesARunningMachine(t *testing.T) {
+	n := name(t)
+
+	e, err := env.Create(host(t), env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	err = e.Snapshot("x")
+	if err != nil {
+		t.Fatalf("Snapshot of a stopped machine: %v", err)
+	}
+
+	m := e.Machine("node-1")
+
+	before, err := m.Snapshots()
+	if err != nil {
+		t.Fatalf("Snapshots: %v", err)
+	}
+
+	err = m.Start(t.Context())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	err = e.Snapshot("x")
+	if err == nil || !strings.Contains(err.Error(), "node-1") {
+		t.Fatalf("Snapshot of a running machine = %v, want an error naming node-1", err)
+	}
+
+	after, err := m.Snapshots()
+	if err != nil || !slices.Equal(slices.Sorted(slices.Values(after)), slices.Sorted(slices.Values(before))) {
+		t.Fatalf("node-1's snapshots after the refused Snapshot = %v, %v, want %v", after, err, before)
 	}
 }
 
@@ -450,7 +540,7 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("Running of machines never started = %v, %v", running, err)
 	}
 
-	err = e.Restore(env.EmptySnapshot)
+	err = e.Restore(t.Context(), env.EmptySnapshot)
 	if err != nil {
 		t.Fatalf("Restore(empty): %v", err)
 	}

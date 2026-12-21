@@ -12,7 +12,7 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// recorded is a model a system test recorded of its virtual nodes, TestCLI of one and TestBootstrap of three.
+// recorded is a model a system test recorded of its virtual nodes, TestCLI of one, TestBootstrap and TestLoseANode of three.
 func recorded(t *testing.T, file string) *model.Cluster {
 	t.Helper()
 
@@ -149,6 +149,32 @@ func TestChecksOnRecordedModels(t *testing.T) {
 	}
 }
 
+func TestRemoveOnRecordedModels(t *testing.T) {
+	lost := recorded(t, "lost.json")
+
+	p := removePlan(lost, "node-1")
+	requireHold(t, p.Gates(), lost)
+
+	remove := stepOf(t, p, "remove node-1")
+	if remove.Done(lost) == nil {
+		t.Fatal("remove node-1 is done on lost.json, want it not done")
+	}
+
+	// A resume plans from the model before the removal and finds node-1 gone.
+	removed := recorded(t, "removed.json")
+	requireHold(t, p.Gates(), removed)
+
+	err := remove.Done(removed)
+	if err != nil {
+		t.Fatalf("remove node-1 on removed.json: %v, want it done", err)
+	}
+
+	requireHold(t, p.Posts(), removed)
+
+	p = removePlan(removed, "node-1")
+	requireFails(t, gateOf(t, p, "node-1 is lost")(removed), "node-1 isn't a member of the cluster")
+}
+
 func TestPowerOnRecordedModels(t *testing.T) {
 	clustered := recorded(t, "clustered.json")
 
@@ -188,9 +214,9 @@ func TestPowerOnRecordedModels(t *testing.T) {
 	p = powerOnPlan(clustered, cluster.PowerOnArgs{})
 	requireHold(t, p.Gates(), clustered)
 
-	err = waitOf(t, p, "every member is online").Check(clustered)
+	err = waitOf(t, p, "every member is online and answers for its pools").Check(clustered)
 	if err != nil {
-		t.Fatalf("every member is online on clustered.json: %v, want it to hold", err)
+		t.Fatalf("every member is online and answers for its pools on clustered.json: %v, want it to hold", err)
 	}
 
 	starts := slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "start the apps") })

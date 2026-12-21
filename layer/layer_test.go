@@ -122,6 +122,24 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestNamedLayer(t *testing.T) {
+	mine := layer.Named("mine", layer.Installed)
+
+	var names []string
+	for _, l := range mine.Chain() {
+		names = append(names, l.Name())
+	}
+
+	if !mine.IsNamed() || layer.Installed.IsNamed() || !slices.Equal(names, []string{"empty", "installed", "mine"}) {
+		t.Errorf("Named(mine, installed) is named %t, installed %t, its chain %v, want a named layer on installed", mine.IsNamed(), layer.Installed.IsNamed(), names)
+	}
+
+	err := layer.Check([]layer.Layer{mine}, nil)
+	if err == nil || !strings.Contains(err.Error(), "mine") || !strings.Contains(err.Error(), "c.Snapshot") {
+		t.Errorf("Check(a named layer) = %v, want an error that names mine and c.Snapshot", err)
+	}
+}
+
 func TestFind(t *testing.T) {
 	clustered := layer.New("clustered", layer.Installed, operation("bootstrap").With(args{}))
 

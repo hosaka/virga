@@ -114,7 +114,7 @@ From the start:
 | `spf13/cobra`, `spf13/pflag` | the CLI, behind the engine. Modules never import it. |
 | `go.yaml.in/yaml/v4` | seeds and the topology |
 | `golang.org/x/sync` | parallel installs where one failure cancels the others |
-| `klauspost/pgzip` | decompressing release files |
+| `klauspost/pgzip` | decompressing release files, and compressing the probe's image |
 | `kdomanski/iso9660` | the seed ISO. BSD-2-Clause. Neither upstream uses it. It writes plain ISO 9660 names, lower case with a `;1` version, and IncusOS reads them because Linux mounts the image without the version. Phase 1 installed every node from such an image. |
 
 When a module needs them:
@@ -129,7 +129,7 @@ When a module needs them:
 
 - **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
 - **`cmd/virga`** is the binary with Virga's own modules and the reference topology. Until the launcher exists it is the only binary.
-- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, `just test` the unit tests, `just system` the system tests.
+- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, `just test` the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1.
 - **Releases** are built by goreleaser for Linux and macOS, statically linked.
 
 The launcher and the build of a repository's `virga/` directory are in section 7.1.
@@ -151,12 +151,13 @@ The engine is a library, and the binary is a thin layer on it. Knowledge flows o
 | `plan` | gates, steps, waits, postconditions, notes |
 | `op` | operation specs, their arguments and `op.Power` |
 | `module` | the module interface, hooks and the order among modules |
-| `runtime` | running a plan: confirmation, records, resuming, detaching, deadlines and the diagnosis. Stopping and starting an environment, and bringing it to a layer. |
+| `runtime` | running a plan: confirmation, records, resuming, detaching, deadlines and the diagnosis. Carrying an operation out by an external command or by hand, and the client configuration either gets. Stopping and starting an environment, and bringing it to a layer. |
 | `env` | environments: the project's keys, the lock, their life cycle, a layer's snapshots and manifests |
 | `layer` | declaring layers, keys, manifests and hashing the code |
-| `fault` | faults |
+| `fault` | faults: killing, starting and reinstalling a node |
 | `workspace` | the staged copy of your repository and the tools run on it |
-| `harness` | scenarios, bindings, the probe |
+| `harness` | scenarios and their bindings |
+| `harness/probe` | the probe: its image, its container and its process |
 | `cli` | the command tree, formats and help |
 | `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
 | the root package | `virga.Setup` and `virga.Run` |
@@ -232,7 +233,7 @@ IncusOS needs firmware that reports a Secure Boot state, and which value of `sec
 
 #### Snapshots
 
-A layer is taken with every machine stopped, and a snapshot is refused while one runs: one snapshot of each machine and one of each volume attached to it, all under one name, the layer's name and the first 12 characters of its key, or `empty` for the layer `empty`. A name the machines have already is deleted from every machine before any takes it again. A machine's snapshot holds its root disk, its TPM state and its firmware variables. A restore stops every machine by force, then brings each back to the snapshot. Restoring one doesn't recreate the machine, which would delete its other snapshots.
+A layer is taken with every machine stopped, and a snapshot is refused while one runs: one snapshot of each machine and one of each volume attached to it, all under one name, the layer's name and the first 12 characters of its key, or `empty` for the layer `empty`. A name the machines have already is deleted from every machine before any takes it again. A machine's snapshot holds its root disk, its TPM state and its firmware variables. A restore stops every machine by force, then brings each back to the snapshot. Restoring one doesn't recreate the machine, which would delete its other snapshots. An install restores a machine's system alone, its root disk, TPM state and firmware variables, and leaves its drive volumes as they are, section 5.4.
 
 #### The pool
 
@@ -378,7 +379,7 @@ preseed:
 
 #### Installing a node
 
-1. Stop the machine if it runs and restore its `empty` snapshot. IncusOS refuses to install over an earlier install.
+1. Stop the machine if it runs and restore its system from its `empty` snapshot: its root disk, TPM state and firmware variables. IncusOS refuses to install over an earlier install. Its data drives stay as they are: an install from `empty` had them brought back by the layer's restore already, and a reinstall keeps them, section 5.9.
 2. Attach the install image with `boot.priority=10` and the seed image, and start the machine.
 3. Wait for the agent, which comes up within a minute of a boot. Fail as soon as the console log shows `Unable to determine SecureBoot state`, with an error that names the host's Secure Boot setting, section 5.2. After 5 minutes, fail with the console log.
 4. Wait for `IncusOS was successfully installed` in the incus-osd journal of the current boot. Fail at once if the machine stops. After 20 minutes, fail with the journal's last 20 lines.
@@ -389,7 +390,7 @@ preseed:
 
 The install itself is watched through the agent, because a node that is installing has no API yet. From step 6 on the engine uses the IncusOS API as it would on hardware.
 
-An install takes about three minutes, so the nodes install in parallel and one failure cancels the others. The `installed` layer is taken after every node has passed step 8 and the cluster's machines have been stopped.
+An install takes about three minutes, so the nodes install in parallel and one failure cancels the others. The `installed` layer is taken after every node has passed step 8 and the cluster's machines have been stopped. A reinstall, section 5.9, installs one node the same way.
 
 ### 5.5 The model and checks
 
@@ -410,7 +411,7 @@ A node is a machine. A member is a node that Incus counts in the cluster. Before
 
 The topology is in the model because a plan is decided from the model and the arguments alone, and bootstrap and join decide from the description.
 
-A member's status is what Incus reports: `Online`, `Offline`, `Evacuated` or `Blocked`. The core's types are Virga's own, not Incus's `shared/api` structs, so a new Incus major version doesn't change the import path of every module.
+A member's status is what Incus reports: `Online`, `Offline`, `Evacuated`, `Evacuating`, `Restoring` or `Blocked`. The core's types are Virga's own, not Incus's `shared/api` structs, so a new Incus major version doesn't change the import path of every module.
 
 #### Module parts
 
@@ -440,6 +441,8 @@ Each module has one observer that fills its part. Observers run in the order of 
 
 A source that doesn't answer isn't an error of the observation. The observer records what it couldn't read at the grain it reads it, a member or a controller, with the reason. A lost node's IncusOS API never answers, and the model of that cluster still has to be whole enough to plan its removal. Checks and gates treat what couldn't be read as not satisfied.
 
+The core reads from every candidate at once, a real cluster's addresses or an environment's nodes, and takes the first that answers as a member of a cluster, cancelling the others. A member that is down costs nothing once another answers, and `Server` has the address of whichever answered first. When none answers as a member, the core waits for every read. A real cluster's first address in order that answered is then a single node, and an environment's nodes are its topology's.
+
 A real cluster from none of whose addresses an answer comes back, each connection failing or timing out, is observed from the earlier model: the run's last whole observation, or a resume's recorded model. Its core is the earlier model's nodes at their addresses, with no server and no members, so a power-off can see its last member gone. Such a model never becomes the earlier one, and the cluster keeps the name the earlier model gives it, its certificate's fingerprint, section 5.6. An address that answers with an error fails the observation, and so does a first observation, which has no earlier model.
 
 Every read is bounded. The nodes are read in parallel and a node's read gets 30 seconds at most, so a node that accepts a connection and never answers, as a paused machine does, costs its own entry and nothing else.
@@ -448,7 +451,7 @@ Every read is bounded. The nodes are read in parallel and a node's read gets 30 
 
 Some facts can't be observed. Which instances the last power-off stopped, or that a drive held a pool before its node was reinstalled, is known only because Virga did it.
 
-A step can keep such a fact: a small JSON document under its module's name, which replaces what the module kept before. Keeping nil removes it. Each observation loads every module's document once, after the core, and hands each observer its own, so it reaches a plan through the model like everything else. Environments and real clusters keep through one interface, `module.Keeper`, so a module keeps the same way on both.
+A step can keep such a fact: a small JSON document under its module's name, which replaces what the module kept before. Keeping nil removes it, and so does keeping a nil pointer, slice or map. Each observation loads every module's document once, after the core, and hands each observer its own, so it reaches a plan through the model like everything else. Environments and real clusters keep through one interface, `module.Keeper`, so a module keeps the same way on both.
 
 - **For an environment** it is on the project, `user.virga.kept.<module>`. A layer's manifest holds a copy, and restoring the layer brings it back.
 - **For a real cluster** it is a file per module under `<state>/virga/clusters/<fingerprint>/`, local as the records are. Section 5.6 has the name before bootstrap has formed the cluster.
@@ -523,7 +526,7 @@ A step with nothing observable, restarting a service for one, leaves `Done` out.
 
 #### The operation record
 
-An operation writes a record once its gates have passed and it is confirmed, before its first entry. The record is the directory `<state>/virga/operations/<id>/` and holds three files:
+An operation writes a record once its gates have passed and it is confirmed, before its first entry, unless a command or a person carries it out, below. The record is the directory `<state>/virga/operations/<id>/` and holds three files:
 
 | File | What it holds |
 |---|---|
@@ -542,7 +545,7 @@ The record is what resuming works from. A plan rebuilt from the live cluster can
 - **The record serves the rest of the runtime too:** `virga operation show` and `virga operation log` read it, and so does `--detach`, which comes with phase 6.
 - **A record holds a recorded model,** so a run that failed is a test case for the decide step that planned it, on the machine that has the record.
 
-An operation is unfinished from the moment its record is written until it ends as done or is abandoned. A failed step, a wait that timed out and a process that died all leave it unfinished. A refused operation changed nothing and leaves nothing behind, and a run interrupted at its confirmation is refused.
+An operation is unfinished from the moment its record is written until it ends as done or is abandoned. A failed step, a wait that timed out and a process that died all leave it unfinished, and so does a run that SIGINT, SIGTERM or SIGHUP ends, which cancels what runs. A refused operation changed nothing and leaves nothing behind, and a run interrupted at its confirmation is refused.
 
 While a process runs an operation, the record names it: its host, its process id, the host's boot and the process's start time. A process that got the same id later, after the holder ended or after a reboot, isn't the holder, and a record that names no boot and start time is held by no process of its host. The record names no process once the run ends.
 
@@ -558,6 +561,12 @@ A cluster has at most one unfinished operation. Starting another is refused with
 A record names its cluster. An environment is named by its name and by the id it got when it was created, so a new environment under an old name inherits nothing. A real cluster is named by the fingerprint of its certificate, and before bootstrap has formed it, by the name given to `--cluster`. A record is local to the machine that ran the operation, see Limitations.
 
 A run's record and what its steps keep, section 5.5, are under the name its first observation gives the cluster. A real bootstrap would leave both under the remote's name, and a later run that finds the cluster formed would look under its fingerprint. Bootstrap and join refuse a real cluster until real topologies come with phase 7, section 6.3, and phase 7 settles where the two go once the cluster is formed.
+
+#### Carried out by a command or by hand
+
+An operation can be carried out by an external command, section 7.1, or by a person, section 10.1, in place of its plan's gates and steps. The run refuses a cluster with an unfinished operation as every run does, builds the plan for its postconditions and its notes, and prints the notes. A dry run and a run on a real cluster list who carries it out, `command <path>: to do` or `by hand: to do`, and the postconditions, and a real cluster asks for the confirmation. Then the operation is carried out, and its postconditions are waited for as one wait named `postconditions`, 5 minutes, as any plan's are. The run ends with `operation <module>.<operation>: done`.
+
+Such a run writes no record. The engine has none of the command's or the person's steps to resume from, and a command's refusal changed nothing. A resume that a command or a person would carry out is refused with exit code 2, since there is no record to go on from.
 
 #### Detached operations
 
@@ -588,7 +597,8 @@ var Clustered = layer.New("clustered", layer.Installed, Bootstrap.With(Bootstrap
 - `platform` is declared in your adapter, because what it builds is yours.
 - The setup lists the layers a binary knows, so `virga env create --layer` and `virga env rebuild` can name them.
 - A build ends with the cluster stopped and the snapshot taken.
-- **A layer's name** is lower-case letters, digits and hyphens, starting with a letter. The binary checks the setup's layers when it starts, and `harness.Start` checks them too. A name listed twice or that is the engine's, a layer with no intent or with one no loaded module owns, and a layer below that the setup doesn't list refuse to start with exit code 2.
+- **A layer's name** is lower-case letters, digits and hyphens, starting with a letter. The binary checks the setup's layers when it starts, and `harness.Start` checks them too. A name listed twice or that is the engine's, a layer with no intent or with one no loaded module owns, a named layer, and a layer below that the setup doesn't list refuse to start with exit code 2.
+- **A named layer that a test takes** is the value `layer.Named(name, below)`, which `harness.Start` is given to start from it. The setup doesn't list it, since nothing builds it.
 
 #### The key
 
@@ -612,7 +622,7 @@ The code is what the layer actually depends on, package by package:
 - **A package built from local source** is hashed by the content of its source files, test files left out. That covers your own modules, a replaced checkout, and Virga itself while it's being developed.
 - **A released module** counts once, whichever of its packages are reachable, with the hash `go.sum` records for it, which pins its contents and not only its version string.
 - **The standard library** counts as the Go version.
-- **An operation carried out by a command** adds the hash of the executable. A by-hand binding has no code to hash.
+- **An intent whose spec names a command,** section 6.1, adds the hash of the file at that path, an input `command <path>`. A file that can't be read fails the key. A layer is built by its intents' own specs and never through a scenario's bindings, section 10.1, so a binding adds nothing.
 
 Editing an app module or a test leaves the cluster layer alone. Editing bootstrap, or a helper it imports, makes the cluster layer and every layer above it stale. A comment counts as an edit, which is the price of not parsing the code.
 
@@ -624,7 +634,13 @@ One function computes the keys, whoever asks, so the CLI and a test run on the s
 
 A binary that can't tell its code keys no layer. Every snapshot is stale and what changed is that reason alone. A restore needs `--reuse-stale`. A build or a prune is refused with exit code 2, and the error says to run it from its source tree. `virga env create` refuses before it makes sure of the pool, so nothing has changed.
 
-A named layer's key is a hash of its name and the key of the layer it was taken on, and its manifest holds that layer's release. The hash of the test package that made it joins the key with `c.Snapshot` in phase 5, because the steps that led to it are that package's code.
+A named layer's key is a hash of its name, the key of the layer it was taken on and, for one a test takes, the code of the test binary that took it, since the steps that led to it are that code. Its manifest holds the release of the layer below.
+
+- **The test binary's code** is every package of its test package and everything they import, its test files included, built with its tags, hashed as above.
+- **`c.Snapshot(t, name)`** stops the cluster, takes the layer keyed with that code and starts the cluster again, section 10.1.
+- **`harness.Start` restores a named layer** only when its whole key matches, or with `VIRGA_REUSE_STALE` the newest of its name, and never builds one. Without such a snapshot it fails the test, says what changed, and that the test that calls `c.Snapshot` takes it.
+- **One that `virga env snapshot create` takes** has no code in its key, only its name and the layer below.
+- **No layer is taken while a node is lost.** A layer doesn't keep the list of lost nodes, section 5.9, and its restore would start a dead node's machine from its disk as the kill left it. `virga env snapshot create` refuses with exit code 2 and `c.Snapshot` fails the test, before anything stops, and the refusal names the lost nodes and `virga env reinstall <node> <env>`.
 
 #### The manifest
 
@@ -650,7 +666,7 @@ Rebuilding the cluster layer costs minutes, and an edit to a comment in bootstra
 
 #### Where layers live
 
-Layers are snapshots inside the environment, so an environment's layers go when it does. `virga env snapshot list` shows them, the newest first, with their keys, the layer each was taken on, when, whether each is current and which one the machines run from. A named layer is current while the layer it was taken on is. An environment keeps one snapshot per layer name and key.
+Layers are snapshots inside the environment, so an environment's layers go when it does. `virga env snapshot list` shows them, the newest first, with their keys, the layer each was taken on, when, whether each is current and which one the machines run from. It reads without starting a run, so it leaves no run directory. A named layer is current while the layer it was taken on is: the command line can't hash a test binary, so `list` and `prune` judge a named layer a test took by the layer below too. An environment keeps one snapshot per layer name and key.
 
 - `virga env snapshot prune` deletes every snapshot that isn't current, `empty`'s excepted, with its manifest, and whatever a snapshot that failed halfway left.
 - `virga env snapshot delete <layer>` deletes a layer's snapshots, and with `--key` only those whose key starts with it. `empty` goes only with the environment.
@@ -675,8 +691,8 @@ Everything Virga knows about an environment is on its project, as `user.virga.*`
 | `user.virga.layer` | the name and key of the layer its machines currently run from, none while a restore runs |
 | `user.virga.manifest.<layer>.<key>` | a layer's manifest, section 5.7 |
 | `user.virga.kept.<module>` | what a module keeps, section 5.5 |
-| `user.virga.continue` | set by `virga env continue`, for a test that waits on a person, section 10.1 |
-| `user.virga.lost` | the nodes a fault destroyed. A lost node stays down until it's reinstalled. |
+| `user.virga.continue` | `waiting` while a test waits on a person, set by the test, then `continued`, set by `virga env continue`. The test removes it once it goes on or gives up, and a restore removes it, section 10.1. |
+| `user.virga.lost` | the nodes a fault destroyed, a JSON array of their names, sorted, section 5.9 |
 | `user.virga.client.certificate`, `user.virga.client.key` | the client certificate the nodes trust, and its key |
 
 The client key is on the project because whoever can reach the project can already run commands in its nodes through the agent. Keeping the key elsewhere would protect nothing. It is a throwaway key, made for this environment and trusted by nothing else.
@@ -685,7 +701,7 @@ Layers are snapshots of the environment's machines and volumes, so an environmen
 
 `virga env create` makes the machines and installs them, so it ends at `installed` with the nodes running. `--layer` names a layer above it to build to, section 5.7. `--layer empty` is a usage error, since the machines of `empty` have no system to start.
 
-- **A name that is taken is refused** with exit code 2 before the pool or anything else is touched, and the error names `virga env delete <name>`.
+- **A name that is taken is refused** with exit code 2 before the pool or anything else is touched, and the error names `virga env delete <name>`. It is checked again inside the lock: the project is the lock of an environment not made yet, since Incus creates a project of one name once. Of two creates of one name the loser is refused the same way, and is never told to delete the winner's environment.
 - **An environment that doesn't exist is refused** with exit code 2 wherever a command names one, and the error names `virga env create <name>` and `virga env list`. `virga env delete` is the exception: it says the environment doesn't exist and exits 0.
 
 The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names, else the environment's own. `virga env rebuild <layer> --release` pins the environment to another release and builds from `installed` up. The snapshots of the old release stay, for `virga env snapshot prune` to delete.
@@ -696,10 +712,13 @@ The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names,
 
 `virga env stop` and `virga env start` run `virga cluster poweroff` and `poweron`, section 6.3, and stop and start the machines through the host.
 
-- **`virga env stop`** runs the poweroff when the nodes form a cluster, then stops every machine that still runs, within 2 minutes and then by force. A poweroff that refuses changes nothing, and its error names `virga env stop --force`. A first poweroff refuses a member that isn't `Online`, one whose machine was stopped behind Virga's back for one.
+- **`virga env stop`** runs the poweroff when the nodes form a cluster, deciding that and planning the poweroff from one observation, then stops every machine that still runs, within 2 minutes and then by force. A poweroff that refuses changes nothing, and its error names `virga env stop --force`, as `virga env snapshot create`'s does. A first poweroff refuses a member that isn't `Online`, one whose machine was stopped behind Virga's back for one.
 - **`virga env stop --force`** stops every machine at once and runs no operation, as a power cut does. It is the way out of an environment whose poweroff refuses.
-- **`virga env start`** starts every stopped machine, then asks each node's own Incus every 10 seconds whether it is clustered, for 15 minutes at most, since a clustered node answers only once its database has a quorum. It runs the poweron as soon as one node answers that it is, and none once every node has answered that it isn't. Then it waits until every node is ready. A timeout prints the diagnosis and names `virga env stop --force`.
-- An environment that is stopped already is left as it is, and a start on one that runs only runs the poweron again.
+- **`virga env start`** starts every stopped machine, then asks each node's own Incus every 10 seconds whether it is clustered, since a clustered node answers only once its database has a quorum. That is the wait `the nodes say whether they are a cluster`, which prints its report whenever it changes, as a wait does. A round ends at the first node that answers clustered, and a timeout gives the last whole round's report.
+- **Once one node answers that it is clustered,** `virga env start` waits until poweron's gates hold, as the wait `the gates of cluster.poweron hold`, so a gate that refuses on a list Incus can't read yet is waited out, then runs the poweron. It runs none once every node has answered that it isn't. A real `virga cluster poweron` still refuses at once.
+- **The two waits share 15 minutes,** counted from when the start begins. Then it waits until every node is ready. A timeout prints the diagnosis and names `virga env stop --force`.
+- **A lost node is left down,** section 5.9: its machine isn't started, it isn't asked whether it is clustered and it isn't waited for, and a line names the lost nodes and `virga env reinstall <node> <env>`. The poweron still waits for a lost node that is a member, as a dead member holds a real cluster's power-on. The start then fails and leaves the poweron unfinished, and `virga operation abandon` and `virga cluster remove` take the node out of the cluster.
+- An environment that is stopped already is left as it is, and a start on one that runs only runs the poweron again. An interrupt cancels a machine's stop or start, as it does a wait.
 
 #### One process at a time
 
@@ -721,13 +740,13 @@ A fault is something the engine does to a virtual cluster that an operator would
 
 | Fault | What the engine does | Depth |
 |---|---|---|
-| `Kill(node)` | stops the machine by force, as a power cut does. The node is recorded as lost, and `virga env start` leaves it down. | full |
-| `Start(node)` | powers a killed node on again with its disks as they were, and it is no longer recorded as lost. It is the case "a node that answers again isn't lost". | full |
-| `Reinstall(node)` | restores the node's `empty` snapshot and installs it again, its data drives kept as they were. It is how a lost node is rebuilt, and how a rebuilt node meets its old pool. | full |
+| `Kill(node)` | stops the machine by force, as a power cut does, then records the node as lost. `virga env start` leaves it down, section 5.8. | full |
+| `Start(node)` | refuses a node that isn't lost. It powers a killed node on again with its disks as they were, then takes it off the list. It is the case "a node that answers again isn't lost". | full |
+| `Reinstall(node)` | installs the node again, section 5.4: its system from its `empty` snapshot, its data drives kept as they are. Then it takes the node off the list. It is how a lost node is rebuilt, and how a rebuilt node meets its old pool. `virga env reinstall` runs it, under the environment's lock. | full |
 | `Partition(groups)` | nodes in different groups can't reach each other. The host still reaches all of them. | contract |
 | `SlowDisk(node, drive, limit)` | caps a drive's throughput with the disk device's `limits.read` and `limits.write` | contract |
 
-Restoring a layer clears the list of lost nodes.
+A node the topology lacks is an error of each fault. The lost nodes are the project's `user.virga.lost`, and `virga env show` lists them. A restore removes the list, in the same project update that records the restore, since every machine comes back from the layer's snapshot. No layer holds a lost node, because none is taken while a node is lost, section 5.7.
 
 A node killed seconds after a write loses what was still in its page cache. A test that checks data after a fault syncs first, which the probe does for it, section 10.1.
 
@@ -769,7 +788,7 @@ The arguments struct is the one definition of what the operation takes:
 - The spec carries the summary, the description and the examples that the command's help prints.
 - **A module that owns operations** implements `op.Owner`, whose `Operations` lists them, and each becomes a command under the module's name, section 9.
 
-An operation is carried out by a plan or by an external command. A spec has `Plan`, or `Command` with the path of a tool, which comes with the external command contract in phase 5. A script kept for now is then an operation like any other, with a name, help and postconditions, on a real cluster as well as in a test. It has no plan to carry postconditions, so its spec lists them itself. Section 7.1 has the contract an external command follows.
+An operation is carried out by a plan or by an external command. A spec has `Plan`, or `Command` with the path of a tool and `Posts`, a function of the arguments that gives its postconditions, since it has no plan to carry them. `op.New` panics on a spec with both `Plan` and `Command`, with neither, or with `Posts` and no `Command`. A script kept for now is then an operation like any other, with a name, help and postconditions, on a real cluster as well as in a test. The CLI carries it out by its command, section 5.6, and its help gives a command's exit codes. A definition's `Command()` is `""` for an operation its plan carries out. Section 7.1 has the contract an external command follows.
 
 #### Taking part in another module's operation
 
@@ -843,7 +862,7 @@ The module's client tries three routes to a node, in order:
 |---|---|
 | the node's own address, port 8443, `/os` | Incus on the node is up. The normal case, and the only route to a node that isn't a member. |
 | another member, with `?target=` | the node is a member whose Incus is starting |
-| the node's fallback listener | it is active, and Virga knows where it listens: on a virtual node the port the install fixed, on a real one the port found in an earlier model, below |
+| the node's fallback listener | it is active, and Virga knows where it listens: on a virtual node the port the install fixed, on a real one the port found in an earlier model, else a port the other nodes report for theirs, below |
 
 - **A route didn't answer** when the request failed before a response, or the response was 502 or 503. An Incus that is starting answers 503, and Incus's proxy answers 502 when incus-osd is down.
 - **On the second route a 500 is no answer either.** Incus answers 500 when the forwarding member can't reach the target, read in Incus at `b2f925d`.
@@ -854,7 +873,8 @@ The module's client tries three routes to a node, in order:
 - **A real cluster's certificate is pinned** to the one the Incus client stored for the remote, as the client itself does it, so a member reached at its own address verifies without a hostname. A remote with no stored certificate is verified by the system's roots.
 - **A virtual node gets `listen_address: ":8445"` at install** and nothing else. A failed Incus is then reachable at a known port, and the listener still starts only when incus-osd starts it, as on a real node with defaults.
 - **A virtual node's listener trusts Virga** because the environment's client certificate is in every node's Incus seed, section 5.4.
-- **A real node's listener is found in an earlier model:** the run's last whole observation, or for a resume's first observation the recorded model. Otherwise the route works from a run's second observation on, so `virga status` never takes it. An observation that leaves the node unread loses the route until one reads the node again. The first wait on a real cluster, the update's in phase 6, is where that matters.
+- **A real node's listener is found in an earlier model:** the run's last whole observation, or for a resume's first observation the recorded model. An observation that leaves the node unread loses the route until one reads the node again. The first wait on a real cluster, the update's in phase 6, is where that matters.
+- **The other nodes' ports are tried next.** A run's first observation has no earlier model, so it would have no fallback route to a node whose Incus is already down, the very node a removal must not take for lost. Once every node is read, each real node that no route answered and whose port was unknown is tried at its host on each port the nodes read report for their listeners, by that route alone, in port order. The first that answers reads the node, by the route `fallback`. A listener on a random port has no `listen_address` and reports no port, so on a cluster where no node reports one, a node whose Incus died can't be tried this way, and `virga cluster remove` notes it, section 6.3.
 - **A real cluster's fallback listener is read and never changed.** `virga status` reports two things per member: whether the listener has a fixed port, and whether it trusts the certificate Virga is using. Without both, that member can't be diagnosed through the API once its Incus fails.
 
 #### The nodes' storage
@@ -957,12 +977,15 @@ The cluster module owns the cluster as Incus sees it: forming it, joining and re
 | What | From |
 |---|---|
 | every instance: project, name, type, the member it's on, its status, when Incus last started it, `cluster.evacuate`, `boot.stop.priority`, `boot.autostart.priority`, `boot.host_shutdown_timeout` | `GET /1.0/instances` across projects, `last_used_at` for the start |
+| each instance's pools: those of its disk devices, and those its own volumes are on | its expanded devices, and the pools' volume lists below |
 | every storage pool's status on every member | `GET /1.0/storage-pools/<pool>?target=<member>` |
+| each pool's driver, and whether Incus calls that driver remote | `GET /1.0/storage-pools?recursion=1`, and `GET /1.0`'s `storage_supported_drivers` |
+| the custom volumes of each pool that isn't remote, each with the member it's on | `GET /1.0/storage-pools/<pool>/volumes?recursion=1&all-projects=true`, for every pool |
 | whether anything answers at each node's address | a connection to its port 8443 |
 | whether each node is clustered | its own `GET /1.0` |
 | the trust store: each certificate's name, type and fingerprint, never the certificate itself | `GET /1.0/certificates` |
 
-The instances, the pools and the trust store are read once the cluster is formed. The module reads the incusos module's part too, for each node's readiness, release and drives. The part also holds what the module kept, the list of apps the last power-off stopped, below.
+The instances, the pools, their volumes and the trust store are read once the cluster is formed. Incus lists an instance on a member it can't reach with its name, project, type, location and status `Error` alone, without its config or its devices. It answers a pool's volume list from its database without reaching the members, so a dead member's volumes are listed too, and an instance whose devices are missing still gets its pools from its own volumes. A volume list that fails leaves the volumes unread and the rest of the part read, and the pools are read before the volumes, so slow volume lists can't spend the time a pool's read needs. A pool the model has no driver for counts as local. The module reads the incusos module's part too, for each node's readiness, release and drives. The part also holds what the module kept, the list of apps the last power-off stopped, below.
 
 #### Its section of the topology
 
@@ -1067,14 +1090,19 @@ Removes a member that is lost for good. A member that still answers isn't lost, 
 
 | Gate | Refuses when |
 |---|---|
-| the member is `Offline` and nothing answers at its address | it still answers, on Incus or on its port |
-| the remaining database members keep a majority | removing it would leave the database without quorum |
+| `<member> is lost` | the plan's model has no such member, `<member> isn't a member of the cluster`. A live model that lacks it passes, as a resume finds it removed. Otherwise it refuses a member whose status is neither `Offline` nor one of the maintenance statuses `Evacuated`, `Evacuating` and `Restoring`, which Incus reports before it looks at the heartbeat, so a member that dies in one keeps it. It refuses one whose address nothing probed or where Incus answers, and one whose IncusOS wasn't observed or answers by any route the incusos client has, its fallback listener included, section 6.2. A node whose Incus died while IncusOS runs answers only on its fallback listener, and restarting its Incus may save it. |
+| `the database keeps a majority without <member>` | the voters are the members whose roles have `database` or `database-leader`. Without the member, no more than half of the voters left are `Online`. |
 
-1. Remove the member from the cluster, by force since it can't take part.
-2. On a real cluster, repoint the client's remote when its address was the removed member's.
-3. The hooks' entries.
+The plan's notes come before the confirmation, and in a dry run:
 
-Postconditions: the member is gone from the member list, and no trusted certificate carries its name.
+- **On a real cluster, a fallback listener that couldn't be tried.** When no route answered for the member and no node read reports its listener's port, a note says that IncusOS on the member couldn't be tried on its fallback listener, and to check the member is down before confirming.
+- **What the forced removal deletes.** Incus deletes the member's instances and custom volumes from the cluster, and every volume on the member's local pools goes with them, custom volumes no instance uses included, since `storage_volumes.node_id` references `nodes` `ON DELETE CASCADE` in Incus's cluster schema. Volumes on a remote pool, LINSTOR's for one, survive, as rehearsed on 2026-12-14, and local ones don't. A note names each instance on the member, `<project>/<name> loses its data on pool <pool>`, `keeps its volumes on pool <pool>` or `has no volume`, and each custom volume on it, `custom volume <project>/<name> loses its data on pool <pool>`, or says the removal deletes none. When a pool's volume list failed, another says that some instances' pools and some custom volumes may be missing.
+
+1. `remove <member>`: `DELETE /1.0/cluster/members/<member>?force=1`, through the first member online that answers. It is done once the member isn't one.
+2. On a real cluster, `repoint the client's remote off <member>`: drop `https://<member's address>` from the remote's addresses, clear the last working address when it was that one, add the address of the first member online by name when none is left, and save the configuration. A remote that names neither is left as it is, and one at the member's address alone with no member online fails the step. The configuration is the file the remote was read from, `module.Target.Config`. It is never written in place, since the client's save truncates the file it writes and a write cut off halfway would lose every remote. It is saved to a temporary file in the same directory with the original's mode, synced, renamed over the original, and the directory is synced. A `config.yml` that is a symlink is resolved first, so the link stays and its target is replaced. The step has no `Done`, so the record decides whether it ran. It is planned when the incusos part isn't virtual.
+3. The hooks' entries, `Remover.RemoveMember`, section 6.1.
+
+Postconditions: the member is gone from the member list, and no trusted certificate carries its name. Incus deletes a member's server certificate with its forced removal, section 14, so no step clears it.
 
 Removal comes before anything moves in your configuration. Once its OVN central has been moved in the placement, nothing says which raft server was the lost node's.
 
@@ -1109,8 +1137,8 @@ A resume meets a cluster that is going down, so the gates pass on what the opera
 
 A note names each member that boots another release at its next power-on. Another names the apps it stops and the infrastructure it leaves running, or says that no module names any.
 
-1. Keep the list of the apps that run, section 5.5, in a step of its own before the first stop, so a kill between the stops loses nothing. An entry holds the app's `last_used_at` and its `boot.autostart.priority`. A list kept before, which no power-on cleared, adds its entries that still count, so a power-off that is run again keeps the apps its first run stopped. An entry counts while its instance is an app, is stopped and has the entry's `last_used_at`, which Incus sets only when it starts an instance. The others, started since or gone, are dropped. The step is planned only when the cluster is formed, so a resume that reads no server leaves the list as it was.
-2. Stop the apps, one `boot.stop.priority` at a time from the highest, all of a priority at once. Each instance gets a clean stop within its own `boot.host_shutdown_timeout`, 30 seconds without one, then a forced one. A step's deadline is its longest timeout and a minute. An app on a member whose power-off began is passed over, since it went down with its member.
+1. Keep the list of the apps that run, section 5.5, in a step of its own before the first stop, so a kill between the stops loses nothing. An entry holds the app's `last_used_at` and its `boot.autostart.priority`. A list kept before, which no power-on cleared, adds its entries that still count, so a power-off that is run again keeps the apps its first run stopped. An entry counts while its instance is an app, is stopped and has the entry's `last_used_at`, which Incus sets only when it starts an instance, and one kept from before takes the app's current `boot.autostart.priority`. The others, started since or gone, are dropped. The step is planned only when the cluster is formed, so a resume that reads no server leaves the list as it was.
+2. Stop the apps, one `boot.stop.priority` at a time from the highest, all of a priority at once. Each instance gets a clean stop within its own `boot.host_shutdown_timeout`, 30 seconds without one, then a forced one. A step's deadline is its longest timeout and a minute. An app on a member whose power-off began is passed over, since it went down with its member, and so is one deleted since the plan, with a line that says so.
 3. The hooks' entries after the apps have stopped.
 4. Power off each member through its own IncusOS API, `POST /1.0/system/:poweroff`, one after the other by name with the database leader last. Each is a step whose `Done` is that nothing answers at the member's address, within 15 minutes, so a resume skips the members that are off.
 5. A wait until nothing answers at any member's address, 15 minutes.
@@ -1129,12 +1157,12 @@ Starts the apps once every member is back on. On a real cluster the operator pow
 |---|---|
 | the cluster is formed and its instances were read | no cluster answers, or its instance list couldn't be read. The plan is decided from that list, and one that wasn't read would start nothing and call it done. |
 
-Its list is the one the last `poweroff` of this cluster kept, or with `--all-stopped` every stopped app with its `last_used_at`. It starts the entries that still count, as poweroff's first step counts them, and those whose instance is on a member that isn't `Online` yet, which Incus lists in `Error` without its config or `last_used_at`. Without a kept list it starts nothing, and a note says so and names `--all-stopped`. Another note names the stopped apps it leaves alone, marking those of the list that were started since the power-off.
+Its list is the one the last `poweroff` of this cluster kept, or with `--all-stopped` every stopped app with its `last_used_at`. It starts the entries that still count, as poweroff's first step counts them, and those whose instance is on a member that isn't `Online` yet, which Incus lists in `Error` without its config or `last_used_at`. `--all-stopped` lists those too, with no `last_used_at`, and an entry without one counts while its app is stopped. Their priority is Incus's empty one, so they start with priority 0. An instance whose location names no member is judged by its status and `last_used_at` as any other. Without a kept list it starts nothing, and a note says so and names `--all-stopped`. Another note names the stopped apps it leaves alone, marking those of the list that were started since the power-off.
 
-1. A wait until every member is `Online` and each pool was read on every member, so the cluster answers for each, 15 minutes. Its report leaves out what Incus says, a member's message with its heartbeat's age and why a pool read failed, so it stays the same while nothing changes. Its remedy, after 2 minutes without a change, restarts Incus through the IncusOS API, `POST /1.0/applications/incus/:restart`, on each member that isn't `Online` and whose last 50 lines of the `incus` journal show `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts. When it restarted one, a report that still doesn't change for 2 minutes more fails the wait. When no member needs it the wait runs on to its 15 minutes, and the remedy looks again after the next 2 minutes without a change, section 5.6. On a real cluster the operator switches the machines on by hand, so a member can stay down for minutes, still booting or not yet switched on, and no remedy helps a member that isn't up. On the real cluster's power-on of 2026-10-24, Incus's startup also hung on two members for about 10 minutes until systemd restarted it. That rule comes with phase 7, section 14. Until then the wait fails once a report has stayed the same for 4 minutes, and a resume waits again.
+1. A wait until every member is `Online` and each pool was read on every member, so the cluster answers for each, 15 minutes, named `every member is online and answers for its pools`. Its report leaves out what Incus says, a member's message with its heartbeat's age and why a pool read failed, so it stays the same while nothing changes, and a timeout's diagnosis gives why each pool read failed. Its remedy, after 2 minutes without a change, restarts Incus through the IncusOS API, `POST /1.0/applications/incus/:restart`, on each member that isn't `Online` and whose last 50 lines of the `incus` journal show `Failed to get leader cluster member address`: stopping every member at once makes some database role handovers fail, and such a member stays stuck until its Incus restarts. When it restarted one, a report that still doesn't change for 2 minutes more fails the wait. When no member needs it the wait runs on to its 15 minutes, and the remedy looks again after the next 2 minutes without a change, section 5.6. On a real cluster the operator switches the machines on by hand, so a member can stay down for minutes, still booting or not yet switched on, and no remedy helps a member that isn't up. On the real cluster's power-on of 2026-10-24, Incus's startup also hung on two members for about 10 minutes until systemd restarted it. That rule comes with phase 7, section 14. Until then the wait fails once a report has stayed the same for 4 minutes, and a resume waits again.
 2. A wait until every infrastructure instance is running, 10 minutes. An instance a module names that isn't in the cluster fails it.
 3. The hooks' entries once the infrastructure is running. linstor's hook needs its controller and ovn's its centrals, which are infrastructure, so infrastructure can't depend on anything a hook waits for.
-4. Start the apps, one `boot.autostart.priority` at a time from the highest, all of a priority at once, an entry of a member that wasn't `Online` by the priority it kept. A step picks its apps once, when it begins, from what each instance says then, and names each other one that doesn't run: gone, started since the power-off, or in another state. It doesn't pick again on a retry, since Incus sets `last_used_at` partway through a start. A start that fails is tried again every 10 seconds within 10 minutes, because storage and networks come up at their own pace. The step reaches the cluster at any member, the `Online` ones first. It has no `Done`, so the record decides whether it ran, and one that runs again on resume picks again.
+4. Start the apps, one `boot.autostart.priority` at a time from the highest, all of a priority at once, an entry of a member that wasn't `Online` by the priority it kept. A step picks its apps once, when it begins, from what each instance says then, and names each other one that doesn't run: gone, started since the power-off, or in another state. It doesn't pick again on a retry, since Incus sets `last_used_at` partway through a start. A start that fails is tried again every 10 seconds within 10 minutes, because storage and networks come up at their own pace, and each try waits only for what is left of them. A start that still fails names what Incus last answered, since the last try can run out of time before Incus answers it. After a failed start the instance is read, and one that runs counts as started, so no Incus error text is parsed. The step reaches the cluster at any member, the `Online` ones first. It has no `Done`, so the record decides whether it ran, and one that runs again on resume picks again.
 5. Remove the kept list, when there is one, so a second poweron starts nothing. A poweron run to make sure after a power cut would otherwise start apps from an old list, those stopped on purpose since among them.
 
 Postcondition: no entry it set out to start still counts. It can't tell an app that stopped right after its start from one that was left alone, since both are stopped with another `last_used_at`.
@@ -1274,18 +1302,23 @@ An external command is glue for a script a user already has. It carries out one 
 
 | It gets | How |
 |---|---|
-| the target | `INCUS_CONF` names a client configuration made for this run, whose only remote, and default, is the target cluster. A script's plain `incus` commands then reach the cluster under test and nothing else. |
-| the operation's arguments | as JSON on stdin |
-| what it's part of | `VIRGA_OPERATION` and `VIRGA_TARGET`, which is `virtual` or `real` |
+| the target | `INCUS_CONF` names a client configuration made for this run, whose only remote, and default, is the target cluster under the target's name. A script's plain `incus` commands then reach the cluster under test and nothing else. `INCUS_GLOBAL_CONF` names an empty directory inside it, so no system-wide remote is merged in, and `INCUS_REMOTE` is dropped. |
+| the operation's arguments | as JSON on stdin, then a newline |
+| what it's part of | `VIRGA_OPERATION`, `<module>.<operation>`, and `VIRGA_TARGET`, which is `virtual` or `real` |
 
 | It answers | Meaning |
 |---|---|
 | exit code 0 | done |
-| exit code 2 | refused, nothing changed |
-| any other exit code | failed |
-| JSON lines on stdout | optional progress, shown as the run's own lines are |
+| exit code 2 | refused, nothing changed. The refusal is `the command <path> refused: <stderr's last line>`. |
+| any other exit code | failed, with stderr's last 20 lines |
+| a JSON object with a string `message` on a line of stdout | optional progress, printed as `command <path>: <message>` |
 
-It has no model, no plan and no dry run. That is enough because the postconditions are checked afterwards, whoever did the work.
+Every other line of its stdout and every line of its stderr goes to the run's log. It has no model, no plan and no dry run. That is enough because the postconditions are checked afterwards, whoever did the work.
+
+- **The client configuration** is a directory `$TMPDIR/virga-incus-*`, mode 0700. `config.yml` has the one remote: an environment's members online, the one that answered first ahead of the others, or before it is formed its first node by name that answers, and a real cluster's remote's own addresses. `client.crt` is the target's certificate. `client.key` is a symlink to the file the key was read from, so a killed run leaves no copy of a real cluster's key behind, and a 0600 copy only for a key that is in no file, an environment's or one a remote holds itself. `servercerts/<remote>.crt` pins the cluster's certificate, an environment's as its node presents it and a real remote's as the client stored it. A real remote with none stored gets none, so the `incus` command verifies against the system's roots, as it does for that remote. A remote named as one the client keeps for itself, `local` for one, is refused.
+- **The directory is removed** when the command ends, however it ends. A run that is killed leaves it behind.
+- **The command runs in the process's working directory,** and a path without a separator runs from there, as `./<path>`, never from `PATH`, since a layer's key hashes the file at that path, section 5.7.
+- **It runs in its own process group.** A run that ends on SIGINT, SIGTERM or SIGHUP sends SIGTERM to the group, so the command and every process it started end, and kills the command 10 seconds later if it hasn't.
 
 #### The API is v0
 
@@ -1303,7 +1336,7 @@ Nothing touches a real cluster unless `--cluster <remote>` names it. The remote 
 | The plan's header names the cluster before the confirmation: remote, address, certificate fingerprint and member count, or before bootstrap has formed it, the node count. The plan is listed with `--yes` too. | The operator confirms a cluster, not a flag. |
 | Virga uses the remote's own client certificate and never adds one to a real cluster's trust store. | It gets the access the operator already has and no more. |
 | A remote the client doesn't have, one that isn't the Incus API over `https://`, and one that logs in with OIDC are refused with exit code 2 before anything is reached. The refusal names the remote and what gets past it. | A remote Virga can't use with its own client certificate is a slip, not a failure. |
-| A remote's addresses are tried in order, the one that last worked first, as the Incus client tries them. | The first address may be the member that's down. |
+| A remote's addresses are all read at once by the core's observation, section 5.5, which takes the first member that answers. A module's own connection to the cluster tries them in order, the one that last worked first, as the Incus client tries them. | The first address may be the member that's down. |
 | Each node is reached at its own address first. | Incus can forward IncusOS API calls with `?target=`, but then one node's state depends on another's health. The removal gate "nothing answers at :8443" needs the direct probe. Section 6.2 has the routes that follow when Incus on a node is starting or down. |
 | Faults and the harness accept an environment, never a real cluster. | The compiler rules out killing a production node from a test. |
 
@@ -1350,6 +1383,8 @@ Where this ends up is placement as data: every node name in the root moves into 
 Output is quiet. A run prints one line per gate, step and wait, and a wait adds a line only when what it's waiting for changes. `--format json` prints the same events as JSON lines.
 
 An operation's lines name the entry and how it stands: `gate <name>: ok` or `refused, <reason>`, `note <text>`, `step <name>: done`, `done already` or `failed, <error>`, `wait <name>: waiting, <report>`, `done` or `failed, <reason>`, and `post <name>: ok`. A line a step says while it runs carries the step's name. A run that ends done prints `operation <id>: done`, and one that fails ends its error with `virga operation resume <id>` and `virga operation abandon <id>`.
+
+An operation a command or a person carries out, section 5.6, prints who does in place of its steps: `command <path>: <message>` for the command's progress, then `command <path>: done`, `refused, <reason>` or `failed, <error>`, or after the runbook `by hand: done` or `failed, <error>`. Its postconditions follow, and `operation <module>.<operation>: done`, since it has no record id. A scenario's faults and probes print `fault <fault> <node>: done` and `probe <container> on <node>: started`.
 
 A dry run, a run on a real cluster and a resume list the plan before any step, and on a real cluster the confirmation comes after the list. The list is a header, a line per entry with each step `to do` or `done already`, and a line per postcondition, `to check`. The header names the cluster:
 
@@ -1451,7 +1486,7 @@ modules:
 | `cpu` | 2 | provisional |
 | `memory` | 4GiB | provisional. It is the minimum upstream documents for IncusOS and what its own tests use. DESIGN.md measured 1.1 to 1.8 GiB in use on a node with LINSTOR and OVN. Phase 1 installed a node with only `incus` at three sizes, release 202612151427, and read `free -m` once it was ready: at 4GiB 3845 MiB total, 509 used, 3336 available. At 3GiB 2837, 513 and 2324. At 2GiB 1832, 405 and 1427. Every size installed and came up ready. The default stays at 4GiB until lowering it is decided with these numbers. |
 | `root` | 50GiB | fixed. IncusOS refuses to install on a smaller disk. |
-| a data drive | 4GiB | provisional. Phase 3's `TestBootstrap` created each node's pool `data` and its volume `incus` on it, release 202612151427, and stored nothing in the pool, so its size waits for the first phase that does. |
+| a data drive | 4GiB | provisional. Phase 3's `TestBootstrap` created each node's pool `data` and its volume `incus` on it, release 202612151427. Phase 5's probe, a container from a 10 MB image and a custom volume with a marker, fits in it. Its size waits for the first phase that stores real data. |
 
 The provisional defaults are settled by measurement in the roadmap phase that first uses them, and this table is updated then. Disks are thin on the pools Virga accepts, so a size is a ceiling and not a cost.
 
@@ -1476,10 +1511,11 @@ On the machine that runs Virga:
 | operation records | `<state>/virga/operations/<id>/` | until `virga operation delete` |
 | run logs | `<state>/virga/runs/<id>/` | until removed |
 | what modules keep about a real cluster | `<state>/virga/clusters/<fingerprint>/` | until removed. Section 5.5 says what is lost with it. |
+| the client configuration an external command or `virga env shell` gets | `$TMPDIR/virga-incus-*/`, mode 0700, section 7.1 | removed when the command or the shell ends. A Virga that is killed leaves it behind. |
 
 `<cache>` is `$XDG_CACHE_HOME` or `~/.cache`. `<state>` is `$XDG_STATE_HOME` or `~/.local/state`.
 
-Virga keeps no configuration of its own in the home directory. A real cluster is named by an Incus remote, read from the Incus client's configuration. Virga writes that configuration only as a step of an operation, shown in the plan like any other: bootstrap adds the new cluster's remote, and a removal repoints a remote whose address was the removed member's.
+Virga keeps no configuration of its own in the home directory. A real cluster is named by an Incus remote, read from the Incus client's configuration. Virga writes that configuration only as a step of an operation, shown in the plan like any other: bootstrap adds the new cluster's remote, and a removal drops the removed member's address from the remote, section 6.3.
 
 ## 9. Command line interface
 
@@ -1502,7 +1538,13 @@ The binary is built with a repository's modules, so its help lists exactly the o
 | `virga test` | runs the scenarios in `virga/` |
 | `virga init` | creates a `virga/` directory with one passing scenario |
 
-`virga env shell` opens a local shell whose `INCUS_CONF` points at the environment's cluster, the same way an external command gets its target, section 7.1. It is not a shell inside a node.
+`virga env shell [name] [-- <command>...]` opens a local shell whose `INCUS_CONF` points at the environment's cluster, the same way an external command gets its target, section 7.1. It is not a shell inside a node.
+
+- **It prints the remote** the configuration names, `INCUS_CONF names environment <env>'s cluster as remote <env>`, and runs `$SHELL`, `/bin/sh` when that is unset. A command after `--` runs in its place, which is how a script or an agent uses it. Without one, a stdin that isn't a terminal is refused with exit code 2, since a shell would wait on it.
+- **Its exit code is the shell's or the command's own.** It is 128 and the signal's number for one a signal ended. SIGINT and SIGQUIT go from the terminal to the child, and Virga relays SIGTERM and SIGHUP to it, then removes the configuration once the child ends.
+- **It takes no lock,** so it opens on an environment a test holds, one whose test waits on a person for one.
+
+`virga env continue [name]` lets a test that waits on a person go on, section 10.1, and refuses with exit code 2 when none waits. `virga env reinstall <node> [name]` reinstalls a node, section 5.9, and says how it joins again, `virga cluster join <node> --env <env>`, with `--wipe` for its drives.
 
 A module is a noun and its operations and checks are its verbs. Where Incus has a verb for the same thing Virga uses it: list, show, info, create, delete, start, stop, restart. A module can't be named as one of Virga's own commands, `status`, `model`, `env`, `release`, `operation`, `help` or `completion`, and can't have an operation and a check of one name. A binary built with such a module refuses to start with exit code 2 and says which.
 
@@ -1532,7 +1574,7 @@ Every command has a one-line summary, a description, an Examples section and its
 
 - **It never waits on a stdin that isn't a terminal.** Where a question would come, it refuses and names the flag that answers it.
 - **A confirmation is the word `yes`.** Anything else, a stdin that ends or can't be read, and an interrupt at the prompt refuse the operation with exit code 2, and it leaves no record.
-- **Exit codes mean something:** 0 done, 1 failed, 2 refused with nothing changed. A refusal after something changed exits 1: a gate inside a layer's build, or a power-on that refuses once `virga env start` has started a machine. External commands follow the same contract.
+- **Exit codes mean something:** 0 done, 1 failed, 2 refused with nothing changed. A refusal after something changed exits 1 and reads `refused after the environment changed: <reason>`: a gate inside a layer's build, or a power-on that refuses once `virga env start` has started a machine. External commands follow the same contract, and the help of an operation one carries out says what each code means there.
 - **It never uses the Incus client's default remote,** section 7.2.
 - **Long operations detach** and are waited for in pieces that fit a tool's time limit, from phase 6.
 
@@ -1557,7 +1599,9 @@ var bind = harness.Bindings{
 | `harness.Command(path)` | that external command |
 | `harness.ByHand` | you. The test pauses until you say you're done. |
 
-Whoever carries it out, the engine builds the operation's plan. With a command or by hand it uses the plan for its postconditions only. It evaluates no gate and runs no step, so a refusal is the command's own, its exit code 2. A script is then tested as an operator runs it, with nothing of Virga's in front of it.
+Whoever carries it out, the engine builds the operation's plan. With a command or by hand it uses the plan for its postconditions and its notes only, section 5.6. It evaluates no gate and runs no step, so a refusal is the command's own, its exit code 2. A script is then tested as an operator runs it, with nothing of Virga's in front of it.
+
+The bindings apply to `c.Do`, `c.Refused` and `c.Fails`. A layer that `harness.Start` builds is built by its intents' own specs, never through the bindings, as section 5.7 keys it.
 
 #### Scenarios
 
@@ -1593,44 +1637,49 @@ func TestRemoveLostNode(t *testing.T) {
 
 | Call | What it does |
 |---|---|
-| `harness.Start(t, setup, layer, bindings)` | takes the environment's lock, restores the layer by its key or builds it, section 5.7, and starts the cluster. The lock is released when the test ends. |
+| `harness.Start(t, setup, layer, bindings)` | takes the environment's lock, restores the layer by its key or builds it, section 5.7, and starts the cluster. A named layer, `layer.Named(name, below)`, is restored by its whole key and never built. The lock is released when the test ends. |
 | `c.Do(t, intent)` | carries out an operation through its binding and checks its postconditions |
-| `c.Refused(t, intent)` | expects the operation to be refused, with nothing changed |
-| `c.Fails(t, intent)` | expects it to fail midway and returns the unfinished operation. Its `Resume(t, args)` goes on with it, section 5.6. |
+| `c.Refused(t, intent)` | expects the operation to be refused, with nothing changed, and returns the refusal |
+| `c.Fails(t, intent)` | expects it to fail midway and returns the unfinished operation. Its `Resume(t, intent)` goes on with it, section 5.6, given an intent of the same operation with the record's positional arguments, whose flags replace the recorded ones. An operation a command or a person carries out keeps no record, so `c.Fails` fails the test for one. |
 | `c.Eventually(t, check)` | waits for a check, as a wait in a plan does, section 5.6, 5 minutes at most |
 | `c.Check(t, check)` | asserts a check on one observation |
 | `c.Kill`, `c.Start`, `c.Reinstall` | faults, section 5.9 |
 | `c.Probe(t, node)` | starts a probe on a member, below |
-| `c.Snapshot(t, name)` | keeps the cluster as a named layer later tests start from |
+| `c.Snapshot(t, name)` | stops the cluster, keeps it as a named layer later tests start from with `harness.Start(t, setup, layer.Named(name, below), bindings)`, and starts it again, section 5.7 |
 | `c.Placement(t, fn)`, `c.Apply(t)` | change placement and apply your infrastructure code, section 7.3 |
 
 - **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
 - **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7.
-- **`harness.Start` fails the test** when the setup's layers don't pass the check of section 5.7, for a layer that isn't one of them, and for `empty`, whose machines have no system to start.
-- **A run's lines go to the test's output,** and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log.
-- **A failure prints the diagnosis** of section 7.4 and the command that opens a shell on the environment.
+- **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code names `VIRGA_REUSE_STALE`, which can still restore there.
+- **A run's lines go to the output of the test that made the call,** a subtest's to that subtest, and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log, and so does a failure of the run's cleanup.
+- **A failure prints the diagnosis** of section 7.4, unless a wait's timeout printed it already, and the command that opens a shell on the environment. Every call on the running cluster fails this way, `c.Check` and `c.Eventually` included, and so does a check of a probe.
 
 #### The probe
 
-A probe is a small workload that proves data survived. `c.Probe(t, node)` starts a container on that member with a volume from one of the cluster's pools, writes a marker to the volume and syncs it. `probe.MarkerIntact` reads it back.
+A probe is a small workload that proves data survived. `c.Probe(t, node)` starts a container on that member with a volume from one of the cluster's pools, writes a marker to the volume and syncs it. `probe.MarkerIntact` reads it back, and `probe.Gone` holds once the cluster has neither the container nor its volume, as after a forced removal of its member.
 
 - **It syncs before it returns,** because a node killed seconds after a write loses what was still in its page cache.
-- **Its image is Virga's own,** built and uploaded by the engine: one static binary as the container's only process. Nothing is pulled from an image server, so a test doesn't depend on one.
-- **The binary is the running executable itself.** The engine packs its own executable into the image, and started as a probe it does the probe's work and nothing else. There is no second binary to build or ship. It has to be statically linked, which `virga test` ensures and the engine checks before it packs.
+- **Its image is Virga's own,** built and uploaded by the engine: one static binary as the container's only process. Nothing is pulled from an image server, so a test doesn't depend on one. The image is uploaded once, when the cluster lacks it, and Incus's fingerprint of it has to be the engine's.
+- **The binary is the running executable itself.** The engine packs its own executable into the image as `/sbin/init`, and started as a probe it does the probe's work and nothing else. There is no second binary to build or ship. It has to be statically linked, which `virga test` and `just system` ensure with `CGO_ENABLED=0`, and the engine checks before it packs: a binary with an interpreter or a shared library is refused, and the error names `CGO_ENABLED=0`.
+- **The container is `virga-probe-<node>`,** with no profile, its root disk and a custom volume of the same name at `/data` on the cluster's first pool by name, and `environment.VIRGA_PROBE=1`, which makes the binary the probe. Its process waits for a signal to stop and reaps its children. The marker is 16 random bytes in hex at `/data/marker`, written and read back by running the binary in the container through its member's own Incus.
+- **A probe's check that fails** fails the test as the cluster's calls do, with the diagnosis and the log.
 - **It is minimal on purpose:** a marker written, synced and read back. Reachability checks come with OVN.
 
 #### By hand
 
-By hand, the test prints the plan as a runbook before it pauses: the gates as what to check first, each step's `Say` line in order, and the postconditions it will check when you return. Someone learning to operate a cluster rehearses the real procedure against a cluster that can be thrown away.
+By hand, the test prints the plan as a runbook before it pauses: the gates as what to check first, `check first: <gate>`, each step's `Say` line in order, numbered, each wait with its deadline, and the postconditions, `then Virga checks: <postcondition>`, that it checks when you return. Someone learning to operate a cluster rehearses the real procedure against a cluster that can be thrown away.
 
 The test then waits until `virga env continue` is run. A test has no stdin to ask on, and this way a person at a terminal and an agent finish the pause the same way. `virga env shell` gives a shell on the environment meanwhile.
+
+- **The pause is on the project.** The test sets `user.virga.continue` to `waiting`, which replaces a `continued` left from before, prints `waiting for virga env continue <env>` and looks every 2 seconds for `continued`. It removes the key once it goes on, or when the test's context ends.
+- **`virga env continue` refuses** with exit code 2 when no test waits on the environment, and says what a test that waits prints.
 
 ### 10.2 Virga's own tests
 
 | Kind | What it proves | Needs | Runs |
 |---|---|---|---|
 | unit tests | checks and decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
-| system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory | `just system`, on the developer's machine |
+| system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory, and the `incus` command on `PATH` | `just system`, on the developer's machine |
 
 Phase 1's system tests run one node at a time, so 4 GiB of memory is enough for them. They use the two newest stable releases, about 1.7 GB of downloads and 8.5 GB in the release store, and take about six minutes once the store holds both.
 
@@ -1640,6 +1689,8 @@ Phase 3 adds `TestBootstrap`, which creates the reference topology's environment
 
 Phase 4 adds `TestLayers`, which takes the reference topology through its layers on the two newest stable releases, keyed from a copy of the repository that it edits. It creates the environment at `clustered` on the older release, stops, starts and restores it, starts it with `harness.Start`, makes it stale and reuses it, rebuilds it on the newer release and prunes, and takes, lists and deletes a named layer. It takes about 21 minutes, most of it the two builds of `installed` and `clustered`, and `just system` about 35.
 
+Phase 5 adds `TestLoseANode`, which loses a node of the reference topology and removes it: killed, started again and refused, killed again and removed, reinstalled and joined again, with a probe's marker on a surviving member, then the same removal by an external command and by hand. It takes a named layer of the rejoined cluster and starts from it, and leaves a lost node down at `virga env start`. It takes 18 to 21 minutes: about 6 build `installed` and `clustered` for its environment, about 4 take and restore the named layer, and the rest go to the kills, the removals, the reinstall and the restores of `clustered` that the command and by-hand steps start from. The command and by-hand steps use the `incus` command, through the client configuration Virga writes. Phase 5 also gives `TestLayers` a probe that its `stop` step stops and its `start` step starts, which keeps it at about 21 minutes, and `just system` takes 55 to 60. `just system` builds the tests with `CGO_ENABLED=0`, statically linked, which the probe needs, section 10.1.
+
 The system tests pass over 202612182214, whose install ISO doesn't boot from a CD-ROM on any machine, lxc/incus-os#1588, section 15.2. A test that needs two releases takes the two newest of the others. The entry goes once upstream lists a stable release after 202612192303, which has the fix.
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
@@ -1648,7 +1699,7 @@ There is no CI for system tests yet. One of the two runners has KVM, reachable f
 
 ## 11. Status
 
-Phases 1 to 4 are built. Each roadmap phase updates this section when its proof has passed.
+Phases 1 to 5 are built. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
@@ -1656,7 +1707,7 @@ Phases 1 to 4 are built. Each roadmap phase updates this section when its proof 
 | status | yes, 2026-12-19 | yes, 2026-12-19, release 202612151427 | yes, 2026-12-19 |
 | bootstrap, join | yes, 2026-12-20 | yes, 2026-12-20, releases 202612192303 and 202612151427 | |
 | poweroff, poweron | yes, 2026-12-21 | yes, 2026-12-21, releases 202612151427 and 202612192303 | |
-| remove | | | |
+| remove | yes, 2026-12-21 | yes, 2026-12-21, release 202612192303 | |
 | update, reboot | | | |
 
 ### 11.1 Checked on real hardware
@@ -1673,7 +1724,7 @@ Everything else. Two things wait for the first real power-off and power-on:
 ## 12. Limitations
 
 - **Operation records are local.** Two operators on two machines aren't protected from starting operations on the same real cluster at once. Accepted until more than one operator needs it.
-- **An external command is hashed as one file.** A layer's key sees an edit to the executable a command binding names, not to what that executable calls. Commands are glue for scripts a user already has. Go modules are how Virga is meant to be extended.
+- **An external command is hashed as one file.** A layer's key sees an edit to the executable an operation's spec names as its `Command`, not to what that executable calls. Commands are glue for scripts a user already has. Go modules are how Virga is meant to be extended.
 - **A real node's network isn't reproduced.** A virtual node has one NIC that carries every role, whatever bonds and VLANs the hardware has.
 - **An old index may stop verifying.** A node checks the index's signature with the certificates of the time it boots. How long upstream's signing certificate lasts isn't known, so a release kept for long in the store may one day fail to install.
 - **A pinned release outlives upstream only in the release store.** Upstream lists three stable releases at a time. An older one can be installed for as long as its directory is kept.
@@ -1773,35 +1824,39 @@ Every step of `TestBootstrap` ran on release 202612192303, with Incus 7.8.
 
 **Delivers:** the `Kill`, `Start` and `Reinstall` faults. `virga cluster remove`. The probe. The rest of the harness, bindings, and the external command contract. `virga env reinstall`, `continue` and `shell`. The core observer reaches a cluster without first waiting out a dial to each member that is down.
 
-With the faults, the harness and the probe come these fixes to power and layers:
+**Proven by:**
+- A probe's marker is on a member that survives. `TestLoseANode`'s `plan` steps `probe`, which starts one on node-2 and one on node-1, and `marker`.
+- A node is killed. Started again it answers, and the removal is refused. Killed again it is removed. The `kill`, `answers` and `remove` steps: the refusal was `node-1 is Online, and a member that answers isn't lost`, the removal's notes named node-1's probe container and volume as losing their data on pool `data`, and both postconditions held. In `cluster`, `TestRemoveGates`, `TestRemovePlan`, `TestRemoveStep`, `TestRemoveNotesWhatItDeletes`, `TestRemoveNotesAnUntriedFallback`, `TestRepointTheRemote` and `TestRemoveOnRecordedModels`.
+- The node is reinstalled. A rejoin without `--wipe` fails on the old pool's label and offers both ways out. It resumes with `--wipe` and joins. The `reinstall` and `rejoin` steps: the join failed on `zpool create` with `invalid vdev specification`, and `Resume` with `--wipe node-1:data` joined it.
+- The marker on the surviving member is intact. On plain ZFS the lost node's own data is gone with the wipe, and the scenario doesn't pretend otherwise. The `marker` step: node-2's marker reads back, and `probe.Gone` holds for node-1's probe, whose container and volume the forced removal deleted.
+- A call that fails prints the diagnosis, the shell command and the log, `c.Check` and a probe's check included. The `fails` and `marker` steps.
+- The kill, the removal and its postconditions pass again with the removal bound to an external command, a test script, and once by hand. The refusal isn't repeated there, because with a command the refusal is the command's own. The `command` and `by hand` steps, each started from `clustered` again: the script printed its message through the run and removed node-1 with `incus`. The person, played by the test, removed node-1 with `incus` through `virga env shell` and ran `virga env continue`. Before the pause `virga env continue` exited 2, and `virga env shell` gave back its command's exit code and removed its configuration. In `runtime`, `TestCommandCarriesItOut`, `TestCommandRefuses`, `TestCommandFails`, `TestCommandInterrupted`, `TestCarriedDryRun`, `TestCarriedResumeIsRefused`, `TestByHand`, `TestClientConfigOfAnEnvironment` and `TestClientConfigOfARealCluster`.
+- A lost node is listed and left down. `virga env show` lists node-1 after each kill and not after the reinstall, the `by hand` step's restore of `clustered` removes the list the `command` step left, and the `env start` step leaves node-1 down with its line and the cluster healthy. `TestCheckNoneLost` refuses a layer while a node is lost.
+- A test takes a named layer and a later one starts from it. The `named` step: `c.Snapshot` took `rejoined` keyed by the test binary's code, and `harness.Start` with `layer.Named("rejoined", cluster.Clustered)` restored it with the same key and built nothing. `TestNamedManifestTakesItsCode`, `TestTestsOfAPackage` and `TestRouteToANamedLayer`.
+- A power-off stops the probe and the power-on starts it again with its marker intact. `TestLayers`' `stop` and `start` steps: the power-off's note named the probe, its app step stopped it without force, and the power-on's member wait and app step started it. The `named` step's power-off and power-on stopped and started node-2's probe too. The stops and starts of apps are proven on fakes beside them: `TestNoteTakesTheAppsPriorityNow`, `TestStopPassesOverAGoneApp`, `TestStartCountsARunningApp`, `TestStartTriesWithinItsDeadline`, `TestPowerOnAnAppOfNoMember`, `TestPowerOnAllStoppedTakesAnOfflineMembersApps` and `TestDiagnoseGivesWhyAPoolReadFailed`.
+- `virga env start` waits out what Incus can't answer yet and times out with its report. `TestLayers`' `timeout` step, with its deadline shortened to a second, and `TestFormedEndsARoundAtTheFirstClustered`, `TestFormedPrintsItsReportWhenItChanges` and `TestGatesHold`.
+- The core observer doesn't wait on a member that's down, and a real node's fallback port is found from the others. `TestObserveDoesntWaitOnACandidateThatHangs`, `TestObserveFromAnyMember` and `TestObserveTriesTheFallbackPortOthersReport`.
+- The `virga env` commands' and the harness's edges. `TestEnvCreateRace`, `TestEnvSnapshotRefusesARunningMachine`, `TestLayers`' `unknown layers` step, `TestAfterChange`, `TestKeepTypedNilRemoves`, `TestStartRefusesAZeroLayer`, `TestStartRefusesAnUnknownSection`, `TestOutputGoesToTheCall` and `TestFaultsRefuseANodeTheTopologyLacks`.
 
-- **A named layer's key takes the hash of the test package** that made it, with `c.Snapshot`, section 5.7. One that `virga env snapshot create` takes is keyed by its name and the layer below.
-- **The list of lost nodes,** `user.virga.lost`, comes with the faults: a restore clears it and `virga env start` leaves a lost node down, section 5.9.
-- **A scenario's failure prints the diagnosis and the shell command,** section 10.1. `c.Check` and `c.Eventually` print neither yet.
-- **`harness.Start` checks what the CLI checks.** It refuses a topology with a section for a module the setup lacks, as the binary does at start, and its refusal for a binary that can't tell its code names `VIRGA_REUSE_STALE`, which can still restore there.
-- **A scenario's steps report as their own.** A subtest's run lines go to that subtest, not to the test that called `harness.Start`, a failure of the run's cleanup names its log, and a zero `layer.Layer` fails the test instead of panicking.
-- **`virga env start` waits for the instance list before poweron's gate.** The gate runs as soon as one node answers clustered, and a list that can't be read yet refuses the start, which a second start passes.
-- **poweron's member wait says what it waits for.** Its name and poweron's help say that every member's pools are read too and that the remedy is for members that aren't `Online`. A timeout's diagnosis gives why a pool read failed, which the report leaves out to stay the same.
-- **The stops and starts of apps take what Incus answers in their stride.** A stop passes over an app deleted since the plan, as its `Done` does, and a start that Incus answers as already running counts. Both fail the step now, every resume too for the deleted app. A start's tries stay within its 10 minutes, where each try's wait gets all of them now, and an app started between the pick and its start isn't tried until the deadline.
-- **The kept list's edge cases are decided and tested:** whether a carried-over entry keeps the autostart priority it was noted with, which it doesn't now, whether an app whose location names no member is pending, and whether `--all-stopped` starts the stopped apps of a member that wasn't `Online` when it planned.
-- **`Action.Keep` removes the document for a typed nil too.** Only an untyped nil does now, and `[]StoppedApp(nil)` saves `null`.
-- **`virga env stop` and `start` say what they wait on.** The wait for the nodes to say whether they are clustered prints its report as it changes and gives a whole round's on a timeout, and a round ends once a node answers clustered, not when one that stalls has taken its 30 seconds. An error names its node once. A stop observes once, an interrupt cancels a machine's stop or start, and `install.Ready`'s requests are in the run's log, section 7.4.
-- **A gate that refuses inside a layer's build** says the build failed after a change, since it exits 1, and not `refused, nothing changed`.
-- **The `virga env` commands' edges.** `virga env create` checks the name inside the lock, so of two creates of one name the loser isn't told to delete the winner's environment. `virga env snapshot create` names `--force` when its poweroff refuses, as `virga env stop` does. `virga env snapshot list` reads without starting a run.
-- **Tests** of `env.Snapshot` refusing a machine that runs, of `virga env create --layer` and `virga env rebuild` with a layer the binary doesn't know and of `virga env show`'s layer, and of `virga env start`'s timeout with its deadline shortened.
+`just system` ran on 2026-12-21 at `301fc72`, its 22 tests passing in 3538 seconds. `TestLoseANode` ran on release 202612192303, with Incus 7.8. `TestLayers` created its environment on release 202612151427 and rebuilt it on 202612192303.
 
-**Proven by:** one scenario.
-- A probe's marker is on a member that survives.
-- A node is killed. Started again it answers, and the removal is refused. Killed again it is removed.
-- The node is reinstalled. A rejoin without `--wipe` fails on the old pool's label and offers both ways out. It resumes with `--wipe` and joins.
-- The marker on the surviving member is intact. On plain ZFS the lost node's own data is gone with the wipe, and the scenario doesn't pretend otherwise.
-- The kill, the removal and its postconditions pass again with the removal bound to an external command, a test script, and once by hand. The refusal isn't repeated there, because with a command the refusal is the command's own.
-
-Beside the scenario, a power-off stops the probe and the power-on starts it again with its marker intact. The probe is the first app a virtual cluster has, and the stops and starts of apps were proven on fakes before it, phase 4.
+**Settles:**
+- A killed member shows `Offline` 42 seconds after its kill, 38 to 52 seconds over five runs.
+- Incus deletes a removed member's server certificate with its forced removal. In every run the trust store, read through node-2, had a certificate named node-1 before the removal, and the postcondition that none is named node-1 held after it. The removal needs no step that clears it.
+- A reinstall of one node takes 1 minute 44 seconds, up to 1 minute 54 over four runs.
+- The probe's image is 10,104,936 bytes, packed from a static test binary of about 36 MB, and its upload took 46 ms: the `POST /1.0/images` round trip, transfer only. Over three runs it was 10.08 to 10.10 MB and 29 to 57 ms.
+- `last_used_at` holds across a power-off and a power-on, section 15.2. In `TestLayers` on release 202612151427 the power-on started the probe from the kept list with its marker intact, and on 202612192303 the `named` step's power-on started node-2's probe from it.
+- Incus 7.8 lists an instance on a member it can't reach without its devices, as `TestLoseANode`'s removal found, so the removal's notes read its pools from the volume lists, section 6.3.
 
 ### Phase 6: update
 
 **Delivers:** two releases in the store and the mirror moving between their indexes. `virga incusos update` with `--stage-only`, and `virga incusos reboot` with evacuate and restore. The order among members. `--detach` and `virga operation wait`.
+
+The update reboots members under a probe, and these fixes come with it:
+
+- **A probe's exec gets a deadline and checks its data stream.** It has neither, so a member that stalls mid-reboot hangs the test until `go test`'s 120 minutes, and a read cut short reports as data loss. A test with a member whose exec never answers fails within the deadline.
+- **`virga env start` runs the poweron on the model its gates wait held on.** The wait holds on one observation and the poweron observes again, so a list that comes and goes after a reboot can still refuse it. A test whose instance list fails on every other read starts.
+- **The Go toolchain moves past 1.26.10.** govulncheck reports five standard-library `net/http` vulnerabilities there, fixed by 1.26.12, and Virga reaches every real cluster over `net/http`. `just check` passes with no finding.
 
 **Proven by:**
 - A cluster installed from the previous stable release updates to the current one, every member ends on it, and a probe's marker is intact.
@@ -1824,6 +1879,8 @@ Beside the scenario, a power-off stops the probe and the power-on starts it agai
 - **A cluster whose names stop resolving once it is off is observed from the earlier model,** section 5.5. A failed lookup of a remote's address counts as an answer now, so such a cluster fails its observation, and a real poweroff's last wait can't hold. It lands before the first real poweroff.
 - **A remedy that finds nothing to fix doesn't fail its wait,** section 5.6. A remedy says whether it did something, and only one that did leads to a stall failure. Otherwise the wait runs on to its deadline and tries the remedy again after the next stall period. Now every remedy counts, so poweron's member wait fails after 4 minutes while a member is still booting or not yet switched on, section 6.3. It lands before the first real power-on.
 - **The pool reads get a timeout of their own.** They share the instance list's 30 seconds now, so a slow list on a large real cluster leaves the pools unread and every poweron's member wait fails.
+- **SIGHUP ends a run only when it isn't ignored.** Asking for a signal un-ignores it, so a logout ends a run started under `nohup`, the one thing `nohup` is there to prevent. An interrupted operation keeps its record and resumes, so nothing is lost, but the run doesn't finish. Virga asks for SIGHUP only when `signal.Ignored(syscall.SIGHUP)` is false, and `virga env shell` relays it only then, so a run under `nohup` survives the logout and one in a terminal still ends with it. A test starts a run with SIGHUP ignored and sends it SIGHUP, and the run goes on.
+- **A stop or a start of an app takes an app deleted under it in its stride.** An app deleted between a stop's read and its stop fails the step, and one deleted between a start's pick and its start is tried until the deadline. A real cluster's apps come and go while it powers on. Tests with an app deleted at each point.
 
 A repository's own modules and builds first reach the layer keys here, and these fixes come with them:
 
@@ -1832,13 +1889,25 @@ A repository's own modules and builds first reach the layer keys here, and these
 - **A vendored module is hashed** by the sum `go.sum` has for it. `go list` gives no sum for a module in `vendor/`, so a repository that vendors fails to key its layers.
 - **A snapshot of a layer the setup no longer declares is stale,** and prune deletes it. It is judged as a named layer now, current while the layer below it is, and prune keeps it.
 - **The hasher's untested paths get tests:** a `go list` failure that names the root, a module replaced by a directory, and a process started in a subdirectory of its source. Its `go list -m` gets a timeout, since a go tool that hangs would hang every command that keys a layer.
+- **`c.Snapshot` drops the older keys of its name.** Each edit of a test package that takes one leaves another snapshot of every machine, and prune keeps them while the layer below is current, so `virga test` on a lasting environment piles them up. It deletes the snapshots and manifests of its name and layer below whose key isn't the new one. `TestLayers`' `named` step takes two keys and finds one.
+- **A named layer is taken only on a layer the setup builds.** `c.Snapshot` takes one on a named layer, and `harness.Start` then refuses to start from it, saying the binary knows no such layer. `c.Snapshot` refuses first and says why, in a test.
+- **`Diff` of a named layer `virga env snapshot create` took** lists every package of a test's as new, since the first has no code in its key. It says so in place of the list, in a test.
+
+`virga test` and real topologies put people's own shells, remotes and keys in front of Virga, and these fixes come with them:
+
+- **`virga env shell` holds its signals for its configuration's whole life.** It holds them only once the configuration is written and stops before it is removed, so a second Ctrl-C or a SIGHUP in between leaves the key directory behind. The child also starts when the run was interrupted while the configuration was written. A test interrupts it at each point.
+- **`virga env shell`'s help says `virga env continue` runs outside it.** A `virga` started inside finds no `virga` remote, since the configuration has only the environment's.
+- **A target named `local` is refused with exit code 2,** not 1, since nothing changed. The Incus client keeps the name for itself. A test runs an external command on a remote of that name.
+- **A command gets a client key it can use.** The configuration links the file the key was read from, so a remote whose key has a password gives the command a key that asks for it. A test with a password-protected key.
+- **`harness/probe` builds for darwin.** Its process stops on `SIGPWR`, which only Linux has, and this phase's cross-build adds darwin.
+- **Two first creates without `--pool` don't race on the pool.** Both create it, and the loser exits 1. A test runs two at once.
 
 **Proven by:**
 - A `virga/` directory in a second repository builds through the launcher and passes its scenario.
 - An edit in that repository's own module makes the layer it builds stale and names the package.
 - A node installs from a raw image that `media` built.
 
-**Settles:** whether the launcher's rebuild check reuses the layer keys' hashing or Go's own build cache, section 7.1. Where a real bootstrap's record and kept state go once the cluster it formed is named by its fingerprint, section 5.6.
+**Settles:** whether the launcher's rebuild check reuses the layer keys' hashing or Go's own build cache, section 7.1. Where a real bootstrap's record and kept state go once the cluster it formed is named by its fingerprint, section 5.6. Which directory a command spec's path resolves against, for its key and its run, section 7.1. It is the working directory, so a `virga` started in another fails the key.
 
 ### Phase 8: your configuration bootstraps
 
@@ -1852,6 +1921,16 @@ The seam and linstor's bootstrap part together, because in this configuration to
 
 **Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and `virga linstor upgrade-controller`. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops.
 
+A layer's build goes through the scenario's bindings, so a configuration whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7.
+
+The configuration's scripts are the first external commands that do real work, and these fixes come with them:
+
+- **A command that exits 0 and leaves a child holding its stdout** fails on the 10-second wait and skips the postconditions. Its output ends with its exit. A test with a script that starts a background child.
+- **A configuration directory that can't be removed fails the run** after an exit code 2 too, since a key may be left there. A test with a directory that can't be removed.
+- **A refusal has a reason** when stderr's last line is blank, its last line that isn't. A test.
+- **A command that ignores SIGTERM is killed 10 seconds after an interrupt,** and a test with the grace shortened shows it.
+- **One failed read doesn't end a person's wait.** It reads `user.virga.continue` again until the test's context ends. A test whose read fails once.
+
 **Proven by:** the scenarios of phases 4 and 6 on this topology. The configuration's own scripts are bound as external commands first and the module second, and compared until they agree.
 
 ### Phase 10: OVN
@@ -1863,6 +1942,18 @@ The seam and linstor's bootstrap part together, because in this configuration to
 ### Phase 11: node loss on your configuration
 
 **Delivers:** every module's part in remove, placement edits, and your own state module, which cleans the tofu state after the removal.
+
+With them come these fixes to the removal:
+
+- **The note on an untried fallback listener is exact.** The incusos node says which of its listeners were tried. In a cluster where the others' listeners have fixed ports and the lost member's a random one, the member is tried only on the others' ports and no note says its own wasn't, and with an earlier model that knew its port the note says it couldn't be tried when it was. The note and the gate are the only guards before a forced removal. A decide test on a model with mixed ports.
+- **A module's connection reaches a member that answers.** `Target.Cluster` tries the remote's addresses in order, so a module read after the core waits out a stalled first address, about 5 seconds each on a real cluster. A test whose first address hangs.
+- **A failed read of the storage drivers leaves the rest of the cluster part.** `GET /1.0` for `storage_supported_drivers` empties the part when it fails. Every pool then counts as local, and the volumes are noted as unread. A test with a server read that fails.
+- **The repoint leaves a system-wide remote alone and says so.** The client's save drops a remote from the global configuration, while the step says it repointed it. A test with a global remote.
+- **The removal's notes agree when a volume list failed.** They say the removal deletes none, then that some may be missing. A test with a failed list.
+- **The majority gate counts an `Evacuated` voter that answers.** It counts only `Online` voters, so a live evacuated one counts as missing, which errs safe. A decide test.
+- **`virga env start` refuses before the power-on when a lost node is still a member.** The environment knows its lost nodes, and the observation its gates wait on shows which of them are members. Waiting out poweron's 15 minutes for one tells the person nothing new, and leaves an unfinished poweron that `virga operation abandon` has to clear before `virga cluster remove` can run, section 5.8. The start refuses once that observation shows a lost member, with exit code 1 since its machines are started, and names `virga cluster remove <node> --env <env>`. A second `virga env start` then runs the poweron. Its help says the same. A test with a lost member: the start refuses at its first observation of the cluster, leaves no unfinished operation, and starts once the member is removed.
+- **The model marks what it lacks for an instance on a member that can't be reached.** Incus lists it without its config, section 6.3, so its `cluster.evacuate` and boot priorities are empty. Nothing reads them for such an instance yet, and a module's removal part that does would take the empty value for a default. A decide test on a recorded model with a dead member reads the mark.
+- **A layer keeps the list of lost nodes,** so a test can take one with a node lost, section 5.7, and the node-loss scenario can start from it. The manifest holds the list as it holds what modules keep, and a restore sets it. `TestLoseANode` takes a layer before the reinstall and restores it.
 
 **Proven by:** the node-loss scenario from DESIGN.md: the controller's member is lost, removed, the controller and a central are moved in the placement, the configuration is applied, and the data is intact.
 
@@ -1895,7 +1986,7 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | A member whose Incus waits for the others to update still answers an IncusOS API request that another member forwards. | the startup check in `cmd/incusd/daemon.go`, which admits the `cluster` protocol | The update's staging wait fails on its first member, section 6.2. |
 | An application with no reload of its own, `incus-linstor`, starts its new version only at the next boot. | `common.Update` in `incus-osd/internal/applications/app_common.go` | linstor's wait for `StagedMatchesController` before a reboot, section 6.4. |
 | An Incus that has lost the database's quorum, or is shutting down, still serves the IncusOS API, so the last member of a power-off can be asked. Seen on Incus 7.7 and 7.8, section 14. | the shutdown check in `cmd/incusd/daemon.go`, which lets the `os` API through | The last member's power-off step fails with no route to the node, section 6.3. |
-| Incus sets an instance's `last_used_at` only when it starts it. | `recordLastState` in `internal/server/instance/drivers/driver_common.go` at 7.8.0 | A power-on leaves the apps of its list stopped as started since the power-off, section 6.3. Phase 5's power-off and power-on of the probe fail on it. |
+| Incus sets an instance's `last_used_at` only when it starts it. | `recordLastState` in `internal/server/instance/drivers/driver_common.go` at 7.8.0 | A power-on leaves the apps of its list stopped as started since the power-off, section 6.3, and `TestLayers`' `start` step fails on the probe. It held on releases 202612151427 and 202612192303, section 14. |
 | A stable release's install ISO boots from a CD-ROM. 202612182214's doesn't, on any machine, lxc/incus-os#1588: it stops after `IncusOS is starting...`, while its raw image attached as a disk boots. 202612192303 has the fix. The system tests pass over 202612182214, section 10.2, until upstream lists a stable release after 202612192303. | the release's install image | Install step 3 fails after 5 minutes without the agent, section 5.4. |
 
 ### 15.3 Where this departs from DESIGN.md
@@ -1915,3 +2006,6 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | Restart a member's stuck Incus with `systemctl restart incus`, through the agent (A.8). | `POST /1.0/applications/incus/:restart` on its IncusOS API, for a member that isn't `Online` and whose journal has the line (6.3). | Operations never use the agent (7.2), and the same remedy works on hardware. |
 | A plan and its safety gates are pure functions of the model (Decide). | A gate may also read which steps an earlier run of its operation began, from the record's log (5.6). | A resume of a power-off finds members `Offline` that it powered off itself, and only the record says so. |
 | `--format csv\|json\|table\|yaml\|compact` on every list and show (Incus's conventions). | A show prints `yaml` or `json`, `yaml` by default (9). | A show's document is nested and has no table form, and Incus's own show commands print YAML. |
+| A lost member is offline, and nothing answers at :8443 (Decide is where the knowledge lives). | It is `Offline` or in a maintenance status, and nothing answers for it at its address or on its IncusOS API by any route, its fallback listener included (6.3). | Incus reports a maintenance status before it looks at the heartbeat, so a member that dies evacuated keeps it. A node whose Incus died while IncusOS runs answers only on its fallback listener, and restarting its Incus may save it. |
+| By hand, the test pauses and opens a shell (Operations observe, decide, then act). | The test prints the plan as a runbook and waits for `virga env continue`, and `virga env shell` opens the shell (10.1). | A test under `go test` has no terminal of its own, and a person and an agent end the pause the same way. |
+| A scenario keeps the cluster as a named layer once its lost node is removed, `c.Snapshot(t, "node-1-lost")` (Tests are plain Go). | No layer is taken while a node is lost, so the node is reinstalled first (5.7). | A layer doesn't keep the list of lost nodes, and its restore would start the dead node's machine from its disk as the kill left it. Phase 11 keeps the list in the layer. |

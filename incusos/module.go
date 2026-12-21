@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"sync"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
@@ -43,7 +45,7 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A node that doesn't answer is recorded with the reason.
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners. A node that doesn't answer is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -88,6 +90,13 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	wg.Wait()
 
+	if !t.Virtual {
+		err = readByReportedPorts(ctx, t, c, s.Nodes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// A cancelled observation is no model, rather than one where nothing answered.
 	err = ctx.Err()
 	if err != nil {
@@ -95,6 +104,91 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	}
 
 	return s, nil
+}
+
+// readByReportedPorts tries each node no route read and whose fallback port was unknown at its host on each port the nodes read report for their listeners, by the fallback route alone.
+func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster, nodes map[string]Node) error {
+	ports := reportedPorts(nodes)
+	if len(ports) == 0 {
+		return nil
+	}
+
+	client, err := t.HTTPClient()
+	if err != nil {
+		return err
+	}
+
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		read = map[string]Node{}
+	)
+
+	for name, n := range nodes {
+		host, _, err := net.SplitHostPort(c.Nodes[name].Address)
+		if n.Unread == "" || endpoint(t, c, name).Fallback != "" || err != nil {
+			continue
+		}
+
+		wg.Go(func() {
+			n := readByFallback(ctx, client, name, host, ports, n)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			read[name] = n
+		})
+	}
+
+	wg.Wait()
+	maps.Copy(nodes, read)
+
+	return nil
+}
+
+// FallbackUntried reports whether node of a real cluster went unanswered by every route while no node read reports the port of its fallback listener, so its own listener couldn't be tried.
+func FallbackUntried(c *model.Cluster, node string) bool {
+	s := From(c)
+	n, ok := s.Nodes[node]
+
+	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && len(reportedPorts(s.Nodes)) == 0
+}
+
+// reportedPorts are the ports of the fallback listeners of the nodes read, in order and none twice.
+func reportedPorts(nodes map[string]Node) []int {
+	var ports []int
+
+	for _, n := range nodes {
+		_, value, err := net.SplitHostPort(n.Fallback.Address)
+		if n.Unread != "" || err != nil {
+			continue
+		}
+
+		port, err := strconv.Atoi(value)
+		if err == nil {
+			ports = append(ports, port)
+		}
+	}
+
+	slices.Sort(ports)
+
+	return slices.Compact(ports)
+}
+
+// readByFallback is the node as its fallback listener at host answers, on the first of ports where one answers. Without an answer it is unread, with why each port didn't answer added.
+func readByFallback(ctx context.Context, client *http.Client, name, host string, ports []int, unread Node) Node {
+	for _, port := range ports {
+		address := net.JoinHostPort(host, strconv.Itoa(port))
+
+		n := observeNode(ctx, &Client{endpoint: Endpoint{Name: name, Fallback: address}, http: client})
+		if n.Route != "" {
+			return n
+		}
+
+		unread.Unread += fmt.Sprintf(", its fallback listener at %s: %s", address, n.Unread)
+	}
+
+	return unread
 }
 
 // DecodePart reads the part from a recorded model, refusing a field it doesn't know.

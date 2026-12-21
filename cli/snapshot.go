@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/substrate"
 )
 
 // layerKind is the kind of the events the snapshot commands print of their own.
@@ -54,7 +56,11 @@ func (a *app) snapshotCreateCommand() *cobra.Command {
 create powers the cluster off as virga env stop does, then snapshots every machine
 under the name with what the modules keep, and makes it the layer the machines run
 from. Its key is of its name and the key of the layer it was taken on, so it is current
-for as long as that layer is. A snapshot of the name on the same layer is replaced.
+for as long as that layer is. A snapshot create took of the name on the same layer is
+replaced, and one a test took, whose key is of the test's code too, is kept.
+A poweroff that refuses changes nothing, and names virga env stop --force, after which
+create takes the layer. create refuses while a node is lost, since a layer doesn't keep
+which nodes are, so virga env reinstall rebuilds the node first.
 
 The name is lower-case letters, digits and hyphens, starting with a letter, and none of
 the layers this binary builds. The environment is left stopped, for virga env start. It
@@ -65,7 +71,8 @@ Exit codes:
   1  the stop or the snapshot failed
   2  refused with nothing changed: a usage error, a name no snapshot can have, no
      virga remote, an environment that doesn't exist, is of another schema or is in
-     use, one that runs from no layer it has a snapshot of, or a poweroff that refuses`,
+     use, one that runs from no layer it has a snapshot of, one with a node lost, or a
+     poweroff that refuses`,
 		Example: `  virga env snapshot create mine
   virga env snapshot create before-update lab`,
 		Args: cobra.RangeArgs(1, 2),
@@ -73,7 +80,12 @@ Exit codes:
 			name := argOr(args[1:], a.topology.Name)
 
 			err := a.lockedEnv(cmd, name, func(r *runtime.Run, e *env.Env) error {
-				return r.SnapshotLayer(cmd.Context(), e, a.layersAt(r, ""), args[0])
+				err := r.SnapshotLayer(cmd.Context(), e, a.layersAt(r, ""), args[0], nil)
+				if errors.Is(err, runtime.ErrPowerOffRefused) {
+					return fmt.Errorf("%w. %s, and virga env snapshot create %s %s after it takes the layer", err, forceHint(e.Name), args[0], e.Name)
+				}
+
+				return err
 			})
 			if err != nil {
 				return err
@@ -174,12 +186,17 @@ Exit codes:
   virga env snapshot list lab --format json`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
-			r, _, e, err := a.startEnv(argOr(args, a.topology.Name))
+			h, err := substrate.Connect()
 			if err != nil {
 				return err
 			}
 
-			states, err := r.LayerStates(e, a.layersAt(r, ""))
+			e, err := env.Open(h, argOr(args, a.topology.Name))
+			if err != nil {
+				return err
+			}
+
+			states, err := runtime.LayerStates(e, a.modules, a.layersAt(nil, ""))
 			if err != nil {
 				return err
 			}

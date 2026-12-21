@@ -2,6 +2,7 @@ package env
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,10 +72,10 @@ func (e *Env) Snapshot(name string) error {
 	return e.each(func(m *substrate.Machine) error { return m.Snapshot(name) })
 }
 
-// Restore stops every machine by force and brings each back to the snapshot name, all at once.
-func (e *Env) Restore(name string) error {
+// Restore stops every machine by force and brings each back to the snapshot name, all at once, each stop ended by ctx.
+func (e *Env) Restore(ctx context.Context, name string) error {
 	return e.each(func(m *substrate.Machine) error {
-		err := m.Stop(0)
+		err := m.Stop(ctx, 0)
 		if err != nil {
 			return err
 		}
@@ -188,7 +189,7 @@ func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
 	return e.Project.SetKeys(map[string]string{manifestKey(ref): string(doc), keyLayer: value})
 }
 
-// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
+// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, no node is lost, no test waits on a person, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
 func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release string, top *topology.Topology) error {
 	set, err := e.keptKeys(kept)
 	if err != nil {
@@ -199,6 +200,9 @@ func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release st
 	if err != nil {
 		return err
 	}
+
+	set[keyLost] = ""
+	set[keyContinue] = ""
 
 	if release != "" {
 		set[keyRelease] = release

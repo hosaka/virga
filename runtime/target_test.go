@@ -122,8 +122,9 @@ func TestForRemote(t *testing.T) {
 	}
 
 	c, err := module.Observe(t.Context(), three, nil)
-	if err != nil || len(c.Members) != 3 || !slices.Contains(nodes[1].Requests(), "GET /1.0/cluster/members?recursion=1") {
-		t.Fatalf("Observe on three read the members %v, %v, want three from the second address", c, err)
+	asked := slices.ContainsFunc(nodes[1:], func(n *fake.Node) bool { return slices.Contains(n.Requests(), "GET /1.0/cluster/members?recursion=1") })
+	if err != nil || len(c.Members) != 3 || !asked {
+		t.Fatalf("Observe on three read the members %v, %v, want three from the second or third address", c, err)
 	}
 
 	remote := conf.Remotes["three"]
@@ -189,6 +190,40 @@ func TestForRemoteKeepsInFiles(t *testing.T) {
 	_, err = os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "clusters", "f1", "incusos.json"))
 	if err != nil {
 		t.Fatalf("the kept document isn't in the state directory: %v", err)
+	}
+}
+
+func TestForRemoteNamesItsConfig(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := fake.ClientCertificate(t)
+	labCert, labKey := fake.ClientCertificate(t)
+
+	write(t, filepath.Join(dir, "client.crt"), cert)
+	write(t, filepath.Join(dir, "client.key"), key)
+	write(t, filepath.Join(dir, "clientcerts", "lab.crt"), labCert)
+	write(t, filepath.Join(dir, "clientcerts", "lab.key"), labKey)
+	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: https://10.0.0.1:8443\n  lab:\n    addr: https://10.0.0.2:8443\n  held:\n    addr: https://10.0.0.3:8443\n")
+
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	held := conf.Remotes["held"]
+	held.TLS = &cliconfig.RemoteTLS{Certificate: cert, Key: key}
+	conf.Remotes["held"] = held
+
+	for remote, want := range map[string]string{"home": filepath.Join(dir, "client.key"), "lab": filepath.Join(dir, "clientcerts", "lab.key"), "held": ""} {
+		target, err := runtime.ForRemote(conf, remote)
+		if err != nil {
+			t.Fatalf("ForRemote(%s): %v", remote, err)
+		}
+
+		if target.Config != filepath.Join(dir, "config.yml") || target.ClientKeyFile != want {
+			t.Fatalf("ForRemote(%s) has the configuration %s and the key file %q, want %s and %q", remote, target.Config, target.ClientKeyFile, filepath.Join(dir, "config.yml"), want)
+		}
 	}
 }
 

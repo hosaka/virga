@@ -26,6 +26,7 @@ var (
 	_ module.Module          = Module{}
 	_ cluster.Bootstrapper   = Module{}
 	_ cluster.Joiner         = Module{}
+	_ cluster.Remover        = Module{}
 	_ cluster.PowerOffer     = Module{}
 	_ cluster.PowerOner      = Module{}
 	_ cluster.Infrastructure = Module{}
@@ -69,6 +70,11 @@ func (m Module) BeforeJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
 // AfterJoin adds the moment after <node>.
 func (m Module) AfterJoin(p *plan.Plan, _ *model.Cluster, a cluster.JoinArgs) {
 	m.moment(p, "after "+a.Node)
+}
+
+// RemoveMember adds the moment remove <member>.
+func (m Module) RemoveMember(p *plan.Plan, _ *model.Cluster, a cluster.RemoveArgs) {
+	m.moment(p, "remove "+a.Member)
 }
 
 // AppsStopped adds the moment apps stopped.

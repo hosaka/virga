@@ -25,6 +25,12 @@ const operationExitCodes = `Exit codes:
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed`
 
+// commandExitCodes are the exit codes of an operation an external command carries out, which leaves no record.
+const commandExitCodes = `Exit codes:
+  0  done
+  1  failed: the command failed, or its postconditions didn't hold
+  2  refused with nothing changed, by the command's own exit code 2 too`
+
 // checkNouns refuses a module named as one of Virga's own commands, and one with an operation and a check of one name.
 func checkNouns(modules []module.Module) error {
 	for _, m := range modules {
@@ -161,11 +167,15 @@ func placeholder(arg op.Arg) string {
 	return "<" + arg.Name + ">"
 }
 
-// operationHelp is the operation's description, its positionals, the other loaded modules that take part in it and its exit codes.
+// operationHelp is the operation's description, the external command that carries it out, its positionals, the other loaded modules that take part in it and its exit codes.
 func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 	var text strings.Builder
 
 	text.WriteString(d.Description() + "\n\n")
+
+	if d.Command() != "" {
+		text.WriteString("Carried out by the external command " + d.Command() + ",\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.\n\n")
+	}
 
 	positional := positionalsOf(d)
 	if len(positional) > 0 {
@@ -197,7 +207,11 @@ func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 		text.WriteString("Modules that take part: " + strings.Join(taking, ", ") + "\n\n")
 	}
 
-	text.WriteString(operationExitCodes)
+	if d.Command() != "" {
+		text.WriteString(commandExitCodes)
+	} else {
+		text.WriteString(operationExitCodes)
+	}
 
 	return text.String()
 }

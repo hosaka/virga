@@ -72,45 +72,71 @@ func (t *Target) given() *model.Cluster {
 	return c
 }
 
-// observeCore reads the core from the first candidate that answers as a cluster member. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+// observeCore reads every candidate at once and takes the core from the first that answers as a cluster member, cancelling the others. Without one it decides once every read has ended, as unclustered has it.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	c := t.given()
+	candidates := t.candidates()
 
-	var (
-		reasons       []error
-		standalone    *api.Server // the first entry that answered unclustered
-		standaloneURL string
-	)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	for _, candidate := range t.candidates() {
-		server, members, err := readCandidate(ctx, t, candidate)
-		if err != nil {
-			reasons = append(reasons, fmt.Errorf("%s: %w", candidate, err))
+	ended := make(chan read, len(candidates))
 
-			continue
-		}
+	for i, candidate := range candidates {
+		go func() {
+			server, members, err := readCandidate(ctx, t, candidate)
+			ended <- read{i: i, server: server, members: members, err: err}
+		}()
+	}
 
-		if server.Environment.ServerClustered {
-			setCluster(c, candidate, server, members)
+	reads := make([]read, len(candidates))
+
+	for range candidates {
+		r := <-ended
+		if r.err == nil && r.server.Environment.ServerClustered {
+			setCluster(c, candidates[r.i], r.server, r.members)
 
 			return c, nil
 		}
 
-		if standalone == nil && slices.Contains(t.Entries, candidate) {
-			standalone, standaloneURL = server, candidate
+		reads[r.i] = r
+	}
+
+	return t.unclustered(c, candidates, reads)
+}
+
+// read is what the candidate at i answered.
+type read struct {
+	i       int
+	server  *api.Server
+	members []api.ClusterMember
+	err     error
+}
+
+// unclustered decides the core from the reads of candidates when none answered as a member. An environment's is what it was given, and a real cluster's first entry that answered is its one node. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read) (*model.Cluster, error) {
+	// The candidates start with the entries.
+	for i, entry := range t.Entries {
+		if reads[i].err == nil {
+			c.Nodes[reads[i].server.Environment.ServerName] = model.Node{Address: hostPort(entry)}
+
+			return c, nil
 		}
 	}
 
-	if standalone != nil {
-		c.Nodes[standalone.Environment.ServerName] = model.Node{Address: hostPort(standaloneURL)}
-
+	if len(t.Entries) == 0 {
 		return c, nil
 	}
 
-	switch {
-	case len(t.Entries) == 0:
-		return c, nil
-	case t.Earlier != nil && !slices.ContainsFunc(reasons, answered):
+	var reasons []error
+
+	for i, r := range reads {
+		if r.err != nil {
+			reasons = append(reasons, fmt.Errorf("%s: %w", candidates[i], r.err))
+		}
+	}
+
+	if t.Earlier != nil && !slices.ContainsFunc(reasons, answered) {
 		maps.Copy(c.Nodes, t.Earlier.Nodes)
 		t.dark = c
 
@@ -153,7 +179,7 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. Its error is unanswered when no answer to GET /1.0 came back before RequestTimeout, while ctx went on.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when no answer to GET /1.0 came back before RequestTimeout, while ctx went on.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
 	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()

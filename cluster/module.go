@@ -21,6 +21,13 @@ import (
 	"hosaka.cc/virga/op"
 )
 
+// The types Incus gives a custom volume and an instance's own volumes.
+const (
+	customVolume    = "custom"
+	containerVolume = "container"
+	vmVolume        = "virtual-machine"
+)
+
 // Module is the cluster module.
 type Module struct{}
 
@@ -44,7 +51,8 @@ func (Module) Reads() []string {
 
 // Observe reads every node and, once the cluster is formed, its lists, all in parallel and each within RequestTimeout, and what the module kept.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
-	s := &State{Nodes: map[string]Node{}, Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}}
+	s := emptyLists()
+	s.Nodes = map[string]Node{}
 
 	if len(kept) > 0 {
 		s.Kept = &Kept{}
@@ -78,7 +86,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			mu.Lock()
 			defer mu.Unlock()
 
-			s.Instances, s.Pools, s.Certificates, s.Unread = l.Instances, l.Pools, l.Certificates, l.Unread
+			s.Instances, s.Pools, s.Drivers, s.Certificates, s.Unread = l.Instances, l.Pools, l.Drivers, l.Certificates, l.Unread
+			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
 		})
 	}
 
@@ -90,7 +99,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		return nil, err
 	}
 
-	return s, nil
+	return &s, nil
 }
 
 // DecodePart reads the part from a recorded model, refusing a field it doesn't know.
@@ -110,9 +119,9 @@ func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
 }
 
-// Operations are bootstrap, join, poweroff and poweron.
+// Operations are bootstrap, join, remove, poweroff and poweron.
 func (Module) Operations() []op.Definition {
-	return []op.Definition{Bootstrap, Join, PowerOff, PowerOn}
+	return []op.Definition{Bootstrap, Join, Remove, PowerOff, PowerOn}
 }
 
 // PowerOff is the intent of a poweroff, which virga env stop runs.
@@ -155,7 +164,7 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it.
+// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it, then gives from the model why a pool's read on it through the cluster failed.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -184,6 +193,7 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 
 	lines = append(lines, membership(ctx, srv, name)...)
 	lines = append(lines, poolStatuses(ctx, srv, name)...)
+	lines = append(lines, poolsUnread(c, name)...)
 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
@@ -230,6 +240,26 @@ func poolStatuses(ctx context.Context, srv incus.InstanceServer, node string) []
 	return lines
 }
 
+// poolsUnread is why each pool's read on member through the cluster failed, by pool, as c has it. A model without the module's part has none.
+func poolsUnread(c *model.Cluster, member string) []string {
+	if !c.HasPart(moduleName) {
+		return nil
+	}
+
+	pools := From(c).Pools
+
+	var lines []string
+
+	for _, pool := range slices.Sorted(maps.Keys(pools)) {
+		unread := pools[pool][member].Unread
+		if unread != "" {
+			lines = append(lines, fmt.Sprintf("pool %s through the cluster: %s", pool, unread))
+		}
+	}
+
+	return lines
+}
+
 // observeNode probes the node's address, then asks its own GET /1.0, within RequestTimeout.
 func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
@@ -250,20 +280,26 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	return Node{Answers: true, Clustered: srv.IsClustered()}
 }
 
-// observeLists reads the instances, each pool's status on each member and the certificates within RequestTimeout. When a list fails, all are empty and Unread says why.
+// observeLists reads the instances, each pool's status on each member and its driver, every pool's volumes and the certificates within RequestTimeout. When a list other than the volumes' fails, all are empty and Unread says why.
 func observeLists(ctx context.Context, t *module.Target, c *model.Cluster) State {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
 	l, err := readLists(ctx, t, c)
 	if err != nil {
-		return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Certificates: []Certificate{}, Unread: reason(ctx, err)}
+		l = emptyLists()
+		l.Unread = reason(ctx, err)
 	}
 
 	return l
 }
 
-// readLists reads the instances of every project, the pools and the trust store, through the cluster's API.
+// emptyLists is a part whose lists are empty.
+func emptyLists() State {
+	return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Drivers: map[string]Driver{}, Volumes: []Volume{}, Certificates: []Certificate{}}
+}
+
+// readLists reads the instances of every project, the pools and their drivers, the trust store and every pool's volumes, through the cluster's API.
 func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
@@ -275,7 +311,12 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 		return State{}, fmt.Errorf("the instances: %w", err)
 	}
 
-	names, err := srv.GetStoragePoolNames()
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return State{}, fmt.Errorf("the storage drivers: %w", err)
+	}
+
+	listed, err := srv.GetStoragePools()
 	if err != nil {
 		return State{}, fmt.Errorf("the storage pools: %w", err)
 	}
@@ -284,6 +325,12 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 	if err != nil {
 		return State{}, err
 	}
+
+	drivers := driversOf(listed, server.Environment.StorageSupportedDrivers)
+
+	// Before the volumes, so slow volume lists can't spend the time the pools' gates need.
+	pools := readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members)))
+	volumes, owned, unread := readVolumes(ctx, srv, drivers)
 
 	instances := make([]Instance, 0, len(all))
 	for _, i := range all {
@@ -298,12 +345,79 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 			AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
 			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
 			LastUsed:            i.LastUsedAt,
+			Pools:               instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}]),
 		})
 	}
 
-	pools := readPools(ctx, srv, names, slices.Sorted(maps.Keys(c.Members)))
+	return State{Instances: instances, Pools: pools, Drivers: drivers, Volumes: volumes, VolumesUnread: unread, Certificates: certificates}, nil
+}
 
-	return State{Instances: instances, Pools: pools, Certificates: certificates}, nil
+// instancePools are the pools of an instance's disk devices and the pools its own volumes are on, by name and none twice. Incus lists an instance on a member it can't reach without its devices.
+func instancePools(devices map[string]map[string]string, owned []string) []string {
+	pools := slices.Clone(owned)
+
+	for _, d := range devices {
+		if d["type"] == "disk" && d["pool"] != "" {
+			pools = append(pools, d["pool"])
+		}
+	}
+
+	slices.Sort(pools)
+
+	return slices.Compact(pools)
+}
+
+// driversOf is each pool's driver, remote when the server's supported drivers say so.
+func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
+	remote := map[string]bool{}
+	for _, d := range supported {
+		remote[d.Name] = d.Remote
+	}
+
+	drivers := map[string]Driver{}
+	for _, p := range pools {
+		drivers[p.Name] = Driver{Name: p.Driver, Remote: remote[p.Driver]}
+	}
+
+	return drivers
+}
+
+// instanceRef is an instance by project and name, which its own volumes share.
+type instanceRef struct {
+	project, name string
+}
+
+// readVolumes lists every pool's volumes, which Incus answers from its database for every member: the custom volumes of the pools that aren't remote, by pool, project and name, the pools of each instance's own volumes, and why the lists that failed did.
+func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, map[instanceRef][]string, string) {
+	volumes := []Volume{}
+	owned := map[instanceRef][]string{}
+
+	var unread []string
+
+	for _, pool := range slices.Sorted(maps.Keys(drivers)) {
+		listed, err := srv.GetStoragePoolVolumesAllProjects(pool)
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("pool %s: %s", pool, reason(ctx, err)))
+
+			continue
+		}
+
+		for _, v := range listed {
+			switch {
+			case v.Type == customVolume && !drivers[pool].Remote:
+				volumes = append(volumes, Volume{Pool: pool, Project: v.Project, Name: v.Name, Member: v.Location})
+			case v.Type == containerVolume || v.Type == vmVolume:
+				ref := instanceRef{v.Project, v.Name}
+				owned[ref] = append(owned[ref], pool)
+			}
+		}
+	}
+
+	slices.SortFunc(volumes, func(a, b Volume) int {
+		return cmp.Or(strings.Compare(a.Pool, b.Pool), strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
+	})
+
+	return volumes, owned, strings.Join(unread, ", ")
 }
 
 // readCertificates is the trust store by name, then fingerprint, without the certificates themselves.

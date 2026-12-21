@@ -23,28 +23,35 @@ var ErrRefused = errors.New("refused, nothing changed")
 
 // Request is one run of an operation.
 type Request struct {
-	Name    string // "cluster.bootstrap"
-	Intent  op.Intent
-	DryRun  bool
-	Yes     bool
-	Confirm func(prompt string) (bool, error) // nil when stdin isn't a terminal
-	Resume  string                            // the id of the record to go on with, "" starts one
+	Name     string // "cluster.bootstrap"
+	Intent   op.Intent
+	DryRun   bool
+	Yes      bool
+	Confirm  func(prompt string) (bool, error) // nil when stdin isn't a terminal
+	Resume   string                            // the id of the record to go on with, "" starts one
+	Observed *model.Cluster                    // the model to plan from, nil observes first
+	By       Carrier                           // nil: the plan's gates and steps, or its spec's command
 }
 
 // operation is one Operate: the request, its record, its plan and the newest model.
 type operation struct {
 	r      *Run
 	q      Request
-	rec    *Record         // a resume's from the start, a first run's once it begins
+	by     Carrier         // nil when the plan's gates and steps carry it out
+	rec    *Record         // a resume's from the start, a first run's once it begins, nil for a carrier's
 	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
 	began  []string        // the steps the record's log has started in an earlier run
 	p      *plan.Plan
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model.
+// Operate observes, unless the request gives the model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it.
 func (r *Run) Operate(ctx context.Context, q Request) error {
-	o := &operation{r: r, q: q, p: plan.New(r.modules)}
+	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
+
+	if o.by != nil && q.Resume != "" {
+		return refused(fmt.Sprintf("%s is carried out by %s, which keeps no record to resume", q.Name, o.by.Entry()))
+	}
 
 	recorded, err := o.loadRecord()
 	if err != nil {
@@ -55,9 +62,12 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		r.target.Earlier = recorded
 	}
 
-	c, err := r.Observe(ctx)
-	if err != nil {
-		return err
+	c := q.Observed
+	if c == nil {
+		c, err = r.Observe(ctx)
+		if err != nil {
+			return err
+		}
 	}
 
 	if ctx.Err() != nil {
@@ -79,9 +89,12 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	o.newest = c
 
-	err = o.gates(c)
-	if err != nil {
-		return err
+	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first.
+	if o.by == nil {
+		err = o.gates(c)
+		if err != nil {
+			return err
+		}
 	}
 
 	for _, note := range o.p.Notes() {
@@ -104,6 +117,10 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	// An interrupt at the prompt cancels ctx, and a yes typed after it still comes back.
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %w", ErrRefused, ctx.Err())
+	}
+
+	if o.by != nil {
+		return o.carried(ctx, c)
 	}
 
 	err = o.begin(c)
@@ -263,10 +280,23 @@ func (r *Run) note(text string) {
 	r.print(Event{Kind: "note", Message: text}, "note "+text)
 }
 
-// list prints the plan's header, then one line per entry and postcondition, each step as c says it stands.
+// list prints the plan's header, then its entries or the carrier's line in their place, and one line per postcondition.
 func (o *operation) list(c *model.Cluster) {
 	o.r.event(Event{Kind: "plan", Name: o.q.Name + " on " + o.r.target.Name, Message: o.header(c)})
 
+	if o.by != nil {
+		o.r.event(o.by.event("to do", ""))
+	} else {
+		o.entries(c)
+	}
+
+	for _, post := range o.p.Posts() {
+		o.r.event(Event{Kind: "post", Name: post.Name, Status: "to check"})
+	}
+}
+
+// entries prints a line per step and wait, each step as c says it stands.
+func (o *operation) entries(c *model.Cluster) {
 	for _, e := range o.p.Entries() {
 		status := "to do"
 		if e.Step != nil && o.doneAlready(e.Step, c) {
@@ -274,10 +304,6 @@ func (o *operation) list(c *model.Cluster) {
 		}
 
 		o.r.event(Event{Kind: e.Kind(), Name: e.Name(), Status: status})
-	}
-
-	for _, post := range o.p.Posts() {
-		o.r.event(Event{Kind: "post", Name: post.Name, Status: "to check"})
 	}
 }
 
@@ -423,8 +449,12 @@ func (o *operation) end(err error) error {
 	return nil
 }
 
-// logged adds out to the record's log, and is err, joined with the write's error when it failed.
+// logged adds out to the record's log, which a carried operation has none of, and is err, joined with the write's error when it failed.
 func (o *operation) logged(err error, out Outcome) error {
+	if o.rec == nil {
+		return err
+	}
+
 	out.Time, out.Run = time.Now().UTC(), o.r.ID
 
 	logErr := o.r.records.appendOutcome(o.rec.ID, out)

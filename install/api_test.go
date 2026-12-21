@@ -15,6 +15,9 @@ import (
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/topology"
 )
 
 // fakeNode answers like a node's IncusOS API behind Incus, enveloped in Incus's response.
@@ -74,8 +77,8 @@ func testAPI(t *testing.T, node *fakeNode) (*nodeAPI, []byte) {
 	return wrappedAPI(t, node, nil)
 }
 
-// wrappedAPI is testAPI with its transport given to wrap.
-func wrappedAPI(t *testing.T, node *fakeNode, wrap func(http.RoundTripper) http.RoundTripper) (*nodeAPI, []byte) {
+// serve starts node behind TLS, requiring a client certificate.
+func serve(t *testing.T, node *fakeNode) *httptest.Server {
 	t.Helper()
 
 	srv := httptest.NewUnstartedServer(node)
@@ -83,10 +86,27 @@ func wrappedAPI(t *testing.T, node *fakeNode, wrap func(http.RoundTripper) http.
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
+	return srv
+}
+
+// clientCert is a new client certificate and its key, in PEM.
+func clientCert(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+
 	cert, key, err := incustls.GenerateMemCert(true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return cert, key
+}
+
+// wrappedAPI is testAPI with its transport given to wrap.
+func wrappedAPI(t *testing.T, node *fakeNode, wrap func(http.RoundTripper) http.RoundTripper) (*nodeAPI, []byte) {
+	t.Helper()
+
+	srv := serve(t, node)
+	cert, key := clientCert(t)
 
 	a, err := newNodeAPI(netip.MustParseAddr("192.0.2.1"), cert, key, wrap)
 	if err != nil {
@@ -127,6 +147,31 @@ func TestRequestsGoThroughWrap(t *testing.T) {
 	_, _, err := a.system(context.Background())
 	if err != nil || !slices.Equal(seen, []string{"GET /os/1.0"}) {
 		t.Fatalf("system() = %v, wrap saw %q, want GET /os/1.0", err, seen)
+	}
+}
+
+func TestReadyLogsItsRequests(t *testing.T) {
+	srv := serve(t, &fakeNode{routes: map[string]any{
+		"/os/1.0": map[string]any{"environment": map[string]any{"os_version": "200", "system_is_ready": true}},
+	}})
+	cert, key := clientCert(t)
+	e := &env.Env{Topology: topology.Reference(), Subnet: netip.MustParsePrefix("192.0.2.0/24"), ClientCertificate: cert, ClientKey: key}
+
+	var seen []string
+
+	err := Ready(context.Background(), e, "node-1", func(next http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seen = append(seen, r.Method+" "+r.URL.Path)
+
+			// The fake node answers in place of node-1's address.
+			r = r.Clone(r.Context())
+			r.URL.Host = srv.Listener.Addr().String()
+
+			return next.RoundTrip(r)
+		})
+	})
+	if err != nil || !slices.Equal(seen, []string{"GET /os/1.0"}) {
+		t.Fatalf("Ready = %v, wrap saw %q, want GET /os/1.0", err, seen)
 	}
 }
 

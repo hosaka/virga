@@ -23,7 +23,10 @@ is a cluster, for 15 minutes at most, since a clustered node answers only once i
 database has a quorum. Once one node answers that it is, start runs virga cluster
 poweron, which starts the apps the last power-off stopped. Nodes that aren't clustered
 need no power-on. start does what is left to do, so on an environment that runs it
-only runs the power-on again.
+only runs the power-on again. A node a fault destroyed is lost: start leaves its machine
+down and doesn't wait for it, until virga env reinstall rebuilds it or virga env snapshot
+restore brings every node back. The power-on still waits for a lost node that is a
+member, so until virga cluster remove takes it out of the cluster a start times out.
 
 The environment is locked while start runs.
 
@@ -88,11 +91,16 @@ Exit codes:
 // envStop stops the environment, and names --force when its poweroff refuses.
 func envStop(ctx context.Context, r *runtime.Run, e *env.Env, force bool) error {
 	err := r.StopEnv(ctx, e, force)
-	if !force && errors.Is(err, runtime.ErrRefused) {
-		return fmt.Errorf("%w. virga env stop --force %s stops every machine at once, as a power cut does", err, e.Name)
+	if errors.Is(err, runtime.ErrPowerOffRefused) {
+		return fmt.Errorf("%w. %s", err, forceHint(e.Name))
 	}
 
 	return err
+}
+
+// forceHint names virga env stop --force, the way out of the environment's poweroff that refuses.
+func forceHint(name string) string {
+	return fmt.Sprintf("virga env stop --force %s stops every machine at once, as a power cut does", name)
 }
 
 // stoppedAt says the environment is stopped at the layer, and how to start it.

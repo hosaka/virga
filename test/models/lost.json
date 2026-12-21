@@ -1,0 +1,431 @@
+{
+  "core": {
+    "topology": {
+      "name": "sys-3e7e4bcc",
+      "release": "",
+      "domain": "virga.test",
+      "timezone": "UTC",
+      "nodes": [
+        {
+          "name": "node-1",
+          "drives": [
+            {
+              "name": "data"
+            }
+          ],
+          "hardware": {}
+        },
+        {
+          "name": "node-2",
+          "drives": [
+            {
+              "name": "data"
+            }
+          ],
+          "hardware": {}
+        },
+        {
+          "name": "node-3",
+          "drives": [
+            {
+              "name": "data"
+            }
+          ],
+          "hardware": {}
+        }
+      ],
+      "virtual": {
+        "cpu": 2,
+        "memory": "4GiB",
+        "root": "50GiB",
+        "drives": {
+          "data": "4GiB"
+        }
+      },
+      "modules": {
+        "cluster": {
+          "pools": [
+            {
+              "driver": "zfs",
+              "drives": [
+                "data"
+              ],
+              "name": "data"
+            }
+          ]
+        }
+      }
+    },
+    "nodes": {
+      "node-1": {
+        "address": "10.171.0.11:8443"
+      },
+      "node-2": {
+        "address": "10.171.0.12:8443"
+      },
+      "node-3": {
+        "address": "10.171.0.13:8443"
+      }
+    },
+    "server": {
+      "version": "7.8",
+      "config": {
+        "cluster.https_address": "10.171.0.13:8443",
+        "core.https_address": ":8443"
+      },
+      "address": "10.171.0.13:8443",
+      "fingerprint": "799a894c32e67521fd7483fa27ba91212e979f3ded30a8948700f48970f74b1f"
+    },
+    "members": {
+      "node-1": {
+        "address": "10.171.0.11:8443",
+        "roles": [
+          "database"
+        ],
+        "status": "Offline",
+        "message": "No heartbeat for 46s (2026-12-21 11:16:39 +0000)",
+        "architecture": "x86_64",
+        "failure_domain": "default",
+        "groups": [
+          "default"
+        ]
+      },
+      "node-2": {
+        "address": "10.171.0.12:8443",
+        "roles": [
+          "database"
+        ],
+        "status": "Online",
+        "message": "Fully operational",
+        "architecture": "x86_64",
+        "failure_domain": "default",
+        "groups": [
+          "default"
+        ]
+      },
+      "node-3": {
+        "address": "10.171.0.13:8443",
+        "roles": [
+          "database-leader",
+          "database"
+        ],
+        "status": "Online",
+        "message": "Fully operational",
+        "architecture": "x86_64",
+        "failure_domain": "default",
+        "groups": [
+          "default"
+        ]
+      }
+    }
+  },
+  "cluster": {
+    "nodes": {
+      "node-1": {
+        "answers": false,
+        "clustered": false,
+        "unread": "dial tcp 10.171.0.11:8443: connect: no route to host"
+      },
+      "node-2": {
+        "answers": true,
+        "clustered": true
+      },
+      "node-3": {
+        "answers": true,
+        "clustered": true
+      }
+    },
+    "instances": [
+      {
+        "project": "default",
+        "name": "virga-probe-node-1",
+        "type": "container",
+        "member": "node-1",
+        "status": "Error",
+        "evacuate": "",
+        "stop_priority": "",
+        "autostart_priority": "",
+        "host_shutdown_timeout": "",
+        "last_used": "0001-01-01T00:00:00Z",
+        "pools": [
+          "data"
+        ]
+      },
+      {
+        "project": "default",
+        "name": "virga-probe-node-2",
+        "type": "container",
+        "member": "node-2",
+        "status": "Running",
+        "evacuate": "",
+        "stop_priority": "",
+        "autostart_priority": "",
+        "host_shutdown_timeout": "",
+        "last_used": "2026-12-21T11:15:20.718418763Z",
+        "pools": [
+          "data"
+        ]
+      }
+    ],
+    "pools": {
+      "data": {
+        "node-1": {
+          "status": "",
+          "unread": "Cluster member \"node-1\" is offline"
+        },
+        "node-2": {
+          "status": "Created"
+        },
+        "node-3": {
+          "status": "Created"
+        }
+      }
+    },
+    "drivers": {
+      "data": {
+        "name": "zfs",
+        "remote": false
+      }
+    },
+    "volumes": [
+      {
+        "pool": "data",
+        "project": "default",
+        "name": "virga-probe-node-1",
+        "member": "node-1"
+      },
+      {
+        "pool": "data",
+        "project": "default",
+        "name": "virga-probe-node-2",
+        "member": "node-2"
+      }
+    ],
+    "certificates": [
+      {
+        "name": "node-1",
+        "type": "server",
+        "fingerprint": "4b98c97320ee648651ed08c2898bef3ece490173a6b0e35a5d6c7f3896aee601"
+      },
+      {
+        "name": "node-2",
+        "type": "server",
+        "fingerprint": "896684144c89c39d4781b34cf057f2bfa8ec91a75f78d2d23272ec4faf485aef"
+      },
+      {
+        "name": "node-3",
+        "type": "server",
+        "fingerprint": "554103c735695c5b901237ecae8be0ab1fe400730e14fd061da7435c3649b4ca"
+      },
+      {
+        "name": "virga",
+        "type": "client",
+        "fingerprint": "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf"
+      }
+    ]
+  },
+  "incusos": {
+    "virtual": true,
+    "client": "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf",
+    "nodes": {
+      "node-1": {
+        "unread": "GET /1.0: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, member 10.171.0.12:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, member 10.171.0.13:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",
+        "release": "",
+        "next_release": "",
+        "ready": false,
+        "uptime": 0,
+        "update": {
+          "channel": "",
+          "check_frequency": "",
+          "status": "",
+          "last_check": "0001-01-01T00:00:00Z",
+          "needs_reboot": false
+        },
+        "provider": {
+          "name": "",
+          "config": null
+        },
+        "applications": null,
+        "drives": null,
+        "pools": null,
+        "security": {
+          "secure_boot": false,
+          "tpm": "",
+          "trusted": false,
+          "status": ""
+        },
+        "fallback": {
+          "active": false,
+          "address": "",
+          "persistent": false,
+          "trusted": null
+        }
+      },
+      "node-2": {
+        "route": "direct",
+        "release": "202612192303",
+        "next_release": "",
+        "ready": true,
+        "uptime": 158,
+        "update": {
+          "channel": "virga-pinned",
+          "check_frequency": "never",
+          "status": "",
+          "last_check": "0001-01-01T00:00:00Z",
+          "needs_reboot": false
+        },
+        "provider": {
+          "name": "images",
+          "config": {
+            "server_url": "http://10.171.0.1:42309/os"
+          }
+        },
+        "applications": {
+          "incus": {
+            "version": "202612192303",
+            "friendly_version": "7.8 [202612192303]",
+            "pinned": false
+          }
+        },
+        "drives": [
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data",
+            "boot": false,
+            "member_pool": "data"
+          },
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root",
+            "boot": true,
+            "member_pool": "local"
+          }
+        ],
+        "pools": [
+          {
+            "name": "data",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"
+            ],
+            "volumes": [
+              "incus"
+            ]
+          },
+          {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
+          }
+        ],
+        "security": {
+          "secure_boot": true,
+          "tpm": "ok",
+          "trusted": false,
+          "status": "incus-agent is/was fully enabled"
+        },
+        "fallback": {
+          "active": false,
+          "address": ":8445",
+          "persistent": false,
+          "trusted": [
+            "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf"
+          ]
+        }
+      },
+      "node-3": {
+        "route": "direct",
+        "release": "202612192303",
+        "next_release": "",
+        "ready": true,
+        "uptime": 158,
+        "update": {
+          "channel": "virga-pinned",
+          "check_frequency": "never",
+          "status": "",
+          "last_check": "0001-01-01T00:00:00Z",
+          "needs_reboot": false
+        },
+        "provider": {
+          "name": "images",
+          "config": {
+            "server_url": "http://10.171.0.1:42309/os"
+          }
+        },
+        "applications": {
+          "incus": {
+            "version": "202612192303",
+            "friendly_version": "7.8 [202612192303]",
+            "pinned": false
+          }
+        },
+        "drives": [
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data",
+            "boot": false,
+            "member_pool": "data"
+          },
+          {
+            "id": "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root",
+            "boot": true,
+            "member_pool": "local"
+          }
+        ],
+        "pools": [
+          {
+            "name": "data",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"
+            ],
+            "volumes": [
+              "incus"
+            ]
+          },
+          {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
+          }
+        ],
+        "security": {
+          "secure_boot": true,
+          "tpm": "ok",
+          "trusted": false,
+          "status": "incus-agent is/was fully enabled"
+        },
+        "fallback": {
+          "active": false,
+          "address": ":8445",
+          "persistent": false,
+          "trusted": [
+            "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf"
+          ]
+        }
+      }
+    },
+    "kept": {
+      "pools": [
+        {
+          "node": "node-1",
+          "drive": "data",
+          "pool": "data"
+        },
+        {
+          "node": "node-2",
+          "drive": "data",
+          "pool": "data"
+        },
+        {
+          "node": "node-3",
+          "drive": "data",
+          "pool": "data"
+        }
+      ]
+    }
+  }
+}
