@@ -1,0 +1,122 @@
+package cluster
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
+)
+
+var _ incusos.Rebooter = Module{}
+
+// stoppingModes are the values of cluster.evacuate that stop an instance in place of moving it.
+var stoppingModes = []string{"stop", "stateful-stop", "force-stop"}
+
+// BeforeReboot adds the gate that the instances on the member were read, and notes what its evacuation does to them.
+func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	p.Gate("the instances on "+a.Member+" were read", instancesRead)
+
+	for _, note := range evacuationNotes(c, a.Member) {
+		p.Note(note)
+	}
+}
+
+// AfterReboot adds the postcondition that what ran on the member runs again.
+func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	p.Post("what ran on "+a.Member+" runs again", runsAgain(c, a.Member))
+}
+
+// evacuationNotes say what evacuating member does to each instance c has on it, whatever its status: it stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
+func evacuationNotes(c *model.Cluster, member string) []string {
+	s := From(c)
+	if s.Unread != "" {
+		return []string{fmt.Sprintf("the cluster's instances weren't read, so what evacuating %s moves and stops is unknown: %s", member, s.Unread)}
+	}
+
+	var stopped, fixed, failing, copied, moved []string
+
+	for _, i := range sortedInstances(c) {
+		if i.Member != member {
+			continue
+		}
+
+		local := slices.DeleteFunc(slices.Clone(i.Pools), s.remote)
+
+		switch {
+		case slices.Contains(stoppingModes, i.Evacuate):
+			stopped = append(stopped, i.ref())
+		case len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto"):
+			fixed = append(fixed, withDevices(i))
+		case len(i.FixedBy) > 0:
+			failing = append(failing, withDevices(i))
+		case len(local) > 0:
+			copied = append(copied, fmt.Sprintf("%s (pool %s)", i.ref(), strings.Join(local, ", ")))
+		default:
+			moved = append(moved, i.ref())
+		}
+	}
+
+	lines := []struct {
+		refs   []string
+		format string // of the member, then the refs
+	}{
+		{stopped, "evacuating %[1]s stops %[2]s, as their cluster.evacuate says, and the restore starts them"},
+		{fixed, "evacuating %[1]s stops %[2]s, which a device keeps on %[1]s, and the restore starts them"},
+		{failing, "evacuating %[1]s may fail on %[2]s, whose cluster.evacuate asks for a move that a device can't make"},
+		{copied, "evacuating %[1]s moves %[2]s to another member with a copy of their data on a local pool, and the restore copies them back"},
+		{moved, "evacuating %[1]s moves %[2]s, whose volumes are on remote pools"},
+	}
+
+	var notes []string
+
+	for _, line := range lines {
+		if len(line.refs) > 0 {
+			notes = append(notes, fmt.Sprintf(line.format, member, strings.Join(line.refs, ", ")))
+		}
+	}
+
+	if len(notes) == 0 {
+		return []string{fmt.Sprintf("no instance is on %s, so evacuating it moves and stops nothing", member)}
+	}
+
+	return notes
+}
+
+// withDevices is i by project and name, with the devices that keep it on its member.
+func withDevices(i Instance) string {
+	return fmt.Sprintf("%s (device %s)", i.ref(), strings.Join(i.FixedBy, ", "))
+}
+
+// runsAgain holds when each instance planned has Running on member is Running in c, on any member.
+func runsAgain(planned *model.Cluster, member string) model.Check {
+	ran := slices.DeleteFunc(sortedInstances(planned), func(i Instance) bool {
+		return i.Member != member || i.Status != api.Running.String()
+	})
+
+	return func(c *model.Cluster) error {
+		s := From(c)
+		if s.Unread != "" {
+			return fmt.Errorf("the cluster's instances weren't read: %s", s.Unread)
+		}
+
+		var errs []error
+
+		for _, i := range ran {
+			now := instanceOf(s.Instances, i.Project, i.Name)
+
+			switch {
+			case now == nil:
+				errs = append(errs, fmt.Errorf("%s is gone", i.ref()))
+			case now.Status != api.Running.String():
+				errs = append(errs, fmt.Errorf("%s is %s on %s", i.ref(), now.Status, now.Member))
+			}
+		}
+
+		return join(errs)
+	}
+}

@@ -97,7 +97,7 @@ func TestRebootPlan(t *testing.T) {
 	c := recorded(t, "clustered.json")
 	p := rebootPlan(c, "node-2")
 
-	requireNames(t, "gates", checkNames(p.Gates()), []string{"node-2 is a member and answers", "every member but node-2 is online", "no node runs incus-linstor"})
+	requireNames(t, "gates", checkNames(p.Gates()), []string{"node-2 is a member and answers", "every member but node-2 is online", "no node runs incus-linstor", "the instances on node-2 were read"})
 	requireNames(t, "entries", entryKinds(p), []string{
 		"wait every member but node-2 is online",
 		"step evacuate node-2",
@@ -105,7 +105,7 @@ func TestRebootPlan(t *testing.T) {
 		"wait node-2 is ready and back in the cluster",
 		"step restore node-2",
 	})
-	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"node-2 is online"})
+	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"node-2 is online", "what ran on node-2 runs again"})
 	requireGatesHold(t, p, c)
 
 	for _, e := range p.Entries() {
