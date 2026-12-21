@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"time"
@@ -143,6 +144,18 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 
 		inputs = append(inputs, hashed("the arguments of "+name, i.JSON()))
+
+		command := i.Definition().Command()
+		if command == "" {
+			continue
+		}
+
+		executable, err := os.ReadFile(command)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the command of %s: %w", name, err)
+		}
+
+		inputs = append(inputs, hashed("command "+command, executable))
 	}
 
 	var roots []string

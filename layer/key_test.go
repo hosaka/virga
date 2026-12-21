@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"hosaka.cc/virga/layer"
@@ -208,6 +211,55 @@ func TestWantedWithUnknownCode(t *testing.T) {
 		if m.Key != "" || m.BelowKey != "" {
 			t.Errorf("%s's key = %q on %q, want none", m.Layer, m.Key, m.BelowKey)
 		}
+	}
+}
+
+func TestKeyTakesACommand(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	script := filepath.Join(t.TempDir(), "remove.sh")
+	write := func(text string) {
+		err := os.WriteFile(script, []byte(text), 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed := func(path string) (layer.Layer, []module.Module) {
+		remove := op.New(op.Spec[args]{Name: "remove", Command: path})
+		modules := []module.Module{mod{name: "m", ops: []op.Definition{remove}}}
+
+		return layer.New("removed", layer.Installed, remove.With(args{})), modules
+	}
+
+	write("#!/bin/sh\nexit 0\n")
+
+	l, modules := removed(script)
+	before := wanted(t, l, data(), modules, fakeCoder{})[2]
+
+	want := []string{"the arguments of m.remove", "command " + script, "the section of module m", "package example.test/m"}
+	if !slices.Equal(names(before), want) {
+		t.Errorf("removed's inputs = %q, want %q", names(before), want)
+	}
+
+	write("#!/bin/sh\nexit 2\n")
+
+	after := wanted(t, l, data(), modules, fakeCoder{})[2]
+	if after.Key == before.Key {
+		t.Errorf("removed's key after an edit to its command = %s, want another", after.Key)
+	}
+
+	diff := layer.Diff(before, after)
+	if !slices.Equal(diff, []string{"command " + script + " changed"}) {
+		t.Errorf("Diff after an edit to the command = %q, want command %s changed", diff, script)
+	}
+
+	missing := filepath.Join(filepath.Dir(script), "nope.sh")
+	l, modules = removed(missing)
+
+	_, err := layer.Wanted(l, data(), modules, fakeCoder{})
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Wanted with a command that doesn't exist = %v, want an error naming %s", err, missing)
 	}
 }
 
