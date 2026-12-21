@@ -75,3 +75,8 @@ func (r *Run) AbandonUnfinished(cluster string) error {
 func Recreating(empty layer.Manifest, stored []layer.Manifest) string {
 	return recreating(empty, stored)
 }
+
+// AfterChange is err of a step that came after the environment changed.
+func AfterChange(err error) error {
+	return afterChange(err)
+}

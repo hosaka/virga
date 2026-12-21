@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -215,5 +216,19 @@ func TestAbandonUnfinished(t *testing.T) {
 	rec, getErr = r.Records().Get(id)
 	if !errors.Is(err, runtime.ErrRefused) || getErr != nil || rec.Status != runtime.Unfinished {
 		t.Fatalf("abandonUnfinished() of a record this process holds = %v, then the record %+v, %v, want ErrRefused and it still unfinished", err, rec, getErr)
+	}
+}
+
+func TestAfterChange(t *testing.T) {
+	refusal := fmt.Errorf("layer clustered: %w", fmt.Errorf("%w: gate topology: no nodes", runtime.ErrRefused))
+
+	err := runtime.AfterChange(refusal)
+	if err.Error() != "layer clustered: refused after the environment changed: gate topology: no nodes" || errors.Is(err, runtime.ErrRefused) {
+		t.Fatalf("AfterChange(%q) = %q, a refusal %t, want it said after the change and no refusal", refusal, err, errors.Is(err, runtime.ErrRefused))
+	}
+
+	err = runtime.AfterChange(errors.New("boom"))
+	if err.Error() != "boom" {
+		t.Fatalf("AfterChange(boom) = %q, want boom", err)
 	}
 }

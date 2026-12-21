@@ -596,9 +596,14 @@ func drop(e *env.Env, ref env.LayerRef) error {
 	return e.SetManifest(ref, nil)
 }
 
-// afterChange is err of a step that came after the environment changed, so no refusal it holds says that nothing changed.
+// afterChange is err of a step after the environment changed, kept as text so it refuses nothing, with a refusal's text saying it came after the change.
 func afterChange(err error) error {
-	return errors.New(err.Error())
+	text := err.Error()
+	if errors.Is(err, ErrRefused) {
+		text = strings.Replace(text, ErrRefused.Error(), "refused after the environment changed", 1)
+	}
+
+	return errors.New(text)
 }
 
 // abandonUnfinished gives up the unfinished operation of cluster, when it has one, and says so. It refuses one a live process of this host holds.
