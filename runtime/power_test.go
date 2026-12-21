@@ -1,10 +1,13 @@
 package runtime_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,7 +15,9 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -38,15 +43,25 @@ func nodesAt(t *testing.T, addresses ...string) *module.Target {
 	return target
 }
 
-func TestFormed(t *testing.T) {
+// askFormed asks node-1, node-2 and on at the addresses whether they are a cluster within deadline, with a 10 ms interval, and is what the run printed.
+func askFormed(t *testing.T, deadline time.Duration, addresses ...string) (string, bool, error) {
+	t.Helper()
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, addresses...)})
 	runtime.SetInterval(t, 10*time.Millisecond)
 
+	formed, err := r.Formed(t.Context(), slices.Sorted(maps.Keys(r.Target().Addresses)), deadline)
+
+	return out.String(), formed, err
+}
+
+func TestFormed(t *testing.T) {
 	unclustered := fake.NewCluster(t, 2)
 	for _, n := range unclustered {
 		n.Handle("/1.0", server(false))
 	}
 
-	formed, err := runtime.Formed(t.Context(), nodesAt(t, unclustered[0].Addr(), unclustered[1].Addr()), time.Minute)
+	_, formed, err := askFormed(t, time.Minute, unclustered[0].Addr(), unclustered[1].Addr())
 	if formed || err != nil {
 		t.Errorf("Formed(two nodes unclustered) = %v, %v, want false", formed, err)
 	}
@@ -54,7 +69,7 @@ func TestFormed(t *testing.T) {
 	alone := fake.NewNode(t)
 	alone.Handle("/1.0", server(false))
 
-	formed, err = runtime.Formed(t.Context(), nodesAt(t, alone.Addr(), fake.Stalled(t)), time.Second)
+	_, formed, err = askFormed(t, time.Second, alone.Addr(), fake.Stalled(t))
 	if formed || !errors.Is(err, runtime.ErrTimeout) || !slices.Contains(alone.Requests(), "GET /1.0") {
 		t.Errorf("Formed(one node unclustered, one stalled) = %v, %v after the requests %v, want ErrTimeout after one or more", formed, err, alone.Requests())
 	}
@@ -63,7 +78,7 @@ func TestFormed(t *testing.T) {
 	up.Handle("/1.0", server(true))
 	down.Stop()
 
-	formed, err = runtime.Formed(t.Context(), nodesAt(t, up.Addr(), down.Addr()), time.Minute)
+	_, formed, err = askFormed(t, time.Minute, up.Addr(), down.Addr())
 	if !formed || err != nil {
 		t.Errorf("Formed(one node clustered, one stopped) = %v, %v, want true", formed, err)
 	}
@@ -80,8 +95,95 @@ func TestFormed(t *testing.T) {
 	})
 	stopped.Stop()
 
-	formed, err = runtime.Formed(t.Context(), nodesAt(t, late.Addr(), stopped.Addr()), time.Minute)
+	_, formed, err = askFormed(t, time.Minute, late.Addr(), stopped.Addr())
 	if !formed || err != nil || tries.Load() != 2 {
 		t.Errorf("Formed(a node that answers clustered at its second try) = %v, %v after %d tries, want true after 2", formed, err, tries.Load())
+	}
+}
+
+func TestFormedEndsARoundAtTheFirstClustered(t *testing.T) {
+	before := module.RequestTimeout
+	module.RequestTimeout = 10 * time.Second
+
+	t.Cleanup(func() {
+		module.RequestTimeout = before
+	})
+
+	up := fake.NewNode(t)
+	up.Handle("/1.0", server(true))
+
+	begun := time.Now()
+
+	_, formed, err := askFormed(t, time.Minute, fake.Stalled(t), up.Addr())
+
+	took := time.Since(begun)
+	if !formed || err != nil || took >= 2*time.Second {
+		t.Errorf("Formed(node-1 stalled, node-2 clustered) = %v, %v after %s, want true within 2s", formed, err, took)
+	}
+}
+
+func TestFormedPrintsItsReportWhenItChanges(t *testing.T) {
+	down, alone := fake.NewNode(t), fake.NewNode(t)
+	down.Stop()
+	alone.Handle("/1.0", server(false))
+
+	out, formed, err := askFormed(t, 100*time.Millisecond, down.Addr(), alone.Addr())
+
+	var waiting []string
+
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "wait the nodes say whether they are a cluster: waiting") {
+			waiting = append(waiting, line)
+		}
+	}
+
+	if len(waiting) != 1 || strings.Count(waiting[0], "node-1") != 1 {
+		t.Errorf("the wait's waiting lines are %q, want one that names node-1 once", waiting)
+	}
+
+	if formed || !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1") {
+		t.Errorf("Formed(node-1 down, node-2 unclustered) = %v, %v, want ErrTimeout naming node-1", formed, err)
+	}
+}
+
+func TestGatesHold(t *testing.T) {
+	gated := intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("a", holds)
+		p.Gate("b", fails("no list"))
+	})
+
+	err := runtime.GatesHold(nil, gated)(model.New())
+	if err == nil || err.Error() != "gate b: no list" {
+		t.Errorf("GatesHold(a holds, b fails with no list) = %v, want gate b: no list", err)
+	}
+}
+
+func TestOperateUsesTheModelItIsGiven(t *testing.T) {
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }})
+	}
+
+	w := newWorld()
+
+	_, _, err := operate(t, lab(), w, runtime.Request{}, build)
+	if err != nil {
+		t.Fatalf("Operate() = %v, want nil", err)
+	}
+
+	given := newWorld()
+	r, _ := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: given}}})
+
+	c, err := r.Observe(t.Context())
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	before := given.observed()
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(build), Observed: c})
+
+	during := given.observed() - before
+	if err != nil || during != w.observed()-1 {
+		t.Errorf("Operate(Observed) = %v after %d observations, want nil after %d, one fewer than without it", err, during, w.observed()-1)
 	}
 }

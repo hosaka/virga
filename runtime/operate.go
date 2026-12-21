@@ -23,12 +23,13 @@ var ErrRefused = errors.New("refused, nothing changed")
 
 // Request is one run of an operation.
 type Request struct {
-	Name    string // "cluster.bootstrap"
-	Intent  op.Intent
-	DryRun  bool
-	Yes     bool
-	Confirm func(prompt string) (bool, error) // nil when stdin isn't a terminal
-	Resume  string                            // the id of the record to go on with, "" starts one
+	Name     string // "cluster.bootstrap"
+	Intent   op.Intent
+	DryRun   bool
+	Yes      bool
+	Confirm  func(prompt string) (bool, error) // nil when stdin isn't a terminal
+	Resume   string                            // the id of the record to go on with, "" starts one
+	Observed *model.Cluster                    // the model to plan from, nil observes first
 }
 
 // operation is one Operate: the request, its record, its plan and the newest model.
@@ -42,7 +43,7 @@ type operation struct {
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model.
+// Operate observes, unless the request gives the model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules)}
 
@@ -55,9 +56,12 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		r.target.Earlier = recorded
 	}
 
-	c, err := r.Observe(ctx)
-	if err != nil {
-		return err
+	c := q.Observed
+	if c == nil {
+		c, err = r.Observe(ctx)
+		if err != nil {
+			return err
+		}
 	}
 
 	if ctx.Err() != nil {

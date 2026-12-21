@@ -8,7 +8,9 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // SetInterval sets the wait's interval for the rest of the test.
@@ -26,9 +28,14 @@ func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)
 }
 
-// Formed waits until the target's nodes say whether they are a cluster, within deadline.
-func Formed(ctx context.Context, t *module.Target, deadline time.Duration) (bool, error) {
-	return formed(ctx, t, deadline)
+// Formed waits until nodes say whether they are a cluster, within deadline.
+func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
+	return r.formed(ctx, nodes, deadline)
+}
+
+// GatesHold holds when every gate of intent's plan on the model holds.
+func GatesHold(modules []module.Module, intent op.Intent) model.Check {
+	return gatesHold(modules, intent)
 }
 
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.
