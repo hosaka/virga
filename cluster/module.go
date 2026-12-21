@@ -330,7 +330,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 
 	// Before the volumes, so slow volume lists can't spend the time the pools' gates need.
 	pools := readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members)))
-	volumes, owned, unread := readVolumes(ctx, srv, drivers)
+	volumes, custom, owned, unread := readVolumes(ctx, srv, drivers)
 
 	instances := make([]Instance, 0, len(all))
 	for _, i := range all {
@@ -346,6 +346,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster) (State, 
 			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
 			LastUsed:            i.LastUsedAt,
 			Pools:               instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}]),
+			FixedBy:             fixedBy(i, drivers, custom),
 		})
 	}
 
@@ -387,9 +388,10 @@ type instanceRef struct {
 	project, name string
 }
 
-// readVolumes lists every pool's volumes, which Incus answers from its database for every member: the custom volumes of the pools that aren't remote, by pool, project and name, the pools of each instance's own volumes, and why the lists that failed did.
-func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, map[instanceRef][]string, string) {
+// readVolumes lists every pool's volumes, which Incus answers from its database for every member: the custom volumes of the pools that aren't remote, by pool, project and name, as a list and by volumeRef, the pools of each instance's own volumes, and why the lists that failed did.
+func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, map[volumeRef]api.StorageVolume, map[instanceRef][]string, string) {
 	volumes := []Volume{}
+	custom := map[volumeRef]api.StorageVolume{}
 	owned := map[instanceRef][]string{}
 
 	var unread []string
@@ -406,6 +408,7 @@ func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[stri
 			switch {
 			case v.Type == customVolume && !drivers[pool].Remote:
 				volumes = append(volumes, Volume{Pool: pool, Project: v.Project, Name: v.Name, Member: v.Location})
+				custom[volumeRef{pool, v.Project, v.Name}] = v
 			case v.Type == containerVolume || v.Type == vmVolume:
 				ref := instanceRef{v.Project, v.Name}
 				owned[ref] = append(owned[ref], pool)
@@ -417,7 +420,7 @@ func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[stri
 		return cmp.Or(strings.Compare(a.Pool, b.Pool), strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
 	})
 
-	return volumes, owned, strings.Join(unread, ", ")
+	return volumes, custom, owned, strings.Join(unread, ", ")
 }
 
 // readCertificates is the trust store by name, then fingerprint, without the certificates themselves.

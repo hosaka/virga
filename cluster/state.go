@@ -51,7 +51,7 @@ type Node struct {
 	Unread    string `json:"unread,omitempty"`
 }
 
-// Instance is an instance of any project, with the config keys that decide how it evacuates, stops and starts.
+// Instance is an instance of any project, with the config keys and the devices that decide how it evacuates, stops and starts.
 type Instance struct {
 	Project             string    `json:"project"`
 	Name                string    `json:"name"`
@@ -64,6 +64,7 @@ type Instance struct {
 	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
 	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
+	FixedBy             []string  `json:"fixed_by"`              // the devices that keep it on its member when it evacuates by auto, by name
 }
 
 // Pool is a storage pool's status on one member.
