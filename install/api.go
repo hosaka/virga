@@ -123,6 +123,38 @@ func (a *nodeAPI) fixFallbackPort(ctx context.Context, listen string) error {
 	return a.do(ctx, http.MethodPut, "/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: f.Config}, nil)
 }
 
+// offer points the node's images provider at serverURL and moves it to channel, sending each document back whole since a PUT replaces it.
+func (a *nodeAPI) offer(ctx context.Context, serverURL, channel string) error {
+	var provider osapi.SystemProvider
+
+	err := a.do(ctx, http.MethodGet, "/1.0/system/provider", nil, &provider)
+	if err != nil {
+		return err
+	}
+
+	if provider.Config.Config == nil {
+		provider.Config.Config = map[string]string{}
+	}
+
+	provider.Config.Config["server_url"] = serverURL
+
+	err = a.do(ctx, http.MethodPut, "/1.0/system/provider", osapi.SystemProvider{Config: provider.Config}, nil)
+	if err != nil {
+		return err
+	}
+
+	var update osapi.SystemUpdate
+
+	err = a.do(ctx, http.MethodGet, "/1.0/system/update", nil, &update)
+	if err != nil {
+		return err
+	}
+
+	update.Config.Channel = channel
+
+	return a.do(ctx, http.MethodPut, "/1.0/system/update", osapi.SystemUpdate{Config: update.Config}, nil)
+}
+
 // do sends a request and decodes the metadata of Incus's response envelope into out.
 func (a *nodeAPI) do(ctx context.Context, method, endpoint string, body, out any) error {
 	var payload io.Reader
