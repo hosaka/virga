@@ -95,6 +95,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		if err != nil {
 			return nil, err
 		}
+
+		keepFallbackAddresses(t, s.Nodes)
 	}
 
 	// A cancelled observation is no model, rather than one where nothing answered.
@@ -144,6 +146,22 @@ func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster
 	maps.Copy(nodes, read)
 
 	return nil
+}
+
+// keepFallbackAddresses gives each node still unread the address of its fallback listener in t.Earlier, so the route outlasts an observation that leaves the node unread.
+func keepFallbackAddresses(t *module.Target, nodes map[string]Node) {
+	if t.Earlier == nil || !t.Earlier.HasPart(moduleName) {
+		return
+	}
+
+	earlier := From(t.Earlier).Nodes
+
+	for name, n := range nodes {
+		if n.Unread != "" {
+			n.Fallback.Address = earlier[name].Fallback.Address
+			nodes[name] = n
+		}
+	}
 }
 
 // FallbackUntried reports whether node of a real cluster went unanswered by every route while no node read reports the port of its fallback listener, so its own listener couldn't be tried.
@@ -305,14 +323,15 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
 
-// endpoint is where node's IncusOS API is reached: by the other members online when it's a member, and by its fallback listener once its port is known.
+// endpoint is where node's IncusOS API is reached: by the other members online or blocked when it's a member, and by its fallback listener once its port is known.
 func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	e := Endpoint{Name: node, Address: c.Nodes[node].Address}
 
 	_, member := c.Members[node]
 	if member {
 		for _, other := range slices.Sorted(maps.Keys(c.Members)) {
-			if other != node && c.Members[other].Status == model.Online {
+			status := c.Members[other].Status
+			if other != node && (status == model.Online || status == model.Blocked) {
 				e.Via = append(e.Via, c.Nodes[other].Address)
 			}
 		}

@@ -236,16 +236,26 @@ func TestObserveUnreadNode(t *testing.T) {
 }
 
 func TestObserveThroughMember(t *testing.T) {
+	readThroughMember(t, model.Online)
+}
+
+func TestObserveThroughABlockedMember(t *testing.T) {
+	readThroughMember(t, model.Blocked)
+}
+
+// readThroughMember checks that node-1, its own address stalled, is read whole through node-2, a member whose status is status.
+func readThroughMember(t *testing.T, status model.MemberStatus) {
+	t.Helper()
 	shorten(t, 200*time.Millisecond, time.Second)
 
 	target := newTarget(t, true)
 	stalled, member := fake.Stalled(t), installedNode(t, target).Addr()
 
 	c := model.New()
-	for name, address := range map[string]string{"node-1": stalled, "node-2": member} {
-		c.Nodes[name] = model.Node{Address: address}
-		c.Members[name] = model.Member{Address: address, Status: model.Online}
-	}
+	c.Nodes["node-1"] = model.Node{Address: stalled}
+	c.Members["node-1"] = model.Member{Address: stalled, Status: model.Online}
+	c.Nodes["node-2"] = model.Node{Address: member}
+	c.Members["node-2"] = model.Member{Address: member, Status: status}
 
 	s := observe(t, target, c)
 
@@ -254,7 +264,7 @@ func TestObserveThroughMember(t *testing.T) {
 	want.Route = incusos.RouteMember
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
-		t.Fatalf("node-1 is\n%+v\nwant it read whole by the member route\n%+v", s.Nodes["node-1"], want)
+		t.Fatalf("with node-2 %s node-1 is\n%+v\nwant it read whole by the member route\n%+v", status, s.Nodes["node-1"], want)
 	}
 }
 
@@ -281,6 +291,62 @@ func TestFallbackFromAnEarlierObservation(t *testing.T) {
 	got = incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
 	if got.Unread != "" || got.Route != incusos.RouteFallback || !slices.Contains(fallback.Requests(), "GET /os/1.0") {
 		t.Fatalf("with an earlier observation of its listener on :%s node-1 is %+v and the listener saw %v, want it read by the fallback route", port, got, fallback.Requests())
+	}
+}
+
+func TestAnUnreadNodeKeepsItsFallbackAddress(t *testing.T) {
+	target := newTarget(t, false)
+	node1, listener, node2, refusing := installedNode(t, target), installedNode(t, target), installedNode(t, target), fake.NewNode(t)
+	refusing.Stop()
+
+	// at is the listen_address of a listener on the port of host:port.
+	at := func(address string) string {
+		_, port, err := net.SplitHostPort(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return ":" + port
+	}
+
+	listenAt := func(n *fake.Node, address string) {
+		n.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{ListenAddress: address}})
+	}
+
+	address := at(listener.Addr())
+	listenAt(node1, address)
+	listenAt(listener, address)
+	// node-2's listener is on another port, where nothing answers.
+	listenAt(node2, at(refusing.Addr()))
+
+	observeAgain := func() incusos.Node {
+		c := model.New()
+		c.Nodes["node-1"] = model.Node{Address: node1.Addr()}
+		c.Nodes["node-2"] = model.Node{Address: node2.Addr()}
+		n := observe(t, target, c).Nodes["node-1"]
+		target.Earlier = c
+
+		return n
+	}
+
+	got := observeAgain()
+	if got.Unread != "" || got.Fallback.Address != address {
+		t.Fatalf("node-1 is %+v, want it read with its listener at %s", got, address)
+	}
+
+	node1.Stop()
+	answer(listener, "/os/1.0", http.StatusServiceUnavailable, "Incus is starting")
+
+	got = observeAgain()
+	if got.Unread == "" || got.Fallback.Address != address {
+		t.Fatalf("with every route down node-1 is %+v, want it unread with its listener still at %s", got, address)
+	}
+
+	listener.Handle("/os/1.0", installedRoot)
+
+	got = observeAgain()
+	if got.Unread != "" || got.Route != incusos.RouteFallback {
+		t.Fatalf("with its listener answering again node-1 is %+v, want it read by the fallback route", got)
 	}
 }
 
