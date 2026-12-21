@@ -1,6 +1,7 @@
 package incusos
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -36,6 +37,16 @@ func BootsAnother(c *model.Cluster, node string) (next string, ok bool) {
 	}
 
 	return n.NextRelease, true
+}
+
+// Staged is the release node boots next: the one it staged, else the one it runs. "" when it wasn't read.
+func Staged(c *model.Cluster, node string) string {
+	n, err := readOf(c, node)
+	if err != nil {
+		return ""
+	}
+
+	return cmp.Or(n.NextRelease, n.Release)
 }
 
 // post sends node a POST of path without a body.

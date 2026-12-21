@@ -15,7 +15,16 @@ type State struct {
 	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
 	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
 	Nodes   map[string]Node `json:"nodes"`
+	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel
 	Kept    Kept            `json:"kept"`
+}
+
+// Offer is the newest release an images provider has on a channel.
+type Offer struct {
+	ServerURL string `json:"server_url"`
+	Channel   string `json:"channel"`
+	Release   string `json:"release"`          // "" when no release carries the channel
+	Unread    string `json:"unread,omitempty"` // why the index couldn't be read
 }
 
 // Kept is what the module keeps: the pools Virga created, by node and drive.
@@ -38,6 +47,7 @@ type Node struct {
 	NextRelease  string                 `json:"next_release"`
 	Ready        bool                   `json:"ready"`
 	Uptime       int64                  `json:"uptime"` // seconds
+	Booted       time.Time              `json:"booted"` // when it booted: the read's time less its uptime, to the second, UTC
 	Update       Update                 `json:"update"`
 	Provider     Provider               `json:"provider"`
 	Applications map[string]Application `json:"applications"`

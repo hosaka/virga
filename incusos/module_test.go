@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
+	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
@@ -43,17 +46,62 @@ func newTarget(t *testing.T, virtual bool) *module.Target {
 	return &module.Target{Name: "test", Virtual: virtual, ClientCertificate: cert, ClientKey: key, Insecure: true}
 }
 
-// installedNode answers every endpoint as a node phase 1 installed, its fallback listener trusting target's certificate.
+// indexServer is an images server, which serves a signed index at /os/index.sjson until the test ends.
+type indexServer struct {
+	*httptest.Server
+
+	requests atomic.Int32
+}
+
+// serveIndex is an images server whose index lists updates, newest first.
+func serveIndex(t *testing.T, updates ...images.UpdateFull) *indexServer {
+	t.Helper()
+
+	signed := fake.SignedIndex(t, images.Index{Format: "1.0", Updates: updates})
+	s := &indexServer{}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests.Add(1)
+
+		if r.URL.Path != "/os/index.sjson" {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		_, _ = w.Write(signed)
+	}))
+
+	t.Cleanup(s.Close)
+
+	return s
+}
+
+// serverURL is what a provider names as the server's server_url.
+func (s *indexServer) serverURL() string {
+	return s.URL + "/os"
+}
+
+// releaseOn is an index's entry for version on channels.
+func releaseOn(version string, channels ...string) images.UpdateFull {
+	return images.UpdateFull{Update: images.Update{Version: version, Channels: channels}}
+}
+
+// provider is a provider named name with server_url url, and a token.
+func provider(name, url string) osapi.SystemProvider {
+	return osapi.SystemProvider{Config: osapi.SystemProviderConfig{
+		Name:   name,
+		Config: map[string]string{"server_url": url, "server_token": "PRIVATE"},
+	}}
+}
+
+// installedNode answers every endpoint as a node phase 1 installed, its provider an images server of its own and its fallback listener trusting target's certificate.
 func installedNode(t *testing.T, target *module.Target) *fake.Node {
 	t.Helper()
 
 	n := fake.NewNode(t)
 	n.Handle("/os/1.0", installedRoot)
 	n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}})
-	n.Handle("/os/1.0/system/provider", osapi.SystemProvider{Config: osapi.SystemProviderConfig{
-		Name:   "images",
-		Config: map[string]string{"server_url": "http://10.171.0.1:40000/os", "server_token": "PRIVATE"},
-	}})
+	n.Handle("/os/1.0/system/provider", provider("images", serveIndex(t, releaseOn(release, "stable")).serverURL()))
 	n.Handle("/os/1.0/applications", []string{"/1.0/applications/incus"})
 	n.Handle("/os/1.0/applications/incus", osapi.Application{State: osapi.ApplicationState{Version: release}})
 	n.Handle("/os/1.0/system/storage", osapi.SystemStorage{
@@ -126,7 +174,9 @@ func shorten(t *testing.T, dial, request time.Duration) {
 
 func TestObserveInstalledNode(t *testing.T) {
 	target := newTarget(t, true)
-	c := observed(t, target, installedNode(t, target).Addr())
+	node, mirror := installedNode(t, target), serveIndex(t)
+	node.Handle("/os/1.0/system/provider", provider("images", mirror.serverURL()))
+	c := observed(t, target, node.Addr())
 
 	fingerprint, err := target.Fingerprint()
 	if err != nil {
@@ -138,13 +188,15 @@ func TestObserveInstalledNode(t *testing.T) {
 		t.Fatalf("the state is virtual %t with client %q, want virtual with %q", s.Virtual, s.Client, fingerprint)
 	}
 
+	got := s.Nodes["node-1"]
 	want := incusos.Node{
 		Route:        incusos.RouteDirect,
 		Release:      release,
 		Ready:        true,
 		Uptime:       300,
+		Booted:       got.Booted, // TestObserveBooted checks it
 		Update:       incusos.Update{Channel: "virga-pinned", CheckFrequency: "never"},
-		Provider:     incusos.Provider{Name: "images", Config: map[string]string{"server_url": "http://10.171.0.1:40000/os"}},
+		Provider:     incusos.Provider{Name: "images", Config: map[string]string{"server_url": mirror.serverURL()}},
 		Applications: map[string]incusos.Application{"incus": {Version: release}},
 		Drives:       []incusos.Drive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}},
 		Pools:        []incusos.Pool{{Name: "local", Type: "zfs-raid0", Drives: []string{localPart}}},
@@ -152,7 +204,6 @@ func TestObserveInstalledNode(t *testing.T) {
 		Fallback:     incusos.Fallback{Address: ":8445", Trusted: []string{fingerprint}},
 	}
 
-	got := s.Nodes["node-1"]
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("node-1 is\n%+v\nwant\n%+v", got, want)
 	}
@@ -160,6 +211,69 @@ func TestObserveInstalledNode(t *testing.T) {
 	data, err := json.Marshal(s)
 	if err != nil || bytes.Contains(data, []byte("RECOVERY")) || bytes.Contains(data, []byte("PRIVATE")) {
 		t.Fatalf("the part marshals to %s, %v, want no recovery key and no token", data, err)
+	}
+}
+
+func TestObserveReadsTheOffer(t *testing.T) {
+	mirror := serveIndex(t, releaseOn("202612201015", "testing"), releaseOn("202612192303", "stable", "testing"), releaseOn(release, "stable"))
+
+	// offers observes through target three nodes whose providers name mirror: images on stable, images on the pin and operations-center.
+	offers := func(target *module.Target) []incusos.Offer {
+		c := model.New()
+
+		for name, on := range map[string]struct{ provider, channel string }{
+			"node-1": {"images", "stable"},
+			"node-2": {"images", "virga-pinned"},
+			"node-3": {"operations-center", "testing"},
+		} {
+			n := installedNode(t, target)
+			n.Handle("/os/1.0/system/provider", provider(on.provider, mirror.serverURL()))
+			n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: on.channel}})
+			c.Nodes[name] = model.Node{Address: n.Addr()}
+		}
+
+		return observe(t, target, c).Offers
+	}
+
+	url := mirror.serverURL()
+	want := []incusos.Offer{{ServerURL: url, Channel: "stable", Release: "202612192303"}, {ServerURL: url, Channel: "virga-pinned"}}
+
+	got := offers(newTarget(t, true))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the offers are %+v, want %+v", got, want)
+	}
+
+	mirror.requests.Store(0)
+
+	got = offers(newTarget(t, false))
+	if len(got) != 0 || mirror.requests.Load() != 0 {
+		t.Fatalf("on a real target the offers are %+v and the index server got %d requests, want none of either", got, mirror.requests.Load())
+	}
+
+	mirror.Close()
+
+	got = offers(newTarget(t, true))
+	unread := len(got) == len(want)
+
+	for i, o := range got {
+		unread = unread && o.ServerURL == url && o.Channel == want[i].Channel && o.Release == "" && o.Unread != ""
+	}
+
+	if !unread {
+		t.Fatalf("with the index server closed the offers are %+v, want one per channel of %+v, each unread with the reason", got, want)
+	}
+}
+
+func TestObserveBooted(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	node.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "uptime": 100}})
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"].Booted
+	want := time.Now().Add(-100 * time.Second)
+
+	if got.Sub(want).Abs() > 5*time.Second || got.Location() != time.UTC || got.Nanosecond() != 0 {
+		t.Fatalf("with an uptime of 100 s node-1 booted at %s, want %s to the second, in UTC", got, want)
 	}
 }
 
@@ -259,9 +373,10 @@ func readThroughMember(t *testing.T, status model.MemberStatus) {
 
 	s := observe(t, target, c)
 
-	// node-2 answers every request for node-1 with its own state.
+	// node-2 answers every request for node-1 with its own state, the two boot times maybe a second apart.
 	want := s.Nodes["node-2"]
 	want.Route = incusos.RouteMember
+	want.Booted = s.Nodes["node-1"].Booted
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
 		t.Fatalf("with node-2 %s node-1 is\n%+v\nwant it read whole by the member route\n%+v", status, s.Nodes["node-1"], want)
@@ -429,7 +544,12 @@ func TestObserveUnreadApplication(t *testing.T) {
 }
 
 func TestPartRoundTrips(t *testing.T) {
-	first, err := json.Marshal(incusos.From(fixture(t)))
+	s := incusos.From(fixture(t))
+	if len(s.Offers) == 0 || s.Nodes["node-1"].Booted.IsZero() {
+		t.Fatalf("the fixture has the offers %+v and node-1 booted at %s, want both", s.Offers, s.Nodes["node-1"].Booted)
+	}
+
+	first, err := json.Marshal(s)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}

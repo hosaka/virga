@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
@@ -45,7 +46,7 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners. A node that doesn't answer is recorded with the reason.
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. On a virtual cluster it then reads what the nodes' images providers offer. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -90,7 +91,9 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	wg.Wait()
 
-	if !t.Virtual {
+	if t.Virtual {
+		s.Offers = readOffers(ctx, t, s.Nodes)
+	} else {
 		err = readByReportedPorts(ctx, t, c, s.Nodes)
 		if err != nil {
 			return nil, err
@@ -396,8 +399,16 @@ type root struct {
 
 // readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason.
 func readNode(ctx context.Context, client *Client) (Node, error) {
+	var r root
+
+	err := client.Get(ctx, "/1.0", &r)
+	if err != nil {
+		return Node{}, err
+	}
+
+	booted := time.Now().UTC().Add(-time.Duration(r.Environment.Uptime) * time.Second).Truncate(time.Second)
+
 	var (
-		r        root
 		update   osapi.SystemUpdate
 		provider osapi.SystemProvider
 		apps     []string
@@ -410,7 +421,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		path string
 		out  any
 	}{
-		{"/1.0", &r},
 		{"/1.0/system/update", &update},
 		{"/1.0/system/provider", &provider},
 		{"/1.0/applications", &apps},
@@ -420,7 +430,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	}
 
 	for _, read := range reads {
-		err := client.Get(ctx, read.path, read.out)
+		err = client.Get(ctx, read.path, read.out)
 		if err != nil {
 			return Node{}, err
 		}
@@ -436,6 +446,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		NextRelease: r.Environment.OSVersionNext,
 		Ready:       r.Environment.SystemIsReady,
 		Uptime:      r.Environment.Uptime,
+		Booted:      booted,
 		Update: Update{
 			Channel:        update.Config.Channel,
 			CheckFrequency: update.Config.CheckFrequency,
