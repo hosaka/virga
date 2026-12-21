@@ -20,9 +20,9 @@ func store() *release.Store {
 	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
 }
 
-// unbooted are the stable releases that don't boot in a VM on this workstation.
+// unbooted are the stable releases whose install ISO doesn't boot from a CD-ROM, on any machine.
 var unbooted = []string{
-	"202612182214", // hangs after "IncusOS is starting..." in an Incus VM, its agent never comes up
+	"202612182214", // lxc/incus-os#1588, fixed in 202612192303. Remove it once upstream lists a newer stable.
 }
 
 // bootingStable are upstream's stable releases newest first, passing over the unbooted ones.
