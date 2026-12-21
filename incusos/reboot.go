@@ -76,7 +76,8 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 		h.BeforeReboot(p, c, a)
 	}
 
-	p.Wait(plan.Wait{Name: othersOnlineName(member), Check: othersOnline(member), Deadline: rebootDeadline})
+	// Once member has booted again, nothing left of its reboot takes it down.
+	p.Wait(plan.Wait{Name: othersOnlineName(member), Check: orRebooted(c, member, othersOnline(member)), Deadline: rebootDeadline})
 	p.Step(evacuateStep(c, member))
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
@@ -88,7 +89,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Step(restoreStep(c, member))
 }
 
-// evacuateStep evacuates member through the cluster's API, done once it is Evacuated.
+// evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.
 func evacuateStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
 		Name: evacuateName(member),
@@ -96,7 +97,7 @@ func evacuateStep(c *model.Cluster, member string) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return memberState(ctx, a, c, member, "evacuate")
 		},
-		Done:     hasStatus(member, model.Evacuated),
+		Done:     orRebooted(c, member, hasStatus(member, model.Evacuated)),
 		Deadline: rebootDeadline,
 	}
 }
@@ -114,7 +115,7 @@ func rebootStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
-// restoreStep restores member through the cluster's API, done once it is Online.
+// restoreStep restores member through the cluster's API, done once it is Online and has booted again since c.
 func restoreStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
 		Name: "restore " + member,
@@ -122,8 +123,35 @@ func restoreStep(c *model.Cluster, member string) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return memberState(ctx, a, c, member, "restore")
 		},
-		Done:     hasStatus(member, model.Online),
+		Done:     restored(c, member),
 		Deadline: rebootDeadline,
+	}
+}
+
+// orRebooted holds once member has booted again since planned, else when check holds.
+func orRebooted(planned *model.Cluster, member string, check model.Check) model.Check {
+	again := rebooted(planned, member)
+
+	return func(c *model.Cluster) error {
+		if again(c) == nil {
+			return nil
+		}
+
+		return check(c)
+	}
+}
+
+// restored holds when member is Online and has booted again since planned, so a member the reboot hasn't reached isn't restored.
+func restored(planned *model.Cluster, member string) model.Check {
+	online, again := hasStatus(member, model.Online), rebooted(planned, member)
+
+	return func(c *model.Cluster) error {
+		err := online(c)
+		if err != nil {
+			return err
+		}
+
+		return again(c)
 	}
 }
 

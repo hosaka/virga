@@ -283,6 +283,151 @@ func TestUpdateRollsOnlyWhatIsBehind(t *testing.T) {
 	}
 }
 
+// stagedOnAll is c with every node having staged release.
+func stagedOnAll(c *model.Cluster, release string) *model.Cluster {
+	for _, name := range threeNodes {
+		withNode(c, name, func(n *incusos.Node) { n.NextRelease = release })
+	}
+
+	return c
+}
+
+// rebootedOnto is c with nodes booted onto release an hour after c has them boot.
+func rebootedOnto(c *model.Cluster, release string, nodes ...string) *model.Cluster {
+	for _, name := range nodes {
+		withNode(c, name, func(n *incusos.Node) { n.Release, n.NextRelease, n.Booted = release, "", n.Booted.Add(time.Hour) })
+	}
+
+	return c
+}
+
+// roll are the steps of each member's reboot, in turn.
+func roll(members ...string) []string {
+	var steps []string
+	for _, m := range members {
+		steps = append(steps, "evacuate "+m, "reboot "+m, "restore "+m)
+	}
+
+	return steps
+}
+
+// act is what a step that runs does to live: a check stages B, and an evacuation, a reboot and a restore do what they say.
+func act(t *testing.T, live *model.Cluster, step string) {
+	t.Helper()
+
+	verb, member, _ := strings.Cut(step, " ")
+
+	switch verb {
+	case "check":
+		withNode(live, member, func(n *incusos.Node) { n.NextRelease = "B" })
+	case "evacuate":
+		withStatus(live, member, model.Evacuated)
+	case "reboot":
+		rebootedOnto(live, incusos.Staged(live, member), member)
+	case "restore":
+		withStatus(live, member, model.Online)
+	default:
+		t.Fatalf("the walk doesn't know what the step %s does", step)
+	}
+}
+
+// toDo are the names of p's steps whose Done doesn't hold on c, the ones a listing shows to do.
+func toDo(p *plan.Plan, c *model.Cluster) []string {
+	var names []string
+
+	for _, e := range p.Entries() {
+		if e.Step != nil && e.Step.Done(c) != nil {
+			names = append(names, e.Step.Name)
+		}
+	}
+
+	return names
+}
+
+// resumed carries p out on live as the runtime does, each wait holding at once and each step run unless its Done holds, and returns the steps that ran.
+func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
+	t.Helper()
+
+	var ran []string
+
+	for _, e := range p.Entries() {
+		if e.Wait != nil {
+			err := e.Wait.Check(live)
+			if err != nil {
+				t.Fatalf("the wait %s blocks for %s: %v", e.Wait.Name, e.Wait.Deadline, err)
+			}
+
+			continue
+		}
+
+		if e.Step.Done(live) == nil {
+			continue
+		}
+
+		act(t, live, e.Step.Name)
+		ran = append(ran, e.Step.Name)
+
+		err := e.Step.Done(live)
+		if err != nil {
+			t.Fatalf("the step %s ran and isn't done: %v", e.Step.Name, err)
+		}
+	}
+
+	return ran
+}
+
+func TestResumeOfTheRoll(t *testing.T) {
+	checks := []string{"check node-1", "check node-2", "check node-3"}
+
+	cases := []struct {
+		name          string
+		planned, live *model.Cluster
+		began, ran    []string
+	}{
+		{
+			name:    "a first run",
+			planned: updatable(t),
+			live:    updatable(t),
+			ran:     slices.Concat(checks, roll("node-2", "node-3", "node-1")),
+		},
+		{
+			name:    "an update whose first member was left Evacuated",
+			planned: updatable(t),
+			live:    withStatus(rebootedOnto(stagedOnAll(updatable(t), "B"), "B", "node-2"), "node-2", model.Evacuated),
+			began:   slices.Concat(checks, roll("node-2")),
+			ran:     slices.Concat([]string{"restore node-2"}, roll("node-3", "node-1")),
+		},
+		{
+			name:    "a staged update whose second member was left Evacuated",
+			planned: stagedOnAll(updatable(t), "B"),
+			live:    withStatus(rebootedOnto(stagedOnAll(updatable(t), "B"), "B", "node-2", "node-3"), "node-3", model.Evacuated),
+			began:   roll("node-2", "node-3"),
+			ran:     slices.Concat([]string{"restore node-3"}, roll("node-1")),
+		},
+		{
+			name:    "a staged update rolled whose postconditions timed out",
+			planned: stagedOnAll(updatable(t), "B"),
+			live:    rebootedOnto(stagedOnAll(updatable(t), "B"), "B", threeNodes...),
+			began:   roll(threeNodes...),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began)
+			requireGatesHold(t, p, tc.live)
+
+			listed := toDo(p, tc.live)
+			requireNames(t, "steps run", resumed(t, p, tc.live), tc.ran)
+			requireNames(t, "steps listed to do", listed, tc.ran)
+
+			for _, post := range p.Posts() {
+				requireHolds(t, "the postcondition "+post.Name, post.Check(tc.live))
+			}
+		})
+	}
+}
+
 // orderer constrains the order an update reboots the members in.
 type orderer struct {
 	incusos.Module

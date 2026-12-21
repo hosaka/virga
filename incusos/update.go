@@ -132,7 +132,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Post("every member is online", allOnline)
 }
 
-// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online.
+// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one an earlier run evacuated.
 func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	var checked bool
 
@@ -158,7 +158,7 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 
 	if checked {
 		p.Note("Incus restarts on each member as its check updates it, and the members behind are Blocked until the last one is staged")
-		p.Wait(plan.Wait{Name: "every member is online", Check: allOnline, Deadline: rebootDeadline})
+		p.Wait(plan.Wait{Name: "every member is online", Check: onlineOrEvacuatedEarlier(p), Deadline: rebootDeadline})
 	}
 }
 
@@ -421,15 +421,31 @@ func stageBegan(p *plan.Plan, c *model.Cluster) bool {
 	return false
 }
 
-// noneEvacuated holds when no member is Evacuated but one whose evacuation an earlier run of p's operation began.
+// noneEvacuated holds when no member is Evacuated but one an earlier run of p's operation evacuated.
 func noneEvacuated(p *plan.Plan) model.Check {
 	return eachMember(func(c *model.Cluster, name string) error {
-		if c.Members[name].Status != model.Evacuated || p.Began(evacuateName(name)) {
+		if c.Members[name].Status != model.Evacuated || evacuatedEarlier(p, c, name) {
 			return nil
 		}
 
 		return fmt.Errorf("%s is Evacuated, as a reboot that didn't finish leaves it, and virga incusos reboot %s finishes that reboot", name, name)
 	})
+}
+
+// onlineOrEvacuatedEarlier holds when every member is Online but one an earlier run of p's operation evacuated.
+func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
+	return eachMember(func(c *model.Cluster, name string) error {
+		if evacuatedEarlier(p, c, name) {
+			return nil
+		}
+
+		return online(c, name)
+	})
+}
+
+// evacuatedEarlier reports whether member is Evacuated and an earlier run of p's operation began its evacuation.
+func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
+	return c.Members[member].Status == model.Evacuated && p.Began(evacuateName(member))
 }
 
 // offersRelease holds when the plan's model gave release, else when target on the live model does, or doesn't tell under --stage-only.
