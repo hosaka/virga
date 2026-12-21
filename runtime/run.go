@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -169,6 +170,11 @@ func (r *Run) SetTarget(t *module.Target, machine func(node string) Machine) {
 	r.target.Wrap = r.Transport
 }
 
+// Target is the run's target, nil before SetTarget.
+func (r *Run) Target() *module.Target {
+	return r.target
+}
+
 // Records are the operation records of the run's machine.
 func (r *Run) Records() *Records {
 	return r.records
@@ -207,7 +213,7 @@ func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
 	}
 }
 
-// keep replaces what the module owner keeps about the run's cluster with doc, and a nil doc removes it. Every error is final, since no observation undoes a document that wasn't saved.
+// keep replaces what the module owner keeps about the run's cluster with doc, and a nil doc, typed or not, removes it. Every error is final, since no observation undoes a document that wasn't saved.
 func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	if r.target.Keeper == nil {
 		return plan.Final(fmt.Errorf("module %s can't keep its document, %s keeps nothing", owner, r.target.Name))
@@ -226,13 +232,23 @@ func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	return nil
 }
 
-// document is doc as JSON, nil for a nil doc.
+// document is doc as JSON, nil for an untyped nil and for a nil pointer, slice or map.
 func document(doc any) (json.RawMessage, error) {
-	if doc == nil {
+	if doc == nil || isNil(reflect.ValueOf(doc)) {
 		return nil, nil
 	}
 
 	return json.Marshal(doc)
+}
+
+// isNil reports whether v is a nil pointer, slice or map.
+func isNil(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // Lines is a writer each of whose lines becomes an event of kind once its newline is written.
