@@ -98,8 +98,26 @@ func TestPowerHooks(t *testing.T) {
 	requireInOrder(t, "entries", entryNames(p), "every infrastructure instance is running", "a infrastructure running", "b infrastructure running", "start the apps of priority 0")
 }
 
+func TestRemoveHooks(t *testing.T) {
+	modules, err := module.Order([]module.Module{
+		incusos.Module{},
+		cluster.Module{},
+		hooked.Module{Label: "b", After: []string{"a"}, Log: &hooked.Log{}},
+		hooked.Module{Label: "a", Log: &hooked.Log{}},
+	})
+	if err != nil {
+		t.Fatalf("Order: %v", err)
+	}
+
+	p := plan.New(modules)
+	cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"}).Plan(p, lost(voters(), "node-1"))
+	requireInOrder(t, "entries", entryNames(p), "remove node-1", "a remove node-1", "b remove node-1")
+	requireInOrder(t, "gates", namesOf(p.Gates()), "a remove node-1", "b remove node-1")
+	requireInOrder(t, "postconditions", namesOf(p.Posts()), "a remove node-1", "b remove node-1")
+}
+
 func TestTakesPart(t *testing.T) {
-	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join, cluster.PowerOff, cluster.PowerOn} {
+	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join, cluster.Remove, cluster.PowerOff, cluster.PowerOn} {
 		if !d.TakesPart(hooked.Module{Label: "a"}) || d.TakesPart(incusos.Module{}) {
 			t.Fatalf("%s takes part: hooked %t, incusos %t, want hooked alone", d.Name(), d.TakesPart(hooked.Module{Label: "a"}), d.TakesPart(incusos.Module{}))
 		}
