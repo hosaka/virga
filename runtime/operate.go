@@ -31,6 +31,7 @@ type Request struct {
 	Resume   string                            // the id of the record to go on with, "" starts one
 	Observed *model.Cluster                    // the model to plan from, nil observes first
 	By       Carrier                           // nil: the plan's gates and steps, or its spec's command
+	Detach   func(id string)                   // set: Operate stops once the record is written, leaves it held by no process and calls Detach with its id
 }
 
 // operation is one Operate: the request, its record, its plan and the newest model.
@@ -45,12 +46,16 @@ type operation struct {
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, unless the request gives the model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it.
+// Operate observes, unless the request gives the model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
 
 	if o.by != nil && q.Resume != "" {
 		return refused(fmt.Sprintf("%s is carried out by %s, which keeps no record to resume", q.Name, o.by.Entry()))
+	}
+
+	if o.by != nil && q.Detach != nil {
+		return refused(fmt.Sprintf("%s is carried out by %s, which keeps no record to go on with in the background", q.Name, o.by.Entry()))
 	}
 
 	recorded, err := o.loadRecord()
@@ -101,7 +106,8 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		r.note(note)
 	}
 
-	if q.DryRun || !r.target.Virtual || o.rec != nil {
+	// A detached run prints the plan, since another process carries it out.
+	if q.DryRun || !r.target.Virtual || o.rec != nil || q.Detach != nil {
 		o.list(c)
 	}
 
@@ -126,6 +132,10 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	err = o.begin(c)
 	if err != nil {
 		return err
+	}
+
+	if q.Detach != nil {
+		return o.detach()
 	}
 
 	return o.end(o.walk(ctx))
@@ -231,7 +241,7 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 		return err
 	}
 
-	text := fmt.Sprintf("%s has the unfinished operation %s, %s. %s", o.r.target.Name, rec.ID, rec.Operation, goOn(rec.ID))
+	text := fmt.Sprintf("%s has the unfinished operation %s, %s. %s", o.r.target.Name, rec.ID, rec.Operation, GoOn(rec.ID))
 	if o.q.DryRun {
 		o.p.Note(text)
 
@@ -241,8 +251,8 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 	return refused(text)
 }
 
-// goOn says how the unfinished operation id goes on or is given up.
-func goOn(id string) string {
+// GoOn says how the unfinished operation id goes on or is given up.
+func GoOn(id string) string {
 	return fmt.Sprintf("Go on with virga operation resume %s, or give it up with virga operation abandon %s", id, id)
 }
 
@@ -402,6 +412,20 @@ func (o *operation) begin(c *model.Cluster) error {
 	return nil
 }
 
+// detach leaves the record held by no process, for the one that goes on with it, and gives Request.Detach its id.
+func (o *operation) detach() error {
+	o.rec.Holder = Holder{}
+
+	err := o.r.records.save(*o.rec)
+	if err != nil {
+		return fmt.Errorf("the record of operation %s: %w", o.rec.ID, err)
+	}
+
+	o.q.Detach(o.rec.ID)
+
+	return nil
+}
+
 // walk logs the gates, which held, then carries out every entry and waits for the postconditions.
 func (o *operation) walk(ctx context.Context) error {
 	for _, g := range o.p.Gates() {
@@ -437,7 +461,7 @@ func (o *operation) end(err error) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("%w. Operation %s is unfinished. %s", errors.Join(err, saved), o.rec.ID, goOn(o.rec.ID))
+		return fmt.Errorf("%w. Operation %s is unfinished. %s", errors.Join(err, saved), o.rec.ID, GoOn(o.rec.ID))
 	}
 
 	if saved != nil {

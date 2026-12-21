@@ -1061,3 +1061,92 @@ func files(t *testing.T, dir string) map[string]string {
 
 	return contents
 }
+
+func TestOperateDetaches(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	ran := 0
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("g", holds)
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+			ran++
+			w.put("a")
+
+			return nil
+		}, Done: is("a")})
+	}
+
+	var got string
+
+	out, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Detach: func(id string) { got = id }})
+	if err != nil || got != r.ID || ran != 0 {
+		t.Fatalf("Operate() = %v with Detach given %q and a's Do run %d times, want nil, %s and no Do", err, got, ran, r.ID)
+	}
+
+	want := []string{"gate g: ok", "plan test.op on lab: 0 nodes", "step a: to do"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	rec, err := r.Records().Get(got)
+	if err != nil || rec.Status != runtime.Unfinished || len(rec.Runs) != 1 || rec.Holder != (runtime.Holder{}) {
+		t.Fatalf("Get() = %+v, %v, want it unfinished with one run and no process", rec, err)
+	}
+
+	log, err := r.Records().Log(got)
+	if err != nil || len(log) != 0 {
+		t.Fatalf("Log() = %q, %v, want it empty", outcomes(log), err)
+	}
+
+	_, resumed, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: got})
+	if err != nil || ran != 1 {
+		t.Fatalf("the resume's Operate() = %v with a's Do run %d times, want nil and once", err, ran)
+	}
+
+	rec, err = resumed.Records().Get(got)
+	if err != nil || rec.Status != runtime.Done || !slices.Equal(rec.Runs, []string{got, resumed.ID}) {
+		t.Fatalf("after the resume Get() = %+v, %v, want it done with both runs", rec, err)
+	}
+}
+
+func TestDetachNeedsARecord(t *testing.T) {
+	remote, _, _ := home(t)
+	no := func(string) (bool, error) { return false, nil }
+
+	cases := []struct {
+		name     string
+		target   *module.Target
+		q        runtime.Request
+		gate     model.Check
+		want     string
+		observes bool
+	}{
+		{"a carrier", lab(), runtime.Request{By: runtime.Command{Path: "./carry.sh"}}, holds, "keeps no record", false},
+		{"a failed gate", lab(), runtime.Request{}, fails("no"), "gate g: no", true},
+		{"a refused confirmation", remote(), runtime.Request{Confirm: no}, holds, "not confirmed", true},
+	}
+
+	for _, tc := range cases {
+		w := newWorld()
+		detached := false
+		tc.q.Detach = func(string) { detached = true }
+
+		_, r, err := operate(t, tc.target, w, tc.q, func(p *plan.Plan, _ *model.Cluster) {
+			p.Gate("g", tc.gate)
+			p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		})
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), tc.want) || detached || w.has("a") {
+			t.Fatalf("%s: Operate() = %v with Detach called %t and a's Do run %t, want ErrRefused with %q, no Detach and no Do", tc.name, err, detached, w.has("a"), tc.want)
+		}
+
+		if (w.observed() > 0) != tc.observes {
+			t.Fatalf("%s: the world was observed %d times, want some %t", tc.name, w.observed(), tc.observes)
+		}
+
+		records, err := r.Records().List()
+		if err != nil || len(records) != 0 {
+			t.Fatalf("%s: List() = %+v, %v, want no record", tc.name, records, err)
+		}
+	}
+}

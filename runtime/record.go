@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,12 @@ const (
 
 // ErrNoRecord means no operation has that id.
 var ErrNoRecord = errors.New("no operation has that id")
+
+// ErrRunning means the operation hadn't ended when the wait's timeout passed.
+var ErrRunning = errors.New("the operation is still running")
+
+// waitInterval is how often Wait reads a record, which tests shorten.
+var waitInterval = time.Second
 
 // errNoName means a cluster's identity is empty, which only a server that gave no certificate fingerprint leaves it.
 var errNoName = errors.New("the cluster has no name, its server gave no certificate fingerprint")
@@ -215,6 +222,46 @@ func (s *Records) Unfinished(cluster string) (*Record, error) {
 	}
 
 	return nil, nil
+}
+
+// Wait is the record of operation id once it has ended: done, abandoned, or unfinished with no process that may run it.
+func (s *Records) Wait(ctx context.Context, id string, timeout time.Duration) (Record, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	tick := time.NewTicker(waitInterval)
+	defer tick.Stop()
+
+	for {
+		rec, err := s.Get(id)
+		if err != nil {
+			return rec, err
+		}
+
+		ended, err := hasEnded(rec)
+		if err != nil || ended {
+			return rec, err
+		}
+
+		select {
+		case <-ctx.Done():
+			return rec, ctx.Err()
+		case <-timer.C:
+			return rec, ErrRunning
+		case <-tick.C:
+		}
+	}
+}
+
+// hasEnded reports whether rec's operation has ended: it isn't unfinished, or no process of this host or another may still run it.
+func hasEnded(rec Record) (bool, error) {
+	if rec.Status != Unfinished {
+		return true, nil
+	}
+
+	elsewhere, here, err := holding(rec)
+
+	return !elsewhere && !here, err
 }
 
 // Abandon gives up the unfinished operation id, and refuses one the live process of this host that took it runs, which would overwrite the status as it ends. A record that ended already stays as it is.
