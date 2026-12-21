@@ -49,6 +49,9 @@ type Cluster struct {
 	bind    Bindings
 	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
 	code    *layer.Hasher  // which keys a named layer on the test's code
+
+	mu      sync.Mutex
+	mirrors []*release.Mirror // what Offer started, closed when the test that called Start ends
 }
 
 // Start takes the environment's lock, restores the layer by its key or builds it, and starts the cluster. A named layer is restored by its whole key and never built. It fails the test when any of that fails. The lock is released when the test ends, and the environment stays as the test left it.
@@ -156,6 +159,8 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, err)
 	}
 
+	t.Cleanup(c.closeMirrors)
+
 	return c
 }
 
@@ -211,6 +216,40 @@ func (c *Cluster) Reinstall(t testing.TB, node string) {
 	c.inflict(t, "reinstall", node, func(ctx context.Context, e *env.Env, node string) error {
 		return fault.Reinstall(ctx, e, node, o)
 	})
+}
+
+// Offer has a mirror serve the release as the newest on stable and moves each node that isn't lost to it, SPEC 5.3. The mirror serves until the test that called Start ends.
+func (c *Cluster) Offer(t testing.TB, version string) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	o := install.Options{Store: c.layers.Store, Log: c.run.Lines("install"), Wrap: c.run.Transport}
+
+	// A mirror offered in a subtest serves on after it, until closeMirrors.
+	m, err := install.Offer(context.WithoutCancel(t.Context()), c.env, o, version)
+	if err != nil {
+		c.fail(t, fmt.Errorf("offering release %s: %w", version, err))
+	}
+
+	c.mu.Lock()
+	c.mirrors = append(c.mirrors, m)
+	c.mu.Unlock()
+
+	c.run.Say("release", fmt.Sprintf("release %s: offered to every node on channel %s", version, release.StableChannel))
+}
+
+// closeMirrors stops every mirror Offer started.
+func (c *Cluster) closeMirrors() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, m := range c.mirrors {
+		_ = m.Close()
+	}
+
+	c.mirrors = nil
 }
 
 // inflict does the fault f to node and says it did, or fails the test.
