@@ -348,6 +348,25 @@ func TestDiagnoseNamesTheMember(t *testing.T) {
 	}
 }
 
+func TestDiagnoseGivesWhyAPoolReadFailed(t *testing.T) {
+	nodes := threeMembers(t)
+	target := envTarget(t, nodes)
+	c := observe(t, target)
+	cluster.From(c).Pools["data"]["node-2"] = cluster.Pool{Unread: "context deadline exceeded"}
+
+	d := cluster.Module{}.Diagnose(t.Context(), target, c, "node-2")
+
+	want := []string{"pool data: Created", "pool data through the cluster: context deadline exceeded"}
+	if len(d.Lines) < 2 || !slices.Equal(d.Lines[len(d.Lines)-2:], want) {
+		t.Fatalf("node-2's diagnosis is %q, want it to end with %q", d.Lines, want)
+	}
+
+	d = cluster.Module{}.Diagnose(t.Context(), target, c, "node-1")
+	if slices.ContainsFunc(d.Lines, func(line string) bool { return strings.Contains(line, "through the cluster") }) {
+		t.Fatalf("node-1's diagnosis is %q, want no pool read through the cluster", d.Lines)
+	}
+}
+
 func TestObserveReadsWhatItKept(t *testing.T) {
 	kept := json.RawMessage(`{"stopped":[{"project":"default","name":"a","last_used":"2026-10-24T08:00:00Z","autostart_priority":"5"}]}`)
 

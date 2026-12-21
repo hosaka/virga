@@ -155,7 +155,7 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it.
+// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it, then gives from the model why a pool's read on it through the cluster failed.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -184,6 +184,7 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 
 	lines = append(lines, membership(ctx, srv, name)...)
 	lines = append(lines, poolStatuses(ctx, srv, name)...)
+	lines = append(lines, poolsUnread(c, name)...)
 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
@@ -225,6 +226,26 @@ func poolStatuses(ctx context.Context, srv incus.InstanceServer, node string) []
 	for _, name := range names {
 		p := readPool(ctx, srv.UseTarget(node), name)
 		lines = append(lines, fmt.Sprintf("pool %s: %s", name, cmp.Or(p.Unread, p.Status)))
+	}
+
+	return lines
+}
+
+// poolsUnread is why each pool's read on member through the cluster failed, by pool, as c has it. A model without the module's part has none.
+func poolsUnread(c *model.Cluster, member string) []string {
+	if !c.HasPart(moduleName) {
+		return nil
+	}
+
+	pools := From(c).Pools
+
+	var lines []string
+
+	for _, pool := range slices.Sorted(maps.Keys(pools)) {
+		unread := pools[pool][member].Unread
+		if unread != "" {
+			lines = append(lines, fmt.Sprintf("pool %s through the cluster: %s", pool, unread))
+		}
 	}
 
 	return lines

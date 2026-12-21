@@ -49,11 +49,13 @@ var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Name:    "poweron",
 	Summary: "Start the apps once every member is back on",
 	Description: `Start the apps once every member is back on, after the machines were powered on. It
-waits for every member to be online, restarting Incus on a member whose journal shows it
-lost the cluster's leader, then for every infrastructure instance to run. Then it starts the
-apps the last virga cluster poweroff stopped, one boot.autostart.priority at a time from the
-highest, and removes that list. Other stopped apps, and those started since the power-off,
-are named and left alone. --all-stopped starts every stopped app.`,
+waits for every member to be online and for each pool to be read on every member, so the
+cluster answers for each. Meanwhile it restarts Incus on a member that isn't online and
+whose journal shows it lost the cluster's leader, and on no other. Then it waits for every
+infrastructure instance to run, and starts the apps the last virga cluster poweroff
+stopped, one boot.autostart.priority at a time from the highest, and removes that list.
+Other stopped apps, and those started since the power-off, are named and left alone.
+--all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -185,12 +187,12 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online and answer through the cluster, whose remedy passes over the members its check last saw Online.
+// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members its check last saw Online.
 func membersOnline(c *model.Cluster) plan.Wait {
 	var last *model.Cluster
 
 	return plan.Wait{
-		Name: "every member is online",
+		Name: "every member is online and answers for its pools",
 		Check: func(now *model.Cluster) error {
 			last = now
 

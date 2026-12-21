@@ -188,9 +188,9 @@ func TestPowerOnRecordedModels(t *testing.T) {
 	p = powerOnPlan(clustered, cluster.PowerOnArgs{})
 	requireHold(t, p.Gates(), clustered)
 
-	err = waitOf(t, p, "every member is online").Check(clustered)
+	err = waitOf(t, p, "every member is online and answers for its pools").Check(clustered)
 	if err != nil {
-		t.Fatalf("every member is online on clustered.json: %v, want it to hold", err)
+		t.Fatalf("every member is online and answers for its pools on clustered.json: %v, want it to hold", err)
 	}
 
 	starts := slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "start the apps") })

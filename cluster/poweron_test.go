@@ -82,7 +82,7 @@ func TestPowerOnPlan(t *testing.T) {
 	requireNames(t, "gates", namesOf(p.Gates()), []string{"the cluster is formed and its instances were read"})
 	requireHold(t, p.Gates(), c)
 	requireNames(t, "entries", entryNames(p), []string{
-		"every member is online",
+		"every member is online and answers for its pools",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 		"clear the list of stopped apps",
@@ -122,7 +122,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = nil
 
 	p := powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online", "every infrastructure instance is running"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running"})
 	requireHold(t, p.Posts(), c)
 
 	if !slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
@@ -132,7 +132,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{}}
 
 	p = powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online", "every infrastructure instance is running", "clear the list of stopped apps"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running", "clear the list of stopped apps"})
 
 	if slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
 		t.Fatalf("with an empty list the notes are %q, want none that names --all-stopped", p.Notes())
@@ -145,7 +145,7 @@ func TestPowerOnAllStopped(t *testing.T) {
 
 	p := powerOnPlan(c, cluster.PowerOnArgs{AllStopped: true})
 	requireNames(t, "entries", entryNames(p), []string{
-		"every member is online",
+		"every member is online and answers for its pools",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 	})
@@ -219,8 +219,12 @@ func journal(node *fake.Node, messages ...string) {
 	})
 }
 
+func TestMemberWaitSaysWhatItWaitsFor(t *testing.T) {
+	waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online and answers for its pools")
+}
+
 func TestPowerOnWaitStallsWhileTheHeartbeatAges(t *testing.T) {
-	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online").Check
+	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online and answers for its pools").Check
 
 	var reports []string
 
@@ -240,7 +244,7 @@ func TestPowerOnWaitStallsWhileTheHeartbeatAges(t *testing.T) {
 }
 
 func TestPowerOnWaitsForEveryMemberToAnswer(t *testing.T) {
-	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online").Check
+	check := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "every member is online and answers for its pools").Check
 
 	var reports []string
 
@@ -278,7 +282,7 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 
 	memberAs(c, "node-3", cluster.Offline, false)
 
-	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online")
+	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
 	last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", cluster.Offline, true), "node-3", cluster.Offline, false)
 	requireFails(t, w.Check(last), "node-2", "node-3")
 
@@ -515,7 +519,7 @@ func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
 
 	p := powerOnPlan(c, cluster.PowerOnArgs{})
 	requireNames(t, "entries", entryNames(p), []string{
-		"every member is online", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
+		"every member is online and answers for its pools", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
 	})
 
 	if strings.Contains(strings.Join(p.Notes(), "\n"), "default/p") {
