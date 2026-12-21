@@ -23,8 +23,10 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
@@ -41,6 +43,7 @@ type layersTest struct {
 	newest   string            // the release rebuild moves to, "" when one stable release boots here
 	env      *env.Env          // as create left it
 	keys     map[string]string // each layer's key after create
+	probe    *probe.Probe      // the probe create starts on node-2, the cluster's only app until restore
 	state    []byte            // cluster/state.go of the copy before stale edits it
 }
 
@@ -58,7 +61,9 @@ func TestLayers(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"create", c.create},
+		{"unknown layers", c.unknownLayers},
 		{"stop", c.stop},
+		{"timeout", c.timeout},
 		{"start", c.start},
 		{"restore", c.restore},
 		{"harness", c.fromHarness},
@@ -113,6 +118,55 @@ func (c *layersTest) create(t *testing.T) {
 
 	manifest := projectConfig(t, c.name)["user.virga.manifest.clustered."+c.keys["clustered"]]
 	t.Logf("SETTLED: the manifest of clustered is %d bytes", len(manifest))
+
+	c.startProbe(t)
+}
+
+// startProbe starts the probe on node-2 and checks its marker.
+func (c *layersTest) startProbe(t *testing.T) {
+	var upload uploadTimer
+
+	target := runtime.ForEnv(c.env)
+	target.Wrap = upload.wrap
+
+	m, err := module.Observe(t.Context(), target, c.setup.Modules)
+	if err != nil {
+		t.Fatalf("observing the cluster: %v", err)
+	}
+
+	c.probe, err = probe.Start(t.Context(), target, m, "node-2")
+	if err != nil {
+		t.Fatalf("probe.Start on node-2: %v", err)
+	}
+
+	c.probe.Check(t, probe.MarkerIntact)
+
+	t.Logf("SETTLED: the probe's image is %d bytes and took %s to upload", upload.size, upload.took)
+}
+
+func (c *layersTest) unknownLayers(t *testing.T) {
+	other := c.name + "n"
+
+	code, stdout, stderr := c.virga(t, "env", "create", other, "--layer", "nosuch")
+	if code != 2 || !strings.Contains(stderr, "nosuch") || !strings.Contains(stderr, "clustered") {
+		t.Fatalf("env create --layer nosuch = %d, %q, %q, want 2 naming nosuch and clustered", code, stdout, stderr)
+	}
+
+	exists, err := env.Exists(host(t), other)
+	if err != nil || exists {
+		t.Fatalf("env.Exists %s after the refused create = %v, %v, want false", other, exists, err)
+	}
+
+	before := projectConfig(t, c.name)
+
+	code, stdout, stderr = c.virga(t, "env", "rebuild", "nosuch")
+	if code != 2 || !strings.Contains(stderr, "nosuch") || !strings.Contains(stderr, "clustered") {
+		t.Fatalf("env rebuild nosuch = %d, %q, %q, want 2 naming nosuch and clustered", code, stdout, stderr)
+	}
+
+	if !maps.Equal(projectConfig(t, c.name), before) {
+		t.Fatalf("the refused rebuild changed the environment's keys")
+	}
 }
 
 func (c *layersTest) stop(t *testing.T) {
@@ -121,6 +175,15 @@ func (c *layersTest) stop(t *testing.T) {
 	code, stdout, stderr := c.virga(t, "env", "stop")
 	if code != 0 || !hasLine(stdout, "post no member answers: ok") {
 		t.Fatalf("env stop = %d, %q, %q, want 0 with no member answering", code, stdout, stderr)
+	}
+
+	ref := "default/" + c.probe.Instance
+	noted := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "note the apps it stops: ") && strings.Contains(line, ref)
+	})
+
+	if !noted || !hasLine(stdout, "step stop the apps of priority 0: done") || strings.Contains(stdout, "stopping it by force") {
+		t.Fatalf("env stop = %q, want a note that names %s among the apps it stops, and it stopped cleanly", stdout, ref)
 	}
 
 	var off []string
@@ -158,19 +221,49 @@ func (c *layersTest) stop(t *testing.T) {
 	c.requireCode(t, 1, "cluster", "healthy")
 }
 
-func (c *layersTest) start(t *testing.T) {
+// timeout starts the stopped environment with a second for the nodes to say whether they are a cluster.
+func (c *layersTest) timeout(t *testing.T) {
+	deadline := runtime.FormedDeadline
+	runtime.FormedDeadline = time.Second
+
+	t.Cleanup(func() { runtime.FormedDeadline = deadline })
+
 	code, stdout, stderr := c.virga(t, "env", "start")
-	if code != 0 || !hasLine(stdout, "wait every member is online: done") {
-		t.Fatalf("env start = %d, %q, %q, want 0 with every member online", code, stdout, stderr)
+	diagnosed := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis ") })
+
+	if code != 1 || !strings.Contains(stderr, "virga env stop --force") || !diagnosed {
+		t.Fatalf("env start within a second = %d, %q, %q, want 1 with a diagnosis, naming virga env stop --force", code, stdout, stderr)
 	}
+
+	c.requireMachines(t, api.Running)
+}
+
+func (c *layersTest) start(t *testing.T) {
+	kept := projectConfig(t, c.name)["user.virga.kept.cluster"]
+
+	code, stdout, stderr := c.virga(t, "env", "start")
+	if code != 0 || !hasLine(stdout, "wait every member is online and answers for its pools: done") || !hasLine(stdout, "step start the apps of priority 0: done") {
+		t.Fatalf("env start = %d, %q, %q, want 0 with every member online and the apps of priority 0 started", code, stdout, stderr)
+	}
+
+	probed, _, err := nodeClient(t, c.env, c.probe.Node).GetInstance(c.probe.Instance)
+	if err != nil {
+		t.Fatalf("the probe's container after the power-on: %v", err)
+	}
+
+	if probed.StatusCode != api.Running {
+		t.Fatalf("the probe's container is %s after the power-on, last used at %s, and the kept list was %s", probed.Status, probed.LastUsedAt, kept)
+	}
+
+	c.probe.Check(t, probe.MarkerIntact)
 
 	c.requireCode(t, 0, "cluster", "healthy")
 	c.requireCode(t, 0, "incusos", "ready")
 
 	t.Logf("SETTLED: the leader remedy ran: %v", strings.Contains(stdout, "remedy restart Incus"))
 
-	_, kept := projectConfig(t, c.name)["user.virga.kept.cluster"]
-	if kept {
+	_, ok := projectConfig(t, c.name)["user.virga.kept.cluster"]
+	if ok {
 		t.Fatalf("the project still has user.virga.kept.cluster after the power-on")
 	}
 
@@ -375,9 +468,20 @@ func (c *layersTest) named(t *testing.T) {
 	c.requireCode(t, 0, "env", "snapshot", "create", "mine")
 	c.requireMachines(t, api.Stopped)
 
+	runs := runDirs(t)
 	states := c.layers(t)
+
+	if !slices.Equal(runDirs(t), runs) {
+		t.Fatalf("env snapshot list started a run")
+	}
+
 	if len(states) != 4 || states[3].Layer != "mine" || states[3].Below != "clustered" || !states[3].Current || !states[3].Running {
 		t.Fatalf("the layers are %+v, want mine last, on clustered, current and running", states)
+	}
+
+	doc := c.show(t)
+	if doc.Layer == nil || doc.Layer.Name != "mine" || doc.Layer.Key != states[3].Key {
+		t.Fatalf("env show has layer %+v, want mine with key %s", doc.Layer, states[3].Key)
 	}
 
 	c.requireCode(t, 2, "env", "snapshot", "create", "clustered")
@@ -633,6 +737,34 @@ func outcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.T
 	}
 
 	return log[i].Time
+}
+
+// uploadTimer notes the size and the round trip of the request that uploads an image, which Incus answers once it has read the whole image.
+type uploadTimer struct {
+	size int64
+	took time.Duration
+}
+
+// wrap times the uploads that pass through next.
+func (u *uploadTimer) wrap(next http.RoundTripper) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		begun := time.Now()
+		resp, err := next.RoundTrip(req)
+
+		if req.Method == http.MethodPost && req.URL.Path == "/1.0/images" {
+			u.size, u.took = req.ContentLength, time.Since(begun)
+		}
+
+		return resp, err
+	})
+}
+
+// roundTripFunc is a function as an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// RoundTrip calls f.
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 // machineStatuses are each instance's name and status.

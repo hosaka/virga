@@ -387,12 +387,24 @@ func recordModel(t *testing.T, config cli.Config, file string) {
 func newestLog(t *testing.T) string {
 	t.Helper()
 
-	runs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*"))
-	if err != nil || len(runs) == 0 {
-		t.Fatalf("the runs are %v, %v, want one at least", runs, err)
+	runs := runDirs(t)
+	if len(runs) == 0 {
+		t.Fatal("there is no run, want one at least")
 	}
 
 	return runLog(t, filepath.Base(slices.Max(runs)))
+}
+
+// runDirs are the directories of the runs under $XDG_STATE_HOME/virga/runs.
+func runDirs(t *testing.T) []string {
+	t.Helper()
+
+	runs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return runs
 }
 
 // runLog is the log of run id under $XDG_STATE_HOME/virga/runs.
