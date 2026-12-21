@@ -263,15 +263,33 @@ func TestKeyTakesACommand(t *testing.T) {
 	}
 }
 
-func TestNamed(t *testing.T) {
-	m := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"})
+func TestNamedManifest(t *testing.T) {
+	m := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"}, nil)
 	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {
-		t.Errorf("Named(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
+		t.Errorf("NamedManifest(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
 	}
 
-	other := layer.Named("broken", layer.Manifest{Layer: "clustered", Key: "c2"})
+	other := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c2"}, nil)
 	if other.Key == m.Key {
-		t.Errorf("Named(broken) on c1 and on c2 have the same key %s", m.Key)
+		t.Errorf("NamedManifest(broken) on c1 and on c2 have the same key %s", m.Key)
+	}
+}
+
+func TestNamedManifestTakesItsCode(t *testing.T) {
+	below := layer.Manifest{Layer: "clustered", Key: "k"}
+	a := []layer.Input{{Name: "a", Hash: "a1"}}
+
+	none := layer.NamedManifest("mine", below, nil)
+	coded := layer.NamedManifest("mine", below, a)
+	again := layer.NamedManifest("mine", below, a)
+
+	if none.Key == coded.Key || coded.Key != again.Key {
+		t.Errorf("NamedManifest(mine) keys: no code %s, code a %s, code a again %s, want no code apart and code a the same twice", none.Key, coded.Key, again.Key)
+	}
+
+	diff := layer.Diff(none, coded)
+	if !slices.Equal(diff, []string{"a is new"}) {
+		t.Errorf("Diff(no code, code a) = %q, want a is new", diff)
 	}
 }
 

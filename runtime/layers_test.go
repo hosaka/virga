@@ -155,11 +155,11 @@ func TestCurrent(t *testing.T) {
 	wanted := map[string]string{"empty": "e1", "installed": "i1", "clustered": "c1"}
 
 	c1, c0 := storedAt("clustered", "c1", noon), storedAt("clustered", "c0", noon)
-	mine := layer.Named("mine", c1)
-	more := layer.Named("more", mine)
-	old := layer.Named("old", c0)
-	older := layer.Named("older", old)
-	orphan := layer.Named("orphan", storedAt("clustered", "c7", noon))
+	mine := layer.NamedManifest("mine", c1, nil)
+	more := layer.NamedManifest("more", mine, nil)
+	old := layer.NamedManifest("old", c0, nil)
+	older := layer.NamedManifest("older", old, nil)
+	orphan := layer.NamedManifest("orphan", storedAt("clustered", "c7", noon), nil)
 
 	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan}
 

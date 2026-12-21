@@ -172,7 +172,7 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return err
 	}
 
-	m := layer.Named(name, stored[i])
+	m := layer.NamedManifest(name, stored[i], nil)
 
 	err = take(ctx, e, m)
 	if err != nil {

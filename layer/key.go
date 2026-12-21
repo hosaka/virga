@@ -210,9 +210,12 @@ func builds(m module.Module, d op.Definition) bool {
 	return owns || d.TakesPart(m)
 }
 
-// Named is the manifest of a named layer on below: its key is of its name and below's key, and its release is below's.
-func Named(name string, below Manifest) Manifest {
-	return Manifest{Layer: name, Key: key(name, below.Key, nil), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: []Input{}}
+// NamedManifest is the manifest of a named layer on below: its key is of its name, below's key and code, and its release is below's. One the command line takes has no code.
+func NamedManifest(name string, below Manifest, code []Input) Manifest {
+	inputs := append([]Input{}, code...)
+	slices.SortFunc(inputs, func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
+
+	return Manifest{Layer: name, Key: key(name, below.Key, inputs), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: inputs}
 }
 
 // Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input.
