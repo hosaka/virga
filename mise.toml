@@ -10,7 +10,7 @@ govulncheck = "go:golang.org/x/vuln/cmd/govulncheck"
 
 [tools]
 arbitre = "3.0.0"
-go = "1.26.10"
+go = "1.26.12"
 go-licenses = "2.0.1"
 golangci-lint = "2.16.0"
 goreleaser = "2.20.6"
