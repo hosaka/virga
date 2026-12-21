@@ -223,7 +223,7 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	}
 
 	if s.VolumesUnread != "" {
-		p.Note("the custom volumes weren't all listed, so some the forced removal deletes may be missing here: " + s.VolumesUnread)
+		p.Note("the pools' volumes weren't all listed, so some instances' pools and some custom volumes the forced removal deletes may be missing here: " + s.VolumesUnread)
 	}
 }
 

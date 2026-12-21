@@ -439,12 +439,20 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 		}},
 		{Name: "b", Project: "default", Location: "node-1", ExpandedDevices: map[string]map[string]string{"root": root}},
 		{Name: "c", Project: "default", Location: "node-1"},
+		// As Incus lists an instance on a member it can't reach: no devices.
+		{Name: "d", Project: "default", Location: "node-2", Type: "container", Status: "Error", StatusCode: api.Error},
+		{Name: "e", Project: "default", Location: "node-2", Type: "virtual-machine", Status: "Error", StatusCode: api.Error},
 	})
 	listPools(node, api.StoragePool{Name: "local", Driver: "zfs", Status: "Created"}, api.StoragePool{Name: "linstor", Driver: "linstor", Status: "Created"})
 	node.Handle("/1.0/storage-pools/local/volumes", []api.StorageVolume{
 		{Name: "backup", Type: "custom", Project: "default", Location: "node-1"},
 		{Name: "data", Type: "custom", Project: "default", Location: "node-2"},
 		{Name: "a", Type: "container", Project: "default", Location: "node-1"},
+		{Name: "d", Type: "container", Project: "default", Location: "node-2"},
+	})
+	node.Handle("/1.0/storage-pools/linstor/volumes", []api.StorageVolume{
+		{Name: "e", Type: "virtual-machine", Project: "default"},
+		{Name: "shared", Type: "custom", Project: "default"},
 	})
 
 	target := envTarget(t, []*fake.Node{node})
@@ -455,8 +463,9 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 		pools[i.Name] = i.Pools
 	}
 
-	if !reflect.DeepEqual(pools, map[string][]string{"a": {"linstor", "local"}, "b": {"local"}, "c": nil}) || got.Unread != "" {
-		t.Fatalf("the instances' pools are %v, unread %q, want a on linstor and local, b on local and c on none", pools, got.Unread)
+	want := map[string][]string{"a": {"linstor", "local"}, "b": {"local"}, "c": nil, "d": {"local"}, "e": {"linstor"}}
+	if !reflect.DeepEqual(pools, want) || got.Unread != "" {
+		t.Fatalf("the instances' pools are %v, unread %q, want %v: d and e by their own volumes", pools, got.Unread, want)
 	}
 
 	drivers := map[string]cluster.Driver{"local": {Name: "zfs"}, "linstor": {Name: "linstor", Remote: true}}
@@ -469,14 +478,10 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 		t.Fatalf("the volumes are %+v, unread %q, want %+v", got.Volumes, got.VolumesUnread, volumes)
 	}
 
-	if slices.ContainsFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET /1.0/storage-pools/linstor/volumes") }) {
-		t.Fatalf("the member saw %v, want the volumes of linstor, a remote pool, not asked for", node.Requests())
-	}
-
 	node.HandleFunc("/1.0/storage-pools/local/volumes", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
 
 	got = cluster.From(observe(t, target))
-	if !strings.Contains(got.VolumesUnread, "local") || !strings.Contains(got.VolumesUnread, "boom") || got.Unread != "" || len(got.Instances) != 3 || len(got.Pools) != 2 {
+	if !strings.Contains(got.VolumesUnread, "local") || !strings.Contains(got.VolumesUnread, "boom") || got.Unread != "" || len(got.Instances) != 5 || len(got.Pools) != 2 {
 		t.Fatalf("with local's volumes failing the part is %+v, want the volumes unread naming local and the rest read", got)
 	}
 }

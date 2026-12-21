@@ -63,7 +63,7 @@ type Instance struct {
 	AutostartPriority   string    `json:"autostart_priority"`    // boot.autostart.priority
 	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
-	Pools               []string  `json:"pools"`                 // the pools of its disk devices, by name
+	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
 }
 
 // Pool is a storage pool's status on one member.
