@@ -109,7 +109,7 @@ Exit codes:
 				return usage{errors.New("env create builds installed or a layer above it, since the machines of empty have no system to start")}
 			}
 
-			w := runtime.Want{Name: argOr(args, a.topology.Name), Settings: settings, Layer: top, Command: cmd.CommandPath()}
+			w := runtime.Want{Name: argOr(args, a.topology.Name), Settings: settings, Layer: top, New: true, Command: cmd.CommandPath()}
 
 			return a.envCreate(cmd.Context(), w, version)
 		}),
@@ -132,13 +132,9 @@ func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) err
 	}
 
 	// Before Ensure, so a name that's taken is refused before any pool is made.
-	exists, err := env.Exists(h, w.Name)
+	err = env.CheckFree(h, w.Name)
 	if err != nil {
 		return err
-	}
-
-	if exists {
-		return refusal{fmt.Errorf("environment %s already exists. Delete it with virga env delete %s, or give another name", w.Name, w.Name)}
 	}
 
 	w.Layers = a.layersAt(r, version)
@@ -574,10 +570,12 @@ func (a *app) locked(cmd *cobra.Command, e *env.Env, do func() error) error {
 	return errors.Join(do(), e.Unlock())
 }
 
-// layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store.
+// layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store unless r is nil.
 func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
 	releases := store()
-	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
+	if r != nil {
+		releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
+	}
 
 	// Built here and not in Run, since it runs go list.
 	if a.code == nil {

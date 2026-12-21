@@ -88,11 +88,16 @@ Exit codes:
 // envStop stops the environment, and names --force when its poweroff refuses.
 func envStop(ctx context.Context, r *runtime.Run, e *env.Env, force bool) error {
 	err := r.StopEnv(ctx, e, force)
-	if !force && errors.Is(err, runtime.ErrRefused) {
-		return fmt.Errorf("%w. virga env stop --force %s stops every machine at once, as a power cut does", err, e.Name)
+	if errors.Is(err, runtime.ErrPowerOffRefused) {
+		return fmt.Errorf("%w. %s", err, forceHint(e.Name))
 	}
 
 	return err
+}
+
+// forceHint names virga env stop --force, the way out of the environment's poweroff that refuses.
+func forceHint(name string) string {
+	return fmt.Sprintf("virga env stop --force %s stops every machine at once, as a power cut does", name)
 }
 
 // stoppedAt says the environment is stopped at the layer, and how to start it.
