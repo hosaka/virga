@@ -103,7 +103,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	for range candidates {
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
-			setCluster(c, candidates[r.i], r.server, r.members)
+			t.setCluster(c, candidates[r.i], r.server, r.members)
 
 			return c, nil
 		}
@@ -226,8 +226,8 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	return server, members, nil
 }
 
-// setCluster fills the core from the answers of the member at candidate. A member no node stands for becomes a node.
-func setCluster(c *model.Cluster, candidate string, server *api.Server, members []api.ClusterMember) {
+// setCluster fills the core from the answers of the member at candidate. A member is a node at the address the cluster lists for it, unless Addresses has one.
+func (t *Target) setCluster(c *model.Cluster, candidate string, server *api.Server, members []api.ClusterMember) {
 	c.Server = &model.Server{
 		Version:     server.Environment.ServerVersion,
 		Config:      map[string]string{},
@@ -254,8 +254,8 @@ func setCluster(c *model.Cluster, candidate string, server *api.Server, members 
 			Groups:        m.Groups,
 		}
 
-		_, ok := c.Nodes[m.ServerName]
-		if !ok {
+		_, given := t.Addresses[m.ServerName]
+		if !given {
 			c.Nodes[m.ServerName] = model.Node{Address: address}
 		}
 	}

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,12 +176,12 @@ func (r *Run) remedy(ctx context.Context, w plan.Wait) (bool, error) {
 	return fixed, nil
 }
 
-// diagnosed prints why a wait failed, the diagnosis of the last model, or without one of the core the target knows, and the log's path.
+// diagnosed prints why a wait failed, the diagnosis of the last model, or without one of the run's earlier model, else of the core the target knows, and the log's path.
 func (r *Run) diagnosed(ctx context.Context, name, why string, last *model.Cluster) {
 	r.event(Event{Kind: "wait", Name: name, Status: "failed", Message: why})
 
 	if last == nil {
-		last = r.target.Known()
+		last = cmp.Or(r.target.Earlier, r.target.Known())
 	}
 
 	r.Diagnose(ctx, last)

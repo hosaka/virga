@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // reports is a check that fails with each of texts in turn, then holds.
@@ -132,6 +133,11 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 
 	stalled := fake.Stalled(t)
 
+	// node-3 is a member, and node-4 only a node of the topology.
+	earlier := model.New()
+	earlier.Nodes["node-3"] = model.Node{Address: "10.0.0.13:8443"}
+	home := &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-4", Address: "10.0.0.14"}}}
+
 	// The module's observation of the environment is cut short, and the core's of the real cluster.
 	cases := []struct {
 		target *module.Target
@@ -139,6 +145,7 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 	}{
 		{&module.Target{Name: "test", Addresses: map[string]string{"node-1": stopped(), "node-2": stopped()}}, []string{"node-1", "node-2"}},
 		{&module.Target{Name: "test", Entries: []string{"https://" + stalled}}, []string{stalled}},
+		{&module.Target{Name: "test", Entries: []string{"https://" + stalled}, Topology: home, Earlier: earlier}, []string{"node-3"}},
 	}
 
 	for _, tc := range cases {
@@ -159,6 +166,10 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 			if !strings.Contains(out.String(), "\n"+node+":\n  sees nothing\n") || strings.Contains(out.String(), "context deadline exceeded") {
 				t.Fatalf("the wait printed\n%s\nwant the diagnosis of %s and no context error", out, node)
 			}
+		}
+
+		if strings.Count(out.String(), "sees nothing") != len(tc.nodes) {
+			t.Fatalf("the wait printed\n%s\nwant the diagnosis of %v alone", out, tc.nodes)
 		}
 	}
 }

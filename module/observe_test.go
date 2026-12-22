@@ -464,7 +464,7 @@ func TestObserveARealClusterWithATopology(t *testing.T) {
 	nodes := formed(t, 3)
 	target := realTarget(t, nodes...)
 	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{
-		{Name: "node-1", Address: nodes[0].Addr()},
+		{Name: "node-1", Address: "10.0.0.11"}, // another cluster's machine of the same name
 		{Name: "node-2", Address: nodes[1].Addr()},
 		{Name: "node-3", Address: nodes[2].Addr()},
 		{Name: "node-4", Address: "10.0.0.14"},
@@ -481,7 +481,7 @@ func TestObserveARealClusterWithATopology(t *testing.T) {
 	}
 
 	if c.Topology != target.Topology || !reflect.DeepEqual(c.Nodes, want) || len(c.Members) != 3 {
-		t.Fatalf("the core is topology %v, nodes %v, members %v, want the target's topology, its four nodes %v and three members", c.Topology, c.Nodes, c.Members, want)
+		t.Fatalf("the core is topology %v, nodes %v, members %v, want the target's topology, the four nodes %v, the members at their own addresses, and three members", c.Topology, c.Nodes, c.Members, want)
 	}
 }
 
