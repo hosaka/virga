@@ -36,6 +36,9 @@ type Config struct {
 
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
 	Confirm func(prompt string) (bool, error)
+
+	// Password asks for the password of a client key's file at the terminal. nil when stdin isn't one.
+	Password func(file string) (string, error)
 }
 
 // app is one invocation: its modules, its flags and the run its command started.
@@ -45,6 +48,7 @@ type app struct {
 	layers   []layer.Layer
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
+	password func(file string) (string, error)
 	stdout   io.Writer
 
 	cluster string
@@ -98,7 +102,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -297,6 +301,8 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 	if err != nil {
 		return nil, nil, nil, err
 	}
+
+	conf.PromptPassword = a.password
 
 	target, err := runtime.ForRemote(conf, remote)
 	if err != nil {
