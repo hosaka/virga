@@ -481,6 +481,36 @@ func TestEvacuateWaitsForAnEvacuationUnderWay(t *testing.T) {
 	}
 }
 
+func TestEvacuationUnderWayOutlastsTheDeadline(t *testing.T) {
+	incusos.ShortenReboot(t, 200*time.Millisecond)
+	incusos.ShortenMemberRetry(t, 20*time.Millisecond)
+
+	nodes, c := rebootable(t)
+	ends := time.Now().Add(700 * time.Millisecond)
+
+	// Incus shows a member that died while it evacuated as Evacuating, never as Offline.
+	nodes[0].HandleFunc("/1.0/cluster/members/node-2", func(*http.Request) (int, any) {
+		status := model.Evacuating
+		if time.Now().After(ends) {
+			status = model.Evacuated
+		}
+
+		return http.StatusOK, api.ClusterMember{ServerName: "node-2", Status: string(status)}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	a, did := action(newTarget(t, true))
+
+	requireHolds(t, "the step", stepOf(t, rebootPlan(c, "node-2"), "evacuate node-2").Do(ctx, a))
+
+	still := slices.DeleteFunc(slices.Clone(did.said), func(line string) bool { return line != "node-2 still evacuates" })
+	if len(still) < 2 || len(still) > 3 {
+		t.Fatalf("the step said %q, want it to say after each deadline that node-2 still evacuates", did.said)
+	}
+}
+
 // requestsOf are the requests every fake saw.
 func requestsOf(nodes []*fake.Node) []string {
 	var seen []string

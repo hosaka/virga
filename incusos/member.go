@@ -18,7 +18,7 @@ import (
 // memberRetry is how long a change of a member's state waits before it asks the cluster again. Tests shorten it.
 var memberRetry = 5 * time.Second
 
-// evacuate evacuates member through the cluster's API. An evacuation under way already is waited for instead, until no read has answered for rebootDeadline, and nothing is asked.
+// evacuate evacuates member through the cluster's API. An evacuation under way already is waited for instead, until no read has answered for rebootDeadline, and nothing is asked. It says after each rebootDeadline that member still evacuates, since Incus never shows a member that died meanwhile as Offline.
 func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member string) error {
 	status, err := memberStatus(ctx, a, c, member)
 	if err != nil || status != model.Evacuating {
@@ -27,7 +27,7 @@ func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member stri
 
 	a.Say(member + " is evacuating already, waiting for it")
 
-	read := time.Now()
+	read, said := time.Now(), time.Now()
 
 	for status == model.Evacuating {
 		if !paused(ctx) {
@@ -41,6 +41,12 @@ func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member stri
 			status, read = latest, time.Now()
 		case time.Since(read) > rebootDeadline:
 			return err
+		}
+
+		if err == nil && status == model.Evacuating && time.Since(said) > rebootDeadline {
+			a.Say(member + " still evacuates")
+
+			said = time.Now()
 		}
 	}
 
