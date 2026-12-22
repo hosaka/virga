@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -23,14 +24,27 @@ import (
 	"hosaka.cc/virga/test/pick"
 )
 
+// errRefused marks a command that refused with nothing changed.
+var errRefused = errors.New("refused, nothing is changed")
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := root().ExecuteContext(ctx)
 
 	stop()
 
-	if err != nil {
-		os.Exit(1)
+	os.Exit(exitCode(err))
+}
+
+// exitCode is 0 for a command that is done, 2 for one that refused and 1 for one that failed.
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errRefused):
+		return 2
+	default:
+		return 1
 	}
 }
 
@@ -45,7 +59,7 @@ func root() *cobra.Command {
 The commands read VIRGA_CHANNEL and VIRGA_RELEASE as the system tests do: the release
 under test is the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL, else the
 newest stable. Each exits 0 when it is done and 1 when it failed, with the failure on
-stderr.`,
+stderr. clean exits 2 when it refuses, with nothing changed.`,
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
@@ -83,8 +97,9 @@ writing, and the Incus server of the virga remote answers.`,
 			Long: `Delete every environment on the virga remote, whoever holds its lock, and the
 system tests' state directory, virga-system under the temporary directory.
 
-clean is for a runner, where every environment is one an earlier run left. Never run it
-on a machine someone keeps environments on: it deletes them all and asks nothing.`,
+clean is for a runner, where every environment is one an earlier run left. It refuses
+with exit code 2 unless VIRGA_CI_CLEAN is 1, which the CI action sets for it. Never set
+it on a machine someone keeps environments on: clean deletes them all and asks nothing.`,
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				return clean(cmd.OutOrStdout())
@@ -149,8 +164,13 @@ func check() error {
 	return errors.Join(errs...)
 }
 
-// clean deletes every environment on the virga remote, whoever holds its lock, then the system tests' state directory.
+// clean deletes every environment on the virga remote, whoever holds its lock, then the system tests' state directory. It refuses unless VIRGA_CI_CLEAN is true.
 func clean(w io.Writer) error {
+	allowed, _ := strconv.ParseBool(os.Getenv("VIRGA_CI_CLEAN"))
+	if !allowed {
+		return fmt.Errorf("%w: clean deletes every environment on the virga remote and the system tests' state directory, and runs only with VIRGA_CI_CLEAN=1, which a CI run sets", errRefused)
+	}
+
 	h, err := substrate.Connect()
 	if err != nil {
 		return err

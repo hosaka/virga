@@ -74,9 +74,9 @@ func TestCIClean(t *testing.T) {
 	// Again, since clean deletes whatever the remote holds by now.
 	skipOverOthers(t, h, n)
 
-	clean := func() (string, error) {
+	clean := func(allowed string) (string, error) {
 		cmd := exec.CommandContext(t.Context(), ci, "clean")
-		cmd.Env = append(cmd.Environ(), "TMPDIR="+tmp)
+		cmd.Env = append(cmd.Environ(), "TMPDIR="+tmp, "VIRGA_CI_CLEAN="+allowed)
 
 		out, err := cmd.Output()
 
@@ -88,7 +88,14 @@ func TestCIClean(t *testing.T) {
 		return string(out), err
 	}
 
-	out, err := clean()
+	out, err := clean("")
+
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || out != "" {
+		t.Fatalf("test/ci clean without VIRGA_CI_CLEAN = %q, %v, want exit code 2 and nothing said", out, err)
+	}
+
+	out, err = clean("1")
 	if err != nil || out != "environment "+n+" is deleted\n" {
 		t.Fatalf("test/ci clean = %q, %v, want a line for %s alone", out, err, n)
 	}
@@ -110,7 +117,7 @@ func TestCIClean(t *testing.T) {
 		t.Fatalf("the suite's state directory is gone: %v", err)
 	}
 
-	out, err = clean()
+	out, err = clean("1")
 	if err != nil || out != "" {
 		t.Fatalf("test/ci clean again = %q, %v, want nothing to do and nothing said", out, err)
 	}

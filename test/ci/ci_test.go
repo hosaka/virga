@@ -194,3 +194,32 @@ func TestPassedPrunesAndRecords(t *testing.T) {
 		t.Fatalf("passed-daily is %q, %v, want %q", record, err, "30\n")
 	}
 }
+
+func TestCleanRefusesWithoutItsVariable(t *testing.T) {
+	// A clean that got past the refusal finds no remote, and nothing of the developer's to delete.
+	for _, variable := range []string{"INCUS_CONF", "TMPDIR", "XDG_CACHE_HOME"} {
+		t.Setenv(variable, t.TempDir())
+	}
+
+	for _, value := range []string{"", "0", "yes"} {
+		t.Setenv("VIRGA_CI_CLEAN", value)
+
+		var stdout, stderr bytes.Buffer
+
+		cmd := root()
+		cmd.SetArgs([]string{"clean"})
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+
+		err := cmd.ExecuteContext(t.Context())
+		if exitCode(err) != 2 || stdout.Len() != 0 {
+			t.Fatalf("clean with VIRGA_CI_CLEAN=%q exits %d and prints %q, %v, want 2 and nothing", value, exitCode(err), stdout.String(), err)
+		}
+
+		for _, want := range []string{"VIRGA_CI_CLEAN=1", "every environment on the virga remote"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("the refusal with VIRGA_CI_CLEAN=%q lacks %q: %s", value, want, stderr.String())
+			}
+		}
+	}
+}
