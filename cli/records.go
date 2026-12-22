@@ -311,7 +311,8 @@ and a real cluster asks for a confirmation again, or needs --yes.
 
 It takes the operation's own flags, which virga <module> <operation> --help lists,
 --dry-run, --yes, --detach and --format. It works on the cluster the record names:
-the environment by its name, the real cluster by its remote.
+the environment by its name, the real cluster by its remote, or by the topology's
+addresses for an operation that began on it before it had a remote.
 
 Exit codes:
   0  done, or with --detach going on in the background
@@ -389,7 +390,7 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 
 	a.detaches = run.detach
 
-	r, _, e, err := a.startRecorded(rec)
+	r, _, e, err := a.startRecorded(rec, d.Forms())
 	if err != nil {
 		return err
 	}
@@ -406,13 +407,16 @@ func lastArgs(rec runtime.Record) json.RawMessage {
 	return rec.Args[len(rec.Args)-1]
 }
 
-// startRecorded starts a run on the cluster the record names, the environment by its name or the real cluster by its remote.
-func (a *app) startRecorded(rec runtime.Record) (*runtime.Run, *module.Target, *env.Env, error) {
-	if rec.Virtual {
+// startRecorded starts a run on the cluster the record names: the environment by its name, the cluster its operation forms by the topology it began on, or another real cluster by its remote.
+func (a *app) startRecorded(rec runtime.Record, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+	switch {
+	case rec.Virtual:
 		return a.startEnv(rec.Target)
+	case forms && rec.Cluster == module.RemoteID(rec.Target):
+		return a.startUnremoted(rec.Target)
+	default:
+		return a.startRemote(rec.Target, false)
 	}
-
-	return a.startRemote(rec.Target)
 }
 
 func (a *app) operationAbandonCommand() *cobra.Command {

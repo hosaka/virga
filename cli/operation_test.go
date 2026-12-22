@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cli"
@@ -58,12 +59,17 @@ type markArgs struct {
 	Also []string `flag:"also" help:"another key to mark after it"`
 }
 
+// formsArgs are the arguments of ops forms.
+type formsArgs struct {
+	Fail bool `flag:"fail" help:"add a step that fails after the key's"`
+}
+
 // marksToo is a module that takes part in ops mark.
 type marksToo interface {
 	MarksToo()
 }
 
-// ops observes a copy of its world's keys. It owns the operation mark, and has the checks ops.fine, which holds, and ops.broken, which doesn't.
+// ops observes a copy of its world's keys. It owns the operations mark and forms, and has the checks ops.fine, which holds, and ops.broken, which doesn't.
 type ops struct {
 	w          *world
 	operations []op.Definition
@@ -85,7 +91,18 @@ func newOps() ops {
 		},
 	})
 
-	return ops{w: w, operations: []op.Definition{mark}}
+	forms := op.New(op.Spec[formsArgs]{
+		Name:        "forms",
+		Summary:     "Form the test's cluster",
+		Description: "Form the test's cluster, which marks the key formed.",
+		Examples:    []string{"virga ops forms"},
+		Plan: func(p *plan.Plan, c *model.Cluster, a formsArgs) {
+			w.planMark(p, c, markArgs{Key: "formed", Fail: a.Fail})
+		},
+		Forms: true,
+	})
+
+	return ops{w: w, operations: []op.Definition{mark, forms}}
 }
 
 // planMark refuses the key "blocked", and "foreground" in a process --detach started, marks the key, fails with --fail, and marks each --also key.
@@ -295,6 +312,63 @@ func TestOperationDryRun(t *testing.T) {
 	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
 	if code != 0 || !strings.Contains(stdout, "step mark a: to do\n") || len(o.w.copy()) != 0 || len(records(t)) != 0 {
 		t.Fatalf("ops mark a --dry-run = %d, %q, %q, want 0, the step to do, nothing set and no record", code, stdout, stderr)
+	}
+}
+
+// opsAt is opsConfig of o whose topology is the reference's first nodes, at the addresses of nodes.
+func opsAt(o ops, nodes ...*fake.Node) cli.Config {
+	c := opsConfig(o, nil)
+	c.Topology.Nodes = c.Topology.Nodes[:len(nodes)]
+
+	for i, n := range nodes {
+		c.Topology.Nodes[i].Address = n.Addr()
+	}
+
+	return c
+}
+
+// standalone makes node answer as the server name of no cluster.
+func standalone(node *fake.Node, name string) {
+	s := api.Server{}
+	s.Auth = "trusted"
+	s.Environment.ServerName = name
+
+	node.Handle("/1.0", s)
+}
+
+func TestFormsTakesAClusterTheClientLacks(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+
+	nodes := []*fake.Node{fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)}
+	for i, n := range nodes {
+		standalone(n, fmt.Sprintf("node-%d", i+1))
+	}
+
+	c := opsAt(newOps(), nodes...)
+
+	code, stdout, stderr := runWith(t, c, "ops", "forms", "--cluster", "home", "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "plan ops.forms on home: not formed yet, 3 nodes\n") {
+		t.Fatalf("ops forms --cluster home --dry-run = %d, %q, %q, want 0 and the header of home, not formed yet with 3 nodes", code, stdout, stderr)
+	}
+
+	for _, args := range [][]string{{"ops", "mark", "a", "--cluster", "home", "--dry-run"}, {"status", "--cluster", "home"}} {
+		code, _, stderr := runWith(t, c, args...)
+		if code != 2 || !strings.Contains(stderr, "the Incus client has no remote home") {
+			t.Fatalf("%v = %d, %q, want 2 saying the Incus client has no remote home", args, code, stderr)
+		}
+	}
+}
+
+func TestFormsRefusesARemoteOfNoCluster(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+
+	node := fake.NewNode(t)
+	standalone(node, "node-1")
+	setRemote(t, node, node.Certificate())
+
+	code, stdout, stderr := runWith(t, opsAt(newOps(), node), "ops", "forms", "--cluster", "home", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, "the server behind the remote home isn't clustered") || !strings.Contains(stderr, "incus remote remove home") {
+		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't clustered and naming incus remote remove home", code, stdout, stderr)
 	}
 }
 

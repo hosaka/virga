@@ -261,8 +261,8 @@ func help(cmd *cobra.Command, _ []string) error {
 	return cmd.Help()
 }
 
-// start starts a run on the cluster the flags name, and is its environment when it's one.
-func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, *env.Env, error) {
+// start starts a run on the cluster the flags name, and is its environment when it's one. forms is startRemote's.
+func (a *app) start(cmd *cobra.Command, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
 	if !cmd.Flags().Changed("cluster") {
 		return a.startEnv(a.env)
 	}
@@ -271,7 +271,7 @@ func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, *env.Env,
 		return nil, nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
 	}
 
-	return a.startRemote(a.cluster)
+	return a.startRemote(a.cluster, forms)
 }
 
 // startEnv starts a run on the environment name, whose diagnosis reads its machines, with the host's trace in the run's log.
@@ -301,16 +301,45 @@ func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, err
 	return r, target, e, nil
 }
 
-// startRemote starts a run on the real cluster behind the Incus remote.
-func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env, error) {
-	conf, err := cliconfig.LoadConfig("")
+// startRemote starts a run on the real cluster behind the Incus remote. An operation that forms its cluster starts on the topology's nodes when the client has no such remote.
+func (a *app) startRemote(remote string, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+	conf, err := a.clientConfig()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
+	_, known := conf.Remotes[remote]
+	if forms && !known {
+		return a.startReal(runtime.ForTopology(conf, remote, a.topology))
+	}
+
+	return a.startReal(runtime.ForRemote(conf, remote, a.topology))
+}
+
+// startUnremoted starts a run on the topology's nodes as the real cluster name, whether or not the Incus client has a remote of that name.
+func (a *app) startUnremoted(name string) (*runtime.Run, *module.Target, *env.Env, error) {
+	conf, err := a.clientConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return a.startReal(runtime.ForTopology(conf, name, a.topology))
+}
+
+// clientConfig is the Incus client's configuration, which asks for a key's password as the command does.
+func (a *app) clientConfig() (*cliconfig.Config, error) {
+	conf, err := cliconfig.LoadConfig("")
+	if err != nil {
+		return nil, err
+	}
+
 	conf.PromptPassword = a.askPassword
 
-	target, err := runtime.ForRemote(conf, remote, a.topology)
+	return conf, nil
+}
+
+// startReal starts a run on a real cluster's target, and refuses the command when making the target failed with err.
+func (a *app) startReal(target *module.Target, err error) (*runtime.Run, *module.Target, *env.Env, error) {
 	if err != nil {
 		return nil, nil, nil, refusal{err}
 	}

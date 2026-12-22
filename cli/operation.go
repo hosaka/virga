@@ -126,7 +126,7 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 
 			a.detaches = run.detach
 
-			r, _, e, err := a.start(cmd)
+			r, _, e, err := a.start(cmd, d.Forms())
 			if err != nil {
 				return err
 			}
@@ -352,7 +352,7 @@ Exit codes:
 
 // check observes the cluster once and prints what check says of it, and is errDoesntHold when it doesn't hold.
 func (a *app) check(cmd *cobra.Command, check model.NamedCheck) error {
-	r, _, _, err := a.start(cmd)
+	r, _, _, err := a.start(cmd, false)
 	if err != nil {
 		return err
 	}

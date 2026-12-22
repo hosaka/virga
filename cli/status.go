@@ -39,7 +39,7 @@ Exit codes:
 
 // status observes the cluster once and prints its nodes and every check's result.
 func (a *app) status(cmd *cobra.Command, _ []string) error {
-	r, _, _, err := a.start(cmd)
+	r, _, _, err := a.start(cmd, false)
 	if err != nil {
 		return err
 	}
