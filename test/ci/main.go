@@ -1,0 +1,238 @@
+// Command ci does the chores of a CI run around the system tests: it checks the runner, deletes what an earlier run left, and says, records and summarizes what the run takes.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/cliconfig"
+	"github.com/spf13/cobra"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/pick"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := root().ExecuteContext(ctx)
+
+	stop()
+
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func root() *cobra.Command {
+	var skipPassed bool
+
+	cmd := &cobra.Command{
+		Use:   "ci",
+		Short: "The chores of a CI run around the system tests",
+		Long: `The chores of a CI run around the system tests, docs/SPEC.md section 10.2.
+
+The commands read VIRGA_CHANNEL and VIRGA_RELEASE as the system tests do: the release
+under test is the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL, else the
+newest stable. Each exits 0 when it is done and 1 when it failed, with the failure on
+stderr.`,
+		SilenceUsage:      true,
+		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
+	}
+
+	takenCmd := &cobra.Command{
+		Use:   "taken",
+		Short: "Print the releases the run takes, as lines for $GITHUB_OUTPUT",
+		Long: `Print the releases the run takes as four lines for $GITHUB_OUTPUT: channel, release,
+older, the newest stable release older than the one under test, and skip.
+
+skip is true only with --skip-passed, when the file passed-<channel> beside the
+release store names the release under test as the build that passed.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return taken(cmd.Context(), store(), os.Getenv("VIRGA_RELEASE"), skipPassed, cmd.OutOrStdout())
+		},
+	}
+
+	takenCmd.Flags().BoolVar(&skipPassed, "skip-passed", false, "say skip=true for a release that has passed, as a scheduled run asks")
+
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "check",
+			Short: "Check that this machine can run the system tests",
+			Long: `Check that this machine can run the system tests: /dev/kvm opens for reading and
+writing, and the Incus server of the virga remote answers.`,
+			Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				return check()
+			},
+		},
+		&cobra.Command{
+			Use:   "clean",
+			Short: "Delete every environment on the virga remote, on a runner alone",
+			Long: `Delete every environment on the virga remote, whoever holds its lock, and the
+system tests' state directory, virga-system under the temporary directory.
+
+clean is for a runner, where every environment is one an earlier run left. Never run it
+on a machine someone keeps environments on: it deletes them all and asks nothing.`,
+			Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return clean(cmd.OutOrStdout())
+			},
+		},
+		takenCmd,
+		&cobra.Command{
+			Use:   "passed",
+			Short: "Prune the release store after a run that passed, and record its release",
+			Long: `Delete from the release store the releases of the run's channel that the tests no
+longer take, the ones older than those the run took, then write the release under test
+to the file passed-<channel> beside the store.`,
+			Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return passed(cmd.Context(), store(), os.Getenv("VIRGA_RELEASE"), cmd.OutOrStdout())
+			},
+		},
+		&cobra.Command{
+			Use:   "summary",
+			Short: "Print a run's summary in markdown",
+			Long: `Print a run's summary in markdown: the release under test, its channel, the older
+stable release, the commit GITHUB_SHA names, and the host's Incus, QEMU and firmware
+versions.
+
+The firmware's version is what the command in VIRGA_FIRMWARE_COMMAND prints. A version
+that can't be read is unknown.`,
+			Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return summarize(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			},
+		},
+	)
+
+	return cmd
+}
+
+// store is the user's release store on the run's channel, as the system tests open it.
+func store() *release.Store {
+	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Channel: os.Getenv("VIRGA_CHANNEL")}
+}
+
+// check fails unless /dev/kvm opens for reading and writing and the virga remote answers.
+func check() error {
+	var errs []error
+
+	kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		kvm.Close()
+	}
+
+	_, err = substrate.Connect()
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	if len(errs) != 0 {
+		errs = append(errs, errors.New("this runner isn't set up for the system tests, see docs/SPEC.md section 3.3"))
+	}
+
+	return errors.Join(errs...)
+}
+
+// clean deletes every environment on the virga remote, whoever holds its lock, then the system tests' state directory.
+func clean(w io.Writer) error {
+	h, err := substrate.Connect()
+	if err != nil {
+		return err
+	}
+
+	list, err := env.List(h)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	for _, e := range list {
+		_, err := env.ForceUnlock(h, e.Name)
+		if err == nil {
+			_, err = env.Delete(h, e.Name)
+		}
+
+		if err != nil {
+			errs = append(errs, fmt.Errorf("environment %s: %w", e.Name, err))
+
+			continue
+		}
+
+		_, _ = fmt.Fprintf(w, "environment %s is deleted\n", e.Name)
+	}
+
+	errs = append(errs, os.RemoveAll(filepath.Join(os.TempDir(), "virga-system")))
+
+	return errors.Join(errs...)
+}
+
+// summarize prints the run's summary, with the cause of each version it couldn't read on stderr.
+func summarize(ctx context.Context, stdout, stderr io.Writer) error {
+	r, err := pick.For(ctx, store(), os.Getenv("VIRGA_RELEASE"))
+	if err != nil {
+		return err
+	}
+
+	server, err := hostServer()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "the host's Incus and QEMU versions: %v\n", err)
+	}
+
+	firmware, err := firmwareVersion(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "the host's firmware version, from VIRGA_FIRMWARE_COMMAND: %v\n", err)
+	}
+
+	_, err = io.WriteString(stdout, summary(r, os.Getenv("GITHUB_SHA"), server, firmware))
+
+	return err
+}
+
+// hostServer reads the virga remote's server, which names its own version and its drivers'.
+func hostServer() (*api.Server, error) {
+	conf, err := cliconfig.LoadConfig("")
+	if err != nil {
+		return nil, err
+	}
+
+	remote, err := conf.GetInstanceServer(substrate.Remote)
+	if err != nil {
+		return nil, err
+	}
+
+	server, _, err := remote.GetServer()
+
+	return server, err
+}
+
+// firmwareVersion is what the command in VIRGA_FIRMWARE_COMMAND prints, "" when the variable is unset.
+func firmwareVersion(ctx context.Context) (string, error) {
+	command := os.Getenv("VIRGA_FIRMWARE_COMMAND")
+	if command == "" {
+		return "", nil
+	}
+
+	out, err := exec.CommandContext(ctx, "sh", "-c", command).Output()
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}

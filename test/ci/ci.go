@@ -1,0 +1,104 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/test/pick"
+)
+
+// passedFile is where a channel's build that passed is kept, beside the user's release store.
+func passedFile(channel string) string {
+	return filepath.Join(filepath.Dir(release.DefaultDir()), "passed-"+channel)
+}
+
+// skips tells whether file names version as the build that passed.
+func skips(file, version string) bool {
+	content, err := os.ReadFile(file)
+
+	return err == nil && version != "" && strings.TrimSpace(string(content)) == version
+}
+
+// taken prints what the run takes as the lines $GITHUB_OUTPUT holds, and with skipPassed whether its release has passed.
+func taken(ctx context.Context, s *release.Store, want string, skipPassed bool, w io.Writer) error {
+	r, err := pick.For(ctx, s, want)
+	if err != nil {
+		return err
+	}
+
+	skip := skipPassed && skips(passedFile(r.Channel), r.Release)
+
+	_, err = fmt.Fprintf(w, "channel=%s\nrelease=%s\nolder=%s\nskip=%t\n", r.Channel, r.Release, r.Older, skip)
+
+	return err
+}
+
+// passed deletes the stored releases the run's tests no longer take, then keeps its release as the one that passed on its channel.
+func passed(ctx context.Context, s *release.Store, want string, w io.Writer) error {
+	r, err := pick.For(ctx, s, want)
+	if err != nil {
+		return err
+	}
+
+	stored, err := s.List()
+	if err != nil {
+		return err
+	}
+
+	for _, version := range pick.Prune(stored, r) {
+		err := s.Delete(version)
+		if err != nil {
+			return err
+		}
+
+		_, err = fmt.Fprintf(w, "release %s is deleted from the store\n", version)
+		if err != nil {
+			return err
+		}
+	}
+
+	return os.WriteFile(passedFile(r.Channel), []byte(r.Release+"\n"), 0o644)
+}
+
+// summary is a run in markdown: what it tested, Virga's commit and the host's versions, unknown for one that couldn't be read.
+func summary(r pick.Run, commit string, server *api.Server, firmware string) string {
+	var incusVersion, qemu string
+
+	if server != nil {
+		incusVersion = server.Environment.ServerVersion
+		qemu = qemuVersion(server.Environment)
+	}
+
+	lines := []string{
+		"- Release: " + r.Release,
+		"- Channel: " + r.Channel,
+		"- Older stable release: " + cmp.Or(r.Older, "none"),
+		"- Commit: " + cmp.Or(commit, "unknown"),
+		"- Incus: " + cmp.Or(incusVersion, "unknown"),
+		"- QEMU: " + cmp.Or(qemu, "unknown"),
+		"- Firmware: " + cmp.Or(firmware, "unknown"),
+	}
+
+	return "### System tests\n\n" + strings.Join(lines, "\n") + "\n"
+}
+
+// qemuVersion is QEMU's among the versions of the server's drivers, which it lists as "lxc | qemu" and "7.0.0 | 11.1.3".
+func qemuVersion(e api.ServerEnvironment) string {
+	versions := strings.Split(e.DriverVersion, " | ")
+
+	i := slices.Index(strings.Split(e.Driver, " | "), "qemu")
+	if i < 0 || i >= len(versions) {
+		return ""
+	}
+
+	return versions[i]
+}
