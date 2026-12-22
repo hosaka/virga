@@ -94,8 +94,9 @@ writing, and the Incus server of the virga remote answers.`,
 		&cobra.Command{
 			Use:   "clean",
 			Short: "Delete every environment on the virga remote, on a runner alone",
-			Long: `Delete every environment on the virga remote, whoever holds its lock, and the
-system tests' state directory, virga-system under the temporary directory.
+			Long: `Delete every environment on the virga remote, whoever holds its lock, the system
+tests' state directory, virga-system under the temporary directory, and the images a
+media test left beside the release store.
 
 clean is for a runner, where every environment is one an earlier run left. It refuses
 with exit code 2 unless VIRGA_CI_CLEAN is 1, which the CI action sets for it. Never set
@@ -164,11 +165,11 @@ func check() error {
 	return errors.Join(errs...)
 }
 
-// clean deletes every environment on the virga remote, whoever holds its lock, then the system tests' state directory. It refuses unless VIRGA_CI_CLEAN is true.
+// clean deletes every environment on the virga remote, whoever holds its lock, then the system tests' state directory and leftover images. It refuses unless VIRGA_CI_CLEAN is true.
 func clean(w io.Writer) error {
 	allowed, _ := strconv.ParseBool(os.Getenv("VIRGA_CI_CLEAN"))
 	if !allowed {
-		return fmt.Errorf("%w: clean deletes every environment on the virga remote and the system tests' state directory, and runs only with VIRGA_CI_CLEAN=1, which a CI run sets", errRefused)
+		return fmt.Errorf("%w: clean deletes every environment on the virga remote, the system tests' state directory and their leftover images, and runs only with VIRGA_CI_CLEAN=1, which a CI run sets", errRefused)
 	}
 
 	h, err := substrate.Connect()
@@ -199,6 +200,21 @@ func clean(w io.Writer) error {
 	}
 
 	errs = append(errs, os.RemoveAll(filepath.Join(os.TempDir(), "virga-system")))
+
+	// A media test keeps its image beside the release store, where a killed run leaves it.
+	images, err := filepath.Glob(filepath.Join(filepath.Dir(release.DefaultDir()), "test-media-*"))
+	errs = append(errs, err)
+
+	for _, image := range images {
+		err := os.RemoveAll(image)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		_, _ = fmt.Fprintf(w, "%s is deleted\n", image)
+	}
 
 	return errors.Join(errs...)
 }

@@ -39,8 +39,10 @@ func TestCIClean(t *testing.T) {
 
 	cleaned := filepath.Join(tmp, "virga-system")
 	suiteState := os.Getenv("XDG_STATE_HOME")
+	cache := filepath.Join(tmp, "cache")
+	image := filepath.Join(cache, "virga", "test-media-left")
 
-	for _, dir := range []string{filepath.Join(cleaned, "state"), suiteState} {
+	for _, dir := range []string{filepath.Join(cleaned, "state"), suiteState, image} {
 		err := os.MkdirAll(dir, 0o755)
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +78,7 @@ func TestCIClean(t *testing.T) {
 
 	clean := func(allowed string) (string, error) {
 		cmd := exec.CommandContext(t.Context(), ci, "clean")
-		cmd.Env = append(cmd.Environ(), "TMPDIR="+tmp, "VIRGA_CI_CLEAN="+allowed)
+		cmd.Env = append(cmd.Environ(), "TMPDIR="+tmp, "XDG_CACHE_HOME="+cache, "VIRGA_CI_CLEAN="+allowed)
 
 		out, err := cmd.Output()
 
@@ -96,8 +98,8 @@ func TestCIClean(t *testing.T) {
 	}
 
 	out, err = clean("1")
-	if err != nil || out != "environment "+n+" is deleted\n" {
-		t.Fatalf("test/ci clean = %q, %v, want a line for %s alone", out, err, n)
+	if err != nil || out != "environment "+n+" is deleted\n"+image+" is deleted\n" {
+		t.Fatalf("test/ci clean = %q, %v, want a line for %s and one for %s", out, err, n, image)
 	}
 
 	requireGone(t, n, e.Settings.Pool)
@@ -107,9 +109,11 @@ func TestCIClean(t *testing.T) {
 		t.Fatalf("the project %s, which isn't Virga's, is gone: %v", other, err)
 	}
 
-	_, err = os.Stat(cleaned)
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("%s is still there: %v", cleaned, err)
+	for _, dir := range []string{cleaned, image} {
+		_, err = os.Stat(dir)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is still there: %v", dir, err)
+		}
 	}
 
 	_, err = os.Stat(suiteState)
