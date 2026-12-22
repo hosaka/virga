@@ -6,18 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"path"
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 )
 
 // virtualFallbackPort is the port a virtual node's fallback listener is fixed to at install.
@@ -33,6 +36,7 @@ var (
 	_ module.Module        = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ op.Owner             = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -45,7 +49,7 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners. A node that doesn't answer is recorded with the reason.
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. On a virtual cluster it then reads what the nodes' images providers offer. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -90,11 +94,15 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	wg.Wait()
 
-	if !t.Virtual {
+	if t.Virtual {
+		s.Offers = readOffers(ctx, t, s.Nodes)
+	} else {
 		err = readByReportedPorts(ctx, t, c, s.Nodes)
 		if err != nil {
 			return nil, err
 		}
+
+		keepFallbackAddresses(t, s.Nodes)
 	}
 
 	// A cancelled observation is no model, rather than one where nothing answered.
@@ -146,12 +154,28 @@ func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster
 	return nil
 }
 
-// FallbackUntried reports whether node of a real cluster went unanswered by every route while no node read reports the port of its fallback listener, so its own listener couldn't be tried.
+// keepFallbackAddresses gives each node still unread the address of its fallback listener in t.Earlier, so the route outlasts an observation that leaves the node unread.
+func keepFallbackAddresses(t *module.Target, nodes map[string]Node) {
+	if t.Earlier == nil || !t.Earlier.HasPart(moduleName) {
+		return
+	}
+
+	earlier := From(t.Earlier).Nodes
+
+	for name, n := range nodes {
+		if n.Unread != "" {
+			n.Fallback.Address = earlier[name].Fallback.Address
+			nodes[name] = n
+		}
+	}
+}
+
+// FallbackUntried reports whether node of a real cluster went unanswered by every route while neither its kept address nor a node read gives the port of its fallback listener, so its own listener couldn't be tried.
 func FallbackUntried(c *model.Cluster, node string) bool {
 	s := From(c)
 	n, ok := s.Nodes[node]
 
-	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && len(reportedPorts(s.Nodes)) == 0
+	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == "" && len(reportedPorts(s.Nodes)) == 0
 }
 
 // reportedPorts are the ports of the fallback listeners of the nodes read, in order and none twice.
@@ -210,6 +234,11 @@ func (Module) Checks() []model.NamedCheck {
 		{Name: "incusos.diagnosable", Check: Diagnosable},
 		{Name: "incusos.trusted", Check: Trusted},
 	}
+}
+
+// Operations are reboot and update.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Reboot, Update}
 }
 
 // StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
@@ -305,14 +334,15 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
 
-// endpoint is where node's IncusOS API is reached: by the other members online when it's a member, and by its fallback listener once its port is known.
+// endpoint is where node's IncusOS API is reached: by the other members online or blocked when it's a member, and by its fallback listener once its port is known.
 func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	e := Endpoint{Name: node, Address: c.Nodes[node].Address}
 
 	_, member := c.Members[node]
 	if member {
 		for _, other := range slices.Sorted(maps.Keys(c.Members)) {
-			if other != node && c.Members[other].Status == model.Online {
+			status := c.Members[other].Status
+			if other != node && (status == model.Online || status == model.Blocked) {
 				e.Via = append(e.Via, c.Nodes[other].Address)
 			}
 		}
@@ -377,8 +407,21 @@ type root struct {
 
 // readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason.
 func readNode(ctx context.Context, client *Client) (Node, error) {
+	var r root
+
+	sent := time.Now()
+
+	err := client.Get(ctx, "/1.0", &r)
+	if err != nil {
+		return Node{}, err
+	}
+
+	answered := time.Now()
+	booted := answered.UTC().Add(-time.Duration(r.Environment.Uptime) * time.Second).Truncate(time.Second)
+	// The uptime is read at some moment of the round trip, truncated to the second.
+	spread := int64(math.Ceil(answered.Sub(sent).Seconds())) + 1
+
 	var (
-		r        root
 		update   osapi.SystemUpdate
 		provider osapi.SystemProvider
 		apps     []string
@@ -391,7 +434,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		path string
 		out  any
 	}{
-		{"/1.0", &r},
 		{"/1.0/system/update", &update},
 		{"/1.0/system/provider", &provider},
 		{"/1.0/applications", &apps},
@@ -401,7 +443,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	}
 
 	for _, read := range reads {
-		err := client.Get(ctx, read.path, read.out)
+		err = client.Get(ctx, read.path, read.out)
 		if err != nil {
 			return Node{}, err
 		}
@@ -417,7 +459,10 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		NextRelease: r.Environment.OSVersionNext,
 		Ready:       r.Environment.SystemIsReady,
 		Uptime:      r.Environment.Uptime,
-		Update: Update{
+		Booted:      booted,
+		BootSpread:  spread,
+		Update: Updates{
+			AutoReboot:     update.Config.AutoReboot,
 			Channel:        update.Config.Channel,
 			CheckFrequency: update.Config.CheckFrequency,
 			Status:         update.State.Status,

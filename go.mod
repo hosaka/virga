@@ -1,6 +1,6 @@
 module hosaka.cc/virga
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/kdomanski/iso9660 v0.4.0

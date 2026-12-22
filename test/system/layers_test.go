@@ -119,29 +119,7 @@ func (c *layersTest) create(t *testing.T) {
 	manifest := projectConfig(t, c.name)["user.virga.manifest.clustered."+c.keys["clustered"]]
 	t.Logf("SETTLED: the manifest of clustered is %d bytes", len(manifest))
 
-	c.startProbe(t)
-}
-
-// startProbe starts the probe on node-2 and checks its marker.
-func (c *layersTest) startProbe(t *testing.T) {
-	var upload uploadTimer
-
-	target := runtime.ForEnv(c.env)
-	target.Wrap = upload.wrap
-
-	m, err := module.Observe(t.Context(), target, c.setup.Modules)
-	if err != nil {
-		t.Fatalf("observing the cluster: %v", err)
-	}
-
-	c.probe, err = probe.Start(t.Context(), target, m, "node-2")
-	if err != nil {
-		t.Fatalf("probe.Start on node-2: %v", err)
-	}
-
-	c.probe.Check(t, probe.MarkerIntact)
-
-	t.Logf("SETTLED: the probe's image is %d bytes and took %s to upload", upload.size, upload.took)
+	c.probe = startProbe(t, c.name, "node-2")
 }
 
 func (c *layersTest) unknownLayers(t *testing.T) {
@@ -689,6 +667,32 @@ func appendLine(t *testing.T, path, line string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// startProbe starts a probe on node of environment name, checks its marker and says how long its image took to upload.
+func startProbe(t *testing.T, name, node string) *probe.Probe {
+	t.Helper()
+
+	var upload uploadTimer
+
+	target := runtime.ForEnv(open(t, name))
+	target.Wrap = upload.wrap
+
+	m, err := module.Observe(t.Context(), target, modules())
+	if err != nil {
+		t.Fatalf("observing the cluster: %v", err)
+	}
+
+	p, err := probe.Start(t.Context(), target, m, node)
+	if err != nil {
+		t.Fatalf("probe.Start on %s: %v", node, err)
+	}
+
+	p.Check(t, probe.MarkerIntact)
+
+	t.Logf("SETTLED: the probe's image is %d bytes and took %s to upload", upload.size, upload.took)
+
+	return p
 }
 
 // stableReleases are the second newest and the newest stable release that boot here, or the newest and "" when only one does.

@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -29,8 +31,8 @@ const namesItsCluster = "A record names the cluster its operation is on"
 func (a *app) recordsCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "operation",
-		Short: "List, show, resume, abandon and delete the records of operations",
-		Long: `List, show, resume, abandon and delete the records of operations.
+		Short: "List, show, wait for, resume, abandon and delete the records of operations",
+		Long: `List, show, wait for, resume, abandon and delete the records of operations.
 
 Every run of an operation writes a record in <state>/virga/operations/<id>, <state>
 being $XDG_STATE_HOME or else ~/.local/state: the model observed at its start, the
@@ -38,21 +40,25 @@ arguments of each run, and a log of every gate, step, wait and postcondition wit
 outcome.
 An operation is unfinished from its first step until it is done or abandoned, and a
 cluster has at most one unfinished operation. A record names its cluster, so the
-operation commands take no --cluster and no --env.
+operation commands take no --cluster and no --env. An operation run with --detach
+goes on in the background, and virga operation wait waits for it to end.
 
 Exit codes:
   0  done
-  2  a usage error`,
+  2  a usage error
+  3  virga operation wait's own: the operation was still running when its timeout
+     passed`,
 		Example: `  virga operation list
   virga operation log ` + exampleID + `
+  virga operation wait ` + exampleID + ` --timeout 20m
   virga operation resume ` + exampleID + ` --yes`,
 		Args: cobra.NoArgs,
 		RunE: help,
 	}
 
 	takesNoTarget(group, namesItsCluster)
-	group.AddCommand(a.operationListCommand(), a.operationShowCommand(), a.operationLogCommand(), a.operationResumeCommand(),
-		a.operationAbandonCommand(), a.operationDeleteCommand())
+	group.AddCommand(a.operationListCommand(), a.operationShowCommand(), a.operationLogCommand(), a.operationWaitCommand(),
+		a.operationResumeCommand(), a.operationAbandonCommand(), a.operationDeleteCommand())
 
 	return group
 }
@@ -196,6 +202,89 @@ func outcomeLine(out runtime.Outcome) string {
 	return line + ", " + strings.ReplaceAll(out.Message, "\n", ", ")
 }
 
+func (a *app) operationWaitCommand() *cobra.Command {
+	var timeout time.Duration
+
+	cmd := &cobra.Command{
+		Use:   "wait <id>",
+		Short: "Wait for an operation to end, such as one run with --detach",
+		Long: `Wait for an operation to end: done, abandoned, or unfinished with no process left
+that runs it. It reads the record every second until then, or until --timeout passes.
+An operation held by a process of another host counts as running, since this host
+can't tell whether that process is gone.
+
+A long operation is waited for in pieces that fit a tool's time limit, by running
+wait again for as long as it exits 3.
+
+Exit codes:
+  0  the operation is done
+  1  it ended unfinished or was abandoned, or its record couldn't be read
+  2  refused: a usage error or an id no record has
+  3  the operation was still running when the timeout passed`,
+		Example: `  virga operation wait ` + exampleID + `
+  virga operation wait ` + exampleID + ` --timeout 20m`,
+		Args: cobra.ExactArgs(1),
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			if timeout <= 0 {
+				return usage{fmt.Errorf("--timeout takes a duration above zero, not %s", timeout)}
+			}
+
+			return a.wait(cmd, args[0], timeout)
+		}),
+	}
+
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "how long to wait for the operation to end")
+
+	return cmd
+}
+
+// wait waits within timeout for operation id to end, and says it is done or is the error of how it ended.
+func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
+	records := runtime.OpenRecords("")
+
+	rec, err := records.Wait(cmd.Context(), id, timeout)
+
+	switch {
+	case errors.Is(err, runtime.ErrRunning):
+		return running{fmt.Sprintf("operation %s is still running after %s%s", id, timeout, lastEntry(records, id))}
+	case err != nil:
+		return err
+	case rec.Status == runtime.Abandoned:
+		return fmt.Errorf("operation %s was abandoned", id)
+	case rec.Status == runtime.Unfinished:
+		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, "its process is gone"), runtime.GoOn(id))
+	}
+
+	a.say(operationKind, fmt.Sprintf("operation %s: done", id))
+
+	return nil
+}
+
+// lastEntry is ", at <kind> <name>" of the last line of operation id's log, "" when it has none or can't be read.
+func lastEntry(records *runtime.Records, id string) string {
+	log, err := records.Log(id)
+	if err != nil || len(log) == 0 {
+		return ""
+	}
+
+	last := log[len(log)-1]
+
+	return fmt.Sprintf(", at %s %s", last.Kind, last.Name)
+}
+
+// running is runtime.ErrRunning of an operation in its own words.
+type running struct {
+	text string
+}
+
+func (r running) Error() string {
+	return r.text
+}
+
+func (running) Unwrap() error {
+	return runtime.ErrRunning
+}
+
 func (a *app) operationResumeCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resume <id> [flags]",
@@ -209,11 +298,11 @@ cluster, runs every gate again and prints the plan with what is done and what is
 and a real cluster asks for a confirmation again, or needs --yes.
 
 It takes the operation's own flags, which virga <module> <operation> --help lists,
---dry-run, --yes and --format. It works on the cluster the record names: the
-environment by its name, the real cluster by its remote.
+--dry-run, --yes, --detach and --format. It works on the cluster the record names:
+the environment by its name, the real cluster by its remote.
 
 Exit codes:
-  0  done
+  0  done, or with --detach going on in the background
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed: a usage error, an id no record has, an operation
      that is done or abandoned, one a process is still running, one of another
@@ -226,7 +315,7 @@ Exit codes:
 	}
 
 	// Only for the help: resume parses its flags itself, once it knows the operation's.
-	addRunFlags(cmd.Flags(), new(bool), new(bool))
+	addRunFlags(cmd.Flags(), &runFlags{})
 
 	return cmd
 }
@@ -253,11 +342,11 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: this binary has no operation %s, the record was made with another set of modules", runtime.ErrRefused, rec.Operation)
 	}
 
-	var dryRun, yes bool
+	var run runFlags
 
 	flags := pflag.NewFlagSet(cmd.CommandPath(), pflag.ContinueOnError)
 	addArgFlags(flags, d.Args())
-	addRunFlags(flags, &dryRun, &yes)
+	addRunFlags(flags, &run)
 	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
 	hideTarget(flags)
 
@@ -275,6 +364,11 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return usage{fmt.Errorf("operation %s takes flags after its id, not %s. Its positional arguments can't change", id, flags.Arg(0))}
 	}
 
+	err = run.check()
+	if err != nil {
+		return err
+	}
+
 	intent, err := d.Parse(lastArgs(rec), values(flags, d.Args(), nil))
 	if err != nil {
 		return usage{fmt.Errorf("operation %s, %s: %w", id, rec.Operation, err)}
@@ -285,7 +379,7 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	return a.operate(cmd, r, e, runtime.Request{Name: rec.Operation, Intent: intent, DryRun: dryRun, Yes: yes, Resume: id})
+	return a.operate(cmd, r, e, runtime.Request{Name: rec.Operation, Intent: intent, DryRun: run.dryRun, Yes: run.yes, Resume: id}, run.detach)
 }
 
 // lastArgs are the arguments of the record's last run, nil when it has none.

@@ -1,0 +1,105 @@
+package incusos_test
+
+import (
+	"maps"
+	"slices"
+	"testing"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
+)
+
+// hookedRolled are the entries of one member's reboot with the moments of hooked a.
+func hookedRolled(member string) []string {
+	return []string{
+		"step a before reboot " + member,
+		"wait every member but " + member + " is online",
+		"step evacuate " + member,
+		"step reboot " + member,
+		"wait " + member + " is ready and back in the cluster",
+		"step a after reboot " + member,
+		"step restore " + member,
+	}
+}
+
+func TestUpdateHooks(t *testing.T) {
+	a := hooked.Module{Label: "a", Log: &hooked.Log{}}
+	p := updatePlan(updatable(t), incusos.UpdateArgs{}, nil, a)
+
+	requireNames(t, "entries", entryKinds(p), slices.Concat([]string{
+		"step a before check node-1", "step check node-1", "wait node-1 staged B",
+		"step a before check node-2", "step check node-2", "wait node-2 staged B",
+		"step a before check node-3", "step check node-3", "wait node-3 staged B",
+		"wait every member is online",
+		"step a before first reboot",
+	}, hookedRolled("node-2"), hookedRolled("node-3"), hookedRolled("node-1")))
+	requireHolds(t, "Validate", p.Validate())
+
+	p = updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil, a)
+	requireNames(t, "moments with --stage-only", stepsNamed(p, "a "), []string{"a before check node-1", "a before check node-2", "a before check node-3"})
+}
+
+func TestRebootHooks(t *testing.T) {
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "a", Log: &hooked.Log{}}})
+	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, recorded(t, "clustered.json"))
+
+	requireNames(t, "entries", entryKinds(p), hookedRolled("node-2"))
+}
+
+// leaderFirst puts the member with the role database-leader before each other.
+func leaderFirst(c *model.Cluster) []plan.Before {
+	var leader string
+
+	for name, m := range c.Members {
+		if slices.Contains(m.Roles, "database-leader") {
+			leader = name
+		}
+	}
+
+	var before []plan.Before
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if name != leader {
+			before = append(before, plan.Before{First: leader, Then: name, Why: "a reboots the leader first"})
+		}
+	}
+
+	return before
+}
+
+func TestOrderConstraintIsHonoured(t *testing.T) {
+	c := updatable(t)
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, hooked.Module{Label: "a", Log: &hooked.Log{}, Order: leaderFirst})
+
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-1", "reboot node-2", "reboot node-3"})
+	requireGatesHold(t, p, c)
+}
+
+// says is an Order of one constraint.
+func says(first, then, why string) func(*model.Cluster) []plan.Before {
+	return func(*model.Cluster) []plan.Before { return []plan.Before{{First: first, Then: then, Why: why}} }
+}
+
+func TestContradictingOrdersFailAGate(t *testing.T) {
+	c := updatable(t)
+	p := updatePlan(c, incusos.UpdateArgs{}, nil,
+		hooked.Module{Label: "a", Log: &hooked.Log{}, Order: says("node-1", "node-2", "a")},
+		hooked.Module{Label: "b", Log: &hooked.Log{}, Order: says("node-2", "node-1", "b")},
+	)
+
+	requireFails(t, gateOf(t, p, "the order among members holds")(c), "the order among members can't hold: node-1 before node-2 (a), node-2 before node-1 (b)")
+	requireHolds(t, "Validate", p.Validate())
+}
+
+func TestTakesPart(t *testing.T) {
+	for _, d := range []op.Definition{incusos.Update, incusos.Reboot} {
+		if !d.TakesPart(hooked.Module{}) || !d.TakesPart(cluster.Module{}) || d.TakesPart(incusos.Module{}) {
+			t.Fatalf("%s takes part: hooked %t, cluster %t, incusos %t, want hooked and cluster", d.Name(), d.TakesPart(hooked.Module{}), d.TakesPart(cluster.Module{}), d.TakesPart(incusos.Module{}))
+		}
+	}
+}

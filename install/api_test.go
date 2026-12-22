@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -25,8 +26,14 @@ type fakeNode struct {
 	mu       sync.Mutex
 	routes   map[string]any
 	status   int
-	puts     [][]byte
+	puts     []request
 	peerCert []byte
+}
+
+// request is a PUT the node got.
+type request struct {
+	path string
+	body []byte
 }
 
 func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +54,7 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut {
 		var b bytes.Buffer
 		_, _ = b.ReadFrom(r.Body)
-		f.puts = append(f.puts, b.Bytes())
+		f.puts = append(f.puts, request{path: r.URL.Path, body: b.Bytes()})
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200, "metadata": map[string]any{}})
 
 		return
@@ -63,7 +70,7 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status": "Success", "status_code": 200, "metadata": metadata})
 }
 
-func (f *fakeNode) put() [][]byte {
+func (f *fakeNode) put() []request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -242,9 +249,9 @@ func TestFixFallbackPort(t *testing.T) {
 
 	var sent osapi.SystemFallbackListener
 
-	err = json.Unmarshal(puts[0], &sent)
+	err = json.Unmarshal(puts[0].body, &sent)
 	if err != nil {
-		t.Fatalf("PUT body %s: %v", puts[0], err)
+		t.Fatalf("PUT body %s: %v", puts[0].body, err)
 	}
 
 	want := osapi.SystemFallbackListenerConfig{ListenAddress: ":8445", Persistent: false, TrustedClientCertificates: []string{"PEM"}}
@@ -260,6 +267,38 @@ func TestFixFallbackPort(t *testing.T) {
 	err = a.fixFallbackPort(context.Background(), ":8445")
 	if err != nil || len(node.put()) != 1 {
 		t.Fatalf("fixFallbackPort with the port set: %v, %d PUTs", err, len(node.put()))
+	}
+}
+
+func TestOfferPutsTheProviderAndTheChannel(t *testing.T) {
+	node := &fakeNode{routes: map[string]any{
+		"/os/1.0/system/provider": osapi.SystemProvider{Config: osapi.SystemProviderConfig{Name: "images", Config: map[string]string{"server_url": "http://old/os"}}},
+		"/os/1.0/system/update":   osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{AutoReboot: false, Channel: "virga-pinned", CheckFrequency: "never"}},
+	}}
+	a, _ := testAPI(t, node)
+
+	err := a.offer(context.Background(), "http://10.0.0.1:4000/os", "stable")
+	if err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+
+	puts := node.put()
+	if len(puts) != 2 || puts[0].path != "/os/1.0/system/provider" || puts[1].path != "/os/1.0/system/update" {
+		t.Fatalf("PUTs %v, want the provider's and the update's", puts)
+	}
+
+	var provider osapi.SystemProvider
+
+	err = json.Unmarshal(puts[0].body, &provider)
+	if err != nil || provider.Config.Name != "images" || !maps.Equal(provider.Config.Config, map[string]string{"server_url": "http://10.0.0.1:4000/os"}) {
+		t.Fatalf("PUT provider %s: %v", puts[0].body, err)
+	}
+
+	var update osapi.SystemUpdate
+
+	err = json.Unmarshal(puts[1].body, &update)
+	if err != nil || update.Config.Channel != "stable" || update.Config.CheckFrequency != "never" || update.Config.AutoReboot {
+		t.Fatalf("PUT update %s: %v", puts[1].body, err)
 	}
 }
 

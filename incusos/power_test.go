@@ -104,3 +104,24 @@ func TestBootsAnother(t *testing.T) {
 		t.Fatalf("BootsAnother of a node not in the model = %q, %v, want false", next, ok)
 	}
 }
+
+func TestStaged(t *testing.T) {
+	cases := []struct {
+		release, next, unread string
+		want                  string
+	}{
+		{"A", "", "", "A"},
+		{"A", "B", "", "B"},
+		{"A", "B", "connection refused", ""},
+	}
+
+	for _, tc := range cases {
+		c := installed()
+		incusos.From(c).Nodes["node-1"] = incusos.Node{Release: tc.release, NextRelease: tc.next, Unread: tc.unread}
+
+		got := incusos.Staged(c, "node-1")
+		if got != tc.want {
+			t.Fatalf("Staged of %+v = %q, want %q", tc, got, tc.want)
+		}
+	}
+}

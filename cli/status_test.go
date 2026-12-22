@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,6 +46,39 @@ func cells(table string) [][]string {
 	return rows
 }
 
+// withoutBooted is the status document data, decoded as decoded does, with no node's booted.
+func withoutBooted(t *testing.T, data []byte) any {
+	t.Helper()
+
+	doc := decoded(t, data)
+	nodes := doc
+
+	for _, key := range []string{"model", "incusos", "nodes"} {
+		m, ok := nodes.(map[string]any)
+		if !ok {
+			t.Fatalf("the document %s has no %s", data, key)
+		}
+
+		nodes = m[key]
+	}
+
+	all, ok := nodes.(map[string]any)
+	if !ok {
+		t.Fatalf("the document %s has the nodes %v", data, nodes)
+	}
+
+	for name, n := range all {
+		node, ok := n.(map[string]any)
+		if !ok {
+			t.Fatalf("the document %s has node %s as %v", data, name, n)
+		}
+
+		delete(node, "booted")
+	}
+
+	return doc
+}
+
 // document is the JSON document status prints, decoded.
 type document struct {
 	Model struct {
@@ -53,7 +87,8 @@ type document struct {
 		} `json:"core"`
 		Incusos struct {
 			Nodes map[string]struct {
-				Ready bool `json:"ready"`
+				Ready      bool    `json:"ready"`
+				BootSpread float64 `json:"boot_spread"`
 			} `json:"nodes"`
 		} `json:"incusos"`
 	} `json:"model"`
@@ -120,6 +155,11 @@ func TestStatusFormats(t *testing.T) {
 		t.Fatalf("status --format json is %s, %v, want three members and node-1 ready", jsonOut, err)
 	}
 
+	spread := doc.Model.Incusos.Nodes["node-1"].BootSpread
+	if spread < 2 || spread > 5 || spread != math.Trunc(spread) {
+		t.Fatalf("status --format json gives node-1 a boot_spread of %v, want whole seconds, 2 or a few more", spread)
+	}
+
 	if !slices.ContainsFunc(doc.Checks, func(c map[string]any) bool {
 		return reflect.DeepEqual(c, map[string]any{"name": "incusos.ready", "holds": true})
 	}) {
@@ -142,7 +182,8 @@ func TestStatusFormats(t *testing.T) {
 	}
 
 	again, err := json.Marshal(fromYAML)
-	if err != nil || !reflect.DeepEqual(decoded(t, again), decoded(t, []byte(jsonOut))) {
+	// The two formats come from two observations, a second apart at most, and booted is each read's time less the uptime.
+	if err != nil || !reflect.DeepEqual(withoutBooted(t, again), withoutBooted(t, []byte(jsonOut))) {
 		t.Fatalf("status --format yaml decodes to %s, %v, want the JSON document\n%s", again, err, jsonOut)
 	}
 }

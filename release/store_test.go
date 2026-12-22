@@ -21,6 +21,7 @@ import (
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/release"
 )
 
@@ -65,7 +66,7 @@ func (u *fakeUpstream) set(t *testing.T, idx images.Index, files map[string][]by
 		}
 	}
 
-	signed := signedIndex(t, idx)
+	signed := fake.SignedIndex(t, idx)
 
 	u.mu.Lock()
 	defer u.mu.Unlock()

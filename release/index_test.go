@@ -2,39 +2,16 @@ package release_test
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/release"
 )
-
-// signedIndex frames an index the way upstream's index.sjson is framed, with a dummy signature.
-func signedIndex(t *testing.T, idx images.Index) []byte {
-	t.Helper()
-
-	data, err := json.Marshal(idx)
-	if err != nil {
-		t.Fatalf("marshal index: %v", err)
-	}
-
-	var b bytes.Buffer
-	b.WriteString("MIME-Version: 1.0\n")
-	b.WriteString(`Content-Type: multipart/signed; protocol="application/x-pkcs7-signature"; micalg="sha-256"; boundary="----B"` + "\n\n")
-	b.WriteString("This is an S/MIME signed message\n\n")
-	b.WriteString("------B\n")
-	b.WriteString("Content-Type: text/plain\r\n\r\n")
-	b.Write(data)
-	b.WriteString("\n------B\n")
-	b.WriteString(`Content-Type: application/x-pkcs7-signature; name="smime.p7s"` + "\n")
-	b.WriteString("Content-Transfer-Encoding: base64\n\n")
-	b.WriteString("AAAA\n")
-	b.WriteString("------B--\n")
-
-	return b.Bytes()
-}
 
 // update is an index entry whose files are x86_64 applications unless typed otherwise.
 func update(version string, channels []string, files ...images.UpdateFile) images.UpdateFull {
@@ -64,7 +41,7 @@ func threeReleases() images.Index {
 }
 
 func TestParseIndex(t *testing.T) {
-	signed := signedIndex(t, threeReleases())
+	signed := fake.SignedIndex(t, threeReleases())
 
 	idx, err := release.ParseIndex(signed)
 	if err != nil {
@@ -104,5 +81,41 @@ func TestParseIndexRejectsPlainJSON(t *testing.T) {
 	_, err := release.ParseIndex([]byte(`{"format":"1.0","updates":[]}`))
 	if err == nil {
 		t.Fatalf("ParseIndex accepted plain JSON")
+	}
+}
+
+func TestNewest(t *testing.T) {
+	idx := &release.Index{Index: threeReleases()}
+
+	version, ok := idx.Newest(release.StableChannel)
+	if !ok || version != "200" {
+		t.Fatalf("Newest(stable) = %q, %v, want 200", version, ok)
+	}
+
+	version, ok = idx.Newest("virga-pinned")
+	if ok || version != "" {
+		t.Fatalf("Newest(virga-pinned) = %q, %v, want none", version, ok)
+	}
+}
+
+func TestReadIndex(t *testing.T) {
+	u := upstream(t, threeReleases(), incusFiles())
+
+	idx, err := release.ReadIndex(context.Background(), nil, u.URL)
+	if err != nil {
+		t.Fatalf("ReadIndex: %v", err)
+	}
+
+	u.mu.Lock()
+	served := u.index
+	u.mu.Unlock()
+
+	if !bytes.Equal(idx.Signed, served) || !slices.Equal(idx.Stable(), []string{"200", "100"}) {
+		t.Fatalf("ReadIndex gave stable %v and %d bytes, want 200 and 100 and the %d bytes served", idx.Stable(), len(idx.Signed), len(served))
+	}
+
+	_, err = release.ReadIndex(context.Background(), nil, u.URL+"/nowhere")
+	if err == nil || !strings.Contains(err.Error(), u.URL+"/nowhere/index.sjson") {
+		t.Fatalf("ReadIndex of a 404 = %v, want an error that names the URL", err)
 	}
 }

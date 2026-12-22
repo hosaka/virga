@@ -13,15 +13,15 @@ func TestWriteAndRead(t *testing.T) {
 	var out bytes.Buffer
 
 	code := run([]string{"write", path, "abc"}, &out)
-	if code != 0 {
-		t.Fatalf("run(write) = %d with %q, want 0", code, out.String())
+	if code != 0 || out.String() != trailer {
+		t.Fatalf("run(write) = %d with %q, want 0 with %q", code, out.String(), trailer)
 	}
 
 	out.Reset()
 
 	code = run([]string{"read", path}, &out)
-	if code != 0 || out.String() != "abc" {
-		t.Fatalf("run(read) = %d with %q, want 0 with \"abc\"", code, out.String())
+	if code != 0 || out.String() != "abc"+trailer {
+		t.Fatalf("run(read) = %d with %q, want 0 with %q", code, out.String(), "abc"+trailer)
 	}
 }
 

@@ -40,7 +40,7 @@ func member(name string, node *fake.Node, status, message string, roles ...strin
 	return m
 }
 
-// threeMembers is three fakes that answer as the members of one cluster, node-3 offline, with the instance default/web, the pool data and the certificates of the client virga and of each member.
+// threeMembers is three fakes that answer as the members of one cluster, node-3 offline, with the instance default/web and its host path, the pool data and the certificates of the client virga and of each member.
 func threeMembers(t *testing.T) []*fake.Node {
 	t.Helper()
 
@@ -58,6 +58,9 @@ func threeMembers(t *testing.T) []*fake.Node {
 		Location:       "node-1",
 		Status:         "Running",
 		ExpandedConfig: map[string]string{"cluster.evacuate": "migrate", "boot.stop.priority": "10"},
+		ExpandedDevices: map[string]map[string]string{
+			"share": {"type": "disk", "path": "/srv", "source": "/srv/share"},
+		},
 	}}
 
 	certificates := []api.Certificate{
@@ -161,7 +164,7 @@ func TestObserveCluster(t *testing.T) {
 		}
 	}
 
-	want := []cluster.Instance{{Project: "default", Name: "web", Type: "container", Member: "node-1", Status: "Running", Evacuate: "migrate", StopPriority: "10"}}
+	want := []cluster.Instance{{Project: "default", Name: "web", Type: "container", Member: "node-1", Status: "Running", Evacuate: "migrate", StopPriority: "10", FixedBy: []string{"share"}}}
 	if !reflect.DeepEqual(s.Instances, want) || s.Unread != "" {
 		t.Fatalf("the instances are %+v, unread %q, want %+v", s.Instances, s.Unread, want)
 	}

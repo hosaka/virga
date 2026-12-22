@@ -35,9 +35,14 @@ func run(args []string, stdout io.Writer) int {
 	}
 }
 
-// done is the exit code of a mode that ended with err, which it prints.
+// trailer ends the output of a mode that ended without an error, so an output cut short shows.
+const trailer = "\nprobe: ok\n"
+
+// done is the exit code of a mode that ended with err. It prints err, or trailer when there is none.
 func done(stdout io.Writer, err error) int {
 	if err == nil {
+		_, _ = io.WriteString(stdout, trailer)
+
 		return 0
 	}
 

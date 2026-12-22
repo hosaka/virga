@@ -69,19 +69,7 @@ func DefaultDir() string {
 
 // Fetch reads upstream's current index and stores nothing.
 func (s *Store) Fetch(ctx context.Context) (*Index, error) {
-	body, err := s.get(ctx, s.Upstream+"/"+indexFile)
-	if err != nil {
-		return nil, err
-	}
-
-	defer body.Close()
-
-	data, err := io.ReadAll(io.LimitReader(body, maxIndexSize))
-	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", s.Upstream, indexFile, err)
-	}
-
-	return ParseIndex(data)
+	return ReadIndex(ctx, s.Client, s.Upstream)
 }
 
 // Resolve names the release to use: want when the store or upstream has it, the newest stable when want is empty.
@@ -344,7 +332,7 @@ func (s *Store) download(ctx context.Context, version string, f images.UpdateFil
 		return err
 	}
 
-	body, err := s.get(ctx, s.Upstream+"/"+version+"/"+f.Filename)
+	body, err := get(ctx, s.Client, s.Upstream+"/"+version+"/"+f.Filename)
 	if err != nil {
 		return fmt.Errorf("%s: %w", f.Filename, err)
 	}
@@ -368,13 +356,13 @@ func (s *Store) download(ctx context.Context, version string, f images.UpdateFil
 	return nil
 }
 
-func (s *Store) get(ctx context.Context, url string) (io.ReadCloser, error) {
+// get is the body of a 200 answer to a GET of url through client, http.DefaultClient when nil.
+func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	client := s.Client
 	if client == nil {
 		client = http.DefaultClient
 	}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -23,6 +24,9 @@ import (
 
 // marker is where the probe's marker is in its container.
 const marker = "/data/marker"
+
+// execDeadline bounds an exec, its connection, its operation's wait and its output. Tests shorten it.
+var execDeadline = 30 * time.Second
 
 // Probe is a container on a member with a volume that holds a marker.
 type Probe struct {
@@ -241,17 +245,37 @@ func (p *Probe) create(ctx context.Context, member incus.InstanceServer, fingerp
 	return nil
 }
 
-// exec runs the probe's executable with args in its container through its member's own Incus, and returns what it printed.
+// exec runs the probe's executable with args in its container through its member's own Incus within execDeadline, and returns what it printed before trailer.
 func (p *Probe) exec(ctx context.Context, args ...string) (string, error) {
+	command := append([]string{"/sbin/init"}, args...)
+
+	bounded, cancel := context.WithTimeout(ctx, execDeadline)
+	defer cancel()
+
+	out, err := p.output(bounded, command)
+
+	switch {
+	case err == nil:
+		return out, nil
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	case errors.Is(bounded.Err(), context.DeadlineExceeded):
+		return "", fmt.Errorf("exec %s on %s: no answer within %s", strings.Join(command, " "), p.Node, execDeadline)
+	default:
+		return "", fmt.Errorf("exec %s on %s: %w", strings.Join(command, " "), p.Node, err)
+	}
+}
+
+// output runs command in the probe's container within ctx and returns its whole output.
+func (p *Probe) output(ctx context.Context, command []string) (string, error) {
 	srv, err := p.target.Incus(ctx, p.url)
 	if err != nil {
-		return "", fmt.Errorf("the Incus of %s at %s: %w", p.Node, p.url, err)
+		return "", fmt.Errorf("the Incus at %s: %w", p.url, err)
 	}
 
 	var stdout, stderr bytes.Buffer
 
 	done := make(chan bool)
-	command := append([]string{"/sbin/init"}, args...)
 
 	op, err := srv.ExecInstance(p.Instance, api.InstanceExecPost{Command: command, WaitForWS: true}, &incus.InstanceExecArgs{
 		Stdout:   &stdout,
@@ -263,7 +287,7 @@ func (p *Probe) exec(ctx context.Context, args ...string) (string, error) {
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("exec %s: %w", strings.Join(command, " "), err)
+		return "", err
 	}
 
 	select {
@@ -274,12 +298,22 @@ func (p *Probe) exec(ctx context.Context, args ...string) (string, error) {
 
 	code, ok := op.Get().Metadata["return"].(float64)
 	if !ok {
-		return "", fmt.Errorf("exec %s: no exit code", strings.Join(command, " "))
+		return "", errors.New("no exit code")
 	}
 
 	if code != 0 {
-		return "", fmt.Errorf("%s exited with %d: %s", strings.Join(command, " "), int(code), strings.TrimSpace(stdout.String()+stderr.String()))
+		return "", fmt.Errorf("exited with %d: %s", int(code), strings.TrimSpace(stdout.String()+stderr.String()))
 	}
 
-	return stdout.String(), nil
+	return whole(stdout.String())
+}
+
+// whole is stdout without trailer, or an error when the output lacks it and so was cut short.
+func whole(stdout string) (string, error) {
+	text, ok := strings.CutSuffix(stdout, trailer)
+	if !ok {
+		return "", fmt.Errorf("its output was cut short after %d bytes, before %q", len(stdout), strings.TrimSpace(trailer))
+	}
+
+	return text, nil
 }

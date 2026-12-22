@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -393,5 +394,131 @@ func TestAbandonAndDelete(t *testing.T) {
 	_, err = records.Get(id)
 	if !errors.Is(err, runtime.ErrNoRecord) {
 		t.Fatalf("after Delete() Get() = %v, want ErrNoRecord", err)
+	}
+}
+
+// blocked starts an operation on lab whose step waits until release is closed, and is its run once the step began, and where Operate's error comes.
+func blocked(t *testing.T, release <-chan struct{}) (*runtime.Run, <-chan error) {
+	t.Helper()
+
+	r, _ := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+	began := make(chan struct{})
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.Step(plan.Step{Name: "wait", Do: func(ctx context.Context, _ *plan.Action) error {
+				close(began)
+
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}})
+		})})
+	}()
+
+	select {
+	case <-began:
+	case err := <-ended:
+		t.Fatalf("Operate() = %v before its step began", err)
+	}
+
+	return r, ended
+}
+
+func TestWaitReturnsWhenTheRecordEnds(t *testing.T) {
+	runtime.SetWaitInterval(t, 10*time.Millisecond)
+
+	release := make(chan struct{})
+	r, ended := blocked(t, release)
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+
+	rec, err := r.Records().Wait(t.Context(), r.ID, time.Minute)
+	if err != nil || rec.Status != runtime.Done {
+		t.Fatalf("Wait() = %+v, %v, want it done", rec, err)
+	}
+
+	err = <-ended
+	if err != nil {
+		t.Fatalf("Operate() = %v, want nil", err)
+	}
+}
+
+func TestWaitTimesOut(t *testing.T) {
+	runtime.SetWaitInterval(t, 10*time.Millisecond)
+
+	release := make(chan struct{})
+	r, ended := blocked(t, release)
+
+	defer func() {
+		close(release)
+
+		err := <-ended
+		if err != nil {
+			t.Errorf("Operate() = %v, want nil", err)
+		}
+	}()
+
+	holder, err := runtime.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatalf("HolderOf: %v", err)
+	}
+
+	rec, err := r.Records().Wait(t.Context(), r.ID, 50*time.Millisecond)
+	if !errors.Is(err, runtime.ErrRunning) || rec.Status != runtime.Unfinished || rec.Holder != holder {
+		t.Fatalf("Wait() = %+v, %v, want ErrRunning and the record held by this process", rec, err)
+	}
+}
+
+func TestWaitOnAFailedOperation(t *testing.T) {
+	state := t.TempDir()
+	f := &flaky{w: newWorld()}
+	id := unfinished(t, state, f.w, f.build)
+	begin := time.Now()
+
+	rec, err := runtime.OpenRecords(state).Wait(t.Context(), id, time.Minute)
+	if err != nil || rec.Status != runtime.Unfinished || !strings.Contains(rec.Failure, "boom") || time.Since(begin) > time.Second {
+		t.Fatalf("Wait() = %+v, %v after %s, want it unfinished with the failure boom at once", rec, err, time.Since(begin))
+	}
+}
+
+func TestWaitOnAnOperationWhoseProcessIsGone(t *testing.T) {
+	state := t.TempDir()
+	id := "20261219-101530-1a2b3c4d"
+	dir := writeRecord(t, state, runtime.Record{ID: id, Operation: "test.op", Cluster: "env:lab:1", Status: runtime.Unfinished})
+
+	exited := exec.Command("true")
+
+	err := exited.Start()
+	if err != nil {
+		t.Fatalf("starting true: %v", err)
+	}
+
+	holder, err := runtime.HolderOf(exited.Process.Pid)
+	if err != nil {
+		t.Fatalf("HolderOf: %v", err)
+	}
+
+	err = exited.Wait()
+	if err != nil {
+		t.Fatalf("running true: %v", err)
+	}
+
+	editRecord(t, dir, func(rec *runtime.Record) { rec.Holder = holder })
+	begin := time.Now()
+
+	rec, err := runtime.OpenRecords(state).Wait(t.Context(), id, time.Minute)
+	if err != nil || rec.Status != runtime.Unfinished || rec.Holder != holder || time.Since(begin) > time.Second {
+		t.Fatalf("Wait() = %+v, %v after %s, want it unfinished with the gone process at once", rec, err, time.Since(begin))
+	}
+}
+
+func TestWaitNoRecord(t *testing.T) {
+	_, err := runtime.OpenRecords(t.TempDir()).Wait(t.Context(), "20261219-101530-00000000", time.Minute)
+	if !errors.Is(err, runtime.ErrNoRecord) {
+		t.Fatalf("Wait() = %v, want ErrNoRecord", err)
 	}
 }

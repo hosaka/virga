@@ -187,7 +187,7 @@ func stuck(e *env.Env, err error) error {
 	return err
 }
 
-// powerOn waits within deadline until the gates of the power-on of the module that implements op.Power hold, then runs it.
+// powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them within deadline.
 func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) error {
 	p, ok := op.PowerOf(r.modules)
 	if !ok {
@@ -199,10 +199,17 @@ func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) e
 		return err
 	}
 
-	err = r.Wait(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: gatesHold(r.modules, q.Intent), Deadline: deadline})
+	return stuck(e, r.operateOnceGatesHold(ctx, q, deadline))
+}
+
+// operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q planned from the model they held on.
+func (r *Run) operateOnceGatesHold(ctx context.Context, q Request, deadline time.Duration) error {
+	c, err := r.held(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: gatesHold(r.modules, q.Intent), Deadline: deadline})
 	if err != nil {
-		return stuck(e, err)
+		return err
 	}
+
+	q.Observed = c
 
 	return r.Operate(ctx, q)
 }

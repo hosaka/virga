@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -155,6 +156,41 @@ func TestGatesHold(t *testing.T) {
 	err := runtime.GatesHold(nil, gated)(model.New())
 	if err == nil || err.Error() != "gate b: no list" {
 		t.Errorf("GatesHold(a holds, b fails with no list) = %v, want gate b: no list", err)
+	}
+}
+
+// flickerModule is the world's part, which has listed on its odd observations only.
+type flickerModule struct {
+	worldModule
+}
+
+func (m flickerModule) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+	m.w.mu.Lock()
+	defer m.w.mu.Unlock()
+
+	m.w.observations++
+
+	return map[string]bool{"listed": m.w.observations%2 == 1}, nil
+}
+
+func TestPowerOnPlansFromTheModelItsGatesHeldOn(t *testing.T) {
+	var ran atomic.Int32
+
+	gated := intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("the list was read", is("listed"))
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+			ran.Add(1)
+
+			return nil
+		}})
+	})
+
+	r, _ := start(t, runtime.Options{Target: lab(), Modules: []module.Module{flickerModule{worldModule{w: newWorld()}}}})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	err := r.OperateOnceGatesHold(t.Context(), runtime.Request{Name: "test.op", Intent: gated}, time.Second)
+	if err != nil || ran.Load() != 1 {
+		t.Errorf("OperateOnceGatesHold(a list read on every other observation) = %v after %d runs of the step, want nil after 1", err, ran.Load())
 	}
 }
 

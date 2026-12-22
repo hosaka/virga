@@ -1,6 +1,7 @@
 package incusos
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -11,6 +12,11 @@ import (
 // PowerOff asks node's IncusOS to power the machine off, POST /1.0/system/:poweroff.
 func PowerOff(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
 	return post(ctx, a, c, node, "/1.0/system/:poweroff")
+}
+
+// RebootNode asks node's IncusOS to reboot the machine, POST /1.0/system/:reboot.
+func RebootNode(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
+	return post(ctx, a, c, node, "/1.0/system/:reboot")
 }
 
 // RestartIncus asks node's IncusOS to restart its Incus, POST /1.0/applications/incus/:restart.
@@ -36,6 +42,16 @@ func BootsAnother(c *model.Cluster, node string) (next string, ok bool) {
 	}
 
 	return n.NextRelease, true
+}
+
+// Staged is the release node boots next: the one it staged, else the one it runs. "" when it wasn't read.
+func Staged(c *model.Cluster, node string) string {
+	n, err := readOf(c, node)
+	if err != nil {
+		return ""
+	}
+
+	return cmp.Or(n.NextRelease, n.Release)
 }
 
 // post sends node a POST of path without a body.

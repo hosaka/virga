@@ -19,3 +19,8 @@ func SnapshotTable(states []runtime.LayerState, letters string) ([]string, [][]s
 
 	return header, rows, nil
 }
+
+// WaitForChildren waits until every process --detach started has ended.
+func WaitForChildren() {
+	children.Wait()
+}

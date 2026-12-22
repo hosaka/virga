@@ -15,7 +15,16 @@ type State struct {
 	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
 	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
 	Nodes   map[string]Node `json:"nodes"`
+	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel
 	Kept    Kept            `json:"kept"`
+}
+
+// Offer is the newest release an images provider has on a channel.
+type Offer struct {
+	ServerURL string `json:"server_url"`
+	Channel   string `json:"channel"`
+	Release   string `json:"release"`          // "" when no release carries the channel
+	Unread    string `json:"unread,omitempty"` // why the index couldn't be read
 }
 
 // Kept is what the module keeps: the pools Virga created, by node and drive.
@@ -37,8 +46,10 @@ type Node struct {
 	Release      string                 `json:"release"`
 	NextRelease  string                 `json:"next_release"`
 	Ready        bool                   `json:"ready"`
-	Uptime       int64                  `json:"uptime"` // seconds
-	Update       Update                 `json:"update"`
+	Uptime       int64                  `json:"uptime"`      // seconds
+	Booted       time.Time              `json:"booted"`      // when it booted at the latest: the answer's time less its uptime, to the second, UTC
+	BootSpread   int64                  `json:"boot_spread"` // seconds it may have booted earlier: the read's round trip, up to the second, and the second its uptime is truncated to
+	Update       Updates                `json:"update"`
 	Provider     Provider               `json:"provider"`
 	Applications map[string]Application `json:"applications"`
 	Drives       []Drive                `json:"drives"`
@@ -47,8 +58,9 @@ type Node struct {
 	Fallback     Fallback               `json:"fallback"`
 }
 
-// Update is the node's update policy and the state of its last check.
-type Update struct {
+// Updates is the node's update policy and the state of its last check.
+type Updates struct {
+	AutoReboot     bool      `json:"auto_reboot"` // IncusOS reboots by itself once it has staged an update
 	Channel        string    `json:"channel"`
 	CheckFrequency string    `json:"check_frequency"`
 	Status         string    `json:"status"`
