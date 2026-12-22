@@ -28,6 +28,8 @@ runs:
 
     - name: Delete what an earlier run left
       shell: bash
+      env:
+        VIRGA_CI_CLEAN: "1"
       run: go run ./test/ci clean
 
     - name: Decide what the run takes
