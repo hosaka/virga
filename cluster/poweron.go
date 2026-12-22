@@ -212,7 +212,7 @@ func everyMemberAnswers(c *model.Cluster) error {
 	}
 
 	s := From(c)
-	if s.Unread != "" {
+	if s.PoolsUnread != "" {
 		return errors.New("the cluster's pools weren't read")
 	}
 
@@ -339,7 +339,7 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 
 			var wg sync.WaitGroup
 			for n, e := range picked {
-				wg.Go(func() { errs[n] = startApp(ctx, srv.UseProject(e.Project), e) })
+				wg.Go(func() { errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
 			}
 
 			wg.Wait()
@@ -371,7 +371,7 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 
 		switch {
 		case api.StatusErrorCheck(err, http.StatusNotFound):
-			a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
+			leftGone(a, e)
 
 			continue
 		case err != nil:
@@ -393,8 +393,8 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
-func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
+func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
 	var said error
@@ -410,6 +410,10 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 			return err
 		case runs(srv, e.Name):
 			return nil
+		case gone(srv, e.Name):
+			leftGone(a, e)
+
+			return nil
 		case time.Until(end) < startRetry:
 			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
@@ -420,6 +424,11 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 		case <-time.After(startRetry):
 		}
 	}
+}
+
+// leftGone says that a start step leaves e's app alone, which Incus no longer has.
+func leftGone(a *plan.Action, e StoppedApp) {
+	a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
 }
 
 // runs reports whether srv reads instance name as Running.

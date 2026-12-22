@@ -1,7 +1,9 @@
 package op_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -189,6 +191,37 @@ func TestCommandSpec(t *testing.T) {
 
 	if test.Command() != "" {
 		t.Errorf("Command() of a spec with a Plan = %q, want none", test.Command())
+	}
+}
+
+func TestObserve(t *testing.T) {
+	var (
+		gotTarget  *module.Target
+		gotCluster *model.Cluster
+	)
+
+	boom := errors.New("boom")
+	observe := func(_ context.Context, target *module.Target, c *model.Cluster) error {
+		gotTarget, gotCluster = target, c
+
+		return boom
+	}
+
+	for _, s := range []op.Spec[args]{
+		{Name: "planned", Plan: planNothing[args], Observe: observe},
+		{Name: "commanded", Command: "./commanded.sh", Observe: observe},
+	} {
+		target, c := &module.Target{}, model.New()
+
+		err := op.New(s).With(args{}).Observe(t.Context(), target, c)
+		if !errors.Is(err, boom) || gotTarget != target || gotCluster != c {
+			t.Errorf("%s: Observe() = %v and the spec's got (%p, %p), want boom and (%p, %p)", s.Name, err, gotTarget, gotCluster, target, c)
+		}
+	}
+
+	err := test.With(args{}).Observe(t.Context(), &module.Target{}, model.New())
+	if err != nil {
+		t.Errorf("Observe() of a spec without one = %v, want nil", err)
 	}
 }
 

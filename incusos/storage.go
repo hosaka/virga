@@ -2,10 +2,12 @@ package incusos
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 
@@ -25,6 +27,9 @@ const (
 
 // importPool is how a drive's old pool is imported with its key, as the plan's messages give it.
 const importPool = "Import it with its key, POST /1.0/system/storage/:import-pool"
+
+// wipeTimeout bounds the request that wipes a drive, which IncusOS stops with the request.
+var wipeTimeout = 5 * time.Minute
 
 // PoolSpec is a local pool of one node: an IncusOS pool on drives, with a volume for Incus.
 type PoolSpec struct {
@@ -130,7 +135,7 @@ func wipeStep(c *model.Cluster, node, pool string, d DriveSpec) plan.Step {
 				return nil
 			}
 
-			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:wipe-drive", osapi.SystemStorageWipe{ID: d.ID}, nil)
+			return client.Within(wipeTimeout).Do(ctx, http.MethodPost, "/1.0/system/storage/:wipe-drive", osapi.SystemStorageWipe{ID: d.ID}, nil)
 		},
 	}
 }
@@ -148,10 +153,12 @@ func poolStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 				return err
 			}
 
-			config := storage.Config
-			config.Pools = []osapi.SystemStoragePool{{Name: pool.Name, Type: pool.Type, Devices: ids}}
+			config, err := withPools(storage.Config, []osapi.SystemStoragePool{{Name: pool.Name, Type: pool.Type, Devices: ids}})
+			if err != nil {
+				return err
+			}
 
-			err = client.Do(ctx, http.MethodPut, "/1.0/system/storage", osapi.SystemStorage{Config: config}, nil)
+			err = client.Do(ctx, http.MethodPut, "/1.0/system/storage", storageWrite{Config: config}, nil)
 			if plan.IsFinal(err) {
 				return fmt.Errorf("%w. A drive may hold a pool from before a reinstall, which the node can't open. %s, or resume with %s", err, importPool, wipeFlags(node, pool))
 			}
@@ -207,9 +214,45 @@ type volume struct {
 	Use  string `json:"use"` // the application the volume is for
 }
 
+// storageRead is what GET /1.0/system/storage says, with the config as the node gave it.
+type storageRead struct {
+	Config json.RawMessage          `json:"config"`
+	State  osapi.SystemStorageState `json:"state"`
+}
+
+// storageWrite is the body of PUT /1.0/system/storage.
+type storageWrite struct {
+	Config json.RawMessage `json:"config"`
+}
+
+// withPools is config with pools in place of its own, and every other field as it is.
+func withPools(config json.RawMessage, pools []osapi.SystemStoragePool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+
+	if len(config) > 0 {
+		err := json.Unmarshal(config, &fields)
+		if err != nil {
+			return nil, fmt.Errorf("the storage config: %w", err)
+		}
+	}
+
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+
+	raw, err := json.Marshal(pools)
+	if err != nil {
+		return nil, err
+	}
+
+	fields["pools"] = raw
+
+	return json.Marshal(fields)
+}
+
 // readStorage is a client of node and what its GET /1.0/system/storage says.
-func readStorage(ctx context.Context, a *plan.Action, c *model.Cluster, node string) (*Client, osapi.SystemStorage, error) {
-	var storage osapi.SystemStorage
+func readStorage(ctx context.Context, a *plan.Action, c *model.Cluster, node string) (*Client, storageRead, error) {
+	var storage storageRead
 
 	client, err := clientOf(a, c, node)
 	if err != nil {
@@ -225,7 +268,7 @@ func readStorage(ctx context.Context, a *plan.Action, c *model.Cluster, node str
 }
 
 // memberPool is the pool storage has the drive id in, "" when none.
-func memberPool(storage osapi.SystemStorage, id string) string {
+func memberPool(storage storageRead, id string) string {
 	for _, d := range storage.State.Drives {
 		if d.ID == id {
 			return d.MemberPool

@@ -83,8 +83,9 @@ func TestEvacuationNotes(t *testing.T) {
 	cluster.From(c).Drivers = map[string]cluster.Driver{"local": {Name: "zfs"}, "linstor": {Name: "linstor", Remote: true}}
 
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
-		"evacuating node-2 stops default/db, default/gone, as their cluster.evacuate says, and the restore starts them",
+		"evacuating node-2 stops default/db, as their cluster.evacuate says, and the restore starts them",
 		"evacuating node-2 stops default/gpu (device gpu0), which a device keeps on node-2, and the restore starts them",
+		"default/gone is stopped already and stays so, the restore starts only what ran",
 		"evacuating node-2 may fail on default/nas (device share), whose cluster.evacuate asks for a move that a device can't make",
 		"evacuating node-2 moves default/web (pool local) to another member with a copy of their data on a local pool, and the restore copies them back",
 		"evacuating node-2 moves default/api, whose volumes are on remote pools",
@@ -92,6 +93,37 @@ func TestEvacuationNotes(t *testing.T) {
 
 	requireNames(t, "notes", rebootPlan(c, "node-3").Notes(), []string{"no instance is on node-3, so evacuating it moves and stops nothing"})
 
+	cluster.From(c).PoolsUnread = "no pools"
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"the cluster's pools weren't read, so what evacuating node-2 moves and stops is unknown: no pools"})
+
 	cluster.From(c).Unread = "boom"
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"the cluster's instances weren't read, so what evacuating node-2 moves and stops is unknown: boom"})
+}
+
+func TestEvacuationNotesLeaveAStoppedInstance(t *testing.T) {
+	gpu := inStatus(on("gpu", "node-2"), "Stopped")
+	gpu.FixedBy, gpu.Autostart = []string{"gpu0"}, "true"
+
+	boot := inStatus(on("boot", "node-2"), "Stopped")
+	boot.Autostart = "true"
+
+	c := withInstances(threeFormed(), inStatus(on("gone", "node-2", "data"), "Stopped"), gpu, boot)
+	cluster.From(c).Drivers = map[string]cluster.Driver{"data": {Name: "zfs"}}
+
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
+		"default/gone, default/gpu are stopped already and stay so, the restore starts only what ran",
+		"evacuating node-2 starts default/boot, stopped now, on the member they move to, as their boot.autostart says",
+		"evacuating node-2 moves default/gone (pool data) to another member with a copy of their data on a local pool, and the restore copies them back",
+		"evacuating node-2 moves default/boot, whose volumes are on remote pools",
+	})
+}
+
+func TestEvacuationNotesSayTheVolumesWerentListed(t *testing.T) {
+	c := withInstances(threeFormed(), on("web", "node-2"))
+	cluster.From(c).VolumesUnread = "pool local: boom"
+
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
+		"evacuating node-2 moves default/web, whose volumes are on remote pools",
+		"the pools' volumes weren't all listed, so which instances a device keeps on node-2 and which are copied isn't known: pool local: boom",
+	})
 }

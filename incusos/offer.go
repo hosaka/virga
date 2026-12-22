@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 )
@@ -13,18 +14,36 @@ import (
 // imagesProvider is the provider that reads its updates from an images server's signed index.
 const imagesProvider = "images"
 
+// upstreamProxy picks the proxy a real cluster's index is read through, which tests replace.
+var upstreamProxy = http.ProxyFromEnvironment
+
+// indexRoot is the certificate a real cluster's index has to be signed under, which tests replace.
+var indexRoot = release.Root
+
+// observeOffers sets the offers of the module's part of c to what the images providers of its nodes offer. It fails only once ctx has ended, since an index that can't be read is an offer with the reason.
+func observeOffers(ctx context.Context, t *module.Target, c *model.Cluster) error {
+	s := From(c)
+	s.Offers = readOffers(ctx, t, s.Nodes)
+
+	return ctx.Err()
+}
+
 // readOffers is what the images providers of the nodes read offer on each channel those nodes follow, by server URL, then channel. Each server's index is read once, within RequestTimeout. The index is signed, so the read presents no certificate and pins nothing.
 func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []Offer {
 	channels := map[string][]string{} // by server URL
 
 	for _, n := range nodes {
-		url := n.Provider.Config["server_url"]
-		if n.Unread == "" && n.Provider.Name == imagesProvider && url != "" {
+		if n.Unread == "" && n.Provider.Name == imagesProvider {
+			url := serverURL(n)
 			channels[url] = append(channels[url], n.Update.Channel)
 		}
 	}
 
-	transport := direct()
+	var transport http.RoundTripper = direct()
+	if !t.Virtual {
+		transport = proxied()
+	}
+
 	if t.Wrap != nil {
 		transport = t.Wrap(transport)
 	}
@@ -34,7 +53,7 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 	var offers []Offer
 
 	for _, url := range slices.Sorted(maps.Keys(channels)) {
-		idx, err := readIndex(ctx, client, url)
+		idx, err := readIndex(ctx, t, client, url)
 
 		slices.Sort(channels[url])
 
@@ -55,7 +74,7 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 }
 
 // direct is the default transport without a proxy, since a virtual cluster's mirror is on the host's bridge.
-func direct() http.RoundTripper {
+func direct() *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return &http.Transport{}
@@ -67,12 +86,24 @@ func direct() http.RoundTripper {
 	return transport
 }
 
-// readIndex reads the index of the images server at url within RequestTimeout.
-func readIndex(ctx context.Context, client *http.Client, url string) (*release.Index, error) {
+// proxied is the default transport through upstreamProxy, since this machine may reach a real cluster's images server only by a proxy.
+func proxied() *http.Transport {
+	transport := direct()
+	transport.Proxy = upstreamProxy
+
+	return transport
+}
+
+// readIndex reads the index of the images server at url within RequestTimeout. A real cluster's has to be signed under indexRoot, a virtual one's is left to the nodes to verify.
+func readIndex(ctx context.Context, t *module.Target, client *http.Client, url string) (*release.Index, error) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	return release.ReadIndex(ctx, client, url)
+	if t.Virtual {
+		return release.ReadIndex(ctx, client, url)
+	}
+
+	return release.ReadVerifiedIndex(ctx, client, url, indexRoot())
 }
 
 // serverURL is the server the node's provider names, release.Upstream for an images provider that names none.

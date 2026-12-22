@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -29,6 +30,15 @@ type Index struct {
 
 // ReadIndex reads <serverURL>/index.sjson through client, http.DefaultClient when nil.
 func ReadIndex(ctx context.Context, client *http.Client, serverURL string) (*Index, error) {
+	data, err := fetchIndex(ctx, client, serverURL)
+	if err != nil {
+		return nil, err
+	}
+
+	return ParseIndex(data)
+}
+
+func fetchIndex(ctx context.Context, client *http.Client, serverURL string) ([]byte, error) {
 	url := serverURL + "/" + indexFile
 
 	body, err := get(ctx, client, url)
@@ -43,31 +53,50 @@ func ReadIndex(ctx context.Context, client *http.Client, serverURL string) (*Ind
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
 
-	return ParseIndex(data)
+	return data, nil
 }
 
-// ParseIndex reads the JSON index out of a signed index.sjson. It doesn't verify the signature, nodes do.
+// ParseIndex reads the JSON index out of a signed index.sjson. It doesn't verify the signature, ParseVerifiedIndex does.
 func ParseIndex(sjson []byte) (*Index, error) {
-	msg, err := mail.ReadMessage(bytes.NewReader(sjson))
+	body, boundary, err := signedBody(sjson)
 	if err != nil {
 		return nil, fmt.Errorf("index.sjson: %w", err)
+	}
+
+	part, err := multipart.NewReader(body, boundary).NextPart()
+	if err != nil {
+		return nil, fmt.Errorf("index.sjson: %w", err)
+	}
+
+	return decodeIndex(part, sjson)
+}
+
+// signedBody gives the body of a multipart/signed message and the boundary between its parts.
+func signedBody(sjson []byte) (body io.Reader, boundary string, err error) {
+	if len(sjson) == 0 {
+		return nil, "", errors.New("the message is empty")
+	}
+
+	msg, err := mail.ReadMessage(bytes.NewReader(sjson))
+	if err != nil {
+		return nil, "", fmt.Errorf("the message's header: %w", err)
 	}
 
 	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil {
-		return nil, fmt.Errorf("index.sjson: %w", err)
+		return nil, "", fmt.Errorf("the message's Content-Type: %w", err)
 	}
 
 	if mediaType != "multipart/signed" || params["boundary"] == "" {
-		return nil, fmt.Errorf("index.sjson: a %s message, not multipart/signed", mediaType)
+		return nil, "", fmt.Errorf("a %s message, not multipart/signed", mediaType)
 	}
 
-	part, err := multipart.NewReader(msg.Body, params["boundary"]).NextPart()
-	if err != nil {
-		return nil, fmt.Errorf("index.sjson: %w", err)
-	}
+	return msg.Body, params["boundary"], nil
+}
 
-	data, err := io.ReadAll(part)
+// decodeIndex reads the JSON index in content, which the message sjson carried.
+func decodeIndex(content io.Reader, sjson []byte) (*Index, error) {
+	data, err := io.ReadAll(content)
 	if err != nil {
 		return nil, fmt.Errorf("index.sjson: %w", err)
 	}

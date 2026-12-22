@@ -2,11 +2,13 @@ package incusos_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 
@@ -299,6 +301,81 @@ func TestCreatePoolSendsTheConfigBack(t *testing.T) {
 	}
 }
 
+func TestCreatePoolKeepsWhatItDoesNotKnow(t *testing.T) {
+	given := map[string]any{
+		"future_field":   json.RawMessage(`{"a":1}`),
+		"future_number":  json.RawMessage(`1.50`),
+		"scrub_schedule": json.RawMessage(`"0 4 * * 0"`),
+		"device_rules":   json.RawMessage(`[{"id":"x"}]`),
+		"pools":          json.RawMessage(`[{"name":"local"}]`),
+	}
+
+	cases := []struct {
+		storage map[string]any // what GET /1.0/system/storage answers
+		want    map[string]any // the PUT's config besides its pools
+	}{
+		{map[string]any{"config": given}, given},
+		{map[string]any{"config": nil}, nil},
+		{map[string]any{}, nil},
+	}
+
+	for i, tc := range cases {
+		node := fake.NewNode(t)
+		answerRoot(node)
+
+		var put struct {
+			Config map[string]json.RawMessage `json:"config"`
+		}
+
+		node.HandleFunc("/os/1.0/system/storage", func(r *http.Request) (int, any) {
+			if r.Method == http.MethodPut {
+				err := json.NewDecoder(r.Body).Decode(&put)
+				if err != nil {
+					return http.StatusBadRequest, err.Error()
+				}
+
+				return http.StatusOK, nil
+			}
+
+			return http.StatusOK, tc.storage
+		})
+
+		a, _ := action(newTarget(t, true))
+
+		err := stepOf(t, planned(at(installed(incusos.Drive{ID: dataID}), node)), "create pool data on node-1").Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("case %d: Do: %v", i, err)
+		}
+
+		var pools []osapi.SystemStoragePool
+
+		err = json.Unmarshal(put.Config["pools"], &pools)
+
+		want := []osapi.SystemStoragePool{{Name: "data", Type: "zfs-raid0", Devices: []string{dataID}}}
+		if err != nil || !reflect.DeepEqual(pools, want) {
+			t.Fatalf("case %d: the PUT's pools are %s, want %+v", i, put.Config["pools"], want)
+		}
+
+		delete(put.Config, "pools")
+
+		kept := map[string]string{}
+		for key, value := range put.Config {
+			kept[key] = string(value)
+		}
+
+		wanted := map[string]string{}
+		for key, value := range tc.want {
+			if key != "pools" {
+				wanted[key] = string(value.(json.RawMessage))
+			}
+		}
+
+		if !maps.Equal(kept, wanted) {
+			t.Fatalf("case %d: the PUT's config besides its pools is %v, want %v", i, kept, wanted)
+		}
+	}
+}
+
 func TestCreatePoolFailureOffersBothWaysOut(t *testing.T) {
 	node := fake.NewNode(t)
 	answerRoot(node)
@@ -384,6 +461,34 @@ func TestWipe(t *testing.T) {
 		if tc.posts == 1 && !reflect.DeepEqual(body, map[string]any{"id": dataID, "secure_wipe": false}) {
 			t.Fatalf("the wipe's body is %v, want the drive's id and no secure wipe", body)
 		}
+	}
+}
+
+func TestWipeOutlastsTheRequestTimeout(t *testing.T) {
+	shorten(t, 200*time.Millisecond, 200*time.Millisecond)
+
+	node := fake.NewNode(t)
+	answerRoot(node)
+	node.Handle("/os/1.0/system/storage", storageWith(""))
+	node.HandleFunc("/os/1.0/system/storage/:wipe-drive", func(*http.Request) (int, any) {
+		time.Sleep(500 * time.Millisecond)
+
+		return http.StatusOK, nil
+	})
+
+	s := stepOf(t, planned(at(installed(incusos.Drive{ID: dataID}), node), "data"), "wipe node-1:data")
+	a, _ := action(newTarget(t, true))
+
+	err := s.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do of a wipe slower than a request's timeout = %v, want nil", err)
+	}
+
+	incusos.ShortenWipe(t, 100*time.Millisecond)
+
+	err = s.Do(t.Context(), a)
+	if err == nil || plan.IsFinal(err) {
+		t.Fatalf("Do of a wipe slower than the wipe's timeout = %v, want an error that isn't final", err)
 	}
 }
 

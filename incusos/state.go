@@ -15,7 +15,7 @@ type State struct {
 	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
 	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
 	Nodes   map[string]Node `json:"nodes"`
-	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel
+	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel. Only an update's Observe sets them
 	Kept    Kept            `json:"kept"`
 }
 
@@ -46,9 +46,10 @@ type Node struct {
 	Release      string                 `json:"release"`
 	NextRelease  string                 `json:"next_release"`
 	Ready        bool                   `json:"ready"`
-	Uptime       int64                  `json:"uptime"`      // seconds
-	Booted       time.Time              `json:"booted"`      // when it booted at the latest: the answer's time less its uptime, to the second, UTC
-	BootSpread   int64                  `json:"boot_spread"` // seconds it may have booted earlier: the read's round trip, up to the second, and the second its uptime is truncated to
+	Uptime       int64                  `json:"uptime"`            // seconds
+	Booted       time.Time              `json:"booted"`            // when it booted at the latest: the answer's time less its uptime, to the second, UTC
+	BootSpread   int64                  `json:"boot_spread"`       // seconds it may have booted earlier: the read's round trip, up to the second, and the second its uptime is truncated to
+	BootID       string                 `json:"boot_id,omitempty"` // the kernel's id of its boot, "" when its journal couldn't be read
 	Update       Updates                `json:"update"`
 	Provider     Provider               `json:"provider"`
 	Applications map[string]Application `json:"applications"`
@@ -66,6 +67,8 @@ type Updates struct {
 	Status         string    `json:"status"`
 	LastCheck      time.Time `json:"last_check"`
 	NeedsReboot    bool      `json:"needs_reboot"`
+	InProgress     *bool     `json:"in_progress,omitempty"` // a check is running, nil on a node that doesn't report it
+	OSStatus       string    `json:"os_status,omitempty"`
 }
 
 // Provider is where the node gets its updates, its config without secrets.

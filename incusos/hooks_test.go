@@ -27,6 +27,11 @@ func hookedRolled(member string) []string {
 	}
 }
 
+// hookedUpdated are hookedRolled in an update to B.
+func hookedUpdated(member string) []string {
+	return append(hookedRolled(member), "wait "+member+" runs B")
+}
+
 func TestUpdateHooks(t *testing.T) {
 	a := hooked.Module{Label: "a", Log: &hooked.Log{}}
 	p := updatePlan(updatable(t), incusos.UpdateArgs{}, nil, a)
@@ -37,7 +42,7 @@ func TestUpdateHooks(t *testing.T) {
 		"step a before check node-3", "step check node-3", "wait node-3 staged B",
 		"wait every member is online",
 		"step a before first reboot",
-	}, hookedRolled("node-2"), hookedRolled("node-3"), hookedRolled("node-1")))
+	}, hookedUpdated("node-2"), hookedUpdated("node-3"), hookedUpdated("node-1")))
 	requireHolds(t, "Validate", p.Validate())
 
 	p = updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil, a)

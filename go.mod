@@ -7,6 +7,7 @@ require (
 	github.com/klauspost/pgzip v1.3.1
 	github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab
 	github.com/lxc/incus/v7 v7.8.0
+	github.com/smallstep/pkcs7 v0.2.3
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	go.yaml.in/yaml/v4 v4.0.0
