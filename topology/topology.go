@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/units"
@@ -36,6 +35,9 @@ const (
 )
 
 var driveName = regexp.MustCompile(`^[A-Za-z0-9]{1,30}$`)
+
+// hostName is labels of letters, digits and hyphens. The last has a letter, so an IP address with a mistake in it isn't one.
+var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)*([A-Za-z0-9][A-Za-z0-9-]*)?[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?\.?$`)
 
 // Device names a machine already uses, so no drive may take them.
 var reservedDrives = map[string]bool{"root": true, "vtpm": true, "eth0": true, "install": true, "seed": true}
@@ -92,7 +94,7 @@ func Parse(data []byte) (*Topology, error) {
 
 	err := dec.Decode(t)
 	if err != nil {
-		return nil, fmt.Errorf("topology: %w", err)
+		return nil, errors.New("topology: " + misread(err))
 	}
 
 	t.applyDefaults()
@@ -103,6 +105,26 @@ func Parse(data []byte) (*Topology, error) {
 	}
 
 	return t, nil
+}
+
+// misread says where the YAML of err isn't a topology's. It leaves the YAML library's words out, which may quote a node's hardware.
+func misread(err error) string {
+	misfits, ok := errors.AsType[*yaml.LoadErrors](err)
+	if ok {
+		var lines []string
+		for _, e := range misfits.Errors {
+			lines = append(lines, strconv.Itoa(e.Mark.Line))
+		}
+
+		return "an unknown or repeated field or a wrong value at line " + strings.Join(slices.Compact(lines), ", ")
+	}
+
+	broken, ok := errors.AsType[*yaml.LoadError](err)
+	if ok && broken.Mark.Line > 0 {
+		return fmt.Sprintf("not valid YAML at line %d", broken.Mark.Line)
+	}
+
+	return "not a YAML document"
 }
 
 // MustParse is Parse for a topology the program carries, and panics on one Parse refuses.
@@ -267,6 +289,8 @@ func (t *Topology) Validate() error {
 func (t *Topology) validateAddresses() error {
 	var with, without string
 
+	at := map[string]string{} // endpoint to node
+
 	for _, n := range t.Nodes {
 		if n.Address == "" {
 			without = cmp.Or(without, n.Name)
@@ -280,6 +304,13 @@ func (t *Topology) validateAddresses() error {
 		if err != nil {
 			return err
 		}
+
+		other, taken := at[n.Endpoint()]
+		if taken {
+			return fmt.Errorf("topology: %s and %s have the same address %s", other, n.Name, n.Endpoint())
+		}
+
+		at[n.Endpoint()] = n.Name
 	}
 
 	if with != "" && without != "" {
@@ -293,18 +324,21 @@ func validateAddress(node, address string) error {
 	host, port := splitAddress(address)
 	_, err := netip.ParseAddr(host)
 
-	// A colon belongs to an IPv6 address or comes before a port.
-	if host == "" || strings.ContainsFunc(address, unicode.IsSpace) || strings.Contains(host, ":") && err != nil {
-		return fmt.Errorf("topology: node %s: the address %q isn't a host or host:port", node, address)
+	// JoinHostPort puts an IPv6 address in brackets.
+	bracketed := strings.TrimSuffix(net.JoinHostPort(host, ""), ":")
+	whole := address == host || address == bracketed || port != "" && address == net.JoinHostPort(host, port)
+
+	if !whole || err != nil && !hostName.MatchString(host) {
+		return fmt.Errorf("topology: node %s: the address %q isn't a host or host:port, whose host is an IP address or a host name", node, address)
 	}
 
 	if port == "" {
 		return nil
 	}
 
-	_, err = strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		return fmt.Errorf("topology: node %s: the address %q has a port that isn't a number up to 65535", node, address)
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return fmt.Errorf("topology: node %s: the address %q has a port that isn't a number from 1 to 65535", node, address)
 	}
 
 	return nil

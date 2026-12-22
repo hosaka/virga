@@ -94,10 +94,24 @@ func TestValidateRefuses(t *testing.T) {
 			}
 		})
 	}
+}
 
-	_, err := topology.Parse([]byte("name: one\nnodez: []\n"))
-	if err == nil {
-		t.Fatalf("Parse accepted the unknown key nodez")
+func TestParseSaysWhereTheYAMLIsWrong(t *testing.T) {
+	const node = "name: home\nnodes:\n  - name: node-1\n    hardware:\n      update:\n"
+
+	// The YAML library's own errors quote a value, a tag or an anchor, which may be a secret of a node's hardware.
+	for doc, want := range map[string]string{
+		"name: one\nnodez: []\n": "topology: an unknown or repeated field or a wrong value at line 2",
+		node + "        auto_reboot: PRIVATE\n        check: PRIVATE\n":    "topology: an unknown or repeated field or a wrong value at line 6, 7",
+		node + "        check_frequency: !PRIVATE {a: 1}\n":                "topology: an unknown or repeated field or a wrong value at line 6",
+		node + "        check_frequency: *PRIVATE\n":                       "topology: not valid YAML at line 6",
+		node + "        check_frequency: [PRIVATE\n    address: PRIVATE\n": "topology: not valid YAML at line 7",
+		"": "topology: not a YAML document",
+	} {
+		_, err := topology.Parse([]byte(doc))
+		if err == nil || err.Error() != want {
+			t.Errorf("Parse() of\n%s\n= %v, want %s", doc, err, want)
+		}
 	}
 }
 
@@ -217,7 +231,10 @@ func TestValidateAddresses(t *testing.T) {
 		t.Fatalf("Validate() with node-1 alone addressed = %v", err)
 	}
 
-	for _, address := range []string{"10.0.0.11 ", "n1 home", "n1.home:https", "[fd00::11]:x"} {
+	for _, address := range []string{
+		"10.0.0.11 ", "n1 home", "n1.home:https", "[fd00::11]:x", "10.0.0.11/24", "[fd00::11", "fd00::11]", "[fd00::11:8443", "[n1.home]", "n1:", "[fd00::11]:", ":8443",
+		"n1.home:0", "10.0.0.11:65536", "10.0.0.311", "https://n1.home", "n1_home", "-n1.home", "n1..home",
+	} {
 		r = addressed()
 		r.Nodes[0].Address = address
 
@@ -225,6 +242,24 @@ func TestValidateAddresses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), strconv.Quote(address)) {
 			t.Errorf("Validate() with the address %q = %v, want an error naming it", address, err)
 		}
+	}
+
+	for _, address := range []string{"n1", "n1.lab-2.home:9443", "n1.home.", "fd00::11", "[fd00::11]", "[fd00::11]:9443"} {
+		r = addressed()
+		r.Nodes[0].Address = address
+
+		err = r.Validate()
+		if err != nil {
+			t.Errorf("Validate() with the address %q = %v, want nil", address, err)
+		}
+	}
+
+	r = addressed()
+	r.Nodes[2].Address = "10.0.0.11:8443"
+
+	err = r.Validate()
+	if err == nil || !strings.Contains(err.Error(), "node-1 and node-3 have the same address 10.0.0.11:8443") {
+		t.Fatalf("Validate() with node-3 at node-1's address = %v, want an error naming both", err)
 	}
 }
 
