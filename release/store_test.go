@@ -199,6 +199,95 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveTakesTheChannelsNewest(t *testing.T) {
+	s := newStore(t, upstream(t, secondIndex(), nil))
+
+	for channel, want := range map[string]string{"daily": "400", "": "250"} {
+		s.Channel = channel
+
+		got, err := s.Resolve(t.Context(), "")
+		if err != nil || got != want {
+			t.Fatalf("Resolve(\"\") on channel %q = %q, %v, want %q", channel, got, err, want)
+		}
+	}
+}
+
+func TestResolveOfAChannelUpstreamLacks(t *testing.T) {
+	s := newStore(t, upstream(t, secondIndex(), nil))
+	s.Channel = "dayli"
+
+	_, err := s.Resolve(t.Context(), "")
+	if err == nil || !strings.Contains(err.Error(), "dayli") || !strings.Contains(err.Error(), "daily, stable") {
+		t.Fatalf("Resolve(\"\") on channel dayli = %v, want an error naming dayli and the channels daily, stable", err)
+	}
+}
+
+func TestStableBefore(t *testing.T) {
+	s := newStore(t, upstream(t, images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("500", []string{"stable"}),
+		update("400", []string{"daily"}),
+		update("200", []string{"stable"}),
+		update("100", []string{"stable"}),
+	}}, nil))
+
+	for _, c := range []struct {
+		version string
+		skip    []string
+		want    string
+	}{
+		{version: "400", want: "200"},
+		{version: "400", skip: []string{"200"}, want: "100"},
+		{version: "100", want: ""},
+	} {
+		got, err := s.StableBefore(t.Context(), c.version, c.skip)
+		if err != nil || got != c.want {
+			t.Fatalf("StableBefore(%s, %v) = %q, %v, want %q", c.version, c.skip, got, err, c.want)
+		}
+	}
+}
+
+// prunedStable is a store holding 200, stable in its stored index, against an upstream that lists 400 and 300 alone.
+func prunedStable(t *testing.T) *release.Store {
+	t.Helper()
+
+	s, _, _ := ensuredTwice(t, "200", firstIndex(), images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("400", []string{"daily"}),
+		update("300", []string{"daily"}),
+	}})
+
+	return s
+}
+
+func TestStableBeforeTakesAStoredRelease(t *testing.T) {
+	s := prunedStable(t)
+
+	got, err := s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) = %q, %v, want 200, which the store alone holds", got, err)
+	}
+
+	s.Upstream += "/missing"
+
+	got, err = s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) with no upstream to read = %q, %v, want 200", got, err)
+	}
+}
+
+func TestStableBeforePassesOverADirectoryWithNoIndex(t *testing.T) {
+	s := prunedStable(t)
+
+	err := os.Mkdir(filepath.Join(s.Dir, "250"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) = %q, %v, want 200", got, err)
+	}
+}
+
 func TestEnsureKeepsAPrunedRelease(t *testing.T) {
 	u := upstream(t, threeReleases(), incusFiles())
 	s := newStore(t, u)

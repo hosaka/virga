@@ -43,6 +43,9 @@ type Store struct {
 
 	// Client fetches from Upstream, http.DefaultClient when nil.
 	Client *http.Client
+
+	// Channel is the channel Resolve takes the newest release of when none is named, stable when empty.
+	Channel string
 }
 
 // Stored is a release in the store.
@@ -75,7 +78,7 @@ func (s *Store) Fetch(ctx context.Context) (*Index, error) {
 	return ReadIndex(ctx, s.Client, s.Upstream)
 }
 
-// Resolve names the release to use: want when the store or upstream has it, the newest stable when want is empty.
+// Resolve names the release to use: want when the store or upstream has it, the newest on the store's channel when want is empty.
 func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	if want != "" {
 		_, err := s.Index(want)
@@ -90,12 +93,14 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	}
 
 	if want == "" {
-		stable := idx.On(StableChannel)
-		if len(stable) == 0 {
-			return "", fmt.Errorf("%s lists no stable release", s.Upstream)
+		channel := cmp.Or(s.Channel, StableChannel)
+
+		on := idx.On(channel)
+		if len(on) == 0 {
+			return "", fmt.Errorf("%s lists no release on channel %s, its channels are %s", s.Upstream, channel, strings.Join(idx.Channels(), ", "))
 		}
 
-		return stable[0], nil
+		return on[0], nil
 	}
 
 	_, ok := idx.Update(want)
@@ -104,6 +109,38 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	}
 
 	return want, nil
+}
+
+// StableBefore is the newest stable release older than version and not in skip, upstream or in the store, "" when there is none.
+func (s *Store) StableBefore(ctx context.Context, version string, skip []string) (string, error) {
+	var stable []string
+
+	// An upstream that can't be read leaves the store's releases to answer.
+	idx, err := s.Fetch(ctx)
+	if err == nil {
+		stable = idx.On(StableChannel)
+	}
+
+	stored, err := s.List()
+	if err != nil {
+		return "", err
+	}
+
+	for _, r := range stored {
+		if slices.Contains(r.Channels, StableChannel) {
+			stable = append(stable, r.Version)
+		}
+	}
+
+	before := ""
+
+	for _, v := range stable {
+		if v < version && v > before && !slices.Contains(skip, v) {
+			before = v
+		}
+	}
+
+	return before, nil
 }
 
 // Ensure stores upstream's index when it lists version, and otherwise falls back to the stored copy.
