@@ -17,7 +17,7 @@ const imagesProvider = "images"
 // upstreamProxy picks the proxy a real cluster's index is read through, which tests replace.
 var upstreamProxy = http.ProxyFromEnvironment
 
-// indexRoot is the certificate a real cluster's index has to be signed under, which tests replace.
+// indexRoot is the certificate the index of a real cluster or an install image has to be signed under, which tests replace.
 var indexRoot = release.Root
 
 // observeOffers sets the offers of the module's part of c to what the images providers of its nodes offer. It fails only once ctx has ended, since an index that can't be read is an offer with the reason.

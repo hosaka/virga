@@ -481,6 +481,8 @@ func TestHelpIsComplete(t *testing.T) {
 		{"cluster", "join"},
 		{"cluster", "poweroff"},
 		{"cluster", "poweron"},
+		{"incusos"},
+		{"incusos", "media"},
 		{"operation"},
 		{"operation", "list"},
 		{"operation", "show"},

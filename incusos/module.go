@@ -37,6 +37,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ op.Owner             = Module{}
+	_ op.LocalOwner        = Module{}
 )
 
 // Name is the key of its part in the model.
