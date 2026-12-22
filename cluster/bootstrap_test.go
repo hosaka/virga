@@ -2,6 +2,7 @@ package cluster_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -483,26 +484,26 @@ func ownClientConfig(t *testing.T) {
 	t.Setenv("INCUS_REMOTE", "")
 }
 
-// addingRemote is the step add the client's remote of a real cluster whose founder is a fake, an action on its target home with the client configuration at path, and the founder.
+// addingRemote is the step add the client's remote of a real cluster whose founder node-2 is a fake, an action on its target home with the client configuration at path, and the founder.
 func addingRemote(t *testing.T, path string) (*plan.Step, *plan.Action, *fake.Node) {
 	t.Helper()
 
 	founder := fake.NewNode(t)
-	answer := server("node-1", true)
+	answer := server("node-2", true)
 	answer.Environment.Certificate = founder.Certificate()
 	founder.Handle("/1.0", answer)
 
-	c := at(nodes(3), "node-1", founder)
+	c := at(nodes(3), "node-2", founder)
 	incusos.From(c).Virtual = false
 
-	for node, address := range map[string]string{"node-2": "10.0.0.12:8443", "node-3": "10.0.0.13:8443"} {
+	for node, address := range map[string]string{"node-1": "10.0.0.11:8443", "node-3": "10.0.0.13:8443"} {
 		c.Nodes[node] = model.Node{Address: address}
 	}
 
 	cert, key := fake.ClientCertificate(t)
 	a, _ := action(&module.Target{Name: "home", ID: module.RemoteID("home"), Config: path, ClientCertificate: cert, ClientKey: key, Insecure: true, Keeper: runtime.FileKeeper(t.TempDir())})
 
-	return stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{}), "add the client's remote"), a, founder
+	return stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-2"}), "add the client's remote"), a, founder
 }
 
 // requireMode fails the test unless the file at path has mode.
@@ -549,7 +550,7 @@ func TestAddTheRemote(t *testing.T) {
 	}
 
 	home := remoteOf(t, path, "home")
-	requireNames(t, "addresses", home.Addrs, []string{founder.URL(), "https://10.0.0.12:8443", "https://10.0.0.13:8443"})
+	requireNames(t, "addresses", home.Addrs, []string{"https://10.0.0.11:8443", founder.URL(), "https://10.0.0.13:8443"})
 
 	if home.Protocol != "incus" || home.AuthType != api.AuthenticationMethodTLS {
 		t.Fatalf("the remote home is %+v, want protocol incus and auth type tls", home)
@@ -642,6 +643,49 @@ func TestAddTheRemoteLeavesAnotherClustersRemote(t *testing.T) {
 	_, err = os.Stat(filepath.Join(dir, "servercerts"))
 	if !os.IsNotExist(err) {
 		t.Fatalf("Stat(servercerts) = %v, want no certificate written", err)
+	}
+}
+
+func TestAddTheRemoteKeepsAStoredCertificate(t *testing.T) {
+	ownClientConfig(t)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	step, a, founder := addingRemote(t, path)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	// Someone else's certificate is stored for the remote, at the addresses the bootstrap has.
+	other := fake.NewNode(t).Certificate()
+	stored := filepath.Join(dir, "servercerts", "home.crt")
+
+	err = os.WriteFile(stored, []byte(other), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pinned, errPinned := incustls.CertFingerprintStr(other)
+	presented, errPresented := incustls.CertFingerprintStr(founder.Certificate())
+
+	err = errors.Join(errPinned, errPresented)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := contentOf(t, path)
+
+	err = step.Do(t.Context(), a)
+	requireFails(t, err, pinned, presented, "read at "+founder.Addr(), "incus remote remove home")
+
+	if !plan.IsFinal(err) {
+		t.Fatalf("Do with another certificate stored = %v, want a final error", err)
+	}
+
+	if contentOf(t, stored) != other || contentOf(t, path) != before {
+		t.Fatalf("the stored certificate and the configuration are\n%s\n%s\nwant them as they were", contentOf(t, stored), contentOf(t, path))
 	}
 }
 

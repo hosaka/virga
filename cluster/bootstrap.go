@@ -3,7 +3,9 @@ package cluster
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/cliconfig"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -233,6 +236,13 @@ func addRemote(ctx context.Context, a *plan.Action, c *model.Cluster, founder st
 		return plan.Final(fmt.Errorf("the Incus client's configuration %s has a remote %s at %s, not at %s. Remove it with incus remote remove %s", path, name, strings.Join(old.Addrs, ", "), strings.Join(addresses, ", "), name))
 	}
 
+	if ok {
+		err = sameCertificate(conf.ServerCertPath(name), name, certificate, c.Nodes[founder].Address)
+		if err != nil {
+			return plan.Final(err)
+		}
+	}
+
 	// A remote already there keeps what the user set on it, such as the project incus project switch stores.
 	if !ok {
 		conf.Remotes[name] = cliconfig.Remote{Addrs: addresses, Protocol: "incus", AuthType: api.AuthenticationMethodTLS}
@@ -251,6 +261,34 @@ func addRemote(ctx context.Context, a *plan.Action, c *model.Cluster, founder st
 	a.Say(fmt.Sprintf("remote %s is at %s", name, strings.Join(addresses, ", ")))
 
 	return a.Target.Rehome(ctx, certificate)
+}
+
+// sameCertificate holds when the certificate stored at path for remote is the one read at address, or none is stored.
+func sameCertificate(path, remote, read, address string) error {
+	stored, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("the stored certificate of remote %s: %w", remote, err)
+	}
+
+	pinned, err := incustls.CertFingerprintStr(string(stored))
+	if err != nil {
+		return fmt.Errorf("the stored certificate of remote %s, %s: %w", remote, path, err)
+	}
+
+	presented, err := incustls.CertFingerprintStr(read)
+	if err != nil {
+		return fmt.Errorf("the certificate read at %s: %w", address, err)
+	}
+
+	if pinned == presented {
+		return nil
+	}
+
+	return fmt.Errorf("the Incus client has the certificate %s stored for the remote %s, and the one read at %s is %s, over a connection that isn't verified. The stored one is left as it is. If it is of a cluster that is gone, remove the remote with incus remote remove %s and go on. If it isn't, something else answers at that address", pinned, remote, address, presented, remote)
 }
 
 // clusterCertificate is the PEM certificate of the cluster the node at address is a member of.
