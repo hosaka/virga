@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"testing"
 
 	"github.com/spf13/cobra"
 
@@ -54,4 +55,12 @@ func ShellOn(ctx context.Context, name string, t *module.Target, c *model.Cluste
 // SetRemoveConfig has env shell remove its configuration with remove.
 func SetRemoveConfig(remove func(dir string) error) {
 	removeConfig = remove
+}
+
+// SetVersion has virga init take v for its build's version until the test ends.
+func SetVersion(t testing.TB, v string) {
+	old := version
+	t.Cleanup(func() { version = old })
+
+	version = func() string { return v }
 }

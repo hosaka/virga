@@ -1,0 +1,17 @@
+//go:build virga
+
+package main
+
+import (
+	"testing"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/harness"
+)
+
+// TestClusterForms starts the topology's cluster and checks that it is healthy.
+func TestClusterForms(t *testing.T) {
+	c := harness.Start(t, setup, cluster.Clustered, nil)
+
+	c.Check(t, cluster.Healthy)
+}

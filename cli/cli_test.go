@@ -451,6 +451,7 @@ func TestLayersAreChecked(t *testing.T) {
 func TestHelpIsComplete(t *testing.T) {
 	paths := [][]string{
 		{"status"},
+		{"init"},
 		{"model"},
 		{"model", "record"},
 		{"env"},

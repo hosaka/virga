@@ -1,4 +1,4 @@
-// Package adapter finds and builds a repository's virga directory, the Go module that builds Virga with the repository's own topology and modules.
+// Package adapter creates, finds and builds a repository's virga directory, the Go module that builds Virga with the repository's own topology and modules.
 package adapter
 
 import (
