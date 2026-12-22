@@ -17,6 +17,7 @@ import (
 	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
+	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
@@ -507,5 +508,73 @@ func TestHelpIsComplete(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^  ` + path[len(path)-1] + ` +\S`).MatchString(listing) {
 			t.Fatalf("%v --help lists %v without its summary: %q", parent, path, listing)
 		}
+	}
+}
+
+func TestTheModelHasNoHardware(t *testing.T) {
+	storeReleases(t)
+
+	host := fake.NewNode(t)
+	clientConfig(t, "remotes:\n  virga:\n    addr: "+host.URL()+"\n", map[string]string{"virga": host.Certificate()})
+
+	s := api.Server{}
+	s.APIExtensions = []string{"projects", "storage", "network"}
+	s.Auth = "trusted"
+	host.Handle("/1.0", s)
+	host.Handle("/1.0/storage-pools/fast", api.StoragePool{Name: "fast", Driver: "btrfs", Status: "Created"})
+	host.Handle("/1.0/networks", []string{})
+	host.HandleFunc("/1.0/projects", func(*http.Request) (int, any) { return http.StatusBadRequest, "no projects today" })
+
+	given := topology.Reference()
+	given.Nodes[0].Hardware.Network = &seed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{
+		Wireguard: []osapi.SystemNetworkWireguard{{Name: "wg0", PrivateKey: "PRIVATE-WIREGUARD"}},
+	}}
+
+	c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: given, Layers: []layer.Layer{cluster.Clustered}}
+
+	// The host refuses the project, whose keys are what the environment would keep.
+	code, _, stderr := runWith(t, c, "env", "create", "lab", "--release", "200", "--pool", "fast")
+	if code != 1 || len(host.Bodies("/1.0/projects")) != 1 {
+		t.Fatalf("env create = %d, %q, want 1 once the project is refused", code, stderr)
+	}
+
+	var project api.ProjectsPost
+
+	err := json.Unmarshal([]byte(host.Bodies("/1.0/projects")[0]), &project)
+	if err != nil {
+		t.Fatalf("the project: %v", err)
+	}
+
+	host.Handle("/1.0/projects/virga-lab", api.Project{Name: "virga-lab", ProjectPut: project.ProjectPut})
+
+	stored, err := topology.Parse([]byte(project.Config["user.virga.topology"]))
+	if err != nil {
+		t.Fatalf("the stored topology: %v", err)
+	}
+
+	recorded, err := json.Marshal(model.Cluster{Topology: stored})
+	if err != nil {
+		t.Fatalf("the model: %v", err)
+	}
+
+	documents := []string{string(recorded)}
+
+	for _, format := range []string{"json", "yaml"} {
+		code, stdout, stderr := runWith(t, c, "env", "show", "lab", "--format", format)
+		if code != 0 {
+			t.Fatalf("env show --format %s = %d, %q, want 0", format, code, stderr)
+		}
+
+		documents = append(documents, stdout)
+	}
+
+	for _, document := range documents {
+		if strings.Contains(document, "PRIVATE-WIREGUARD") || strings.Contains(document, "hardware") {
+			t.Fatalf("%s holds the hardware", document)
+		}
+	}
+
+	if given.Nodes[0].Hardware.Network == nil {
+		t.Fatal("Run took the hardware from the caller's topology")
 	}
 }

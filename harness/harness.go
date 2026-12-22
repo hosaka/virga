@@ -62,6 +62,8 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal("harness.Start needs a layer, cluster.Clustered for one")
 	}
 
+	s.Topology = s.Topology.WithoutHardware()
+
 	err := s.Topology.CheckModules(names(s.Modules))
 	if err != nil {
 		t.Fatal(err)

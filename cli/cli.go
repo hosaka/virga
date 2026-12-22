@@ -43,8 +43,9 @@ type Config struct {
 
 // app is one invocation: its modules, its flags and the run its command started.
 type app struct {
-	modules  []module.Module // in module order
-	topology *topology.Topology
+	modules  []module.Module    // in module order
+	topology *topology.Topology // with no node's hardware
+	given    *topology.Topology // as Config gave it, hardware and all
 	layers   []layer.Layer
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
@@ -103,7 +104,11 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
+	// Only what reads app.given sees a node's hardware, which may hold secrets.
+	given := c.Topology
+	c.Topology = given.WithoutHardware()
+
+	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
