@@ -2,6 +2,7 @@
 package op
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -23,6 +24,9 @@ type Spec[A any] struct {
 	Command     string                       // the path of the external command that carries it out, in place of Plan, SPEC 7.1
 	Posts       func(a A) []model.NamedCheck // a command's postconditions, with Command only
 	TakesPart   func(m module.Module) bool   // whether m implements one of the operation's hooks. nil: none does.
+
+	// Observe reads what the operation needs beyond the observation into its module's part of c, and changes nothing. It runs once per run, on the live model the run starts with, before Plan or Command. nil reads nothing.
+	Observe func(ctx context.Context, t *module.Target, c *model.Cluster) error
 }
 
 // New makes the operation of a spec. It panics on a spec or an arguments struct it can't use.
@@ -128,6 +132,8 @@ type Definition interface {
 type Intent interface {
 	Definition() Definition
 	JSON() json.RawMessage // an object keyed by the arguments' names, every argument in it
+	// Observe reads what the operation needs beyond the observation into c, nothing when its spec has no Observe.
+	Observe(ctx context.Context, t *module.Target, c *model.Cluster) error
 	Plan(p *plan.Plan, c *model.Cluster)
 }
 
@@ -145,6 +151,15 @@ func (i intent[A]) Definition() Definition {
 // JSON is the intent's arguments as an object keyed by their names.
 func (i intent[A]) JSON() json.RawMessage {
 	return i.op.fields.json(reflect.ValueOf(&i.args).Elem())
+}
+
+// Observe reads what the operation needs beyond the observation into c, nothing when its spec has no Observe.
+func (i intent[A]) Observe(ctx context.Context, t *module.Target, c *model.Cluster) error {
+	if i.op.spec.Observe == nil {
+		return nil
+	}
+
+	return i.op.spec.Observe(ctx, t, c)
 }
 
 // Plan adds the operation's entries for the intent's arguments to p, only its postconditions when a command carries it out.

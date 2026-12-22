@@ -1150,3 +1150,94 @@ func TestDetachNeedsARecord(t *testing.T) {
 		}
 	}
 }
+
+func TestOperateObservesForItsOperationOnce(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	calls, fixed := 0, false
+
+	var readErr error
+
+	reading := op.New(op.Spec[struct{}]{
+		Name: "op",
+		Observe: func(_ context.Context, _ *module.Target, c *model.Cluster) error {
+			calls++
+
+			keys, ok := c.Part("world").(map[string]bool)
+			if !ok {
+				t.Fatalf("the operation's Observe got the world's part %v, want its keys", c.Part("world"))
+			}
+
+			keys["read"] = true
+
+			return readErr
+		},
+		Plan: func(p *plan.Plan, c *model.Cluster, _ struct{}) {
+			if is("read")(c) != nil {
+				t.Errorf("Plan got a model without what the operation's Observe read")
+			}
+
+			p.Gate("g", is("read"))
+			p.Wait(plan.Wait{Name: "w", Check: reports("one", "two"), Deadline: time.Minute})
+			p.Step(plan.Step{Name: "a", Do: func(ctx context.Context, a *plan.Action) error {
+				if !fixed {
+					return plan.Final(errors.New("boom"))
+				}
+
+				return w.set("a")(ctx, a)
+			}, Done: is("a")})
+		},
+	}).With(struct{}{})
+
+	// operated runs q, and is how often it called the operation's Observe, its run and its error.
+	operated := func(q runtime.Request) (int, *runtime.Run, error) {
+		before := calls
+		q.Intent = reading
+		_, r, err := operateIn(t, state, lab(), w, q)
+
+		return calls - before, r, err
+	}
+
+	n, first, err := operated(runtime.Request{})
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("the first run's Operate() = %v with %d calls of Observe, want boom and one", err, n)
+	}
+
+	n, _, err = operated(runtime.Request{})
+	if n != 0 || !errors.Is(err, runtime.ErrRefused) {
+		t.Fatalf("with an operation unfinished Operate() = %v with %d calls of Observe, want ErrRefused and none", err, n)
+	}
+
+	fixed = true
+
+	n, _, err = operated(runtime.Request{Resume: first.ID})
+	if n != 1 || err != nil {
+		t.Fatalf("the resume's Operate() = %v with %d calls of Observe, want nil and one", err, n)
+	}
+
+	observed := model.New()
+	observed.SetPart("world", map[string]bool{})
+
+	for what, q := range map[string]runtime.Request{
+		"a dry run":                   {DryRun: true},
+		"a dry run of a command":      {DryRun: true, By: runtime.Command{Path: "./op.sh"}},
+		"a run on the caller's model": {Observed: observed},
+	} {
+		n, _, err = operated(q)
+		if n != 1 || err != nil {
+			t.Fatalf("%s: Operate() = %v with %d calls of Observe, want nil and one", what, err, n)
+		}
+	}
+
+	readErr = errors.New("no index")
+
+	_, r, err := operated(runtime.Request{})
+	if err == nil || !strings.Contains(err.Error(), "no index") {
+		t.Fatalf("with an Observe that fails Operate() = %v, want its error no index", err)
+	}
+
+	_, err = r.Records().Get(r.ID)
+	if !errors.Is(err, runtime.ErrNoRecord) {
+		t.Fatalf("with an Observe that fails Get() = %v, want ErrNoRecord", err)
+	}
+}
