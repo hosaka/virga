@@ -3,6 +3,7 @@ package env
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -46,6 +47,15 @@ func SettingsFromEnv() (Settings, error) {
 	return s, nil
 }
 
+// CheckName refuses the name local, which the Incus client keeps for its own remote.
+func CheckName(name string) error {
+	if name == "local" {
+		return errors.New("an environment can't be named local, the Incus client keeps that remote name for itself")
+	}
+
+	return nil
+}
+
 // CheckTopology validates a topology for a virtual cluster.
 func CheckTopology(t *topology.Topology) error {
 	err := t.Validate()
@@ -57,7 +67,7 @@ func CheckTopology(t *topology.Topology) error {
 		return fmt.Errorf("topology %s has %d nodes, a virtual cluster holds %d at most", t.Name, len(t.Nodes), maxNodes)
 	}
 
-	return nil
+	return CheckName(t.Name)
 }
 
 // ProjectName is the environment's Incus project.

@@ -98,3 +98,23 @@ func TestTooManyNodes(t *testing.T) {
 		t.Fatalf("CheckTopology with 118 nodes: %v", err)
 	}
 }
+
+func TestCheckNameRefusesLocal(t *testing.T) {
+	err := env.CheckName("local")
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("CheckName(local) = %v, want an error naming local", err)
+	}
+
+	err = env.CheckName("lab")
+	if err != nil {
+		t.Fatalf("CheckName(lab): %v", err)
+	}
+
+	top := topology.Reference()
+	top.Name = "local"
+
+	err = env.CheckTopology(top)
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("CheckTopology of a topology named local = %v, want an error naming local", err)
+	}
+}
