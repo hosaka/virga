@@ -368,6 +368,41 @@ func TestISO(t *testing.T) {
 	}
 }
 
+func TestRaw(t *testing.T) {
+	idx := images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("200", []string{"stable"},
+			images.UpdateFile{Architecture: images.UpdateFileArchitecture64BitX86, Filename: "x86_64/IncusOS_200.img.gz", Type: images.UpdateFileTypeImageRaw},
+			images.UpdateFile{Architecture: images.UpdateFileArchitecture64BitARM, Filename: "aarch64/IncusOS_200.img.gz", Type: images.UpdateFileTypeImageRaw},
+		),
+	}}
+
+	s := newStore(t, upstream(t, idx, map[string][]byte{
+		"200/x86_64/IncusOS_200.img.gz":  gzipped("x86_64 bytes"),
+		"200/aarch64/IncusOS_200.img.gz": gzipped("aarch64 bytes"),
+	}))
+	ctx := context.Background()
+
+	_, err := s.Ensure(ctx, "200")
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	path, err := s.Raw(ctx, "200", "aarch64")
+	if err != nil || path != filepath.Join(s.Dir, "200", "aarch64", "IncusOS_200.img") {
+		t.Fatalf("Raw(aarch64) = %s, %v, want the image's path in the store", path, err)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "aarch64 bytes" {
+		t.Fatalf("Raw(aarch64) holds %q, %v", content, err)
+	}
+
+	_, err = s.Raw(ctx, "200", "riscv64")
+	if err == nil || !strings.Contains(err.Error(), "riscv64") {
+		t.Fatalf("Raw(riscv64) = %v, want an error that names the architecture", err)
+	}
+}
+
 func TestFileStaysInTheStore(t *testing.T) {
 	idx := threeReleases()
 	idx.Updates[1].Files = append(idx.Updates[1].Files, app("../../escape"))
