@@ -67,7 +67,7 @@ func CheckTopology(t *topology.Topology) error {
 		return fmt.Errorf("topology %s has %d nodes, a virtual cluster holds %d at most", t.Name, len(t.Nodes), maxNodes)
 	}
 
-	return CheckName(t.Name)
+	return nil
 }
 
 // ProjectName is the environment's Incus project.

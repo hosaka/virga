@@ -110,11 +110,9 @@ func TestCheckNameRefusesLocal(t *testing.T) {
 		t.Fatalf("CheckName(lab): %v", err)
 	}
 
-	top := topology.Reference()
-	top.Name = "local"
-
-	err = env.CheckTopology(top)
+	// The name is refused before the host is reached, so the test needs none.
+	_, err = env.Create(nil, env.Spec{Name: "local", Topology: topology.Reference(), Release: "test"})
 	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
-		t.Fatalf("CheckTopology of a topology named local = %v, want an error naming local", err)
+		t.Fatalf("Create of an environment named local = %v, want an error naming local", err)
 	}
 }
