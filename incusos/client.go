@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -37,7 +38,7 @@ type Endpoint struct {
 	Fallback string   // host:port of its fallback listener, "" when unknown
 }
 
-// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time.
+// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time. Each request gets module.RequestTimeout, unless the client is from Within.
 type Client struct {
 	endpoint Endpoint
 	http     *http.Client
@@ -59,6 +60,17 @@ func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	}
 
 	return &Client{endpoint: e, http: client}, nil
+}
+
+// Within is a copy of the client that gives each request d, and starts at the route that answered last.
+func (c *Client) Within(d time.Duration) *Client {
+	bounded := *c.http
+	bounded.Timeout = d
+
+	within := *c
+	within.http = &bounded
+
+	return &within
 }
 
 // Route is the route that answered last, "" before any answer.

@@ -31,3 +31,15 @@ func ShortenMemberRetry(t *testing.T, retry time.Duration) {
 		memberRetry = saved
 	})
 }
+
+// ShortenWipe sets how long the wipe of a drive may take, for the test.
+func ShortenWipe(t *testing.T, timeout time.Duration) {
+	t.Helper()
+
+	saved := wipeTimeout
+	wipeTimeout = timeout
+
+	t.Cleanup(func() {
+		wipeTimeout = saved
+	})
+}
