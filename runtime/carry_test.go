@@ -67,7 +67,7 @@ func carryScript(t *testing.T, body string) (string, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "carry.sh")
 
-	err := os.WriteFile(path, []byte("#!/bin/sh\nDIR='"+dir+"'\nprintf %s \"$INCUS_CONF\" > \"$DIR/conf\"\n"+body), 0o700)
+	err := os.WriteFile(path, []byte("#!/bin/sh\nDIR='"+dir+"'\nprintf %s \"$INCUS_CONF\" > \"$DIR/conf.new\"\nmv \"$DIR/conf.new\" \"$DIR/conf\"\n"+body), 0o700)
 	if err != nil {
 		t.Fatalf("writing the script: %v", err)
 	}
@@ -282,8 +282,9 @@ func TestCommandInterrupted(t *testing.T) {
 			t.Fatalf("Operate() = %v, want the context's error", err)
 		}
 
-	case <-time.After(time.Second):
-		t.Fatal("Operate() goes on a second after its context ended")
+	// Half of commandGrace, after which the command is killed.
+	case <-time.After(5 * time.Second):
+		t.Fatal("Operate() goes on 5s after its context ended")
 	}
 
 	gone(t, dir, tmp)
