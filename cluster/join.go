@@ -279,15 +279,14 @@ func answering(c *model.Cluster, node string) error {
 		return err
 	}
 
-	n, ok := From(c).Nodes[node]
+	err = answersAtAddress(c, node)
+	if err != nil {
+		return err
+	}
 
-	switch {
-	case !ok:
-		return fmt.Errorf("%s isn't in the model", node)
-	case !n.Answers:
-		return fmt.Errorf("nothing answers at %s's address %s: %s", node, c.Nodes[node].Address, n.Unread)
-	case n.Unread != "":
-		return fmt.Errorf("%s's Incus doesn't answer: %s", node, n.Unread)
+	unread := From(c).Nodes[node].Unread
+	if unread != "" {
+		return fmt.Errorf("%s's Incus doesn't answer: %s", node, unread)
 	}
 
 	return nil

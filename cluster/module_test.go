@@ -225,8 +225,8 @@ func TestObserveDeadNode(t *testing.T) {
 	s := cluster.From(c)
 
 	dead := s.Nodes["node-3"]
-	if dead.Answers || dead.Unread == "" {
-		t.Fatalf("node-3 is %+v, want it not answering, with the reason", dead)
+	if dead.Answers || dead.Unread == "" || dead.Unresolved != "" {
+		t.Fatalf("node-3 is %+v, want it not answering, with the reason and no name unresolved", dead)
 	}
 
 	for _, name := range []string{"node-1", "node-2"} {
@@ -244,6 +244,14 @@ func TestObserveDeadNode(t *testing.T) {
 		if !slices.Equal(values, want) {
 			t.Fatalf("%s's row is %v, want %v", node, values, want)
 		}
+	}
+
+	target.Addresses["node-3"] = "node-3.home:8443"
+	fake.Names(t)()
+
+	lost := cluster.From(observe(t, target)).Nodes["node-3"]
+	if lost.Answers || lost.Unresolved != "node-3.home" || !strings.Contains(lost.Unread, "lookup node-3.home") {
+		t.Fatalf("with a name that doesn't resolve node-3 is %+v, want it not answering and the name node-3.home unresolved", lost)
 	}
 
 	shorten(t, 200*time.Millisecond, time.Second)

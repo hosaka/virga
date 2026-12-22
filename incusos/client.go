@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -50,6 +52,37 @@ type hop struct {
 	route  Route
 	host   string
 	target string // the node's name for ?target=, "" when the host is the node's own
+}
+
+// lost is the error of a change that went out whole and got no whole answer.
+type lost struct {
+	err error
+}
+
+// Error is the text of the change's error.
+func (l lost) Error() string {
+	return l.err.Error()
+}
+
+// Unwrap gives the change's error.
+func (l lost) Unwrap() error {
+	return l.err
+}
+
+// AnswerLost reports whether err is of a change that went out and got no whole answer, so the node may have carried it out. It isn't when the change never left, nor when an answer refused it.
+func AnswerLost(err error) bool {
+	_, ok := errors.AsType[lost](err)
+
+	return ok
+}
+
+// noAnswer is err of a request by method that went out and got no whole answer, lost when it was a change.
+func noAnswer(method string, err error) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	return lost{err}
 }
 
 // NewClient is a client for the node at e, presenting the target's client certificate.
@@ -164,6 +197,12 @@ func (c *Client) hops() []hop {
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
 func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
+	var wentOut atomic.Bool
+
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { wentOut.Store(info.Err == nil) },
+	})
+
 	req, err := http.NewRequestWithContext(ctx, method, h.url(ref), bytes.NewReader(payload))
 	if err != nil {
 		return false, err
@@ -176,6 +215,10 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err // the URL is the hop's, which the caller names
+		}
+
+		if wentOut.Load() {
+			err = noAnswer(method, err)
 		}
 
 		return false, err
@@ -197,7 +240,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	}
 
 	if decodeErr != nil {
-		return true, fmt.Errorf("%s %s: %w", method, ref, decodeErr)
+		return true, noAnswer(method, fmt.Errorf("%s %s: %w", method, ref, decodeErr))
 	}
 
 	if out == nil {

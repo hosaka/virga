@@ -224,15 +224,39 @@ func TestClientMarksWhatANodeAnswered(t *testing.T) {
 	answer(node, "/os/1.0/system/update/:check", http.StatusServiceUnavailable, "Incus is starting")
 
 	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
-	if err == nil || plan.IsFinal(err) {
-		t.Fatalf("with Incus answering 503 for the node Do(POST) = %v, want an error that isn't final", err)
+	if err == nil || plan.IsFinal(err) || incusos.AnswerLost(err) {
+		t.Fatalf("with Incus answering 503 for the node Do(POST) = %v, want an error that isn't final, no answer lost", err)
+	}
+
+	breaks := func(*http.Request) (int, any) { panic(http.ErrAbortHandler) }
+	node.HandleFunc("/os/1.0/system/update/:check", breaks)
+
+	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || plan.IsFinal(err) || !incusos.AnswerLost(err) {
+		t.Fatalf("with the connection broken under the change Do(POST) = %v, want its answer lost and not final", err)
+	}
+
+	node.HandleFunc("/os/1.0", breaks)
+
+	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || plan.IsFinal(err) || incusos.AnswerLost(err) {
+		t.Fatalf("with the connection broken under the GET before the change Do(POST) = %v, want no answer lost and not final", err)
+	}
+
+	answerRoot(node)
+	c := newClient(t, e)
+
+	_, err = getRoot(t, c)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
 	}
 
 	node.Stop()
 
-	err = newClient(t, e).Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
-	if err == nil || plan.IsFinal(err) {
-		t.Fatalf("with no listener Do(POST) = %v, want an error that isn't final", err)
+	// The client goes by the route that answered last, so the change itself finds no listener.
+	err = c.Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || plan.IsFinal(err) || incusos.AnswerLost(err) {
+		t.Fatalf("with no listener Do(POST) = %v, want an error that isn't final, no answer lost", err)
 	}
 }
 

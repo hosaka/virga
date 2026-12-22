@@ -47,9 +47,10 @@ type StoppedApp struct {
 
 // Node is whether a node answers at its address and says it's clustered.
 type Node struct {
-	Answers   bool   `json:"answers"`   // something accepts a connection at its address
-	Clustered bool   `json:"clustered"` // its own GET /1.0 says so
-	Unread    string `json:"unread,omitempty"`
+	Answers    bool   `json:"answers"`   // something accepts a connection at its address
+	Clustered  bool   `json:"clustered"` // its own GET /1.0 says so
+	Unread     string `json:"unread,omitempty"`
+	Unresolved string `json:"unresolved,omitempty"` // the name in its address when the lookup failed, so nothing was asked there
 }
 
 // Instance is an instance of any project, with the config keys and the devices that decide how it evacuates, stops and starts.

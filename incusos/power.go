@@ -9,7 +9,7 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// PowerOff asks node's IncusOS to power the machine off, POST /1.0/system/:poweroff.
+// PowerOff asks node's IncusOS to power the machine off, POST /1.0/system/:poweroff. The node was asked when it returns nil or an error AnswerLost reports.
 func PowerOff(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
 	return post(ctx, a, c, node, "/1.0/system/:poweroff")
 }

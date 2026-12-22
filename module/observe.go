@@ -177,11 +177,14 @@ func answered(err error) bool {
 	return !ok
 }
 
-// unresolved reports whether err, a candidate's, is from a lookup of a name that failed.
-func unresolved(err error) bool {
-	_, ok := errors.AsType[*net.DNSError](err)
+// Unresolved is the name whose failed lookup err is from. ok is false for any other error.
+func Unresolved(err error) (name string, ok bool) {
+	lookup, ok := errors.AsType[*net.DNSError](err)
+	if !ok {
+		return "", false
+	}
 
-	return ok
+	return lookup.Name, true
 }
 
 // candidates are the entries, then the nodes of Addresses by name.
@@ -201,7 +204,9 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	defer cancel()
 
 	srv, server, err := t.connect(probe, candidate)
-	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved(err) || errors.Is(err, context.DeadlineExceeded)) {
+	_, unresolved := Unresolved(err)
+
+	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil, unanswered{err}
 	}
 

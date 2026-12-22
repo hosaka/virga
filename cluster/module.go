@@ -274,7 +274,9 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 
 	conn, err := (&net.Dialer{Timeout: module.DialTimeout}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		return Node{Unread: reason(ctx, "the read", err)}
+		name, _ := module.Unresolved(err)
+
+		return Node{Unread: reason(ctx, "the read", err), Unresolved: name}
 	}
 
 	_ = conn.Close()

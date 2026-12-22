@@ -93,7 +93,7 @@ func poolCreated(pool, member string) model.Check {
 	}
 }
 
-// Off holds when nothing answers at node's address.
+// Off holds when nothing answers at node's address. It fails when the address's name didn't resolve, since nothing was asked there.
 func Off(node string) model.Check {
 	return func(c *model.Cluster) error {
 		n, ok := From(c).Nodes[node]
@@ -103,10 +103,31 @@ func Off(node string) model.Check {
 			return fmt.Errorf("%s isn't in the model", node)
 		case n.Answers:
 			return fmt.Errorf("%s still answers at %s", node, c.Nodes[node].Address)
+		case n.Unresolved != "":
+			return untold(node, n.Unresolved)
 		}
 
 		return nil
 	}
+}
+
+// untold is the error that name, of node's address, didn't resolve.
+func untold(node, name string) error {
+	return fmt.Errorf("the name %s doesn't resolve, so whether %s is off can't be told", name, node)
+}
+
+// answersAtAddress holds when something answers at node's address.
+func answersAtAddress(c *model.Cluster, node string) error {
+	n, ok := From(c).Nodes[node]
+
+	switch {
+	case !ok:
+		return fmt.Errorf("%s isn't in the model", node)
+	case !n.Answers:
+		return fmt.Errorf("nothing answers at %s's address %s: %s", node, c.Nodes[node].Address, n.Unread)
+	}
+
+	return nil
 }
 
 // isMember holds when node is a member, whatever its status.
