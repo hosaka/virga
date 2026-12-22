@@ -529,6 +529,52 @@ func TestDetachRefusedInTheForeground(t *testing.T) {
 	}
 }
 
+func TestDetachRefusesAKeyWithAPassword(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+	id := failed(t, o, "b")
+	file := filepath.Join(os.Getenv("INCUS_CONF"), "client.key")
+
+	key, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	write(t, file, fake.PasswordKey(t, string(key), "secret"))
+
+	var asked []string
+
+	confirm := func(prompt string) (bool, error) {
+		asked = append(asked, prompt)
+
+		return true, nil
+	}
+
+	c := opsConfig(o, confirm)
+	c.Password = func(file string) (string, error) {
+		asked = append(asked, file)
+
+		return "secret", nil
+	}
+
+	before := fmt.Sprintf("%+v", records(t))
+	want := "a detached run can't ask for the password of " + file + ". Run it without --detach"
+
+	for _, args := range [][]string{{"ops", "mark", "a", "--cluster", "lab"}, {"operation", "resume", id}} {
+		code, stdout, stderr := runWith(t, c, slices.Concat(args, []string{"--detach"})...)
+		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stdout, "detached") || len(asked) != 0 || fmt.Sprintf("%+v", records(t)) != before {
+			t.Fatalf("%v --detach = %d, %q, %q, asked %q, want 2 with %q, nothing asked and the records as they were", args, code, stdout, stderr, asked, want)
+		}
+	}
+
+	code, stdout, stderr := runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 0 || !slices.Equal(asked, []string{file}) {
+		t.Fatalf("ops mark a --dry-run = %d, %q, %q, asked %q, want 0 and the password of %s asked once", code, stdout, stderr, asked, file)
+	}
+}
+
 func TestDetachWhoseChildIsRefused(t *testing.T) {
 	lab(t)
 	t.Cleanup(cli.WaitForChildren)

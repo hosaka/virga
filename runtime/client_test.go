@@ -1,9 +1,6 @@
 package runtime_test
 
 import (
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"maps"
 	"os"
@@ -157,15 +154,8 @@ func TestClientConfigOfAPasswordProtectedKey(t *testing.T) {
 	dir := t.TempDir()
 	cert, key := fake.ClientCertificate(t)
 
-	plain, _ := pem.Decode([]byte(key))
-
-	locked, err := x509.EncryptPEMBlock(rand.Reader, plain.Type, plain.Bytes, []byte("secret"), x509.PEMCipherAES256) //nolint:staticcheck // the key file cliconfig asks a password for
-	if err != nil {
-		t.Fatalf("EncryptPEMBlock: %v", err)
-	}
-
 	write(t, filepath.Join(dir, "client.crt"), cert)
-	write(t, filepath.Join(dir, "client.key"), string(pem.EncodeToMemory(locked)))
+	write(t, filepath.Join(dir, "client.key"), fake.PasswordKey(t, key, "secret"))
 	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: https://10.0.0.1:8443\n")
 
 	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())

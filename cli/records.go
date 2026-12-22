@@ -387,6 +387,8 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return usage{fmt.Errorf("operation %s, %s: %w", id, rec.Operation, err)}
 	}
 
+	a.detaches = run.detach
+
 	r, _, e, err := a.startRecorded(rec)
 	if err != nil {
 		return err

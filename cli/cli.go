@@ -50,6 +50,7 @@ type app struct {
 	confirm  func(prompt string) (bool, error)
 	password func(file string) (string, error)
 	stdout   io.Writer
+	detaches bool // the run is handed to a detached process, which has no terminal
 
 	cluster string
 	env     string
@@ -303,6 +304,11 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 	}
 
 	conf.PromptPassword = a.password
+	if a.detaches {
+		conf.PromptPassword = func(file string) (string, error) {
+			return "", fmt.Errorf("a detached run can't ask for the password of %s. Run it without --detach", file)
+		}
+	}
 
 	target, err := runtime.ForRemote(conf, remote)
 	if err != nil {

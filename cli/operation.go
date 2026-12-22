@@ -124,6 +124,8 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 				return usage{err}
 			}
 
+			a.detaches = run.detach
+
 			r, _, e, err := a.start(cmd)
 			if err != nil {
 				return err
