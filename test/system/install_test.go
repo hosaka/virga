@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 )
 
 func store() *release.Store {
-	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
+	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Channel: os.Getenv("VIRGA_CHANNEL")}
 }
 
 // unbooted are the stable releases whose install ISO doesn't boot from a CD-ROM, on any machine.

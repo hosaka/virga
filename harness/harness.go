@@ -118,7 +118,12 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, err)
 	}
 
-	releases := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Client: &http.Client{Transport: r.Transport(http.DefaultTransport)}}
+	releases := &release.Store{
+		Dir:      release.DefaultDir(),
+		Upstream: release.Upstream,
+		Client:   &http.Client{Transport: r.Transport(http.DefaultTransport)},
+		Channel:  o.channel,
+	}
 
 	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code}
 
@@ -431,6 +436,7 @@ func names(modules []module.Module) []string {
 type options struct {
 	env        string // VIRGA_ENV, else the topology's name
 	release    string // VIRGA_RELEASE
+	channel    string // VIRGA_CHANNEL
 	settings   env.Settings
 	reuseStale bool // VIRGA_REUSE_STALE
 }
@@ -442,7 +448,12 @@ func optionsFor(top *topology.Topology) (options, error) {
 		return options{}, err
 	}
 
-	o := options{env: cmp.Or(os.Getenv("VIRGA_ENV"), top.Name), release: os.Getenv("VIRGA_RELEASE"), settings: settings}
+	o := options{
+		env:      cmp.Or(os.Getenv("VIRGA_ENV"), top.Name),
+		release:  os.Getenv("VIRGA_RELEASE"),
+		channel:  os.Getenv("VIRGA_CHANNEL"),
+		settings: settings,
+	}
 
 	err = env.CheckName(o.env)
 	if err != nil {
