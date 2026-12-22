@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"slices"
 
@@ -146,7 +147,7 @@ func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read
 	return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
 }
 
-// unanswered is a candidate's error when no answer came back from it: its dial failed, or it timed out first.
+// unanswered is a candidate's error when no answer came back from it: its name didn't resolve, its dial failed, or it timed out first.
 type unanswered struct {
 	err error
 }
@@ -168,6 +169,13 @@ func answered(err error) bool {
 	return !ok
 }
 
+// unresolved reports whether err, a candidate's, is from a lookup of a name that failed.
+func unresolved(err error) bool {
+	_, ok := errors.AsType[*net.DNSError](err)
+
+	return ok
+}
+
 // candidates are a real cluster's entries, then the environment's nodes by name.
 func (t *Target) candidates() []string {
 	urls := slices.Clone(t.Entries)
@@ -179,13 +187,13 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when no answer to GET /1.0 came back before RequestTimeout, while ctx went on.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
 	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	srv, server, err := t.connect(probe, candidate)
-	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || errors.Is(err, context.DeadlineExceeded)) {
+	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved(err) || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil, unanswered{err}
 	}
 
