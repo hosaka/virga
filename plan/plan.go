@@ -261,7 +261,7 @@ type Wait struct {
 // Remedy is what a wait runs to fix what keeps its check from holding.
 type Remedy struct {
 	Name string
-	Say  string // what it does, for the runbook
+	Say  string // what it does
 	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
 }
 
