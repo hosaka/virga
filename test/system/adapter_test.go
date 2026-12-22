@@ -1,0 +1,199 @@
+//go:build system
+
+package system
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"hosaka.cc/virga/adapter"
+)
+
+// noteSource is a module of the repository's own, whose package is a part of the key of clustered.
+const noteSource = `// Package note is a module of this repository.
+package note
+
+import (
+	"hosaka.cc/virga/test/hooked"
+)
+
+// Module takes part in every hook.
+type Module struct{ hooked.Module }
+`
+
+// adapterTest is the repository TestAdapter's steps share, each working on what the ones before it left.
+type adapterTest struct {
+	name     string // the topology's and the environment's
+	checkout string // the Virga that virga/ is built with
+	launcher string // the path of the built cmd/virga
+	repo     string
+	builds   string // where the launcher builds the repository's virga/, "" until init
+}
+
+func TestAdapter(t *testing.T) {
+	// The scenario's environment is the topology's.
+	t.Setenv("VIRGA_ENV", "")
+
+	a := &adapterTest{name: name(t), checkout: checkout(t)}
+
+	tmp := t.TempDir()
+	a.launcher, a.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, "repo")
+
+	err := errors.Join(os.Mkdir(filepath.Dir(a.launcher), 0o755), os.Mkdir(a.repo, 0o755))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if a.builds == "" {
+			return
+		}
+
+		err := os.RemoveAll(a.builds)
+		if err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+
+	runSteps(t, []step{
+		{"build", a.build},
+		{"init", a.initRepo},
+		{"scenario", a.scenario},
+		{"stale", a.stale},
+		{"delete", a.delete},
+	})
+}
+
+func (a *adapterTest) build(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", a.launcher, "./cmd/virga")
+	cmd.Dir = a.checkout
+	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0")
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build ./cmd/virga: %v\n%s", err, out)
+	}
+}
+
+// initRepo creates the repository's virga/ and adds the module note to it.
+func (a *adapterTest) initRepo(t *testing.T) {
+	code, stdout, stderr := a.virga(t, "init", "--virga", a.checkout, "--name", a.name)
+	if code != 0 || stdout != "created virga/ with the topology "+a.name+" and one scenario. virga test runs it\n" {
+		t.Fatalf("virga init = %d, %q, %q, want 0 with what it created", code, stdout, stderr)
+	}
+
+	dir := filepath.Join(a.repo, "virga")
+
+	binary, err := adapter.Build(t.Context(), dir, adapter.CacheDir(), t.Output())
+	if err != nil {
+		t.Fatalf("building what virga init created: %v", err)
+	}
+
+	a.builds = filepath.Dir(binary)
+
+	err = errors.Join(os.Mkdir(filepath.Join(dir, "note"), 0o755), os.WriteFile(a.note(), []byte(noteSource), 0o644))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	main := filepath.Join(dir, "main.go")
+	replaceOnce(t, main, `cluster.Module{}}`, `cluster.Module{}, note.Module{Module: hooked.Module{Label: "note"}}}`)
+	replaceOnce(t, main, "\t\"hosaka.cc/virga/topology\"\n", "\t\"hosaka.cc/virga/test/hooked\"\n\t\"hosaka.cc/virga/topology\"\n\n\t\""+a.name+"/virga/note\"\n")
+}
+
+func (a *adapterTest) scenario(t *testing.T) {
+	code, stdout, stderr := a.virga(t, "test")
+	if code != 0 || !strings.Contains(stdout, "--- PASS: TestClusterForms") {
+		t.Fatalf("virga test = %d, want 0 with TestClusterForms passed, and on stderr\n%s", code, stderr)
+	}
+}
+
+func (a *adapterTest) stale(t *testing.T) {
+	list := []string{"env", "snapshot", "list", a.name, "--format", "json"}
+
+	code, stdout, stderr := a.virga(t, list...)
+	if code != 0 {
+		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
+	}
+
+	states := layerStates(t, stdout)
+	if len(states) != 3 || states[2].Layer != "clustered" || !states[2].Current {
+		t.Fatalf("the layers are %+v, want three with clustered last and current", states)
+	}
+
+	appendLine(t, a.note(), "// an edit")
+
+	code, stdout, stderr = a.virga(t, list...)
+	if code != 0 {
+		t.Fatalf("env snapshot list after an edit of note = %d, %q, want 0", code, stderr)
+	}
+
+	changed := "package " + a.name + "/virga/note changed"
+
+	states = layerStates(t, stdout)
+	if len(states) != 3 || !states[0].Current || !states[1].Current || states[2].Current || !slices.Contains(states[2].Changed, changed) {
+		t.Fatalf("the layers are %+v, want empty and installed current, and clustered stale with the %s", states, changed)
+	}
+}
+
+func (a *adapterTest) delete(t *testing.T) {
+	pool := open(t, a.name).Settings.Pool
+
+	code, stdout, stderr := a.virga(t, "env", "delete", a.name)
+	if code != 0 {
+		t.Fatalf("env delete = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	requireGone(t, a.name, pool)
+}
+
+// note is the path of the module note's source.
+func (a *adapterTest) note() string {
+	return filepath.Join(a.repo, "virga", "note", "note.go")
+}
+
+// virga runs the launcher in the repository, its output going to the test's as it comes, and returns the exit code, stdout and stderr.
+func (a *adapterTest) virga(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), a.launcher, args...)
+	cmd.Dir = a.repo
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, t.Output()), io.MultiWriter(&stderr, t.Output())
+
+	err := cmd.Run()
+
+	_, exited := errors.AsType[*exec.ExitError](err)
+	if err != nil && !exited {
+		t.Fatalf("virga %s: %v", strings.Join(args, " "), err)
+	}
+
+	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+}
+
+// replaceOnce replaces before in the file at path, which has to hold it once, with after.
+func replaceOnce(t *testing.T, path, before, after string) {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Count(string(data), before) != 1 {
+		t.Fatalf("%s doesn't have %q once:\n%s", path, before, data)
+	}
+
+	err = os.WriteFile(path, []byte(strings.Replace(string(data), before, after, 1)), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+}

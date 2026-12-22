@@ -16,9 +16,9 @@ import (
 
 // Module is a module with an empty part and no checks that adds a gate, a step and a postcondition at each moment of every hook.
 type Module struct {
-	Label string   // its name
-	After []string // its Reads
-	Log   *Log
+	Label string                                         // its name
+	After []string                                       // its Reads
+	Log   *Log                                           // nil: logs nothing.
 	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
 	Infra []cluster.Instance                             // what it names as infrastructure
 	Order func(c *model.Cluster) []plan.Before           // what it says of the order among members. nil: nothing.
@@ -168,6 +168,10 @@ func (l *Log) Lines() []string {
 }
 
 func (l *Log) add(line string) {
+	if l == nil {
+		return
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 

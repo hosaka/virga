@@ -79,6 +79,18 @@ func requireAtRelease(t *testing.T, st install.Status, version string) {
 	}
 }
 
+func TestUpstreamIndexVerifies(t *testing.T) {
+	idx, err := release.ReadVerifiedIndex(t.Context(), nil, release.Upstream, release.Root())
+	if err != nil {
+		t.Fatalf("ReadVerifiedIndex: %v", err)
+	}
+
+	newest, ok := idx.Newest(release.StableChannel)
+	if !ok || newest == "" {
+		t.Fatalf("Newest(%q) = %q, %v, want a version", release.StableChannel, newest, ok)
+	}
+}
+
 func TestInstallNewestStable(t *testing.T) {
 	ctx := context.Background()
 	s := settings(t)
