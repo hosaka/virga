@@ -350,7 +350,7 @@ func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe 
 // scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
 func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
 	if t == nil {
-		return scope{}, fmt.Errorf("%s needs the cluster's topology. A real cluster gets one from an adapter, which this Virga doesn't have yet", operation)
+		return scope{}, fmt.Errorf("%s needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses", operation)
 	}
 
 	settings, err := SettingsOf(t)

@@ -3,12 +3,16 @@ package cluster_test
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/cliconfig"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
@@ -16,6 +20,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -44,6 +49,27 @@ func nodes(n int) *model.Cluster {
 
 	c.SetPart("incusos", system)
 	c.SetPart("cluster", s)
+
+	return c
+}
+
+// realNodes is nodes(n) as real machines, each drive data with a hardware id.
+func realNodes(n int) *model.Cluster {
+	c := nodes(n)
+	incusos.From(c).Virtual = false
+
+	for i, node := range c.Topology.Nodes {
+		drives := slices.Clone(node.Drives)
+		for j := range drives {
+			drives[j].ID = "ata-" + drives[j].Name
+		}
+
+		c.Topology.Nodes[i].Drives = drives
+
+		changeNode(c, node.Name, func(n *incusos.Node) {
+			n.Drives = []incusos.Drive{{ID: incusos.DriveID(false, topology.Drive{Name: "data", ID: "ata-data"})}}
+		})
+	}
 
 	return c
 }
@@ -254,6 +280,17 @@ func TestBootstrapPlan(t *testing.T) {
 	}
 }
 
+func TestBootstrapARealCluster(t *testing.T) {
+	const last = "add the client's remote"
+
+	virtual := entryNames(bootstrapPlan(nodes(3), cluster.BootstrapArgs{}))
+	c := realNodes(3)
+	p := bootstrapPlan(c, cluster.BootstrapArgs{})
+
+	requireHold(t, p.Gates(), c)
+	requireNames(t, "entries", entryNames(p), slices.Concat(virtual, []string{last}))
+}
+
 func TestBootstrapFounder(t *testing.T) {
 	p := bootstrapPlan(nodes(3), cluster.BootstrapArgs{Founder: "node-2"})
 
@@ -279,7 +316,7 @@ func TestBootstrapGates(t *testing.T) {
 		{func(c *model.Cluster) {
 			changeNode(c, "node-1", func(n *incusos.Node) { n.Drives = []incusos.Drive{{ID: dataID, Boot: true, MemberPool: "local"}} })
 		}, "drive node-1:data", []string{"boots"}},
-		{func(c *model.Cluster) { c.Topology = nil }, "topology", []string{"topology"}},
+		{func(c *model.Cluster) { c.Topology = nil }, "topology", []string{"bootstrap needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses"}},
 	}
 
 	for _, tc := range cases {
@@ -436,5 +473,200 @@ func TestCreatePool(t *testing.T) {
 		if !reflect.DeepEqual(bodies, tc.bodies) {
 			t.Fatalf("with the pool %+v the POSTs carry %+v, want %+v", tc.pool, bodies, tc.bodies)
 		}
+	}
+}
+
+// ownClientConfig keeps the machine's global remotes and default remote out of the test's client configurations.
+func ownClientConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+	t.Setenv("INCUS_REMOTE", "")
+}
+
+// addingRemote is the step add the client's remote of a real cluster whose founder is a fake, an action on its target home with the client configuration at path, and the founder.
+func addingRemote(t *testing.T, path string) (*plan.Step, *plan.Action, *fake.Node) {
+	t.Helper()
+
+	founder := fake.NewNode(t)
+	answer := server("node-1", true)
+	answer.Environment.Certificate = founder.Certificate()
+	founder.Handle("/1.0", answer)
+
+	c := at(nodes(3), "node-1", founder)
+	incusos.From(c).Virtual = false
+
+	for node, address := range map[string]string{"node-2": "10.0.0.12:8443", "node-3": "10.0.0.13:8443"} {
+		c.Nodes[node] = model.Node{Address: address}
+	}
+
+	cert, key := fake.ClientCertificate(t)
+	a, _ := action(&module.Target{Name: "home", ID: module.RemoteID("home"), Config: path, ClientCertificate: cert, ClientKey: key, Insecure: true, Keeper: runtime.FileKeeper(t.TempDir())})
+
+	return stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{}), "add the client's remote"), a, founder
+}
+
+// requireMode fails the test unless the file at path has mode.
+func requireMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != mode {
+		t.Fatalf("%s is %v, %v, want mode %o", path, info, err, mode)
+	}
+}
+
+// contentOf is the content of the file at path.
+func contentOf(t *testing.T, path string) string {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(content)
+}
+
+func TestAddTheRemote(t *testing.T) {
+	ownClientConfig(t)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	writeConfig(t, path, "default-remote: other\nremotes:\n  other:\n    addr: https://192.0.2.1:8443\n")
+	other := remoteOf(t, path, "other")
+
+	step, a, founder := addingRemote(t, path)
+	doc := json.RawMessage(`{"a":1}`)
+
+	err := a.Target.Keeper.Save(t.Context(), a.Target.ID, "incusos", doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	home := remoteOf(t, path, "home")
+	requireNames(t, "addresses", home.Addrs, []string{founder.URL(), "https://10.0.0.12:8443", "https://10.0.0.13:8443"})
+
+	if home.Protocol != "incus" || home.AuthType != api.AuthenticationMethodTLS {
+		t.Fatalf("the remote home is %+v, want protocol incus and auth type tls", home)
+	}
+
+	conf, err := cliconfig.LoadConfig(path)
+	if err != nil || conf.DefaultRemote != "other" || !reflect.DeepEqual(conf.Remotes["other"], other) {
+		t.Fatalf("the saved configuration is %+v, %v, want the default remote and other as they were", conf, err)
+	}
+
+	certificate := filepath.Join(dir, "servercerts", "home.crt")
+	requireMode(t, certificate, 0o600)
+	requireMode(t, filepath.Dir(certificate), 0o700)
+
+	if contentOf(t, certificate) != founder.Certificate() {
+		t.Fatalf("%s isn't the founder's certificate", certificate)
+	}
+
+	fingerprint, err := incustls.CertFingerprintStr(founder.Certificate())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kept, err := a.Target.Keeper.Load(t.Context(), fingerprint)
+	if err != nil || string(kept["incusos"]) != string(doc) {
+		t.Fatalf("under the certificate's fingerprint the keeper has %s, %v, want %s", kept, err, doc)
+	}
+}
+
+func TestAddTheRemoteWithoutAConfiguration(t *testing.T) {
+	ownClientConfig(t)
+
+	path := filepath.Join(t.TempDir(), "incus", "config.yml")
+	step, a, _ := addingRemote(t, path)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	requireMode(t, path, 0o600)
+
+	conf, err := cliconfig.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	home := conf.Remotes["home"]
+	home.Project, home.KeepAlive, home.LastWorkingAddr = "apps", 30, home.Addrs[1]
+	conf.Remotes["home"] = home
+
+	err = conf.SaveConfig(path)
+	if err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	first := contentOf(t, path)
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do again: %v", err)
+	}
+
+	second := contentOf(t, path)
+	if second != first {
+		t.Fatalf("done again the configuration is\n%s\nwant\n%s", second, first)
+	}
+}
+
+func TestAddTheRemoteLeavesAnotherClustersRemote(t *testing.T) {
+	ownClientConfig(t)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	writeConfig(t, path, "remotes:\n  home:\n    addr: https://192.0.2.1:8443\n")
+	home := remoteOf(t, path, "home")
+	step, a, _ := addingRemote(t, path)
+
+	err := step.Do(t.Context(), a)
+	if !plan.IsFinal(err) {
+		t.Fatalf("Do = %v, want a final error", err)
+	}
+
+	requireFails(t, err, "incus remote remove home")
+
+	if !reflect.DeepEqual(remoteOf(t, path, "home"), home) {
+		t.Fatalf("the remote home is %+v, want %+v", remoteOf(t, path, "home"), home)
+	}
+
+	_, err = os.Stat(filepath.Join(dir, "servercerts"))
+	if !os.IsNotExist(err) {
+		t.Fatalf("Stat(servercerts) = %v, want no certificate written", err)
+	}
+}
+
+func TestAddTheRemoteThroughTheRemote(t *testing.T) {
+	ownClientConfig(t)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	step, a, founder := addingRemote(t, path)
+	a.Target.ID, a.Target.Entries = "", []string{founder.URL()}
+	writeConfig(t, path, "remotes:\n  home:\n    addr: "+founder.URL()+"\n")
+	before := contentOf(t, path)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	after := contentOf(t, path)
+	if after != before {
+		t.Fatalf("the configuration is\n%s\nwant it as it was\n%s", after, before)
+	}
+
+	_, err = os.Stat(filepath.Join(dir, "servercerts"))
+	if !os.IsNotExist(err) {
+		t.Fatalf("Stat(servercerts) = %v, want no certificate written", err)
 	}
 }

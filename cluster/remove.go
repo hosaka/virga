@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -359,16 +361,28 @@ func repoint(a *plan.Action, address, fallback string) error {
 	return nil
 }
 
-// saveConfig replaces the file at path, a link's target when it is a symlink, with conf: written to a file of the same mode beside it and synced, then renamed over it, so a write cut off halfway leaves the old file.
+// saveConfig replaces the file at path with conf, as replaceFile does.
 func saveConfig(conf *cliconfig.Config, path string) error {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
+	return replaceFile(path, conf.SaveConfig)
+}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
+// replaceFile replaces the file at path, a link's target when it is a symlink, with what write puts in a file beside it, which is synced and renamed over it, so a write cut off halfway leaves the old file. It keeps the old file's mode, and a new file has mode 0600.
+func replaceFile(path string, write func(temp string) error) error {
+	mode := fs.FileMode(0o600)
+
+	_, err := os.Lstat(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+
+		mode = info.Mode().Perm()
 	}
 
 	dir := filepath.Dir(path)
@@ -382,9 +396,9 @@ func saveConfig(conf *cliconfig.Config, path string) error {
 
 	defer os.Remove(f.Name()) // gone once renamed
 
-	err = conf.SaveConfig(f.Name())
+	err = write(f.Name())
 	if err == nil {
-		err = os.Chmod(f.Name(), info.Mode().Perm())
+		err = os.Chmod(f.Name(), mode)
 	}
 
 	if err == nil {
