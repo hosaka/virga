@@ -35,10 +35,10 @@ func checkout(t *testing.T, goTool string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// TestInit needs the network until the module cache has the modules of the dependencies' own tests, which tidy reads.
 func TestInit(t *testing.T) {
 	goTool := goTool(t)
 	source := checkout(t, goTool)
-	offline(t)
 
 	in, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
