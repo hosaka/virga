@@ -284,7 +284,7 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 }
 
 func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
-	r, _ := start(t, runtime.Options{})
+	r, out := start(t, runtime.Options{})
 	runtime.SetInterval(t, 10*time.Millisecond)
 
 	runs := 0
@@ -292,6 +292,11 @@ func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
 	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: remedy(&runs, false, nil)})
 	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs < 2 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrTimeout and the remedy run again after each stall", err, runs)
+	}
+
+	want := "wait w: remedy unstick\nwait w: remedy unstick found nothing to fix\n"
+	if strings.Count(out.String(), want) != runs {
+		t.Fatalf("the output is\n%s\nwant %q in it for each of the %d runs", out, want, runs)
 	}
 }
 

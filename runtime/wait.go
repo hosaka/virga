@@ -168,6 +168,8 @@ func (r *Run) remedy(ctx context.Context, w plan.Wait) (bool, error) {
 		return false, fmt.Errorf("wait %s: remedy %s: %w", w.Name, w.Remedy.Name, err)
 	case err != nil:
 		r.Log(fmt.Sprintf("wait %s: remedy %s: %v", w.Name, w.Remedy.Name, err))
+	case !fixed:
+		r.event(Event{Kind: "wait", Name: w.Name, Message: fmt.Sprintf("remedy %s found nothing to fix", w.Remedy.Name)})
 	}
 
 	return fixed, nil

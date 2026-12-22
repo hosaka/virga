@@ -201,7 +201,7 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 	for _, ref := range olderKeys(stored, m) {
 		err = drop(e, ref)
 		if err != nil {
-			return fmt.Errorf("layer %s is taken, and deleting its older key %s failed: %w", name, short(ref.Key), err)
+			return fmt.Errorf("layer %s is taken, and deleting its older key %s failed: %w. virga env snapshot prune deletes what is left of it", name, short(ref.Key), err)
 		}
 
 		r.event(Event{Kind: layerKind, Name: name, Status: "deleted", Message: "key " + short(ref.Key)})
