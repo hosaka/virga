@@ -405,13 +405,32 @@ type root struct {
 	} `json:"environment"`
 }
 
+// systemUpdate is what GET /1.0/system/update says, with the state's fields the vendored struct lacks.
+type systemUpdate struct {
+	Config osapi.SystemUpdateConfig `json:"config"`
+	State  struct {
+		osapi.SystemUpdateState
+
+		InProgress *bool  `json:"in_progress"` // from incus-osd cf98c0cf
+		OSStatus   string `json:"os_status"`
+	} `json:"state"`
+}
+
 // readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason, and a boot id that does is left empty.
 func readNode(ctx context.Context, client *Client) (Node, error) {
+	var update systemUpdate
+
+	// Read before /1.0, so a check that ends between the two is never seen as ended with nothing staged.
+	err := client.Get(ctx, "/1.0/system/update", &update)
+	if err != nil {
+		return Node{}, err
+	}
+
 	var r root
 
 	sent := time.Now()
 
-	err := client.Get(ctx, "/1.0", &r)
+	err = client.Get(ctx, "/1.0", &r)
 	if err != nil {
 		return Node{}, err
 	}
@@ -422,7 +441,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	spread := int64(math.Ceil(answered.Sub(sent).Seconds())) + 1
 
 	var (
-		update   osapi.SystemUpdate
 		provider osapi.SystemProvider
 		apps     []string
 		storage  osapi.SystemStorage
@@ -434,7 +452,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		path string
 		out  any
 	}{
-		{"/1.0/system/update", &update},
 		{"/1.0/system/provider", &provider},
 		{"/1.0/applications", &apps},
 		{"/1.0/system/storage", &storage},
@@ -477,6 +494,8 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 			Status:         update.State.Status,
 			LastCheck:      update.State.LastCheck,
 			NeedsReboot:    update.State.NeedsReboot,
+			InProgress:     update.State.InProgress,
+			OSStatus:       update.State.OSStatus,
 		},
 		Provider:     Provider{Name: provider.Config.Name, Config: withoutSecrets(provider.Config.Config)},
 		Applications: applications,

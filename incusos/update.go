@@ -24,8 +24,12 @@ const (
 	checkStaged    = " has been updated to version "
 )
 
-// applicationFailures begin the statuses past which CheckApplications goes on to the OS, its own and reloadApplication's, incus-osd's internal/update/update.go at f64ffc4.
-var applicationFailures = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application"}
+// The statuses a check may still be running under, whole or by their beginnings, incus-osd's internal/update/update.go at f64ffc4.
+var (
+	runningStatuses = []string{"Checking for Secure Boot updates", "Secure Boot update check completed", "Checking for application updates", "Application update check completed", "Checking for OS updates"}
+	// The application failures a check goes on past, and the scheduler's skip, which can overwrite a running check's status.
+	runningPrefixes = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application", "Skipping update check outside of maintenance window"}
+)
 
 // stageOnlyHint ends why the provider doesn't tell what it offers.
 const stageOnlyHint = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
@@ -296,7 +300,7 @@ func checkName(member string) string {
 	return "check " + member
 }
 
-// checkStep checks member for updates, done once it has staged release or begun a check since planned that didn't fail.
+// checkStep checks member for updates, done once it has staged release, or a check since planned is running or, with release unknown, has finished.
 func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	before := lastCheck(planned, member)
 
@@ -316,8 +320,8 @@ func checkStep(planned *model.Cluster, member, release string) plan.Step {
 				return nil
 			case !n.Update.LastCheck.After(before):
 				return fmt.Errorf("%s hasn't begun a check since the plan read it", member)
-			case checkFailed(n.Update.Status):
-				return fmt.Errorf("%s's last check failed: %s", member, n.Update.Status)
+			case ended(n, before) && (release != "" || !finished(n.Update.Status)):
+				return endedOn(member, n)
 			}
 
 			return nil
@@ -325,7 +329,7 @@ func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	}
 }
 
-// hasStaged holds when member has staged release. It won't recover once a check since planned failed, or finished without it.
+// hasStaged holds when member has staged release. It won't recover once a check since planned has ended without it.
 func hasStaged(planned *model.Cluster, member, release string) model.Check {
 	before := lastCheck(planned, member)
 
@@ -336,22 +340,22 @@ func hasStaged(planned *model.Cluster, member, release string) model.Check {
 		}
 
 		staged := Staged(c, member)
-		since := n.Update.LastCheck.After(before)
+		over := ended(n, before)
 
 		switch {
 		case staged == release:
 			return nil
-		case since && checkFailed(n.Update.Status):
-			return model.WontRecover(fmt.Errorf("%s's check failed: %s", member, n.Update.Status))
-		case since && finished(n.Update.Status):
+		case over && finished(n.Update.Status):
 			return model.WontRecover(fmt.Errorf("%s finished its check and staged %s, not %s", member, staged, release))
+		case over:
+			return model.WontRecover(endedOn(member, n))
 		}
 
 		return fmt.Errorf("%s has staged %s, its check says: %s", member, staged, n.Update.Status)
 	}
 }
 
-// checkFinished holds once a check of member since planned has finished. It won't recover once one failed.
+// checkFinished holds once a check of member since planned has finished. It won't recover once one ended any other way.
 func checkFinished(planned *model.Cluster, member string) model.Check {
 	before := lastCheck(planned, member)
 
@@ -361,13 +365,13 @@ func checkFinished(planned *model.Cluster, member string) model.Check {
 			return err
 		}
 
-		since := n.Update.LastCheck.After(before)
+		over := ended(n, before)
 
 		switch {
-		case since && finished(n.Update.Status):
+		case over && finished(n.Update.Status):
 			return nil
-		case since && checkFailed(n.Update.Status):
-			return model.WontRecover(fmt.Errorf("%s's check failed: %s", member, n.Update.Status))
+		case over:
+			return model.WontRecover(endedOn(member, n))
 		}
 
 		return fmt.Errorf("%s has staged %s, its check says: %s", member, Staged(c, member), n.Update.Status)
@@ -379,9 +383,30 @@ func lastCheck(c *model.Cluster, member string) time.Time {
 	return From(c).Nodes[member].Update.LastCheck
 }
 
-// checkFailed reports whether status is that of a check that failed, not of an application's failure CheckApplications goes past.
-func checkFailed(status string) bool {
-	return strings.HasPrefix(status, "Failed to") && !slices.ContainsFunc(applicationFailures, func(prefix string) bool { return strings.HasPrefix(status, prefix) })
+// ended reports whether n began a check after since that is over.
+func ended(n Node, since time.Time) bool {
+	switch {
+	case !n.Update.LastCheck.After(since):
+		return false
+	case n.Update.InProgress != nil:
+		return !*n.Update.InProgress
+	default:
+		return !checkUnderWay(n.Update.Status)
+	}
+}
+
+// checkUnderWay reports whether a check may still be running under status.
+func checkUnderWay(status string) bool {
+	return slices.Contains(runningStatuses, status) || slices.ContainsFunc(runningPrefixes, func(prefix string) bool { return strings.HasPrefix(status, prefix) })
+}
+
+// endedOn says which status member's check ended on.
+func endedOn(member string, n Node) error {
+	if n.Update.Status == "" {
+		return fmt.Errorf("%s's check ended with an empty status", member)
+	}
+
+	return fmt.Errorf("%s's check ended on: %s", member, n.Update.Status)
 }
 
 // finished reports whether status is the last of a check, which staged a release or found none.

@@ -265,6 +265,48 @@ func TestObserveReadsTheOffer(t *testing.T) {
 	}
 }
 
+func TestObserveReadsACheckInProgress(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+
+	silent := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if silent.Update.InProgress != nil {
+		t.Fatalf("a node that doesn't report in_progress has it %t, want unset", *silent.Update.InProgress)
+	}
+
+	node.Handle("/os/1.0/system/update", map[string]any{"state": map[string]any{"status": "Checking for OS updates", "in_progress": true, "os_status": "update_pending"}})
+
+	n := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+	if n.Update.InProgress == nil || !*n.Update.InProgress || n.Update.OSStatus != "update_pending" || n.Update.Status != "Checking for OS updates" {
+		t.Fatalf("node-1's update is %+v, want in_progress true, os_status update_pending and the status", n.Update)
+	}
+}
+
+func TestObserveACheckThatEndsBetweenItsReads(t *testing.T) {
+	const next = "202612200000"
+
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	node.Handle("/os/1.0/system/provider", provider("images", serveIndex(t, releaseOn(next, "virga-pinned")).serverURL()))
+
+	c := observed(t, target, node.Addr())
+	c.Members["node-1"] = model.Member{Status: model.Online}
+	wait := waitOf(t, updatePlan(c, incusos.UpdateArgs{StageOnly: true}, nil), "node-1 staged "+next)
+
+	// The check stages next and ends as its state is read.
+	node.HandleFunc("/os/1.0/system/update", func(*http.Request) (int, any) {
+		node.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "os_version_next": next, "system_is_ready": true, "uptime": 300}})
+
+		return http.StatusOK, osapi.SystemUpdate{
+			Config: osapi.SystemUpdateConfig{Channel: "virga-pinned"},
+			State:  osapi.SystemUpdateState{LastCheck: time.Now(), Status: "IncusOS has been updated to version " + next},
+		}
+	})
+	observe(t, target, c)
+
+	requireHolds(t, "with the check ended during the read, the wait", wait.Check(c))
+}
+
 func TestObserveBooted(t *testing.T) {
 	target := newTarget(t, true)
 	node := installedNode(t, target)
@@ -421,7 +463,7 @@ func readThroughMember(t *testing.T, status model.MemberStatus) {
 func TestFallbackFromAnEarlierObservation(t *testing.T) {
 	target := newTarget(t, false)
 	node, fallback := fake.NewNode(t), installedNode(t, target)
-	answer(node, "/os/1.0", http.StatusServiceUnavailable, "Incus is starting")
+	answer(node, "/os/1.0/system/update", http.StatusServiceUnavailable, "Incus is starting")
 
 	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
 	if got.Unread == "" {
@@ -552,7 +594,7 @@ func TestObserveTriesTheFallbackPortOthersReport(t *testing.T) {
 	}
 
 	refused := fake.NewNode(t)
-	answer(refused, "/os/1.0", http.StatusForbidden, "not authorized")
+	answer(refused, "/os/1.0/system/update", http.StatusForbidden, "not authorized")
 
 	got = node1(target, refused.Addr())
 	if !strings.Contains(got.Unread, "not authorized") || got.Route != incusos.RouteFallback {
@@ -602,13 +644,20 @@ func TestObserveUnreadApplication(t *testing.T) {
 func TestPartRoundTrips(t *testing.T) {
 	target := newTarget(t, true)
 	node := installedNode(t, target)
-	node.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{AutoReboot: true, Channel: "virga-pinned"}})
+	node.Handle("/os/1.0/system/update", map[string]any{
+		"config": osapi.SystemUpdateConfig{AutoReboot: true, Channel: "virga-pinned"},
+		"state":  map[string]any{"in_progress": false, "os_status": "up_to_date"},
+	})
 
 	s := incusos.From(observed(t, target, node.Addr()))
 
 	n := s.Nodes["node-1"]
 	if len(s.Offers) == 0 || n.Booted.IsZero() || n.BootSpread == 0 || !n.Update.AutoReboot {
 		t.Fatalf("the part has the offers %+v and node-1 booted at %s, %ds earlier at the earliest, with auto_reboot %t, want all set", s.Offers, n.Booted, n.BootSpread, n.Update.AutoReboot)
+	}
+
+	if n.Update.InProgress == nil || *n.Update.InProgress || n.Update.OSStatus != "up_to_date" {
+		t.Fatalf("node-1's update is %+v, want in_progress false and os_status up_to_date", n.Update)
 	}
 
 	first, err := json.Marshal(s)

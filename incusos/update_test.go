@@ -599,23 +599,19 @@ func TestStageWithTheTargetUnknown(t *testing.T) {
 		requireHolds(t, "with a check since that ended "+status+", the wait", finished(onReal(later, status)))
 	}
 
-	err := finished(onReal(later, "Failed to check for OS updates"))
-	if !errors.Is(err, model.ErrWontRecover) {
-		t.Fatalf("a check since that failed: %v, want the wait to give up", err)
-	}
+	requireGivesUp(t, finished(onReal(later, "Failed to check for OS updates")), "node-1's check ended on: Failed to check for OS updates")
+
+	done := stepOf(t, p, "check node-1").Done
+	requireHolds(t, "with a check since that finished, the check's Done", done(onReal(later, "OS update check completed")))
+	requireFails(t, done(onReal(later, "Failed to check for OS updates")), "node-1's check ended on: Failed to check for OS updates")
 
 	for what, c := range map[string]*model.Cluster{
-		"a check under way":                          onReal(later, "Checking for OS updates"),
-		"the check the plan saw finished":            onReal(checked, "OS update check completed"),
-		"an older check finished":                    onReal(checked.Add(-time.Hour), "OS update check completed"),
-		"node-1 unread":                              withNode(onReal(later, "OS update check completed"), "node-1", func(n *incusos.Node) { n.Unread = "connection refused" }),
-		"an application's reload failed since":       onReal(later, "Failed to reload application 'incus'"),
-		"an application's update check failed since": onReal(later, "Failed to check for update for application 'incus'"),
+		"a check under way":               onReal(later, "Checking for OS updates"),
+		"the check the plan saw finished": onReal(checked, "OS update check completed"),
+		"an older check finished":         onReal(checked.Add(-time.Hour), "OS update check completed"),
+		"node-1 unread":                   withNode(onReal(later, "OS update check completed"), "node-1", func(n *incusos.Node) { n.Unread = "connection refused" }),
 	} {
-		err = finished(c)
-		if err == nil || errors.Is(err, model.ErrWontRecover) {
-			t.Fatalf("with %s the wait: %v, want an error that waiting may fix", what, err)
-		}
+		requireGoesOn(t, what, finished(c))
 	}
 
 	staged := postOf(t, p, "the members staged one release")
@@ -641,45 +637,104 @@ func TestCheckStepDone(t *testing.T) {
 	requireHolds(t, "with B staged, the check's Done", done(withNode(lastChecked(updatable(t), "node-1", checked, "OS update check completed"), "node-1", func(n *incusos.Node) { n.NextRelease = "B" })))
 	requireFails(t, done(lastChecked(updatable(t), "node-1", checked, "OS update check completed")), "node-1")
 	requireHolds(t, "with a check begun since, the check's Done", done(lastChecked(updatable(t), "node-1", later, "Checking for OS updates")))
-	requireFails(t, done(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates")), "Failed to check for OS updates")
+	requireFails(t, done(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates")), "node-1's check ended on: Failed to check for OS updates")
+	requireFails(t, done(lastChecked(updatable(t), "node-1", later, "OS update check completed")), "node-1's check ended on: OS update check completed")
 	for _, status := range []string{"Failed to reload application 'incus'", "Failed to reload application", "Failed to load application", "Failed to start application"} {
 		requireHolds(t, "with "+status+" since, the check's Done", done(lastChecked(updatable(t), "node-1", later, status)))
 	}
 }
 
-func TestStageWaitGivesUpWhenTheCheckStagedNothing(t *testing.T) {
+// stageWaitOfB is the wait for node-1 to stage B, planned on a model whose node-1 finished its check at checked.
+func stageWaitOfB(t *testing.T) model.Check {
+	t.Helper()
+
 	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
-	check := waitOf(t, updatePlan(planned, incusos.UpdateArgs{}, nil), "node-1 staged B").Check
-	later := checked.Add(time.Minute)
 
-	err := check(lastChecked(updatable(t), "node-1", later, "OS update check completed"))
+	return waitOf(t, updatePlan(planned, incusos.UpdateArgs{}, nil), "node-1 staged B").Check
+}
+
+// checkedSince is a live model whose node-1 began a check after checked, its status status and its in_progress as given.
+func checkedSince(t *testing.T, status string, inProgress *bool) *model.Cluster {
+	t.Helper()
+
+	c := lastChecked(updatable(t), "node-1", checked.Add(time.Minute), status)
+
+	return withNode(c, "node-1", func(n *incusos.Node) { n.Update.InProgress = inProgress })
+}
+
+// requireGoesOn fails unless err is one that waiting may fix.
+func requireGoesOn(t *testing.T, what string, err error) {
+	t.Helper()
+
+	if err == nil || errors.Is(err, model.ErrWontRecover) {
+		t.Fatalf("%s: the wait returned %v, want an error that waiting may fix", what, err)
+	}
+}
+
+// requireGivesUp fails unless err is one that waiting won't fix and contains want.
+func requireGivesUp(t *testing.T, err error, want string) {
+	t.Helper()
+
 	if !errors.Is(err, model.ErrWontRecover) {
-		t.Fatalf("a check that finished with nothing staged: %v, want it to give up", err)
+		t.Fatalf("the wait returned %v, want it to give up", err)
 	}
 
-	requireFails(t, err, "node-1 finished its check and staged A, not B")
+	requireFails(t, err, want)
+}
 
-	err = check(lastChecked(updatable(t), "node-1", later, "Failed to check for OS updates"))
-	if !errors.Is(err, model.ErrWontRecover) {
-		t.Fatalf("a check that failed: %v, want it to give up", err)
-	}
-
-	requireFails(t, err, "Failed to check for OS updates")
+func TestStageWaitOnEachStatus(t *testing.T) {
+	check := stageWaitOfB(t)
 
 	for _, status := range []string{
+		"Checking for Secure Boot updates",
+		"Secure Boot update check completed",
 		"Checking for application updates",
-		"Failed to reload application 'incus'",
+		"Application update check completed",
+		"Checking for OS updates",
 		"Failed to check for update for application 'incus'",
+		"Failed to reload application incus",
 		"Failed to reload application",
 		"Failed to load application",
 		"Failed to start application",
+		"Skipping update check outside of maintenance window(s), will check at the beginning of the next maintenance window in 1h0m0s",
 	} {
-		err = check(lastChecked(updatable(t), "node-1", later, status))
-		if err == nil || errors.Is(err, model.ErrWontRecover) {
-			t.Fatalf("a check under way, %q: %v, want an error that waiting may fix", status, err)
-		}
+		requireGoesOn(t, status, check(checkedSince(t, status, nil)))
 	}
 
-	staged := withNode(lastChecked(updatable(t), "node-1", later, "IncusOS has been updated to version B"), "node-1", func(n *incusos.Node) { n.NextRelease = "B" })
+	requireGivesUp(t, check(checkedSince(t, "OS update check completed", nil)), "node-1 finished its check and staged A, not B")
+
+	for _, status := range []string{"Failed to check for OS updates", "Failed to clear provider cache", "unable to reach provider: boom"} {
+		requireGivesUp(t, check(checkedSince(t, status, nil)), "node-1's check ended on: "+status)
+	}
+
+	requireGivesUp(t, check(checkedSince(t, "", nil)), "node-1's check ended with an empty status")
+
+	staged := withNode(checkedSince(t, "IncusOS has been updated to version B", nil), "node-1", func(n *incusos.Node) { n.NextRelease = "B" })
 	requireHolds(t, "with B staged, the wait", check(staged))
+}
+
+func TestStageWaitOnANodeThatReportsInProgress(t *testing.T) {
+	check := stageWaitOfB(t)
+
+	requireGivesUp(t, check(checkedSince(t, "Checking for OS updates", new(false))), "node-1's check ended on: Checking for OS updates")
+	requireGoesOn(t, "a check in progress", check(checkedSince(t, "OS update check completed", new(true))))
+}
+
+func TestStageWaitWhenGPUSupportIsNotOffered(t *testing.T) {
+	const status = "Failed to check for update for application 'gpu-support'"
+
+	check := stageWaitOfB(t)
+
+	requireGivesUp(t, check(checkedSince(t, status, new(false))), "node-1's check ended on: "+status)
+	requireGoesOn(t, "without in_progress", check(checkedSince(t, status, nil)))
+}
+
+func TestResumeChecksAgainAfterACheckThatStagedNothing(t *testing.T) {
+	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
+	live := checkedSince(t, "OS update check completed", nil)
+
+	ran := toDo(updatePlan(planned, incusos.UpdateArgs{}, []string{"check node-1"}), live)
+	if !slices.Contains(ran, "check node-1") {
+		t.Fatalf("the resume would run %q, want check node-1 among them", ran)
+	}
 }

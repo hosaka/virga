@@ -67,6 +67,8 @@ type Updates struct {
 	Status         string    `json:"status"`
 	LastCheck      time.Time `json:"last_check"`
 	NeedsReboot    bool      `json:"needs_reboot"`
+	InProgress     *bool     `json:"in_progress,omitempty"` // a check is running, nil on a node that doesn't report it
+	OSStatus       string    `json:"os_status,omitempty"`
 }
 
 // Provider is where the node gets its updates, its config without secrets.
