@@ -2,7 +2,9 @@ package cluster_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -145,7 +147,6 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	requireFails(t, gateOf(t, p, "every member answers at its address")(off), "nothing answers at node-2's address")
 	requireFails(t, stepOf(t, p, "power off node-2").Done(off), "node-2 hasn't been asked to power off")
 	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Check(off), "node-2 hasn't been asked to power off")
-	requireFails(t, p.Posts()[0].Check(off), "node-2 hasn't been asked to power off")
 
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3", "power off node-2")
 	requireHold(t, p.Gates(), off)
@@ -538,19 +539,89 @@ func (h *named) powerOff(t *testing.T, resume string) (string, string, error) {
 
 	var out bytes.Buffer
 
-	r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: &out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	id, err := h.operate(t.Context(), t, &out, runtime.Request{Resume: resume})
+
+	return out.String(), id, err
+}
+
+// operate runs a power-off of the cluster as q says, printing to out, and is its run's id and its error.
+func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q runtime.Request) (string, error) {
+	t.Helper()
+
+	r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweroff", Intent: cluster.PowerOff.With(cluster.PowerOffArgs{}), Yes: true, Resume: resume})
+	q.Name, q.Intent, q.Yes = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{}), true
+	err = r.Operate(ctx, q)
 
 	closed := r.Close()
 	if closed != nil {
 		t.Fatalf("Close: %v", closed)
 	}
 
-	return out.String(), r.ID, err
+	return r.ID, err
+}
+
+// person carries a power-off out by hand, all of it while Virga first reads whether they continued.
+type person func()
+
+func (person) Pause() error   { return nil }
+func (person) Unpause() error { return nil }
+
+func (p person) Continued() (bool, error) {
+	p()
+
+	return true, nil
+}
+
+// untilWaiting is an output that calls stop once a line says that the postconditions don't hold yet.
+type untilWaiting struct {
+	bytes.Buffer
+	stop func()
+}
+
+func (w *untilWaiting) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("wait postconditions: waiting")) {
+		w.stop()
+	}
+
+	return w.Buffer.Write(line)
+}
+
+func TestPowerOffByHand(t *testing.T) {
+	cases := []struct {
+		name    string
+		person  func(h *named)
+		waiting string // why the postcondition doesn't hold, "" when it does
+	}{
+		{"every member is off", func(h *named) { h.nodes[0].Stop(); h.nodes[1].Stop() }, ""},
+		{"a member still answers", func(h *named) { h.nodes[0].Stop() }, "node-2 still answers at node-2.home"},
+		{"no name resolves", func(h *named) { h.forget() }, "the name node-1.home doesn't resolve, so whether node-1 is off can't be told"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNamed(t, 2)
+
+			// The postconditions have 5 minutes, and what they wait for shows at once.
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+
+			out := &untilWaiting{stop: stop}
+			_, err := h.operate(ctx, t, out, runtime.Request{By: runtime.ByHand{Env: person(func() { tc.person(h) })}})
+			held := strings.Contains(out.String(), "post no member answers: ok")
+
+			if tc.waiting == "" && (err != nil || !held) {
+				t.Fatalf("Operate() = %v, want nil and the postcondition ok in\n%s", err, out)
+			}
+
+			if tc.waiting != "" && (err == nil || held || !strings.Contains(out.String(), "waiting, no member answers: "+tc.waiting)) {
+				t.Fatalf("Operate() = %v, want an error and the postcondition waiting as %s in\n%s", err, tc.waiting, out)
+			}
+		})
+	}
 }
 
 // stops answers a :poweroff with 200 and stops nodes, the last of them the one that answers.

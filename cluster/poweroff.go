@@ -86,15 +86,18 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		h.AppsStopped(p, c, a)
 	}
 
-	var off []model.Check
+	var off, silent []model.Check
 
 	for _, member := range members {
 		p.Step(powerOffStep(c, member, asked))
 		off = append(off, asked.off(member))
+		silent = append(silent, asked.silent(member))
 	}
 
 	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Check: every(off...), Deadline: offDeadline})
-	p.Post("no member answers", every(off...))
+
+	// A command or a person that carries the power-off out asks the members itself.
+	p.Post("no member answers", every(silent...))
 }
 
 // stopsNote names the apps of c that p stops and the infrastructure it leaves running, or says that no module names any.
@@ -129,17 +132,25 @@ type asks struct {
 	sent map[string]bool
 }
 
-// off holds when member was asked and is Off. One this run asked is off as well once its name no longer resolves, as when the power-off took the name server down.
+// off holds when member was asked and is silent.
 func (a asks) off(member string) model.Check {
 	return func(c *model.Cluster) error {
-		switch {
-		case a.sent[member] && From(c).Nodes[member].Unresolved != "":
-			return nil
-		case !a.sent[member] && !a.p.Began(powerOffName(member)):
+		if !a.sent[member] && !a.p.Began(powerOffName(member)) {
 			return fmt.Errorf("%s hasn't been asked to power off", member)
-		default:
-			return Off(member)(c)
 		}
+
+		return a.silent(member)(c)
+	}
+}
+
+// silent holds when member is Off, or when this run asked it and its name no longer resolves, as when the power-off took the name server down.
+func (a asks) silent(member string) model.Check {
+	return func(c *model.Cluster) error {
+		if a.sent[member] && From(c).Nodes[member].Unresolved != "" {
+			return nil
+		}
+
+		return Off(member)(c)
 	}
 }
 
