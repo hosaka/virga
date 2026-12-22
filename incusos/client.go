@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -74,6 +75,13 @@ func AnswerLost(err error) bool {
 	_, ok := errors.AsType[lost](err)
 
 	return ok
+}
+
+// unwritten reports whether err is of a write to the connection that failed. net/http traces a request as written before it flushes it.
+func unwritten(err error) bool {
+	op, ok := errors.AsType[*net.OpError](err)
+
+	return ok && op.Op == "write"
 }
 
 // noAnswer is err of a request by method that went out and got no whole answer, lost when it was a change.
@@ -217,7 +225,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 			err = urlErr.Err // the URL is the hop's, which the caller names
 		}
 
-		if wentOut.Load() {
+		if wentOut.Load() && !unwritten(err) {
 			err = noAnswer(method, err)
 		}
 

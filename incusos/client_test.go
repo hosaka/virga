@@ -1,9 +1,12 @@
 package incusos_test
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"syscall"
@@ -257,6 +260,34 @@ func TestClientMarksWhatANodeAnswered(t *testing.T) {
 	err = c.Do(t.Context(), http.MethodPost, "/1.0/system/update/:check", nil, nil)
 	if err == nil || plan.IsFinal(err) || incusos.AnswerLost(err) {
 		t.Fatalf("with no listener Do(POST) = %v, want an error that isn't final, no answer lost", err)
+	}
+}
+
+func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
+	node := fake.NewNode(t)
+	answerRoot(node)
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()})
+
+	_, err := getRoot(t, c)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	var shut error
+
+	// The connection takes no more writes once it is up, and net/http still traces the request as written.
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		shut = i.Conn.(*tls.Conn).NetConn().(*net.TCPConn).CloseWrite()
+	}})
+
+	err = c.Do(ctx, http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if err == nil || incusos.AnswerLost(err) || shut != nil {
+		t.Fatalf("with a connection that takes no write, closed with %v, Do(POST) = %v, want an error, no answer lost", shut, err)
+	}
+
+	if !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
+		t.Fatalf("the node saw %v, want the GET alone", node.Requests())
 	}
 }
 
