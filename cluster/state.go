@@ -27,7 +27,7 @@ type State struct {
 	Pools         map[string]map[string]Pool `json:"pools"`                    // pool, then member
 	Drivers       map[string]Driver          `json:"drivers"`                  // pool, then its driver
 	Volumes       []Volume                   `json:"volumes"`                  // the custom volumes of the pools that aren't remote, by pool, project and name
-	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes couldn't be listed
+	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes or the projects couldn't be read
 	Certificates  []Certificate              `json:"certificates"`             // by name, then fingerprint
 	Kept          *Kept                      `json:"kept,omitempty"`           // nil when no list is kept
 }
@@ -62,6 +62,7 @@ type Instance struct {
 	Evacuate            string    `json:"evacuate"`              // cluster.evacuate
 	StopPriority        string    `json:"stop_priority"`         // boot.stop.priority
 	AutostartPriority   string    `json:"autostart_priority"`    // boot.autostart.priority
+	Autostart           string    `json:"autostart,omitempty"`   // boot.autostart
 	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
 	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name

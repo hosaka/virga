@@ -15,6 +15,7 @@ import (
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -319,7 +320,7 @@ func readDrivers(ctx context.Context, t *module.Target, c *model.Cluster) (incus
 	return srv, driversOf(listed, server.Environment.StorageSupportedDrivers), nil
 }
 
-// observeLists reads the instances, the certificates and every volume of the pools of drivers within RequestTimeout. When a list other than the volumes' fails, all are empty and Unread says why.
+// observeLists reads the instances, the certificates and every volume of the pools of drivers within RequestTimeout. When a list other than the volumes' and the projects' fails, all are empty and Unread says why.
 func observeLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver) State {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
@@ -338,7 +339,7 @@ func emptyLists() State {
 	return State{Instances: []Instance{}, Pools: map[string]map[string]Pool{}, Drivers: map[string]Driver{}, Volumes: []Volume{}, Certificates: []Certificate{}}
 }
 
-// readLists reads the instances of every project, the trust store and every volume of the pools of drivers, through the cluster's API.
+// readLists reads the instances of every project, the trust store, every volume of the pools of drivers and the projects of the custom ones, through the cluster's API.
 func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
@@ -357,6 +358,16 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 
 	volumes, custom, owned, unread := readVolumes(ctx, srv, drivers)
 
+	var volumeProjects map[string]string
+
+	// A lookup finds nothing without a custom volume, whichever project it asks.
+	if len(custom) > 0 {
+		volumeProjects, err = readVolumeProjects(srv)
+		if err != nil {
+			unread = append(unread, reason(ctx, "the lists' read", err))
+		}
+	}
+
 	instances := make([]Instance, 0, len(all))
 	for _, i := range all {
 		instances = append(instances, Instance{
@@ -368,14 +379,15 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 			Evacuate:            i.ExpandedConfig["cluster.evacuate"],
 			StopPriority:        i.ExpandedConfig["boot.stop.priority"],
 			AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
+			Autostart:           i.ExpandedConfig["boot.autostart"],
 			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
 			LastUsed:            i.LastUsedAt,
 			Pools:               instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}]),
-			FixedBy:             fixedBy(i, drivers, custom),
+			FixedBy:             fixedBy(i, drivers, custom, volumeProjects),
 		})
 	}
 
-	return State{Instances: instances, Volumes: volumes, VolumesUnread: unread, Certificates: certificates}, nil
+	return State{Instances: instances, Volumes: volumes, VolumesUnread: strings.Join(unread, ", "), Certificates: certificates}, nil
 }
 
 // instancePools are the pools of an instance's disk devices and the pools its own volumes are on, by name and none twice. Incus lists an instance on a member it can't reach without its devices.
@@ -413,8 +425,8 @@ type instanceRef struct {
 	project, name string
 }
 
-// readVolumes lists every pool's volumes, which Incus answers from its database for every member: the custom volumes of the pools that aren't remote, by pool, project and name, as a list and by volumeRef, the pools of each instance's own volumes, and why the lists that failed did.
-func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, map[volumeRef]api.StorageVolume, map[instanceRef][]string, string) {
+// readVolumes lists every pool's volumes, which Incus answers from its database for every member: the custom volumes of the pools that aren't remote, as a list by pool, project and name and as a map by volumeRef, the pools of each instance's own volumes, and why the lists that failed did.
+func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[string]Driver) ([]Volume, map[volumeRef]api.StorageVolume, map[instanceRef][]string, []string) {
 	volumes := []Volume{}
 	custom := map[volumeRef]api.StorageVolume{}
 	owned := map[instanceRef][]string{}
@@ -433,7 +445,7 @@ func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[stri
 			switch {
 			case v.Type == customVolume && !drivers[pool].Remote:
 				volumes = append(volumes, Volume{Pool: pool, Project: v.Project, Name: v.Name, Member: v.Location})
-				custom[volumeRef{pool, v.Project, v.Name}] = v
+				custom[volumeRef{pool, v.Project, v.Location, v.Name}] = v
 			case v.Type == containerVolume || v.Type == vmVolume:
 				ref := instanceRef{v.Project, v.Name}
 				owned[ref] = append(owned[ref], pool)
@@ -445,7 +457,26 @@ func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[stri
 		return cmp.Or(strings.Compare(a.Pool, b.Pool), strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
 	})
 
-	return volumes, custom, owned, strings.Join(unread, ", ")
+	return volumes, custom, owned, unread
+}
+
+// readVolumeProjects maps each project to the one its custom volumes are in, as Incus's StorageVolumeProject has it.
+func readVolumeProjects(srv incus.InstanceServer) (map[string]string, error) {
+	all, err := srv.GetProjects()
+	if err != nil {
+		return nil, fmt.Errorf("the projects: %w", err)
+	}
+
+	volumeProjects := map[string]string{}
+
+	for _, p := range all {
+		volumeProjects[p.Name] = api.ProjectDefaultName
+		if util.IsTrue(p.Config["features.storage.volumes"]) {
+			volumeProjects[p.Name] = p.Name
+		}
+	}
+
+	return volumeProjects, nil
 }
 
 // readCertificates is the trust store by name, then fingerprint, without the certificates themselves.

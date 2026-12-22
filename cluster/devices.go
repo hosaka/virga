@@ -12,14 +12,14 @@ import (
 var specialSources = []string{"cloud-init:config", "agent:config", "tmpfs:", "tmpfs-overlay:"}
 
 // volumeRef names a custom volume of a pool that isn't remote.
-type volumeRef struct{ pool, project, name string }
+type volumeRef struct{ pool, project, member, name string }
 
 // fixedBy are the names of the devices that Incus's CanMigrate says can't move, sorted.
-func fixedBy(i api.Instance, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume) []string {
+func fixedBy(i api.Instance, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume, volumeProjects map[string]string) []string {
 	var names []string
 
 	for name, d := range i.ExpandedDevices {
-		if !canMigrate(i, d, drivers, custom) {
+		if !canMigrate(i, d, drivers, custom, volumeProjects) {
 			names = append(names, name)
 		}
 	}
@@ -30,10 +30,10 @@ func fixedBy(i api.Instance, drivers map[string]Driver, custom map[volumeRef]api
 }
 
 // canMigrate is the CanMigrate of i's device d, as internal/server/device/ has it at Incus 7.8.0.
-func canMigrate(i api.Instance, d map[string]string, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume) bool {
+func canMigrate(i api.Instance, d map[string]string, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume, volumeProjects map[string]string) bool {
 	switch d["type"] {
 	case "disk":
-		return diskMoves(i, d, drivers, custom)
+		return diskMoves(i, d, drivers, custom, volumeProjects)
 	case "nic":
 		return d["network"] != ""
 	case "none", "tpm":
@@ -44,7 +44,7 @@ func canMigrate(i api.Instance, d map[string]string, drivers map[string]Driver, 
 }
 
 // diskMoves is a disk's CanMigrate: its root, one on a remote pool and one Incus makes up move, and a custom volume on a local pool moves when the device depends on it or it follows its instance, unless it is a stateful virtual machine's filesystem.
-func diskMoves(i api.Instance, d map[string]string, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume) bool {
+func diskMoves(i api.Instance, d map[string]string, drivers map[string]Driver, custom map[volumeRef]api.StorageVolume, volumeProjects map[string]string) bool {
 	pool := d["pool"]
 
 	switch {
@@ -54,7 +54,7 @@ func diskMoves(i api.Instance, d map[string]string, drivers map[string]Driver, c
 		return false
 	}
 
-	v, ok := customVolumeOf(custom, pool, i.Project, d["source"])
+	v, ok := customVolumeOf(custom, pool, volumeProjects[i.Project], i.Location, d["source"])
 	if !ok || (util.IsFalseOrEmpty(d["dependent"]) && util.IsFalseOrEmpty(v.Config["migration.follow_instance"])) {
 		return false
 	}
@@ -64,16 +64,10 @@ func diskMoves(i api.Instance, d map[string]string, drivers map[string]Driver, c
 	return !stateful || v.ContentType != "filesystem"
 }
 
-// customVolumeOf is the custom volume of pool that source names up to its first /, in project or else in default, as Incus's StorageVolumeProject has it.
-func customVolumeOf(custom map[volumeRef]api.StorageVolume, pool, project, source string) (api.StorageVolume, bool) {
+// customVolumeOf is the custom volume that source names up to its first /, of pool in project on member.
+func customVolumeOf(custom map[volumeRef]api.StorageVolume, pool, project, member, source string) (api.StorageVolume, bool) {
 	name, _, _ := strings.Cut(source, "/")
+	v, ok := custom[volumeRef{pool, project, member, name}]
 
-	for _, p := range []string{project, api.ProjectDefaultName} {
-		v, ok := custom[volumeRef{pool, p, name}]
-		if ok {
-			return v, true
-		}
-	}
-
-	return api.StorageVolume{}, false
+	return v, ok
 }
