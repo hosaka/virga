@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"syscall"
 
 	"golang.org/x/term"
 
@@ -25,9 +24,9 @@ type Setup struct {
 	Topology *topology.Topology
 }
 
-// Run runs the command line the binary was given, cancelled by SIGINT, SIGTERM and SIGHUP, and exits with its exit code.
+// Run runs the command line the binary was given, cancelled by cli.Interrupts: SIGINT, SIGTERM, and SIGHUP unless it's ignored. It exits with the command's exit code.
 func Run(s Setup) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(context.Background(), cli.Interrupts()...)
 
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)

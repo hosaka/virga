@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
@@ -111,9 +114,17 @@ func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
 	p.Post(a.Key+" is marked", marked(a.Key))
 }
 
-// set is a Do that sets key.
+// set is a Do that sets key, "slow" after a second.
 func (w *world) set(key string) func(context.Context, *plan.Action) error {
-	return func(context.Context, *plan.Action) error {
+	return func(ctx context.Context, _ *plan.Action) error {
+		if key == "slow" {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+
 		w.put(key)
 
 		return nil
@@ -536,5 +547,58 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 
 	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {
 		t.Fatalf("the record is %+v, want it unfinished and held by no process", list[0])
+	}
+}
+
+func TestARunWithSIGHUPIgnoredGoesOn(t *testing.T) {
+	// A process starts with the default effect of a signal its parent takes, so nohup around the tests changes nothing.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+
+	defer signal.Stop(hangups)
+
+	mark := []string{testBinary(t), "ops", "mark", "slow", "--cluster", "lab", "--yes"}
+
+	cases := []struct {
+		name   string
+		argv   []string
+		code   int
+		status runtime.Status
+	}{
+		{"SIGHUP ignored", slices.Concat([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, mark), 0, runtime.Done},
+		{"SIGHUP not ignored", mark, 1, runtime.Unfinished},
+	}
+
+	for _, tc := range cases {
+		lab(t)
+
+		child := process(t, []string{virgaEnv + "=1"}, tc.argv...)
+
+		err := child.Start()
+		if err != nil {
+			t.Fatalf("%s: Start: %v", tc.name, err)
+		}
+
+		deadline := time.Now().Add(30 * time.Second)
+		for len(records(t)) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: ops mark slow wrote no record in 30 seconds", tc.name)
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		err = child.Process.Signal(syscall.SIGHUP)
+		if err != nil {
+			t.Fatalf("%s: Signal: %v", tc.name, err)
+		}
+
+		// Its state says how it ended.
+		_ = child.Wait()
+
+		list := records(t)
+		if child.ProcessState.ExitCode() != tc.code || len(list) != 1 || list[0].Status != tc.status {
+			t.Fatalf("%s: ops mark slow after a SIGHUP ended with %v and the records %+v, want exit code %d and one that is %s", tc.name, child.ProcessState, list, tc.code, tc.status)
+		}
 	}
 }
