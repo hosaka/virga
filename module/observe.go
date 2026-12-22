@@ -61,10 +61,18 @@ func (t *Target) Known() *model.Cluster {
 	return c
 }
 
-// given is the core the target was given: its topology and an environment's nodes at their addresses.
+// given is the core the target was given: its topology, and each node with an address in Addresses or else in the topology.
 func (t *Target) given() *model.Cluster {
 	c := model.New()
 	c.Topology = t.Topology
+
+	if t.Topology != nil {
+		for _, n := range t.Topology.Nodes {
+			if n.Address != "" {
+				c.Nodes[n.Name] = model.Node{Address: n.Endpoint()}
+			}
+		}
+	}
 
 	for name, address := range t.Addresses {
 		c.Nodes[name] = model.Node{Address: address}
@@ -114,7 +122,7 @@ type read struct {
 	err     error
 }
 
-// unclustered decides the core from the reads of candidates when none answered as a member. An environment's is what it was given, and a real cluster's first entry that answered is its one node. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+// unclustered decides the core from the reads of candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
 func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
@@ -176,7 +184,7 @@ func unresolved(err error) bool {
 	return ok
 }
 
-// candidates are a real cluster's entries, then the environment's nodes by name.
+// candidates are the entries, then the nodes of Addresses by name.
 func (t *Target) candidates() []string {
 	urls := slices.Clone(t.Entries)
 

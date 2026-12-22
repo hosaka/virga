@@ -460,6 +460,31 @@ func formed(t *testing.T, n int) []*fake.Node {
 	return nodes
 }
 
+func TestObserveARealClusterWithATopology(t *testing.T) {
+	nodes := formed(t, 3)
+	target := realTarget(t, nodes...)
+	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{
+		{Name: "node-1", Address: nodes[0].Addr()},
+		{Name: "node-2", Address: nodes[1].Addr()},
+		{Name: "node-3", Address: nodes[2].Addr()},
+		{Name: "node-4", Address: "10.0.0.14"},
+	}}
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	want := map[string]model.Node{"node-4": {Address: "10.0.0.14:8443"}}
+	for i, n := range nodes {
+		want[fmt.Sprintf("node-%d", i+1)] = model.Node{Address: n.Addr()}
+	}
+
+	if c.Topology != target.Topology || !reflect.DeepEqual(c.Nodes, want) || len(c.Members) != 3 {
+		t.Fatalf("the core is topology %v, nodes %v, members %v, want the target's topology, its four nodes %v and three members", c.Topology, c.Nodes, c.Members, want)
+	}
+}
+
 func TestObserveDoesntWaitOnACandidateThatHangs(t *testing.T) {
 	shorten(t, 10*time.Second)
 

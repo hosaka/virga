@@ -1,6 +1,7 @@
 package runtime_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
@@ -62,6 +64,98 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+// addressed is the reference topology with an address on every node.
+func addressed() *topology.Topology {
+	top := topology.Reference()
+	for i := range top.Nodes {
+		top.Nodes[i].Address = fmt.Sprintf("10.0.0.1%d", i+1)
+	}
+
+	return top
+}
+
+// clientWithoutRemotes is an Incus client's configuration in a new directory, with files in it and no remote of its own.
+func clientWithoutRemotes(t *testing.T, files map[string]string) (conf *cliconfig.Config, dir string) {
+	t.Helper()
+
+	dir = t.TempDir()
+
+	write(t, filepath.Join(dir, "config.yml"), "remotes: {}\n")
+
+	for name, content := range files {
+		write(t, filepath.Join(dir, name), content)
+	}
+
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	return conf, dir
+}
+
+func TestForTopology(t *testing.T) {
+	cert, key := fake.ClientCertificate(t)
+	conf, dir := clientWithoutRemotes(t, map[string]string{"client.crt": cert, "client.key": key})
+	top := addressed()
+
+	target, err := runtime.ForTopology(conf, "home", top)
+	if err != nil {
+		t.Fatalf("ForTopology(home): %v", err)
+	}
+
+	if target.Name != "home" || target.Topology != top || target.Virtual || !target.Insecure || len(target.Entries) != 0 || target.ServerCertificate != "" ||
+		target.ClientCertificate != cert || target.ClientKey != key || target.ClientKeyFile != filepath.Join(dir, "client.key") ||
+		target.Config != filepath.Join(dir, "config.yml") || target.Keeper == nil {
+		t.Fatalf("ForTopology(home) = %+v, want the topology under that name, the client's certificate, key and configuration, a keeper and no server verified", target)
+	}
+
+	want := map[string]string{"node-1": "10.0.0.11:8443", "node-2": "10.0.0.12:8443", "node-3": "10.0.0.13:8443"}
+	if !maps.Equal(target.Addresses, want) {
+		t.Fatalf("ForTopology(home).Addresses = %v, want %v", target.Addresses, want)
+	}
+
+	formed := model.New()
+	formed.Server = &model.Server{Fingerprint: "f00d"}
+
+	for _, c := range []*model.Cluster{model.New(), formed} {
+		if target.Identity(c) != "remote:home" {
+			t.Fatalf("ForTopology(home).Identity() with the server %v = %q, want remote:home", c.Server, target.Identity(c))
+		}
+	}
+}
+
+func TestForTopologyRefuses(t *testing.T) {
+	cert, key := fake.ClientCertificate(t)
+	withCertificate := map[string]string{"client.crt": cert, "client.key": key}
+
+	cases := []struct {
+		name  string
+		files map[string]string
+		top   *topology.Topology
+		want  string
+	}{
+		{"home", withCertificate, topology.Reference(), "a topology whose nodes have addresses"},
+		{"local", withCertificate, addressed(), "local"},
+		{"", withCertificate, addressed(), "can't name a cluster's remote"},
+		{"a:b", withCertificate, addressed(), "can't name a cluster's remote"},
+		{"a=b", withCertificate, addressed(), "can't name a cluster's remote"},
+		{"a/b", withCertificate, addressed(), "can't name a cluster's remote"},
+		{"home", nil, addressed(), "incus remote generate-certificate"},
+	}
+
+	for _, tc := range cases {
+		conf, _ := clientWithoutRemotes(t, tc.files)
+
+		target, err := runtime.ForTopology(conf, tc.name, tc.top)
+		if target != nil || !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("ForTopology(%q) = %+v, %v, want ErrRefused with %q", tc.name, target, err, tc.want)
+		}
+	}
+}
+
 func TestForRemote(t *testing.T) {
 	nodes := fake.NewCluster(t, 3)
 	homeCert := fake.NewNode(t).Certificate()
@@ -101,17 +195,24 @@ func TestForRemote(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 
-	home, err := runtime.ForRemote(conf, "home")
+	home, err := runtime.ForRemote(conf, "home", topology.Reference())
 	if err != nil {
 		t.Fatalf("ForRemote(home): %v", err)
 	}
 
 	if home.Name != "home" || !slices.Equal(home.Entries, []string{"https://10.0.0.1:8443"}) || home.ClientCertificate != cert || home.ClientKey != key ||
-		home.ServerCertificate != homeCert || home.Virtual || home.Insecure || len(home.Addresses) != 0 {
-		t.Fatalf("ForRemote(home) = %+v, want the remote's address, its client certificate and its server's", home)
+		home.ServerCertificate != homeCert || home.Virtual || home.Insecure || len(home.Addresses) != 0 || home.Topology != nil {
+		t.Fatalf("ForRemote(home) = %+v, want the remote's address, its client certificate and its server's, and not the reference topology", home)
 	}
 
-	three, err := runtime.ForRemote(conf, "three")
+	top := addressed()
+
+	home, err = runtime.ForRemote(conf, "home", top)
+	if err != nil || home.Topology != top || len(home.Addresses) != 0 || home.Insecure || home.ServerCertificate != homeCert {
+		t.Fatalf("ForRemote(home) with a topology of addressed nodes = %+v, %v, want the topology, no addresses and its server's certificate pinned", home, err)
+	}
+
+	three, err := runtime.ForRemote(conf, "three", topology.Reference())
 	if err != nil {
 		t.Fatalf("ForRemote(three): %v", err)
 	}
@@ -131,7 +232,7 @@ func TestForRemote(t *testing.T) {
 	remote.LastWorkingAddr = nodes[2].URL()
 	conf.Remotes["three"] = remote
 
-	three, err = runtime.ForRemote(conf, "three")
+	three, err = runtime.ForRemote(conf, "three", topology.Reference())
 	if err != nil || !slices.Equal(three.Entries, []string{urls[2], urls[0], urls[1]}) {
 		t.Fatalf("ForRemote(three) with the third address last working = %v, %v, want it first", three, err)
 	}
@@ -148,7 +249,7 @@ func TestForRemote(t *testing.T) {
 	}
 
 	for _, tc := range refused {
-		target, err := runtime.ForRemote(conf, tc.remote)
+		target, err := runtime.ForRemote(conf, tc.remote, topology.Reference())
 		if err == nil || target != nil {
 			t.Fatalf("ForRemote(%s) = %+v, want it refused", tc.remote, target)
 		}
@@ -177,7 +278,7 @@ func TestForRemoteKeepsInFiles(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 
-	home, err := runtime.ForRemote(conf, "home")
+	home, err := runtime.ForRemote(conf, "home", topology.Reference())
 	if err != nil || home.ID != "" || home.Keeper == nil {
 		t.Fatalf("ForRemote(home) = %+v, %v, want a keeper and no ID", home, err)
 	}
@@ -216,7 +317,7 @@ func TestForRemoteNamesItsConfig(t *testing.T) {
 	conf.Remotes["held"] = held
 
 	for remote, want := range map[string]string{"home": filepath.Join(dir, "client.key"), "lab": filepath.Join(dir, "clientcerts", "lab.key"), "held": ""} {
-		target, err := runtime.ForRemote(conf, remote)
+		target, err := runtime.ForRemote(conf, remote, topology.Reference())
 		if err != nil {
 			t.Fatalf("ForRemote(%s): %v", remote, err)
 		}

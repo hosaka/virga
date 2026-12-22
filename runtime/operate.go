@@ -234,7 +234,7 @@ func startedSteps(log []Outcome) []string {
 	return started
 }
 
-// checkCluster refuses a cluster without a name, a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
+// checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
 func (o *operation) checkCluster(c *model.Cluster) error {
 	identity := o.r.target.Identity(c)
 
@@ -247,7 +247,12 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 		return nil
 	}
 
-	rec, err := o.r.records.Unfinished(identity)
+	err := o.checkForming(identity)
+	if err != nil {
+		return err
+	}
+
+	rec, err := o.unfinished(identity)
 	if err != nil || rec == nil {
 		return err
 	}
@@ -260,6 +265,26 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 	}
 
 	return refused(text)
+}
+
+// checkForming refuses an operation that forms its cluster through a remote whose server isn't clustered. Its record would name the cluster as one begun on the topology's nodes does, and resume on those without the remote's certificate.
+func (o *operation) checkForming(identity string) error {
+	t := o.r.target
+	if !o.q.Intent.Definition().Forms() || t.Virtual || t.ID != "" || t.Topology == nil || identity != module.RemoteID(t.Name) {
+		return nil
+	}
+
+	return refused(fmt.Sprintf("the server behind the remote %s isn't clustered, and %s reaches nodes that aren't a cluster yet at the topology's addresses. Remove the remote with incus remote remove %s, then run it again", t.Name, o.q.Name, t.Name))
+}
+
+// unfinished is the unfinished operation of the cluster identity, or for a real one of the RemoteID it had before its remote, nil when neither has one.
+func (o *operation) unfinished(identity string) (*Record, error) {
+	rec, err := o.r.records.Unfinished(identity)
+	if err != nil || rec != nil || o.r.target.Virtual {
+		return rec, err
+	}
+
+	return o.r.records.Unfinished(module.RemoteID(o.r.target.Name))
 }
 
 // GoOn says how the unfinished operation id goes on or is given up.

@@ -310,7 +310,7 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 
 	conf.PromptPassword = a.askPassword
 
-	target, err := runtime.ForRemote(conf, remote)
+	target, err := runtime.ForRemote(conf, remote, a.topology)
 	if err != nil {
 		return nil, nil, nil, refusal{err}
 	}

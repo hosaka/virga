@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -31,20 +32,28 @@ var (
 // ErrNoCluster means the model has no cluster to connect to.
 var ErrNoCluster = errors.New("no cluster is formed")
 
-// Target is the cluster a module reaches: an environment's nodes or a real cluster behind an Incus remote.
+// remoteID starts the identity of a real cluster known by its remote's name alone.
+const remoteID = "remote:"
+
+// RemoteID is the identity of the real cluster remote while it is known by that name alone, not by its certificate.
+func RemoteID(remote string) string {
+	return remoteID + remote
+}
+
+// Target is the cluster a module reaches: an environment's nodes, a real cluster behind an Incus remote, or the nodes of one that has no remote yet.
 type Target struct {
 	Name              string             // the environment's name or the remote's
 	Virtual           bool               // the nodes are virtual machines
-	Topology          *topology.Topology // nil for a real cluster
-	Addresses         map[string]string  // node to host:port. An environment's nodes, empty for a real cluster.
-	Entries           []string           // a real cluster's URLs, tried in order. Empty for an environment.
-	Config            string             // the Incus client configuration a real cluster's remote is read from, "" for an environment
+	Topology          *topology.Topology // nil for a real cluster whose nodes no topology addresses
+	Addresses         map[string]string  // node to host:port. An environment's nodes and a real cluster's before its remote exists, empty for a remote.
+	Entries           []string           // a remote's URLs, tried in order. Empty without one.
+	Config            string             // the Incus client configuration a real cluster's remote is in, "" for an environment
 	ClientCertificate string             // PEM
 	ClientKey         string             // PEM
 	ClientKeyFile     string             // the file that holds ClientKey as it is, "" when none does
 	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
-	Insecure          bool               // skips verification. Environments only.
-	ID                string             // an environment's "env:<name>:<id>", "" for a real cluster
+	Insecure          bool               // skips verification: an environment, and a real cluster before its remote exists
+	ID                string             // an environment's "env:<name>:<id>", RemoteID for a real cluster before its remote exists, "" for a remote
 	Keeper            Keeper             // nil keeps nothing
 	Earlier           *model.Cluster     // the run's last whole observation that isn't Dark, or an operation's recorded model. nil before any.
 
@@ -69,8 +78,40 @@ func (t *Target) Identity(c *model.Cluster) string {
 	case t.Dark(c) && t.Earlier != nil && t.Earlier.Server != nil:
 		return t.Earlier.Server.Fingerprint
 	default:
-		return "remote:" + t.Name
+		return RemoteID(t.Name)
 	}
+}
+
+// Rehome moves what the modules kept under a RemoteID to the fingerprint of the cluster's PEM certificate, the identity it has through its remote. A target with another ID or none has nothing to move.
+func (t *Target) Rehome(ctx context.Context, certificate string) error {
+	if t.Keeper == nil || !strings.HasPrefix(t.ID, remoteID) {
+		return nil
+	}
+
+	fingerprint, err := incustls.CertFingerprintStr(certificate)
+	if err != nil {
+		return fmt.Errorf("the certificate of %s: %w", t.Name, err)
+	}
+
+	kept, err := t.Keeper.Load(ctx, t.ID)
+	if err != nil {
+		return fmt.Errorf("what the modules kept: %w", err)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(kept)) {
+		err = t.Keeper.Save(ctx, fingerprint, name, kept[name])
+		if err != nil {
+			return fmt.Errorf("keeping the document of module %s: %w", name, err)
+		}
+
+		// An empty document removes the one that was kept.
+		err = t.Keeper.Save(ctx, t.ID, name, nil)
+		if err != nil {
+			return fmt.Errorf("removing the document of module %s: %w", name, err)
+		}
+	}
+
+	return nil
 }
 
 // Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout. ctx bounds every request after.
@@ -80,7 +121,7 @@ func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, e
 	return srv, err
 }
 
-// Cluster connects to the cluster's API: the first of Entries that answers, or for an environment the first member online by name.
+// Cluster connects to the cluster's API: the first of Entries that answers, or without any the first member online by name.
 func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceServer, error) {
 	if c.Server == nil {
 		return nil, ErrNoCluster

@@ -24,6 +24,7 @@ type Spec[A any] struct {
 	Command     string                       // the path of the external command that carries it out, in place of Plan, SPEC 7.1
 	Posts       func(a A) []model.NamedCheck // a command's postconditions, with Command only
 	TakesPart   func(m module.Module) bool   // whether m implements one of the operation's hooks. nil: none does.
+	Forms       bool                         // it forms its cluster, so --cluster may name a remote the Incus client doesn't have yet
 
 	// Observe reads what the operation needs beyond the observation into its module's part of c, and changes nothing. It runs once per run, on the live model the run starts with, before Plan or Command. nil reads nothing.
 	Observe func(ctx context.Context, t *module.Target, c *model.Cluster) error
@@ -103,6 +104,11 @@ func (o *Operation[A]) TakesPart(m module.Module) bool {
 	return o.spec.TakesPart != nil && o.spec.TakesPart(m)
 }
 
+// Forms reports whether the operation forms its cluster, which may have no remote yet.
+func (o *Operation[A]) Forms() bool {
+	return o.spec.Forms
+}
+
 // Parse is the intent of base, the JSON of an earlier intent or nil, with each of values set over it.
 func (o *Operation[A]) Parse(base json.RawMessage, values map[string][]string) (Intent, error) {
 	var a A
@@ -124,6 +130,7 @@ type Definition interface {
 	Command() string // the external command that carries it out, "" when its plan does
 	Args() []Arg     // in field order
 	TakesPart(m module.Module) bool
+	Forms() bool // it forms its cluster, which may have no remote yet
 	// Parse is the intent of base, the JSON of an earlier intent or nil, with each of values set over it.
 	Parse(base json.RawMessage, values map[string][]string) (Intent, error)
 }

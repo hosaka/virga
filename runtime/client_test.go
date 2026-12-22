@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // loadClientConfig loads the configuration in dir as an incus run with ClientEnv(dir) does.
@@ -167,7 +168,7 @@ func TestClientConfigOfAPasswordProtectedKey(t *testing.T) {
 
 	conf.PromptPassword = func(string) (string, error) { return "secret", nil }
 
-	target, err := runtime.ForRemote(conf, "home")
+	target, err := runtime.ForRemote(conf, "home", topology.Reference())
 	if err != nil || target.ClientKeyFile != "" {
 		t.Fatalf("ForRemote(home) = %+v, %v, want no key file", target, err)
 	}
