@@ -5,10 +5,11 @@ timezone: UTC
 
 nodes:
   - name: node-1
+    address: ""            # real hardware: where its Incus answers, a host or host:port
     drives:
       - name: data         # how pools name it, on every node
         id: ""             # real hardware: its name under /dev/disk/by-id
-    hardware: {}           # real hardware only: IncusOS's own install and network seeds
+    hardware: {}           # real hardware only: IncusOS's own seeds
   - name: node-2
     drives: [{name: data}]
   - name: node-3

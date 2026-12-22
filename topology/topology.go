@@ -3,12 +3,18 @@ package topology
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/units"
@@ -21,6 +27,9 @@ const (
 	defaultRoot      = "50GiB"
 	defaultDriveSize = "4GiB"
 	defaultTimezone  = "UTC"
+
+	// incusPort is where a node's Incus answers when its address names no port.
+	incusPort = "8443"
 
 	// IncusOS refuses to install on a smaller disk.
 	minimumRoot = 50 * 1024 * 1024 * 1024
@@ -45,8 +54,9 @@ type Topology struct {
 // Node is one machine of the cluster.
 type Node struct {
 	Name     string   `json:"name" yaml:"name"`
+	Address  string   `json:"address,omitempty" yaml:"address,omitempty"` // host or host:port, empty for a virtual node
 	Drives   []Drive  `json:"drives,omitempty" yaml:"drives,omitempty"`
-	Hardware Hardware `json:"hardware,omitempty" yaml:"hardware,omitempty"`
+	Hardware Hardware `json:"hardware,omitzero" yaml:"hardware,omitempty"`
 }
 
 // Drive is a data drive, named the same on every node that has it.
@@ -57,8 +67,12 @@ type Drive struct {
 
 // Hardware holds IncusOS's own seeds for a real node.
 type Hardware struct {
-	Install *seed.Install `json:"install,omitempty" yaml:"install,omitempty"`
-	Network *seed.Network `json:"network,omitempty" yaml:"network,omitempty"`
+	Install      *seed.Install      `json:"install,omitempty" yaml:"install,omitempty"`
+	Network      *seed.Network      `json:"network,omitempty" yaml:"network,omitempty"`
+	Update       *seed.Update       `json:"update,omitempty" yaml:"update,omitempty"`
+	Provider     *seed.Provider     `json:"provider,omitempty" yaml:"provider,omitempty"`
+	Services     *seed.Services     `json:"services,omitempty" yaml:"services,omitempty"`
+	Applications *seed.Applications `json:"applications,omitempty" yaml:"applications,omitempty"`
 }
 
 // Virtual sizes the virtual machines of a virtual cluster.
@@ -91,6 +105,16 @@ func Parse(data []byte) (*Topology, error) {
 	return t, nil
 }
 
+// MustParse is Parse for a topology the program carries, and panics on one Parse refuses.
+func MustParse(data []byte) *Topology {
+	t, err := Parse(data)
+	if err != nil {
+		panic(err)
+	}
+
+	return t
+}
+
 // Load reads a topology from a file.
 func Load(path string) (*Topology, error) {
 	data, err := os.ReadFile(path)
@@ -109,6 +133,57 @@ func Load(path string) (*Topology, error) {
 // YAML writes the topology as YAML.
 func (t *Topology) YAML() ([]byte, error) {
 	return yaml.Marshal(t)
+}
+
+// Endpoint is the host:port of the node's Incus, empty for a node with no address.
+func (n Node) Endpoint() string {
+	if n.Address == "" {
+		return ""
+	}
+
+	host, port := splitAddress(n.Address)
+
+	return net.JoinHostPort(host, cmp.Or(port, incusPort))
+}
+
+// splitAddress splits a host or host:port, whose port is empty when it names none. An IPv6 host may be in brackets.
+func splitAddress(address string) (host, port string) {
+	host, port, err := net.SplitHostPort(address)
+	if err == nil {
+		return host, port
+	}
+
+	return strings.TrimSuffix(strings.TrimPrefix(address, "["), "]"), ""
+}
+
+// Real is whether the topology describes real hardware, every node of it addressed.
+func (t *Topology) Real() bool {
+	return len(t.Nodes) > 0 && !slices.ContainsFunc(t.Nodes, func(n Node) bool { return n.Address == "" })
+}
+
+// WithoutHardware is a deep copy of the topology with no node's hardware.
+func (t *Topology) WithoutHardware() *Topology {
+	bare := *t
+	bare.Nodes = slices.Clone(t.Nodes)
+
+	for i := range bare.Nodes {
+		bare.Nodes[i].Hardware = Hardware{}
+	}
+
+	// A round trip through YAML copies the modules' sections, whatever their types.
+	data, err := bare.YAML()
+	if err != nil {
+		panic(fmt.Sprintf("topology %s: %v", t.Name, err))
+	}
+
+	out := &Topology{}
+
+	err = yaml.Unmarshal(data, out)
+	if err != nil {
+		panic(fmt.Sprintf("topology %s: %v", t.Name, err))
+	}
+
+	return out
 }
 
 // DriveSize is the size of a drive's virtual volume.
@@ -181,7 +256,58 @@ func (t *Topology) Validate() error {
 		}
 	}
 
+	err := t.validateAddresses()
+	if err != nil {
+		return err
+	}
+
 	return t.Virtual.validate()
+}
+
+func (t *Topology) validateAddresses() error {
+	var with, without string
+
+	for _, n := range t.Nodes {
+		if n.Address == "" {
+			without = cmp.Or(without, n.Name)
+
+			continue
+		}
+
+		with = cmp.Or(with, n.Name)
+
+		err := validateAddress(n.Name, n.Address)
+		if err != nil {
+			return err
+		}
+	}
+
+	if with != "" && without != "" {
+		return fmt.Errorf("topology: %s has no address and %s has one, a topology addresses every node or none", without, with)
+	}
+
+	return nil
+}
+
+func validateAddress(node, address string) error {
+	host, port := splitAddress(address)
+	_, err := netip.ParseAddr(host)
+
+	// A colon belongs to an IPv6 address or comes before a port.
+	if host == "" || strings.ContainsFunc(address, unicode.IsSpace) || strings.Contains(host, ":") && err != nil {
+		return fmt.Errorf("topology: node %s: the address %q isn't a host or host:port", node, address)
+	}
+
+	if port == "" {
+		return nil
+	}
+
+	_, err = strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return fmt.Errorf("topology: node %s: the address %q has a port that isn't a number up to 65535", node, address)
+	}
+
+	return nil
 }
 
 func validateDrive(node, name string) error {
