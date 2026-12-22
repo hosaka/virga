@@ -39,7 +39,7 @@ func ForEnv(e *env.Env) *module.Target {
 	}
 }
 
-// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It names the configuration's file and the key's, and keeps in FileKeeper's files.
+// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It names the configuration's file, and the key's when that holds the key as it is, and keeps in FileKeeper's files.
 func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 	r, ok := conf.Remotes[remote]
 	if !ok {
@@ -69,6 +69,11 @@ func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 		return nil, fmt.Errorf("the client certificate of remote %s: %w", remote, err)
 	}
 
+	// A key with a password is decrypted, so a command given its file would be asked for it.
+	if !holdsKey(keyFile, key) {
+		keyFile = ""
+	}
+
 	server, err := os.ReadFile(conf.ServerCertPath(remote))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("the server certificate of remote %s: %w", remote, err)
@@ -86,7 +91,7 @@ func ForRemote(conf *cliconfig.Config, remote string) (*module.Target, error) {
 	}, nil
 }
 
-// clientKeyFile is the file cliconfig reads the remote's client key from, "" when the remote holds the key itself or the file doesn't exist.
+// clientKeyFile is the file cliconfig reads the remote's client key from, "" when the remote holds the key itself.
 func clientKeyFile(conf *cliconfig.Config, remote string) string {
 	if conf.Remotes[remote].TLS != nil {
 		return ""
@@ -97,12 +102,14 @@ func clientKeyFile(conf *cliconfig.Config, remote string) string {
 		path = conf.ConfigPath("clientcerts", remote+".key")
 	}
 
-	_, err := os.Stat(path)
-	if err != nil {
-		return ""
-	}
-
 	return path
+}
+
+// holdsKey is whether file's bytes are key, false when it can't be read.
+func holdsKey(file, key string) bool {
+	data, err := os.ReadFile(file)
+
+	return err == nil && string(data) == key
 }
 
 // entries are the remote's last working address, then its addresses in order, none twice.

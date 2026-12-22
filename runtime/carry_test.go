@@ -188,6 +188,29 @@ func TestCommandRefuses(t *testing.T) {
 	gone(t, dir, tmp)
 }
 
+func TestCommandOnATargetNamedLocalIsRefused(t *testing.T) {
+	target, tmp := served(t)
+	target.Name = "local"
+	script, dir := carryScript(t, "touch \"$DIR/ran\"\n")
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("p", fails("never checked"))
+	})
+	if !errors.Is(err, runtime.ErrRefused) {
+		t.Fatalf("Operate() = %v, want ErrRefused", err)
+	}
+
+	got := lines(out)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "command "+script+": refused, ") {
+		t.Fatalf("the output is %q, want the command refused", got)
+	}
+
+	left, globErr := filepath.Glob(filepath.Join(tmp, "virga-incus-*"))
+	if exists(filepath.Join(dir, "ran"))(nil) == nil || globErr != nil || len(left) != 0 {
+		t.Fatalf("the script ran or %v is left, want neither", left)
+	}
+}
+
 func TestCommandFails(t *testing.T) {
 	target, tmp := served(t)
 	script, dir := carryScript(t, `i=1

@@ -41,7 +41,7 @@ type Target struct {
 	Config            string             // the Incus client configuration a real cluster's remote is read from, "" for an environment
 	ClientCertificate string             // PEM
 	ClientKey         string             // PEM
-	ClientKeyFile     string             // the file ClientKey was read from, "" when it is in no file
+	ClientKeyFile     string             // the file that holds ClientKey as it is, "" when none does
 	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
 	Insecure          bool               // skips verification. Environments only.
 	ID                string             // an environment's "env:<name>:<id>", "" for a real cluster
