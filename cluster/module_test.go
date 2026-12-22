@@ -198,8 +198,8 @@ func TestObserveCluster(t *testing.T) {
 	}
 
 	s = cluster.From(observe(t, envTarget(t, nodes)))
-	if !strings.Contains(s.Unread, "boom") || len(s.Instances) != 0 || len(s.Pools) != 0 || !s.Nodes["node-1"].Clustered {
-		t.Fatalf("with the instances failing the state is %+v, want it unread with boom, no lists, and the nodes read", s)
+	if !strings.Contains(s.Unread, "boom") || len(s.Instances) != 0 || len(s.Pools["data"]) != 3 || !s.Nodes["node-1"].Clustered {
+		t.Fatalf("with the instances failing the state is %+v, want it unread with boom, no lists, and the pools and nodes read", s)
 	}
 }
 
@@ -486,6 +486,58 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 	got = cluster.From(observe(t, target))
 	if !strings.Contains(got.VolumesUnread, "local") || !strings.Contains(got.VolumesUnread, "boom") || got.Unread != "" || len(got.Instances) != 5 || len(got.Pools) != 2 {
 		t.Fatalf("with local's volumes failing the part is %+v, want the volumes unread naming local and the rest read", got)
+	}
+}
+
+func TestPoolsAreReadWhenTheInstanceListIsSlow(t *testing.T) {
+	shorten(t, 100*time.Millisecond, 200*time.Millisecond)
+
+	nodes := threeMembers(t)
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/instances", func(*http.Request) (int, any) {
+			time.Sleep(500 * time.Millisecond)
+
+			return http.StatusOK, []api.Instance{}
+		})
+	}
+
+	c := observe(t, envTarget(t, nodes))
+	s := cluster.From(c)
+
+	if !strings.Contains(s.Unread, "the lists' read took over 200ms") || !strings.Contains(s.Unread, "the instances") || s.PoolsUnread != "" {
+		t.Fatalf("the lists are unread %q and the pools %q, want only the instances unread past the lists' deadline", s.Unread, s.PoolsUnread)
+	}
+
+	for _, member := range []string{"node-1", "node-2", "node-3"} {
+		if s.Pools["data"][member] != (cluster.Pool{Status: "Created"}) {
+			t.Fatalf("the pools are %+v, want data Created on %s", s.Pools, member)
+		}
+	}
+
+	err := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools").Check(c)
+	if err == nil || strings.Contains(err.Error(), "pool") {
+		t.Fatalf("the wait reports %v, want only that node-3 is offline", err)
+	}
+}
+
+func TestInstancesAreReadWhenThePoolsAreNot(t *testing.T) {
+	nodes := threeMembers(t)
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+	}
+
+	s := cluster.From(observe(t, envTarget(t, nodes)))
+
+	if s.Unread != "" || len(s.Instances) != 1 || len(s.Certificates) != 4 {
+		t.Fatalf("the part is %+v, want the instances and certificates read", s)
+	}
+
+	if !strings.Contains(s.PoolsUnread, "boom") || len(s.Pools) != 0 || len(s.Drivers) != 0 {
+		t.Fatalf("the pools are %+v, unread %q, want none, unread with boom", s.Pools, s.PoolsUnread)
+	}
+
+	if !strings.Contains(s.VolumesUnread, "the pools weren't read") || !strings.Contains(s.VolumesUnread, "boom") {
+		t.Fatalf("the volumes are unread %q, want that the pools weren't read, with boom", s.VolumesUnread)
 	}
 }
 

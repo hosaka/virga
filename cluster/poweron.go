@@ -212,7 +212,7 @@ func everyMemberAnswers(c *model.Cluster) error {
 	}
 
 	s := From(c)
-	if s.Unread != "" {
+	if s.PoolsUnread != "" {
 		return errors.New("the cluster's pools weren't read")
 	}
 

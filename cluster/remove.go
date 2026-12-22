@@ -203,10 +203,13 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	instances := slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return i.Member != member })
 	volumes := slices.DeleteFunc(slices.Clone(s.Volumes), func(v Volume) bool { return v.Member != member })
 
-	if len(instances) == 0 && len(volumes) == 0 {
-		p.Note(member + " has no instances and no custom volumes, so the forced removal deletes none")
-	} else {
+	switch {
+	case len(instances) > 0 || len(volumes) > 0:
 		p.Note(fmt.Sprintf("the forced removal deletes the instances and custom volumes on %s from the cluster, and the data of those on %s's local pools with them:", member, member))
+	case s.VolumesUnread != "":
+		p.Note(member + " has no instances, and whether it has custom volumes isn't known")
+	default:
+		p.Note(member + " has no instances and no custom volumes, so the forced removal deletes none")
 	}
 
 	for _, i := range instances {
@@ -227,8 +230,12 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	}
 }
 
-// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, and its volumes are kept on the remote ones.
+// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when the pools weren't read.
 func (s *State) instanceNote(i Instance) string {
+	if s.PoolsUnread != "" {
+		return unknownData(i)
+	}
+
 	if len(i.Pools) == 0 {
 		return i.ref() + " has no volume"
 	}
@@ -247,6 +254,16 @@ func (s *State) instanceNote(i Instance) string {
 	}
 
 	return i.ref() + " " + strings.Join(parts, ", and ")
+}
+
+// unknownData says that whether i keeps its data isn't known, naming the pools it is listed with.
+func unknownData(i Instance) string {
+	data := "its data"
+	if len(i.Pools) > 0 {
+		data += " on pool " + strings.Join(i.Pools, ", ")
+	}
+
+	return fmt.Sprintf("%s: whether %s is kept isn't known", i.ref(), data)
 }
 
 // remote reports whether the volumes of pool live off the members. A pool without a driver is local.

@@ -20,7 +20,8 @@ const (
 
 // State is the module's part: each node's answer, the cluster's instances, each pool's status on each member and its driver, the custom volumes of the local pools, the trust store and what the module kept.
 type State struct {
-	Unread        string                     `json:"unread,omitempty"` // why the cluster's lists couldn't be read
+	Unread        string                     `json:"unread,omitempty"`       // why the instances and certificates couldn't be read
+	PoolsUnread   string                     `json:"pools_unread,omitempty"` // why the pools and their drivers couldn't be read
 	Nodes         map[string]Node            `json:"nodes"`
 	Instances     []Instance                 `json:"instances"`
 	Pools         map[string]map[string]Pool `json:"pools"`                    // pool, then member

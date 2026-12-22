@@ -162,6 +162,27 @@ func TestRemoveNotesWhatItDeletes(t *testing.T) {
 	requireNames(t, "notes with nothing on node-1", removePlan(lost(voters(), "node-1"), "node-1").Notes(),
 		[]string{"node-1 has no instances and no custom volumes, so the forced removal deletes none"})
 
+	s.PoolsUnread, s.VolumesUnread = "boom", "the pools weren't read: boom"
+	s.Drivers, s.Volumes = map[string]cluster.Driver{}, []cluster.Volume{}
+
+	requireNames(t, "notes with the pools unread", removePlan(c, "node-1").Notes(), []string{
+		"the forced removal deletes the instances and custom volumes on node-1 from the cluster, and the data of those on node-1's local pools with them:",
+		"default/bare: whether its data is kept isn't known",
+		"default/ctl: whether its data on pool linstor is kept isn't known",
+		"default/db: whether its data on pool local is kept isn't known",
+		"default/mix: whether its data on pool linstor, local is kept isn't known",
+		"default/odd: whether its data on pool gone is kept isn't known",
+		"the pools' volumes weren't all listed, so some instances' pools and some custom volumes the forced removal deletes may be missing here: the pools weren't read: boom",
+	})
+
+	empty := lost(voters(), "node-1")
+	cluster.From(empty).VolumesUnread = "pool local: boom"
+
+	requireNames(t, "notes with nothing listed on node-1 and the volumes unread", removePlan(empty, "node-1").Notes(), []string{
+		"node-1 has no instances, and whether it has custom volumes isn't known",
+		"the pools' volumes weren't all listed, so some instances' pools and some custom volumes the forced removal deletes may be missing here: pool local: boom",
+	})
+
 	s.Unread = "boom"
 	notes = removePlan(c, "node-1").Notes()
 
