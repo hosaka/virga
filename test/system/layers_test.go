@@ -463,6 +463,28 @@ func (c *layersTest) named(t *testing.T) {
 	}
 
 	c.requireCode(t, 2, "env", "snapshot", "create", "clustered")
+
+	byTest := c.mineByTest(t, states[2].Key)
+
+	// The harness left the cluster running from mine.
+	code, stdout, stderr := c.virga(t, "env", "snapshot", "create", "two")
+	if code != 2 || !strings.Contains(stderr, "taken on layer mine") {
+		t.Fatalf("env snapshot create two on mine = %d, %q, %q, want 2 naming the layer it would be taken on", code, stdout, stderr)
+	}
+
+	c.requireMachines(t, api.Running)
+	c.requireCode(t, 0, "env", "snapshot", "restore", "clustered")
+
+	code, stdout, stderr = c.virga(t, "env", "snapshot", "create", "mine")
+	if code != 0 || strings.Count(stdout, "deleted") != 1 || !hasLine(stdout, "layer mine: deleted, key "+byTest[:12]) {
+		t.Fatalf("env snapshot create mine = %d, %q, %q, want 0 with one line that deletes the test's key %s", code, stdout, stderr, byTest)
+	}
+
+	byCommand := c.mine(t).Key
+	if byCommand != states[3].Key {
+		t.Fatalf("mine has key %s, want %s, the one the command line gave it before", byCommand, states[3].Key)
+	}
+
 	c.requireCode(t, 0, "env", "snapshot", "delete", "mine")
 
 	states = c.layers(t)
@@ -470,10 +492,39 @@ func (c *layersTest) named(t *testing.T) {
 		t.Fatalf("the layers are %+v after mine was deleted", states)
 	}
 
-	code, stdout, stderr := c.virga(t, "env", "snapshot", "delete", "empty")
+	code, stdout, stderr = c.virga(t, "env", "snapshot", "delete", "empty")
 	if code != 2 || !strings.Contains(stderr, "virga env delete") {
 		t.Fatalf("env snapshot delete empty = %d, %q, %q, want 2 naming virga env delete", code, stdout, stderr)
 	}
+}
+
+// mineByTest takes mine as a test does, on the layer clustered of the key below, checks that it replaced the command line's and returns its key.
+func (c *layersTest) mineByTest(t *testing.T, below string) string {
+	taken := t.Run("harness", func(t *testing.T) {
+		t.Setenv("VIRGA_ENV", c.name)
+		t.Setenv("VIRGA_RELEASE", "")
+		t.Setenv("VIRGA_REUSE_STALE", "")
+
+		h := harness.Start(t, c.setup, cluster.Clustered, nil)
+		h.Snapshot(t, "mine")
+	})
+	if !taken {
+		t.FailNow()
+	}
+
+	code, err := layer.NewHasher("").Tests()
+	if err != nil {
+		t.Fatalf("the test's code: %v", err)
+	}
+
+	want := layer.NamedManifest("mine", layer.Manifest{Layer: "clustered", Key: below}, code).Key
+
+	mine := c.mine(t)
+	if mine.Key != want || !mine.Current || !mine.Running {
+		t.Fatalf("mine is %+v, want it current and running with the harness's key %s", mine, want)
+	}
+
+	return mine.Key
 }
 
 func (c *layersTest) delete(t *testing.T) {
@@ -522,6 +573,13 @@ func (c *layersTest) layers(t *testing.T) []runtime.LayerState {
 		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
 	}
 
+	return layerStates(t, stdout)
+}
+
+// layerStates are the layers in what env snapshot list --format json printed.
+func layerStates(t *testing.T, stdout string) []runtime.LayerState {
+	t.Helper()
+
 	var states []runtime.LayerState
 
 	err := json.Unmarshal([]byte(stdout), &states)
@@ -530,6 +588,20 @@ func (c *layersTest) layers(t *testing.T) []runtime.LayerState {
 	}
 
 	return states
+}
+
+// mine is the environment's one snapshot of the named layer mine.
+func (c *layersTest) mine(t *testing.T) runtime.LayerState {
+	t.Helper()
+
+	states := c.layers(t)
+	named := slices.DeleteFunc(slices.Clone(states), func(s runtime.LayerState) bool { return s.Layer != "mine" })
+
+	if len(named) != 1 {
+		t.Fatalf("the layers are %+v, want mine once", states)
+	}
+
+	return named[0]
 }
 
 // requireKeys checks that the layers are empty, installed and clustered, each current with create's key.
@@ -598,8 +670,8 @@ func (c *layersTest) virga(t *testing.T, args ...string) (int, string, string) {
 	return runVirga(t.Context(), t, cli.Config{Modules: c.setup.Modules, Topology: c.setup.Topology, Layers: c.setup.Layers}, args...)
 }
 
-// copySource copies every file git lists from the repository's root to a temporary directory, which becomes the test's working directory.
-func copySource(t *testing.T) string {
+// checkout is the root of the repository the test runs from.
+func checkout(t *testing.T) string {
 	t.Helper()
 
 	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -607,7 +679,14 @@ func copySource(t *testing.T) string {
 		t.Fatalf("the repository's root: %v", err)
 	}
 
-	root := strings.TrimSpace(string(top))
+	return strings.TrimSpace(string(top))
+}
+
+// copySource copies every file git lists from the repository's root to a temporary directory, which becomes the test's working directory.
+func copySource(t *testing.T) string {
+	t.Helper()
+
+	root := checkout(t)
 
 	listed, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
 	if err != nil {

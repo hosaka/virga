@@ -57,9 +57,11 @@ powered off through its own IncusOS API, one after the other with the database l
 // planPowerOff notes the running apps, stops them by priority and powers off every member, the database leader last.
 func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	members := powerOffOrder(c)
+	asked := asks{p: p, sent: map[string]bool{}}
 
 	p.Gate("a cluster to power off", clusterToPowerOff(p, members))
 	p.Gate("every member is online", onlineOrPoweredOff(p))
+	p.Gate("every member answers at its address", answeringOrPoweredOff(p, members))
 	p.Gate("the cluster's instances were read", instancesRead)
 
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
@@ -84,15 +86,18 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		h.AppsStopped(p, c, a)
 	}
 
-	var off []model.Check
+	var off, silent []model.Check
 
 	for _, member := range members {
-		p.Step(powerOffStep(c, member))
-		off = append(off, Off(member))
+		p.Step(powerOffStep(c, member, asked))
+		off = append(off, asked.off(member))
+		silent = append(silent, asked.silent(member))
 	}
 
 	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Check: every(off...), Deadline: offDeadline})
-	p.Post("no member answers", every(off...))
+
+	// A command or a person that carries the power-off out asks the members itself.
+	p.Post("no member answers", every(silent...))
 }
 
 // stopsNote names the apps of c that p stops and the infrastructure it leaves running, or says that no module names any.
@@ -121,7 +126,35 @@ func refsOrNone(instances []Instance) string {
 	return strings.Join(refs, ", ")
 }
 
-// clusterToPowerOff holds when the cluster is formed, when an earlier run of p's operation began the power-off of one of members, or when nothing answers at any node's address.
+// asks are the members a power-off asked to go off: those this run's request went out to, and those whose power-off an earlier run of p's operation began.
+type asks struct {
+	p    *plan.Plan
+	sent map[string]bool
+}
+
+// off holds when member was asked and is silent.
+func (a asks) off(member string) model.Check {
+	return func(c *model.Cluster) error {
+		if !a.sent[member] && !a.p.Began(powerOffName(member)) {
+			return fmt.Errorf("%s hasn't been asked to power off", member)
+		}
+
+		return a.silent(member)(c)
+	}
+}
+
+// silent holds when member is Off, or when this run asked it and its name no longer resolves, as when the power-off took the name server down.
+func (a asks) silent(member string) model.Check {
+	return func(c *model.Cluster) error {
+		if a.sent[member] && From(c).Nodes[member].Unresolved != "" {
+			return nil
+		}
+
+		return Off(member)(c)
+	}
+}
+
+// clusterToPowerOff holds when the cluster is formed, or when an earlier run of p's operation began the power-off of one of members.
 func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
 	return func(c *model.Cluster) error {
 		// Once members go off, the last ones lose the quorum, and no Server is read while they still answer.
@@ -135,7 +168,7 @@ func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
 			}
 		}
 
-		return nil
+		return errors.New("nothing answers at any node's address, so whether a cluster runs can't be told")
 	}
 }
 
@@ -147,6 +180,21 @@ func onlineOrPoweredOff(p *plan.Plan) model.Check {
 		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
 			if !p.Began(powerOffName(name)) {
 				errs = append(errs, online(name, c.Members[name]))
+			}
+		}
+
+		return join(errs)
+	}
+}
+
+// answeringOrPoweredOff holds when something answers at the address of each of members whose power-off no earlier run of p's operation began.
+func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
+	return func(c *model.Cluster) error {
+		var errs []error
+
+		for _, member := range members {
+			if !p.Began(powerOffName(member)) {
+				errs = append(errs, answersAtAddress(c, member))
 			}
 		}
 
@@ -315,7 +363,7 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 
 	switch {
 	case api.StatusErrorCheck(err, http.StatusNotFound):
-		a.Say(fmt.Sprintf("passed over %s, Incus no longer has it", i.ref()))
+		passedOver(a, i)
 
 		return nil
 	case err != nil:
@@ -331,16 +379,33 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 		return err
 	}
 
+	if gone(srv, i.Name) {
+		passedOver(a, i)
+
+		return nil
+	}
+
 	a.Say(fmt.Sprintf("%s didn't stop cleanly, stopping it by force: %v", i.ref(), err))
 
 	put.Force = true
 
 	err = changeState(ctx, srv, i.Name, put, deadline)
-	if err != nil {
+
+	switch {
+	case err == nil:
+		return nil
+	case gone(srv, i.Name):
+		passedOver(a, i)
+
+		return nil
+	default:
 		return fmt.Errorf("%s: %w", i.ref(), err)
 	}
+}
 
-	return nil
+// passedOver says that a stop step passes over i, which Incus no longer has.
+func passedOver(a *plan.Action, i Instance) {
+	a.Say(fmt.Sprintf("passed over %s, Incus no longer has it", i.ref()))
 }
 
 // changeState sends the state change put to instance name and waits for its operation within deadline.
@@ -383,17 +448,34 @@ func powerOffOrder(c *model.Cluster) []string {
 	return append(order, leaders...)
 }
 
-// powerOffStep powers member off through its IncusOS API, done once nothing answers at its address.
-func powerOffStep(c *model.Cluster, member string) plan.Step {
+// powerOffStep powers member off through its IncusOS API and adds it to asked, done once it is off.
+func powerOffStep(c *model.Cluster, member string, asked asks) plan.Step {
 	return plan.Step{
 		Name: powerOffName(member),
 		Say:  fmt.Sprintf("power %s off with POST /1.0/system/:poweroff on its IncusOS API, done once nothing answers at %s", member, c.Nodes[member].Address),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return incusos.PowerOff(ctx, a, c, member)
+			err := incusos.PowerOff(ctx, a, c, member)
+			if err != nil && !incusos.AnswerLost(err) {
+				return plan.Final(notAsked(member, err))
+			}
+
+			asked.sent[member] = true
+
+			return err
 		},
-		Done:     Off(member),
+		Done:     asked.off(member),
 		Deadline: offDeadline,
 	}
+}
+
+// notAsked is why member wasn't asked, err of its request. For a failed lookup it also says that nothing tells whether member is off.
+func notAsked(member string, err error) error {
+	name, ok := module.Unresolved(err)
+	if !ok {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", untold(member, name), err)
 }
 
 // powerOffName is the name of the step that powers member off.

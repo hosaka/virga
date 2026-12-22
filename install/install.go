@@ -190,16 +190,7 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 		return err
 	}
 
-	log.step(node, 3, "waiting for the agent")
-
-	err = waitAgent(ctx, m)
-	if err != nil {
-		return err
-	}
-
-	log.step(node, 4, "waiting for the install")
-
-	err = waitInstalled(ctx, m)
+	err = installed(ctx, m, log)
 	if err != nil {
 		return err
 	}
@@ -386,6 +377,24 @@ func NodeStatus(ctx context.Context, e *env.Env, node string) (Status, error) {
 }
 
 var journalCommand = []string{"journalctl", "-b", "-u", "incus-osd", "-o", "cat"}
+
+// Installed waits until IncusOS is installed on m, which has booted an install medium, steps 3 and 4 of an install.
+func Installed(ctx context.Context, m *substrate.Machine) error {
+	return installed(ctx, m, &logger{})
+}
+
+func installed(ctx context.Context, m machine, log *logger) error {
+	log.step(m.Name(), 3, "waiting for the agent")
+
+	err := waitAgent(ctx, m)
+	if err != nil {
+		return err
+	}
+
+	log.step(m.Name(), 4, "waiting for the install")
+
+	return waitInstalled(ctx, m)
+}
 
 // waitAgent waits for the agent, step 3, and fails at once when the console shows the firmware has no Secure Boot state.
 func waitAgent(ctx context.Context, m machine) error {

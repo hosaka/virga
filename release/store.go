@@ -1,6 +1,7 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -203,14 +204,23 @@ func (s *Store) File(ctx context.Context, version, filename string) (string, err
 
 // ISO is the path of the release's install ISO for this machine's architecture, decompressed.
 func (s *Store) ISO(ctx context.Context, version string) (string, error) {
+	return s.image(ctx, version, images.UpdateFileTypeImageISO, hostArch())
+}
+
+// Raw is the path of the release's raw image for the architecture, decompressed. An empty architecture is this machine's.
+func (s *Store) Raw(ctx context.Context, version, architecture string) (string, error) {
+	return s.image(ctx, version, images.UpdateFileTypeImageRaw, cmp.Or(images.UpdateFileArchitecture(architecture), hostArch()))
+}
+
+func (s *Store) image(ctx context.Context, version string, kind images.UpdateFileType, architecture images.UpdateFileArchitecture) (string, error) {
 	idx, err := s.Index(version)
 	if err != nil {
 		return "", err
 	}
 
-	f, ok := isoFile(idx, version)
+	f, ok := imageFile(idx, version, kind, architecture)
 	if !ok {
-		return "", fmt.Errorf("release %s has no ISO for %s", version, hostArch())
+		return "", fmt.Errorf("release %s has no %s for %s", version, kind, architecture)
 	}
 
 	return s.decompressed(ctx, version, f.Filename)
@@ -257,7 +267,7 @@ func (s *Store) stored(version string) (Stored, error) {
 		u, _ := idx.Update(version)
 		r.Channels = u.Channels
 
-		f, ok := isoFile(idx, version)
+		f, ok := imageFile(idx, version, images.UpdateFileTypeImageISO, hostArch())
 		if ok {
 			r.ISO = s.exists(version, decompressedName(f.Filename))
 		}
@@ -414,12 +424,12 @@ func (s *Store) exists(version, filename string) bool {
 	return err == nil
 }
 
-// isoFile is the index's entry for the release's install ISO for this machine's architecture.
-func isoFile(idx *Index, version string) (images.UpdateFile, bool) {
+// imageFile is the index's entry for the release's image of that kind for the architecture.
+func imageFile(idx *Index, version string, kind images.UpdateFileType, architecture images.UpdateFileArchitecture) (images.UpdateFile, bool) {
 	u, _ := idx.Update(version)
 
 	for _, f := range u.Files {
-		if f.Type == images.UpdateFileTypeImageISO && f.Architecture == hostArch() {
+		if f.Type == kind && f.Architecture == architecture {
 			return f, true
 		}
 	}

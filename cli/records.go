@@ -252,12 +252,24 @@ func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
 	case rec.Status == runtime.Abandoned:
 		return fmt.Errorf("operation %s was abandoned", id)
 	case rec.Status == runtime.Unfinished:
-		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, "its process is gone"), runtime.GoOn(id))
+		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, gone(rec)), runtime.GoOn(id))
 	}
 
 	a.say(operationKind, fmt.Sprintf("operation %s: done", id))
 
 	return nil
+}
+
+// gone says that the process of rec, which left no failure, is gone, and where its output is when a file has it.
+func gone(rec runtime.Record) string {
+	text := "its process is gone"
+
+	path := detachedOutput("", rec)
+	if path != "" {
+		text += ". Its output is in " + path
+	}
+
+	return text
 }
 
 // lastEntry is ", at <kind> <name>" of the last line of operation id's log, "" when it has none or can't be read.
@@ -299,14 +311,16 @@ and a real cluster asks for a confirmation again, or needs --yes.
 
 It takes the operation's own flags, which virga <module> <operation> --help lists,
 --dry-run, --yes, --detach and --format. It works on the cluster the record names:
-the environment by its name, the real cluster by its remote.
+the environment by its name, the real cluster by its remote, or by the topology's
+addresses for an operation that began on it before it had a remote.
 
 Exit codes:
   0  done, or with --detach going on in the background
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed: a usage error, an id no record has, an operation
      that is done or abandoned, one a process is still running, one of another
-     cluster, or one of an operation or module this binary lacks`,
+     cluster, one of an operation or module this binary lacks, or one whose
+     recorded model lacks one of this binary's modules`,
 		Example: `  virga operation resume ` + exampleID + `
   virga operation resume ` + exampleID + ` --dry-run
   virga operation resume ` + exampleID + ` --yes --format json`,
@@ -374,7 +388,9 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return usage{fmt.Errorf("operation %s, %s: %w", id, rec.Operation, err)}
 	}
 
-	r, _, e, err := a.startRecorded(rec)
+	a.detaches = run.detach
+
+	r, _, e, err := a.startRecorded(rec, d.Forms())
 	if err != nil {
 		return err
 	}
@@ -391,13 +407,16 @@ func lastArgs(rec runtime.Record) json.RawMessage {
 	return rec.Args[len(rec.Args)-1]
 }
 
-// startRecorded starts a run on the cluster the record names, the environment by its name or the real cluster by its remote.
-func (a *app) startRecorded(rec runtime.Record) (*runtime.Run, *module.Target, *env.Env, error) {
-	if rec.Virtual {
+// startRecorded starts a run on the cluster the record names: the environment by its name, the cluster its operation forms by the topology it began on, or another real cluster by its remote.
+func (a *app) startRecorded(rec runtime.Record, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+	switch {
+	case rec.Virtual:
 		return a.startEnv(rec.Target)
+	case forms && rec.Cluster == module.RemoteID(rec.Target):
+		return a.startUnremoted(rec.Target)
+	default:
+		return a.startRemote(rec.Target, false)
 	}
-
-	return a.startRemote(rec.Target)
 }
 
 func (a *app) operationAbandonCommand() *cobra.Command {

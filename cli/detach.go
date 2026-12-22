@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -147,6 +148,20 @@ func (a *app) relay(cmd *cobra.Command, id string) error {
 	)
 
 	return errors.Join(fmt.Errorf("the detached process ended before it took operation %s, which is unfinished. %s", id, runtime.GoOn(id)), err)
+}
+
+// detachedOutput is the detached.stderr in the directory of rec's last run or the one before it, which started that one, "" when neither has one.
+func detachedOutput(stateDir string, rec runtime.Record) string {
+	for _, id := range slices.Backward(rec.Runs[max(0, len(rec.Runs)-2):]) {
+		path := filepath.Join(runtime.RunDir(stateDir, id), detachedStderr)
+
+		_, err := os.Stat(path)
+		if err == nil {
+			return path
+		}
+	}
+
+	return ""
 }
 
 // copyFile copies the file at path to w.

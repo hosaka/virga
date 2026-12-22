@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"hosaka.cc/virga/module"
@@ -35,17 +37,26 @@ type Manifest struct {
 	Taken    time.Time                  `json:"taken"`
 }
 
+// argumentsOf and an operation's name make the name of the input that is the operation's arguments.
+const argumentsOf = "the arguments of "
+
+// Built reports whether m is of a layer a setup declares and intents build, not the engine's or a named one.
+func (m Manifest) Built() bool {
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
+}
+
 // Data is what an environment's layers read.
 type Data struct {
 	Topology *topology.Topology
 	Release  string
-	Host     any // the host settings, hashed as their JSON
+	Host     any    // the host settings, hashed as their JSON
+	Dir      string // where a command's relative path is from, "" for the working directory
 }
 
 // Coder hashes the code that builds a layer. *Hasher is the one a binary uses.
 type Coder interface {
-	// Code is one input per thing the packages roots and everything they import are made of.
-	Code(roots []string) ([]Input, error)
+	// Code is, for each list of roots in order, one input per thing those packages and everything they import are made of. No two of the lists it gives share a backing array.
+	Code(roots [][]string) ([][]Input, error)
 }
 
 // ErrUnknownCode means the binary can't tell what code it was built from.
@@ -53,6 +64,9 @@ var ErrUnknownCode = errors.New("this binary can't tell what code it was built f
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
 const belowChanged = "the layer below changed"
+
+// takenWithoutCode is what Diff says of a named layer the command line took, when the wanted one has a test's code.
+const takenWithoutCode = "it was taken with virga env snapshot create, which keys no test's code"
 
 // packageOf is the import path of the package that declares m's type.
 var packageOf = func(m module.Module) string {
@@ -66,35 +80,33 @@ var packageOf = func(m module.Module) string {
 
 // Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
+	if d.Topology == nil {
+		return nil, errors.New("the layers' data has no topology")
+	}
+
 	chain := l.Chain()
 	manifests := make([]Manifest, len(chain))
-	codes := make([][]Input, len(chain))
-
-	var unknown error
+	roots := make([][]string, len(chain))
 
 	for i, c := range chain {
-		inputs, roots, err := c.data(d, modules)
+		inputs, of, err := c.data(d, modules)
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
 		}
 
-		manifests[i] = Manifest{Layer: c.Name(), Inputs: inputs}
+		manifests[i], roots[i] = Manifest{Layer: c.Name(), Inputs: inputs}, of
 		if i > 0 {
 			manifests[i].Below, manifests[i].Release = chain[i-1].Name(), d.Release
 		}
-
-		codes[i], err = code.Code(roots)
-
-		switch {
-		case errors.Is(err, ErrUnknownCode):
-			unknown = err
-		case err != nil:
-			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
-		}
 	}
 
-	if unknown != nil {
-		return manifests, unknown
+	codes, err := code.Code(roots)
+
+	switch {
+	case errors.Is(err, ErrUnknownCode):
+		return manifests, err
+	case err != nil:
+		return nil, err
 	}
 
 	for i := range manifests {
@@ -143,14 +155,19 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 			return nil, nil, fmt.Errorf("no module owns its operation %s", i.Definition().Name())
 		}
 
-		inputs = append(inputs, hashed("the arguments of "+name, i.JSON()))
+		inputs = append(inputs, hashed(argumentsOf+name, i.JSON()))
 
 		command := i.Definition().Command()
 		if command == "" {
 			continue
 		}
 
-		executable, err := os.ReadFile(command)
+		path := command
+		if d.Dir != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(d.Dir, path)
+		}
+
+		executable, err := os.ReadFile(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("the command of %s: %w", name, err)
 		}
@@ -218,8 +235,12 @@ func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	return Manifest{Layer: name, Key: key(name, below.Key, inputs), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: inputs}
 }
 
-// Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input.
+// Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input, or one alone when the stored has no input to compare.
 func Diff(stored, wanted Manifest) []string {
+	if len(stored.Inputs) == 0 && len(wanted.Inputs) > 0 {
+		return []string{takenWithoutCode}
+	}
+
 	// Each stored input's hashes by name, in order. A wanted input is compared with the first left of its name.
 	left := map[string][]string{}
 	for _, in := range stored.Inputs {

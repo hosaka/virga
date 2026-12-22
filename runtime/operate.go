@@ -46,7 +46,7 @@ type operation struct {
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, unless the request gives the model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
+// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
 
@@ -82,6 +82,11 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	err = o.checkCluster(c)
 	if err != nil {
 		return err
+	}
+
+	err = q.Intent.Observe(ctx, r.target, c)
+	if err != nil {
+		return fmt.Errorf("what %s reads: %w", q.Name, err)
 	}
 
 	o.p.SetBegan(o.began)
@@ -141,7 +146,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	return o.end(o.walk(ctx))
 }
 
-// loadRecord loads the record a resume goes on with and the steps its log has started and done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
+// loadRecord loads the record a resume goes on with and the steps its log has started and done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, that this binary can't read, or whose model lacks one of its modules.
 func (o *operation) loadRecord() (*model.Cluster, error) {
 	id := o.q.Resume
 	if id == "" {
@@ -169,6 +174,12 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 	recorded, err := o.r.records.Model(id, module.Codec(o.r.modules))
 	if err != nil {
 		return nil, fmt.Errorf("%w: operation %s: %w", ErrRefused, id, err)
+	}
+
+	for _, m := range o.r.modules {
+		if !recorded.HasPart(m.Name()) {
+			return nil, refused(fmt.Sprintf("operation %s: its recorded model has no part of module %s, which this binary has. Resume it with the virga that made the record, or give it up with virga operation abandon %s", id, m.Name(), id))
+		}
 	}
 
 	log, err := o.r.records.Log(id)
@@ -223,7 +234,7 @@ func startedSteps(log []Outcome) []string {
 	return started
 }
 
-// checkCluster refuses a cluster without a name, a resume on another cluster than its record's, and a first run on a cluster with an unfinished operation, which a dry run notes instead.
+// checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
 func (o *operation) checkCluster(c *model.Cluster) error {
 	identity := o.r.target.Identity(c)
 
@@ -236,7 +247,12 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 		return nil
 	}
 
-	rec, err := o.r.records.Unfinished(identity)
+	err := o.checkForming(identity)
+	if err != nil {
+		return err
+	}
+
+	rec, err := o.unfinished(identity)
 	if err != nil || rec == nil {
 		return err
 	}
@@ -249,6 +265,26 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 	}
 
 	return refused(text)
+}
+
+// checkForming refuses an operation that forms its cluster through a remote whose server isn't clustered. Its record would name the cluster as one begun on the topology's nodes does, and resume on those without the remote's certificate.
+func (o *operation) checkForming(identity string) error {
+	t := o.r.target
+	if !o.q.Intent.Definition().Forms() || t.Virtual || t.ID != "" || t.Topology == nil || identity != module.RemoteID(t.Name) {
+		return nil
+	}
+
+	return refused(fmt.Sprintf("the server behind the remote %s isn't clustered, and %s reaches nodes that aren't a cluster yet at the topology's addresses. Remove the remote with incus remote remove %s, then run it again. Until it is over the nodes' certificates aren't checked", t.Name, o.q.Name, t.Name))
+}
+
+// unfinished is the unfinished operation of the cluster identity, or for a real one of the RemoteID it had before its remote, nil when neither has one.
+func (o *operation) unfinished(identity string) (*Record, error) {
+	rec, err := o.r.records.Unfinished(identity)
+	if err != nil || rec != nil || o.r.target.Virtual {
+		return rec, err
+	}
+
+	return o.r.records.Unfinished(module.RemoteID(o.r.target.Name))
 }
 
 // GoOn says how the unfinished operation id goes on or is given up.

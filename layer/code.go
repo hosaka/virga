@@ -2,12 +2,14 @@ package layer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,18 +17,24 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 )
+
+// listMainsDeadline bounds the go list that tells whether a binary is in its source, which reads no package.
+var listMainsDeadline = 10 * time.Second
 
 // Hasher hashes the code the running binary was built from.
 type Hasher struct {
-	dir      string // where go list runs, the working directory when ""
-	goTool   string
-	info     *debug.BuildInfo
-	inSource bool   // it hashes with go list, else from info
-	why      string // why it can't tell its code, "" when it can
+	dir         string // where go list runs, the working directory when ""
+	goTool      string
+	info        *debug.BuildInfo
+	inSource    bool           // it hashes with go list, else from info
+	mains       []listedModule // the main modules go list sees, when inSource
+	noWorkspace bool           // go list ignores go.work
+	why         string         // why it can't tell its code, "" when it can
 }
 
-// NewHasher decides how this binary's code is hashed: with go list when dir, the working directory when "", is inside its main module's source and a go tool is on the path, from its build info when it is a released binary, or not at all.
+// NewHasher decides how this binary's code is hashed: with go list when dir, the working directory when "", is inside its main module's source and a go tool is on the path, from its build info when it is a released binary, or not at all. go list sees a go.work only when the build did.
 func NewHasher(dir string) *Hasher {
 	info, _ := debug.ReadBuildInfo()
 	goTool, _ := exec.LookPath("go")
@@ -42,11 +50,12 @@ func newHasher(dir string, info *debug.BuildInfo, goTool string) *Hasher {
 
 	h := &Hasher{dir: dir, goTool: goTool, info: info}
 
-	mains, err := h.goList("-m", "-f", "{{.Path}}")
+	mains, err := h.mainModules()
+	own := indexOf(mains, info.Main.Path)
 
 	switch {
-	case err == nil && slices.Contains(strings.Fields(string(mains)), info.Main.Path):
-		h.inSource = true
+	case own >= 0:
+		h.followBuild(mains, mains[own])
 	case released(info):
 	case err != nil && sourceAt(dir, info.Main.Path):
 		h.why = sourceFailure(err)
@@ -59,8 +68,40 @@ func newHasher(dir string, info *debug.BuildInfo, goTool string) *Hasher {
 	return h
 }
 
+// followBuild has h hash with go list as the build saw its modules: with the main modules mains, or with own, the binary's, alone when the build info has another of them at a released version. It sets why when the build had a main module that isn't there.
+func (h *Hasher) followBuild(mains []listedModule, own listedModule) {
+	h.mains = mains
+
+	if slices.ContainsFunc(h.info.Deps, func(d *debug.Module) bool { return !builtAsMain(d) && indexOf(mains, d.Path) >= 0 }) {
+		// Without the workspace go list sees only the module it runs in.
+		h.noWorkspace, h.mains, h.dir = true, []listedModule{own}, own.Dir
+	}
+
+	if slices.ContainsFunc(h.info.Deps, func(d *debug.Module) bool { return builtAsMain(d) && indexOf(h.mains, d.Path) < 0 }) {
+		h.why = "it was built in a go.work workspace and runs outside it"
+
+		return
+	}
+
+	h.inSource = true
+}
+
+// builtAsMain reports whether the build had its dependency d as a main module of a workspace, not as a release or a directory that replaces one.
+func builtAsMain(d *debug.Module) bool {
+	return d.Version == "(devel)" && d.Replace == nil
+}
+
+// indexOf is the index of the module path in modules, -1 when it isn't there.
+func indexOf(modules []listedModule, path string) int {
+	return slices.IndexFunc(modules, func(m listedModule) bool { return m.Path == path })
+}
+
 // sourceFailure is why go list, which failed with err, can't hash a binary's own source.
 func sourceFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) {
+		return fmt.Sprintf("go list gave no answer within %s", listMainsDeadline)
+	}
+
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return "go list fails in its source: " + stderrOf(exit)
@@ -72,13 +113,24 @@ func sourceFailure(err error) string {
 // listedFields are the fields of go list's JSON that a package's input is made of.
 const listedFields = "ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles"
 
-// Code is one input per package of local source, one per released module and one for the Go version, for roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
-func (h *Hasher) Code(roots []string) ([]Input, error) {
-	if !h.inSource {
-		return h.withoutSource()
+// Code is, for each list of roots, one input per package of local source, one per released module and one for the Go version, for those roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
+func (h *Hasher) Code(roots [][]string) ([][]Input, error) {
+	if h.inSource {
+		return h.listed(roots)
 	}
 
-	return h.listed(roots)
+	codes := make([][]Input, len(roots))
+
+	for i := range codes {
+		code, err := h.withoutSource()
+		if err != nil {
+			return nil, err
+		}
+
+		codes[i] = code
+	}
+
+	return codes, nil
 }
 
 // Tests is one input per package the running test binary is built from, its test package's test files included, built with its tags. A binary that isn't a test, or can't tell its code, fails.
@@ -92,7 +144,7 @@ func (h *Hasher) Tests() ([]Input, error) {
 		return h.withoutSource()
 	}
 
-	packages, err := h.packages("-test", "-deps", "-tags", tagsOf(h.info), "-json="+listedFields+",ForTest", pkg)
+	packages, err := h.packages("-test", "-deps", "-tags", settingOf(h.info, "-tags"), "-json="+listedFields+",ForTest", pkg)
 	if err != nil {
 		return nil, fmt.Errorf("go list -test %s: %w", pkg, err)
 	}
@@ -124,19 +176,61 @@ func (h *Hasher) fromBuildInfo() []Input {
 	return inputs
 }
 
-// listed is the code of roots as go list gives it.
-func (h *Hasher) listed(roots []string) ([]Input, error) {
-	packages, err := h.packages(append([]string{"-deps", "-json=" + listedFields}, roots...)...)
+// listed is the code of each list of roots, as one run of go list over all of them gives it.
+func (h *Hasher) listed(roots [][]string) ([][]Input, error) {
+	all := slices.Concat(roots...)
+	slices.Sort(all)
+	all = slices.Compact(all)
+
+	packages, err := h.packages(append([]string{"-deps", "-json=" + listedFields + ",Imports"}, all...)...)
 	if err != nil {
-		return nil, fmt.Errorf("go list %s: %w", strings.Join(roots, " "), err)
+		return nil, fmt.Errorf("go list %s: %w", strings.Join(all, " "), err)
 	}
 
-	return inputsOf(packages)
+	codes := make([][]Input, len(roots))
+
+	for i := range roots {
+		codes[i], err = inputsOf(reachable(packages, roots[i]))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return codes, nil
 }
 
-// packages are what go list with args says of each package.
+// reachable is the packages roots name and everything they import, in the order of packages. An import that isn't one of packages, like C, is skipped.
+func reachable(packages []listedPackage, roots []string) []listedPackage {
+	imports := make(map[string][]string, len(packages))
+	for _, p := range packages {
+		imports[p.ImportPath] = p.Imports
+	}
+
+	reached := map[string]bool{}
+	next := slices.Clone(roots)
+
+	for len(next) > 0 {
+		path := next[len(next)-1]
+		next = next[:len(next)-1]
+
+		of, listed := imports[path]
+		if listed && !reached[path] {
+			reached[path] = true
+			next = append(next, of...)
+		}
+	}
+
+	return slices.DeleteFunc(slices.Clone(packages), func(p listedPackage) bool { return !reached[p.ImportPath] })
+}
+
+// packages are what go list with args says of each package, its module's hash taken from go.sum when go list gives none.
 func (h *Hasher) packages(args ...string) ([]listedPackage, error) {
-	out, err := h.goList(args...)
+	out, err := h.goList(context.Background(), args...)
+	if err != nil {
+		return nil, err
+	}
+
+	sums, err := h.goSums()
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +251,37 @@ func (h *Hasher) packages(args ...string) ([]listedPackage, error) {
 			return nil, err
 		}
 
+		if p.Module != nil {
+			p.Module.takeSum(sums)
+		}
+
 		packages = append(packages, p)
 	}
+}
+
+// goSums are the module hashes in the go.sum of each main module, by "<path> <version>".
+func (h *Hasher) goSums() (map[string]string, error) {
+	sums := map[string]string{}
+
+	for _, m := range h.mains {
+		data, err := os.ReadFile(filepath.Join(m.Dir, "go.sum"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		for line := range strings.Lines(string(data)) {
+			f := strings.Fields(line)
+			if len(f) == 3 && !strings.HasSuffix(f[1], "/go.mod") {
+				sums[f[0]+" "+f[1]] = f[2]
+			}
+		}
+	}
+
+	return sums, nil
 }
 
 // inputsOf is the Go version and the input of each package that isn't the standard library's, each once.
@@ -183,14 +306,49 @@ func inputsOf(packages []listedPackage) ([]Input, error) {
 	return inputs, nil
 }
 
-// goList runs go list with args in h.dir and gives what it prints.
-func (h *Hasher) goList(args ...string) ([]byte, error) {
+// mainModules are the path and directory of each main module go list sees, more than one in a workspace. It gives up after listMainsDeadline.
+func (h *Hasher) mainModules() ([]listedModule, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), listMainsDeadline)
+	defer cancel()
+
+	out, err := h.goList(ctx, "-m", "-f", "{{.Path}}\t{{.Dir}}")
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	var mains []listedModule
+
+	for line := range strings.Lines(string(out)) {
+		path, dir, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		mains = append(mains, listedModule{Path: path, Dir: dir})
+	}
+
+	return mains, nil
+}
+
+// goList runs go list with args in h.dir, with the build's CGO_ENABLED, until ctx is done and gives what it prints.
+func (h *Hasher) goList(ctx context.Context, args ...string) ([]byte, error) {
 	if h.goTool == "" {
 		return nil, exec.ErrNotFound
 	}
 
-	cmd := exec.Command(h.goTool, append([]string{"list"}, args...)...)
+	cmd := exec.CommandContext(ctx, h.goTool, append([]string{"list"}, args...)...)
 	cmd.Dir = h.dir
+	cmd.WaitDelay = time.Second // for a child that keeps the pipe open
+	cmd.Env = cmd.Environ()
+
+	cgo := settingOf(h.info, "CGO_ENABLED")
+	if cgo != "" {
+		cmd.Env = append(cmd.Env, "CGO_ENABLED="+cgo)
+	}
+
+	if h.noWorkspace {
+		cmd.Env = append(cmd.Env, "GOWORK=off")
+	}
 
 	out, err := cmd.Output()
 
@@ -221,16 +379,29 @@ type listedPackage struct {
 	SFiles     []string
 	SysoFiles  []string
 	EmbedFiles []string
-	ForTest    string // the package whose test it is built for, "" outside go list -test
+	Imports    []string // the import paths it imports, as go list resolved them
+	ForTest    string   // the package whose test it is built for, "" outside go list -test
 }
 
 // listedModule is what go list says of a package's module.
 type listedModule struct {
 	Path    string
 	Version string
+	Dir     string
 	Sum     string
 	Main    bool
 	Replace *listedModule
+}
+
+// takeSum sets the hash of m, its replacement's when it is replaced, from sums when go list gave none, as for a vendored module.
+func (m *listedModule) takeSum(sums map[string]string) {
+	if m.Replace != nil {
+		m = m.Replace
+	}
+
+	if m.Sum == "" {
+		m.Sum = sums[m.Path+" "+m.Version]
+	}
 }
 
 // input is the tests of the test package p is, else the package's own when its source is local, else its module's.
@@ -299,10 +470,10 @@ func released(info *debug.BuildInfo) bool {
 	return !slices.ContainsFunc(info.Deps, func(d *debug.Module) bool { return sumOf(d) == "" })
 }
 
-// tagsOf is the build tags info was built with, comma-separated.
-func tagsOf(info *debug.BuildInfo) string {
+// settingOf is the build setting key of info, "" without one.
+func settingOf(info *debug.BuildInfo, key string) string {
 	for _, s := range info.Settings {
-		if s.Key == "-tags" {
+		if s.Key == key {
 			return s.Value
 		}
 	}

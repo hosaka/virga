@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -459,6 +460,31 @@ func formed(t *testing.T, n int) []*fake.Node {
 	return nodes
 }
 
+func TestObserveARealClusterWithATopology(t *testing.T) {
+	nodes := formed(t, 3)
+	target := realTarget(t, nodes...)
+	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{
+		{Name: "node-1", Address: "10.0.0.11"}, // another cluster's machine of the same name
+		{Name: "node-2", Address: nodes[1].Addr()},
+		{Name: "node-3", Address: nodes[2].Addr()},
+		{Name: "node-4", Address: "10.0.0.14"},
+	}}
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	want := map[string]model.Node{"node-4": {Address: "10.0.0.14:8443"}}
+	for i, n := range nodes {
+		want[fmt.Sprintf("node-%d", i+1)] = model.Node{Address: n.Addr()}
+	}
+
+	if c.Topology != target.Topology || !reflect.DeepEqual(c.Nodes, want) || len(c.Members) != 3 {
+		t.Fatalf("the core is topology %v, nodes %v, members %v, want the target's topology, the four nodes %v, the members at their own addresses, and three members", c.Topology, c.Nodes, c.Members, want)
+	}
+}
+
 func TestObserveDoesntWaitOnACandidateThatHangs(t *testing.T) {
 	shorten(t, 10*time.Second)
 
@@ -579,6 +605,43 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Observe() cut short by its context = nil, want an error")
 	}
+}
+
+func TestObserveARealClusterWhoseNamesStopResolving(t *testing.T) {
+	target := realTarget(t, formed(t, 3)...)
+
+	earlier, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	target.Wrap = func(http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: "node-1.home", IsNotFound: true}
+		})
+	}
+
+	t.Run("after an observation", func(t *testing.T) {
+		target.Earlier = earlier
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil {
+			t.Fatalf("Observe() = %v, want the earlier model's nodes", err)
+		}
+
+		if !target.Dark(c) || c.Server != nil || len(c.Nodes) != 3 || target.Identity(c) != earlier.Server.Fingerprint {
+			t.Fatalf("Dark() is %t, the server %+v, the nodes %v and Identity() %q, want true, none, three and %s", target.Dark(c), c.Server, c.Nodes, target.Identity(c), earlier.Server.Fingerprint)
+		}
+	})
+
+	t.Run("before any", func(t *testing.T) {
+		target.Earlier = nil
+
+		_, err := module.Observe(t.Context(), target, nil)
+		if err == nil {
+			t.Fatalf("Observe() = nil, want an error")
+		}
+	})
 }
 
 func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {

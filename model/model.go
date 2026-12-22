@@ -12,15 +12,17 @@ import (
 // CoreName is the document's key for the core, so no module may take it.
 const CoreName = "core"
 
-// MemberStatus is a member's status as Incus reports it, kept as it is when it's none of the four below.
+// MemberStatus is a member's status as Incus reports it, kept as it is when it's none of those below.
 type MemberStatus string
 
 // The statuses Incus reports for a member.
 const (
-	Online    MemberStatus = "Online"
-	Offline   MemberStatus = "Offline"
-	Evacuated MemberStatus = "Evacuated"
-	Blocked   MemberStatus = "Blocked"
+	Online     MemberStatus = "Online"
+	Offline    MemberStatus = "Offline"
+	Evacuating MemberStatus = "Evacuating"
+	Evacuated  MemberStatus = "Evacuated"
+	Restoring  MemberStatus = "Restoring"
+	Blocked    MemberStatus = "Blocked"
 )
 
 // Cluster is the model: the core the engine owns and one part per loaded module.

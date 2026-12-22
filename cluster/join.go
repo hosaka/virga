@@ -279,15 +279,14 @@ func answering(c *model.Cluster, node string) error {
 		return err
 	}
 
-	n, ok := From(c).Nodes[node]
+	err = answersAtAddress(c, node)
+	if err != nil {
+		return err
+	}
 
-	switch {
-	case !ok:
-		return fmt.Errorf("%s isn't in the model", node)
-	case !n.Answers:
-		return fmt.Errorf("nothing answers at %s's address %s: %s", node, c.Nodes[node].Address, n.Unread)
-	case n.Unread != "":
-		return fmt.Errorf("%s's Incus doesn't answer: %s", node, n.Unread)
+	unread := From(c).Nodes[node].Unread
+	if unread != "" {
+		return fmt.Errorf("%s's Incus doesn't answer: %s", node, unread)
 	}
 
 	return nil
@@ -350,7 +349,7 @@ func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe 
 // scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
 func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
 	if t == nil {
-		return scope{}, fmt.Errorf("%s needs the cluster's topology. A real cluster gets one from an adapter, which this Virga doesn't have yet", operation)
+		return scope{}, fmt.Errorf("%s needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses", operation)
 	}
 
 	settings, err := SettingsOf(t)

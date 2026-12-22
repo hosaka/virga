@@ -101,9 +101,18 @@ func (m *Machine) Name() string {
 	return m.name
 }
 
-// AttachISO attaches an ISO volume as the device. A bootPriority of 0 leaves boot.priority unset.
+// AttachISO attaches an ISO volume as the device, a CD-ROM. A bootPriority of 0 leaves boot.priority unset.
 func (m *Machine) AttachISO(device, pool, volume string, bootPriority int) error {
+	return m.AttachDisk(device, pool, volume, "", bootPriority)
+}
+
+// AttachDisk attaches a volume as the device, a disk on the bus, Incus's default bus with "". A bootPriority of 0 leaves boot.priority unset.
+func (m *Machine) AttachDisk(device, pool, volume, bus string, bootPriority int) error {
 	d := map[string]string{"type": "disk", "pool": pool, "source": volume}
+	if bus != "" {
+		d["io.bus"] = bus
+	}
+
 	if bootPriority > 0 {
 		d["boot.priority"] = strconv.Itoa(bootPriority)
 	}

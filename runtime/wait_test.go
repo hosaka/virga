@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // reports is a check that fails with each of texts in turn, then holds.
@@ -132,6 +133,11 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 
 	stalled := fake.Stalled(t)
 
+	// node-3 is a member, and node-4 only a node of the topology.
+	earlier := model.New()
+	earlier.Nodes["node-3"] = model.Node{Address: "10.0.0.13:8443"}
+	home := &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-4", Address: "10.0.0.14"}}}
+
 	// The module's observation of the environment is cut short, and the core's of the real cluster.
 	cases := []struct {
 		target *module.Target
@@ -139,6 +145,7 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 	}{
 		{&module.Target{Name: "test", Addresses: map[string]string{"node-1": stopped(), "node-2": stopped()}}, []string{"node-1", "node-2"}},
 		{&module.Target{Name: "test", Entries: []string{"https://" + stalled}}, []string{stalled}},
+		{&module.Target{Name: "test", Entries: []string{"https://" + stalled}, Topology: home, Earlier: earlier}, []string{"node-3"}},
 	}
 
 	for _, tc := range cases {
@@ -159,6 +166,10 @@ func TestWaitDiagnosesTheKnownNodes(t *testing.T) {
 			if !strings.Contains(out.String(), "\n"+node+":\n  sees nothing\n") || strings.Contains(out.String(), "context deadline exceeded") {
 				t.Fatalf("the wait printed\n%s\nwant the diagnosis of %s and no context error", out, node)
 			}
+		}
+
+		if strings.Count(out.String(), "sees nothing") != len(tc.nodes) {
+			t.Fatalf("the wait printed\n%s\nwant the diagnosis of %v alone", out, tc.nodes)
 		}
 	}
 }
@@ -221,12 +232,12 @@ func TestWaitHonoursCancel(t *testing.T) {
 	}
 }
 
-// remedy is a remedy named unstick that counts its runs and returns err.
-func remedy(runs *int, err error) *plan.Step {
-	return &plan.Step{Name: "unstick", Do: func(context.Context, *plan.Action) error {
+// remedy is a remedy named unstick that counts its runs and returns fixed and err.
+func remedy(runs *int, fixed bool, err error) *plan.Remedy {
+	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action) (bool, error) {
 		*runs++
 
-		return err
+		return fixed, err
 	}}
 }
 
@@ -243,7 +254,7 @@ func TestWaitRunsItsRemedy(t *testing.T) {
 		return nil
 	}
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 50 * time.Millisecond})
 	if err != nil || runs != 1 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and once", err, runs)
 	}
@@ -260,7 +271,7 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 50 * time.Millisecond})
 	if !errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "node-1 isn't ready yet") || runs != 1 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrStalled with the last report and the remedy run once", err, runs)
 	}
@@ -277,9 +288,26 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 
 	runs = 0
 
-	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, plan.Final(errors.New("boom"))), Stall: 50 * time.Millisecond})
+	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, true, plan.Final(errors.New("boom"))), Stall: 50 * time.Millisecond})
 	if err == nil || errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "boom") || runs != 1 {
 		t.Fatalf("Wait() with a refused remedy = %v with the remedy run %d times, want its error boom after one run", err, runs)
+	}
+}
+
+func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
+	r, out := start(t, runtime.Options{})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	runs := 0
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: remedy(&runs, false, nil)})
+	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs < 2 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrTimeout and the remedy run again after each stall", err, runs)
+	}
+
+	want := "wait w: remedy unstick\nwait w: remedy unstick found nothing to fix\n"
+	if strings.Count(out.String(), want) != runs {
+		t.Fatalf("the output is\n%s\nwant %q in it for each of the %d runs", out, want, runs)
 	}
 }
 
@@ -301,7 +329,7 @@ func TestWaitRestartsTheStall(t *testing.T) {
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 150 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 150 * time.Millisecond})
 	if err != nil || runs != 0 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and never", err, runs)
 	}

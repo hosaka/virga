@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -74,6 +76,61 @@ func TestOperationFailsAndResumes(t *testing.T) {
 	code, stdout, stderr = withOps(t, o, nil, "operation", "log", id)
 	if code != 0 || !strings.Contains(stdout, " step mark a: done\n") || !strings.Contains(stdout, " step fail: failed, it fails\n") {
 		t.Fatalf("operation log %s = %d, %q, %q, want each outcome's line", id, code, stdout, stderr)
+	}
+}
+
+// setRemote gives the test's Incus client the remote home at node, with the certificate server pinned.
+func setRemote(t *testing.T, node *fake.Node, server string) {
+	t.Helper()
+
+	dir := os.Getenv("INCUS_CONF")
+
+	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: "+node.URL()+"\n")
+	write(t, filepath.Join(dir, "servercerts", "home.crt"), server)
+}
+
+func TestResumeOfAFormingOperationIsBuiltFromTheTopology(t *testing.T) {
+	nodes := lab(t)
+	o := newOps()
+	c := opsAt(o, nodes...)
+
+	code, _, stderr := runWith(t, c, "ops", "forms", "--fail", "--cluster", "home", "--yes")
+
+	list := records(t)
+	if code != 1 || len(list) != 1 || list[0].Cluster != "remote:home" || list[0].Target != "home" {
+		t.Fatalf("ops forms --fail --cluster home = %d, %q with the records %+v, want 1 and one of remote:home", code, stderr, list)
+	}
+
+	// Through the remote the cluster would have its certificate's fingerprint for an identity.
+	setRemote(t, nodes[0], nodes[0].Certificate())
+
+	code, stdout, stderr := runWith(t, c, "operation", "resume", list[0].ID, "--fail=false", "--yes")
+	if code != 0 || !strings.Contains(stdout, "operation "+list[0].ID+": done\n") {
+		t.Fatalf("operation resume %s = %d, %q, %q, want 0 and it done", list[0].ID, code, stdout, stderr)
+	}
+}
+
+func TestResumeOfAnyOtherOperationPinsTheCertificate(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+
+	node := fake.NewNode(t)
+	standalone(node, "node-1")
+	setRemote(t, node, node.Certificate())
+
+	c := opsAt(newOps(), node)
+
+	code, _, stderr := runWith(t, c, "ops", "mark", "a", "--fail", "--cluster", "home", "--yes")
+
+	list := records(t)
+	if code != 1 || len(list) != 1 || list[0].Cluster != "remote:home" {
+		t.Fatalf("ops mark a --fail --cluster home = %d, %q with the records %+v, want 1 and one of remote:home", code, stderr, list)
+	}
+
+	setRemote(t, node, fake.NewNode(t).Certificate())
+
+	code, _, stderr = runWith(t, c, "operation", "resume", list[0].ID, "--fail=false", "--yes")
+	if code != 1 || !strings.Contains(stderr, "certificate") {
+		t.Fatalf("operation resume %s of a server with another certificate = %d, %q, want 1 for its certificate", list[0].ID, code, stderr)
 	}
 }
 
@@ -194,12 +251,19 @@ func thisProcess(t *testing.T) runtime.Holder {
 func hold(t *testing.T, id string, holder runtime.Holder) {
 	t.Helper()
 
+	amend(t, id, func(rec *runtime.Record) { rec.Holder = holder })
+}
+
+// amend rewrites the record of operation id with change.
+func amend(t *testing.T, id string, change func(*runtime.Record)) {
+	t.Helper()
+
 	rec, err := runtime.OpenRecords("").Get(id)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
 
-	rec.Holder = holder
+	change(&rec)
 
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -207,6 +271,41 @@ func hold(t *testing.T, id string, holder runtime.Holder) {
 	}
 
 	write(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "operations", id, "record.json"), string(data))
+}
+
+func TestWaitSaysWhereADeadDetachedProcessPrinted(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "dies", "--fail", "--cluster", "lab", "--detach", "--yes")
+	if code != 0 {
+		t.Fatalf("ops mark dies --detach = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	cli.WaitForChildren()
+
+	id := records(t)[0].ID
+	printed := filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "detached.stderr")
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "its process is gone. Its output is in "+printed+". ") {
+		t.Fatalf("operation wait %s = %d, %q, want 1 saying its process is gone and its output is in %s", id, code, stderr, printed)
+	}
+
+	// A resume in the foreground that dies leaves no failure, and what it printed is in no file.
+	code, _, stderr = withOps(t, o, nil, "operation", "resume", id, "--yes")
+	if code != 1 {
+		t.Fatalf("operation resume %s = %d, %q, want 1", id, code, stderr)
+	}
+
+	amend(t, id, func(rec *runtime.Record) { rec.Failure = "" })
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "its process is gone") || strings.Contains(stderr, printed) {
+		t.Fatalf("operation wait %s after a resume = %d, %q, want 1 without %s", id, code, stderr, printed)
+	}
 }
 
 func TestOperationWait(t *testing.T) {

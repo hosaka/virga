@@ -21,14 +21,14 @@ import (
 // globalDir is the empty directory of a client configuration that INCUS_GLOBAL_CONF names, so no system-wide remote is merged in.
 const globalDir = "global"
 
-// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. An environment's remote lists every member online. The caller removes dir.
+// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. The remote of a target without entries lists every member online. The caller removes dir.
 func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
 	remote = t.Name
 
 	// The Incus client puts its own in place of a remote of such a name.
 	_, static := cliconfig.StaticRemotes[remote]
 	if static {
-		return "", "", fmt.Errorf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote)
+		return "", "", refused(fmt.Sprintf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote))
 	}
 
 	addrs, server, err := endpoint(ctx, t, c)
@@ -60,7 +60,7 @@ func ClientEnv(dir string) []string {
 	return append(environ, "INCUS_CONF="+dir, "INCUS_GLOBAL_CONF="+filepath.Join(dir, globalDir))
 }
 
-// endpoint is where a configuration reaches t's cluster and the certificate it pins, "" for the system's roots: a real cluster's entries, the environment's members online once one answers, or its first node that answers.
+// endpoint is where a configuration reaches t's cluster and the certificate it pins, "" for the system's roots: t's entries, or without any the members online once one answers, or before there are members the first node that answers.
 func endpoint(ctx context.Context, t *module.Target, c *model.Cluster) ([]string, string, error) {
 	if len(t.Entries) > 0 {
 		return t.Entries, t.ServerCertificate, nil
@@ -168,7 +168,7 @@ func writeClientConfig(dir string, t *module.Target, remote string, addrs []stri
 	return conf.SaveConfig(conf.ConfigPath("config.yml"))
 }
 
-// writeClientKey links path to the file t's key was read from, so removing the configuration leaves the key, or writes the key there when it's in no file.
+// writeClientKey links path to the file that holds t's key, so removing the configuration leaves it, or writes the key there when no file does.
 func writeClientKey(path string, t *module.Target) error {
 	if t.ClientKeyFile == "" {
 		return os.WriteFile(path, []byte(t.ClientKey), 0o600)

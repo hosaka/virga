@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,23 +17,30 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// fakeCoder gives one input per root, "package <root>" with its hash in hashes or h0, or fails with err.
+// fakeCoder gives one input per root, "package <root>" with its hash in hashes or h0, or fails with err. It counts its calls in calls when that is set.
 type fakeCoder struct {
 	hashes map[string]string
 	err    error
+	calls  *int
 }
 
-func (c fakeCoder) Code(roots []string) ([]layer.Input, error) {
+func (c fakeCoder) Code(roots [][]string) ([][]layer.Input, error) {
+	if c.calls != nil {
+		*c.calls++
+	}
+
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	inputs := make([]layer.Input, 0, len(roots))
-	for _, root := range roots {
-		inputs = append(inputs, layer.Input{Name: "package " + root, Hash: cmp.Or(c.hashes[root], "h0")})
+	codes := make([][]layer.Input, len(roots))
+	for i := range roots {
+		for _, root := range roots[i] {
+			codes[i] = append(codes[i], layer.Input{Name: "package " + root, Hash: cmp.Or(c.hashes[root], "h0")})
+		}
 	}
 
-	return inputs, nil
+	return codes, nil
 }
 
 // byName puts each module in a package of its own, example.test/<its name>.
@@ -107,6 +115,39 @@ func TestWantedChain(t *testing.T) {
 		}
 
 		belowKey = m.Key
+	}
+}
+
+func TestWantedAsksForItsCodeOnce(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	calls := 0
+	l, modules := clustered("local")
+	manifests := wanted(t, l, data(), modules, fakeCoder{calls: &calls})
+
+	if calls != 1 {
+		t.Errorf("Wanted(clustered) asked for its code %d times, want once", calls)
+	}
+
+	want := [][]string{
+		{"the topology", "the host settings", "package hosaka.cc/virga/env"},
+		{"the release", "package hosaka.cc/virga/install"},
+		{"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m"},
+	}
+
+	for i, m := range manifests {
+		if !slices.Equal(names(m), want[i]) {
+			t.Errorf("%s's inputs = %q, want %q", m.Layer, names(m), want[i])
+		}
+	}
+}
+
+func TestWantedRefusesDataWithoutATopology(t *testing.T) {
+	l, modules := clustered("local")
+
+	_, err := layer.Wanted(l, layer.Data{Release: "x"}, modules, fakeCoder{})
+	if err == nil || !strings.Contains(err.Error(), "topology") {
+		t.Errorf("Wanted with no topology = %v, want an error about the topology", err)
 	}
 }
 
@@ -232,10 +273,14 @@ func TestKeyTakesACommand(t *testing.T) {
 		return layer.New("removed", layer.Installed, remove.With(args{})), modules
 	}
 
+	// The command's path is absolute, so Dir changes nothing.
+	d := data()
+	d.Dir = t.TempDir()
+
 	write("#!/bin/sh\nexit 0\n")
 
 	l, modules := removed(script)
-	before := wanted(t, l, data(), modules, fakeCoder{})[2]
+	before := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	want := []string{"the arguments of m.remove", "command " + script, "the section of module m", "package example.test/m"}
 	if !slices.Equal(names(before), want) {
@@ -244,7 +289,7 @@ func TestKeyTakesACommand(t *testing.T) {
 
 	write("#!/bin/sh\nexit 2\n")
 
-	after := wanted(t, l, data(), modules, fakeCoder{})[2]
+	after := wanted(t, l, d, modules, fakeCoder{})[2]
 	if after.Key == before.Key {
 		t.Errorf("removed's key after an edit to its command = %s, want another", after.Key)
 	}
@@ -260,6 +305,41 @@ func TestKeyTakesACommand(t *testing.T) {
 	_, err := layer.Wanted(l, data(), modules, fakeCoder{})
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("Wanted with a command that doesn't exist = %v, want an error naming %s", err, missing)
+	}
+}
+
+func TestWantedReadsACommandFromItsDirectory(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	const command = "scripts/do.sh"
+
+	dir := t.TempDir()
+
+	err := os.Mkdir(filepath.Join(dir, "scripts"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(filepath.Join(dir, command), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := op.New(op.Spec[args]{Name: "do", Command: command})
+	modules := []module.Module{mod{name: "m", ops: []op.Definition{do}}}
+	l := layer.New("did", layer.Installed, do.With(args{}))
+
+	d := data()
+	d.Dir = dir
+
+	got := names(wanted(t, l, d, modules, fakeCoder{})[2])
+	if !slices.Contains(got, "command "+command) {
+		t.Errorf("did's inputs = %q, want command %s in them", got, command)
+	}
+
+	_, err = layer.Wanted(l, data(), modules, fakeCoder{})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Wanted without the command's directory = %v, want ErrNotExist", err)
 	}
 }
 
@@ -288,8 +368,8 @@ func TestNamedManifestTakesItsCode(t *testing.T) {
 	}
 
 	diff := layer.Diff(none, coded)
-	if !slices.Equal(diff, []string{"a is new"}) {
-		t.Errorf("Diff(no code, code a) = %q, want a is new", diff)
+	if !slices.Equal(diff, []string{"it was taken with virga env snapshot create, which keys no test's code"}) {
+		t.Errorf("Diff(no code, code a) = %q, want that virga env snapshot create took it", diff)
 	}
 }
 

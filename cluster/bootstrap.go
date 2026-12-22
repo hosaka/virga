@@ -3,14 +3,20 @@ package cluster
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/cliconfig"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -41,13 +47,18 @@ var Bootstrap = op.New(op.Spec[BootstrapArgs]{
 	Description: `Form the cluster the topology describes from its installed nodes. The founder gets its
 storage and forms the cluster under its name in the topology, and the cluster's pools are
 created on it. Then every other node joins in topology order, each with its storage, as
-virga cluster join joins it. A drive is wiped only when --wipe names it.`,
+virga cluster join joins it. A drive is wiped only when --wipe names it.
+
+On real hardware --cluster gives the new cluster's name, one the Incus client has no remote
+of yet, and the last step adds that remote.`,
 	Examples: []string{
 		"virga cluster bootstrap",
 		"virga cluster bootstrap --founder node-2 --dry-run",
 		"virga cluster bootstrap --wipe node-2:data",
+		"virga cluster bootstrap --cluster home --dry-run",
 	},
-	Plan: planBootstrap,
+	Plan:  planBootstrap,
+	Forms: true,
 	TakesPart: func(m module.Module) bool {
 		_, bootstraps := m.(Bootstrapper)
 		_, joins := m.(Joiner)
@@ -56,7 +67,7 @@ virga cluster join joins it. A drive is wiped only when --wipe names it.`,
 	},
 })
 
-// planBootstrap forms the cluster on the founder with its pools, then joins every other node to it.
+// planBootstrap forms the cluster on the founder with its pools, joins every other node to it, then adds a real cluster's remote.
 func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	var named []string
 	if a.Founder != "" {
@@ -100,6 +111,10 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		if node != founder {
 			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address})
 		}
+	}
+
+	if !incusos.From(c).Virtual {
+		p.Step(remoteStep(c, founder, s.nodes))
 	}
 
 	p.Post("every node is an online member", every(members...))
@@ -178,6 +193,143 @@ func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
 		},
 		Done: poolCreated(pool.Name, founder),
 	}
+}
+
+// remoteStep adds the Incus client's remote of the cluster at the addresses of nodes, pinning the certificate founder presents.
+func remoteStep(c *model.Cluster, founder string, nodes []string) plan.Step {
+	return plan.Step{
+		Name: "add the client's remote",
+		Say:  fmt.Sprintf("add the cluster's remote to the Incus client's configuration, at %s with its certificate pinned, unless the client has it", strings.Join(remoteAddresses(c, nodes), ", ")),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			return addRemote(ctx, a, c, founder, nodes)
+		},
+	}
+}
+
+// addRemote gives a target without a remote one with the cluster's certificate pinned, then moves what the modules kept to the certificate's fingerprint.
+func addRemote(ctx context.Context, a *plan.Action, c *model.Cluster, founder string, nodes []string) error {
+	name, path := a.Target.Name, a.Target.Config
+	if a.Target.ID != module.RemoteID(name) {
+		a.Say(fmt.Sprintf("the cluster is reached through remote %s, so the client has it already", name))
+
+		return nil
+	}
+
+	if path == "" {
+		return fmt.Errorf("target %s names no Incus client configuration to add its remote to", name)
+	}
+
+	certificate, err := clusterCertificate(ctx, a, c.Nodes[founder].Address)
+	if err != nil {
+		return err
+	}
+
+	conf, err := cliconfig.LoadConfig(path)
+	if err != nil {
+		return fmt.Errorf("the Incus client's configuration %s: %w", path, err)
+	}
+
+	addresses := remoteAddresses(c, nodes)
+
+	old, ok := conf.Remotes[name]
+	if ok && !slices.Equal(old.Addrs, addresses) {
+		return plan.Final(fmt.Errorf("the Incus client's configuration %s has a remote %s at %s, not at %s. Remove it with incus remote remove %s", path, name, strings.Join(old.Addrs, ", "), strings.Join(addresses, ", "), name))
+	}
+
+	if ok {
+		err = sameCertificate(conf.ServerCertPath(name), name, certificate, c.Nodes[founder].Address)
+		if err != nil {
+			return plan.Final(err)
+		}
+	}
+
+	// A remote already there keeps what the user set on it, such as the project incus project switch stores.
+	if !ok {
+		conf.Remotes[name] = cliconfig.Remote{Addrs: addresses, Protocol: "incus", AuthType: api.AuthenticationMethodTLS}
+	}
+
+	err = saveServerCertificate(conf.ServerCertPath(name), certificate)
+	if err != nil {
+		return fmt.Errorf("saving the certificate of remote %s: %w", name, err)
+	}
+
+	err = saveConfig(conf, path)
+	if err != nil {
+		return fmt.Errorf("saving the Incus client's configuration %s: %w", path, err)
+	}
+
+	a.Say(fmt.Sprintf("remote %s is at %s", name, strings.Join(addresses, ", ")))
+
+	return a.Target.Rehome(ctx, certificate)
+}
+
+// sameCertificate holds when the certificate stored at path for remote is the one read at address, or none is stored.
+func sameCertificate(path, remote, read, address string) error {
+	stored, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("the stored certificate of remote %s: %w", remote, err)
+	}
+
+	pinned, err := incustls.CertFingerprintStr(string(stored))
+	if err != nil {
+		return fmt.Errorf("the stored certificate of remote %s, %s: %w", remote, path, err)
+	}
+
+	presented, err := incustls.CertFingerprintStr(read)
+	if err != nil {
+		return fmt.Errorf("the certificate read at %s: %w", address, err)
+	}
+
+	if pinned == presented {
+		return nil
+	}
+
+	return fmt.Errorf("the Incus client has the certificate %s stored for the remote %s, and the one read at %s is %s, over a connection that isn't verified. The stored one is left as it is. If it is of a cluster that is gone, remove the remote with incus remote remove %s and go on. If it isn't, something else answers at that address", pinned, remote, address, presented, remote)
+}
+
+// clusterCertificate is the PEM certificate of the cluster the node at address is a member of.
+func clusterCertificate(ctx context.Context, a *plan.Action, address string) (string, error) {
+	srv, _, err := reach(ctx, a, []string{address})
+	if err != nil {
+		return "", err
+	}
+
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return "", answered(nil, err)
+	}
+
+	if server.Environment.Certificate == "" {
+		return "", fmt.Errorf("%s gives no certificate", address)
+	}
+
+	return server.Environment.Certificate, nil
+}
+
+// saveServerCertificate writes the certificate at path, in a directory only this user can read when it's new.
+func saveServerCertificate(path, certificate string) error {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		return err
+	}
+
+	return replaceFile(path, func(temp string) error {
+		return os.WriteFile(temp, []byte(certificate), 0o600)
+	})
+}
+
+// remoteAddresses are the URLs of nodes.
+func remoteAddresses(c *model.Cluster, nodes []string) []string {
+	var urls []string
+	for _, node := range nodes {
+		urls = append(urls, "https://"+c.Nodes[node].Address)
+	}
+
+	return urls
 }
 
 // founds holds when no cluster is formed yet or founder is a member of it, so the form step can't form a second one.

@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,7 +78,7 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 }
 
 // maintenance are the statuses Incus gives a member under maintenance before it looks at the heartbeat, so a member that dies in one keeps it.
-var maintenance = []model.MemberStatus{Evacuated, "Evacuating", "Restoring"}
+var maintenance = []model.MemberStatus{Evacuated, model.Evacuating, model.Restoring}
 
 // isLost holds when member is a member of planned, and is either gone from the cluster, as a resume finds it, or Offline or under maintenance with nothing answering for it, at its address or on its IncusOS API by any route.
 func isLost(planned *model.Cluster, member string) model.Check {
@@ -203,10 +205,13 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	instances := slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return i.Member != member })
 	volumes := slices.DeleteFunc(slices.Clone(s.Volumes), func(v Volume) bool { return v.Member != member })
 
-	if len(instances) == 0 && len(volumes) == 0 {
-		p.Note(member + " has no instances and no custom volumes, so the forced removal deletes none")
-	} else {
+	switch {
+	case len(instances) > 0 || len(volumes) > 0:
 		p.Note(fmt.Sprintf("the forced removal deletes the instances and custom volumes on %s from the cluster, and the data of those on %s's local pools with them:", member, member))
+	case s.VolumesUnread != "":
+		p.Note(member + " has no instances, and whether it has custom volumes isn't known")
+	default:
+		p.Note(member + " has no instances and no custom volumes, so the forced removal deletes none")
 	}
 
 	for _, i := range instances {
@@ -227,8 +232,12 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	}
 }
 
-// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, and its volumes are kept on the remote ones.
+// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when the pools weren't read.
 func (s *State) instanceNote(i Instance) string {
+	if s.PoolsUnread != "" {
+		return unknownData(i)
+	}
+
 	if len(i.Pools) == 0 {
 		return i.ref() + " has no volume"
 	}
@@ -247,6 +256,16 @@ func (s *State) instanceNote(i Instance) string {
 	}
 
 	return i.ref() + " " + strings.Join(parts, ", and ")
+}
+
+// unknownData says that whether i keeps its data isn't known, naming the pools it is listed with.
+func unknownData(i Instance) string {
+	data := "its data"
+	if len(i.Pools) > 0 {
+		data += " on pool " + strings.Join(i.Pools, ", ")
+	}
+
+	return fmt.Sprintf("%s: whether %s is kept isn't known", i.ref(), data)
 }
 
 // remote reports whether the volumes of pool live off the members. A pool without a driver is local.
@@ -342,16 +361,28 @@ func repoint(a *plan.Action, address, fallback string) error {
 	return nil
 }
 
-// saveConfig replaces the file at path, a link's target when it is a symlink, with conf: written to a file of the same mode beside it and synced, then renamed over it, so a write cut off halfway leaves the old file.
+// saveConfig replaces the file at path with conf, as replaceFile does.
 func saveConfig(conf *cliconfig.Config, path string) error {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
+	return replaceFile(path, conf.SaveConfig)
+}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
+// replaceFile replaces the file at path, a link's target when it is a symlink, with what write puts in a file beside it, which is synced and renamed over it, so a write cut off halfway leaves the old file. It keeps the old file's mode, and a new file has mode 0600.
+func replaceFile(path string, write func(temp string) error) error {
+	mode := fs.FileMode(0o600)
+
+	_, err := os.Lstat(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+
+		mode = info.Mode().Perm()
 	}
 
 	dir := filepath.Dir(path)
@@ -365,9 +396,9 @@ func saveConfig(conf *cliconfig.Config, path string) error {
 
 	defer os.Remove(f.Name()) // gone once renamed
 
-	err = conf.SaveConfig(f.Name())
+	err = write(f.Name())
 	if err == nil {
-		err = os.Chmod(f.Name(), info.Mode().Perm())
+		err = os.Chmod(f.Name(), mode)
 	}
 
 	if err == nil {

@@ -1,10 +1,13 @@
-// Package fake has fakes for unit tests: an Incus node, a TLS server that answers in Incus's response envelope, and IncusOS's signed index.
+// Package fake has fakes for unit tests: an Incus node, a TLS server that answers in Incus's response envelope, a name server, and IncusOS's signed index.
 package fake
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
@@ -213,6 +216,20 @@ func ClientCertificate(t testing.TB) (cert, key string) {
 	}
 
 	return string(c), string(k)
+}
+
+// PasswordKey is key encrypted with password, PEM.
+func PasswordKey(t testing.TB, key, password string) string {
+	t.Helper()
+
+	plain, _ := pem.Decode([]byte(key))
+
+	locked, err := x509.EncryptPEMBlock(rand.Reader, plain.Type, plain.Bytes, []byte(password), x509.PEMCipherAES256) //nolint:staticcheck // the key file cliconfig asks a password for
+	if err != nil {
+		t.Fatalf("a key with a password: %v", err)
+	}
+
+	return string(pem.EncodeToMemory(locked))
 }
 
 // Stalled is the host:port of a listener that accepts connections and never answers, as a paused machine does.

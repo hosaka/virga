@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -31,14 +32,18 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 	p.Post("what ran on "+a.Member+" runs again", runsAgain(c, a.Member))
 }
 
-// evacuationNotes say what evacuating member does to each instance c has on it, whatever its status: it stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
+// evacuationNotes say what evacuating member does to each instance c has on it: it is stopped already or starts where it moves, stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
 func evacuationNotes(c *model.Cluster, member string) []string {
 	s := From(c)
 	if s.Unread != "" {
 		return []string{fmt.Sprintf("the cluster's instances weren't read, so what evacuating %s moves and stops is unknown: %s", member, s.Unread)}
 	}
 
-	var stopped, fixed, failing, copied, moved []string
+	if s.PoolsUnread != "" {
+		return []string{fmt.Sprintf("the cluster's pools weren't read, so what evacuating %s moves and stops is unknown: %s", member, s.PoolsUnread)}
+	}
+
+	var already, starting, stopped, fixed, failing, copied, moved []string
 
 	for _, i := range sortedInstances(c) {
 		if i.Member != member {
@@ -47,10 +52,27 @@ func evacuationNotes(c *model.Cluster, member string) []string {
 
 		local := slices.DeleteFunc(slices.Clone(i.Pools), s.remote)
 
+		byMode := slices.Contains(stoppingModes, i.Evacuate)
+		byDevice := len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto")
+
+		if i.Status == api.Stopped.String() {
+			// Incus starts a stopped instance it moves when its boot.autostart is true.
+			if !byMode && !byDevice && util.IsTrue(i.Autostart) {
+				starting = append(starting, i.ref())
+			} else {
+				already = append(already, i.ref())
+			}
+
+			// The evacuation has nothing of it to stop.
+			if byMode || byDevice {
+				continue
+			}
+		}
+
 		switch {
-		case slices.Contains(stoppingModes, i.Evacuate):
+		case byMode:
 			stopped = append(stopped, i.ref())
-		case len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto"):
+		case byDevice:
 			fixed = append(fixed, withDevices(i))
 		case len(i.FixedBy) > 0:
 			failing = append(failing, withDevices(i))
@@ -61,12 +83,19 @@ func evacuationNotes(c *model.Cluster, member string) []string {
 		}
 	}
 
+	alreadyFormat := "%[2]s is stopped already and stays so, the restore starts only what ran"
+	if len(already) > 1 {
+		alreadyFormat = "%[2]s are stopped already and stay so, the restore starts only what ran"
+	}
+
 	lines := []struct {
 		refs   []string
 		format string // of the member, then the refs
 	}{
 		{stopped, "evacuating %[1]s stops %[2]s, as their cluster.evacuate says, and the restore starts them"},
 		{fixed, "evacuating %[1]s stops %[2]s, which a device keeps on %[1]s, and the restore starts them"},
+		{already, alreadyFormat},
+		{starting, "evacuating %[1]s starts %[2]s, stopped now, on the member they move to, as their boot.autostart says"},
 		{failing, "evacuating %[1]s may fail on %[2]s, whose cluster.evacuate asks for a move that a device can't make"},
 		{copied, "evacuating %[1]s moves %[2]s to another member with a copy of their data on a local pool, and the restore copies them back"},
 		{moved, "evacuating %[1]s moves %[2]s, whose volumes are on remote pools"},
@@ -82,6 +111,10 @@ func evacuationNotes(c *model.Cluster, member string) []string {
 
 	if len(notes) == 0 {
 		return []string{fmt.Sprintf("no instance is on %s, so evacuating it moves and stops nothing", member)}
+	}
+
+	if s.VolumesUnread != "" {
+		notes = append(notes, fmt.Sprintf("the pools' volumes weren't all listed, so which instances a device keeps on %s and which are copied isn't known: %s", member, s.VolumesUnread))
 	}
 
 	return notes

@@ -37,7 +37,7 @@ func writeRecord(t *testing.T, state string, rec runtime.Record) string {
 		t.Fatalf("Marshal: %v", err)
 	}
 
-	files := map[string]string{"record.json": string(data), "model.json": `{"core":{"nodes":{},"members":{}}}`, "log.jsonl": ""}
+	files := map[string]string{"record.json": string(data), "model.json": `{"core":{"nodes":{},"members":{}},"world":{}}`, "log.jsonl": ""}
 	for name, content := range files {
 		err = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 		if err != nil {
@@ -87,6 +87,18 @@ func outcomes(log []runtime.Outcome) []string {
 	}
 
 	return texts
+}
+
+func TestHolderOfIsStable(t *testing.T) {
+	a, err := runtime.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatalf("HolderOf() = %v, want nil", err)
+	}
+
+	b, err := runtime.HolderOf(os.Getpid())
+	if err != nil || a != b || a.Boot == "" || a.Start == 0 {
+		t.Fatalf("HolderOf() = %+v, then %+v, %v, want the same twice, with a boot and a start", a, b, err)
+	}
 }
 
 func TestRecordIsWritten(t *testing.T) {

@@ -54,7 +54,7 @@ func done(stdout io.Writer, err error) int {
 // initProcess reaps the container's orphans until it is told to stop.
 func initProcess() int {
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGPWR, syscall.SIGTERM, syscall.SIGINT)
+	signal.Notify(stop, stops...)
 
 	// A channel of its own, so a child's exit never crowds out a stop.
 	child := make(chan os.Signal, 1)

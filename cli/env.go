@@ -583,7 +583,7 @@ func (a *app) locked(cmd *cobra.Command, e *env.Env, do func() error) error {
 func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
 	// Built here and not in Run, since it runs go list.
 	if a.code == nil {
-		a.code = layer.NewHasher("")
+		a.code = layer.NewHasher(a.dir)
 	}
 
 	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code}

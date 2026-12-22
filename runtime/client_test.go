@@ -1,6 +1,7 @@
 package runtime_test
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // loadClientConfig loads the configuration in dir as an incus run with ClientEnv(dir) does.
@@ -149,6 +151,47 @@ func TestClientConfigOfARealCluster(t *testing.T) {
 	}
 }
 
+func TestClientConfigOfAPasswordProtectedKey(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := fake.ClientCertificate(t)
+
+	write(t, filepath.Join(dir, "client.crt"), cert)
+	write(t, filepath.Join(dir, "client.key"), fake.PasswordKey(t, key, "secret"))
+	write(t, filepath.Join(dir, "config.yml"), "remotes:\n  home:\n    addr: https://10.0.0.1:8443\n")
+
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(dir, "config.yml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	conf.PromptPassword = func(string) (string, error) { return "secret", nil }
+
+	target, err := runtime.ForRemote(conf, "home", topology.Reference())
+	if err != nil || target.ClientKeyFile != "" {
+		t.Fatalf("ForRemote(home) = %+v, %v, want no key file", target, err)
+	}
+
+	written, _, err := runtime.ClientConfig(t.Context(), target, model.New())
+	if err != nil {
+		t.Fatalf("ClientConfig: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(written) })
+
+	info, err := os.Lstat(filepath.Join(written, "client.key"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("client.key is %v, %v, want a file of mode 0600", info, err)
+	}
+
+	// The command has no helper to ask for a password with.
+	_, got, _, err := loadClientConfig(t, written).GetClientCertificate("home")
+	if err != nil || got != target.ClientKey {
+		t.Fatalf("GetClientCertificate(home) = %v, want the key without a password", err)
+	}
+}
+
 func TestClientEnv(t *testing.T) {
 	t.Setenv("INCUS_REMOTE", "prod")
 	t.Setenv("INCUS_CONF", "/home/x")
@@ -176,7 +219,7 @@ func TestClientConfigRefusesALocalName(t *testing.T) {
 	target := &module.Target{Name: "local", Entries: []string{"https://10.0.0.1:8443"}}
 
 	dir, _, err := runtime.ClientConfig(t.Context(), target, model.New())
-	if err == nil || dir != "" || !strings.Contains(err.Error(), "local") {
+	if !errors.Is(err, runtime.ErrRefused) || dir != "" || !strings.Contains(err.Error(), "local") {
 		t.Fatalf("ClientConfig of a cluster named local = %q, %v, want it refused", dir, err)
 	}
 }

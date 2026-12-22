@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ const (
 // ErrTimeout means a wait's check didn't hold by its deadline.
 var ErrTimeout = errors.New("the wait's deadline passed")
 
-// ErrStalled means a wait's remedy ran and its report still didn't change.
+// ErrStalled means a wait's remedy fixed something and its report still didn't change.
 var ErrStalled = errors.New("the wait's remedy changed nothing")
 
 // Wait waits as held does, without the model.
@@ -42,7 +43,7 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 	return err
 }
 
-// held observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs once when the report stayed the same for the stall period, and the wait fails when it then stays the same for as long again.
+// held observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs when the report stayed the same for the stall period, and again after each further one until it fixes something. The wait then fails when the report stays the same for as long again.
 func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
@@ -51,9 +52,9 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 		last     *model.Cluster
 		report   error
 		printed  string
-		since    = time.Now() // when the report changed last before the remedy, then when the remedy returned
-		remedied bool
-		changed  bool // the report changed after the remedy
+		since    = time.Now() // when the report changed last or the remedy returned, only the latter once it fixed something
+		remedied bool         // the remedy fixed something
+		changed  bool         // the report changed after the remedy fixed something
 	)
 
 	for c, err := range r.poll(waitCtx, w.Check, w.Deadline) {
@@ -97,12 +98,12 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 			return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
 		}
 
-		err = r.remedy(waitCtx, w)
+		remedied, err = r.remedy(waitCtx, w)
 		if err != nil {
 			return nil, err
 		}
 
-		remedied, since = true, time.Now()
+		since = time.Now()
 	}
 
 	if ctx.Err() != nil {
@@ -155,30 +156,32 @@ func (r *Run) poll(ctx context.Context, check model.Check, deadline time.Duratio
 	}
 }
 
-// remedy runs the wait's remedy once. An error the cluster answered fails the wait, and any other goes to the log for the report to decide.
-func (r *Run) remedy(ctx context.Context, w plan.Wait) error {
+// remedy runs the wait's remedy once and reports whether it fixed something. An error the cluster answered fails the wait, and any other goes to the log for the report to decide.
+func (r *Run) remedy(ctx context.Context, w plan.Wait) (bool, error) {
 	r.event(Event{Kind: "wait", Name: w.Name, Message: "remedy " + w.Remedy.Name})
 
-	err := w.Remedy.Do(ctx, r.action(ctx, "wait", w.Name))
+	fixed, err := w.Remedy.Do(ctx, r.action(ctx, "wait", w.Name))
 
 	switch {
 	case plan.IsFinal(err):
 		r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: fmt.Sprintf("remedy %s: %v", w.Remedy.Name, err)})
 
-		return fmt.Errorf("wait %s: remedy %s: %w", w.Name, w.Remedy.Name, err)
+		return false, fmt.Errorf("wait %s: remedy %s: %w", w.Name, w.Remedy.Name, err)
 	case err != nil:
 		r.Log(fmt.Sprintf("wait %s: remedy %s: %v", w.Name, w.Remedy.Name, err))
+	case !fixed:
+		r.event(Event{Kind: "wait", Name: w.Name, Message: fmt.Sprintf("remedy %s found nothing to fix", w.Remedy.Name)})
 	}
 
-	return nil
+	return fixed, nil
 }
 
-// diagnosed prints why a wait failed, the diagnosis of the last model, or without one of the core the target knows, and the log's path.
+// diagnosed prints why a wait failed, the diagnosis of the last model, or without one of the run's earlier model, else of the core the target knows, and the log's path.
 func (r *Run) diagnosed(ctx context.Context, name, why string, last *model.Cluster) {
 	r.event(Event{Kind: "wait", Name: name, Status: "failed", Message: why})
 
 	if last == nil {
-		last = r.target.Known()
+		last = cmp.Or(r.target.Earlier, r.target.Known())
 	}
 
 	r.Diagnose(ctx, last)

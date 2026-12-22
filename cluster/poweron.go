@@ -200,7 +200,7 @@ func membersOnline(c *model.Cluster) plan.Wait {
 			return everyMemberAnswers(now)
 		},
 		Deadline: membersDeadline,
-		Remedy:   restartStep(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
+		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
 		Stall:    leaderStall,
 	}
 }
@@ -212,7 +212,7 @@ func everyMemberAnswers(c *model.Cluster) error {
 	}
 
 	s := From(c)
-	if s.Unread != "" {
+	if s.PoolsUnread != "" {
 		return errors.New("the cluster's pools weren't read")
 	}
 
@@ -237,13 +237,16 @@ func everyMemberAnswers(c *model.Cluster) error {
 	return join(errs)
 }
 
-// restartStep restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over.
-func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.Step {
-	return &plan.Step{
+// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
+func restartRemedy(c *model.Cluster, seenOnline func(member string) bool) *plan.Remedy {
+	return &plan.Remedy{
 		Name: "restart Incus where it lost the leader",
 		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online and whose journal has %s", leaderLost),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			var errs []error
+		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
+			var (
+				fixed bool
+				errs  []error
+			)
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
 				if seenOnline(member) {
@@ -257,13 +260,15 @@ func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.St
 
 				a.Say(fmt.Sprintf("restarting %s's Incus, its journal has %s", member, leaderLost))
 
+				fixed = true
+
 				err = incusos.RestartIncus(ctx, a, c, member)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", member, err))
 				}
 			}
 
-			return errors.Join(errs...)
+			return fixed, errors.Join(errs...)
 		},
 	}
 }
@@ -339,7 +344,7 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 
 			var wg sync.WaitGroup
 			for n, e := range picked {
-				wg.Go(func() { errs[n] = startApp(ctx, srv.UseProject(e.Project), e) })
+				wg.Go(func() { errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
 			}
 
 			wg.Wait()
@@ -371,7 +376,7 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 
 		switch {
 		case api.StatusErrorCheck(err, http.StatusNotFound):
-			a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
+			leftGone(a, e)
 
 			continue
 		case err != nil:
@@ -393,8 +398,8 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
-func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error {
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
+func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
 	var said error
@@ -410,6 +415,10 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 			return err
 		case runs(srv, e.Name):
 			return nil
+		case gone(srv, e.Name):
+			leftGone(a, e)
+
+			return nil
 		case time.Until(end) < startRetry:
 			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
@@ -420,6 +429,11 @@ func startApp(ctx context.Context, srv incus.InstanceServer, e StoppedApp) error
 		case <-time.After(startRetry):
 		}
 	}
+}
+
+// leftGone says that a start step leaves e's app alone, which Incus no longer has.
+func leftGone(a *plan.Action, e StoppedApp) {
+	a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
 }
 
 // runs reports whether srv reads instance name as Running.

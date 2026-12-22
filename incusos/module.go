@@ -37,6 +37,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ op.Owner             = Module{}
+	_ op.LocalOwner        = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -49,7 +50,7 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. On a virtual cluster it then reads what the nodes' images providers offer. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -94,9 +95,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	wg.Wait()
 
-	if t.Virtual {
-		s.Offers = readOffers(ctx, t, s.Nodes)
-	} else {
+	if !t.Virtual {
 		err = readByReportedPorts(ctx, t, c, s.Nodes)
 		if err != nil {
 			return nil, err
@@ -405,13 +404,32 @@ type root struct {
 	} `json:"environment"`
 }
 
-// readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason.
+// systemUpdate is what GET /1.0/system/update says, with the state's fields the vendored struct lacks.
+type systemUpdate struct {
+	Config osapi.SystemUpdateConfig `json:"config"`
+	State  struct {
+		osapi.SystemUpdateState
+
+		InProgress *bool  `json:"in_progress"` // from incus-osd cf98c0cf
+		OSStatus   string `json:"os_status"`
+	} `json:"state"`
+}
+
+// readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason, and a boot id that does is left empty.
 func readNode(ctx context.Context, client *Client) (Node, error) {
+	var update systemUpdate
+
+	// Read before /1.0, so a check that ends between the two is never seen as ended with nothing staged.
+	err := client.Get(ctx, "/1.0/system/update", &update)
+	if err != nil {
+		return Node{}, err
+	}
+
 	var r root
 
 	sent := time.Now()
 
-	err := client.Get(ctx, "/1.0", &r)
+	err = client.Get(ctx, "/1.0", &r)
 	if err != nil {
 		return Node{}, err
 	}
@@ -422,7 +440,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	spread := int64(math.Ceil(answered.Sub(sent).Seconds())) + 1
 
 	var (
-		update   osapi.SystemUpdate
 		provider osapi.SystemProvider
 		apps     []string
 		storage  osapi.SystemStorage
@@ -434,7 +451,6 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		path string
 		out  any
 	}{
-		{"/1.0/system/update", &update},
 		{"/1.0/system/provider", &provider},
 		{"/1.0/applications", &apps},
 		{"/1.0/system/storage", &storage},
@@ -454,6 +470,14 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		return Node{}, err
 	}
 
+	applications := readApplications(ctx, client, apps)
+
+	// Read last, so a journal that never answers takes no other read's time.
+	bootID, err := client.BootID(ctx)
+	if err != nil {
+		bootID = ""
+	}
+
 	return Node{
 		Release:     r.Environment.OSVersion,
 		NextRelease: r.Environment.OSVersionNext,
@@ -461,6 +485,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		Uptime:      r.Environment.Uptime,
 		Booted:      booted,
 		BootSpread:  spread,
+		BootID:      bootID,
 		Update: Updates{
 			AutoReboot:     update.Config.AutoReboot,
 			Channel:        update.Config.Channel,
@@ -468,9 +493,11 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 			Status:         update.State.Status,
 			LastCheck:      update.State.LastCheck,
 			NeedsReboot:    update.State.NeedsReboot,
+			InProgress:     update.State.InProgress,
+			OSStatus:       update.State.OSStatus,
 		},
 		Provider:     Provider{Name: provider.Config.Name, Config: withoutSecrets(provider.Config.Config)},
-		Applications: readApplications(ctx, client, apps),
+		Applications: applications,
 		Drives:       drives(storage.State.Drives),
 		Pools:        pools(storage.Config.Pools),
 		Security: Security{

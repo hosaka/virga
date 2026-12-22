@@ -69,9 +69,9 @@ type route struct {
 	build    []layer.Manifest // the wanted manifests to build above it, lowest first
 }
 
-// LayerStates are the environment's snapshots, each layer of Known first in chain order, then the named ones by name. It starts no run.
-func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, error) {
-	j, err := judge(e, modules, l)
+// LayerStates are the environment's snapshots, each layer of Known first in chain order, then every other by name, the named ones and those of layers the setup no longer declares. It starts no run, so it takes the modules and dir that Options would give one.
+func LayerStates(e *env.Env, modules []module.Module, dir string, l Layers) ([]LayerState, error) {
+	j, err := judge(e, modules, dir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, e
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
 func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := judge(e, r.modules, l)
+	j, err := judge(e, r.modules, r.commandDir, l)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
-// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line. It refuses while a node is lost.
+// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line, then deletes the older keys of the name on that layer. It refuses while a node is lost, on empty and on a layer the binary doesn't build, before anything stops.
 func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
 	err := checkNamed(l.Known, name)
 	if err != nil {
@@ -179,6 +179,11 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return refused(fmt.Sprintf("environment %s runs from no layer it has a snapshot of. Restore one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
 	}
 
+	err = checkTakenOn(l.Known, name, stored[i])
+	if err != nil {
+		return err
+	}
+
 	err = r.StopEnv(ctx, e, false)
 	if err != nil {
 		return err
@@ -192,6 +197,15 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 	}
 
 	r.event(Event{Kind: layerKind, Name: name, Status: "taken", Message: "key " + short(m.Key)})
+
+	for _, ref := range olderKeys(stored, m) {
+		err = drop(e, ref)
+		if err != nil {
+			return fmt.Errorf("layer %s is taken, and deleting its older key %s failed: %w. virga env snapshot delete %s %s --key %s deletes it", name, short(ref.Key), err, name, e.Name, short(ref.Key))
+		}
+
+		r.event(Event{Kind: layerKind, Name: name, Status: "deleted", Message: "key " + short(ref.Key)})
+	}
 
 	return nil
 }
@@ -209,6 +223,35 @@ func checkNamed(known []layer.Layer, name string) error {
 	}
 
 	return nil
+}
+
+// checkTakenOn refuses the named layer name on empty and on a layer the binary doesn't build, since harness.Start starts from none taken there.
+func checkTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
+	// The first is empty.
+	startable := knownNames(known)[1:]
+	if slices.Contains(startable, on.Layer) {
+		return nil
+	}
+
+	why := "which this binary doesn't build, and a named layer starts only from one it does"
+	if on.Layer == layer.Empty.Name() {
+		why = "whose machines have no system, and a named layer starts only from one that has it"
+	}
+
+	return refused(fmt.Sprintf("layer %s would be taken on layer %s, %s: %s", name, on.Layer, why, strings.Join(startable, ", ")))
+}
+
+// olderKeys are the stored layers of m's name and layer below that have another key.
+func olderKeys(stored []layer.Manifest, m layer.Manifest) []env.LayerRef {
+	var older []env.LayerRef
+
+	for _, s := range stored {
+		if s.Layer == m.Layer && s.Below == m.Below && s.Key != m.Key {
+			older = append(older, refOf(s))
+		}
+	}
+
+	return older
 }
 
 // checkNoneLost refuses a layer of environment name while any node is lost, since a layer doesn't keep which are.
@@ -254,7 +297,7 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
 func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := judge(e, r.modules, l)
+	j, err := judge(e, r.modules, r.commandDir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +375,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
 	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
 		return e, codeErr
 	}
@@ -422,7 +465,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
 	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
 		return e, codeErr
 	}
@@ -889,12 +932,16 @@ func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]la
 	return stored, nil
 }
 
-// current reports whether a stored manifest is the one this binary gives its layer: a known layer's by its wanted key, a named one's when the manifest below it is current.
+// current reports whether a stored manifest is the one this binary gives its layer: a known layer's by its wanted key, a named one's when the manifest below it is current, and never one of a layer the setup no longer declares.
 func current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string) bool {
 	for _, c := range down(m, stored) {
 		key, known := wanted[c.Layer]
-		if known {
+
+		switch {
+		case known:
 			return key != "" && c.Key == key
+		case c.Built():
+			return false
 		}
 	}
 
@@ -910,8 +957,8 @@ type judgement struct {
 	unknown error                       // why the binary can't tell its code, nil when it can
 }
 
-// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules.
-func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
+// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules and the commands of dir.
+func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgement, error) {
 	stored, err := storedOf(e)
 	if err != nil {
 		return nil, err
@@ -928,7 +975,7 @@ func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
 	}
 
 	// Resolve gives a release that is named as it is, so the keys need no lookup.
-	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings}
+	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir}
 
 	// The highest first, so a layer below one has its chain already.
 	for _, k := range slices.Backward(j.known) {
@@ -980,8 +1027,12 @@ func (j *judgement) changed(m layer.Manifest) []string {
 
 	for _, c := range chain {
 		wanted, known := j.wanted[c.Layer]
-		if known {
+
+		switch {
+		case known:
 			return explain(wanted, c, j.stored)
+		case c.Built():
+			return []string{"layer " + c.Layer + " is no longer one the setup declares"}
 		}
 	}
 

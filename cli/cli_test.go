@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
+	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
+	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
@@ -26,21 +28,24 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
 // release is the IncusOS release lab's nodes run.
 const release = "202612151427"
 
-// TestMain points the Incus client's configuration, Virga's state and its release store into a directory of the tests', so no test reaches a real remote. In a process --detach started it runs that process's command line.
+// What a test sets for the test binary it starts again. --detach sets its own.
+const (
+	virgaEnv = "VIRGA_TEST_RUN"   // set to run the command line as virga does
+	shellEnv = "VIRGA_TEST_SHELL" // the address of the node to run the command line on as env shell does
+)
+
+// TestMain points the Incus client's configuration, Virga's state and its release store into a directory of the tests', so no test reaches a real remote. In a process --detach or a test started it runs that process's command line.
 func TestMain(m *testing.M) {
 	// It works on the configuration, the state and the fakes of the test that started it.
-	if cli.Detached() {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-		code := cli.Run(ctx, opsConfig(newOps(), nil), os.Args[1:], os.Stdout, os.Stderr)
-
-		stop()
-		os.Exit(code)
+	if cli.Detached() || os.Getenv(virgaEnv) != "" || os.Getenv(shellEnv) != "" {
+		os.Exit(runStarted())
 	}
 
 	dir, err := os.MkdirTemp("", "virga-cli-")
@@ -58,6 +63,46 @@ func TestMain(m *testing.M) {
 	m.Run()
 
 	_ = os.RemoveAll(dir)
+}
+
+// runStarted runs the command line of a process --detach or a test started, cancelled by the signals virga.Run takes, and returns its exit code.
+func runStarted() int {
+	ctx, stop := signal.NotifyContext(context.Background(), runtime.Interrupts()...)
+	defer stop()
+
+	context.AfterFunc(ctx, stop)
+
+	node := os.Getenv(shellEnv)
+	if node != "" {
+		return runShell(ctx, stop, node, os.Args[1:])
+	}
+
+	return cli.Run(ctx, opsConfig(newOps(), nil), os.Args[1:], os.Stdout, os.Stderr)
+}
+
+// testBinary is the path of the test binary, for a test to start it again.
+func testBinary(t *testing.T) string {
+	t.Helper()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+
+	return exe
+}
+
+// process is argv to start with environ added to its environment, killed after a minute or when the test ends.
+func process(t *testing.T, environ []string, argv ...string) *exec.Cmd {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+
+	child := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	child.Env = append(os.Environ(), environ...)
+
+	return child
 }
 
 func write(t *testing.T, path, content string) {
@@ -406,6 +451,7 @@ func TestLayersAreChecked(t *testing.T) {
 func TestHelpIsComplete(t *testing.T) {
 	paths := [][]string{
 		{"status"},
+		{"init"},
 		{"model"},
 		{"model", "record"},
 		{"env"},
@@ -436,6 +482,8 @@ func TestHelpIsComplete(t *testing.T) {
 		{"cluster", "join"},
 		{"cluster", "poweroff"},
 		{"cluster", "poweron"},
+		{"incusos"},
+		{"incusos", "media"},
 		{"operation"},
 		{"operation", "list"},
 		{"operation", "show"},
@@ -463,5 +511,73 @@ func TestHelpIsComplete(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^  ` + path[len(path)-1] + ` +\S`).MatchString(listing) {
 			t.Fatalf("%v --help lists %v without its summary: %q", parent, path, listing)
 		}
+	}
+}
+
+func TestTheModelHasNoHardware(t *testing.T) {
+	storeReleases(t)
+
+	host := fake.NewNode(t)
+	clientConfig(t, "remotes:\n  virga:\n    addr: "+host.URL()+"\n", map[string]string{"virga": host.Certificate()})
+
+	s := api.Server{}
+	s.APIExtensions = []string{"projects", "storage", "network"}
+	s.Auth = "trusted"
+	host.Handle("/1.0", s)
+	host.Handle("/1.0/storage-pools/fast", api.StoragePool{Name: "fast", Driver: "btrfs", Status: "Created"})
+	host.Handle("/1.0/networks", []string{})
+	host.HandleFunc("/1.0/projects", func(*http.Request) (int, any) { return http.StatusBadRequest, "no projects today" })
+
+	given := topology.Reference()
+	given.Nodes[0].Hardware.Network = &seed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{
+		Wireguard: []osapi.SystemNetworkWireguard{{Name: "wg0", PrivateKey: "PRIVATE-WIREGUARD"}},
+	}}
+
+	c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: given, Layers: []layer.Layer{cluster.Clustered}}
+
+	// The host refuses the project, whose keys are what the environment would keep.
+	code, _, stderr := runWith(t, c, "env", "create", "lab", "--release", "200", "--pool", "fast")
+	if code != 1 || len(host.Bodies("/1.0/projects")) != 1 {
+		t.Fatalf("env create = %d, %q, want 1 once the project is refused", code, stderr)
+	}
+
+	var project api.ProjectsPost
+
+	err := json.Unmarshal([]byte(host.Bodies("/1.0/projects")[0]), &project)
+	if err != nil {
+		t.Fatalf("the project: %v", err)
+	}
+
+	host.Handle("/1.0/projects/virga-lab", api.Project{Name: "virga-lab", ProjectPut: project.ProjectPut})
+
+	stored, err := topology.Parse([]byte(project.Config["user.virga.topology"]))
+	if err != nil {
+		t.Fatalf("the stored topology: %v", err)
+	}
+
+	recorded, err := json.Marshal(model.Cluster{Topology: stored})
+	if err != nil {
+		t.Fatalf("the model: %v", err)
+	}
+
+	documents := []string{string(recorded)}
+
+	for _, format := range []string{"json", "yaml"} {
+		code, stdout, stderr := runWith(t, c, "env", "show", "lab", "--format", format)
+		if code != 0 {
+			t.Fatalf("env show --format %s = %d, %q, want 0", format, code, stderr)
+		}
+
+		documents = append(documents, stdout)
+	}
+
+	for _, document := range documents {
+		if strings.Contains(document, "PRIVATE-WIREGUARD") || strings.Contains(document, "hardware") {
+			t.Fatalf("%s holds the hardware", document)
+		}
+	}
+
+	if given.Nodes[0].Hardware.Network == nil {
+		t.Fatal("Run took the hardware from the caller's topology")
 	}
 }

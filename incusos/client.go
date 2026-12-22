@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -37,7 +41,7 @@ type Endpoint struct {
 	Fallback string   // host:port of its fallback listener, "" when unknown
 }
 
-// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time.
+// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time. Each request gets module.RequestTimeout, unless the client is from Within.
 type Client struct {
 	endpoint Endpoint
 	http     *http.Client
@@ -51,6 +55,44 @@ type hop struct {
 	target string // the node's name for ?target=, "" when the host is the node's own
 }
 
+// lost is the error of a change that went out whole and got no whole answer.
+type lost struct {
+	err error
+}
+
+// Error is the text of the change's error.
+func (l lost) Error() string {
+	return l.err.Error()
+}
+
+// Unwrap gives the change's error.
+func (l lost) Unwrap() error {
+	return l.err
+}
+
+// AnswerLost reports whether err is of a change that went out and got no whole answer, so the node may have carried it out. It isn't when the change never left, nor when an answer refused it.
+func AnswerLost(err error) bool {
+	_, ok := errors.AsType[lost](err)
+
+	return ok
+}
+
+// unwritten reports whether err is of a write to the connection that failed. net/http traces a request as written before it flushes it.
+func unwritten(err error) bool {
+	op, ok := errors.AsType[*net.OpError](err)
+
+	return ok && op.Op == "write"
+}
+
+// noAnswer is err of a request by method that went out and got no whole answer, lost when it was a change.
+func noAnswer(method string, err error) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	return lost{err}
+}
+
 // NewClient is a client for the node at e, presenting the target's client certificate.
 func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	client, err := t.HTTPClient()
@@ -59,6 +101,17 @@ func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	}
 
 	return &Client{endpoint: e, http: client}, nil
+}
+
+// Within is a copy of the client that gives each request d, and starts at the route that answered last.
+func (c *Client) Within(d time.Duration) *Client {
+	bounded := *c.http
+	bounded.Timeout = d
+
+	within := *c
+	within.http = &bounded
+
+	return &within
 }
 
 // Route is the route that answered last, "" before any answer.
@@ -152,6 +205,12 @@ func (c *Client) hops() []hop {
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
 func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
+	var wentOut atomic.Bool
+
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { wentOut.Store(info.Err == nil) },
+	})
+
 	req, err := http.NewRequestWithContext(ctx, method, h.url(ref), bytes.NewReader(payload))
 	if err != nil {
 		return false, err
@@ -164,6 +223,10 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err // the URL is the hop's, which the caller names
+		}
+
+		if wentOut.Load() && !unwritten(err) {
+			err = noAnswer(method, err)
 		}
 
 		return false, err
@@ -185,7 +248,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	}
 
 	if decodeErr != nil {
-		return true, fmt.Errorf("%s %s: %w", method, ref, decodeErr)
+		return true, noAnswer(method, fmt.Errorf("%s %s: %w", method, ref, decodeErr))
 	}
 
 	if out == nil {
@@ -246,6 +309,26 @@ func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]strin
 	}
 
 	return messages, nil
+}
+
+// BootID is the kernel's id of the node's current boot, which its journal gives each entry.
+func (c *Client) BootID(ctx context.Context) (string, error) {
+	const path = "/1.0/debug/log?boot=0&entries=1"
+
+	var journal []struct {
+		BootID string `json:"_BOOT_ID"`
+	}
+
+	err := c.Get(ctx, path, &journal)
+	if err != nil {
+		return "", err
+	}
+
+	if len(journal) == 0 || journal[0].BootID == "" {
+		return "", fmt.Errorf("GET %s: no entry with a boot id", path)
+	}
+
+	return journal[0].BootID, nil
 }
 
 // join is errors.Join on one line: the errors that aren't nil joined by ", ", nil when every one is.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"slices"
 
@@ -60,10 +61,18 @@ func (t *Target) Known() *model.Cluster {
 	return c
 }
 
-// given is the core the target was given: its topology and an environment's nodes at their addresses.
+// given is the core the target was given: its topology, and each node with an address in Addresses or else in the topology.
 func (t *Target) given() *model.Cluster {
 	c := model.New()
 	c.Topology = t.Topology
+
+	if t.Topology != nil {
+		for _, n := range t.Topology.Nodes {
+			if n.Address != "" {
+				c.Nodes[n.Name] = model.Node{Address: n.Endpoint()}
+			}
+		}
+	}
 
 	for name, address := range t.Addresses {
 		c.Nodes[name] = model.Node{Address: address}
@@ -94,7 +103,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	for range candidates {
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
-			setCluster(c, candidates[r.i], r.server, r.members)
+			t.setCluster(c, candidates[r.i], r.server, r.members)
 
 			return c, nil
 		}
@@ -113,7 +122,7 @@ type read struct {
 	err     error
 }
 
-// unclustered decides the core from the reads of candidates when none answered as a member. An environment's is what it was given, and a real cluster's first entry that answered is its one node. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+// unclustered decides the core from the reads of candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
 func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
@@ -146,7 +155,7 @@ func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read
 	return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
 }
 
-// unanswered is a candidate's error when no answer came back from it: its dial failed, or it timed out first.
+// unanswered is a candidate's error when no answer came back from it: its name didn't resolve, its dial failed, or it timed out first.
 type unanswered struct {
 	err error
 }
@@ -168,7 +177,17 @@ func answered(err error) bool {
 	return !ok
 }
 
-// candidates are a real cluster's entries, then the environment's nodes by name.
+// Unresolved is the name whose failed lookup err is from. ok is false for any other error.
+func Unresolved(err error) (name string, ok bool) {
+	lookup, ok := errors.AsType[*net.DNSError](err)
+	if !ok {
+		return "", false
+	}
+
+	return lookup.Name, true
+}
+
+// candidates are the entries, then the nodes of Addresses by name.
 func (t *Target) candidates() []string {
 	urls := slices.Clone(t.Entries)
 
@@ -179,13 +198,15 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when no answer to GET /1.0 came back before RequestTimeout, while ctx went on.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
 	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	srv, server, err := t.connect(probe, candidate)
-	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || errors.Is(err, context.DeadlineExceeded)) {
+	_, unresolved := Unresolved(err)
+
+	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil, unanswered{err}
 	}
 
@@ -205,8 +226,8 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	return server, members, nil
 }
 
-// setCluster fills the core from the answers of the member at candidate. A member no node stands for becomes a node.
-func setCluster(c *model.Cluster, candidate string, server *api.Server, members []api.ClusterMember) {
+// setCluster fills the core from the answers of the member at candidate. A member is a node at the address the cluster lists for it, unless Addresses has one.
+func (t *Target) setCluster(c *model.Cluster, candidate string, server *api.Server, members []api.ClusterMember) {
 	c.Server = &model.Server{
 		Version:     server.Environment.ServerVersion,
 		Config:      map[string]string{},
@@ -233,8 +254,8 @@ func setCluster(c *model.Cluster, candidate string, server *api.Server, members 
 			Groups:        m.Groups,
 		}
 
-		_, ok := c.Nodes[m.ServerName]
-		if !ok {
+		_, given := t.Addresses[m.ServerName]
+		if !given {
 			c.Nodes[m.ServerName] = model.Node{Address: address}
 		}
 	}

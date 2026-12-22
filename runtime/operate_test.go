@@ -27,6 +27,7 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // world is the test's cluster: what Observe reports and what a step's Do changes.
@@ -306,14 +307,20 @@ func TestStepWithoutDone(t *testing.T) {
 	}
 }
 
-// keeper keeps documents in memory by cluster and module, and fails every Save with err when it's set.
+// keeper keeps documents in memory by cluster and module, notes the clusters it loads for, and fails every Save with err when it's set.
 type keeper struct {
-	mu    sync.Mutex
-	saved map[string]string
-	err   error
+	mu     sync.Mutex
+	saved  map[string]string
+	loaded []string
+	err    error
 }
 
-func (k *keeper) Load(context.Context, string) (map[string]json.RawMessage, error) {
+func (k *keeper) Load(_ context.Context, cluster string) (map[string]json.RawMessage, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	k.loaded = append(k.loaded, cluster)
+
 	return nil, nil
 }
 
@@ -544,6 +551,137 @@ func TestResumeADarkCluster(t *testing.T) {
 	docs, err := target.Keeper.Load(t.Context(), fingerprint)
 	if err != nil || string(docs["m"]) != `{"N":1}` {
 		t.Fatalf("Load(%s) = %s, %v, want m's document under the cluster's fingerprint", fingerprint, docs, err)
+	}
+}
+
+// unremoted is the target of the cluster home before the Incus client has a remote for it, at nodes and keeping in k.
+func unremoted(t *testing.T, k module.Keeper, nodes ...*fake.Node) *module.Target {
+	t.Helper()
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "home", ID: "remote:home", ClientCertificate: cert, ClientKey: key, Insecure: true, Keeper: k, Addresses: map[string]string{}}
+
+	for i, n := range nodes {
+		target.Addresses[fmt.Sprintf("node-%d", i+1)] = n.Addr()
+	}
+
+	return target
+}
+
+func TestResumeOfABootstrapThatFormedItsCluster(t *testing.T) {
+	state := t.TempDir()
+	_, _, nodes := home(t)
+	k := &keeper{}
+	formed := false
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "form", Do: func(_ context.Context, a *plan.Action) error {
+			if !formed {
+				return plan.Final(errors.New("boom"))
+			}
+
+			return a.Keep("m", struct{ N int }{1})
+		}})
+	}
+
+	_, r, err := operateIn(t, state, unremoted(t, k), newWorld(), runtime.Request{Intent: intent(build), Yes: true})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want boom")
+	}
+
+	formed = true
+	k.loaded = nil
+
+	out, _, err := operateIn(t, state, unremoted(t, k, nodes...), newWorld(), runtime.Request{Intent: intent(build), Yes: true, Resume: r.ID})
+	if err != nil || !strings.HasSuffix(lines(out)[0], ", 3 members") {
+		t.Fatalf("the resume's Operate() on the formed cluster = %v with the output %q, want nil and a header with its 3 members", err, lines(out))
+	}
+
+	if k.saved["remote:home m"] != `{"N":1}` || len(k.saved) != 1 || !slices.Equal(slices.Compact(k.loaded), []string{"remote:home"}) {
+		t.Fatalf("the resume saved %v and loaded for %v, want both under remote:home alone", k.saved, k.loaded)
+	}
+}
+
+func TestARunThroughTheRemoteSeesTheBootstrapUnfinished(t *testing.T) {
+	state := t.TempDir()
+	remote, _, _ := home(t)
+
+	_, r, err := operateIn(t, state, unremoted(t, nil), newWorld(), runtime.Request{Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "form", Do: func(context.Context, *plan.Action) error { return plan.Final(errors.New("boom")) }})
+	}), Yes: true})
+	if err == nil {
+		t.Fatalf("Operate() = nil, want boom")
+	}
+
+	w := newWorld()
+	second := intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: w.set("a")})
+	})
+
+	_, _, err = operateIn(t, state, remote(), w, runtime.Request{Intent: second, Yes: true})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "virga operation resume "+r.ID) || w.has("a") {
+		t.Fatalf("Operate() through the remote = %v with a's Do run %t, want ErrRefused naming the resume of %s, and no Do", err, w.has("a"), r.ID)
+	}
+
+	virtual := &module.Target{Name: "home", Virtual: true, ID: "env:home:1"}
+
+	_, _, err = operateIn(t, state, virtual, w, runtime.Request{Intent: second})
+	if err != nil || !w.has("a") {
+		t.Fatalf("Operate() on the environment home = %v with a's Do run %t, want nil and a, it isn't the cluster", err, w.has("a"))
+	}
+}
+
+func TestFormingThroughARemoteOfNoClusterIsRefused(t *testing.T) {
+	clustered, _, _ := home(t)
+
+	s := api.Server{}
+	s.Auth = "trusted"
+	s.Environment.ServerName = "node-1"
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", s)
+
+	cert, key := fake.ClientCertificate(t)
+	alone := func() *module.Target {
+		return &module.Target{Name: "home", Entries: []string{node.URL()}, ClientCertificate: cert, ClientKey: key, ServerCertificate: node.Certificate()}
+	}
+
+	cases := []struct {
+		name    string
+		target  *module.Target
+		top     *topology.Topology
+		forms   bool
+		dryRun  bool
+		refused bool
+	}{
+		{"a forming operation", alone(), addressed(), true, false, true},
+		{"its dry run", alone(), addressed(), true, true, true},
+		{"an operation that doesn't form", alone(), addressed(), false, false, false},
+		{"a forming operation without a topology", alone(), nil, true, false, false},
+		{"a forming operation on a formed cluster", clustered(), addressed(), true, false, false},
+	}
+
+	for _, tc := range cases {
+		w := newWorld()
+		tc.target.Topology = tc.top
+
+		o := op.New(op.Spec[struct{}]{Name: "op", Forms: tc.forms, Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+			p.Step(plan.Step{Name: "a", Do: w.set("a")})
+		}})
+
+		_, r, err := operateIn(t, t.TempDir(), tc.target, w, runtime.Request{Intent: o.With(struct{}{}), DryRun: tc.dryRun, Yes: true})
+
+		records, listErr := r.Records().List()
+		if listErr != nil {
+			t.Fatalf("%s: List: %v", tc.name, listErr)
+		}
+
+		switch {
+		case !tc.refused && (err != nil || !w.has("a")):
+			t.Fatalf("%s: Operate() = %v with a's Do run %t, want nil and a", tc.name, err, w.has("a"))
+		case tc.refused && (!errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "incus remote remove home") || !strings.Contains(err.Error(), "Until it is over the nodes' certificates aren't checked") || w.has("a") || len(records) != 0):
+			t.Fatalf("%s: Operate() = %v with a's Do run %t and the records %+v, want ErrRefused naming incus remote remove home and that no certificate is checked then, no Do and no record", tc.name, err, w.has("a"), records)
+		}
 	}
 }
 
@@ -990,6 +1128,11 @@ func TestResumeRefuses(t *testing.T) {
 		{name: "another host", edit: func(rec *runtime.Record) { rec.Host, rec.PID = "elsewhere", 1 }, want: []string{"elsewhere"}},
 		{name: "a process that exited", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, exited.Process.Pid }},
 		{name: "a module this binary lacks", model: `{"core":{"nodes":{},"members":{}},"gone":{}}`, want: []string{"gone"}},
+		{
+			name:  "a model without one of the binary's modules",
+			model: `{"core":{"nodes":{},"members":{}}}`,
+			want:  []string{"world", "Resume it with the virga that made the record", "virga operation abandon"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1148,5 +1291,96 @@ func TestDetachNeedsARecord(t *testing.T) {
 		if err != nil || len(records) != 0 {
 			t.Fatalf("%s: List() = %+v, %v, want no record", tc.name, records, err)
 		}
+	}
+}
+
+func TestOperateObservesForItsOperationOnce(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	calls, fixed := 0, false
+
+	var readErr error
+
+	reading := op.New(op.Spec[struct{}]{
+		Name: "op",
+		Observe: func(_ context.Context, _ *module.Target, c *model.Cluster) error {
+			calls++
+
+			keys, ok := c.Part("world").(map[string]bool)
+			if !ok {
+				t.Fatalf("the operation's Observe got the world's part %v, want its keys", c.Part("world"))
+			}
+
+			keys["read"] = true
+
+			return readErr
+		},
+		Plan: func(p *plan.Plan, c *model.Cluster, _ struct{}) {
+			if is("read")(c) != nil {
+				t.Errorf("Plan got a model without what the operation's Observe read")
+			}
+
+			p.Gate("g", is("read"))
+			p.Wait(plan.Wait{Name: "w", Check: reports("one", "two"), Deadline: time.Minute})
+			p.Step(plan.Step{Name: "a", Do: func(ctx context.Context, a *plan.Action) error {
+				if !fixed {
+					return plan.Final(errors.New("boom"))
+				}
+
+				return w.set("a")(ctx, a)
+			}, Done: is("a")})
+		},
+	}).With(struct{}{})
+
+	// operated runs q, and is how often it called the operation's Observe, its run and its error.
+	operated := func(q runtime.Request) (int, *runtime.Run, error) {
+		before := calls
+		q.Intent = reading
+		_, r, err := operateIn(t, state, lab(), w, q)
+
+		return calls - before, r, err
+	}
+
+	n, first, err := operated(runtime.Request{})
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("the first run's Operate() = %v with %d calls of Observe, want boom and one", err, n)
+	}
+
+	n, _, err = operated(runtime.Request{})
+	if n != 0 || !errors.Is(err, runtime.ErrRefused) {
+		t.Fatalf("with an operation unfinished Operate() = %v with %d calls of Observe, want ErrRefused and none", err, n)
+	}
+
+	fixed = true
+
+	n, _, err = operated(runtime.Request{Resume: first.ID})
+	if n != 1 || err != nil {
+		t.Fatalf("the resume's Operate() = %v with %d calls of Observe, want nil and one", err, n)
+	}
+
+	observed := model.New()
+	observed.SetPart("world", map[string]bool{})
+
+	for what, q := range map[string]runtime.Request{
+		"a dry run":                   {DryRun: true},
+		"a dry run of a command":      {DryRun: true, By: runtime.Command{Path: "./op.sh"}},
+		"a run on the caller's model": {Observed: observed},
+	} {
+		n, _, err = operated(q)
+		if n != 1 || err != nil {
+			t.Fatalf("%s: Operate() = %v with %d calls of Observe, want nil and one", what, err, n)
+		}
+	}
+
+	readErr = errors.New("no index")
+
+	_, r, err := operated(runtime.Request{})
+	if err == nil || !strings.Contains(err.Error(), "no index") {
+		t.Fatalf("with an Observe that fails Operate() = %v, want its error no index", err)
+	}
+
+	_, err = r.Records().Get(r.ID)
+	if !errors.Is(err, runtime.ErrNoRecord) {
+		t.Fatalf("with an Observe that fails Get() = %v, want ErrNoRecord", err)
 	}
 }

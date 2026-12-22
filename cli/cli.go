@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -31,21 +32,31 @@ type Config struct {
 	// Layers are the layers above the engine's the binary knows, which env create --layer and env rebuild name.
 	Layers []layer.Layer
 
-	// Code hashes the code that builds a layer, nil for layer.NewHasher("").
+	// Dir is where a command spec's relative path is from, "" for the working directory.
+	Dir string
+
+	// Code hashes the code that builds a layer, nil for layer.NewHasher(Dir).
 	Code layer.Coder
 
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
 	Confirm func(prompt string) (bool, error)
+
+	// Password asks for the password of a client key's file at the terminal. nil when stdin isn't one.
+	Password func(file string) (string, error)
 }
 
 // app is one invocation: its modules, its flags and the run its command started.
 type app struct {
-	modules  []module.Module // in module order
-	topology *topology.Topology
+	modules  []module.Module    // in module order
+	topology *topology.Topology // with no node's hardware
+	given    *topology.Topology // as Config gave it, hardware and all
 	layers   []layer.Layer
+	dir      string      // Config.Dir
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
+	password func(file string) (string, error)
 	stdout   io.Writer
+	detaches bool // the run is handed to a detached process, which has no terminal
 
 	cluster string
 	env     string
@@ -98,7 +109,11 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, stdout: stdout, format: formatTable}
+	// Only what reads app.given sees a node's hardware, which may hold secrets.
+	given := c.Topology
+	c.Topology = given.WithoutHardware()
+
+	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -149,7 +164,7 @@ func exitCode(err error) int {
 	case errors.Is(err, runtime.ErrRunning):
 		return 3
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
+		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord), errors.Is(err, op.ErrRefused):
 		return 2
 	default:
 		return 1
@@ -194,10 +209,10 @@ Exit codes:
 	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")
 	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
 
-	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand())
+	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand())
 
 	for _, m := range a.modules {
-		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 {
+		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 || len(localsOf(m)) > 0 {
 			root.AddCommand(a.moduleCommand(m))
 		}
 	}
@@ -208,12 +223,12 @@ Exit codes:
 // targetFlags are the root's flags that name the cluster a command works on.
 var targetFlags = []string{"cluster", "env"}
 
-// takesNoTarget hides the root's --cluster and --env from the group's commands, and refuses them with why.
-func takesNoTarget(group *cobra.Command, why string) {
-	// A group's persistent flag shadows the root's of the same name in the group's commands.
-	hideTarget(group.PersistentFlags())
+// takesNoTarget hides the root's --cluster and --env from parent and the commands under it, and refuses them with why.
+func takesNoTarget(parent *cobra.Command, why string) {
+	// A persistent flag shadows the root's of the same name in the command and those under it.
+	hideTarget(parent.PersistentFlags())
 
-	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+	parent.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		return refuseTarget(cmd.Flags(), cmd.CommandPath(), why)
 	}
 }
@@ -251,8 +266,8 @@ func help(cmd *cobra.Command, _ []string) error {
 	return cmd.Help()
 }
 
-// start starts a run on the cluster the flags name, and is its environment when it's one.
-func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, *env.Env, error) {
+// start starts a run on the cluster the flags name, and is its environment when it's one. forms is startRemote's.
+func (a *app) start(cmd *cobra.Command, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
 	if !cmd.Flags().Changed("cluster") {
 		return a.startEnv(a.env)
 	}
@@ -261,7 +276,7 @@ func (a *app) start(cmd *cobra.Command) (*runtime.Run, *module.Target, *env.Env,
 		return nil, nil, nil, refusal{errors.New("--cluster names a real cluster and --env an environment. Give one of them")}
 	}
 
-	return a.startRemote(a.cluster)
+	return a.startRemote(a.cluster, forms)
 }
 
 // startEnv starts a run on the environment name, whose diagnosis reads its machines, with the host's trace in the run's log.
@@ -291,14 +306,45 @@ func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, err
 	return r, target, e, nil
 }
 
-// startRemote starts a run on the real cluster behind the Incus remote.
-func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env, error) {
-	conf, err := cliconfig.LoadConfig("")
+// startRemote starts a run on the real cluster behind the Incus remote. An operation that forms its cluster starts on the topology's nodes when the client has no such remote.
+func (a *app) startRemote(remote string, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+	conf, err := a.clientConfig()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	target, err := runtime.ForRemote(conf, remote)
+	_, known := conf.Remotes[remote]
+	if forms && !known {
+		return a.startReal(runtime.ForTopology(conf, remote, a.topology))
+	}
+
+	return a.startReal(runtime.ForRemote(conf, remote, a.topology))
+}
+
+// startUnremoted starts a run on the topology's nodes as the real cluster name, whether or not the Incus client has a remote of that name.
+func (a *app) startUnremoted(name string) (*runtime.Run, *module.Target, *env.Env, error) {
+	conf, err := a.clientConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return a.startReal(runtime.ForTopology(conf, name, a.topology))
+}
+
+// clientConfig is the Incus client's configuration, which asks for a key's password as the command does.
+func (a *app) clientConfig() (*cliconfig.Config, error) {
+	conf, err := cliconfig.LoadConfig("")
+	if err != nil {
+		return nil, err
+	}
+
+	conf.PromptPassword = a.askPassword
+
+	return conf, nil
+}
+
+// startReal starts a run on a real cluster's target, and refuses the command when making the target failed with err.
+func (a *app) startReal(target *module.Target, err error) (*runtime.Run, *module.Target, *env.Env, error) {
 	if err != nil {
 		return nil, nil, nil, refusal{err}
 	}
@@ -311,6 +357,18 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 	return r, target, nil, nil
 }
 
+// askPassword asks for the password of a client key's file, and is an error that says how to get asked when there's no terminal to ask at.
+func (a *app) askPassword(file string) (string, error) {
+	switch {
+	case a.detaches:
+		return "", fmt.Errorf("a detached run can't ask for the password of %s. Run it without --detach", file)
+	case a.password == nil:
+		return "", fmt.Errorf("stdin isn't a terminal to ask for the password of %s at. Run it at one", file)
+	default:
+		return a.password(file)
+	}
+}
+
 // startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.
 func (a *app) startRun(target *module.Target, machine func(node string) runtime.Machine) (*runtime.Run, error) {
 	var err error
@@ -321,6 +379,7 @@ func (a *app) startRun(target *module.Target, machine func(node string) runtime.
 		Target:  target,
 		Modules: a.modules,
 		Machine: machine,
+		Dir:     a.dir,
 	})
 
 	return a.run, err

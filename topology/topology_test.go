@@ -2,9 +2,13 @@ package topology_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/lxc/incus-os/incus-osd/api/seed"
 
 	"hosaka.cc/virga/topology"
 )
@@ -90,10 +94,24 @@ func TestValidateRefuses(t *testing.T) {
 			}
 		})
 	}
+}
 
-	_, err := topology.Parse([]byte("name: one\nnodez: []\n"))
-	if err == nil {
-		t.Fatalf("Parse accepted the unknown key nodez")
+func TestParseSaysWhereTheYAMLIsWrong(t *testing.T) {
+	const node = "name: home\nnodes:\n  - name: node-1\n    hardware:\n      update:\n"
+
+	// The YAML library's own errors quote a value, a tag or an anchor, which may be a secret of a node's hardware.
+	for doc, want := range map[string]string{
+		"name: one\nnodez: []\n": "topology: an unknown or repeated field or a wrong value at line 2",
+		node + "        auto_reboot: PRIVATE\n        check: PRIVATE\n":    "topology: an unknown or repeated field or a wrong value at line 6, 7",
+		node + "        check_frequency: !PRIVATE {a: 1}\n":                "topology: an unknown or repeated field or a wrong value at line 6",
+		node + "        check_frequency: *PRIVATE\n":                       "topology: not valid YAML at line 6",
+		node + "        check_frequency: [PRIVATE\n    address: PRIVATE\n": "topology: not valid YAML at line 7",
+		"": "topology: not a YAML document",
+	} {
+		_, err := topology.Parse([]byte(doc))
+		if err == nil || err.Error() != want {
+			t.Errorf("Parse() of\n%s\n= %v, want %s", doc, err, want)
+		}
 	}
 }
 
@@ -173,4 +191,137 @@ func TestCheckModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckModules([incusos cluster]) = %v, want nil", err)
 	}
+}
+
+func TestEndpoint(t *testing.T) {
+	for address, want := range map[string]string{
+		"10.0.0.11":    "10.0.0.11:8443",
+		"n1.home:9443": "n1.home:9443",
+		"[fd00::11]":   "[fd00::11]:8443",
+		"":             "",
+	} {
+		got := topology.Node{Address: address}.Endpoint()
+		if got != want {
+			t.Errorf("Endpoint() of %q = %q, want %q", address, got, want)
+		}
+	}
+}
+
+// addressed is the reference topology with an address on every node.
+func addressed() *topology.Topology {
+	r := topology.Reference()
+	for i := range r.Nodes {
+		r.Nodes[i].Address = fmt.Sprintf("10.0.0.1%d", i+1)
+	}
+
+	return r
+}
+
+func TestReal(t *testing.T) {
+	require(t, !topology.Reference().Real())
+	require(t, addressed().Real())
+}
+
+func TestValidateAddresses(t *testing.T) {
+	r := topology.Reference()
+	r.Nodes[0].Address = "10.0.0.11"
+
+	err := r.Validate()
+	if err == nil || !strings.Contains(err.Error(), "node-2 has no address and node-1 has one, a topology addresses every node or none") {
+		t.Fatalf("Validate() with node-1 alone addressed = %v", err)
+	}
+
+	for _, address := range []string{
+		"10.0.0.11 ", "n1 home", "n1.home:https", "[fd00::11]:x", "10.0.0.11/24", "[fd00::11", "fd00::11]", "[fd00::11:8443", "[n1.home]", "n1:", "[fd00::11]:", ":8443",
+		"n1.home:0", "10.0.0.11:65536", "10.0.0.311", "https://n1.home", "n1_home", "-n1.home", "n1..home",
+	} {
+		r = addressed()
+		r.Nodes[0].Address = address
+
+		err = r.Validate()
+		if err == nil || !strings.Contains(err.Error(), strconv.Quote(address)) {
+			t.Errorf("Validate() with the address %q = %v, want an error naming it", address, err)
+		}
+	}
+
+	for _, address := range []string{"n1", "n1.lab-2.home:9443", "n1.home.", "fd00::11", "[fd00::11]", "[fd00::11]:9443"} {
+		r = addressed()
+		r.Nodes[0].Address = address
+
+		err = r.Validate()
+		if err != nil {
+			t.Errorf("Validate() with the address %q = %v, want nil", address, err)
+		}
+	}
+
+	r = addressed()
+	r.Nodes[2].Address = "10.0.0.11:8443"
+
+	err = r.Validate()
+	if err == nil || !strings.Contains(err.Error(), "node-1 and node-3 have the same address 10.0.0.11:8443") {
+		t.Fatalf("Validate() with node-3 at node-1's address = %v, want an error naming both", err)
+	}
+}
+
+func TestWithoutHardware(t *testing.T) {
+	want, err := topology.Reference().YAML()
+	if err != nil {
+		t.Fatalf("YAML: %v", err)
+	}
+
+	bare, err := topology.Reference().WithoutHardware().YAML()
+	if err != nil || string(bare) != string(want) {
+		t.Fatalf("the reference without hardware is %s, %v, want %s", bare, err, want)
+	}
+
+	r := addressed()
+	r.Nodes[0].Hardware.Network = &seed.Network{Version: "1"}
+
+	got := r.WithoutHardware()
+	require(t, got.Nodes[0].Hardware == topology.Hardware{})
+	require(t, got.Nodes[0].Address == "10.0.0.11" && got.Nodes[0].Drives[0].Name == "data")
+	require(t, r.Nodes[0].Hardware.Network != nil)
+
+	got.Nodes[0].Drives[0].Name = "changed"
+	got.Virtual.Drives["data"] = "changed"
+	got.Modules["cluster"] = "changed"
+
+	require(t, r.Nodes[0].Drives[0].Name == "data" && r.Virtual.Drives["data"] == "4GiB" && r.Modules["cluster"] != "changed")
+}
+
+func TestHardwareRoundTrips(t *testing.T) {
+	want, err := topology.Parse([]byte(`name: home
+nodes:
+  - name: a
+    address: 10.0.0.11
+    hardware:
+      update: {version: "1", channel: stable, check_frequency: 6h}
+      provider: {version: "1", name: images}
+      services: {version: "1", lvm: {enabled: true}}
+      applications: {version: "1", applications: [{name: incus}]}
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	h := want.Nodes[0].Hardware
+	require(t, h.Update.Channel == "stable" && h.Provider.Name == "images" && h.Services.LVM.Enabled && h.Applications.Applications[0].Name == "incus")
+
+	data, err := want.YAML()
+	if err != nil {
+		t.Fatalf("YAML: %v", err)
+	}
+
+	got, err := topology.Parse(data)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip differs, %v:\n%s", err, data)
+	}
+}
+
+func TestMustParse(t *testing.T) {
+	defer func() {
+		require(t, recover() != nil)
+	}()
+
+	topology.MustParse([]byte("nodes: []"))
 }

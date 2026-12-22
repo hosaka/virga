@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"time"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -24,7 +25,12 @@ const (
 	DefaultPool = "virga"
 
 	defaultPoolSize = "200GiB"
+
+	poolWait = time.Minute
 )
+
+// poolPoll is how often a pool that isn't Created yet is read again.
+var poolPoll = time.Second
 
 // ErrNoRemote means the Incus client has no remote named virga.
 var ErrNoRemote = errors.New("the Incus client has no remote named virga, the only server Virga builds virtual clusters on. Add it once with:\n\n    incus remote add virga unix://")
@@ -116,24 +122,30 @@ func PoolName(given string) string {
 	return cmp.Or(given, DefaultPool)
 }
 
-// EnsurePool checks the given pool, or with none given uses Virga's own pool and creates it when missing.
+// EnsurePool checks the given pool, or with none given uses Virga's own pool, creating it when missing and waiting until it is Created.
 func (h *Host) EnsurePool(given string) (string, bool, error) {
 	name := PoolName(given)
 
 	created := false
 
 	pool, _, err := h.server.GetStoragePool(name)
-	if err != nil {
-		if given != "" || !api.StatusErrorCheck(err, http.StatusNotFound) {
-			return "", false, fmt.Errorf("storage pool %s: %w", name, err)
-		}
 
-		pool, err = h.createPool(name)
+	switch {
+	case given == "" && api.StatusErrorCheck(err, http.StatusNotFound):
+		pool, created, err = h.createPool(name)
 		if err != nil {
 			return "", false, err
 		}
 
-		created = true
+	case err != nil:
+		return "", false, fmt.Errorf("storage pool %s: %w", name, err)
+	}
+
+	if given == "" {
+		pool, err = h.awaitPool(pool)
+		if err != nil {
+			return "", false, err
+		}
 	}
 
 	switch pool.Driver {
@@ -146,8 +158,9 @@ func (h *Host) EnsurePool(given string) (string, bool, error) {
 	}
 }
 
-func (h *Host) createPool(name string) (*api.StoragePool, error) {
-	err := h.server.CreateStoragePool(api.StoragePoolsPost{
+// createPool creates the pool, or takes the one another create made first, and says whether it was this call that created it.
+func (h *Host) createPool(name string) (*api.StoragePool, bool, error) {
+	createErr := h.server.CreateStoragePool(api.StoragePoolsPost{
 		Name:   name,
 		Driver: "btrfs",
 		StoragePoolPut: api.StoragePoolPut{
@@ -155,13 +168,37 @@ func (h *Host) createPool(name string) (*api.StoragePool, error) {
 			Description: "Virga's virtual clusters",
 		},
 	})
-	if err != nil {
-		return nil, fmt.Errorf("creating storage pool %s: %w", name, err)
-	}
 
 	pool, _, err := h.server.GetStoragePool(name)
-	if err != nil {
-		return nil, fmt.Errorf("storage pool %s: %w", name, err)
+
+	switch {
+	case createErr != nil && err != nil:
+		return nil, false, fmt.Errorf("creating storage pool %s: %w", name, createErr)
+	case err != nil:
+		return nil, false, fmt.Errorf("storage pool %s: %w", name, err)
+	}
+
+	return pool, createErr == nil, nil
+}
+
+// awaitPool reads the pool again until it is Created.
+func (h *Host) awaitPool(pool *api.StoragePool) (*api.StoragePool, error) {
+	name := pool.Name
+	deadline := time.Now().Add(poolWait)
+
+	for pool.Status != api.StoragePoolStatusCreated {
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("storage pool %s is still %s after %s", name, pool.Status, poolWait)
+		}
+
+		time.Sleep(poolPoll)
+
+		var err error
+
+		pool, _, err = h.server.GetStoragePool(name)
+		if err != nil {
+			return nil, fmt.Errorf("storage pool %s: %w", name, err)
+		}
 	}
 
 	return pool, nil

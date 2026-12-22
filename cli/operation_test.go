@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/lxc/incus-os/incus-osd/api/seed"
+	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cli"
@@ -55,12 +60,17 @@ type markArgs struct {
 	Also []string `flag:"also" help:"another key to mark after it"`
 }
 
+// formsArgs are the arguments of ops forms.
+type formsArgs struct {
+	Fail bool `flag:"fail" help:"add a step that fails after the key's"`
+}
+
 // marksToo is a module that takes part in ops mark.
 type marksToo interface {
 	MarksToo()
 }
 
-// ops observes a copy of its world's keys. It owns the operation mark, and has the checks ops.fine, which holds, and ops.broken, which doesn't.
+// ops observes a copy of its world's keys. It owns the operations mark and forms, and has the checks ops.fine, which holds, and ops.broken, which doesn't.
 type ops struct {
 	w          *world
 	operations []op.Definition
@@ -82,7 +92,18 @@ func newOps() ops {
 		},
 	})
 
-	return ops{w: w, operations: []op.Definition{mark}}
+	forms := op.New(op.Spec[formsArgs]{
+		Name:        "forms",
+		Summary:     "Form the test's cluster",
+		Description: "Form the test's cluster, which marks the key formed.",
+		Examples:    []string{"virga ops forms"},
+		Plan: func(p *plan.Plan, c *model.Cluster, a formsArgs) {
+			w.planMark(p, c, markArgs{Key: "formed", Fail: a.Fail})
+		},
+		Forms: true,
+	})
+
+	return ops{w: w, operations: []op.Definition{mark, forms}}
 }
 
 // planMark refuses the key "blocked", and "foreground" in a process --detach started, marks the key, fails with --fail, and marks each --also key.
@@ -111,9 +132,21 @@ func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
 	p.Post(a.Key+" is marked", marked(a.Key))
 }
 
-// set is a Do that sets key.
+// set is a Do that sets key, "slow" after a second. "dies" ends a process --detach started.
 func (w *world) set(key string) func(context.Context, *plan.Action) error {
-	return func(context.Context, *plan.Action) error {
+	return func(ctx context.Context, _ *plan.Action) error {
+		if key == "dies" && cli.Detached() {
+			os.Exit(7) //nolint:revive // The process is to die without a word, as a killed one does.
+		}
+
+		if key == "slow" {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+
 		w.put(key)
 
 		return nil
@@ -283,6 +316,63 @@ func TestOperationDryRun(t *testing.T) {
 	}
 }
 
+// opsAt is opsConfig of o whose topology is the reference's first nodes, at the addresses of nodes.
+func opsAt(o ops, nodes ...*fake.Node) cli.Config {
+	c := opsConfig(o, nil)
+	c.Topology.Nodes = c.Topology.Nodes[:len(nodes)]
+
+	for i, n := range nodes {
+		c.Topology.Nodes[i].Address = n.Addr()
+	}
+
+	return c
+}
+
+// standalone makes node answer as the server name of no cluster.
+func standalone(node *fake.Node, name string) {
+	s := api.Server{}
+	s.Auth = "trusted"
+	s.Environment.ServerName = name
+
+	node.Handle("/1.0", s)
+}
+
+func TestFormsTakesAClusterTheClientLacks(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+
+	nodes := []*fake.Node{fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)}
+	for i, n := range nodes {
+		standalone(n, fmt.Sprintf("node-%d", i+1))
+	}
+
+	c := opsAt(newOps(), nodes...)
+
+	code, stdout, stderr := runWith(t, c, "ops", "forms", "--cluster", "home", "--dry-run")
+	if code != 0 || !strings.Contains(stdout, "plan ops.forms on home: not formed yet, 3 nodes\n") {
+		t.Fatalf("ops forms --cluster home --dry-run = %d, %q, %q, want 0 and the header of home, not formed yet with 3 nodes", code, stdout, stderr)
+	}
+
+	for _, args := range [][]string{{"ops", "mark", "a", "--cluster", "home", "--dry-run"}, {"status", "--cluster", "home"}} {
+		code, _, stderr := runWith(t, c, args...)
+		if code != 2 || !strings.Contains(stderr, "the Incus client has no remote home") {
+			t.Fatalf("%v = %d, %q, want 2 saying the Incus client has no remote home", args, code, stderr)
+		}
+	}
+}
+
+func TestFormsRefusesARemoteOfNoCluster(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+
+	node := fake.NewNode(t)
+	standalone(node, "node-1")
+	setRemote(t, node, node.Certificate())
+
+	code, stdout, stderr := runWith(t, opsAt(newOps(), node), "ops", "forms", "--cluster", "home", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, "the server behind the remote home isn't clustered") || !strings.Contains(stderr, "incus remote remove home") {
+		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't clustered and naming incus remote remove home", code, stdout, stderr)
+	}
+}
+
 func TestOperationRefused(t *testing.T) {
 	lab(t)
 	o := newOps()
@@ -341,6 +431,26 @@ func (clashing) Operations() []op.Definition {
 	return []op.Definition{op.New(op.Spec[struct{}]{Name: "fine", Plan: func(*plan.Plan, *model.Cluster, struct{}) {}})}
 }
 
+// localOps is ops with local commands.
+type localOps struct {
+	ops
+	locals []op.Local
+}
+
+func (l localOps) Locals() []op.Local {
+	return l.locals
+}
+
+// localBare is a module with local commands alone.
+type localBare struct {
+	bare
+	locals []op.Local
+}
+
+func (l localBare) Locals() []op.Local {
+	return l.locals
+}
+
 func TestNounsAreRefused(t *testing.T) {
 	virgas := []module.Module{incusos.Module{}, cluster.Module{}}
 	linstor := topology.Reference()
@@ -353,6 +463,8 @@ func TestNounsAreRefused(t *testing.T) {
 	}{
 		{"a module named env", cli.Config{Modules: slices.Concat(virgas, []module.Module{bare("env")}), Topology: topology.Reference()}, "env"},
 		{"an operation and a check of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{clashing{newOps()}}), Topology: topology.Reference()}, "fine"},
+		{"an operation and a local command of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{localOps{newOps(), []op.Local{{Name: "mark"}}}}), Topology: topology.Reference()}, "mark"},
+		{"a check and a local command of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{localOps{newOps(), []op.Local{{Name: "fine"}}}}), Topology: topology.Reference()}, "fine"},
 		{"a section of a module the binary lacks", cli.Config{Modules: virgas, Topology: linstor}, "linstor"},
 	}
 
@@ -419,6 +531,89 @@ func TestCommandOperationHelp(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
 		strings.Contains(stdout, "left unfinished") {
 		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
+	}
+}
+
+func TestLocalCommand(t *testing.T) {
+	var (
+		got    op.LocalInput
+		values map[string][]string
+	)
+
+	echo := op.Local{
+		Name:        "echo",
+		Summary:     "Echo a word",
+		Description: "Echo a word, and refuse the word no.",
+		Examples:    []string{"virga ops echo hi --loud"},
+		Args: []op.Arg{
+			{Name: "word", Help: "the word to echo", Positional: true},
+			{Name: "loud", Help: "echo it loudly", Bool: true},
+		},
+		Run: func(_ context.Context, in op.LocalInput, given map[string][]string) error {
+			got, values = in, given
+
+			if given["word"][0] == "no" {
+				return fmt.Errorf("%w: no is no word", op.ErrRefused)
+			}
+
+			_, err := fmt.Fprintln(in.Out, given["word"][0])
+
+			return err
+		},
+	}
+
+	c := opsConfig(newOps(), nil)
+	c.Topology.Nodes[0].Hardware.Install = &seed.Install{Version: "1"}
+	c.Modules = []module.Module{localOps{newOps(), []op.Local{echo}}, localBare{"tool", []op.Local{echo}}, incusos.Module{}, cluster.Module{}}
+
+	code, stdout, stderr := runWith(t, c, "ops", "echo", "hi", "--loud")
+	if code != 0 || stdout != "hi\n" {
+		t.Fatalf("ops echo hi --loud = %d, %q, %q, want 0 and hi", code, stdout, stderr)
+	}
+
+	if !maps.EqualFunc(values, map[string][]string{"word": {"hi"}, "loud": {"true"}}, slices.Equal) {
+		t.Fatalf("ops echo hi --loud was given %v, want both values", values)
+	}
+
+	if got.Topology.Nodes[0].Hardware.Install == nil || got.Store == nil {
+		t.Fatalf("ops echo was given %+v, want the topology with its hardware and a store", got)
+	}
+
+	exits := []struct {
+		args []string
+		want string // on stderr
+	}{
+		{[]string{"ops", "echo", "no"}, "no is no word"},
+		{[]string{"ops", "echo"}, "argument word is missing"},
+		{[]string{"ops", "echo", "hi", "ho"}, "--help"},
+		{[]string{"ops", "echo", "hi", "--cluster", "home"}, "takes no --cluster"},
+		{[]string{"ops", "echo", "hi", "--env", "lab"}, "takes no --env"},
+	}
+
+	for _, e := range exits {
+		code, stdout, stderr = runWith(t, c, e.args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, e.want) {
+			t.Fatalf("%v = %d, %q, %q, want 2 with %q", e.args, code, stdout, stderr, e.want)
+		}
+	}
+
+	helps := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"ops", "--help"}, []string{"Operations, checks and local commands of the ops module", "Echo a word", "virga ops echo hi --loud"}},
+		{[]string{"tool", "--help"}, []string{"Local commands of the tool module", "Echo a word"}},
+		{[]string{"ops", "echo", "--help"}, []string{"echo <word>", "<word>  the word to echo", "--loud", "2  refused with nothing changed"}},
+	}
+
+	for _, h := range helps {
+		_, stdout, _ = runWith(t, c, h.args...)
+
+		for _, want := range h.want {
+			if !strings.Contains(stdout, want) {
+				t.Fatalf("%v is\n%s\nwant %q in it", h.args, stdout, want)
+			}
+		}
 	}
 }
 
@@ -514,6 +709,60 @@ func TestDetachRefusedInTheForeground(t *testing.T) {
 	}
 }
 
+func TestAKeyWithAPasswordNeedsATerminal(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+	id := failed(t, o, "b")
+	file := filepath.Join(os.Getenv("INCUS_CONF"), "client.key")
+
+	key, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	write(t, file, fake.PasswordKey(t, string(key), "secret"))
+
+	var asked []string
+
+	confirm := func(prompt string) (bool, error) {
+		asked = append(asked, prompt)
+
+		return true, nil
+	}
+
+	c := opsConfig(o, confirm)
+	c.Password = func(file string) (string, error) {
+		asked = append(asked, file)
+
+		return "secret", nil
+	}
+
+	before := fmt.Sprintf("%+v", records(t))
+	want := "a detached run can't ask for the password of " + file + ". Run it without --detach"
+
+	for _, args := range [][]string{{"ops", "mark", "a", "--cluster", "lab"}, {"operation", "resume", id}} {
+		code, stdout, stderr := runWith(t, c, slices.Concat(args, []string{"--detach"})...)
+		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stdout, "detached") || len(asked) != 0 || fmt.Sprintf("%+v", records(t)) != before {
+			t.Fatalf("%v --detach = %d, %q, %q, asked %q, want 2 with %q, nothing asked and the records as they were", args, code, stdout, stderr, asked, want)
+		}
+	}
+
+	code, stdout, stderr := runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 0 || !slices.Equal(asked, []string{file}) {
+		t.Fatalf("ops mark a --dry-run = %d, %q, %q, asked %q, want 0 and the password of %s asked once", code, stdout, stderr, asked, file)
+	}
+
+	c.Password = nil
+	want = "stdin isn't a terminal to ask for the password of " + file + " at. Run it at one"
+
+	code, _, stderr = runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, want) {
+		t.Fatalf("ops mark a --dry-run without a terminal = %d, %q, want 2 with %q", code, stderr, want)
+	}
+}
+
 func TestDetachWhoseChildIsRefused(t *testing.T) {
 	lab(t)
 	t.Cleanup(cli.WaitForChildren)
@@ -536,5 +785,58 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 
 	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {
 		t.Fatalf("the record is %+v, want it unfinished and held by no process", list[0])
+	}
+}
+
+func TestARunWithSIGHUPIgnoredGoesOn(t *testing.T) {
+	// A process starts with the default effect of a signal its parent takes, so nohup around the tests changes nothing.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+
+	defer signal.Stop(hangups)
+
+	mark := []string{testBinary(t), "ops", "mark", "slow", "--cluster", "lab", "--yes"}
+
+	cases := []struct {
+		name   string
+		argv   []string
+		code   int
+		status runtime.Status
+	}{
+		{"SIGHUP ignored", slices.Concat([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, mark), 0, runtime.Done},
+		{"SIGHUP not ignored", mark, 1, runtime.Unfinished},
+	}
+
+	for _, tc := range cases {
+		lab(t)
+
+		child := process(t, []string{virgaEnv + "=1"}, tc.argv...)
+
+		err := child.Start()
+		if err != nil {
+			t.Fatalf("%s: Start: %v", tc.name, err)
+		}
+
+		deadline := time.Now().Add(30 * time.Second)
+		for len(records(t)) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: ops mark slow wrote no record in 30 seconds", tc.name)
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		err = child.Process.Signal(syscall.SIGHUP)
+		if err != nil {
+			t.Fatalf("%s: Signal: %v", tc.name, err)
+		}
+
+		// Its state says how it ended.
+		_ = child.Wait()
+
+		list := records(t)
+		if child.ProcessState.ExitCode() != tc.code || len(list) != 1 || list[0].Status != tc.status {
+			t.Fatalf("%s: ops mark slow after a SIGHUP ended with %v and the records %+v, want exit code %d and one that is %s", tc.name, child.ProcessState, list, tc.code, tc.status)
+		}
 	}
 }

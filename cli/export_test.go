@@ -1,6 +1,14 @@
 package cli
 
 import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -23,4 +31,36 @@ func SnapshotTable(states []runtime.LayerState, letters string) ([]string, [][]s
 // WaitForChildren waits until every process --detach started has ended.
 func WaitForChildren() {
 	children.Wait()
+}
+
+// ShellOn runs command as env shell does once it has the target and the model of the environment name, and returns its exit code, and its error unless command ran.
+func ShellOn(ctx context.Context, name string, t *module.Target, c *model.Cluster, command []string) (int, error) {
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+
+	err := (&app{}).shellOn(cmd, name, t, c, command)
+
+	var child childExit
+
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &child):
+		return child.code, nil
+	default:
+		return exitCode(err), err
+	}
+}
+
+// SetRemoveConfig has env shell remove its configuration with remove.
+func SetRemoveConfig(remove func(dir string) error) {
+	removeConfig = remove
+}
+
+// SetVersion has virga init take v for its build's version until the test ends.
+func SetVersion(t testing.TB, v string) {
+	old := version
+	t.Cleanup(func() { version = old })
+
+	version = func() string { return v }
 }

@@ -20,13 +20,14 @@ const (
 
 // State is the module's part: each node's answer, the cluster's instances, each pool's status on each member and its driver, the custom volumes of the local pools, the trust store and what the module kept.
 type State struct {
-	Unread        string                     `json:"unread,omitempty"` // why the cluster's lists couldn't be read
+	Unread        string                     `json:"unread,omitempty"`       // why the instances and certificates couldn't be read
+	PoolsUnread   string                     `json:"pools_unread,omitempty"` // why the pools and their drivers couldn't be read
 	Nodes         map[string]Node            `json:"nodes"`
 	Instances     []Instance                 `json:"instances"`
 	Pools         map[string]map[string]Pool `json:"pools"`                    // pool, then member
 	Drivers       map[string]Driver          `json:"drivers"`                  // pool, then its driver
 	Volumes       []Volume                   `json:"volumes"`                  // the custom volumes of the pools that aren't remote, by pool, project and name
-	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes couldn't be listed
+	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes or the projects couldn't be read
 	Certificates  []Certificate              `json:"certificates"`             // by name, then fingerprint
 	Kept          *Kept                      `json:"kept,omitempty"`           // nil when no list is kept
 }
@@ -46,9 +47,10 @@ type StoppedApp struct {
 
 // Node is whether a node answers at its address and says it's clustered.
 type Node struct {
-	Answers   bool   `json:"answers"`   // something accepts a connection at its address
-	Clustered bool   `json:"clustered"` // its own GET /1.0 says so
-	Unread    string `json:"unread,omitempty"`
+	Answers    bool   `json:"answers"`   // something accepts a connection at its address
+	Clustered  bool   `json:"clustered"` // its own GET /1.0 says so
+	Unread     string `json:"unread,omitempty"`
+	Unresolved string `json:"unresolved,omitempty"` // the name in its address when the lookup failed, so nothing was asked there
 }
 
 // Instance is an instance of any project, with the config keys and the devices that decide how it evacuates, stops and starts.
@@ -61,6 +63,7 @@ type Instance struct {
 	Evacuate            string    `json:"evacuate"`              // cluster.evacuate
 	StopPriority        string    `json:"stop_priority"`         // boot.stop.priority
 	AutostartPriority   string    `json:"autostart_priority"`    // boot.autostart.priority
+	Autostart           string    `json:"autostart,omitempty"`   // boot.autostart
 	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
 	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name

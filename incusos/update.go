@@ -24,11 +24,15 @@ const (
 	checkStaged    = " has been updated to version "
 )
 
-// applicationFailures begin the statuses past which CheckApplications goes on to the OS, its own and reloadApplication's, incus-osd's internal/update/update.go at f64ffc4.
-var applicationFailures = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application"}
+// The statuses a check may still be running under, whole or by their beginnings, incus-osd's internal/update/update.go at f64ffc4.
+var (
+	runningStatuses = []string{"Checking for Secure Boot updates", "Secure Boot update check completed", "Checking for application updates", "Application update check completed", "Checking for OS updates"}
+	// The application failures a check goes on past, and the scheduler's skip, which can overwrite a running check's status.
+	runningPrefixes = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application", "Skipping update check outside of maintenance window"}
+)
 
-// stageOnlyHint ends why the provider doesn't tell what it offers.
-const stageOnlyHint = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
+// stageOnlyHint ends why what the provider offers isn't known.
+const stageOnlyHint = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
 
 // pinnedHint ends why a virtual cluster has no target.
 const pinnedHint = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
@@ -58,7 +62,8 @@ var Update = op.New(op.Spec[UpdateArgs]{
 	Description: `Bring every member to the release its provider offers, in two phases, the way Operations
 Center rolls a cluster. The target is the release every member has staged, when one doesn't
 run it yet. Otherwise it is the newest release on the members' channel, read from the index
-of their images provider. A channel no release carries refuses the update.
+of their images provider. A channel no release carries refuses the update. So does a member
+that runs a release newer than the channel's newest, since IncusOS installs no older one.
 
 The stage checks each member that hasn't staged the target, one at a time, with
 POST /1.0/system/update/:check on its IncusOS API, which updates its applications at once
@@ -68,13 +73,15 @@ so the stage ends with a wait until every member is Online again. --stage-only s
 
 The roll then reboots each member that doesn't run the target, one at a time, as
 virga incusos reboot does: the members that don't vote first, then the voters, the database
-leader last, in an order the modules that take part can constrain.
+leader last, in an order the modules that take part can constrain. It ends at a member that
+boots another release than the target.
 
-When what the provider offers isn't known, on a real cluster, with a provider other than
-images or with an index that can't be read, the update is refused unless --stage-only, which
-checks every member and waits for each check to finish. A second virga incusos update then
-rolls the release they staged.`,
+When what the provider offers isn't known, with a provider other than images, with members
+that name no channel or with an index that can't be read or verified, the update is refused
+unless --stage-only, which checks every member and waits for each check to finish. A second
+virga incusos update then rolls the release they staged.`,
 	Examples: []string{"virga incusos update", "virga incusos update --stage-only", "virga incusos update --dry-run", "virga incusos update --detach"},
+	Observe:  observeOffers,
 	Plan:     planUpdate,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
@@ -85,23 +92,31 @@ rolls the release they staged.`,
 	},
 })
 
-// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it.
+// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
-	release, unknown, err := target(c)
+	release, unknown, targetErr := target(c)
+	if unknown && a.StageOnly {
+		targetErr = nil
+	}
+
 	order, orderErr := rollOrder(p, c)
 
 	p.Gate("every member is online, answers on its IncusOS API and is ready", membersReady(p))
 	p.Gate("the members agree on provider and channel", agree)
 	p.Gate("no member is evacuated", noneEvacuated(p))
-	p.Gate("the provider offers a release", offersRelease(release, a))
+	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
 	p.Gate("no node runs "+linstorApplication, noLinstor)
 	p.Gate("no member reboots by itself after an update", noAutoReboot)
 
 	// A target its gate refuses leaves nothing to plan after the gates.
-	stages := err == nil || unknown && a.StageOnly
-	if !stages {
+	if targetErr != nil {
 		return
+	}
+
+	if upToDate(c, release) {
+		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
+		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
 	}
 
 	stage(p, c, a, release)
@@ -127,13 +142,37 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	for _, name := range behind {
 		rebootEntries(p, c, RebootArgs{Member: name})
+		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
 	}
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
 }
 
-// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one an earlier run evacuated.
+// bootedTarget holds when member runs release. It won't recover once member is read running another.
+func bootedTarget(member, release string) model.Check {
+	return func(c *model.Cluster) error {
+		n, err := readOf(c, member)
+		if err != nil {
+			return err
+		}
+
+		if n.Release != release {
+			return model.WontRecover(fmt.Errorf("%s booted %s, not %s. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu", member, n.Release, release))
+		}
+
+		return nil
+	}
+}
+
+// upToDate reports whether every member runs release and has staged no other.
+func upToDate(c *model.Cluster, release string) bool {
+	return eachMember(func(c *model.Cluster, name string) error {
+		return errors.Join(runs(c, name, release), stagedOn(c, name, release))
+	})(c) == nil
+}
+
+// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one whose evacuation an earlier run began.
 func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	var checked bool
 
@@ -163,7 +202,7 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	}
 }
 
-// target is the release the update brings every member to, or err. unknown says err is that the provider doesn't tell, which --stage-only passes.
+// target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
 func target(c *model.Cluster) (release string, unknown bool, err error) {
 	s := From(c)
 
@@ -191,19 +230,43 @@ func target(c *model.Cluster) (release string, unknown bool, err error) {
 	switch {
 	case n.Provider.Name != imagesProvider:
 		why = fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
-	case i < 0 && !s.Virtual:
-		why = fmt.Sprintf("what %s offers isn't read on a real cluster", url)
+	case channel == "":
+		why = "the members name no channel, and IncusOS takes a release of any, so what the provider offers isn't known"
 	case i < 0:
 		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
 	case s.Offers[i].Unread != "":
-		why = fmt.Sprintf("the index at %s couldn't be read: %s", url, s.Offers[i].Unread)
+		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, s.Offers[i].Unread)
 	case s.Offers[i].Release == "":
 		return "", false, errors.New(virtualHint(s, fmt.Sprintf("no release carries the members' channel %s at %s, so the provider offers no update", channel, url)))
 	default:
+		err = noneNewer(c, read, s.Offers[i])
+		if err != nil {
+			return "", false, err
+		}
+
 		return s.Offers[i].Release, false, nil
 	}
 
 	return "", true, errors.New(virtualHint(s, why+stageOnlyHint))
+}
+
+// noneNewer holds when no member of read runs a release newer than o's, since IncusOS installs no older one.
+func noneNewer(c *model.Cluster, read []string, o Offer) error {
+	var newer []string
+
+	for _, name := range read {
+		running := From(c).Nodes[name].Release
+		// Releases are timestamps of one width, so they compare as strings.
+		if running > o.Release {
+			newer = append(newer, fmt.Sprintf("%s (%s)", name, running))
+		}
+	}
+
+	if len(newer) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("the provider offers %s on channel %s, older than what runs on %s, and IncusOS installs no older release, so no update brings every member to it", o.Release, o.Channel, strings.Join(newer, ", "))
 }
 
 // virtualHint is text, ended on a virtual cluster with how one gets a release to update to.
@@ -296,7 +359,7 @@ func checkName(member string) string {
 	return "check " + member
 }
 
-// checkStep checks member for updates, done once it has staged release or begun a check since planned that didn't fail.
+// checkStep checks member for updates, done once it has staged release, or a check since planned is running or, with release unknown, has finished.
 func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	before := lastCheck(planned, member)
 
@@ -316,8 +379,8 @@ func checkStep(planned *model.Cluster, member, release string) plan.Step {
 				return nil
 			case !n.Update.LastCheck.After(before):
 				return fmt.Errorf("%s hasn't begun a check since the plan read it", member)
-			case checkFailed(n.Update.Status):
-				return fmt.Errorf("%s's last check failed: %s", member, n.Update.Status)
+			case ended(n, before) && (release != "" || !finished(n.Update.Status)):
+				return endedOn(member, n)
 			}
 
 			return nil
@@ -325,7 +388,7 @@ func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	}
 }
 
-// hasStaged holds when member has staged release. It won't recover once a check since planned failed, or finished without it.
+// hasStaged holds when member has staged release. It won't recover once a check since planned has ended without it.
 func hasStaged(planned *model.Cluster, member, release string) model.Check {
 	before := lastCheck(planned, member)
 
@@ -336,22 +399,22 @@ func hasStaged(planned *model.Cluster, member, release string) model.Check {
 		}
 
 		staged := Staged(c, member)
-		since := n.Update.LastCheck.After(before)
+		over := ended(n, before)
 
 		switch {
 		case staged == release:
 			return nil
-		case since && checkFailed(n.Update.Status):
-			return model.WontRecover(fmt.Errorf("%s's check failed: %s", member, n.Update.Status))
-		case since && finished(n.Update.Status):
+		case over && finished(n.Update.Status):
 			return model.WontRecover(fmt.Errorf("%s finished its check and staged %s, not %s", member, staged, release))
+		case over:
+			return model.WontRecover(endedOn(member, n))
 		}
 
 		return fmt.Errorf("%s has staged %s, its check says: %s", member, staged, n.Update.Status)
 	}
 }
 
-// checkFinished holds once a check of member since planned has finished. It won't recover once one failed.
+// checkFinished holds once a check of member since planned has finished. It won't recover once one ended any other way.
 func checkFinished(planned *model.Cluster, member string) model.Check {
 	before := lastCheck(planned, member)
 
@@ -361,13 +424,13 @@ func checkFinished(planned *model.Cluster, member string) model.Check {
 			return err
 		}
 
-		since := n.Update.LastCheck.After(before)
+		over := ended(n, before)
 
 		switch {
-		case since && finished(n.Update.Status):
+		case over && finished(n.Update.Status):
 			return nil
-		case since && checkFailed(n.Update.Status):
-			return model.WontRecover(fmt.Errorf("%s's check failed: %s", member, n.Update.Status))
+		case over:
+			return model.WontRecover(endedOn(member, n))
 		}
 
 		return fmt.Errorf("%s has staged %s, its check says: %s", member, Staged(c, member), n.Update.Status)
@@ -379,9 +442,30 @@ func lastCheck(c *model.Cluster, member string) time.Time {
 	return From(c).Nodes[member].Update.LastCheck
 }
 
-// checkFailed reports whether status is that of a check that failed, not of an application's failure CheckApplications goes past.
-func checkFailed(status string) bool {
-	return strings.HasPrefix(status, "Failed to") && !slices.ContainsFunc(applicationFailures, func(prefix string) bool { return strings.HasPrefix(status, prefix) })
+// ended reports whether n began a check after since that is over.
+func ended(n Node, since time.Time) bool {
+	switch {
+	case !n.Update.LastCheck.After(since):
+		return false
+	case n.Update.InProgress != nil:
+		return !*n.Update.InProgress
+	default:
+		return !checkUnderWay(n.Update.Status)
+	}
+}
+
+// checkUnderWay reports whether a check may still be running under status.
+func checkUnderWay(status string) bool {
+	return slices.Contains(runningStatuses, status) || slices.ContainsFunc(runningPrefixes, func(prefix string) bool { return strings.HasPrefix(status, prefix) })
+}
+
+// endedOn says which status member's check ended on.
+func endedOn(member string, n Node) error {
+	if n.Update.Status == "" {
+		return fmt.Errorf("%s's check ended with an empty status", member)
+	}
+
+	return fmt.Errorf("%s's check ended on: %s", member, n.Update.Status)
 }
 
 // finished reports whether status is the last of a check, which staged a release or found none.
@@ -389,7 +473,7 @@ func finished(status string) bool {
 	return status == checkCompleted || strings.Contains(status, checkStaged)
 }
 
-// membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, or Blocked once a stage began.
+// membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, Blocked once a stage began, or under a change an earlier run asked for.
 func membersReady(p *plan.Plan) model.Check {
 	return func(c *model.Cluster) error {
 		staging := stageBegan(p, c)
@@ -401,7 +485,7 @@ func membersReady(p *plan.Plan) model.Check {
 			switch {
 			case err != nil && !p.Began(rebootName(name)):
 				return err
-			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging:
+			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging, underWay(p, name, status):
 				return nil
 			}
 
@@ -433,7 +517,7 @@ func noneEvacuated(p *plan.Plan) model.Check {
 	})
 }
 
-// onlineOrEvacuatedEarlier holds when every member is Online but one an earlier run of p's operation evacuated.
+// onlineOrEvacuatedEarlier holds when every member is Online but one whose evacuation an earlier run of p's operation began.
 func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 	return eachMember(func(c *model.Cluster, name string) error {
 		if evacuatedEarlier(p, c, name) {
@@ -444,9 +528,11 @@ func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 	})
 }
 
-// evacuatedEarlier reports whether member is Evacuated and an earlier run of p's operation began its evacuation.
+// evacuatedEarlier reports whether member is Evacuated, or still Evacuating, and an earlier run of p's operation began its evacuation.
 func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
-	return c.Members[member].Status == model.Evacuated && p.Began(evacuateName(member))
+	status := c.Members[member].Status
+
+	return (status == model.Evacuated || status == model.Evacuating) && p.Began(evacuateName(member))
 }
 
 // noAutoReboot holds when no member read has auto_reboot set, which reboots it unevacuated as soon as a check stages an update.
@@ -464,22 +550,6 @@ func noAutoReboot(c *model.Cluster) error {
 	}
 
 	return fmt.Errorf("IncusOS on %s reboots by itself once it has staged an update, with no evacuation, and Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)", strings.Join(members, ", "))
-}
-
-// offersRelease holds when the plan's model gave release, else when target on the live model does, or doesn't tell under --stage-only.
-func offersRelease(release string, a UpdateArgs) model.Check {
-	return func(c *model.Cluster) error {
-		if release != "" {
-			return nil
-		}
-
-		_, unknown, err := target(c)
-		if unknown && a.StageOnly {
-			return nil
-		}
-
-		return err
-	}
 }
 
 // oneStaged holds when every member was read and they staged one release.

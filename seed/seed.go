@@ -1,7 +1,8 @@
-// Package seed writes a virtual node's IncusOS seeds and the image that carries them.
+// Package seed writes a node's IncusOS seeds, and puts them into the image that carries them.
 package seed
 
 import (
+	"cmp"
 	"net/netip"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
@@ -57,18 +58,13 @@ func Files(n Node) (map[string][]byte, error) {
 		return nil, err
 	}
 
-	applications := &osseed.Applications{Version: seedVersion}
-	for _, name := range n.Applications {
-		applications.Applications = append(applications.Applications, osseed.Application{Name: name})
-	}
-
-	seeds := map[string]any{
+	return marshal(map[string]any{
 		"install": &osseed.Install{
 			Version: seedVersion,
 			Target:  &osseed.InstallTarget{ID: rootDiskID},
 		},
 		"network": network(n),
-		"incus":   incus(n),
+		"incus":   incus(n.ClientCertificate),
 		"update":  update,
 		"provider": &osseed.Provider{
 			Version: seedVersion,
@@ -77,9 +73,12 @@ func Files(n Node) (map[string][]byte, error) {
 				Config: map[string]string{"server_url": n.MirrorURL},
 			},
 		},
-		"applications": applications,
-	}
+		"applications": applications(n.Applications),
+	})
+}
 
+// marshal is the seeds, by name, as seed files, file name to YAML.
+func marshal(seeds map[string]any) (map[string][]byte, error) {
 	files := map[string][]byte{}
 
 	for name, s := range seeds {
@@ -99,13 +98,8 @@ func network(n Node) *osseed.Network {
 
 	return &osseed.Network{
 		Version: seedVersion,
-		SystemNetworkConfig: osapi.SystemNetworkConfig{
-			DNS: &osapi.SystemNetworkDNS{
-				Domain:      n.Domain,
-				Hostname:    n.Name,
-				Nameservers: []string{gateway},
-			},
-			Time: &osapi.SystemNetworkTime{Timezone: n.Timezone},
+		SystemNetworkConfig: identified(osapi.SystemNetworkConfig{
+			DNS: &osapi.SystemNetworkDNS{Nameservers: []string{gateway}},
 			Interfaces: []osapi.SystemNetworkInterface{{
 				Name:      "uplink",
 				Hwaddr:    n.MAC,
@@ -117,17 +111,50 @@ func network(n Node) *osseed.Network {
 					osapi.SystemNetworkInterfaceRoleInstances,
 				},
 			}},
-		},
+		}, n.Name, n.Domain, n.Timezone),
 	}
 }
 
-func incus(n Node) *osseed.Incus {
+// identified is config with the hostname, the domain and the timezone it leaves empty filled in.
+func identified(config osapi.SystemNetworkConfig, hostname, domain, timezone string) osapi.SystemNetworkConfig {
+	var (
+		dns   osapi.SystemNetworkDNS
+		clock osapi.SystemNetworkTime
+	)
+
+	if config.DNS != nil {
+		dns = *config.DNS
+	}
+
+	if config.Time != nil {
+		clock = *config.Time
+	}
+
+	dns.Hostname = cmp.Or(dns.Hostname, hostname)
+	dns.Domain = cmp.Or(dns.Domain, domain)
+	clock.Timezone = cmp.Or(clock.Timezone, timezone)
+
+	config.DNS, config.Time = &dns, &clock
+
+	return config
+}
+
+func applications(names []string) *osseed.Applications {
+	s := &osseed.Applications{Version: seedVersion}
+	for _, name := range names {
+		s.Applications = append(s.Applications, osseed.Application{Name: name})
+	}
+
+	return s
+}
+
+func incus(clientCertificate string) *osseed.Incus {
 	preseed := &incusapi.InitPreseed{}
 	preseed.Certificates = []incusapi.CertificatesPost{{
 		CertificatePut: incusapi.CertificatePut{
 			Name:        "virga",
 			Type:        "client",
-			Certificate: n.ClientCertificate,
+			Certificate: clientCertificate,
 		},
 	}}
 
