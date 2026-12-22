@@ -318,8 +318,8 @@ Exit codes:
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed: a usage error, an id no record has, an operation
      that is done or abandoned, one a process is still running, one of another
-     cluster, one of an operation or module this binary lacks, or whose recorded
-     model lacks one of this binary's modules`,
+     cluster, one of an operation or module this binary lacks, or one whose
+     recorded model lacks one of this binary's modules`,
 		Example: `  virga operation resume ` + exampleID + `
   virga operation resume ` + exampleID + ` --dry-run
   virga operation resume ` + exampleID + ` --yes --format json`,

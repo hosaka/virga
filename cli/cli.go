@@ -303,12 +303,7 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 		return nil, nil, nil, err
 	}
 
-	conf.PromptPassword = a.password
-	if a.detaches {
-		conf.PromptPassword = func(file string) (string, error) {
-			return "", fmt.Errorf("a detached run can't ask for the password of %s. Run it without --detach", file)
-		}
-	}
+	conf.PromptPassword = a.askPassword
 
 	target, err := runtime.ForRemote(conf, remote)
 	if err != nil {
@@ -321,6 +316,18 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 	}
 
 	return r, target, nil, nil
+}
+
+// askPassword asks for the password of a client key's file, and is an error that says how to get asked when there's no terminal to ask at.
+func (a *app) askPassword(file string) (string, error) {
+	switch {
+	case a.detaches:
+		return "", fmt.Errorf("a detached run can't ask for the password of %s. Run it without --detach", file)
+	case a.password == nil:
+		return "", fmt.Errorf("stdin isn't a terminal to ask for the password of %s at. Run it at one", file)
+	default:
+		return a.password(file)
+	}
 }
 
 // startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.

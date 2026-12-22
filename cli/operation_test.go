@@ -529,7 +529,7 @@ func TestDetachRefusedInTheForeground(t *testing.T) {
 	}
 }
 
-func TestDetachRefusesAKeyWithAPassword(t *testing.T) {
+func TestAKeyWithAPasswordNeedsATerminal(t *testing.T) {
 	lab(t)
 	t.Cleanup(cli.WaitForChildren)
 
@@ -572,6 +572,14 @@ func TestDetachRefusesAKeyWithAPassword(t *testing.T) {
 	code, stdout, stderr := runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
 	if code != 0 || !slices.Equal(asked, []string{file}) {
 		t.Fatalf("ops mark a --dry-run = %d, %q, %q, asked %q, want 0 and the password of %s asked once", code, stdout, stderr, asked, file)
+	}
+
+	c.Password = nil
+	want = "stdin isn't a terminal to ask for the password of " + file + " at. Run it at one"
+
+	code, _, stderr = runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, want) {
+		t.Fatalf("ops mark a --dry-run without a terminal = %d, %q, want 2 with %q", code, stderr, want)
 	}
 }
 
