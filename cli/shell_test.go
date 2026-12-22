@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -105,12 +106,18 @@ func TestShellInterruptedWhileItsConfigurationIsWritten(t *testing.T) {
 	child := process(t, []string{shellEnv + "=" + node.Addr(), "TMPDIR=" + tmp}, testBinary(t), "touch", marker)
 	running := make(chan struct{})
 
+	var stderr bytes.Buffer
+
+	child.Stderr = &stderr
+
 	node.HandleFunc("/1.0", func(r *http.Request) (int, any) {
 		<-running
 
+		// SIGQUIT crashes a shell that doesn't hold it. SIGINT cancels its context either way.
+		_ = child.Process.Signal(syscall.SIGQUIT)
 		_ = child.Process.Signal(os.Interrupt)
 
-		// The client gives the request up once the signal is there.
+		// The client gives the request up once SIGINT is there.
 		select {
 		case <-r.Context().Done():
 		case <-time.After(10 * time.Second):
@@ -129,9 +136,12 @@ func TestShellInterruptedWhileItsConfigurationIsWritten(t *testing.T) {
 	// Its state says how it ended.
 	_ = child.Wait()
 
+	// A crash exits with 2 as well, so what it prints has to say it was refused.
+	refused := child.ProcessState.ExitCode() == 2 && strings.Contains(stderr.String(), "interrupted before the shell started")
+
 	_, err = os.Stat(marker)
-	if child.ProcessState.ExitCode() != 2 || !os.IsNotExist(err) || len(configurations(t, tmp)) != 0 {
-		t.Fatalf("the interrupted shell ended with %v, the marker's error is %v and %v are left, want exit code 2, no marker and nothing left", child.ProcessState, err, configurations(t, tmp))
+	if !refused || !os.IsNotExist(err) || len(configurations(t, tmp)) != 0 {
+		t.Fatalf("the interrupted shell ended with %v, the marker's error is %v, %v are left and it printed\n%s\nwant exit code 2, no marker, nothing left and that it was interrupted before the shell started", child.ProcessState, err, configurations(t, tmp), stderr.String())
 	}
 }
 
