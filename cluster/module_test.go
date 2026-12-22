@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -561,6 +562,42 @@ func TestInstancesAreReadWhenThePoolsAreNot(t *testing.T) {
 
 	if !strings.Contains(s.PoolsUnread, "boom") || len(s.Pools) != 0 || len(s.Drivers) != 0 {
 		t.Fatalf("the pools are %+v, unread %q, want none, unread with boom", s.Pools, s.PoolsUnread)
+	}
+
+	if !strings.Contains(s.VolumesUnread, "the pools weren't read") || !strings.Contains(s.VolumesUnread, "boom") {
+		t.Fatalf("the volumes are unread %q, want that the pools weren't read, with boom", s.VolumesUnread)
+	}
+}
+
+func TestInstancesAreReadWhenTheDriversAreNot(t *testing.T) {
+	nodes := threeMembers(t)
+
+	// node-1 is the remote's entry and no member, so the requests it sees come one after the other.
+	entry := nodes[0]
+	entry.Handle("/1.0/cluster/members", []api.ClusterMember{member("node-2", nodes[1], "Online", ""), member("node-3", nodes[2], "Online", "")})
+
+	target := envTarget(t, nodes)
+	target.Virtual, target.Addresses, target.Entries = false, nil, []string{entry.URL()}
+
+	var asked atomic.Int32
+
+	// The core and then the pools' read connect with one GET /1.0 each, and the third asks for the drivers.
+	entry.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		if asked.Add(1) == 3 {
+			return http.StatusInternalServerError, "boom"
+		}
+
+		return http.StatusOK, server("node-1", true)
+	})
+
+	s := cluster.From(observe(t, target))
+
+	if s.Unread != "" || len(s.Instances) != 1 || len(s.Certificates) != 4 {
+		t.Fatalf("the part is %+v, want the instances and certificates read", s)
+	}
+
+	if !strings.Contains(s.PoolsUnread, "the storage drivers: ") || !strings.Contains(s.PoolsUnread, "boom") || len(s.Pools) != 0 || len(s.Drivers) != 0 {
+		t.Fatalf("the pools are %+v, unread %q, want none, unread with the storage drivers' boom", s.Pools, s.PoolsUnread)
 	}
 
 	if !strings.Contains(s.VolumesUnread, "the pools weren't read") || !strings.Contains(s.VolumesUnread, "boom") {
