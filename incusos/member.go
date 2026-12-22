@@ -2,6 +2,8 @@ package incusos
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -9,48 +11,138 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 )
 
-// memberRetry is how long memberState waits before it asks again, while the cluster can't reach the member. Tests shorten it.
+// memberRetry is how long a change of a member's state waits before it asks the cluster again. Tests shorten it.
 var memberRetry = 5 * time.Second
 
-// memberState asks the cluster's API to evacuate or restore member, action evacuate or restore, and waits for its operation, all within rebootDeadline.
-// It asks again while Incus answers 503: a member that just booted is offline to the others until a heartbeat reaches it, which its status hides while it is Evacuated.
-func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member, action string) error {
+// evacuate evacuates member through the cluster's API. An evacuation under way already is waited for instead, until no read has answered for rebootDeadline, and nothing is asked.
+func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member string) error {
+	status, err := memberStatus(ctx, a, c, member)
+	if err != nil || status != model.Evacuating {
+		return memberState(ctx, a, c, member, "evacuate", "the evacuation of "+member)
+	}
+
+	a.Say(member + " is evacuating already, waiting for it")
+
+	read := time.Now()
+
+	for status == model.Evacuating {
+		if !paused(ctx) {
+			return ctx.Err()
+		}
+
+		latest, err := memberStatus(ctx, a, c, member)
+
+		switch {
+		case err == nil:
+			status, read = latest, time.Now()
+		case time.Since(read) > rebootDeadline:
+			return err
+		}
+	}
+
+	if status != model.Evacuated {
+		return plan.Final(fmt.Errorf("the evacuation that was under way ended with the member %s", status))
+	}
+
+	return nil
+}
+
+// memberStatus is member's status as the cluster's API gives it within RequestTimeout.
+func memberStatus(ctx context.Context, a *plan.Action, c *model.Cluster, member string) (model.MemberStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	srv, err := a.Target.Cluster(ctx, c)
+	if err != nil {
+		return "", err
+	}
+
+	m, _, err := srv.GetClusterMember(member)
+	if err != nil {
+		return "", err
+	}
+
+	return model.MemberStatus(m.Status), nil
+}
+
+// memberState asks the cluster's API for action on member, evacuate or restore, and waits for its operation, what, for as long as it runs.
+func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member, action, what string) error {
 	srv, err := a.Target.Cluster(ctx, c)
 	if err != nil {
 		return err
 	}
 
+	o, err := asked(ctx, srv, member, action)
+	if err != nil {
+		return answered(err)
+	}
+
+	return waited(ctx, a, o, what)
+}
+
+// asked is the operation of action on member. It asks again within rebootDeadline while Incus answers 503: a member that just booted is offline to the others until a heartbeat reaches it, which its status hides while it is Evacuated.
+func asked(ctx context.Context, srv incus.InstanceServer, member, action string) (incus.Operation, error) {
 	ctx, cancel := context.WithTimeout(ctx, rebootDeadline)
 	defer cancel()
 
 	for {
 		o, err := srv.UpdateClusterMemberState(member, api.ClusterMemberStatePost{Action: action})
-
-		switch {
-		case err == nil:
-			return answered(o, o.WaitContext(ctx))
-		case !api.StatusErrorCheck(err, http.StatusServiceUnavailable):
-			return answered(nil, err)
-		}
-
-		select {
-		case <-ctx.Done():
-			return answered(nil, err)
-		case <-time.After(memberRetry):
+		if !api.StatusErrorCheck(err, http.StatusServiceUnavailable) || !paused(ctx) {
+			return o, err
 		}
 	}
 }
 
-// answered marks err final when Incus answered it, with an error status or as an operation o that ended in failure. Any other error got no answer.
-func answered(o incus.Operation, err error) error {
-	if err == nil {
+// waited waits for the operation o, what, for as long as it runs, and says so after each rebootDeadline. A wait that breaks off before goes on when Incus still answers for o.
+func waited(ctx context.Context, a *plan.Action, o incus.Operation, what string) error {
+	for {
+		slice, cancel := context.WithTimeout(ctx, rebootDeadline)
+		err := o.WaitContext(slice)
+		over := slice.Err() != nil
+
+		cancel()
+
+		switch {
+		case o.Get().StatusCode.IsFinal():
+			return failure(o)
+		case ctx.Err() != nil, api.StatusErrorCheck(err):
+			return answered(err)
+		case !over && (!paused(ctx) || o.Refresh() != nil):
+			return err
+		}
+
+		if o.Get().StatusCode == api.Running {
+			a.Say(what + " still runs")
+		}
+	}
+}
+
+// paused waits memberRetry, and is false when ctx ended first.
+func paused(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(memberRetry):
+		return true
+	}
+}
+
+// failure is why o, which has ended, failed, marked final. nil when it didn't.
+func failure(o incus.Operation) error {
+	if o.Get().Err == "" {
 		return nil
 	}
 
-	if api.StatusErrorCheck(err) || (o != nil && o.Get().StatusCode.IsFinal()) {
+	return plan.Final(errors.New(o.Get().Err))
+}
+
+// answered marks err final when Incus answered it with an error status. Any other error got no answer.
+func answered(err error) error {
+	if api.StatusErrorCheck(err) {
 		return plan.Final(err)
 	}
 

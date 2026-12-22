@@ -2,6 +2,7 @@ package incusos_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -419,6 +420,13 @@ func TestResumeOfTheRoll(t *testing.T) {
 			ran:     slices.Concat([]string{"restore node-2"}, roll("node-3", "node-1")),
 		},
 		{
+			name:    "an update whose first member is still Evacuating",
+			planned: updatable(t),
+			live:    withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuating),
+			began:   slices.Concat(checks, []string{"evacuate node-2"}),
+			ran:     roll("node-2", "node-3", "node-1"),
+		},
+		{
 			name:    "a staged update whose second member was left Evacuated",
 			planned: stagedOnAll(updatable(t), "B"),
 			live:    withStatus(rebootedOnto(stagedOnAll(updatable(t), "B"), "B", "node-2", "node-3"), "node-3", model.Evacuated),
@@ -519,6 +527,13 @@ func TestUpdateGates(t *testing.T) {
 	requireHolds(t, "with node-2 Evacuated, the first gate", gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), first)(evacuated))
 	requireFails(t, gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, nil), "no member is evacuated")(evacuated), "virga incusos reboot node-2")
 	requireHolds(t, "with node-2's evacuation begun, no member is evacuated", gateOf(t, updatePlan(evacuated, incusos.UpdateArgs{}, []string{"evacuate node-2"}), "no member is evacuated")(evacuated))
+
+	// What an earlier run began may still be under way.
+	for status, step := range map[model.MemberStatus]string{model.Evacuating: "evacuate node-2", model.Restoring: "reboot node-2"} {
+		busy := withStatus(updatable(t), "node-2", status)
+		requireFails(t, gateOf(t, updatePlan(busy, incusos.UpdateArgs{}, nil), first)(busy), fmt.Sprintf("node-2 is %s", status))
+		requireGatesHold(t, updatePlan(busy, incusos.UpdateArgs{}, []string{step}), busy)
+	}
 
 	unknown := updatable(t)
 	withNode(unknown, "node-1", func(n *incusos.Node) { n.Provider.Name = "operations-center" })

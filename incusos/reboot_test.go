@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,7 +98,7 @@ func TestRebootPlan(t *testing.T) {
 	c := recorded(t, "clustered.json")
 	p := rebootPlan(c, "node-2")
 
-	requireNames(t, "gates", checkNames(p.Gates()), []string{"node-2 is a member and answers", "every member but node-2 is online", "no node runs incus-linstor", "the instances on node-2 were read"})
+	requireNames(t, "gates", checkNames(p.Gates()), []string{"node-2 is a member and answers", "node-2 is online or evacuated", "every member but node-2 is online", "no node runs incus-linstor", "the instances on node-2 were read"})
 	requireNames(t, "entries", entryKinds(p), []string{
 		"wait every member but node-2 is online",
 		"step evacuate node-2",
@@ -156,6 +157,29 @@ func TestRebootGates(t *testing.T) {
 		t.Fatalf("with node-2 unread once its reboot began, the gate: %v, want it to hold", err)
 	}
 
+	for _, tc := range []struct {
+		status model.MemberStatus
+		began  []string
+		holds  bool
+	}{
+		{model.Offline, nil, false},
+		{model.Offline, []string{"evacuate node-2"}, false},
+		{model.Offline, []string{"evacuate node-2", "reboot node-2"}, true},
+		{model.Evacuating, nil, false},
+		{model.Evacuating, []string{"evacuate node-2"}, true},
+		{model.Restoring, nil, false},
+		{model.Restoring, []string{"evacuate node-2", "reboot node-2"}, true},
+	} {
+		live := withStatus(recorded(t, "clustered.json"), "node-2", tc.status)
+		err := gateOf(t, rebootPlan(c, "node-2", tc.began...), "node-2 is online or evacuated")(live)
+
+		if tc.holds {
+			requireHolds(t, fmt.Sprintf("with node-2 %s once an earlier run began %q, its status's gate", tc.status, tc.began), err)
+		} else {
+			requireFails(t, err, fmt.Sprintf("node-2 is %s", tc.status))
+		}
+	}
+
 	linstor := recorded(t, "clustered.json")
 	for _, node := range []string{"node-1", "node-3"} {
 		withNode(linstor, node, func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} })
@@ -193,6 +217,31 @@ func TestRebooted(t *testing.T) {
 		n.Booted, n.Unread = booted.Add(2*time.Minute), "connection refused"
 	})
 	requireFails(t, done(unread), "node-2")
+}
+
+func TestRebootedWithAClockThatSteps(t *testing.T) {
+	cases := []struct {
+		planned, live string
+		booted        time.Time
+		done          bool
+	}{
+		{"aaaa", "aaaa", booted.Add(time.Hour), false},
+		{"aaaa", "bbbb", booted.Add(-time.Hour), true},
+		{"", "bbbb", booted.Add(time.Hour), true},
+		{"", "bbbb", booted.Add(-time.Hour), false},
+		{"aaaa", "", booted.Add(time.Hour), true},
+		{"aaaa", "", booted.Add(-time.Hour), false},
+	}
+
+	for _, tc := range cases {
+		planned := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootID = booted, tc.planned })
+		live := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootSpread, n.BootID = tc.booted, 1, tc.live })
+
+		err := stepOf(t, rebootPlan(planned, "node-2"), "reboot node-2").Done(live)
+		if (err == nil) != tc.done {
+			t.Fatalf("with node-2 in boot %q since %s, planned in boot %q since %s, the step's Done = %v, want it done %t", tc.live, tc.booted, tc.planned, booted, err, tc.done)
+		}
+	}
 }
 
 func TestRebootOfAnEvacuatedMember(t *testing.T) {
@@ -240,7 +289,10 @@ func memberStates(t *testing.T, nodes []*fake.Node) []string {
 	return actions
 }
 
-func TestRebootSteps(t *testing.T) {
+// rebootable is the recorded cluster with fakes for its members, each of which changes node-2's state at once.
+func rebootable(t *testing.T) ([]*fake.Node, *model.Cluster) {
+	t.Helper()
+
 	nodes := fake.NewCluster(t, 3)
 	c := recorded(t, "clustered.json")
 
@@ -251,10 +303,16 @@ func TestRebootSteps(t *testing.T) {
 		n.Operation("/1.0/cluster/members/node-2/state", nil)
 	}
 
+	return nodes, c
+}
+
+func TestRebootSteps(t *testing.T) {
+	nodes, c := rebootable(t)
+
 	answerRoot(nodes[1])
 	nodes[1].HandleFunc("/os/1.0/system/:reboot", func(*http.Request) (int, any) { return http.StatusOK, nil })
 
-	a, _ := action(newTarget(t, true))
+	a, did := action(newTarget(t, true))
 	p := rebootPlan(c, "node-2")
 
 	for _, step := range []string{"evacuate node-2", "reboot node-2", "restore node-2"} {
@@ -285,21 +343,20 @@ func TestRebootSteps(t *testing.T) {
 	for _, n := range nodes {
 		n.Operation("/1.0/cluster/members/node-2/state", nil)
 		n.HandleFunc("/1.0/operations/state/wait", func(r *http.Request) (int, any) {
+			n.Operation("/1.0/cluster/members/node-2/state", nil) // the next wait finds it ended
 			<-r.Context().Done()
 
 			return http.StatusOK, nil
 		})
 	}
 
-	// Bounded, so a wait that outlasts the deadline fails the test rather than hanging it.
+	// Bounded, so a wait that never ends fails the test rather than hanging it.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	start := time.Now()
-
 	err = stepOf(t, p, "restore node-2").Do(ctx, a)
-	if err == nil || plan.IsFinal(err) || time.Since(start) > 5*time.Second {
-		t.Fatalf("a restore whose operation doesn't end = %v after %s, want an error that isn't final within the deadline", err, time.Since(start))
+	if err != nil || !did.saidContains("the restore of node-2 still runs") {
+		t.Fatalf("a restore whose operation outlasts the deadline = %v, and it said %q, want it waited for and said to run", err, did.said)
 	}
 
 	// A member that just booted is offline to the others until a heartbeat reaches it, and Incus answers 503.
@@ -316,6 +373,111 @@ func TestRebootSteps(t *testing.T) {
 	err = stepOf(t, p, "restore node-2").Do(t.Context(), a)
 	if err != nil {
 		t.Fatalf("a restore Incus answers 503 first = %v, want it asked again and done", err)
+	}
+}
+
+func TestEvacuationOutlastsTheDeadline(t *testing.T) {
+	incusos.ShortenReboot(t, 200*time.Millisecond)
+	incusos.ShortenMemberRetry(t, 20*time.Millisecond)
+
+	nodes, c := rebootable(t)
+	ends := time.Now().Add(700 * time.Millisecond)
+
+	// Incus answers a wait that is over before its operation with the operation as it is.
+	state := func(*http.Request) (int, any) {
+		if time.Now().Before(ends) {
+			return http.StatusOK, api.Operation{ID: "state", Status: api.Running.String(), StatusCode: api.Running}
+		}
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
+	}
+
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/operations/state", state)
+		n.HandleFunc("/1.0/operations/state/wait", state)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	a, did := action(newTarget(t, true))
+
+	err := stepOf(t, rebootPlan(c, "node-2"), "evacuate node-2").Do(ctx, a)
+	if err != nil || time.Now().Before(ends) || !did.saidContains("the evacuation of node-2 still runs") {
+		t.Fatalf("an evacuation that outlasts the deadline = %v, and it said %q, want it waited for and said to run", err, did.said)
+	}
+
+	// Without an answer the evacuation may still run, which Done tells.
+	stops := func(*http.Request) (int, any) {
+		go nodes[0].Stop()
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Running.String(), StatusCode: api.Running}
+	}
+
+	nodes[0].HandleFunc("/1.0/operations/state", stops)
+	nodes[0].HandleFunc("/1.0/operations/state/wait", stops)
+
+	err = stepOf(t, rebootPlan(c, "node-2"), "evacuate node-2").Do(ctx, a)
+	if err == nil || plan.IsFinal(err) || ctx.Err() != nil {
+		t.Fatalf("an evacuation whose Incus goes away = %v, want an error that isn't final", err)
+	}
+}
+
+func TestEvacuateWaitsForAnEvacuationUnderWay(t *testing.T) {
+	const unread = "" // answered 500
+
+	incusos.ShortenReboot(t, 200*time.Millisecond)
+	incusos.ShortenMemberRetry(t, time.Millisecond)
+
+	cases := []struct {
+		name     string
+		statuses []model.MemberStatus // of node-2 at each read, the last at every read after
+		ok       bool
+		final    bool
+		says     string
+	}{
+		{name: "it ends", statuses: []model.MemberStatus{model.Evacuating, model.Evacuating, model.Evacuated}, ok: true},
+		{name: "a read fails", statuses: []model.MemberStatus{model.Evacuating, unread, model.Evacuated}, ok: true},
+		{name: "it fails", statuses: []model.MemberStatus{model.Evacuating, model.Online}, final: true, says: "the evacuation that was under way ended with the member Online"},
+		{name: "every read fails", statuses: []model.MemberStatus{model.Evacuating, unread}, says: "no status"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, c := rebootable(t)
+
+			var reads atomic.Int32
+
+			// The cluster's API is node-1's, the first member online.
+			nodes[0].HandleFunc("/1.0/cluster/members/node-2", func(*http.Request) (int, any) {
+				status := tc.statuses[min(int(reads.Add(1)), len(tc.statuses))-1]
+				if status == unread {
+					return http.StatusInternalServerError, "no status"
+				}
+
+				return http.StatusOK, api.ClusterMember{ServerName: "node-2", Status: string(status)}
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			a, did := action(newTarget(t, true))
+
+			err := stepOf(t, rebootPlan(c, "node-2"), "evacuate node-2").Do(ctx, a)
+			if tc.ok {
+				requireHolds(t, "the step", err)
+			} else {
+				requireFails(t, err, tc.says)
+			}
+
+			if plan.IsFinal(err) != tc.final {
+				t.Fatalf("the step's error %v is final %t, want %t", err, plan.IsFinal(err), tc.final)
+			}
+
+			if !slices.Equal(did.said, []string{"node-2 is evacuating already, waiting for it"}) || len(memberStates(t, nodes)) > 0 {
+				t.Fatalf("the step said %q and asked for %q, want it to say that it waits and to ask for nothing", did.said, memberStates(t, nodes))
+			}
+		})
 	}
 }
 

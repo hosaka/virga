@@ -281,6 +281,35 @@ func TestObserveBooted(t *testing.T) {
 	if n.BootSpread < 2 || n.BootSpread > 5 {
 		t.Fatalf("node-1's boot spreads over %ds, want its round trip up to the second and a second, 2s or a few more", n.BootSpread)
 	}
+
+	shorten(t, time.Second, time.Second)
+
+	for what, tc := range map[string]struct {
+		journal func(r *http.Request) (int, any)
+		id      string
+	}{
+		"gives an entry": {func(r *http.Request) (int, any) {
+			if r.URL.RawQuery != "boot=0&entries=1" {
+				return http.StatusBadRequest, r.URL.RawQuery
+			}
+
+			return http.StatusOK, []map[string]any{{"_BOOT_ID": "aaaa", "MESSAGE": "started", "_PID": nil}}
+		}, "aaaa"},
+		"has no entry":  {func(*http.Request) (int, any) { return http.StatusOK, []map[string]any{} }, ""},
+		"can't be read": {func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" }, ""},
+		"never answers": {func(r *http.Request) (int, any) {
+			<-r.Context().Done()
+
+			return http.StatusOK, nil
+		}, ""},
+	} {
+		node.HandleFunc("/os/1.0/debug/log", tc.journal)
+
+		n := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"]
+		if n.BootID != tc.id || n.Unread != "" || n.Route != incusos.RouteDirect || n.Release != release || len(n.Fallback.Trusted) != 1 {
+			t.Fatalf("with a journal that %s node-1 is %+v, want it read with the boot id %q", what, n, tc.id)
+		}
+	}
 }
 
 func TestObserveKeeps(t *testing.T) {

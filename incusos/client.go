@@ -260,6 +260,26 @@ func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]strin
 	return messages, nil
 }
 
+// BootID is the kernel's id of the node's current boot, which its journal gives each entry.
+func (c *Client) BootID(ctx context.Context) (string, error) {
+	const path = "/1.0/debug/log?boot=0&entries=1"
+
+	var journal []struct {
+		BootID string `json:"_BOOT_ID"`
+	}
+
+	err := c.Get(ctx, path, &journal)
+	if err != nil {
+		return "", err
+	}
+
+	if len(journal) == 0 || journal[0].BootID == "" {
+		return "", fmt.Errorf("GET %s: no entry with a boot id", path)
+	}
+
+	return journal[0].BootID, nil
+}
+
 // join is errors.Join on one line: the errors that aren't nil joined by ", ", nil when every one is.
 func join(errs ...error) error {
 	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })

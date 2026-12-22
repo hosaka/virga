@@ -133,7 +133,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Post("every member is online", allOnline)
 }
 
-// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one an earlier run evacuated.
+// stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one whose evacuation an earlier run began.
 func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	var checked bool
 
@@ -389,7 +389,7 @@ func finished(status string) bool {
 	return status == checkCompleted || strings.Contains(status, checkStaged)
 }
 
-// membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, or Blocked once a stage began.
+// membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, Blocked once a stage began, or under a change an earlier run asked for.
 func membersReady(p *plan.Plan) model.Check {
 	return func(c *model.Cluster) error {
 		staging := stageBegan(p, c)
@@ -401,7 +401,7 @@ func membersReady(p *plan.Plan) model.Check {
 			switch {
 			case err != nil && !p.Began(rebootName(name)):
 				return err
-			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging:
+			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging, underWay(p, name, status):
 				return nil
 			}
 
@@ -433,7 +433,7 @@ func noneEvacuated(p *plan.Plan) model.Check {
 	})
 }
 
-// onlineOrEvacuatedEarlier holds when every member is Online but one an earlier run of p's operation evacuated.
+// onlineOrEvacuatedEarlier holds when every member is Online but one whose evacuation an earlier run of p's operation began.
 func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 	return eachMember(func(c *model.Cluster, name string) error {
 		if evacuatedEarlier(p, c, name) {
@@ -444,9 +444,11 @@ func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 	})
 }
 
-// evacuatedEarlier reports whether member is Evacuated and an earlier run of p's operation began its evacuation.
+// evacuatedEarlier reports whether member is Evacuated, or still Evacuating, and an earlier run of p's operation began its evacuation.
 func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
-	return c.Members[member].Status == model.Evacuated && p.Began(evacuateName(member))
+	status := c.Members[member].Status
+
+	return (status == model.Evacuated || status == model.Evacuating) && p.Began(evacuateName(member))
 }
 
 // noAutoReboot holds when no member read has auto_reboot set, which reboots it unevacuated as soon as a check stages an update.

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// ShortenReboot sets how long each of the reboot's steps and waits may take, for the test.
+// ShortenReboot sets rebootDeadline for the test.
 func ShortenReboot(t *testing.T, deadline time.Duration) {
 	t.Helper()
 
@@ -20,7 +20,7 @@ func ShortenReboot(t *testing.T, deadline time.Duration) {
 // Target is target, the release the update brings every member to.
 var Target = target
 
-// ShortenMemberRetry sets how long a change of a member's state waits before it asks again, for the test.
+// ShortenMemberRetry sets how long a change of a member's state waits before it asks the cluster again, for the test.
 func ShortenMemberRetry(t *testing.T, retry time.Duration) {
 	t.Helper()
 

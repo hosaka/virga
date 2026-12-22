@@ -405,7 +405,7 @@ type root struct {
 	} `json:"environment"`
 }
 
-// readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason.
+// readNode reads every endpoint of the node's state, stopping at the first that fails. An application that fails is kept with the reason, and a boot id that does is left empty.
 func readNode(ctx context.Context, client *Client) (Node, error) {
 	var r root
 
@@ -454,6 +454,14 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		return Node{}, err
 	}
 
+	applications := readApplications(ctx, client, apps)
+
+	// Read last, so a journal that never answers takes no other read's time.
+	bootID, err := client.BootID(ctx)
+	if err != nil {
+		bootID = ""
+	}
+
 	return Node{
 		Release:     r.Environment.OSVersion,
 		NextRelease: r.Environment.OSVersionNext,
@@ -461,6 +469,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 		Uptime:      r.Environment.Uptime,
 		Booted:      booted,
 		BootSpread:  spread,
+		BootID:      bootID,
 		Update: Updates{
 			AutoReboot:     update.Config.AutoReboot,
 			Channel:        update.Config.Channel,
@@ -470,7 +479,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 			NeedsReboot:    update.State.NeedsReboot,
 		},
 		Provider:     Provider{Name: provider.Config.Name, Config: withoutSecrets(provider.Config.Config)},
-		Applications: readApplications(ctx, client, apps),
+		Applications: applications,
 		Drives:       drives(storage.State.Drives),
 		Pools:        pools(storage.Config.Pools),
 		Security: Security{

@@ -76,7 +76,7 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 }
 
 // maintenance are the statuses Incus gives a member under maintenance before it looks at the heartbeat, so a member that dies in one keeps it.
-var maintenance = []model.MemberStatus{Evacuated, "Evacuating", "Restoring"}
+var maintenance = []model.MemberStatus{Evacuated, model.Evacuating, model.Restoring}
 
 // isLost holds when member is a member of planned, and is either gone from the cluster, as a resume finds it, or Offline or under maintenance with nothing answering for it, at its address or on its IncusOS API by any route.
 func isLost(planned *model.Cluster, member string) model.Check {
