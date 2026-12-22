@@ -51,6 +51,7 @@ type Options struct {
 	Target   *module.Target // nil until SetTarget gives the run one
 	Modules  []module.Module
 	Machine  func(node string) Machine // nil for a real cluster
+	Dir      string                    // where a command's relative path is from, "" for the working directory
 }
 
 // Run is one invocation's work, its events printed and everything it did in its log.
@@ -66,6 +67,8 @@ type Run struct {
 	cluster string // the identity of the run's first whole observation, which Keep saves under
 	records *Records
 	named   bool // a record has the run's id, so the record of a later operation needs its own
+
+	commandDir string // Options.Dir
 
 	mu  sync.Mutex
 	log *os.File
@@ -133,6 +136,8 @@ func Start(o Options) (*Run, error) {
 		modules: modules,
 		records: OpenRecords(o.StateDir),
 		log:     log,
+
+		commandDir: o.Dir,
 	}
 
 	if o.Target != nil {

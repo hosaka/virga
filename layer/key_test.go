@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -272,10 +273,14 @@ func TestKeyTakesACommand(t *testing.T) {
 		return layer.New("removed", layer.Installed, remove.With(args{})), modules
 	}
 
+	// The command's path is absolute, so Dir changes nothing.
+	d := data()
+	d.Dir = t.TempDir()
+
 	write("#!/bin/sh\nexit 0\n")
 
 	l, modules := removed(script)
-	before := wanted(t, l, data(), modules, fakeCoder{})[2]
+	before := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	want := []string{"the arguments of m.remove", "command " + script, "the section of module m", "package example.test/m"}
 	if !slices.Equal(names(before), want) {
@@ -284,7 +289,7 @@ func TestKeyTakesACommand(t *testing.T) {
 
 	write("#!/bin/sh\nexit 2\n")
 
-	after := wanted(t, l, data(), modules, fakeCoder{})[2]
+	after := wanted(t, l, d, modules, fakeCoder{})[2]
 	if after.Key == before.Key {
 		t.Errorf("removed's key after an edit to its command = %s, want another", after.Key)
 	}
@@ -300,6 +305,41 @@ func TestKeyTakesACommand(t *testing.T) {
 	_, err := layer.Wanted(l, data(), modules, fakeCoder{})
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("Wanted with a command that doesn't exist = %v, want an error naming %s", err, missing)
+	}
+}
+
+func TestWantedReadsACommandFromItsDirectory(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	const command = "scripts/do.sh"
+
+	dir := t.TempDir()
+
+	err := os.Mkdir(filepath.Join(dir, "scripts"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(filepath.Join(dir, command), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := op.New(op.Spec[args]{Name: "do", Command: command})
+	modules := []module.Module{mod{name: "m", ops: []op.Definition{do}}}
+	l := layer.New("did", layer.Installed, do.With(args{}))
+
+	d := data()
+	d.Dir = dir
+
+	got := names(wanted(t, l, d, modules, fakeCoder{})[2])
+	if !slices.Contains(got, "command "+command) {
+		t.Errorf("did's inputs = %q, want command %s in them", got, command)
+	}
+
+	_, err = layer.Wanted(l, data(), modules, fakeCoder{})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Wanted without the command's directory = %v, want ErrNotExist", err)
 	}
 }
 

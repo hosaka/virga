@@ -117,6 +117,10 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (er
 // run runs the command with the configuration in dir and the intent's JSON on stdin, and is its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
 func (c Command) run(ctx context.Context, r *Run, q Request, dir string) ([]string, error) {
 	name := c.Path
+	if r.commandDir != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(r.commandDir, name)
+	}
+
 	// A layer's key hashes the file at the path, so a bare name is the working directory's, not one on PATH.
 	if !strings.ContainsRune(name, filepath.Separator) {
 		name = "." + string(filepath.Separator) + name

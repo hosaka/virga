@@ -205,7 +205,7 @@ Exit codes:
 				return err
 			}
 
-			states, err := runtime.LayerStates(e, a.modules, a.layersAt(nil, ""))
+			states, err := runtime.LayerStates(e, a.modules, a.dir, a.layersAt(nil, ""))
 			if err != nil {
 				return err
 			}

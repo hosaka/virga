@@ -32,7 +32,10 @@ type Config struct {
 	// Layers are the layers above the engine's the binary knows, which env create --layer and env rebuild name.
 	Layers []layer.Layer
 
-	// Code hashes the code that builds a layer, nil for layer.NewHasher("").
+	// Dir is where a command spec's relative path is from, "" for the working directory.
+	Dir string
+
+	// Code hashes the code that builds a layer, nil for layer.NewHasher(Dir).
 	Code layer.Coder
 
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
@@ -48,6 +51,7 @@ type app struct {
 	topology *topology.Topology // with no node's hardware
 	given    *topology.Topology // as Config gave it, hardware and all
 	layers   []layer.Layer
+	dir      string      // Config.Dir
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
 	password func(file string) (string, error)
@@ -109,7 +113,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	given := c.Topology
 	c.Topology = given.WithoutHardware()
 
-	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -375,6 +379,7 @@ func (a *app) startRun(target *module.Target, machine func(node string) runtime.
 		Target:  target,
 		Modules: a.modules,
 		Machine: machine,
+		Dir:     a.dir,
 	})
 
 	return a.run, err

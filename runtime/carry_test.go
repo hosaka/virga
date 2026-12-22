@@ -419,6 +419,35 @@ func TestCommandOfASpec(t *testing.T) {
 	gone(t, dir, tmp)
 }
 
+func TestCommandRunsFromTheRunsDirectory(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, "pwd > \"$DIR/pwd\"\n")
+
+	for _, path := range []string{script, filepath.Base(script)} {
+		carry := op.New(op.Spec[struct{}]{Name: "op", Command: path})
+		r, out := start(t, runtime.Options{Dir: dir, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+		err := r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: carry.With(struct{}{})})
+
+		want := []string{"command " + path + ": done", "operation test.op: done"}
+		if err != nil || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
+		}
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ran, err := os.ReadFile(filepath.Join(dir, "pwd"))
+	if err != nil || string(ran) != cwd+"\n" {
+		t.Fatalf("the script ran in %q, %v, want %s", ran, err, cwd)
+	}
+
+	gone(t, dir, tmp)
+}
+
 func TestCarriedDryRun(t *testing.T) {
 	remote, fingerprint, _ := home(t)
 	script, dir := carryScript(t, "touch \"$DIR/ran\"\n")

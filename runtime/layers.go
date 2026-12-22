@@ -69,9 +69,9 @@ type route struct {
 	build    []layer.Manifest // the wanted manifests to build above it, lowest first
 }
 
-// LayerStates are the environment's snapshots, each layer of Known first in chain order, then every other by name, the named ones and those of layers the setup no longer declares. It starts no run.
-func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, error) {
-	j, err := judge(e, modules, l)
+// LayerStates are the environment's snapshots, each layer of Known first in chain order, then every other by name, the named ones and those of layers the setup no longer declares. It starts no run, so it takes the modules and dir that Options would give one.
+func LayerStates(e *env.Env, modules []module.Module, dir string, l Layers) ([]LayerState, error) {
+	j, err := judge(e, modules, dir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func LayerStates(e *env.Env, modules []module.Module, l Layers) ([]LayerState, e
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
 func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := judge(e, r.modules, l)
+	j, err := judge(e, r.modules, r.commandDir, l)
 	if err != nil {
 		return err
 	}
@@ -297,7 +297,7 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
 func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := judge(e, r.modules, l)
+	j, err := judge(e, r.modules, r.commandDir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
 	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
 		return e, codeErr
 	}
@@ -465,7 +465,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings}, r.modules, w.Code)
+	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
 	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
 		return e, codeErr
 	}
@@ -957,8 +957,8 @@ type judgement struct {
 	unknown error                       // why the binary can't tell its code, nil when it can
 }
 
-// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules.
-func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
+// judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules and the commands of dir.
+func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgement, error) {
 	stored, err := storedOf(e)
 	if err != nil {
 		return nil, err
@@ -975,7 +975,7 @@ func judge(e *env.Env, modules []module.Module, l Layers) (*judgement, error) {
 	}
 
 	// Resolve gives a release that is named as it is, so the keys need no lookup.
-	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings}
+	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir}
 
 	// The highest first, so a layer below one has its chain already.
 	for _, k := range slices.Backward(j.known) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -48,7 +49,8 @@ func (m Manifest) Built() bool {
 type Data struct {
 	Topology *topology.Topology
 	Release  string
-	Host     any // the host settings, hashed as their JSON
+	Host     any    // the host settings, hashed as their JSON
+	Dir      string // where a command's relative path is from, "" for the working directory
 }
 
 // Coder hashes the code that builds a layer. *Hasher is the one a binary uses.
@@ -160,7 +162,12 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 			continue
 		}
 
-		executable, err := os.ReadFile(command)
+		path := command
+		if d.Dir != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(d.Dir, path)
+		}
+
+		executable, err := os.ReadFile(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("the command of %s: %w", name, err)
 		}

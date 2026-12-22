@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/term"
 
+	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -34,7 +35,7 @@ func Run(s Setup) {
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)
 
-	c := cli.Config{Modules: s.Modules, Topology: s.Topology, Layers: s.Layers}
+	c := cli.Config{Modules: s.Modules, Topology: s.Topology, Layers: s.Layers, Dir: os.Getenv(adapter.DirEnv)}
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		c.Confirm = confirm
 		c.Password = func(file string) (string, error) { return password(ctx, file) }
