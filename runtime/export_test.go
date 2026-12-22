@@ -83,6 +83,23 @@ func Current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string
 	return current(m, stored, wanted)
 }
 
+// Changed is what changed since the snapshot of m was taken, given each known layer's wanted chain.
+func Changed(m layer.Manifest, stored []layer.Manifest, wanted map[string][]layer.Manifest) []string {
+	j := judgement{stored: stored, wanted: wanted}
+
+	return j.changed(m)
+}
+
+// OlderKeys are the stored layers of m's name and layer below that have another key.
+func OlderKeys(stored []layer.Manifest, m layer.Manifest) []env.LayerRef {
+	return olderKeys(stored, m)
+}
+
+// CheckTakenOn refuses the named layer name on a layer the binary doesn't build.
+func CheckTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
+	return checkTakenOn(known, name, on)
+}
+
 // AbandonUnfinished gives up the unfinished operation of cluster.
 func (r *Run) AbandonUnfinished(cluster string) error {
 	return r.abandonUnfinished(cluster)

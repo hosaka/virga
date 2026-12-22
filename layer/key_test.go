@@ -328,8 +328,8 @@ func TestNamedManifestTakesItsCode(t *testing.T) {
 	}
 
 	diff := layer.Diff(none, coded)
-	if !slices.Equal(diff, []string{"a is new"}) {
-		t.Errorf("Diff(no code, code a) = %q, want a is new", diff)
+	if !slices.Equal(diff, []string{"it was taken with virga env snapshot create, which keys no test's code"}) {
+		t.Errorf("Diff(no code, code a) = %q, want that virga env snapshot create took it", diff)
 	}
 }
 

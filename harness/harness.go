@@ -289,7 +289,7 @@ func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
 	return p
 }
 
-// Snapshot stops the cluster, keeps it as the named layer, keyed by this test binary's code, and starts it again.
+// Snapshot stops the cluster, keeps it as the named layer, keyed by this test binary's code, deletes the snapshots of the name on the same layer that have another key, and starts the cluster again. It fails the test before anything stops when the cluster runs from a layer the setup doesn't build, a named one for one.
 func (c *Cluster) Snapshot(t testing.TB, name string) {
 	t.Helper()
 

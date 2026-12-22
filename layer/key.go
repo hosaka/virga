@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"hosaka.cc/virga/module"
@@ -35,6 +36,14 @@ type Manifest struct {
 	Taken    time.Time                  `json:"taken"`
 }
 
+// argumentsOf and an operation's name make the name of the input that is the operation's arguments.
+const argumentsOf = "the arguments of "
+
+// Built reports whether m is of a layer a setup declares and intents build, not the engine's or a named one.
+func (m Manifest) Built() bool {
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
+}
+
 // Data is what an environment's layers read.
 type Data struct {
 	Topology *topology.Topology
@@ -53,6 +62,9 @@ var ErrUnknownCode = errors.New("this binary can't tell what code it was built f
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
 const belowChanged = "the layer below changed"
+
+// takenWithoutCode is what Diff says of a named layer the command line took, when the wanted one has a test's code.
+const takenWithoutCode = "it was taken with virga env snapshot create, which keys no test's code"
 
 // packageOf is the import path of the package that declares m's type.
 var packageOf = func(m module.Module) string {
@@ -141,7 +153,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 			return nil, nil, fmt.Errorf("no module owns its operation %s", i.Definition().Name())
 		}
 
-		inputs = append(inputs, hashed("the arguments of "+name, i.JSON()))
+		inputs = append(inputs, hashed(argumentsOf+name, i.JSON()))
 
 		command := i.Definition().Command()
 		if command == "" {
@@ -216,8 +228,12 @@ func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	return Manifest{Layer: name, Key: key(name, below.Key, inputs), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: inputs}
 }
 
-// Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input.
+// Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input, or one alone when the stored has no input to compare.
 func Diff(stored, wanted Manifest) []string {
+	if len(stored.Inputs) == 0 && len(wanted.Inputs) > 0 {
+		return []string{takenWithoutCode}
+	}
+
 	// Each stored input's hashes by name, in order. A wanted input is compared with the first left of its name.
 	left := map[string][]string{}
 	for _, in := range stored.Inputs {
