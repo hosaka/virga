@@ -385,21 +385,27 @@ func TestNewestOfAReleaseUpstreamPruned(t *testing.T) {
 	}
 }
 
+// storeIndexAlone gives the store a release that holds index.sjson and no newest index.
+func storeIndexAlone(t *testing.T, s *release.Store, version string, signed []byte) {
+	t.Helper()
+
+	err := os.Mkdir(filepath.Join(s.Dir, version), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(filepath.Join(s.Dir, version, "index.sjson"), signed, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNewestFallsBackToTheStoredIndex(t *testing.T) {
 	s := &release.Store{Dir: t.TempDir()}
 	first := fake.SignedIndex(t, firstIndex())
 
-	// A store from before the newest indexes were kept holds index.sjson alone.
 	for _, version := range []string{"200", "100"} {
-		err := os.Mkdir(filepath.Join(s.Dir, version), 0o755)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		err = os.WriteFile(filepath.Join(s.Dir, version, "index.sjson"), first, 0o644)
-		if err != nil {
-			t.Fatal(err)
-		}
+		storeIndexAlone(t, s, version, first)
 	}
 
 	newest, err := s.Newest("200", "stable")
@@ -412,6 +418,29 @@ func TestNewestFallsBackToTheStoredIndex(t *testing.T) {
 	_, err = s.Newest("100", "stable")
 	if err == nil || err.Error() != want {
 		t.Fatalf("Newest(100, stable) = %v, want %q", err, want)
+	}
+}
+
+func TestEnsureSavesTheNewestIndexAStoreHeldAsItsOnlyOne(t *testing.T) {
+	u := upstream(t, secondIndex(), nil)
+	s := newStore(t, u)
+	first := fake.SignedIndex(t, firstIndex())
+
+	storeIndexAlone(t, s, "200", first)
+
+	_, err := s.Ensure(t.Context(), "200")
+	if err != nil {
+		t.Fatalf("Ensure(200): %v", err)
+	}
+
+	idx, err := s.Index("200")
+	if err != nil || !bytes.Equal(idx.Signed, u.signed()) {
+		t.Fatalf("Index(200) = %v, want the index upstream serves", err)
+	}
+
+	newest, err := s.Newest("200", "stable")
+	if err != nil || !bytes.Equal(newest.Signed, first) {
+		t.Fatalf("Newest(200, stable) = %v, want the index the store held, in which 200 is the newest stable", err)
 	}
 }
 

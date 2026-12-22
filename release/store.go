@@ -191,7 +191,8 @@ func (s *Store) keep(version string, idx *Index) error {
 		return err
 	}
 
-	paths := []string{filepath.Join(dir, indexFile)}
+	index := filepath.Join(dir, indexFile)
+	paths := []string{index}
 	u, _ := idx.Update(version)
 
 	for _, channel := range u.Channels {
@@ -213,8 +214,48 @@ func (s *Store) keep(version string, idx *Index) error {
 		return err
 	}
 
+	// An index.sjson that can't be read holds nothing to save, and is replaced below.
+	stored, err := readStored(index, version)
+	if err == nil {
+		err = s.saveNewest(version, stored, idx)
+		if err != nil {
+			return err
+		}
+	}
+
 	for _, path := range paths {
 		err = writeAtomic(path, bytes.NewReader(idx.Signed), nil)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// saveNewest keeps stored as version's newest index on each channel where it shows version the newest, fetched doesn't, and none is kept.
+func (s *Store) saveNewest(version string, stored, fetched *Index) error {
+	u, _ := stored.Update(version)
+
+	for _, channel := range u.Channels {
+		was, _ := stored.Newest(channel)
+		is, _ := fetched.Newest(channel)
+
+		if was != version || is == version {
+			continue
+		}
+
+		path, err := s.newestPath(version, channel)
+		if err != nil {
+			return err
+		}
+
+		_, err = os.Stat(path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		err = writeAtomic(path, bytes.NewReader(stored.Signed), nil)
 		if err != nil {
 			return err
 		}
