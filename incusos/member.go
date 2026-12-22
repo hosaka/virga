@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -14,6 +15,9 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 )
+
+// memberUnavailable is the text of the 500 Incus answers a request it can't forward to a member it has no event connection to.
+const memberUnavailable = "Target cluster member is unavailable"
 
 // memberRetry is how long a change of a member's state waits before it asks the cluster again. Tests shorten it.
 var memberRetry = 5 * time.Second
@@ -90,17 +94,26 @@ func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member, 
 	return waited(ctx, a, o, what)
 }
 
-// asked is the operation of action on member. It asks again within rebootDeadline while Incus answers 503: a member that just booted is offline to the others until a heartbeat reaches it, which its status hides while it is Evacuated.
+// asked is the operation of action on member. It asks again within rebootDeadline while Incus answers that the others don't reach member yet, as after its boot, which its status hides while it is Evacuated.
 func asked(ctx context.Context, srv incus.InstanceServer, member, action string) (incus.Operation, error) {
 	ctx, cancel := context.WithTimeout(ctx, rebootDeadline)
 	defer cancel()
 
 	for {
 		o, err := srv.UpdateClusterMemberState(member, api.ClusterMemberStatePost{Action: action})
-		if !api.StatusErrorCheck(err, http.StatusServiceUnavailable) || !paused(ctx) {
+		if !unreached(err) || !paused(ctx) {
 			return o, err
 		}
 	}
+}
+
+// unreached is whether err is Incus's answer for a member that just booted: 503 until a heartbeat reaches it, then memberUnavailable until the member asked listens to its events.
+func unreached(err error) bool {
+	if api.StatusErrorCheck(err, http.StatusServiceUnavailable) {
+		return true
+	}
+
+	return api.StatusErrorCheck(err, http.StatusInternalServerError) && strings.Contains(err.Error(), memberUnavailable)
 }
 
 // waited waits for the operation o, what, for as long as it runs, and says so after each rebootDeadline. A wait that breaks off before goes on when Incus still answers for o.

@@ -359,20 +359,41 @@ func TestRebootSteps(t *testing.T) {
 		t.Fatalf("a restore whose operation outlasts the deadline = %v, and it said %q, want it waited for and said to run", err, did.said)
 	}
 
-	// A member that just booted is offline to the others until a heartbeat reaches it, and Incus answers 503.
 	incusos.ShortenMemberRetry(t, time.Millisecond)
+
+	// What Incus answers for a member that just booted: 503 until a heartbeat reaches it, then 500 until the member asked listens to its events.
+	for _, first := range []struct {
+		status int
+		text   string
+	}{
+		{http.StatusServiceUnavailable, `Cluster member "node-2" is offline`},
+		{http.StatusInternalServerError, "Target cluster member is unavailable"},
+	} {
+		for _, n := range nodes {
+			n.HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
+				n.Operation("/1.0/cluster/members/node-2/state", nil)
+
+				return first.status, first.text
+			})
+		}
+
+		err = stepOf(t, p, "restore node-2").Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("a restore Incus answers %d %s first = %v, want it asked again and done", first.status, first.text, err)
+		}
+	}
 
 	for _, n := range nodes {
 		n.HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
 			n.Operation("/1.0/cluster/members/node-2/state", nil)
 
-			return http.StatusServiceUnavailable, `Cluster member "node-2" is offline`
+			return http.StatusInternalServerError, "the member has no such state"
 		})
 	}
 
 	err = stepOf(t, p, "restore node-2").Do(t.Context(), a)
-	if err != nil {
-		t.Fatalf("a restore Incus answers 503 first = %v, want it asked again and done", err)
+	if !plan.IsFinal(err) || !strings.Contains(err.Error(), "the member has no such state") {
+		t.Fatalf("a restore Incus answers another 500 = %v, want that failure, final and not asked again", err)
 	}
 }
 
