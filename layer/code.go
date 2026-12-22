@@ -72,13 +72,24 @@ func sourceFailure(err error) string {
 // listedFields are the fields of go list's JSON that a package's input is made of.
 const listedFields = "ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles"
 
-// Code is one input per package of local source, one per released module and one for the Go version, for roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
-func (h *Hasher) Code(roots []string) ([]Input, error) {
-	if !h.inSource {
-		return h.withoutSource()
+// Code is, for each list of roots, one input per package of local source, one per released module and one for the Go version, for those roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
+func (h *Hasher) Code(roots [][]string) ([][]Input, error) {
+	if h.inSource {
+		return h.listed(roots)
 	}
 
-	return h.listed(roots)
+	codes := make([][]Input, len(roots))
+
+	for i := range codes {
+		code, err := h.withoutSource()
+		if err != nil {
+			return nil, err
+		}
+
+		codes[i] = code
+	}
+
+	return codes, nil
 }
 
 // Tests is one input per package the running test binary is built from, its test package's test files included, built with its tags. A binary that isn't a test, or can't tell its code, fails.
@@ -124,14 +135,51 @@ func (h *Hasher) fromBuildInfo() []Input {
 	return inputs
 }
 
-// listed is the code of roots as go list gives it.
-func (h *Hasher) listed(roots []string) ([]Input, error) {
-	packages, err := h.packages(append([]string{"-deps", "-json=" + listedFields}, roots...)...)
+// listed is the code of each list of roots, as one run of go list over all of them gives it.
+func (h *Hasher) listed(roots [][]string) ([][]Input, error) {
+	all := slices.Concat(roots...)
+	slices.Sort(all)
+	all = slices.Compact(all)
+
+	packages, err := h.packages(append([]string{"-deps", "-json=" + listedFields + ",Imports"}, all...)...)
 	if err != nil {
-		return nil, fmt.Errorf("go list %s: %w", strings.Join(roots, " "), err)
+		return nil, fmt.Errorf("go list %s: %w", strings.Join(all, " "), err)
 	}
 
-	return inputsOf(packages)
+	codes := make([][]Input, len(roots))
+
+	for i := range roots {
+		codes[i], err = inputsOf(reachable(packages, roots[i]))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return codes, nil
+}
+
+// reachable is the packages roots name and everything they import, in the order of packages. An import that isn't one of packages, like C, is skipped.
+func reachable(packages []listedPackage, roots []string) []listedPackage {
+	imports := make(map[string][]string, len(packages))
+	for _, p := range packages {
+		imports[p.ImportPath] = p.Imports
+	}
+
+	reached := map[string]bool{}
+	next := slices.Clone(roots)
+
+	for len(next) > 0 {
+		path := next[len(next)-1]
+		next = next[:len(next)-1]
+
+		of, listed := imports[path]
+		if listed && !reached[path] {
+			reached[path] = true
+			next = append(next, of...)
+		}
+	}
+
+	return slices.DeleteFunc(slices.Clone(packages), func(p listedPackage) bool { return !reached[p.ImportPath] })
 }
 
 // packages are what go list with args says of each package.
@@ -221,7 +269,8 @@ type listedPackage struct {
 	SFiles     []string
 	SysoFiles  []string
 	EmbedFiles []string
-	ForTest    string // the package whose test it is built for, "" outside go list -test
+	Imports    []string // the import paths it imports, as go list resolved them
+	ForTest    string   // the package whose test it is built for, "" outside go list -test
 }
 
 // listedModule is what go list says of a package's module.

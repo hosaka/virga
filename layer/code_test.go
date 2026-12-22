@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,13 +80,13 @@ func appendTo(t *testing.T, path, content string) {
 func code(t *testing.T, h *Hasher, roots ...string) map[string]string {
 	t.Helper()
 
-	inputs, err := h.Code(roots)
+	inputs, err := h.Code([][]string{roots})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	hashes := map[string]string{}
-	for _, in := range inputs {
+	for _, in := range inputs[0] {
 		_, ok := hashes[in.Name]
 		if ok {
 			t.Fatalf("%s is given twice in %v", in.Name, inputs)
@@ -111,6 +112,46 @@ func TestCodeOfLocalPackages(t *testing.T) {
 
 	if !maps.Equal(got, want) || len(got["package example.test/m/a"]) != 64 {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestCodeOfSeveralRootsRunsGoListOnce(t *testing.T) {
+	dir := tree(t)
+	log := filepath.Join(t.TempDir(), "args")
+	logged := filepath.Join(t.TempDir(), "go")
+
+	write(t, logged, "#!/bin/sh\necho \"$@\" >>'"+log+"'\nexec '"+goTool(t)+"' \"$@\"\n")
+
+	err := os.Chmod(logged, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inputs, err := newHasher(dir, devel, logged).Code([][]string{{"example.test/m/a"}, {"example.test/m/b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	args, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runs := strings.Count(string(args), "-deps")
+	if runs != 1 {
+		t.Errorf("go list -deps ran %d times, want once:\n%s", runs, args)
+	}
+
+	named := func(i int, pkg string) bool {
+		return slices.ContainsFunc(inputs[i], func(in Input) bool { return in.Name == "package "+pkg })
+	}
+
+	if !named(0, "example.test/m/a") || !named(0, "example.test/m/b") {
+		t.Errorf("a's code = %v, want packages a and b", inputs[0])
+	}
+
+	if named(1, "example.test/m/a") || !named(1, "example.test/m/b") {
+		t.Errorf("b's code = %v, want package b and not a", inputs[1])
 	}
 }
 
@@ -327,7 +368,7 @@ func TestUnknownCode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := newHasher(tt.dir, tt.info, tt.goTool).Code([]string{"example.test/m/a"})
+			_, err := newHasher(tt.dir, tt.info, tt.goTool).Code([][]string{{"example.test/m/a"}})
 			if !errors.Is(err, ErrUnknownCode) || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want %v saying %q", err, ErrUnknownCode, tt.want)
 			}

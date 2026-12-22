@@ -44,8 +44,8 @@ type Data struct {
 
 // Coder hashes the code that builds a layer. *Hasher is the one a binary uses.
 type Coder interface {
-	// Code is one input per thing the packages roots and everything they import are made of.
-	Code(roots []string) ([]Input, error)
+	// Code is, for each list of roots in order, one input per thing those packages and everything they import are made of. No two of the lists it gives share a backing array.
+	Code(roots [][]string) ([][]Input, error)
 }
 
 // ErrUnknownCode means the binary can't tell what code it was built from.
@@ -66,35 +66,33 @@ var packageOf = func(m module.Module) string {
 
 // Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
+	if d.Topology == nil {
+		return nil, errors.New("the layers' data has no topology")
+	}
+
 	chain := l.Chain()
 	manifests := make([]Manifest, len(chain))
-	codes := make([][]Input, len(chain))
-
-	var unknown error
+	roots := make([][]string, len(chain))
 
 	for i, c := range chain {
-		inputs, roots, err := c.data(d, modules)
+		inputs, of, err := c.data(d, modules)
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
 		}
 
-		manifests[i] = Manifest{Layer: c.Name(), Inputs: inputs}
+		manifests[i], roots[i] = Manifest{Layer: c.Name(), Inputs: inputs}, of
 		if i > 0 {
 			manifests[i].Below, manifests[i].Release = chain[i-1].Name(), d.Release
 		}
-
-		codes[i], err = code.Code(roots)
-
-		switch {
-		case errors.Is(err, ErrUnknownCode):
-			unknown = err
-		case err != nil:
-			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
-		}
 	}
 
-	if unknown != nil {
-		return manifests, unknown
+	codes, err := code.Code(roots)
+
+	switch {
+	case errors.Is(err, ErrUnknownCode):
+		return manifests, err
+	case err != nil:
+		return nil, err
 	}
 
 	for i := range manifests {
