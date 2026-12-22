@@ -31,7 +31,8 @@ const (
 	maxIndexSize = 64 << 20
 )
 
-var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+// namePattern is what a version or a channel matches before it becomes part of a path.
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // Store keeps releases on disk, one directory per release.
 type Store struct {
@@ -314,7 +315,7 @@ func (s *Store) newestPath(version, channel string) (string, error) {
 	}
 
 	// The channel becomes part of a file's name, so it takes the characters a version does.
-	if !versionPattern.MatchString(channel) {
+	if !namePattern.MatchString(channel) {
 		return "", fmt.Errorf("%q isn't a channel name", channel)
 	}
 
@@ -409,7 +410,7 @@ func (s *Store) List() ([]Stored, error) {
 	list := []Stored{}
 
 	for _, entry := range entries {
-		if !entry.IsDir() || !versionPattern.MatchString(entry.Name()) {
+		if !entry.IsDir() || !namePattern.MatchString(entry.Name()) {
 			continue
 		}
 
@@ -561,7 +562,7 @@ func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, e
 }
 
 func (s *Store) versionDir(version string) (string, error) {
-	if !versionPattern.MatchString(version) {
+	if !namePattern.MatchString(version) {
 		return "", fmt.Errorf("%q isn't a release version", version)
 	}
 
