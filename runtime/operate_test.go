@@ -990,6 +990,11 @@ func TestResumeRefuses(t *testing.T) {
 		{name: "another host", edit: func(rec *runtime.Record) { rec.Host, rec.PID = "elsewhere", 1 }, want: []string{"elsewhere"}},
 		{name: "a process that exited", edit: func(rec *runtime.Record) { rec.Host, rec.PID = host, exited.Process.Pid }},
 		{name: "a module this binary lacks", model: `{"core":{"nodes":{},"members":{}},"gone":{}}`, want: []string{"gone"}},
+		{
+			name:  "a model without one of the binary's modules",
+			model: `{"core":{"nodes":{},"members":{}}}`,
+			want:  []string{"world", "Resume it with the virga that made the record", "virga operation abandon"},
+		},
 	}
 
 	for _, tc := range cases {

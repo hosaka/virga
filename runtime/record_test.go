@@ -37,7 +37,7 @@ func writeRecord(t *testing.T, state string, rec runtime.Record) string {
 		t.Fatalf("Marshal: %v", err)
 	}
 
-	files := map[string]string{"record.json": string(data), "model.json": `{"core":{"nodes":{},"members":{}}}`, "log.jsonl": ""}
+	files := map[string]string{"record.json": string(data), "model.json": `{"core":{"nodes":{},"members":{}},"world":{}}`, "log.jsonl": ""}
 	for name, content := range files {
 		err = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 		if err != nil {

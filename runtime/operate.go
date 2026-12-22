@@ -141,7 +141,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	return o.end(o.walk(ctx))
 }
 
-// loadRecord loads the record a resume goes on with and the steps its log has started and done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, or that this binary can't read.
+// loadRecord loads the record a resume goes on with and the steps its log has started and done, and is its recorded model, nil for a first run. It refuses a record that ended, that a live process may hold, that this binary can't read, or whose model lacks one of its modules.
 func (o *operation) loadRecord() (*model.Cluster, error) {
 	id := o.q.Resume
 	if id == "" {
@@ -169,6 +169,12 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 	recorded, err := o.r.records.Model(id, module.Codec(o.r.modules))
 	if err != nil {
 		return nil, fmt.Errorf("%w: operation %s: %w", ErrRefused, id, err)
+	}
+
+	for _, m := range o.r.modules {
+		if !recorded.HasPart(m.Name()) {
+			return nil, refused(fmt.Sprintf("operation %s: its recorded model has no part of module %s, which this binary has. Resume it with the virga that made the record, or give it up with virga operation abandon %s", id, m.Name(), id))
+		}
 	}
 
 	log, err := o.r.records.Log(id)
