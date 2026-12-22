@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -192,6 +193,49 @@ func TestPassedPrunesAndRecords(t *testing.T) {
 	record, err := os.ReadFile(passedFile("daily"))
 	if err != nil || string(record) != "30\n" {
 		t.Fatalf("passed-daily is %q, %v, want %q", record, err, "30\n")
+	}
+}
+
+// passedOver is passed-daily after a run of 30 passed where the file held content.
+func passedOver(t *testing.T, content string) string {
+	t.Helper()
+
+	s := served(t, on("40", "daily"), on("30", "daily"))
+
+	err := os.MkdirAll(filepath.Dir(passedFile("daily")), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(passedFile("daily"), []byte(content), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = passed(t.Context(), s, "30", io.Discard)
+	if err != nil {
+		t.Fatalf("passed: %v", err)
+	}
+
+	record, err := os.ReadFile(passedFile("daily"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(record)
+}
+
+func TestPassedKeepsANewerRecord(t *testing.T) {
+	got := passedOver(t, "40\n")
+	if got != "40\n" {
+		t.Fatalf("passed-daily is %q after 30 passed, want the newer 40 it held", got)
+	}
+}
+
+func TestPassedOverwritesWhatIsNoVersion(t *testing.T) {
+	got := passedOver(t, "not a version\n")
+	if got != "30\n" {
+		t.Fatalf("passed-daily is %q after 30 passed, want 30 in place of what was no version", got)
 	}
 }
 

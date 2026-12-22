@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,16 +17,29 @@ import (
 	"hosaka.cc/virga/test/pick"
 )
 
+// versionPattern is a release version, a timestamp such as 202612212004.
+var versionPattern = regexp.MustCompile(`^[0-9]+$`)
+
 // passedFile is where a channel's build that passed is kept, beside the user's release store.
 func passedFile(channel string) string {
 	return filepath.Join(filepath.Dir(release.DefaultDir()), "passed-"+channel)
 }
 
+// recorded is the version file holds, "" when it holds none.
+func recorded(file string) string {
+	content, _ := os.ReadFile(file)
+
+	version := strings.TrimSpace(string(content))
+	if !versionPattern.MatchString(version) {
+		return ""
+	}
+
+	return version
+}
+
 // skips tells whether file names version as the build that passed.
 func skips(file, version string) bool {
-	content, err := os.ReadFile(file)
-
-	return err == nil && version != "" && strings.TrimSpace(string(content)) == version
+	return version != "" && recorded(file) == version
 }
 
 // taken prints what the run takes as the lines $GITHUB_OUTPUT holds, and with skipPassed whether its release has passed.
@@ -42,7 +56,7 @@ func taken(ctx context.Context, s *release.Store, want string, skipPassed bool, 
 	return err
 }
 
-// passed deletes the stored releases the run's tests no longer take, then keeps its release as the one that passed on its channel.
+// passed deletes the stored releases the run's tests no longer take, then keeps its release as the one that passed on its channel unless a newer one is kept.
 func passed(ctx context.Context, s *release.Store, want string, w io.Writer) error {
 	r, err := pick.For(ctx, s, want)
 	if err != nil {
@@ -66,7 +80,17 @@ func passed(ctx context.Context, s *release.Store, want string, w io.Writer) err
 		}
 	}
 
-	return os.WriteFile(passedFile(r.Channel), []byte(r.Release+"\n"), 0o644)
+	file := passedFile(r.Channel)
+
+	// Versions are timestamps of one length, so they sort as text.
+	newer := recorded(file)
+	if newer > r.Release {
+		_, err = fmt.Fprintf(w, "%s keeps %s, a newer release than %s\n", file, newer, r.Release)
+
+		return err
+	}
+
+	return os.WriteFile(file, []byte(r.Release+"\n"), 0o644)
 }
 
 // summary is a run in markdown: what it tested, Virga's commit and the host's versions, unknown for one that couldn't be read.
