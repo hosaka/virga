@@ -240,8 +240,13 @@ func (a *app) envReinstallCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reinstall <node> [name]",
 		Short: "Install a node of an environment again, its data drives as they were",
-		Long: `Install the environment's release again on one of its nodes, with the node's data
-drives as they were, and leave the node running outside any cluster.
+		Long: `Install IncusOS again on one of the environment's nodes, with the node's data drives
+as they were, and leave the node running outside any cluster.
+
+reinstall installs the release the environment's other nodes run, so a node rebuilt
+after an update is on the release of the cluster it joins, and records that release as
+the environment's. It refuses while those nodes run more than one release, and with
+no other node that answers it installs the release the environment is recorded at.
 
 reinstall destroys the node's system, a member's included: the node's root disk, TPM and
 firmware variables go back to the layer empty and IncusOS is installed on them as create
@@ -256,8 +261,8 @@ Exit codes:
   0  the node is installed and runs
   1  the install failed
   2  refused with nothing changed: a usage error, a node the environment's topology
-     lacks, no virga remote, or an environment that doesn't exist, is of another
-     schema or is in use`,
+     lacks, other nodes that run more than one release, no virga remote, or an
+     environment that doesn't exist, is of another schema or is in use`,
 		Example: `  virga env reinstall node-3
   virga env reinstall node-3 lab`,
 		Args: cobra.RangeArgs(1, 2),

@@ -118,6 +118,15 @@ func offerTo(t *testing.T) *offered {
 func fakeProject(t *testing.T, name string) *substrate.Project {
 	t.Helper()
 
+	_, p := fakeHost(t, name)
+
+	return p
+}
+
+// fakeHost is a fake host and its project name, which has Virga's mark and no other key.
+func fakeHost(t *testing.T, name string) (*fake.Node, *substrate.Project) {
+	t.Helper()
+
 	host := fake.NewNode(t)
 	host.Handle("/1.0", api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"projects"}, Auth: "trusted"}})
 	host.Handle("/1.0/projects/"+name, api.Project{Name: name, ProjectPut: api.ProjectPut{Config: map[string]string{substrate.OwnedKey: "true"}}})
@@ -157,7 +166,7 @@ func fakeProject(t *testing.T, name string) *substrate.Project {
 		t.Fatalf("OpenProject: %v", err)
 	}
 
-	return p
+	return host, p
 }
 
 func TestOfferOfADailyBuildGivesTheNodesItsChannel(t *testing.T) {

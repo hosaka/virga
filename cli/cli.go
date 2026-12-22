@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -164,7 +165,8 @@ func exitCode(err error) int {
 	case errors.Is(err, runtime.ErrRunning):
 		return 3
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord), errors.Is(err, op.ErrRefused):
+		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord), errors.Is(err, op.ErrRefused),
+		errors.Is(err, install.ErrReleasesDiffer):
 		return 2
 	default:
 		return 1
