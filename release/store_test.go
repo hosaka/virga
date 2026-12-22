@@ -272,6 +272,11 @@ func TestStableBeforeTakesAStoredRelease(t *testing.T) {
 	if err != nil || got != "200" {
 		t.Fatalf("StableBefore(300) with no upstream to read = %q, %v, want 200", got, err)
 	}
+
+	got, err = s.StableBefore(t.Context(), "200", nil)
+	if err == nil || got != "" || !strings.Contains(err.Error(), "upstream's index failed") {
+		t.Fatalf("StableBefore(200) with no upstream to read = %q, %v, want upstream's failure, the store has none older", got, err)
+	}
 }
 
 func TestStableBeforePassesOverADirectoryWithNoIndex(t *testing.T) {

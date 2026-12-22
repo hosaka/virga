@@ -111,13 +111,13 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	return want, nil
 }
 
-// StableBefore is the newest stable release older than version and not in skip, upstream or in the store, "" when there is none.
+// StableBefore is the newest stable release older than version and not in skip, upstream or in the store, "" when upstream was read and neither has one.
 func (s *Store) StableBefore(ctx context.Context, version string, skip []string) (string, error) {
 	var stable []string
 
 	// An upstream that can't be read leaves the store's releases to answer.
-	idx, err := s.Fetch(ctx)
-	if err == nil {
+	idx, fetchErr := s.Fetch(ctx)
+	if fetchErr == nil {
 		stable = idx.On(StableChannel)
 	}
 
@@ -138,6 +138,10 @@ func (s *Store) StableBefore(ctx context.Context, version string, skip []string)
 		if v < version && v > before && !slices.Contains(skip, v) {
 			before = v
 		}
+	}
+
+	if before == "" && fetchErr != nil {
+		return "", fmt.Errorf("no stable release older than %s is in the store at %s, and upstream's index failed: %w", version, s.Dir, fetchErr)
 	}
 
 	return before, nil
