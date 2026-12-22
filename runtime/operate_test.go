@@ -679,8 +679,8 @@ func TestFormingThroughARemoteOfNoClusterIsRefused(t *testing.T) {
 		switch {
 		case !tc.refused && (err != nil || !w.has("a")):
 			t.Fatalf("%s: Operate() = %v with a's Do run %t, want nil and a", tc.name, err, w.has("a"))
-		case tc.refused && (!errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "incus remote remove home") || w.has("a") || len(records) != 0):
-			t.Fatalf("%s: Operate() = %v with a's Do run %t and the records %+v, want ErrRefused naming incus remote remove home, no Do and no record", tc.name, err, w.has("a"), records)
+		case tc.refused && (!errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "incus remote remove home") || !strings.Contains(err.Error(), "Until it is over the nodes' certificates aren't checked") || w.has("a") || len(records) != 0):
+			t.Fatalf("%s: Operate() = %v with a's Do run %t and the records %+v, want ErrRefused naming incus remote remove home and that no certificate is checked then, no Do and no record", tc.name, err, w.has("a"), records)
 		}
 	}
 }

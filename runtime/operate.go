@@ -274,7 +274,7 @@ func (o *operation) checkForming(identity string) error {
 		return nil
 	}
 
-	return refused(fmt.Sprintf("the server behind the remote %s isn't clustered, and %s reaches nodes that aren't a cluster yet at the topology's addresses. Remove the remote with incus remote remove %s, then run it again", t.Name, o.q.Name, t.Name))
+	return refused(fmt.Sprintf("the server behind the remote %s isn't clustered, and %s reaches nodes that aren't a cluster yet at the topology's addresses. Remove the remote with incus remote remove %s, then run it again. Until it is over the nodes' certificates aren't checked", t.Name, o.q.Name, t.Name))
 }
 
 // unfinished is the unfinished operation of the cluster identity, or for a real one of the RemoteID it had before its remote, nil when neither has one.
