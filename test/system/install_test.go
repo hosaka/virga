@@ -94,7 +94,7 @@ func TestUpstreamIndexVerifies(t *testing.T) {
 	}
 }
 
-func TestInstallNewestStable(t *testing.T) {
+func TestInstall(t *testing.T) {
 	ctx := context.Background()
 	s := settings(t)
 
@@ -177,7 +177,7 @@ func TestSecureBootIsDetected(t *testing.T) {
 func TestPinHoldsThePreviousStable(t *testing.T) {
 	ctx := context.Background()
 
-	previous, newest := takenPair(t)
+	previous, newer := takenPair(t)
 	e := oneNode(t, previous, settings(t))
 
 	err := install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
@@ -193,8 +193,8 @@ func TestPinHoldsThePreviousStable(t *testing.T) {
 	requireAtRelease(t, st, previous)
 
 	for app, v := range st.Applications {
-		if v == newest {
-			t.Fatalf("application %s is at %s, the release under test", app, newest)
+		if v == newer {
+			t.Fatalf("application %s is at %s, the release under test", app, newer)
 		}
 	}
 }

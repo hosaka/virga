@@ -40,7 +40,7 @@ type layersTest struct {
 	setup    virga.Setup
 	source   string            // the copy of the repository the keys are hashed from
 	previous string            // the release create pins, the stable one before the release under test
-	newest   string            // the release rebuild moves to, the one under test
+	newer    string            // the release rebuild moves to, the one under test
 	env      *env.Env          // as create left it
 	keys     map[string]string // each layer's key after create
 	probe    *probe.Probe      // the probe create starts on node-2, the cluster's only app until restore
@@ -54,7 +54,7 @@ func TestLayers(t *testing.T) {
 
 	c := &layersTest{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}
 	c.source = copySource(t)
-	c.previous, c.newest = takenPair(t)
+	c.previous, c.newer = takenPair(t)
 
 	steps := []struct {
 		name string
@@ -380,9 +380,9 @@ func (c *layersTest) unknown(t *testing.T) {
 }
 
 func (c *layersTest) release(t *testing.T) {
-	code, stdout, stderr := c.virga(t, "env", "rebuild", "clustered", "--release", c.newest)
+	code, stdout, stderr := c.virga(t, "env", "rebuild", "clustered", "--release", c.newer)
 	if code != 0 || !strings.Contains(stdout, "layer installed: building") || !strings.Contains(stdout, "layer clustered: building") || strings.Contains(stdout, "creating it again") {
-		t.Fatalf("env rebuild clustered --release %s = %d, %q, want 0 building installed and clustered without creating the environment again", c.newest, code, stderr)
+		t.Fatalf("env rebuild clustered --release %s = %d, %q, want 0 building installed and clustered without creating the environment again", c.newer, code, stderr)
 	}
 
 	id := open(t, c.name).ID
@@ -391,8 +391,8 @@ func (c *layersTest) release(t *testing.T) {
 	}
 
 	doc := c.show(t)
-	if doc.Release != c.newest {
-		t.Fatalf("env show has release %s, want %s", doc.Release, c.newest)
+	if doc.Release != c.newer {
+		t.Fatalf("env show has release %s, want %s", doc.Release, c.newer)
 	}
 
 	c.requireCode(t, 0, "env", "start")
@@ -404,8 +404,8 @@ func (c *layersTest) release(t *testing.T) {
 
 	for _, n := range c.setup.Topology.Nodes {
 		release := tableCell(stdout, n.Name, "RELEASE")
-		if release != c.newest {
-			t.Fatalf("%s runs %s, want %s", n.Name, release, c.newest)
+		if release != c.newer {
+			t.Fatalf("%s runs %s, want %s", n.Name, release, c.newer)
 		}
 	}
 
