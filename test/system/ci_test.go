@@ -4,6 +4,7 @@ package system
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -25,6 +26,17 @@ func TestCIClean(t *testing.T) {
 	skipOverOthers(t, h, "")
 
 	tmp := t.TempDir()
+	ci := filepath.Join(tmp, "ci")
+
+	// Built here, so no compile sits between the second look at the remote and clean.
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", ci, "./test/ci")
+	build.Dir = checkout(t)
+
+	output, err := build.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build ./test/ci: %v\n%s", err, output)
+	}
+
 	cleaned := filepath.Join(tmp, "virga-system")
 	suiteState := os.Getenv("XDG_STATE_HOME")
 
@@ -35,7 +47,7 @@ func TestCIClean(t *testing.T) {
 		}
 	}
 
-	err := os.WriteFile(filepath.Join(cleaned, "state", "marker"), nil, 0o644)
+	err = os.WriteFile(filepath.Join(cleaned, "state", "marker"), nil, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,11 +75,15 @@ func TestCIClean(t *testing.T) {
 	skipOverOthers(t, h, n)
 
 	clean := func() (string, error) {
-		cmd := exec.CommandContext(t.Context(), "go", "run", "./test/ci", "clean")
-		cmd.Dir = checkout(t)
+		cmd := exec.CommandContext(t.Context(), ci, "clean")
 		cmd.Env = append(cmd.Environ(), "TMPDIR="+tmp)
 
-		out, err := cmd.CombinedOutput()
+		out, err := cmd.Output()
+
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = fmt.Errorf("%w, stderr %q", err, exit.Stderr)
+		}
 
 		return string(out), err
 	}
