@@ -247,7 +247,7 @@ func rebooted(planned *model.Cluster, node string) model.Check {
 			return err
 		}
 
-		earliest := n.Booted.Add(-n.BootSpread)
+		earliest := n.Booted.Add(-time.Duration(n.BootSpread) * time.Second)
 		if !earliest.After(before) {
 			return fmt.Errorf("%s hasn't booted again: it booted between %s and %s, and the plan saw it boot at %s", node, earliest.Format(time.RFC3339), n.Booted.Format(time.RFC3339), before.Format(time.RFC3339))
 		}

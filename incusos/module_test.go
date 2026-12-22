@@ -278,8 +278,8 @@ func TestObserveBooted(t *testing.T) {
 	}
 
 	// The fake answers within a second or so, and the uptime is truncated to one.
-	if n.BootSpread < 2*time.Second || n.BootSpread > 5*time.Second || n.BootSpread%time.Second != 0 {
-		t.Fatalf("node-1's boot spreads over %s, want its round trip up to the second and a second, 2s or a few more", n.BootSpread)
+	if n.BootSpread < 2 || n.BootSpread > 5 {
+		t.Fatalf("node-1's boot spreads over %ds, want its round trip up to the second and a second, 2s or a few more", n.BootSpread)
 	}
 }
 
@@ -579,7 +579,7 @@ func TestPartRoundTrips(t *testing.T) {
 
 	n := s.Nodes["node-1"]
 	if len(s.Offers) == 0 || n.Booted.IsZero() || n.BootSpread == 0 || !n.Update.AutoReboot {
-		t.Fatalf("the part has the offers %+v and node-1 booted at %s, %s earlier at the earliest, with auto_reboot %t, want all set", s.Offers, n.Booted, n.BootSpread, n.Update.AutoReboot)
+		t.Fatalf("the part has the offers %+v and node-1 booted at %s, %ds earlier at the earliest, with auto_reboot %t, want all set", s.Offers, n.Booted, n.BootSpread, n.Update.AutoReboot)
 	}
 
 	first, err := json.Marshal(s)

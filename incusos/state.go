@@ -48,7 +48,7 @@ type Node struct {
 	Ready        bool                   `json:"ready"`
 	Uptime       int64                  `json:"uptime"`      // seconds
 	Booted       time.Time              `json:"booted"`      // when it booted at the latest: the answer's time less its uptime, to the second, UTC
-	BootSpread   time.Duration          `json:"boot_spread"` // how much earlier it may have booted: the read's round trip, up to the second, and the second its uptime is truncated to
+	BootSpread   int64                  `json:"boot_spread"` // seconds it may have booted earlier: the read's round trip, up to the second, and the second its uptime is truncated to
 	Update       Updates                `json:"update"`
 	Provider     Provider               `json:"provider"`
 	Applications map[string]Application `json:"applications"`

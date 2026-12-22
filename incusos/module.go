@@ -419,7 +419,7 @@ func readNode(ctx context.Context, client *Client) (Node, error) {
 	answered := time.Now()
 	booted := answered.UTC().Add(-time.Duration(r.Environment.Uptime) * time.Second).Truncate(time.Second)
 	// The uptime is read at some moment of the round trip, truncated to the second.
-	spread := time.Duration(math.Ceil(answered.Sub(sent).Seconds())+1) * time.Second
+	spread := int64(math.Ceil(answered.Sub(sent).Seconds())) + 1
 
 	var (
 		update   osapi.SystemUpdate
