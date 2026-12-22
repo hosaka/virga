@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -98,18 +99,25 @@ func exists(path string) model.Check {
 	}
 }
 
-// appears waits until the file at path exists.
-func appears(t *testing.T, path string) {
+// until waits for ok, and fails the test after a minute, which only something that hangs takes.
+func until(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for exists(path)(nil) != nil {
+	deadline := time.Now().Add(time.Minute)
+	for !ok() {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s isn't there after 10s", path)
+			t.Fatalf("a minute went by without this: %s", what)
 		}
 
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// appears waits until the file at path exists.
+func appears(t *testing.T, path string) {
+	t.Helper()
+
+	until(t, path+" exists", func() bool { return exists(path)(nil) == nil })
 }
 
 // runLog is what the run's log holds.
@@ -284,52 +292,50 @@ func TestCommandInterrupted(t *testing.T) {
 func TestCommandInterruptedTwice(t *testing.T) {
 	command := os.Getenv(commandEnv)
 	if command != "" {
-		interruptible(t, command)
+		interruptedTwice(t, command)
 
 		return
 	}
-
-	script, dir := carryScript(t, "trap 'touch \"$DIR/told\"; sleep 1; exit 1' TERM\ntouch \"$DIR/traps\"\nsleep 30\n")
-	tmp := t.TempDir()
 
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("Executable: %v", err)
 	}
 
-	// A signal no one holds kills the process it's sent to, so the operation gets one of its own.
-	child := exec.CommandContext(t.Context(), exe, "-test.run=^TestCommandInterruptedTwice$")
-	child.Env = append(os.Environ(), commandEnv+"="+script, "TMPDIR="+tmp)
+	// stays runs until interruptedTwice releases the script, or its directory is gone.
+	stays := "stays() { while [ -d \"$DIR\" ] && [ ! -e \"$DIR/release\" ]; do sleep 0.01; done; }\n"
 
-	err = child.Start()
-	if err != nil {
-		t.Fatalf("Start: %v", err)
+	tests := []struct{ name, body string }{
+		{"a command that ignores its SIGTERM", "trap '' TERM\ntouch \"$DIR/ready\"\nstays\n"},
+		// kill finds the script until its exit code was taken.
+		{"a command that ended, whose child holds its stdout", "{ while kill -0 $$ 2>/dev/null; do sleep 0.01; done; touch \"$DIR/ready\"; stays; } &\n"},
 	}
 
-	// The second comes once the command got the SIGTERM of the first, which it outlives by a second.
-	for _, marker := range []string{"traps", "told"} {
-		appears(t, filepath.Join(dir, marker))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script, dir := carryScript(t, stays+tt.body)
+			tmp := t.TempDir()
 
-		err = child.Process.Signal(os.Interrupt)
-		if err != nil {
-			t.Fatalf("Signal once the script wrote %s: %v", marker, err)
-		}
+			// A signal no one holds kills the process it's sent to, so the operation gets one of its own.
+			child := exec.CommandContext(t.Context(), exe, "-test.run=^TestCommandInterruptedTwice$")
+			child.Env = append(os.Environ(), commandEnv+"="+script, "TMPDIR="+tmp)
+
+			out, err := child.CombinedOutput()
+			if err != nil {
+				t.Errorf("the interrupted process ended with %v, want it to end by itself:\n%s", err, out)
+			}
+
+			gone(t, dir, tmp)
+		})
 	}
-
-	// What it leaves says how it ended.
-	_ = child.Wait()
-
-	gone(t, dir, tmp)
 }
 
-// interruptible carries an operation out by command until an interrupt, and gives signals their default effect back once one came, as virga.Run does.
-func interruptible(t *testing.T, command string) {
+// interruptedTwice carries an operation out by command, and interrupts this process once the command is ready and again once the run holds interrupts, which have their default effect back by then, as in virga.Run.
+func interruptedTwice(t *testing.T, command string) {
 	t.Helper()
 
 	ctx, stop := signal.NotifyContext(t.Context(), runtime.Interrupts()...)
 	defer stop()
-
-	context.AfterFunc(ctx, stop)
 
 	// The configuration goes in the directory the test that started this process looks at.
 	tmp := os.Getenv("TMPDIR")
@@ -337,11 +343,56 @@ func interruptible(t *testing.T, command string) {
 	t.Setenv("TMPDIR", tmp)
 
 	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ended := make(chan error, 1)
 
-	err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: command}})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Operate() = %v, want the context's error", err)
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: command}})
+	}()
+
+	dir := filepath.Dir(command)
+	appears(t, filepath.Join(dir, "ready"))
+	interrupt(t)
+	<-ctx.Done()
+	stop()
+
+	until(t, "the run holds interrupts", func() bool { return strings.Contains(runLog(t, r), "interrupts are held") })
+	interrupt(t)
+
+	// The kernel can hand the second over late, when the run is done and holds none.
+	late := make(chan os.Signal, 1)
+	signal.Notify(late, os.Interrupt)
+
+	defer signal.Stop(late)
+
+	err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	if err != nil {
+		t.Fatalf("releasing the command: %v", err)
 	}
+
+	// A command that had ended by itself carried the operation out.
+	err = <-ended
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Operate() = %v, want nil or the context's error", err)
+	}
+}
+
+// interrupt sends this process a SIGINT, and returns once a signal sent after it has come.
+func interrupt(t *testing.T) {
+	t.Helper()
+
+	after := make(chan os.Signal, 1)
+	signal.Notify(after, syscall.SIGUSR1)
+
+	defer signal.Stop(after)
+
+	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGUSR1} {
+		err := syscall.Kill(os.Getpid(), s)
+		if err != nil {
+			t.Fatalf("sending %s: %v", s, err)
+		}
+	}
+
+	<-after
 }
 
 func TestCommandOfASpec(t *testing.T) {
