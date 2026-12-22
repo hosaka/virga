@@ -2,14 +2,18 @@ package adapter_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"hosaka.cc/virga/adapter"
 )
@@ -322,5 +326,184 @@ func TestBuildsDontOverlap(t *testing.T) {
 		if err != nil {
 			t.Errorf("Build() while another builds = %v", err)
 		}
+	}
+}
+
+// scenarios is repo's module with scenarios that print their environment and fail on FAIL_IT, ready for go test.
+func scenarios(t *testing.T) string {
+	t.Helper()
+	goTool(t)
+	t.Setenv("GOPROXY", "off")
+
+	dir := repo(t)
+	write(t, filepath.Join(dir, "scenario_test.go"), `//go:build virga
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestScenario(t *testing.T) {
+	fmt.Printf("reuse=%s\ncgo=%s\n", os.Getenv("VIRGA_REUSE_STALE"), os.Getenv("CGO_ENABLED"))
+}
+
+func TestFails(t *testing.T) {
+	if os.Getenv("FAIL_IT") != "" {
+		t.Fatal("FAIL_IT is set")
+	}
+}
+`)
+
+	return dir
+}
+
+// runTest is the exit code and stdout of the scenarios of dir.
+func runTest(t *testing.T, dir string, o adapter.TestOptions) (int, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	o.Stdout, o.Stderr = &stdout, &stderr
+
+	code, err := adapter.Test(t.Context(), dir, o)
+	if err != nil {
+		t.Fatalf("Test(%v) = %v\n%s", o.Args, err, &stderr)
+	}
+
+	return code, stdout.String()
+}
+
+func TestTestRunsTheScenarios(t *testing.T) {
+	dir := scenarios(t)
+	t.Setenv("VIRGA_REUSE_STALE", "")
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("FAIL_IT", "")
+	write(t, filepath.Join(dir, "sub", "sub_test.go"), `//go:build virga
+
+package sub
+
+import (
+	"testing"
+)
+
+func TestInSub(t *testing.T) {}
+`)
+
+	code, stdout := runTest(t, dir, adapter.TestOptions{})
+	if code != 0 || !strings.Contains(stdout, "--- PASS: TestScenario") || !strings.Contains(stdout, "reuse=\ncgo=0\n") {
+		t.Errorf("Test() = %d with stdout\n%s\nwant 0, TestScenario passing, reuse= empty and cgo=0", code, stdout)
+	}
+
+	code, stdout = runTest(t, dir, adapter.TestOptions{ReuseStale: true})
+	if code != 0 || !strings.Contains(stdout, "reuse=1\n") {
+		t.Errorf("Test() with ReuseStale = %d with stdout\n%s\nwant 0 and reuse=1", code, stdout)
+	}
+
+	code, stdout = runTest(t, dir, adapter.TestOptions{Args: []string{"-run", "TestNone"}})
+	if code != 0 || strings.Contains(stdout, "TestScenario") {
+		t.Errorf("Test() with -run TestNone = %d with stdout\n%s\nwant 0 and no TestScenario", code, stdout)
+	}
+
+	code, stdout = runTest(t, dir, adapter.TestOptions{Args: []string{"-args", "x"}})
+	if code != 0 || !strings.Contains(stdout, "--- PASS: TestScenario") || !strings.Contains(stdout, "--- PASS: TestInSub") {
+		t.Errorf("Test() with -args x = %d with stdout\n%s\nwant 0 and the scenarios of both packages", code, stdout)
+	}
+
+	t.Setenv("FAIL_IT", "1")
+
+	code, stdout = runTest(t, dir, adapter.TestOptions{})
+	if code != 1 {
+		t.Errorf("Test() with a failing scenario = %d with stdout\n%s\nwant 1", code, stdout)
+	}
+}
+
+func TestTestWithoutTheTagRunsNothing(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), goTool(t), "test", "-count=1", "-v", "./...")
+	cmd.Dir = scenarios(t)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.Contains(string(out), "TestScenario") {
+		t.Errorf("go test without the tag = %v with output\n%s\nwant nil and no TestScenario", err, out)
+	}
+}
+
+func TestTestInterrupted(t *testing.T) {
+	dir := scenarios(t)
+	write(t, filepath.Join(dir, "sleeps_test.go"), `//go:build virga
+
+package main
+
+import (
+	"os"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestSleeps(t *testing.T) {
+	file := os.Getenv("PID_FILE")
+
+	// Renamed into place, so the file is never read half written.
+	err := os.WriteFile(file+".new", []byte(strconv.Itoa(os.Getpid())), 0o600)
+	if err == nil {
+		err = os.Rename(file+".new", file)
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(time.Minute)
+}
+`)
+
+	file := filepath.Join(t.TempDir(), "pid")
+	t.Setenv("PID_FILE", file)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	var stdout bytes.Buffer
+
+	go func() {
+		_, err := adapter.Test(ctx, dir, adapter.TestOptions{Args: []string{"-run", "TestSleeps"}, Stdout: &stdout, Stderr: &stdout})
+		done <- err
+	}()
+
+	var (
+		content []byte
+		err     error
+	)
+
+	for content, err = os.ReadFile(file); err != nil; content, err = os.ReadFile(file) {
+		select {
+		case err = <-done:
+			t.Fatalf("Test() = %v before the scenario started\n%s", err, &stdout)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	pid, err := strconv.Atoi(string(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+
+	begin := time.Now()
+
+	err = <-done
+	if !errors.Is(err, context.Canceled) || time.Since(begin) > 5*time.Second {
+		t.Errorf("Test() = %v %s after its context ended, want context.Canceled within 5s", err, time.Since(begin))
+	}
+
+	err = syscall.Kill(pid, 0)
+	if !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("the scenario's process %d is left: Kill = %v, want ESRCH", pid, err)
 	}
 }

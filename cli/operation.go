@@ -18,7 +18,7 @@ import (
 )
 
 // ownNouns are Virga's own commands, which no module may be named as.
-var ownNouns = []string{"status", "model", "env", "release", "operation", "init", "help", "completion"}
+var ownNouns = []string{"status", "model", "env", "release", "operation", "init", "test", "help", "completion"}
 
 // operationExitCodes are the exit codes of every operation, the end of its description.
 const operationExitCodes = `Exit codes:

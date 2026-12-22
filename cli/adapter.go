@@ -67,6 +67,72 @@ Exit codes:
 	return cmd
 }
 
+func (a *app) testCommand() *cobra.Command {
+	var reuseStale bool
+
+	cmd := &cobra.Command{
+		Use:   "test [--reuse-stale] [-- <go test flags>]",
+		Short: "Run the scenarios of this repository's virga directory",
+		Long: `Run the scenarios of this repository's virga/, the tests behind the build tag virga,
+one package at a time with go test -v. It needs the go tool. Flags after -- are go
+test's own.
+
+The scenarios run in the environment named after the topology, unless VIRGA_ENV names
+another. VIRGA_POOL is the storage pool of its volumes, VIRGA_SECUREBOOT turns Secure
+Boot on or off and VIRGA_RELEASE is the IncusOS release it runs.
+
+--reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
+
+An interrupt tells the tests to end, and kills what is left of them 10 seconds later.
+
+Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
+  0  every scenario that ran passed
+  1  a scenario failed, the tests didn't build, go test didn't know a flag, or the
+     run was interrupted
+  2  go test refused a flag's value, or virga refused before any test ran: a usage
+     error, no virga/ or no go tool`,
+		Example: `  virga test
+  virga test -- -run TestClusterForms
+  virga test --reuse-stale -- -failfast`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			return cobra.NoArgs(cmd, beforeDash(cmd, args))
+		},
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			return a.testDir(cmd, reuseStale, args)
+		}),
+	}
+
+	takesNoTarget(cmd, "The environment of virga test is VIRGA_ENV's or the topology's")
+
+	cmd.Flags().BoolVar(&reuseStale, "reuse-stale", false, "restore snapshots whose key no longer matches")
+
+	return cmd
+}
+
+// testDir runs the scenarios of the virga directory with go test's flags, and is its exit code as a childExit unless it's 0.
+func (a *app) testDir(cmd *cobra.Command, reuseStale bool, flags []string) error {
+	if a.dir == "" {
+		return refusal{errors.New("this repository has no virga/. virga init creates one")}
+	}
+
+	// A second interrupt would otherwise end virga and leave the tests running.
+	_, release := holdSignals()
+	defer release()
+
+	code, err := adapter.Test(cmd.Context(), a.dir, adapter.TestOptions{ReuseStale: reuseStale, Args: flags, Stdout: a.stdout, Stderr: cmd.ErrOrStderr()})
+
+	switch {
+	case errors.Is(err, adapter.ErrNoGo):
+		return refusal{err}
+	case err != nil:
+		return err
+	case code != 0:
+		return childExit{code: code}
+	}
+
+	return nil
+}
+
 // initDir creates virga/ in the working directory, requiring the binary's own version of Virga unless checkout replaces it.
 func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 	if a.dir != "" {

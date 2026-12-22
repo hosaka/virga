@@ -53,3 +53,36 @@ func TestInitRefusesABadName(t *testing.T) {
 	cli.SetVersion(t, "v0.3.1")
 	refusesInit(t, cli.Config{}, `"Not A Name" can't name a topology, which has lower-case letters, digits and hyphens and starts with a letter or a digit. Give --name`, "--name", "Not A Name")
 }
+
+func TestTestNeedsAnAdapter(t *testing.T) {
+	code, stdout, stderr := virga(t, "test")
+	if code != 2 || !strings.Contains(stderr, "virga init") {
+		t.Errorf("test without virga/ = %d, %q, %q, want 2 and virga init", code, stdout, stderr)
+	}
+}
+
+func TestTestTakesNoTarget(t *testing.T) {
+	code, stdout, stderr := virga(t, "test", "--cluster", "home")
+	if code != 2 || !strings.Contains(stderr, "takes no --cluster") || !strings.Contains(stderr, "--help shows its usage") {
+		t.Errorf("test with a target = %d, %q, %q, want a usage error", code, stdout, stderr)
+	}
+}
+
+// renamed is the incusos module under another name.
+type renamed struct {
+	incusos.Module
+	name string
+}
+
+func (r renamed) Name() string { return r.name }
+
+func TestAModuleNamedTestIsRefused(t *testing.T) {
+	for _, name := range []string{"test", "init"} {
+		code, stdout, stderr := run(t, []module.Module{renamed{name: name}}, "status")
+
+		want := "module " + name + " is named as Virga's own command virga " + name
+		if code != 2 || !strings.Contains(stderr, want) {
+			t.Errorf("a module named %s = %d, %q, %q, want 2 and %q", name, code, stdout, stderr, want)
+		}
+	}
+}
