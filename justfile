@@ -41,8 +41,9 @@ test *args: (onpath 'go')
 # Static, since the probe packs the test binary into its image.
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [doc('run the system tests (needs KVM, swtpm and the `virga` Incus remote)')]
+[positional-arguments]
 system *args: (onpath 'go')
-    CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 120m -v {{ args }} ./test/system/...
+    CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 120m -v "$@" ./test/system/...
 
 [private]
 @onpath tool:
