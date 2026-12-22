@@ -252,12 +252,24 @@ func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
 	case rec.Status == runtime.Abandoned:
 		return fmt.Errorf("operation %s was abandoned", id)
 	case rec.Status == runtime.Unfinished:
-		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, "its process is gone"), runtime.GoOn(id))
+		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, gone(rec)), runtime.GoOn(id))
 	}
 
 	a.say(operationKind, fmt.Sprintf("operation %s: done", id))
 
 	return nil
+}
+
+// gone says that the process of rec, which left no failure, is gone, and where its output is when a file has it.
+func gone(rec runtime.Record) string {
+	text := "its process is gone"
+
+	path := detachedOutput("", rec)
+	if path != "" {
+		text += ". Its output is in " + path
+	}
+
+	return text
 }
 
 // lastEntry is ", at <kind> <name>" of the last line of operation id's log, "" when it has none or can't be read.

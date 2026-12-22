@@ -96,6 +96,11 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
+// RunDir is the directory of run id under stateDir, "" is StateDir().
+func RunDir(stateDir, id string) string {
+	return filepath.Join(cmp.Or(stateDir, StateDir()), "runs", id)
+}
+
 // Start makes the run's directory, opens its log and sets the run's target through SetTarget when Options has one.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
@@ -108,7 +113,7 @@ func Start(o Options) (*Run, error) {
 		return nil, err
 	}
 
-	dir := filepath.Join(cmp.Or(o.StateDir, StateDir()), "runs", id)
+	dir := RunDir(o.StateDir, id)
 
 	err = os.MkdirAll(dir, 0o700)
 	if err != nil {

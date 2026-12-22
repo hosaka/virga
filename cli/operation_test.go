@@ -114,9 +114,13 @@ func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
 	p.Post(a.Key+" is marked", marked(a.Key))
 }
 
-// set is a Do that sets key, "slow" after a second.
+// set is a Do that sets key, "slow" after a second. "dies" ends a process --detach started.
 func (w *world) set(key string) func(context.Context, *plan.Action) error {
 	return func(ctx context.Context, _ *plan.Action) error {
+		if key == "dies" && cli.Detached() {
+			os.Exit(7) //nolint:revive // The process is to die without a word, as a killed one does.
+		}
+
 		if key == "slow" {
 			select {
 			case <-ctx.Done():

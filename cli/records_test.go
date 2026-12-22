@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -194,12 +195,19 @@ func thisProcess(t *testing.T) runtime.Holder {
 func hold(t *testing.T, id string, holder runtime.Holder) {
 	t.Helper()
 
+	amend(t, id, func(rec *runtime.Record) { rec.Holder = holder })
+}
+
+// amend rewrites the record of operation id with change.
+func amend(t *testing.T, id string, change func(*runtime.Record)) {
+	t.Helper()
+
 	rec, err := runtime.OpenRecords("").Get(id)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
 
-	rec.Holder = holder
+	change(&rec)
 
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -207,6 +215,41 @@ func hold(t *testing.T, id string, holder runtime.Holder) {
 	}
 
 	write(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "operations", id, "record.json"), string(data))
+}
+
+func TestWaitSaysWhereADeadDetachedProcessPrinted(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+
+	code, stdout, stderr := withOps(t, o, nil, "ops", "mark", "dies", "--fail", "--cluster", "lab", "--detach", "--yes")
+	if code != 0 {
+		t.Fatalf("ops mark dies --detach = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	cli.WaitForChildren()
+
+	id := records(t)[0].ID
+	printed := filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "detached.stderr")
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "its process is gone. Its output is in "+printed+". ") {
+		t.Fatalf("operation wait %s = %d, %q, want 1 saying its process is gone and its output is in %s", id, code, stderr, printed)
+	}
+
+	// A resume in the foreground that dies leaves no failure, and what it printed is in no file.
+	code, _, stderr = withOps(t, o, nil, "operation", "resume", id, "--yes")
+	if code != 1 {
+		t.Fatalf("operation resume %s = %d, %q, want 1", id, code, stderr)
+	}
+
+	amend(t, id, func(rec *runtime.Record) { rec.Failure = "" })
+
+	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
+	if code != 1 || !strings.Contains(stderr, "its process is gone") || strings.Contains(stderr, printed) {
+		t.Fatalf("operation wait %s after a resume = %d, %q, want 1 without %s", id, code, stderr, printed)
+	}
 }
 
 func TestOperationWait(t *testing.T) {
