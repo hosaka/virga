@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lxc/incus-os/incus-osd/api/seed"
 	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
@@ -430,6 +431,26 @@ func (clashing) Operations() []op.Definition {
 	return []op.Definition{op.New(op.Spec[struct{}]{Name: "fine", Plan: func(*plan.Plan, *model.Cluster, struct{}) {}})}
 }
 
+// localOps is ops with local commands.
+type localOps struct {
+	ops
+	locals []op.Local
+}
+
+func (l localOps) Locals() []op.Local {
+	return l.locals
+}
+
+// localBare is a module with local commands alone.
+type localBare struct {
+	bare
+	locals []op.Local
+}
+
+func (l localBare) Locals() []op.Local {
+	return l.locals
+}
+
 func TestNounsAreRefused(t *testing.T) {
 	virgas := []module.Module{incusos.Module{}, cluster.Module{}}
 	linstor := topology.Reference()
@@ -442,6 +463,8 @@ func TestNounsAreRefused(t *testing.T) {
 	}{
 		{"a module named env", cli.Config{Modules: slices.Concat(virgas, []module.Module{bare("env")}), Topology: topology.Reference()}, "env"},
 		{"an operation and a check of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{clashing{newOps()}}), Topology: topology.Reference()}, "fine"},
+		{"an operation and a local command of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{localOps{newOps(), []op.Local{{Name: "mark"}}}}), Topology: topology.Reference()}, "mark"},
+		{"a check and a local command of one name", cli.Config{Modules: slices.Concat(virgas, []module.Module{localOps{newOps(), []op.Local{{Name: "fine"}}}}), Topology: topology.Reference()}, "fine"},
 		{"a section of a module the binary lacks", cli.Config{Modules: virgas, Topology: linstor}, "linstor"},
 	}
 
@@ -508,6 +531,89 @@ func TestCommandOperationHelp(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
 		strings.Contains(stdout, "left unfinished") {
 		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
+	}
+}
+
+func TestLocalCommand(t *testing.T) {
+	var (
+		got    op.LocalInput
+		values map[string][]string
+	)
+
+	echo := op.Local{
+		Name:        "echo",
+		Summary:     "Echo a word",
+		Description: "Echo a word, and refuse the word no.",
+		Examples:    []string{"virga ops echo hi --loud"},
+		Args: []op.Arg{
+			{Name: "word", Help: "the word to echo", Positional: true},
+			{Name: "loud", Help: "echo it loudly", Bool: true},
+		},
+		Run: func(_ context.Context, in op.LocalInput, given map[string][]string) error {
+			got, values = in, given
+
+			if given["word"][0] == "no" {
+				return fmt.Errorf("%w: no is no word", op.ErrRefused)
+			}
+
+			_, err := fmt.Fprintln(in.Out, given["word"][0])
+
+			return err
+		},
+	}
+
+	c := opsConfig(newOps(), nil)
+	c.Topology.Nodes[0].Hardware.Install = &seed.Install{Version: "1"}
+	c.Modules = []module.Module{localOps{newOps(), []op.Local{echo}}, localBare{"tool", []op.Local{echo}}, incusos.Module{}, cluster.Module{}}
+
+	code, stdout, stderr := runWith(t, c, "ops", "echo", "hi", "--loud")
+	if code != 0 || stdout != "hi\n" {
+		t.Fatalf("ops echo hi --loud = %d, %q, %q, want 0 and hi", code, stdout, stderr)
+	}
+
+	if !maps.EqualFunc(values, map[string][]string{"word": {"hi"}, "loud": {"true"}}, slices.Equal) {
+		t.Fatalf("ops echo hi --loud was given %v, want both values", values)
+	}
+
+	if got.Topology.Nodes[0].Hardware.Install == nil || got.Store == nil {
+		t.Fatalf("ops echo was given %+v, want the topology with its hardware and a store", got)
+	}
+
+	exits := []struct {
+		args []string
+		want string // on stderr
+	}{
+		{[]string{"ops", "echo", "no"}, "no is no word"},
+		{[]string{"ops", "echo"}, "argument word is missing"},
+		{[]string{"ops", "echo", "hi", "ho"}, "--help"},
+		{[]string{"ops", "echo", "hi", "--cluster", "home"}, "takes no --cluster"},
+		{[]string{"ops", "echo", "hi", "--env", "lab"}, "takes no --env"},
+	}
+
+	for _, e := range exits {
+		code, stdout, stderr = runWith(t, c, e.args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, e.want) {
+			t.Fatalf("%v = %d, %q, %q, want 2 with %q", e.args, code, stdout, stderr, e.want)
+		}
+	}
+
+	helps := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"ops", "--help"}, []string{"Operations, checks and local commands of the ops module", "Echo a word", "virga ops echo hi --loud"}},
+		{[]string{"tool", "--help"}, []string{"Local commands of the tool module", "Echo a word"}},
+		{[]string{"ops", "echo", "--help"}, []string{"echo <word>", "<word>  the word to echo", "--loud", "2  refused with nothing changed"}},
+	}
+
+	for _, h := range helps {
+		_, stdout, _ = runWith(t, c, h.args...)
+
+		for _, want := range h.want {
+			if !strings.Contains(stdout, want) {
+				t.Fatalf("%v is\n%s\nwant %q in it", h.args, stdout, want)
+			}
+		}
 	}
 }
 

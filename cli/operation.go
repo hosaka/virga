@@ -32,7 +32,13 @@ const commandExitCodes = `Exit codes:
   1  failed: the command failed, or its postconditions didn't hold
   2  refused with nothing changed, by the command's own exit code 2 too`
 
-// checkNouns refuses a module named as one of Virga's own commands, and one with an operation and a check of one name.
+// localExitCodes are the exit codes of every local command, the end of its description.
+const localExitCodes = `Exit codes:
+  0  done
+  1  failed
+  2  refused with nothing changed`
+
+// checkNouns refuses a module named as one of Virga's own commands, and one with two of an operation, a check and a local command of one name.
 func checkNouns(modules []module.Module) error {
 	for _, m := range modules {
 		if slices.Contains(ownNouns, m.Name()) {
@@ -40,13 +46,33 @@ func checkNouns(modules []module.Module) error {
 		}
 
 		for _, d := range operationsOf(m) {
-			if slices.ContainsFunc(m.Checks(), func(check model.NamedCheck) bool { return checkName(m, check) == d.Name() }) {
-				return fmt.Errorf("module %s has an operation and a check named %s, and virga %s %s can't be both", m.Name(), d.Name(), m.Name(), d.Name())
+			if hasCheck(m, d.Name()) {
+				return sameName(m, "an operation and a check", d.Name())
+			}
+		}
+
+		for _, l := range localsOf(m) {
+			if hasCheck(m, l.Name) {
+				return sameName(m, "a check and a local command", l.Name)
+			}
+
+			if slices.ContainsFunc(operationsOf(m), func(d op.Definition) bool { return d.Name() == l.Name }) {
+				return sameName(m, "an operation and a local command", l.Name)
 			}
 		}
 	}
 
 	return nil
+}
+
+// hasCheck is whether m has a check whose command is name.
+func hasCheck(m module.Module, name string) bool {
+	return slices.ContainsFunc(m.Checks(), func(check model.NamedCheck) bool { return checkName(m, check) == name })
+}
+
+// sameName is the refusal of m for having both, two kinds of command, under one name.
+func sameName(m module.Module, both, name string) error {
+	return fmt.Errorf("module %s has %s named %s, and virga %s %s can't be both", m.Name(), both, name, m.Name(), name)
 }
 
 // operationsOf are the operations m owns, none when it owns none.
@@ -59,9 +85,40 @@ func operationsOf(m module.Module) []op.Definition {
 	return owner.Operations()
 }
 
+// localsOf are the local commands m has, none when it has none.
+func localsOf(m module.Module) []op.Local {
+	owner, ok := m.(op.LocalOwner)
+	if !ok {
+		return nil
+	}
+
+	return owner.Locals()
+}
+
 // checkName is the check's command, its name without the module's prefix.
 func checkName(m module.Module, check model.NamedCheck) string {
 	return strings.TrimPrefix(check.Name, m.Name()+".")
+}
+
+// aboutClusterCommands says what an operation and a check do, in the help of a module that has either.
+const aboutClusterCommands = `An operation changes the cluster by a plan: its gates, then its steps and waits, then
+its postconditions. --dry-run prints the plan and changes nothing, and --detach
+carries it out in the background. A check observes the cluster once and says whether
+it holds.`
+
+// aboutLocalCommands says what a local command does, in the help of a module that has one.
+const aboutLocalCommands = `A local command reaches no cluster and has no plan.`
+
+// contents names the kinds of command m's group holds, and says what each of them does.
+func contents(m module.Module) (kinds, about string) {
+	switch {
+	case len(localsOf(m)) == 0:
+		return "Operations and checks", aboutClusterCommands
+	case len(operationsOf(m)) == 0 && len(m.Checks()) == 0:
+		return "Local commands", aboutLocalCommands
+	default:
+		return "Operations, checks and local commands", aboutClusterCommands + "\n\n" + aboutLocalCommands
+	}
 }
 
 func (a *app) moduleCommand(m module.Module) *cobra.Command {
@@ -75,15 +132,18 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 		examples = append(examples, "virga "+m.Name()+" "+checkName(m, check))
 	}
 
+	for _, l := range localsOf(m) {
+		examples = append(examples, l.Examples...)
+	}
+
+	kinds, about := contents(m)
+
 	group := &cobra.Command{
 		Use:   m.Name(),
-		Short: "Operations and checks of the " + m.Name() + " module",
-		Long: `Operations and checks of the ` + m.Name() + ` module.
+		Short: kinds + " of the " + m.Name() + " module",
+		Long: kinds + ` of the ` + m.Name() + ` module.
 
-An operation changes the cluster by a plan: its gates, then its steps and waits, then
-its postconditions. --dry-run prints the plan and changes nothing, and --detach
-carries it out in the background. A check observes the cluster once and says whether
-it holds.
+` + about + `
 
 Exit codes:
   0  done
@@ -101,14 +161,44 @@ Exit codes:
 		group.AddCommand(a.checkCommand(m, check))
 	}
 
+	for _, l := range localsOf(m) {
+		group.AddCommand(a.localCommand(l))
+	}
+
 	return group
+}
+
+func (a *app) localCommand(l op.Local) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     use(l.Name, l.Args),
+		Short:   l.Summary,
+		Long:    l.Description + "\n\n" + positionalsHelp(l.Args) + localExitCodes,
+		Example: indent(l.Examples),
+		Args:    positionals(l.Args),
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
+			given := values(cmd.Flags(), l.Args, args)
+
+			for _, arg := range positionalsOf(l.Args) {
+				if strings.Join(given[arg.Name], "") == "" {
+					return usage{fmt.Errorf("argument %s is missing", arg.Name)}
+				}
+			}
+
+			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Out: a.stdout}, given)
+		}),
+	}
+
+	takesNoTarget(cmd, "It reaches no cluster")
+	addArgFlags(cmd.Flags(), l.Args)
+
+	return cmd
 }
 
 func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Command {
 	var run runFlags
 
 	cmd := &cobra.Command{
-		Use:     use(d),
+		Use:     use(d.Name(), d.Args()),
 		Short:   d.Summary(),
 		Long:    a.operationHelp(owner, d),
 		Example: indent(d.Examples()),
@@ -166,19 +256,52 @@ func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.
 	return a.handOver(cmd, id)
 }
 
-// use is the operation's name, then each of its positionals.
-func use(d op.Definition) string {
-	parts := []string{d.Name()}
-	for _, arg := range positionalsOf(d) {
+// use is the command's name, then each of its positionals.
+func use(name string, args []op.Arg) string {
+	parts := []string{name}
+	for _, arg := range positionalsOf(args) {
 		parts = append(parts, placeholder(arg))
 	}
 
 	return strings.Join(parts, " ")
 }
 
-// positionalsOf are the operation's positionals, in order.
-func positionalsOf(d op.Definition) []op.Arg {
-	return slices.DeleteFunc(d.Args(), func(arg op.Arg) bool { return !arg.Positional })
+// positionalsOf are the positionals among args, in order.
+func positionalsOf(args []op.Arg) []op.Arg {
+	var list []op.Arg
+
+	for _, arg := range args {
+		if arg.Positional {
+			list = append(list, arg)
+		}
+	}
+
+	return list
+}
+
+// positionalsHelp is the help's section on the positionals among args, empty when there is none.
+func positionalsHelp(args []op.Arg) string {
+	positional := positionalsOf(args)
+	if len(positional) == 0 {
+		return ""
+	}
+
+	width := 0
+	for _, arg := range positional {
+		width = max(width, len(placeholder(arg)))
+	}
+
+	var text strings.Builder
+
+	text.WriteString("Arguments:\n")
+
+	for _, arg := range positional {
+		fmt.Fprintf(&text, "  %-*s  %s\n", width, placeholder(arg), arg.Help)
+	}
+
+	text.WriteString("\n")
+
+	return text.String()
 }
 
 // placeholder is a positional as its usage shows it, <name>, or <name>... for a list.
@@ -200,21 +323,7 @@ func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 		text.WriteString("Carried out by the external command " + d.Command() + ",\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.\n\n")
 	}
 
-	positional := positionalsOf(d)
-	if len(positional) > 0 {
-		width := 0
-		for _, arg := range positional {
-			width = max(width, len(placeholder(arg)))
-		}
-
-		text.WriteString("Arguments:\n")
-
-		for _, arg := range positional {
-			fmt.Fprintf(&text, "  %-*s  %s\n", width, placeholder(arg), arg.Help)
-		}
-
-		text.WriteString("\n")
-	}
+	text.WriteString(positionalsHelp(d.Args()))
 
 	var taking []string
 

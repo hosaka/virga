@@ -4,7 +4,9 @@ package op
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/topology"
 )
 
 // Spec is an operation's name, its help and the plan or external command that carries it out, typed by its arguments struct A.
@@ -221,6 +225,31 @@ func OwnerOf(modules []module.Module, d Definition) (owner module.Module, name s
 	}
 
 	return nil, "", false
+}
+
+// ErrRefused marks a local command's refusal, exit code 2.
+var ErrRefused = errors.New("refused")
+
+// Local is a command of a module that reaches no cluster and has no plan.
+type Local struct {
+	Name, Summary, Description string
+	Examples                   []string // command lines, without indent
+	Args                       []Arg
+
+	// Run carries the command out with the values given, by argument name. A positional always has one, a flag only when it was set.
+	Run func(ctx context.Context, in LocalInput, values map[string][]string) error
+}
+
+// LocalInput is what a local command works with.
+type LocalInput struct {
+	Topology *topology.Topology // as the setup gave it, with its hardware
+	Store    *release.Store
+	Out      io.Writer
+}
+
+// LocalOwner is a module with local commands.
+type LocalOwner interface {
+	Locals() []Local
 }
 
 // Power is a module that powers a whole cluster off and on, which virga env stop and start run.

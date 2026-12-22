@@ -10,7 +10,7 @@ import (
 	"strconv"
 )
 
-// Arg is an argument of an operation, a positional or a flag.
+// Arg is an argument of an operation or a local command, a positional or a flag.
 type Arg struct {
 	Name       string
 	Help       string

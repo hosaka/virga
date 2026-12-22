@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -159,7 +160,7 @@ func exitCode(err error) int {
 	case errors.Is(err, runtime.ErrRunning):
 		return 3
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord):
+		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord), errors.Is(err, op.ErrRefused):
 		return 2
 	default:
 		return 1
@@ -207,7 +208,7 @@ Exit codes:
 	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand())
 
 	for _, m := range a.modules {
-		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 {
+		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 || len(localsOf(m)) > 0 {
 			root.AddCommand(a.moduleCommand(m))
 		}
 	}
@@ -218,12 +219,12 @@ Exit codes:
 // targetFlags are the root's flags that name the cluster a command works on.
 var targetFlags = []string{"cluster", "env"}
 
-// takesNoTarget hides the root's --cluster and --env from the group's commands, and refuses them with why.
-func takesNoTarget(group *cobra.Command, why string) {
-	// A group's persistent flag shadows the root's of the same name in the group's commands.
-	hideTarget(group.PersistentFlags())
+// takesNoTarget hides the root's --cluster and --env from parent and the commands under it, and refuses them with why.
+func takesNoTarget(parent *cobra.Command, why string) {
+	// A persistent flag shadows the root's of the same name in the command and those under it.
+	hideTarget(parent.PersistentFlags())
 
-	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+	parent.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		return refuseTarget(cmd.Flags(), cmd.CommandPath(), why)
 	}
 }
