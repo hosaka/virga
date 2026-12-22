@@ -144,7 +144,7 @@ func (h *Hasher) Tests() ([]Input, error) {
 		return h.withoutSource()
 	}
 
-	packages, err := h.packages("-test", "-deps", "-tags", tagsOf(h.info), "-json="+listedFields+",ForTest", pkg)
+	packages, err := h.packages("-test", "-deps", "-tags", settingOf(h.info, "-tags"), "-json="+listedFields+",ForTest", pkg)
 	if err != nil {
 		return nil, fmt.Errorf("go list -test %s: %w", pkg, err)
 	}
@@ -330,7 +330,7 @@ func (h *Hasher) mainModules() ([]listedModule, error) {
 	return mains, nil
 }
 
-// goList runs go list with args in h.dir until ctx is done and gives what it prints.
+// goList runs go list with args in h.dir, with the build's CGO_ENABLED, until ctx is done and gives what it prints.
 func (h *Hasher) goList(ctx context.Context, args ...string) ([]byte, error) {
 	if h.goTool == "" {
 		return nil, exec.ErrNotFound
@@ -339,9 +339,15 @@ func (h *Hasher) goList(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, h.goTool, append([]string{"list"}, args...)...)
 	cmd.Dir = h.dir
 	cmd.WaitDelay = time.Second // for a child that keeps the pipe open
+	cmd.Env = cmd.Environ()
+
+	cgo := settingOf(h.info, "CGO_ENABLED")
+	if cgo != "" {
+		cmd.Env = append(cmd.Env, "CGO_ENABLED="+cgo)
+	}
 
 	if h.noWorkspace {
-		cmd.Env = append(cmd.Environ(), "GOWORK=off")
+		cmd.Env = append(cmd.Env, "GOWORK=off")
 	}
 
 	out, err := cmd.Output()
@@ -464,10 +470,10 @@ func released(info *debug.BuildInfo) bool {
 	return !slices.ContainsFunc(info.Deps, func(d *debug.Module) bool { return sumOf(d) == "" })
 }
 
-// tagsOf is the build tags info was built with, comma-separated.
-func tagsOf(info *debug.BuildInfo) string {
+// settingOf is the build setting key of info, "" without one.
+func settingOf(info *debug.BuildInfo, key string) string {
 	for _, s := range info.Settings {
-		if s.Key == "-tags" {
+		if s.Key == key {
 			return s.Value
 		}
 	}

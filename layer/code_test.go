@@ -100,7 +100,14 @@ func code(t *testing.T, h *Hasher, roots ...string) map[string]string {
 }
 
 func TestCodeOfLocalPackages(t *testing.T) {
-	h := newHasher(tree(t), devel, goTool(t))
+	dir := tree(t)
+
+	// The build's CGO_ENABLED leaves this file out, the user's doesn't.
+	write(t, filepath.Join(dir, "b/cgo.go"), "//go:build cgo\n\npackage b\n")
+	t.Setenv("CGO_ENABLED", "1")
+
+	info := &debug.BuildInfo{Main: devel.Main, Settings: []debug.BuildSetting{{Key: "CGO_ENABLED", Value: "0"}}}
+	h := newHasher(dir, info, goTool(t))
 
 	got := code(t, h, "example.test/m/a")
 
