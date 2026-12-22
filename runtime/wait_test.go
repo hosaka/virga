@@ -221,12 +221,12 @@ func TestWaitHonoursCancel(t *testing.T) {
 	}
 }
 
-// remedy is a remedy named unstick that counts its runs and returns err.
-func remedy(runs *int, err error) *plan.Step {
-	return &plan.Step{Name: "unstick", Do: func(context.Context, *plan.Action) error {
+// remedy is a remedy named unstick that counts its runs and returns fixed and err.
+func remedy(runs *int, fixed bool, err error) *plan.Remedy {
+	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action) (bool, error) {
 		*runs++
 
-		return err
+		return fixed, err
 	}}
 }
 
@@ -243,7 +243,7 @@ func TestWaitRunsItsRemedy(t *testing.T) {
 		return nil
 	}
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 50 * time.Millisecond})
 	if err != nil || runs != 1 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and once", err, runs)
 	}
@@ -260,7 +260,7 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 50 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 50 * time.Millisecond})
 	if !errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "node-1 isn't ready yet") || runs != 1 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrStalled with the last report and the remedy run once", err, runs)
 	}
@@ -277,9 +277,21 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 
 	runs = 0
 
-	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, plan.Final(errors.New("boom"))), Stall: 50 * time.Millisecond})
+	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: time.Minute, Remedy: remedy(&runs, true, plan.Final(errors.New("boom"))), Stall: 50 * time.Millisecond})
 	if err == nil || errors.Is(err, runtime.ErrStalled) || !strings.Contains(err.Error(), "boom") || runs != 1 {
 		t.Fatalf("Wait() with a refused remedy = %v with the remedy run %d times, want its error boom after one run", err, runs)
+	}
+}
+
+func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
+	r, _ := start(t, runtime.Options{})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	runs := 0
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: remedy(&runs, false, nil)})
+	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs < 2 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrTimeout and the remedy run again after each stall", err, runs)
 	}
 }
 
@@ -301,7 +313,7 @@ func TestWaitRestartsTheStall(t *testing.T) {
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, nil), Stall: 150 * time.Millisecond})
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: time.Minute, Remedy: remedy(&runs, true, nil), Stall: 150 * time.Millisecond})
 	if err != nil || runs != 0 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and never", err, runs)
 	}
