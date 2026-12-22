@@ -72,7 +72,8 @@ so the stage ends with a wait until every member is Online again. --stage-only s
 
 The roll then reboots each member that doesn't run the target, one at a time, as
 virga incusos reboot does: the members that don't vote first, then the voters, the database
-leader last, in an order the modules that take part can constrain.
+leader last, in an order the modules that take part can constrain. It ends at a member that
+boots another release than the target.
 
 When what the provider offers isn't known, with a provider other than images or with an index
 that can't be read or verified, the update is refused unless --stage-only, which checks every
@@ -90,7 +91,7 @@ release they staged.`,
 	},
 })
 
-// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it.
+// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	release, unknown, targetErr := target(c)
 	if unknown && a.StageOnly {
@@ -140,10 +141,27 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	for _, name := range behind {
 		rebootEntries(p, c, RebootArgs{Member: name})
+		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
 	}
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
+}
+
+// bootedTarget holds when member runs release. It won't recover once member is read running another.
+func bootedTarget(member, release string) model.Check {
+	return func(c *model.Cluster) error {
+		n, err := readOf(c, member)
+		if err != nil {
+			return err
+		}
+
+		if n.Release != release {
+			return model.WontRecover(fmt.Errorf("%s booted %s, not %s. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu", member, n.Release, release))
+		}
+
+		return nil
+	}
 }
 
 // upToDate reports whether every member runs release and has staged no other.

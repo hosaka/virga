@@ -356,7 +356,7 @@ func TestOfferProxies(t *testing.T) {
 	}
 }
 
-// rolled are the entries of one member's reboot.
+// rolled are the entries of one member's reboot in an update to B.
 func rolled(member string) []string {
 	return []string{
 		"wait every member but " + member + " is online",
@@ -364,6 +364,7 @@ func rolled(member string) []string {
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
 		"step restore " + member,
+		"wait " + member + " runs B",
 	}
 }
 
@@ -639,6 +640,35 @@ func TestResumeOfTheRoll(t *testing.T) {
 				requireHolds(t, "the postcondition "+post.Name, post.Check(tc.live))
 			}
 		})
+	}
+}
+
+func TestRollStopsAtAMemberThatBootsAnotherRelease(t *testing.T) {
+	const first, second = "node-2", "node-3"
+
+	p := updatePlan(updatable(t), incusos.UpdateArgs{}, nil)
+	wait := waitOf(t, p, first+" runs B")
+
+	for _, booted := range []string{"A", "C"} {
+		err := wait.Check(rebootedOnto(updatable(t), booted, first))
+		if !errors.Is(err, model.ErrWontRecover) {
+			t.Fatalf("with %s booted onto %s the wait says %v, want one waiting won't fix", first, booted, err)
+		}
+
+		requireFails(t, err, first+" booted "+booted+", not B")
+	}
+
+	err := wait.Check(withNode(updatable(t), first, func(n *incusos.Node) { n.Unread = "connection refused" }))
+	if err == nil || errors.Is(err, model.ErrWontRecover) {
+		t.Fatalf("with %s unread the wait says %v, want one that goes on", first, err)
+	}
+
+	entries := entryKinds(p)
+	restored, checked := slices.Index(entries, "step restore "+first), slices.Index(entries, "wait "+first+" runs B")
+	next := slices.Index(entries, "step evacuate "+second)
+
+	if checked < restored || checked > next {
+		t.Fatalf("the entries are %q, want the wait %s runs B between its restore and the evacuation of %s", entries, first, second)
 	}
 }
 
