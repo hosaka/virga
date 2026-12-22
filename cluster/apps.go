@@ -2,9 +2,11 @@ package cluster
 
 import (
 	"cmp"
+	"net/http"
 	"slices"
 	"strings"
 
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/model"
@@ -63,6 +65,13 @@ func instanceOf(instances []Instance, project, name string) *Instance {
 	}
 
 	return &instances[i]
+}
+
+// gone reports whether Incus answers that it has no instance name.
+func gone(srv incus.InstanceServer, name string) bool {
+	_, _, err := srv.GetInstance(name)
+
+	return api.StatusErrorCheck(err, http.StatusNotFound)
 }
 
 // ref is the instance as <project>/<name>.

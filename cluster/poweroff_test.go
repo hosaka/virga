@@ -1,9 +1,11 @@
 package cluster_test
 
 import (
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -351,6 +353,47 @@ func TestStopPassesOverAGoneApp(t *testing.T) {
 		puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "PUT ") })
 		if err != nil || !slices.Equal(puts, slices.Repeat([]string{"PUT /1.0/instances/b/state?project=default"}, run+1)) {
 			t.Fatalf("run %d: Do = %v and the node saw the PUTs %v, want nil and one of b's state a run", run+1, err, puts)
+		}
+
+		requireNames(t, "lines the step said", got.said, []string{"passed over default/a, Incus no longer has it"})
+	}
+}
+
+// deletedUnder are the ways Incus answers a state change of a when a was deleted under it.
+var deletedUnder = []func(*fake.Node){
+	func(n *fake.Node) {
+		n.HandleFunc("/1.0/instances/a/state", func(*http.Request) (int, any) { return http.StatusNotFound, "Instance not found" })
+	},
+	func(n *fake.Node) { n.FailedOperation("/1.0/instances/a/state", "Instance not found") },
+}
+
+// servedOnce makes node answer the first GET of a with it in status, last used at t0, and every later one with 404.
+func servedOnce(node *fake.Node, status string) {
+	var gets atomic.Int32
+
+	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+		if gets.Add(1) > 1 {
+			return http.StatusNotFound, "Instance not found"
+		}
+
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: status, LastUsedAt: t0}
+	})
+}
+
+func TestStopPassesOverAnAppDeletedUnderIt(t *testing.T) {
+	for n, deleted := range deletedUnder {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		servedOnce(node, "Running")
+		deleted(node)
+
+		c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("a", "Running", "")), "node-1", node)
+
+		act, got := action(envTarget(t, []*fake.Node{node}))
+
+		err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
+		if err != nil || len(stopsOf(t, node)) != 1 {
+			t.Fatalf("case %d: Do = %v and the PUTs carry %+v, want nil and one", n, err, stopsOf(t, node))
 		}
 
 		requireNames(t, "lines the step said", got.said, []string{"passed over default/a, Incus no longer has it"})

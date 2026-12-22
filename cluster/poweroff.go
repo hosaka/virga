@@ -315,7 +315,7 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 
 	switch {
 	case api.StatusErrorCheck(err, http.StatusNotFound):
-		a.Say(fmt.Sprintf("passed over %s, Incus no longer has it", i.ref()))
+		passedOver(a, i)
 
 		return nil
 	case err != nil:
@@ -331,16 +331,33 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 		return err
 	}
 
+	if gone(srv, i.Name) {
+		passedOver(a, i)
+
+		return nil
+	}
+
 	a.Say(fmt.Sprintf("%s didn't stop cleanly, stopping it by force: %v", i.ref(), err))
 
 	put.Force = true
 
 	err = changeState(ctx, srv, i.Name, put, deadline)
-	if err != nil {
+
+	switch {
+	case err == nil:
+		return nil
+	case gone(srv, i.Name):
+		passedOver(a, i)
+
+		return nil
+	default:
 		return fmt.Errorf("%s: %w", i.ref(), err)
 	}
+}
 
-	return nil
+// passedOver says that a stop step passes over i, which Incus no longer has.
+func passedOver(a *plan.Action, i Instance) {
+	a.Say(fmt.Sprintf("passed over %s, Incus no longer has it", i.ref()))
 }
 
 // changeState sends the state change put to instance name and waits for its operation within deadline.

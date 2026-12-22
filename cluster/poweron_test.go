@@ -398,8 +398,8 @@ func TestStartTheApps(t *testing.T) {
 			requireFails(t, err, "storage not ready", "default/a")
 		case err != nil:
 			t.Fatalf("with %d of a's starts failing Do = %v", tc.failures, err)
-		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+tc.failures:
-			t.Fatalf("with %d of a's starts failing the node saw %v, want %d PUTs of a's state, one of b's and a GET of a before the first and after each that failed", tc.failures, node.Requests(), tc.startsOfA)
+		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+2*tc.failures:
+			t.Fatalf("with %d of a's starts failing the node saw %v, want %d PUTs of a's state, one of b's, a GET of a before the first and two after each that failed", tc.failures, node.Requests(), tc.startsOfA)
 		}
 	}
 }
@@ -425,6 +425,27 @@ func TestStartCountsARunningApp(t *testing.T) {
 	err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
 	if err != nil || len(startsOf(node, "a")) != 1 {
 		t.Fatalf("Do = %v and the node saw %v, want nil and one PUT of a's state", err, node.Requests())
+	}
+}
+
+func TestStartLeavesAnAppDeletedUnderIt(t *testing.T) {
+	cluster.ShortenStart(t, 2*time.Second, 50*time.Millisecond)
+
+	for n, deleted := range deletedUnder {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		servedOnce(node, "Stopped")
+		deleted(node)
+
+		act, got := action(envTarget(t, []*fake.Node{node}))
+		began := time.Now()
+
+		err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+		if err != nil || len(startsOf(node, "a")) != 1 || time.Since(began) > time.Second {
+			t.Fatalf("case %d: Do = %v after %s and the node saw %v, want nil within a second and one PUT of a's state", n, err, time.Since(began), node.Requests())
+		}
+
+		requireNames(t, "lines the step said", got.said, []string{"left alone: default/a, it is gone"})
 	}
 }
 
