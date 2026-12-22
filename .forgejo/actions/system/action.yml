@@ -63,17 +63,22 @@ runs:
         VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
       run: go run ./test/ci passed
 
-    - name: Summarize the failure
+    - name: Keep the runs' logs
       if: failure()
+      shell: bash
+      run: |
+        mkdir -p artifact
+        state="${TMPDIR:-/tmp}/virga-system/state"
+        if [ -d "$state" ]; then cp -R "$state" artifact/state; fi
+
+    - name: Summarize the failure
+      if: failure() && steps.taken.outputs.release != ''
       shell: bash
       env:
         VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
         VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
         VIRGA_FIRMWARE_COMMAND: ${{ inputs.firmware-command }}
-      run: |
-        mkdir -p artifact
-        go run ./test/ci summary | tee artifact/summary.md
-        cp -r "${TMPDIR:-/tmp}/virga-system/state" artifact/state 2>/dev/null || true
+      run: go run ./test/ci summary | tee artifact/summary.md
 
     - name: Keep the failure's output
       if: failure()
