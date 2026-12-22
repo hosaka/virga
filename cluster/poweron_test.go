@@ -287,15 +287,43 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 	requireFails(t, w.Check(last), "node-2", "node-3")
 
 	a, got := action(envTarget(t, fakes))
-	err := w.Remedy.Do(t.Context(), a)
+	fixed, err := w.Remedy.Do(t.Context(), a)
 
 	restart := []string{"POST /os/1.0/applications/incus/:restart"}
-	if err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
-		t.Fatalf("Do = %v, node-1 saw the POSTs %v and node-2 %v, want nil and %v on node-2 alone", err, posts(fakes[0]), posts(fakes[1]), restart)
+	if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
+		t.Fatalf("Do = %v, %v, node-1 saw the POSTs %v and node-2 %v, want true, nil and %v on node-2 alone", fixed, err, posts(fakes[0]), posts(fakes[1]), restart)
 	}
 
 	if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
 		t.Fatalf("the remedy said %q, want one line that names node-2", got.said)
+	}
+}
+
+func TestRestartFindsNoLeaderLost(t *testing.T) {
+	fakes := fake.NewCluster(t, 3)
+	c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
+
+	for _, n := range fakes {
+		n.Handle("/os/1.0", map[string]any{})
+	}
+
+	journal(fakes[0], "Started Incus")
+	journal(fakes[1], "Starting Incus")
+	fakes[2].Stop()
+
+	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
+
+	a, _ := action(envTarget(t, fakes))
+	fixed, err := w.Remedy.Do(t.Context(), a)
+
+	if fixed || err != nil {
+		t.Fatalf("Do = %v, %v, want false and nil", fixed, err)
+	}
+
+	for i, n := range fakes {
+		if len(posts(n)) != 0 {
+			t.Fatalf("node-%d saw the POSTs %v, want none", i+1, posts(n))
+		}
 	}
 }
 

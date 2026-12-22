@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"slices"
 	"syscall"
 
@@ -15,6 +14,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
@@ -40,15 +40,17 @@ stdin. The configuration holds the environment's client key, in a directory only
 can read, and is removed when the shell or the command ends.
 
 shell takes no lock, so it opens on an environment a test holds, such as one whose test
-waits on a person for virga env continue.
+waits on a person for virga env continue. Run virga env continue outside this shell. A
+virga started inside finds no virga remote, since the configuration has only the
+environment's.
 
 Exit codes:
   n  the shell's or the command's own exit code, once it ran
   1  the configuration couldn't be written, or the shell or the command couldn't
      start
   2  refused before anything ran: a usage error, no -- <command> on a stdin that
-     isn't a terminal, no virga remote, or an environment that doesn't exist or is
-     of another schema`,
+     isn't a terminal, no virga remote, an environment that doesn't exist or is of
+     another schema, or an interrupt before the shell or the command started`,
 		Example: `  virga env shell
   virga env shell lab
   virga env shell lab -- incus cluster list lab:
@@ -74,8 +76,14 @@ func beforeDash(cmd *cobra.Command, args []string) []string {
 	return args[:dash]
 }
 
-// envShell runs command, or a shell when there's none, with an Incus client configuration that reaches the environment name's cluster, and removes the configuration once it ends.
-func (a *app) envShell(cmd *cobra.Command, name string, command []string) (err error) {
+// errInterrupted is the end of a shell whose run was interrupted before it started.
+var errInterrupted = refusal{errors.New("interrupted before the shell started")}
+
+// removeConfig removes the client configuration of a shell that ended.
+var removeConfig = os.RemoveAll
+
+// envShell runs command, or a shell when there's none, on the environment name's cluster.
+func (a *app) envShell(cmd *cobra.Command, name string, command []string) error {
 	// Confirm is nil when stdin isn't a terminal.
 	if len(command) == 0 && a.confirm == nil {
 		return refusal{fmt.Errorf("stdin isn't a terminal, and a shell would wait on it. Give the command to run after --, as virga env shell %s -- <command>", name)}
@@ -88,46 +96,58 @@ func (a *app) envShell(cmd *cobra.Command, name string, command []string) (err e
 
 	// The core alone, which is all the configuration needs.
 	c, err := module.Observe(cmd.Context(), target, nil)
+	if cmd.Context().Err() != nil {
+		return errInterrupted
+	}
+
 	if err != nil {
 		return err
 	}
 
-	dir, remote, err := runtime.ClientConfig(cmd.Context(), target, c)
+	return a.shellOn(cmd, name, target, c, command)
+}
+
+// shellOn runs command, or a shell when there's none, with an Incus client configuration that reaches t, the environment name's cluster, and removes the configuration once it ends. It holds the signals for the configuration's whole life.
+func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *model.Cluster, command []string) (err error) {
+	signals, release := holdSignals()
+	defer release()
+
+	dir, remote, err := runtime.ClientConfig(cmd.Context(), t, c)
+	if err == nil {
+		defer func() {
+			removed := removeConfig(dir)
+			if removed != nil {
+				err = fmt.Errorf("%s holds the client key of environment %s and is left behind: %w", dir, name, removed)
+			}
+		}()
+	}
+
+	// An interrupt fails ClientConfig too, so it comes before err.
+	select {
+	case <-cmd.Context().Done():
+		return errInterrupted
+	case <-signals:
+		return errInterrupted
+	default:
+	}
+
 	if err != nil {
 		return err
 	}
-
-	defer func() {
-		removed := os.RemoveAll(dir)
-		if removed != nil {
-			err = fmt.Errorf("%s holds the client key of environment %s and is left behind: %w", dir, name, removed)
-		}
-	}()
 
 	if len(command) == 0 {
 		a.say(envKind, fmt.Sprintf("INCUS_CONF names environment %s's cluster as remote %s", name, remote))
 		command = []string{cmp.Or(os.Getenv("SHELL"), "/bin/sh")}
 	}
 
-	return runChild(cmd, command, runtime.ClientEnv(dir))
+	return runChild(cmd, command, runtime.ClientEnv(dir), signals)
 }
 
-// runChild runs argv with environ and the command's stdin, stdout and stderr, and is its exit code as a childExit unless it's 0.
-func runChild(cmd *cobra.Command, argv, environ []string) error {
+// runChild runs argv with environ and the command's stdin, stdout and stderr, relays the SIGTERM and SIGHUP of signals to it, and is its exit code as a childExit unless it's 0.
+func runChild(cmd *cobra.Command, argv, environ []string, signals <-chan os.Signal) error {
 	child := exec.Command(argv[0], argv[1:]...)
 	child.Env = environ
 	child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-
-	// Virga outlives the child to remove the configuration. The terminal sends SIGINT and SIGQUIT to the child itself.
-	held := make(chan os.Signal, 1)
-	signal.Notify(held, os.Interrupt, syscall.SIGQUIT)
-
-	defer signal.Stop(held)
-
-	relayed := make(chan os.Signal, 1)
-	signal.Notify(relayed, syscall.SIGTERM, syscall.SIGHUP)
-
-	defer signal.Stop(relayed)
 
 	err := child.Start()
 	if err != nil {
@@ -139,8 +159,12 @@ func runChild(cmd *cobra.Command, argv, environ []string) error {
 
 	for {
 		select {
-		case sig := <-relayed:
-			_ = child.Process.Signal(sig)
+		case sig := <-signals:
+			// The terminal sends SIGINT and SIGQUIT to the child itself.
+			if sig == syscall.SIGTERM || sig == syscall.SIGHUP {
+				_ = child.Process.Signal(sig)
+			}
+
 		case err = <-done:
 			return exitOf(err)
 		}

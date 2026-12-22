@@ -98,7 +98,7 @@ func TestValidate(t *testing.T) {
 			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds})
 		}, "replicas in sync"},
 		{"a wait with a remedy and no stall", func(p *plan.Plan) {
-			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Step{Name: "reattach", Do: do}})
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }}})
 		}, "replicas in sync"},
 		{"a gate without a check", func(p *plan.Plan) {
 			p.Gate("one release", nil)

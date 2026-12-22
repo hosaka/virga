@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	incustls "github.com/lxc/incus/v7/shared/tls"
 
@@ -111,9 +114,21 @@ func (w *world) planMark(p *plan.Plan, _ *model.Cluster, a markArgs) {
 	p.Post(a.Key+" is marked", marked(a.Key))
 }
 
-// set is a Do that sets key.
+// set is a Do that sets key, "slow" after a second. "dies" ends a process --detach started.
 func (w *world) set(key string) func(context.Context, *plan.Action) error {
-	return func(context.Context, *plan.Action) error {
+	return func(ctx context.Context, _ *plan.Action) error {
+		if key == "dies" && cli.Detached() {
+			os.Exit(7) //nolint:revive // The process is to die without a word, as a killed one does.
+		}
+
+		if key == "slow" {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+
 		w.put(key)
 
 		return nil
@@ -514,6 +529,60 @@ func TestDetachRefusedInTheForeground(t *testing.T) {
 	}
 }
 
+func TestAKeyWithAPasswordNeedsATerminal(t *testing.T) {
+	lab(t)
+	t.Cleanup(cli.WaitForChildren)
+
+	o := newOps()
+	id := failed(t, o, "b")
+	file := filepath.Join(os.Getenv("INCUS_CONF"), "client.key")
+
+	key, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+
+	write(t, file, fake.PasswordKey(t, string(key), "secret"))
+
+	var asked []string
+
+	confirm := func(prompt string) (bool, error) {
+		asked = append(asked, prompt)
+
+		return true, nil
+	}
+
+	c := opsConfig(o, confirm)
+	c.Password = func(file string) (string, error) {
+		asked = append(asked, file)
+
+		return "secret", nil
+	}
+
+	before := fmt.Sprintf("%+v", records(t))
+	want := "a detached run can't ask for the password of " + file + ". Run it without --detach"
+
+	for _, args := range [][]string{{"ops", "mark", "a", "--cluster", "lab"}, {"operation", "resume", id}} {
+		code, stdout, stderr := runWith(t, c, slices.Concat(args, []string{"--detach"})...)
+		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stdout, "detached") || len(asked) != 0 || fmt.Sprintf("%+v", records(t)) != before {
+			t.Fatalf("%v --detach = %d, %q, %q, asked %q, want 2 with %q, nothing asked and the records as they were", args, code, stdout, stderr, asked, want)
+		}
+	}
+
+	code, stdout, stderr := runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 0 || !slices.Equal(asked, []string{file}) {
+		t.Fatalf("ops mark a --dry-run = %d, %q, %q, asked %q, want 0 and the password of %s asked once", code, stdout, stderr, asked, file)
+	}
+
+	c.Password = nil
+	want = "stdin isn't a terminal to ask for the password of " + file + " at. Run it at one"
+
+	code, _, stderr = runWith(t, c, "ops", "mark", "a", "--cluster", "lab", "--dry-run")
+	if code != 2 || !strings.Contains(stderr, want) {
+		t.Fatalf("ops mark a --dry-run without a terminal = %d, %q, want 2 with %q", code, stderr, want)
+	}
+}
+
 func TestDetachWhoseChildIsRefused(t *testing.T) {
 	lab(t)
 	t.Cleanup(cli.WaitForChildren)
@@ -536,5 +605,58 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 
 	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {
 		t.Fatalf("the record is %+v, want it unfinished and held by no process", list[0])
+	}
+}
+
+func TestARunWithSIGHUPIgnoredGoesOn(t *testing.T) {
+	// A process starts with the default effect of a signal its parent takes, so nohup around the tests changes nothing.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+
+	defer signal.Stop(hangups)
+
+	mark := []string{testBinary(t), "ops", "mark", "slow", "--cluster", "lab", "--yes"}
+
+	cases := []struct {
+		name   string
+		argv   []string
+		code   int
+		status runtime.Status
+	}{
+		{"SIGHUP ignored", slices.Concat([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, mark), 0, runtime.Done},
+		{"SIGHUP not ignored", mark, 1, runtime.Unfinished},
+	}
+
+	for _, tc := range cases {
+		lab(t)
+
+		child := process(t, []string{virgaEnv + "=1"}, tc.argv...)
+
+		err := child.Start()
+		if err != nil {
+			t.Fatalf("%s: Start: %v", tc.name, err)
+		}
+
+		deadline := time.Now().Add(30 * time.Second)
+		for len(records(t)) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: ops mark slow wrote no record in 30 seconds", tc.name)
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		err = child.Process.Signal(syscall.SIGHUP)
+		if err != nil {
+			t.Fatalf("%s: Signal: %v", tc.name, err)
+		}
+
+		// Its state says how it ended.
+		_ = child.Wait()
+
+		list := records(t)
+		if child.ProcessState.ExitCode() != tc.code || len(list) != 1 || list[0].Status != tc.status {
+			t.Fatalf("%s: ops mark slow after a SIGHUP ended with %v and the records %+v, want exit code %d and one that is %s", tc.name, child.ProcessState, list, tc.code, tc.status)
+		}
 	}
 }

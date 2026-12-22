@@ -200,7 +200,7 @@ func membersOnline(c *model.Cluster) plan.Wait {
 			return everyMemberAnswers(now)
 		},
 		Deadline: membersDeadline,
-		Remedy:   restartStep(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
+		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
 		Stall:    leaderStall,
 	}
 }
@@ -237,13 +237,16 @@ func everyMemberAnswers(c *model.Cluster) error {
 	return join(errs)
 }
 
-// restartStep restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over.
-func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.Step {
-	return &plan.Step{
+// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
+func restartRemedy(c *model.Cluster, seenOnline func(member string) bool) *plan.Remedy {
+	return &plan.Remedy{
 		Name: "restart Incus where it lost the leader",
 		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online and whose journal has %s", leaderLost),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			var errs []error
+		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
+			var (
+				fixed bool
+				errs  []error
+			)
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
 				if seenOnline(member) {
@@ -257,13 +260,15 @@ func restartStep(c *model.Cluster, seenOnline func(member string) bool) *plan.St
 
 				a.Say(fmt.Sprintf("restarting %s's Incus, its journal has %s", member, leaderLost))
 
+				fixed = true
+
 				err = incusos.RestartIncus(ctx, a, c, member)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", member, err))
 				}
 			}
 
-			return errors.Join(errs...)
+			return fixed, errors.Join(errs...)
 		},
 	}
 }

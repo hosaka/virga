@@ -254,8 +254,15 @@ type Wait struct {
 	Name     string
 	Check    model.Check
 	Deadline time.Duration
-	Remedy   *Step // run once when the report hasn't changed for Stall. nil: none.
+	Remedy   *Remedy // run when the report hasn't changed for Stall, until it fixes something. nil: none.
 	Stall    time.Duration
+}
+
+// Remedy is what a wait runs to fix what keeps its check from holding.
+type Remedy struct {
+	Name string
+	Say  string // what it does
+	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
 }
 
 // validate refuses a wait without a check or a deadline, and a remedy that can't run.

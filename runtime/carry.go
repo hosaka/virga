@@ -86,9 +86,18 @@ func (c Command) event(status, message string) Event {
 	return Event{Kind: "command", Name: c.Path, Status: status, Message: message}
 }
 
-// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended.
+// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. Once ctx ends it holds interrupts until the directory is gone, so a second one doesn't leave the client key behind.
 func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (err error) {
+	release := r.holdInterrupts(ctx)
+	defer release()
+
 	dir, _, err := ClientConfig(ctx, r.target, q.Observed)
+	if errors.Is(err, ErrRefused) {
+		r.event(c.event("refused", strings.TrimPrefix(err.Error(), ErrRefused.Error()+": ")))
+
+		return err
+	}
+
 	if err != nil {
 		return c.ended(ctx, r, nil, err)
 	}

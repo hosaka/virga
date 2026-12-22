@@ -36,6 +36,9 @@ type Config struct {
 
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
 	Confirm func(prompt string) (bool, error)
+
+	// Password asks for the password of a client key's file at the terminal. nil when stdin isn't one.
+	Password func(file string) (string, error)
 }
 
 // app is one invocation: its modules, its flags and the run its command started.
@@ -45,7 +48,9 @@ type app struct {
 	layers   []layer.Layer
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
+	password func(file string) (string, error)
 	stdout   io.Writer
+	detaches bool // the run is handed to a detached process, which has no terminal
 
 	cluster string
 	env     string
@@ -98,7 +103,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, layers: c.Layers, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -298,6 +303,8 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 		return nil, nil, nil, err
 	}
 
+	conf.PromptPassword = a.askPassword
+
 	target, err := runtime.ForRemote(conf, remote)
 	if err != nil {
 		return nil, nil, nil, refusal{err}
@@ -309,6 +316,18 @@ func (a *app) startRemote(remote string) (*runtime.Run, *module.Target, *env.Env
 	}
 
 	return r, target, nil, nil
+}
+
+// askPassword asks for the password of a client key's file, and is an error that says how to get asked when there's no terminal to ask at.
+func (a *app) askPassword(file string) (string, error) {
+	switch {
+	case a.detaches:
+		return "", fmt.Errorf("a detached run can't ask for the password of %s. Run it without --detach", file)
+	case a.password == nil:
+		return "", fmt.Errorf("stdin isn't a terminal to ask for the password of %s at. Run it at one", file)
+	default:
+		return a.password(file)
+	}
 }
 
 // startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.

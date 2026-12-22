@@ -58,6 +58,11 @@ func stored(keys ...string) []layer.Manifest {
 	return ms
 }
 
+// undeclaredOn is the stored manifest of layer gone, built on below by a setup that declared it.
+func undeclaredOn(below layer.Manifest) layer.Manifest {
+	return layer.Manifest{Layer: "gone", Key: "g1", Below: below.Layer, BelowKey: below.Key, Inputs: []layer.Input{{Name: "the arguments of x.y", Hash: "a1"}}}
+}
+
 // layers are the names of the manifests.
 func layers(ms []layer.Manifest) []string {
 	names := []string{}
@@ -160,8 +165,10 @@ func TestCurrent(t *testing.T) {
 	old := layer.NamedManifest("old", c0, nil)
 	older := layer.NamedManifest("older", old, nil)
 	orphan := layer.NamedManifest("orphan", storedAt("clustered", "c7", noon), nil)
+	gone := undeclaredOn(c1)
+	onGone := layer.NamedManifest("on-gone", gone, nil)
 
-	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan}
+	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan, gone, onGone}
 
 	for _, tc := range []struct {
 		name string
@@ -175,10 +182,69 @@ func TestCurrent(t *testing.T) {
 		{"a named layer on c0", old, false},
 		{"a named layer on that", older, false},
 		{"a named layer whose manifest below isn't stored", orphan, false},
+		{"a layer the setup no longer declares, on c1", gone, false},
+		{"a named layer on that", onGone, false},
 	} {
 		got := runtime.Current(tc.m, all, wanted)
 		if got != tc.want {
 			t.Errorf("current(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestChangedNamesAnUndeclaredLayer(t *testing.T) {
+	c1 := storedAt("clustered", "c1", time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	gone := undeclaredOn(c1)
+	onGone := layer.NamedManifest("on-gone", gone, nil)
+
+	want := []string{"layer gone is no longer one the setup declares"}
+
+	for _, m := range []layer.Manifest{gone, onGone} {
+		got := runtime.Changed(m, []layer.Manifest{c1, gone, onGone}, map[string][]layer.Manifest{"clustered": chain("e1", "i1", "c1")})
+		if !slices.Equal(got, want) {
+			t.Errorf("changed(%s) = %q, want %q", m.Layer, got, want)
+		}
+	}
+}
+
+func TestOlderKeys(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	c1 := storedAt("clustered", "c1", noon)
+
+	old := layer.NamedManifest("mine", storedAt("clustered", "c0", noon), nil)
+	newMine := layer.NamedManifest("mine", c1, []layer.Input{{Name: "the tests of example.test/p", Hash: "t1"}})
+	other := layer.NamedManifest("other", c1, nil)
+	onInstalled := layer.NamedManifest("mine", storedAt("installed", "i1", noon), nil)
+
+	got := runtime.OlderKeys([]layer.Manifest{c1, old, newMine, other, onInstalled}, newMine)
+	want := []env.LayerRef{{Name: "mine", Key: old.Key}}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("olderKeys(mine) = %v, want the old mine on clustered alone, %v", got, want)
+	}
+}
+
+func TestCheckTakenOn(t *testing.T) {
+	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	known := []layer.Layer{layer.New("clustered", layer.Installed)}
+	clustered := storedAt("clustered", "c1", noon)
+
+	for _, on := range []layer.Manifest{storedAt("installed", "i1", noon), clustered} {
+		err := runtime.CheckTakenOn(known, "two", on)
+		if err != nil {
+			t.Errorf("checkTakenOn(%s) = %v, want nil", on.Layer, err)
+		}
+	}
+
+	refused := map[string]layer.Manifest{
+		"layer two would be taken on layer mine, which this binary doesn't build, and a named layer starts only from one it does: installed, clustered":    layer.NamedManifest("mine", clustered, nil),
+		"layer two would be taken on layer empty, whose machines have no system, and a named layer starts only from one that has it: installed, clustered": storedAt("empty", "e1", noon),
+	}
+
+	for want, on := range refused {
+		err := runtime.CheckTakenOn(known, "two", on)
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("checkTakenOn(%s) = %v, want a refusal that says %q", on.Layer, err, want)
 		}
 	}
 }
@@ -234,6 +300,11 @@ func TestRouteToANamedLayer(t *testing.T) {
 
 	if want.Key != "" || !errors.Is(codeErr, layer.ErrUnknownCode) || !errors.Is(err, runtime.ErrRefused) {
 		t.Errorf("namedWant(mine, no code) = key %q, %v, then routeToNamed with a snapshot of no code = %v, want no key, ErrUnknownCode and a refusal", want.Key, codeErr, err)
+	}
+
+	_, _, err = runtime.RouteToNamed(k1, append(others, byHand), false, "lab")
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "it was taken with virga env snapshot create, which keys no test's code") {
+		t.Errorf("routeToNamed(mine at a test's key) with a snapshot of no code = %v, want a refusal that says virga env snapshot create took it", err)
 	}
 
 	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)

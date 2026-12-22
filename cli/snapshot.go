@@ -56,11 +56,18 @@ func (a *app) snapshotCreateCommand() *cobra.Command {
 create powers the cluster off as virga env stop does, then snapshots every machine
 under the name with what the modules keep, and makes it the layer the machines run
 from. Its key is of its name and the key of the layer it was taken on, so it is current
-for as long as that layer is. A snapshot create took of the name on the same layer is
-replaced, and one a test took, whose key is of the test's code too, is kept.
+for as long as that layer is. A snapshot of the same key is replaced. Once the new one
+is taken, create deletes the snapshots of the name on that layer that have another key,
+with a line for each: those taken on another build of the layer, and those a test took,
+whose key is of the test's code too. One of the name on another layer is kept.
+
 A poweroff that refuses changes nothing, and names virga env stop --force, after which
 create takes the layer. create refuses while a node is lost, since a layer doesn't keep
-which nodes are, so virga env reinstall rebuilds the node first.
+which nodes are, so virga env reinstall rebuilds the node first. It refuses on empty,
+whose machines have no system, on a named layer, and on any other this binary doesn't
+build, since no test could start from what it took there. The machines run from the
+named layer after a create, so another needs virga env snapshot restore or virga env
+rebuild first.
 
 The name is lower-case letters, digits and hyphens, starting with a letter, and none of
 the layers this binary builds. The environment is left stopped, for virga env start. It
@@ -68,10 +75,11 @@ is locked while create runs.
 
 Exit codes:
   0  the snapshot is taken, and the environment is stopped at it
-  1  the stop or the snapshot failed
+  1  the stop, the snapshot or the delete of one with another key failed
   2  refused with nothing changed: a usage error, a name no snapshot can have, no
      virga remote, an environment that doesn't exist, is of another schema or is in
-     use, one that runs from no layer it has a snapshot of, one with a node lost, or a
+     use, one that runs from no layer it has a snapshot of, one that runs from empty,
+     a named layer or another this binary doesn't build, one with a node lost, or a
      poweroff that refuses`,
 		Example: `  virga env snapshot create mine
   virga env snapshot create before-update lab`,
@@ -164,13 +172,14 @@ func (a *app) snapshotListCommand() *cobra.Command {
 		Use:   "list [name]",
 		Short: "List an environment's layers, with their keys and whether each is current",
 		Long: `List the snapshots of an environment's layers: every layer this binary knows, from
-empty up, then the named ones by name. A layer has a row for each snapshot of it, the
-newest first, and a row with no key when it was never built.
+empty up, then the others by name, the named ones and those of a layer this binary no
+longer builds. A layer has a row for each snapshot of it, the newest first, and a row
+with no key when it was never built.
 
 A snapshot is current when its key is the one this binary gives its layer, and a named
-one when the layer it was taken on is current. Any other is stale. RUNS marks the one
-the machines run from. A binary that can't tell what code it was built from counts
-every snapshot stale, and says why.
+one when the layer it was taken on is current. Any other is stale, one of a layer this
+binary no longer builds among them. RUNS marks the one the machines run from. A binary
+that can't tell what code it was built from counts every snapshot stale, and says why.
 
 ` + columns.help() + `
 json and yaml print every layer's whole state, with what changed since a stale one was

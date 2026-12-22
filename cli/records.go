@@ -252,12 +252,24 @@ func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
 	case rec.Status == runtime.Abandoned:
 		return fmt.Errorf("operation %s was abandoned", id)
 	case rec.Status == runtime.Unfinished:
-		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, "its process is gone"), runtime.GoOn(id))
+		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, gone(rec)), runtime.GoOn(id))
 	}
 
 	a.say(operationKind, fmt.Sprintf("operation %s: done", id))
 
 	return nil
+}
+
+// gone says that the process of rec, which left no failure, is gone, and where its output is when a file has it.
+func gone(rec runtime.Record) string {
+	text := "its process is gone"
+
+	path := detachedOutput("", rec)
+	if path != "" {
+		text += ". Its output is in " + path
+	}
+
+	return text
 }
 
 // lastEntry is ", at <kind> <name>" of the last line of operation id's log, "" when it has none or can't be read.
@@ -306,7 +318,8 @@ Exit codes:
   1  failed, and left unfinished for virga operation resume
   2  refused with nothing changed: a usage error, an id no record has, an operation
      that is done or abandoned, one a process is still running, one of another
-     cluster, or one of an operation or module this binary lacks`,
+     cluster, one of an operation or module this binary lacks, or one whose
+     recorded model lacks one of this binary's modules`,
 		Example: `  virga operation resume ` + exampleID + `
   virga operation resume ` + exampleID + ` --dry-run
   virga operation resume ` + exampleID + ` --yes --format json`,
@@ -373,6 +386,8 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return usage{fmt.Errorf("operation %s, %s: %w", id, rec.Operation, err)}
 	}
+
+	a.detaches = run.detach
 
 	r, _, e, err := a.startRecorded(rec)
 	if err != nil {

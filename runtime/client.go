@@ -28,7 +28,7 @@ func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir,
 	// The Incus client puts its own in place of a remote of such a name.
 	_, static := cliconfig.StaticRemotes[remote]
 	if static {
-		return "", "", fmt.Errorf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote)
+		return "", "", refused(fmt.Sprintf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote))
 	}
 
 	addrs, server, err := endpoint(ctx, t, c)
@@ -168,7 +168,7 @@ func writeClientConfig(dir string, t *module.Target, remote string, addrs []stri
 	return conf.SaveConfig(conf.ConfigPath("config.yml"))
 }
 
-// writeClientKey links path to the file t's key was read from, so removing the configuration leaves the key, or writes the key there when it's in no file.
+// writeClientKey links path to the file that holds t's key, so removing the configuration leaves it, or writes the key there when no file does.
 func writeClientKey(path string, t *module.Target) error {
 	if t.ClientKeyFile == "" {
 		return os.WriteFile(path, []byte(t.ClientKey), 0o600)
