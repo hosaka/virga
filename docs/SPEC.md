@@ -90,6 +90,40 @@ Developed on: Void Linux, kernel 6.18, Incus 7.6, QEMU 11.1, a btrfs pool.
 
 A cluster that runs Incus on another operating system isn't supported: Virga's modules reach each node through the IncusOS API.
 
+### 3.3 A runner for the system tests
+
+A runner that runs `just system` for the workflows of section 10.2 is the host of a virtual cluster, so it needs everything in the second table of section 3.1. This section says what it needs beyond that.
+
+The setup Virga expects is a runner of its own for the repository, whose job runs on the host.
+
+- **On the host, not in a container.** The mirror binds the address of the environment's bridge and the tests reach the nodes over it, sections 5.2 and 5.3, so the tests have to run in the network namespace the daemon makes its bridges in. A job on the host does. A job in a container has a namespace of its own, and Forgejo's runner sets the network for all of its jobs at once: it ignores `--network` in a job's container options, checked on runner 13.2.
+- **Of its own.** A run holds the machine for more than an hour, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
+
+| Needs | Why |
+|---|---|
+| Incus 7.0 or newer, section 3.2, installed on the host as a service that outlives the jobs | A distribution's own package can be older, as Debian 13's 6.0 is. It brings QEMU, UEFI firmware and swtpm, section 3.1. A run first deletes what an earlier one left, section 10.2. |
+| the `virga` remote in the client configuration of the user the jobs run as, `incus remote add virga unix://` | section 5.2. It is added once, when the runner is set up. |
+| that user's cache directory kept between jobs, with about 30 GB | The release store, section 8.2, and beside it the file that names the build the nightly last passed. A run takes two releases at about 4.3 GB each, a failed build stays until a later one passes, and `TestMedia` makes its image beside the store. |
+| room for the pool: 200 GiB where Incus keeps its loop files, or an existing btrfs pool that `VIRGA_POOL` names | Virga's loop file is sparse and 200 GiB is its ceiling, section 5.2. On a file system of its own it can't fill the one the runner works on. |
+| memory that is the runner's for the whole run: the reference topology's 12 GiB, and room for the daemon, the build and the page cache | section 3.1. A node that loses its memory mid-test fails the run in a way that reads as Virga's. |
+| as many CPUs as the reference topology's nodes have, 6 | section 15.1 |
+| one job at a time | section 10.2. Two runs on one daemon share its memory and the tests' names. |
+| a time limit for a job above the run's | `just system` stops itself at 120 minutes |
+| git, curl and Node on the host | The workflow's actions run on the host. Go and `just` come from mise, section 4.1. |
+| the internet | upstream's index and files, and the node `TestMedia` installs follows its default provider, section 10.2 |
+
+- **The host's settings are the repository's Actions variables.** `VIRGA_SECUREBOOT` and `VIRGA_POOL` are settings of the host, section 5.2, so the workflows read them from variables and name no host. `VIRGA_FIRMWARE_COMMAND` is a command that prints the version of the firmware the daemon uses, for a failed run's summary, section 10.2: the Incus API gives its own version and QEMU's, and nothing gives the firmware's.
+- **The daemon's firewall rules are its own.** Incus keeps an nftables table with rules for its bridges alone, and an environment's bridge exists only while the environment does. A host firewall that drops by default has to let the nodes reach the bridge's address on any port, for the mirror, and forward and masquerade what they send out, as on any host of section 3.1. Another container runtime on the host is the usual conflict: Docker sets the forward chain's policy to drop, and what Incus's bridges need then has to be allowed by hand. A runner of its own has no other runtime.
+
+#### A runner that is a virtual machine
+
+- **The hypervisor has nested virtualization on,** and gives the runner a CPU model that carries the virtualization extension, the host's own model in practice. `/dev/kvm` in the runner shows both.
+- **The nodes are then guests of a guest.** Virga's tests start containers in the nodes and never a virtual machine, so two levels are all a runner needs.
+- **The runner's memory is fixed,** with no ballooning. A hypervisor that takes memory back from the runner takes it from under running nodes, and with no swap the runner's kernel kills one.
+- **The firmware the nodes boot is the one the runner's Incus ships,** whatever the hypervisor's own. `VIRGA_SECUREBOOT` follows the package the runner's Incus comes from, section 5.2: one that brings its own QEMU and firmware decides it, whatever the distribution under it.
+- **The pool's file system is a disk of its own from the hypervisor,** which can be sized, wiped and replaced without the runner's system disk.
+- **A run takes longer than on hardware.** Phase 8 measures by how much, section 14.
+
 ## 4. Toolchain
 
 ### 4.1 Dependencies
@@ -1938,7 +1972,7 @@ Two workflow files, Test release and Nightly, run the same recipe, `just system`
 - **A failed nightly is run again with Test release,** given the build's version. The runner's store keeps a build after upstream prunes it, section 5.3. Reproducing the failure on another machine takes a copy of the release's directory from the runner's store.
 - **A run that passes deletes from the store the releases of its channel that the tests no longer take,** the ones older than those it ran on, about 4.3 GB each, section 3.1. A build that failed stays until a later one passes.
 - **The nightly skips a build that has passed.** A run that passes keeps the build's version in a file beside the release store, and a scheduled run that finds the newest daily there ends before its tests. A run started by hand never skips. Where nothing outlasts the job, every night runs.
-- **The workflow provides the environment.** Virga needs the requirements of section 3.1, the daemon as its `virga` remote, and the daemon's bridge in its own network namespace: the mirror binds the bridge's address, section 5.3, and the tests reach the nodes over it.
+- **The runner provides the environment,** section 3.3: the requirements of section 3.1, the daemon as the `virga` remote, and a job that runs in the network namespace of the daemon's bridges. A workflow sets nothing up. Its first step checks for the remote and `/dev/kvm` and fails with a line that names section 3.3.
 - **One run at a time.** A run started during another waits for it, whichever workflow started each.
 - **Where the daemon outlives the job, a run first deletes the environments an earlier one left.** A test deletes its own as it ends, which a cancelled job can't. Such an environment's lock names a host and a process that went with the job, section 5.8, so the cleanup runs `virga env unlock` before it deletes. Every environment on that daemon is a run's, so none is anyone's to keep.
 - **A run that fails keeps the tests' output and the runs' logs,** section 7.4, as an artifact of the job, with a summary: the build tested, its version and channel, Virga's commit, and the host's Incus, QEMU and OVMF versions.
@@ -2194,7 +2228,7 @@ A repository's own modules and builds first reach the layer keys in this phase, 
 
 ### Phase 8: system tests in CI
 
-**Delivers:** the two workflow files of section 10.2, which share one recipe and provide what the section names. Test release is started by hand and tests the newest stable release or the version given, a daily build included. Nightly tests the newest build on upstream's `daily` channel and skips one that has passed. A choice of the channel the newest release comes from, `VIRGA_CHANNEL` for a test run, and the pair a test that needs two releases takes. The store also keeps, for each release, the index in which it was the newest on its channel, section 5.3. The runs wait for one another, delete the environments an earlier run left and keep a failed run's logs and summary. A run that passes deletes its channel's older releases from the store. AGENTS.md says how to start a run.
+**Delivers:** a runner set up as section 3.3 says, and the two workflow files of section 10.2, which share one recipe and run on it. Test release is started by hand and tests the newest stable release or the version given, a daily build included. Nightly tests the newest build on upstream's `daily` channel and skips one that has passed. A choice of the channel the newest release comes from, `VIRGA_CHANNEL` for a test run, and the pair a test that needs two releases takes. The store also keeps, for each release, the index in which it was the newest on its channel, section 5.3. The runs wait for one another, delete the environments an earlier run left and keep a failed run's logs and summary. A run that passes deletes its channel's older releases from the store. AGENTS.md says how to start a run.
 
 These fixes come with it:
 
