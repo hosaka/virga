@@ -57,7 +57,13 @@ type indexServer struct {
 func serveIndex(t *testing.T, updates ...images.UpdateFull) *indexServer {
 	t.Helper()
 
-	signed := fake.SignedIndex(t, images.Index{Format: "1.0", Updates: updates})
+	return serveSigned(t, fake.SignedIndex(t, images.Index{Format: "1.0", Updates: updates}))
+}
+
+// serveSigned is an images server whose index.sjson is signed.
+func serveSigned(t *testing.T, signed []byte) *indexServer {
+	t.Helper()
+
 	s := &indexServer{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
@@ -140,6 +146,18 @@ func observe(t *testing.T, target *module.Target, c *model.Cluster) *incusos.Sta
 	return incusos.From(c)
 }
 
+// offersRead has an update read into c, through target, what the images providers of its nodes offer, and returns it.
+func offersRead(t *testing.T, target *module.Target, c *model.Cluster) []incusos.Offer {
+	t.Helper()
+
+	err := incusos.Update.With(incusos.UpdateArgs{}).Observe(t.Context(), target, c)
+	if err != nil {
+		t.Fatalf("the update's Observe: %v", err)
+	}
+
+	return incusos.From(c).Offers
+}
+
 // observed is the model of node-1 at address, observed through target.
 func observed(t *testing.T, target *module.Target, address string) *model.Cluster {
 	t.Helper()
@@ -215,53 +233,19 @@ func TestObserveInstalledNode(t *testing.T) {
 	}
 }
 
-func TestObserveReadsTheOffer(t *testing.T) {
-	mirror := serveIndex(t, releaseOn("202612201015", "testing"), releaseOn("202612192303", "stable", "testing"), releaseOn(release, "stable"))
+func TestObserveReadsNoIndex(t *testing.T) {
+	mirror := serveIndex(t, releaseOn(release, "stable"))
 
-	// offers observes through target three nodes whose providers name mirror: images on stable, images on the pin and operations-center.
-	offers := func(target *module.Target) []incusos.Offer {
-		c := model.New()
+	for _, virtual := range []bool{true, false} {
+		target := newTarget(t, virtual)
+		node := installedNode(t, target)
+		node.Handle("/os/1.0/system/provider", provider("images", mirror.serverURL()))
+		node.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "stable"}})
 
-		for name, on := range map[string]struct{ provider, channel string }{
-			"node-1": {"images", "stable"},
-			"node-2": {"images", "virga-pinned"},
-			"node-3": {"operations-center", "testing"},
-		} {
-			n := installedNode(t, target)
-			n.Handle("/os/1.0/system/provider", provider(on.provider, mirror.serverURL()))
-			n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: on.channel}})
-			c.Nodes[name] = model.Node{Address: n.Addr()}
+		s := incusos.From(observed(t, target, node.Addr()))
+		if s.Nodes["node-1"].Unread != "" || len(s.Offers) != 0 || mirror.requests.Load() != 0 {
+			t.Fatalf("on a target that is virtual %t the part is %+v and the index server got %d requests, want node-1 read, no offer and no request", virtual, s, mirror.requests.Load())
 		}
-
-		return observe(t, target, c).Offers
-	}
-
-	url := mirror.serverURL()
-	want := []incusos.Offer{{ServerURL: url, Channel: "stable", Release: "202612192303"}, {ServerURL: url, Channel: "virga-pinned"}}
-
-	got := offers(newTarget(t, true))
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the offers are %+v, want %+v", got, want)
-	}
-
-	mirror.requests.Store(0)
-
-	got = offers(newTarget(t, false))
-	if len(got) != 0 || mirror.requests.Load() != 0 {
-		t.Fatalf("on a real target the offers are %+v and the index server got %d requests, want none of either", got, mirror.requests.Load())
-	}
-
-	mirror.Close()
-
-	got = offers(newTarget(t, true))
-	unread := len(got) == len(want)
-
-	for i, o := range got {
-		unread = unread && o.ServerURL == url && o.Channel == want[i].Channel && o.Release == "" && o.Unread != ""
-	}
-
-	if !unread {
-		t.Fatalf("with the index server closed the offers are %+v, want one per channel of %+v, each unread with the reason", got, want)
 	}
 }
 
@@ -291,6 +275,8 @@ func TestObserveACheckThatEndsBetweenItsReads(t *testing.T) {
 
 	c := observed(t, target, node.Addr())
 	c.Members["node-1"] = model.Member{Status: model.Online}
+	offersRead(t, target, c)
+
 	wait := waitOf(t, updatePlan(c, incusos.UpdateArgs{StageOnly: true}, nil), "node-1 staged "+next)
 
 	// The check stages next and ends as its state is read.
@@ -649,7 +635,10 @@ func TestPartRoundTrips(t *testing.T) {
 		"state":  map[string]any{"in_progress": false, "os_status": "up_to_date"},
 	})
 
-	s := incusos.From(observed(t, target, node.Addr()))
+	c := observed(t, target, node.Addr())
+	offersRead(t, target, c)
+
+	s := incusos.From(c)
 
 	n := s.Nodes["node-1"]
 	if len(s.Offers) == 0 || n.Booted.IsZero() || n.BootSpread == 0 || !n.Update.AutoReboot {

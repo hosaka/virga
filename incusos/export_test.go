@@ -1,6 +1,9 @@
 package incusos
 
 import (
+	"crypto/x509"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -41,5 +44,34 @@ func ShortenWipe(t *testing.T, timeout time.Duration) {
 
 	t.Cleanup(func() {
 		wipeTimeout = saved
+	})
+}
+
+// SetUpstreamProxy sets the proxy a real cluster's index is read through, for the test.
+func SetUpstreamProxy(t *testing.T, address string) {
+	t.Helper()
+
+	proxy, err := url.Parse(address)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	saved := upstreamProxy
+	upstreamProxy = http.ProxyURL(proxy)
+
+	t.Cleanup(func() {
+		upstreamProxy = saved
+	})
+}
+
+// SetRoot sets the root a real cluster's index has to be signed under, for the test.
+func SetRoot(t *testing.T, root *x509.Certificate) {
+	t.Helper()
+
+	saved := indexRoot
+	indexRoot = func() *x509.Certificate { return root }
+
+	t.Cleanup(func() {
+		indexRoot = saved
 	})
 }

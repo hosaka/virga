@@ -15,7 +15,7 @@ type State struct {
 	Virtual bool            `json:"virtual"` // the nodes are an environment's machines
 	Client  string          `json:"client"`  // fingerprint of the certificate the observation used
 	Nodes   map[string]Node `json:"nodes"`
-	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel
+	Offers  []Offer         `json:"offers"` // what each images provider offers, by server URL, then channel. Only an update's Observe sets them
 	Kept    Kept            `json:"kept"`
 }
 

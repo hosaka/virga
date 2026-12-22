@@ -32,7 +32,7 @@ var (
 )
 
 // stageOnlyHint ends why the provider doesn't tell what it offers.
-const stageOnlyHint = ". virga incusos update --stage-only stages what it offers, and a second run rolls it"
+const stageOnlyHint = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
 
 // pinnedHint ends why a virtual cluster has no target.
 const pinnedHint = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
@@ -74,11 +74,12 @@ The roll then reboots each member that doesn't run the target, one at a time, as
 virga incusos reboot does: the members that don't vote first, then the voters, the database
 leader last, in an order the modules that take part can constrain.
 
-When what the provider offers isn't known, on a real cluster, with a provider other than
-images or with an index that can't be read, the update is refused unless --stage-only, which
-checks every member and waits for each check to finish. A second virga incusos update then
-rolls the release they staged.`,
+When what the provider offers isn't known, with a provider other than images or with an index
+that can't be read or verified, the update is refused unless --stage-only, which checks every
+member and waits for each check to finish. A second virga incusos update then rolls the
+release they staged.`,
 	Examples: []string{"virga incusos update", "virga incusos update --stage-only", "virga incusos update --dry-run", "virga incusos update --detach"},
+	Observe:  observeOffers,
 	Plan:     planUpdate,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
@@ -91,21 +92,29 @@ rolls the release they staged.`,
 
 // planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
-	release, unknown, err := target(c)
+	release, unknown, targetErr := target(c)
+	if unknown && a.StageOnly {
+		targetErr = nil
+	}
+
 	order, orderErr := rollOrder(p, c)
 
 	p.Gate("every member is online, answers on its IncusOS API and is ready", membersReady(p))
 	p.Gate("the members agree on provider and channel", agree)
 	p.Gate("no member is evacuated", noneEvacuated(p))
-	p.Gate("the provider offers a release", offersRelease(release, a))
+	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
 	p.Gate("no node runs "+linstorApplication, noLinstor)
 	p.Gate("no member reboots by itself after an update", noAutoReboot)
 
 	// A target its gate refuses leaves nothing to plan after the gates.
-	stages := err == nil || unknown && a.StageOnly
-	if !stages {
+	if targetErr != nil {
 		return
+	}
+
+	if upToDate(c, release) {
+		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
+		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
 	}
 
 	stage(p, c, a, release)
@@ -135,6 +144,13 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
+}
+
+// upToDate reports whether every member runs release and has staged no other.
+func upToDate(c *model.Cluster, release string) bool {
+	return eachMember(func(c *model.Cluster, name string) error {
+		return errors.Join(runs(c, name, release), stagedOn(c, name, release))
+	})(c) == nil
 }
 
 // stage checks each member that hasn't staged release, every member when release is unknown, then waits until every member is online but one whose evacuation an earlier run began.
@@ -195,12 +211,10 @@ func target(c *model.Cluster) (release string, unknown bool, err error) {
 	switch {
 	case n.Provider.Name != imagesProvider:
 		why = fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
-	case i < 0 && !s.Virtual:
-		why = fmt.Sprintf("what %s offers isn't read on a real cluster", url)
 	case i < 0:
 		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
 	case s.Offers[i].Unread != "":
-		why = fmt.Sprintf("the index at %s couldn't be read: %s", url, s.Offers[i].Unread)
+		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, s.Offers[i].Unread)
 	case s.Offers[i].Release == "":
 		return "", false, errors.New(virtualHint(s, fmt.Sprintf("no release carries the members' channel %s at %s, so the provider offers no update", channel, url)))
 	default:
@@ -491,22 +505,6 @@ func noAutoReboot(c *model.Cluster) error {
 	}
 
 	return fmt.Errorf("IncusOS on %s reboots by itself once it has staged an update, with no evacuation, and Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)", strings.Join(members, ", "))
-}
-
-// offersRelease holds when the plan's model gave release, else when target on the live model does, or doesn't tell under --stage-only.
-func offersRelease(release string, a UpdateArgs) model.Check {
-	return func(c *model.Cluster) error {
-		if release != "" {
-			return nil
-		}
-
-		_, unknown, err := target(c)
-		if unknown && a.StageOnly {
-			return nil
-		}
-
-		return err
-	}
 }
 
 // oneStaged holds when every member was read and they staged one release.

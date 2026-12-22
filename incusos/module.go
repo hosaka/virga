@@ -49,7 +49,7 @@ func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. On a virtual cluster it then reads what the nodes' images providers offer. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
+// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -94,9 +94,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	wg.Wait()
 
-	if t.Virtual {
-		s.Offers = readOffers(ctx, t, s.Nodes)
-	} else {
+	if !t.Virtual {
 		err = readByReportedPorts(ctx, t, c, s.Nodes)
 		if err != nil {
 			return nil, err
