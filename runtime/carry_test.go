@@ -5,6 +5,8 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +23,9 @@ import (
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 )
+
+// commandEnv is the command that carries out the operation of a test binary TestCommandInterruptedTwice starts again.
+const commandEnv = "VIRGA_TEST_COMMAND"
 
 // memberArgs are the arguments of an operation on one member.
 type memberArgs struct {
@@ -90,6 +95,20 @@ func exists(path string) model.Check {
 		_, err := os.Stat(path)
 
 		return err
+	}
+}
+
+// appears waits until the file at path exists.
+func appears(t *testing.T, path string) {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for exists(path)(nil) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s isn't there after 10s", path)
+		}
+
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -246,15 +265,7 @@ func TestCommandInterrupted(t *testing.T) {
 	}()
 
 	// The script runs once it wrote its INCUS_CONF.
-	deadline := time.Now().Add(10 * time.Second)
-	for exists(filepath.Join(dir, "conf"))(nil) != nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the script didn't start within 10s")
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
+	appears(t, filepath.Join(dir, "conf"))
 	cancel()
 
 	select {
@@ -268,6 +279,69 @@ func TestCommandInterrupted(t *testing.T) {
 	}
 
 	gone(t, dir, tmp)
+}
+
+func TestCommandInterruptedTwice(t *testing.T) {
+	command := os.Getenv(commandEnv)
+	if command != "" {
+		interruptible(t, command)
+
+		return
+	}
+
+	script, dir := carryScript(t, "trap 'touch \"$DIR/told\"; sleep 1; exit 1' TERM\ntouch \"$DIR/traps\"\nsleep 30\n")
+	tmp := t.TempDir()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+
+	// A signal no one holds kills the process it's sent to, so the operation gets one of its own.
+	child := exec.CommandContext(t.Context(), exe, "-test.run=^TestCommandInterruptedTwice$")
+	child.Env = append(os.Environ(), commandEnv+"="+script, "TMPDIR="+tmp)
+
+	err = child.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// The second comes once the command got the SIGTERM of the first, which it outlives by a second.
+	for _, marker := range []string{"traps", "told"} {
+		appears(t, filepath.Join(dir, marker))
+
+		err = child.Process.Signal(os.Interrupt)
+		if err != nil {
+			t.Fatalf("Signal once the script wrote %s: %v", marker, err)
+		}
+	}
+
+	// What it leaves says how it ended.
+	_ = child.Wait()
+
+	gone(t, dir, tmp)
+}
+
+// interruptible carries an operation out by command until an interrupt, and gives signals their default effect back once one came, as virga.Run does.
+func interruptible(t *testing.T, command string) {
+	t.Helper()
+
+	ctx, stop := signal.NotifyContext(t.Context(), runtime.Interrupts()...)
+	defer stop()
+
+	context.AfterFunc(ctx, stop)
+
+	// The configuration goes in the directory the test that started this process looks at.
+	tmp := os.Getenv("TMPDIR")
+	target, _ := served(t)
+	t.Setenv("TMPDIR", tmp)
+
+	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: command}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Operate() = %v, want the context's error", err)
+	}
 }
 
 func TestCommandOfASpec(t *testing.T) {

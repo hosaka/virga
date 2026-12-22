@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -86,7 +87,7 @@ func (c Command) event(status, message string) Event {
 	return Event{Kind: "command", Name: c.Path, Status: status, Message: message}
 }
 
-// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended.
+// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. From the moment an interrupt tells the command to end until the directory is gone, it holds Interrupts, so a second one doesn't leave the client key behind.
 func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (err error) {
 	dir, _, err := ClientConfig(ctx, r.target, q.Observed)
 	if errors.Is(err, ErrRefused) {
@@ -99,6 +100,9 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (er
 		return c.ended(ctx, r, nil, err)
 	}
 
+	held := make(chan os.Signal, 1)
+	defer signal.Stop(held)
+
 	defer func() {
 		removed := os.RemoveAll(dir)
 		if removed != nil {
@@ -106,13 +110,13 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (er
 		}
 	}()
 
-	stderr, err := c.run(ctx, r, q, dir)
+	stderr, err := c.run(ctx, r, q, dir, held)
 
 	return c.ended(ctx, r, stderr, err)
 }
 
-// run runs the command with the configuration in dir and the intent's JSON on stdin, and is its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
-func (c Command) run(ctx context.Context, r *Run, q Request, dir string) ([]string, error) {
+// run runs the command with the configuration in dir and the intent's JSON on stdin, and is its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log. Once ctx ends, held takes Interrupts, until the caller stops it, and the command is told to end.
+func (c Command) run(ctx context.Context, r *Run, q Request, dir string, held chan<- os.Signal) ([]string, error) {
 	name := c.Path
 	// A layer's key hashes the file at the path, so a bare name is the working directory's, not one on PATH.
 	if !strings.ContainsRune(name, filepath.Separator) {
@@ -143,8 +147,12 @@ func (c Command) run(ctx context.Context, r *Run, q Request, dir string) ([]stri
 
 	// An interrupt tells the command and every process it started to end.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = commandGrace
+	cmd.Cancel = func() error {
+		signal.Notify(held, Interrupts()...)
+
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
 
 	r.Log(fmt.Sprintf("command %s: runs with INCUS_CONF %s, VIRGA_OPERATION %s and VIRGA_TARGET %s, and %s on stdin", c.Path, dir, q.Name, target, q.Intent.JSON()))
 

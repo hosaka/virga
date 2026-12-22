@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -26,9 +27,9 @@ type Setup struct {
 	Topology *topology.Topology
 }
 
-// Run runs the command line the binary was given, cancelled by cli.Interrupts: SIGINT, SIGTERM, and SIGHUP unless it's ignored. It exits with the command's exit code.
+// Run runs the command line the binary was given, cancelled by runtime.Interrupts: SIGINT, SIGTERM, and SIGHUP unless it's ignored. It exits with the command's exit code.
 func Run(s Setup) {
-	ctx, stop := signal.NotifyContext(context.Background(), cli.Interrupts()...)
+	ctx, stop := signal.NotifyContext(context.Background(), runtime.Interrupts()...)
 
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)
