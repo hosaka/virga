@@ -13,9 +13,10 @@ const mirrorPrefix = "/os/"
 
 // Mirror serves one release of a store over plain HTTP.
 type Mirror struct {
-	server *http.Server
-	url    string
-	stop   func() bool
+	server  *http.Server
+	url     string
+	channel string
+	stop    func() bool
 }
 
 // Handler serves /os/index.sjson and the files that index lists for version. The index is the one in which version is the newest on channel, the stored index of version when channel is empty.
@@ -112,7 +113,7 @@ func StartMirror(ctx context.Context, s *Store, version, channel, host string) (
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
-	m := &Mirror{server: server, url: "http://" + l.Addr().String() + "/os"}
+	m := &Mirror{server: server, url: "http://" + l.Addr().String() + "/os", channel: channel}
 	m.stop = context.AfterFunc(ctx, func() { _ = server.Close() })
 
 	go func() { _ = server.Serve(l) }()
@@ -123,6 +124,11 @@ func StartMirror(ctx context.Context, s *Store, version, channel, host string) (
 // URL is the mirror's base URL, what a node's provider seed names as server_url.
 func (m *Mirror) URL() string {
 	return m.url
+}
+
+// Channel is the channel the mirror serves its release as the newest of, empty when it serves the release's stored index.
+func (m *Mirror) Channel() string {
+	return m.channel
 }
 
 // Close stops the mirror.

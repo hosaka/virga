@@ -145,8 +145,8 @@ func TestStartMirror(t *testing.T) {
 		t.Fatalf("StartMirror: %v", err)
 	}
 
-	if !strings.HasPrefix(m.URL(), "http://127.0.0.1:") || !strings.HasSuffix(m.URL(), "/os") {
-		t.Fatalf("URL() = %s", m.URL())
+	if !strings.HasPrefix(m.URL(), "http://127.0.0.1:") || !strings.HasSuffix(m.URL(), "/os") || m.Channel() != "" {
+		t.Fatalf("URL() = %s, Channel() = %q, want no channel", m.URL(), m.Channel())
 	}
 
 	code, _ := get(t, m.URL()+"/index.sjson")
