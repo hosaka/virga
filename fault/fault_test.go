@@ -1,12 +1,15 @@
 package fault_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -45,11 +48,11 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-// updated is the environment lab, recorded at release 100, on a fake host whose machines run, with every node answered by one fake node at release 200.
-func updated(t *testing.T) (*env.Env, *fake.Node, install.Options) {
+// updated is the environment lab, recorded at release 100, on a fake host whose machines run, with every node answered by one fake node, others, at release 200.
+func updated(t *testing.T) (e *env.Env, host, others *fake.Node, o install.Options) {
 	t.Helper()
 
-	host, others := fake.NewNode(t), fake.NewNode(t)
+	host, others = fake.NewNode(t), fake.NewNode(t)
 
 	host.Handle("/1.0", api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"projects"}, Auth: "trusted"}})
 	host.HandleFunc("/1.0/projects/lab", func(*http.Request) (int, any) {
@@ -101,7 +104,7 @@ func updated(t *testing.T) (*env.Env, *fake.Node, install.Options) {
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(upstream.Close)
 
-	e := &env.Env{
+	e = &env.Env{
 		Name:              "lab",
 		Topology:          topology.Reference(),
 		Release:           "100",
@@ -111,7 +114,7 @@ func updated(t *testing.T) (*env.Env, *fake.Node, install.Options) {
 		Project:           project,
 	}
 
-	o := install.Options{
+	o = install.Options{
 		Store: &release.Store{Dir: t.TempDir(), Upstream: upstream.URL},
 		Wrap: func(next http.RoundTripper) http.RoundTripper {
 			return roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -123,11 +126,11 @@ func updated(t *testing.T) (*env.Env, *fake.Node, install.Options) {
 		},
 	}
 
-	return e, host, o
+	return e, host, others, o
 }
 
 func TestReinstallTakesTheOthersRelease(t *testing.T) {
-	e, host, o := updated(t)
+	e, host, _, o := updated(t)
 
 	err := fault.Reinstall(t.Context(), e, "node-3", o)
 	if err == nil || !strings.Contains(err.Error(), "release 200 isn't in the store") {
@@ -141,5 +144,28 @@ func TestReinstallTakesTheOthersRelease(t *testing.T) {
 	puts := host.Bodies("/1.0/projects/lab")
 	if len(puts) != 1 || !strings.Contains(puts[0], `"user.virga.release":"200"`) {
 		t.Fatalf("the project got %q, want one PUT with user.virga.release at 200", puts)
+	}
+}
+
+func TestReinstallRefusedChangesNothing(t *testing.T) {
+	e, host, others, o := updated(t)
+
+	var asked atomic.Int64
+
+	// Every answer names another release, so the two nodes that run differ.
+	others.HandleFunc("/os/1.0", func(*http.Request) (int, any) {
+		version := strconv.FormatInt(200+asked.Add(1), 10)
+
+		return http.StatusOK, map[string]any{"environment": map[string]any{"os_version": version, "system_is_ready": true}}
+	})
+
+	err := fault.Reinstall(t.Context(), e, "node-3", o)
+	if !errors.Is(err, install.ErrReleasesDiffer) {
+		t.Fatalf("Reinstall(node-3) = %v, want ErrReleasesDiffer", err)
+	}
+
+	puts := host.Bodies("/1.0/projects/lab")
+	if e.Release != "100" || len(puts) != 0 {
+		t.Fatalf("the refused reinstall left the release at %s and the project with %q, want 100 and no PUT", e.Release, puts)
 	}
 }
