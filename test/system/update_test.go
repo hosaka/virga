@@ -76,10 +76,7 @@ func leaderFirst(c *model.Cluster) []plan.Before {
 }
 
 func TestUpdate(t *testing.T) {
-	older, newer := stableReleases(t)
-	if newer == "" {
-		t.Skipf("upstream lists one stable release, %s, so there is none to update to", older)
-	}
+	older, newer := takenPair(t)
 
 	n := name(t)
 	top := topology.Reference()

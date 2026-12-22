@@ -7,7 +7,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,27 +14,35 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/test/pick"
 )
 
 func store() *release.Store {
 	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Channel: os.Getenv("VIRGA_CHANNEL")}
 }
 
-// unbooted are the stable releases whose install ISO doesn't boot from a CD-ROM, on any machine.
-var unbooted = []string{
-	"202612182214", // lxc/incus-os#1588, fixed in 202612192303. Remove it once upstream lists a newer stable.
-}
-
-// bootingStable are upstream's stable releases newest first, passing over the unbooted ones.
-func bootingStable(t *testing.T) []string {
+// taken is what the run takes: the release under test and the stable one before it.
+func taken(t *testing.T) pick.Run {
 	t.Helper()
 
-	idx, err := store().Fetch(t.Context())
+	r, err := pick.For(t.Context(), store(), os.Getenv("VIRGA_RELEASE"))
 	if err != nil {
-		t.Fatalf("Fetch: %v", err)
+		t.Fatal(err)
 	}
 
-	return slices.DeleteFunc(idx.On(release.StableChannel), func(v string) bool { return slices.Contains(unbooted, v) })
+	return r
+}
+
+// takenPair is the stable release before the one under test and the one under test, which the run has to have.
+func takenPair(t *testing.T) (older, newer string) {
+	t.Helper()
+
+	older, newer, err := taken(t).Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return older, newer
 }
 
 // testLog writes the install's progress lines to the test's log.
@@ -48,13 +55,8 @@ func (l testLog) Write(p []byte) (int, error) {
 }
 
 // oneNode creates a one-node environment on the release, deleted when the test ends.
-func oneNode(t *testing.T, want string, s env.Settings) *env.Env {
+func oneNode(t *testing.T, version string, s env.Settings) *env.Env {
 	t.Helper()
-
-	version, err := store().Resolve(context.Background(), want)
-	if err != nil {
-		t.Fatalf("Resolve(%q): %v", want, err)
-	}
 
 	n := name(t)
 
@@ -103,7 +105,7 @@ func TestInstallNewestStable(t *testing.T) {
 
 	before := poolConfig(t, pool)
 
-	e := oneNode(t, "", s)
+	e := oneNode(t, testRelease(t), s)
 
 	err = install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
 	if err != nil {
@@ -159,7 +161,7 @@ func TestSecureBootIsDetected(t *testing.T) {
 	}
 
 	s.SecureBoot = false
-	e := oneNode(t, "", s)
+	e := oneNode(t, testRelease(t), s)
 	start := time.Now()
 
 	err := install.Nodes(context.Background(), e, install.Options{Store: store(), Log: testLog{t}})
@@ -175,12 +177,7 @@ func TestSecureBootIsDetected(t *testing.T) {
 func TestPinHoldsThePreviousStable(t *testing.T) {
 	ctx := context.Background()
 
-	stable := bootingStable(t)
-	if len(stable) < 2 {
-		t.Skipf("upstream lists one stable release that boots here, %v, so there is no previous one", stable)
-	}
-
-	newest, previous := stable[0], stable[1]
+	previous, newest := takenPair(t)
 	e := oneNode(t, previous, settings(t))
 
 	err := install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
@@ -197,7 +194,7 @@ func TestPinHoldsThePreviousStable(t *testing.T) {
 
 	for app, v := range st.Applications {
 		if v == newest {
-			t.Fatalf("application %s is at the newest stable %s", app, newest)
+			t.Fatalf("application %s is at %s, the release under test", app, newest)
 		}
 	}
 }

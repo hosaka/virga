@@ -70,12 +70,8 @@ func TestCLI(t *testing.T) {
 
 func (c *cliTest) create(t *testing.T) {
 	s := settings(t)
-	args := []string{"env", "create", c.name, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
-
-	version := testRelease()
-	if version != "" {
-		args = append(args, "--release", version)
-	}
+	version := testRelease(t)
+	args := []string{"env", "create", c.name, "--release", version, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 
 	code, stdout, stderr := c.virga(t, args...)
 	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
@@ -92,8 +88,8 @@ func (c *cliTest) create(t *testing.T) {
 	requireUnlocked(t, c.name)
 
 	c.env = open(t, c.name)
-	if version != "" && c.env.Release != version {
-		t.Fatalf("the environment is at %s, VIRGA_RELEASE names %s", c.env.Release, version)
+	if c.env.Release != version {
+		t.Fatalf("the environment is at %s, the release under test is %s", c.env.Release, version)
 	}
 
 	before := projectConfig(t, c.name)

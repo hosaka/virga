@@ -159,10 +159,7 @@ func (m *mediaTest) media(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	m.release, err = store().Resolve(t.Context(), "")
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	m.release = testRelease(t)
 
 	m.cert, m.key = fake.ClientCertificate(t)
 
