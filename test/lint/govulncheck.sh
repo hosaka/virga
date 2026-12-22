@@ -1,5 +1,5 @@
 #!/bin/sh -eu
 
-echo "Checking for vulnerabilities in Go dependencies using govulncheck... (non-fatal)"
+echo "Checking for vulnerabilities in Go dependencies using govulncheck..."
 
-govulncheck ./... || true
+govulncheck ./...
