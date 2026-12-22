@@ -220,7 +220,7 @@ func (c *Cluster) Reinstall(t testing.TB, node string) {
 	})
 }
 
-// Offer has a mirror serve the release as the newest on stable and moves each node that isn't lost to it, SPEC 5.3. The mirror serves until the test that called Start ends.
+// Offer has a mirror serve the release as the newest on its channel, stable before any other, and moves each node that isn't lost to it, SPEC 5.3. The mirror serves until the test that called Start ends.
 func (c *Cluster) Offer(t testing.TB, version string) {
 	t.Helper()
 
