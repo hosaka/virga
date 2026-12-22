@@ -135,3 +135,12 @@ func TestOptionsFor(t *testing.T) {
 		t.Fatalf("maybe: %v, want an error naming VIRGA_REUSE_STALE", err)
 	}
 }
+
+func TestOptionsForRefusesLocal(t *testing.T) {
+	t.Setenv("VIRGA_ENV", "local")
+
+	_, err := optionsFor(topology.Reference())
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("VIRGA_ENV=local: %v, want an error naming local", err)
+	}
+}

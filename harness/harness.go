@@ -444,6 +444,11 @@ func optionsFor(top *topology.Topology) (options, error) {
 
 	o := options{env: cmp.Or(os.Getenv("VIRGA_ENV"), top.Name), release: os.Getenv("VIRGA_RELEASE"), settings: settings}
 
+	err = env.CheckName(o.env)
+	if err != nil {
+		return options{}, err
+	}
+
 	value := os.Getenv("VIRGA_REUSE_STALE")
 	if value == "" {
 		return o, nil
