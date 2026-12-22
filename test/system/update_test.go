@@ -20,9 +20,11 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -94,6 +96,7 @@ func TestUpdate(t *testing.T) {
 		{"pieces", u.pieces},
 		{"hooks", u.hooks},
 		{"updated", u.updated},
+		{"reinstall", u.reinstall},
 		{"reboot", u.reboot},
 		{"delete", u.delete},
 	})
@@ -310,6 +313,76 @@ func (u *updateTest) updated(t *testing.T) {
 	}
 
 	u.probe.Check(t, probe.MarkerIntact)
+}
+
+// reinstall loses node-3 after the update, removes it, installs it again and joins it. The reinstall takes the release the others run, which the environment is recorded at from then on.
+func (u *updateTest) reinstall(t *testing.T) {
+	e := open(t, u.name)
+	if e.Release != u.older {
+		t.Fatalf("after the update the environment is recorded at %s, want %s, the release it was installed on", e.Release, u.older)
+	}
+
+	err := fault.Kill(t.Context(), e, "node-3")
+	if err != nil {
+		t.Fatalf("fault.Kill of node-3: %v", err)
+	}
+
+	u.eventually(t, e, cluster.MemberIs("node-3", cluster.Offline))
+
+	code, stdout, stderr := u.virga(t, "cluster", "remove", "node-3", "--env", u.name)
+	if code != 0 {
+		t.Fatalf("cluster remove node-3 = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	begun := time.Now()
+	code, stdout, stderr = u.virga(t, "env", "reinstall", "node-3", u.name)
+	took := time.Since(begun)
+
+	if code != 0 || !strings.Contains(stdout, "node node-3 is installed at "+u.newer) {
+		t.Fatalf("env reinstall node-3 = %d, %q, %q, want 0 and node-3 installed at %s", code, stdout, stderr, u.newer)
+	}
+
+	e = open(t, u.name)
+	if e.Release != u.newer {
+		t.Fatalf("after the reinstall the environment is recorded at %s, want %s, the release the others run", e.Release, u.newer)
+	}
+
+	st, err := install.NodeStatus(t.Context(), e, "node-3")
+	if err != nil {
+		t.Fatalf("node-3 after its reinstall: %v", err)
+	}
+
+	requireAtRelease(t, st, u.newer)
+
+	code, stdout, stderr = u.virga(t, "cluster", "join", "node-3", "--wipe", "node-3:data", "--env", u.name)
+	if code != 0 {
+		t.Fatalf("cluster join node-3 --wipe node-3:data = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	u.eventually(t, e, cluster.Healthy)
+	u.updated(t)
+
+	t.Logf("SETTLED: the reinstall of node-3 on the release the others run took %s", took.Round(time.Second))
+}
+
+// eventually waits on the environment, on a run of its own, until check holds.
+func (u *updateTest) eventually(t *testing.T, e *env.Env, check model.Check) {
+	t.Helper()
+
+	r, err := runtime.Start(runtime.Options{
+		Out:     t.Output(),
+		Target:  runtime.ForEnv(e),
+		Modules: modules(),
+		Machine: func(node string) runtime.Machine { return e.Machine(node) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = errors.Join(r.Wait(t.Context(), plan.Wait{Name: "eventually", Check: check, Deadline: 5 * time.Minute}), r.Close())
+	if err != nil {
+		t.Fatalf("waiting on environment %s: %v", u.name, err)
+	}
 }
 
 func (u *updateTest) reboot(t *testing.T) {
