@@ -31,7 +31,7 @@ var (
 	runningPrefixes = []string{"Failed to check for update for application '", "Failed to reload application", "Failed to load application", "Failed to start application", "Skipping update check outside of maintenance window"}
 )
 
-// stageOnlyHint ends why the provider doesn't tell what it offers.
+// stageOnlyHint ends why what the provider offers isn't known.
 const stageOnlyHint = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
 
 // pinnedHint ends why a virtual cluster has no target.
@@ -62,7 +62,8 @@ var Update = op.New(op.Spec[UpdateArgs]{
 	Description: `Bring every member to the release its provider offers, in two phases, the way Operations
 Center rolls a cluster. The target is the release every member has staged, when one doesn't
 run it yet. Otherwise it is the newest release on the members' channel, read from the index
-of their images provider. A channel no release carries refuses the update.
+of their images provider. A channel no release carries refuses the update. So does a member
+that runs a release newer than the channel's newest, since IncusOS installs no older one.
 
 The stage checks each member that hasn't staged the target, one at a time, with
 POST /1.0/system/update/:check on its IncusOS API, which updates its applications at once
@@ -75,10 +76,10 @@ virga incusos reboot does: the members that don't vote first, then the voters, t
 leader last, in an order the modules that take part can constrain. It ends at a member that
 boots another release than the target.
 
-When what the provider offers isn't known, with a provider other than images or with an index
-that can't be read or verified, the update is refused unless --stage-only, which checks every
-member and waits for each check to finish. A second virga incusos update then rolls the
-release they staged.`,
+When what the provider offers isn't known, with a provider other than images, with members
+that name no channel or with an index that can't be read or verified, the update is refused
+unless --stage-only, which checks every member and waits for each check to finish. A second
+virga incusos update then rolls the release they staged.`,
 	Examples: []string{"virga incusos update", "virga incusos update --stage-only", "virga incusos update --dry-run", "virga incusos update --detach"},
 	Observe:  observeOffers,
 	Plan:     planUpdate,
@@ -201,7 +202,7 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	}
 }
 
-// target is the release the update brings every member to, or err. unknown says err is that the provider doesn't tell, which --stage-only passes.
+// target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
 func target(c *model.Cluster) (release string, unknown bool, err error) {
 	s := From(c)
 
@@ -229,6 +230,8 @@ func target(c *model.Cluster) (release string, unknown bool, err error) {
 	switch {
 	case n.Provider.Name != imagesProvider:
 		why = fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
+	case channel == "":
+		why = "the members name no channel, and IncusOS takes a release of any, so what the provider offers isn't known"
 	case i < 0:
 		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
 	case s.Offers[i].Unread != "":
@@ -236,10 +239,34 @@ func target(c *model.Cluster) (release string, unknown bool, err error) {
 	case s.Offers[i].Release == "":
 		return "", false, errors.New(virtualHint(s, fmt.Sprintf("no release carries the members' channel %s at %s, so the provider offers no update", channel, url)))
 	default:
+		err = noneNewer(c, read, s.Offers[i])
+		if err != nil {
+			return "", false, err
+		}
+
 		return s.Offers[i].Release, false, nil
 	}
 
 	return "", true, errors.New(virtualHint(s, why+stageOnlyHint))
+}
+
+// noneNewer holds when no member of read runs a release newer than o's, since IncusOS installs no older one.
+func noneNewer(c *model.Cluster, read []string, o Offer) error {
+	var newer []string
+
+	for _, name := range read {
+		running := From(c).Nodes[name].Release
+		// Releases are timestamps of one width, so they compare as strings.
+		if running > o.Release {
+			newer = append(newer, fmt.Sprintf("%s (%s)", name, running))
+		}
+	}
+
+	if len(newer) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("the provider offers %s on channel %s, older than what runs on %s, and IncusOS installs no older release, so no update brings every member to it", o.Release, o.Channel, strings.Join(newer, ", "))
 }
 
 // virtualHint is text, ended on a virtual cluster with how one gets a release to update to.

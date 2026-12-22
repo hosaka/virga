@@ -155,6 +155,19 @@ func TestTarget(t *testing.T) {
 
 			incusos.From(c).Offers = []incusos.Offer{{ServerURL: mirror, Channel: "virga-pinned"}}
 		}, has: []string{"no release carries", "virga-pinned", mirror}, suffix: pinned},
+		{name: "node-2 and node-3 run C, offer B", change: func(c *model.Cluster) {
+			running(c, "C", "node-2", "node-3")
+		}, has: []string{"the provider offers B on channel stable, older than what runs on node-2 (C), node-3 (C), and IncusOS installs no older release"}},
+		{name: "node-1 staged C, offer B", change: func(c *model.Cluster) {
+			withNode(c, "node-1", func(n *incusos.Node) { n.NextRelease = "C" })
+		}, release: "B"},
+		{name: "no channel", change: func(c *model.Cluster) {
+			for _, node := range threeNodes {
+				withNode(c, node, func(n *incusos.Node) { n.Update.Channel = "" })
+			}
+
+			incusos.From(c).Offers = []incusos.Offer{{ServerURL: mirror}}
+		}, unknown: true, has: []string{"the members name no channel", "IncusOS takes a release of any", stageOnly}, suffix: pinned},
 		{name: "another provider", change: func(c *model.Cluster) {
 			for _, node := range threeNodes {
 				withNode(c, node, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
@@ -763,6 +776,16 @@ func TestUpdateGates(t *testing.T) {
 	}
 
 	requireHolds(t, "with --stage-only, the provider offers a release", gateOf(t, updatePlan(unknown, incusos.UpdateArgs{StageOnly: true}, nil), "the provider offers a release")(unknown))
+
+	newer := running(updatable(t), "C", "node-2")
+	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+		p := updatePlan(newer, a, nil)
+		requireFails(t, gateOf(t, p, "the provider offers a release")(newer), "older than what runs on node-2 (C)")
+
+		if len(p.Entries()) > 0 {
+			t.Fatalf("with %+v and node-2 on a release newer than the offer the entries are %q, want none", a, entryKinds(p))
+		}
+	}
 
 	linstor := withNode(updatable(t), "node-1", func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} })
 	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
