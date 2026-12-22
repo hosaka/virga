@@ -95,7 +95,7 @@ func OlderKeys(stored []layer.Manifest, m layer.Manifest) []env.LayerRef {
 	return olderKeys(stored, m)
 }
 
-// CheckTakenOn refuses the named layer name on a layer the binary doesn't build.
+// CheckTakenOn refuses the named layer name on empty and on a layer the binary doesn't build.
 func CheckTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
 	return checkTakenOn(known, name, on)
 }

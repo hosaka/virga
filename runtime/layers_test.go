@@ -236,11 +236,16 @@ func TestCheckTakenOn(t *testing.T) {
 		}
 	}
 
-	err := runtime.CheckTakenOn(known, "two", layer.NamedManifest("mine", clustered, nil))
-	want := "layer two would be taken on layer mine, which this binary doesn't build, and a named layer starts only from one it does: installed, clustered"
+	refused := map[string]layer.Manifest{
+		"layer two would be taken on layer mine, which this binary doesn't build, and a named layer starts only from one it does: installed, clustered":    layer.NamedManifest("mine", clustered, nil),
+		"layer two would be taken on layer empty, whose machines have no system, and a named layer starts only from one that has it: installed, clustered": storedAt("empty", "e1", noon),
+	}
 
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), want) {
-		t.Errorf("checkTakenOn(mine) = %v, want a refusal that says %q", err, want)
+	for want, on := range refused {
+		err := runtime.CheckTakenOn(known, "two", on)
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("checkTakenOn(%s) = %v, want a refusal that says %q", on.Layer, err, want)
+		}
 	}
 }
 

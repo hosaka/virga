@@ -63,10 +63,11 @@ whose key is of the test's code too. One of the name on another layer is kept.
 
 A poweroff that refuses changes nothing, and names virga env stop --force, after which
 create takes the layer. create refuses while a node is lost, since a layer doesn't keep
-which nodes are, so virga env reinstall rebuilds the node first. It refuses on a named
-layer, and on any other this binary doesn't build, since no test could start from what
-it took there. The machines run from the named layer after a create, so another needs
-virga env snapshot restore or virga env rebuild first.
+which nodes are, so virga env reinstall rebuilds the node first. It refuses on empty,
+whose machines have no system, on a named layer, and on any other this binary doesn't
+build, since no test could start from what it took there. The machines run from the
+named layer after a create, so another needs virga env snapshot restore or virga env
+rebuild first.
 
 The name is lower-case letters, digits and hyphens, starting with a letter, and none of
 the layers this binary builds. The environment is left stopped, for virga env start. It
@@ -77,9 +78,9 @@ Exit codes:
   1  the stop, the snapshot or the delete of one with another key failed
   2  refused with nothing changed: a usage error, a name no snapshot can have, no
      virga remote, an environment that doesn't exist, is of another schema or is in
-     use, one that runs from no layer it has a snapshot of, one that runs from a named
-     layer or another this binary doesn't build, one with a node lost, or a poweroff
-     that refuses`,
+     use, one that runs from no layer it has a snapshot of, one that runs from empty,
+     a named layer or another this binary doesn't build, one with a node lost, or a
+     poweroff that refuses`,
 		Example: `  virga env snapshot create mine
   virga env snapshot create before-update lab`,
 		Args: cobra.RangeArgs(1, 2),

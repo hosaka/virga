@@ -147,7 +147,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
-// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line, then deletes the older keys of the name on that layer. It refuses while a node is lost and on a layer the binary doesn't build, before anything stops.
+// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line, then deletes the older keys of the name on that layer. It refuses while a node is lost, on empty and on a layer the binary doesn't build, before anything stops.
 func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
 	err := checkNamed(l.Known, name)
 	if err != nil {
@@ -225,17 +225,20 @@ func checkNamed(known []layer.Layer, name string) error {
 	return nil
 }
 
-// checkTakenOn refuses the named layer name on a layer the binary doesn't build, since harness.Start starts from none taken there.
+// checkTakenOn refuses the named layer name on empty and on a layer the binary doesn't build, since harness.Start starts from none taken there.
 func checkTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
-	_, builds := layer.Find(known, on.Layer)
-	if builds {
+	// The first is empty.
+	startable := knownNames(known)[1:]
+	if slices.Contains(startable, on.Layer) {
 		return nil
 	}
 
-	// The machines of empty, the first, have no system a test could start.
-	startable := knownNames(known)[1:]
+	why := "which this binary doesn't build, and a named layer starts only from one it does"
+	if on.Layer == layer.Empty.Name() {
+		why = "whose machines have no system, and a named layer starts only from one that has it"
+	}
 
-	return refused(fmt.Sprintf("layer %s would be taken on layer %s, which this binary doesn't build, and a named layer starts only from one it does: %s", name, on.Layer, strings.Join(startable, ", ")))
+	return refused(fmt.Sprintf("layer %s would be taken on layer %s, %s: %s", name, on.Layer, why, strings.Join(startable, ", ")))
 }
 
 // olderKeys are the stored layers of m's name and layer below that have another key.
