@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -86,7 +87,8 @@ type document struct {
 		} `json:"core"`
 		Incusos struct {
 			Nodes map[string]struct {
-				Ready bool `json:"ready"`
+				Ready      bool    `json:"ready"`
+				BootSpread float64 `json:"boot_spread"`
 			} `json:"nodes"`
 		} `json:"incusos"`
 	} `json:"model"`
@@ -151,6 +153,11 @@ func TestStatusFormats(t *testing.T) {
 	err = json.Unmarshal([]byte(jsonOut), &doc)
 	if err != nil || len(doc.Model.Core.Members) != 3 || !doc.Model.Incusos.Nodes["node-1"].Ready {
 		t.Fatalf("status --format json is %s, %v, want three members and node-1 ready", jsonOut, err)
+	}
+
+	spread := doc.Model.Incusos.Nodes["node-1"].BootSpread
+	if spread < 2 || spread > 5 || spread != math.Trunc(spread) {
+		t.Fatalf("status --format json gives node-1 a boot_spread of %v, want whole seconds, 2 or a few more", spread)
 	}
 
 	if !slices.ContainsFunc(doc.Checks, func(c map[string]any) bool {
