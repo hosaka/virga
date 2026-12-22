@@ -82,6 +82,28 @@ func TestInit(t *testing.T) {
 	}
 
 	finds(t, in, dir)
+	refusesTopology(t, dir)
+}
+
+// refusesTopology fails the test unless a mistake in dir's topology.yaml ends a command of dir's build with one line and exit code 2.
+func refusesTopology(t *testing.T, dir string) {
+	t.Helper()
+
+	path := filepath.Join(dir, "topology.yaml")
+	write(t, path, "name: lab-2\nnodes:\n  - name: node-1\n    hardware: PRIVATE\n")
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), build(t, dir, t.TempDir()), "--help")
+	cmd.Env = append(os.Environ(), adapter.DirEnv+"="+dir)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	err := cmd.Run()
+	want := "Error: " + path + ": topology: an unknown or repeated field or a wrong value at line 4\n"
+
+	if cmd.ProcessState.ExitCode() != 2 || stdout.Len() != 0 || stderr.String() != want {
+		t.Fatalf("--help with a mistake in topology.yaml = %v, stdout %q, stderr %q, want exit code 2 and %q", err, &stdout, &stderr, want)
+	}
 }
 
 func TestInitRefusesADirectoryThatExists(t *testing.T) {

@@ -105,7 +105,7 @@ func (a *adapterTest) initRepo(t *testing.T) {
 
 	main := filepath.Join(dir, "main.go")
 	replaceOnce(t, main, `cluster.Module{}}`, `cluster.Module{}, note.Module{Module: hooked.Module{Label: "note"}}}`)
-	replaceOnce(t, main, "\t\"hosaka.cc/virga/topology\"\n", "\t\"hosaka.cc/virga/test/hooked\"\n\t\"hosaka.cc/virga/topology\"\n\n\t\""+a.name+"/virga/note\"\n")
+	replaceOnce(t, main, "\t\"hosaka.cc/virga/module\"\n", "\t\"hosaka.cc/virga/module\"\n\t\"hosaka.cc/virga/test/hooked\"\n\n\t\""+a.name+"/virga/note\"\n")
 }
 
 func (a *adapterTest) scenario(t *testing.T) {

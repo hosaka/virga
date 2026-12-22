@@ -9,7 +9,6 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/topology"
 )
 
 //go:embed topology.yaml
@@ -17,7 +16,7 @@ var topologyYAML []byte
 
 var setup = virga.Setup{
 	Modules:  []module.Module{incusos.Module{}, cluster.Module{}},
-	Topology: topology.MustParse(topologyYAML),
+	Topology: virga.Topology("topology.yaml", topologyYAML),
 	Layers:   []layer.Layer{cluster.Clustered},
 }
 

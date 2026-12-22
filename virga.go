@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/term"
@@ -26,6 +27,17 @@ type Setup struct {
 	Modules  []module.Module
 	Layers   []layer.Layer
 	Topology *topology.Topology
+}
+
+// Topology is the topology in data, which a virga directory's main embeds from its file. When data isn't one, it prints why in one line to stderr and exits with code 2.
+func Topology(file string, data []byte) *topology.Topology {
+	t, err := topology.Parse(data)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Error: %s: %v\n", filepath.Join(os.Getenv(adapter.DirEnv), file), err)
+		os.Exit(2) //nolint:revive // Only a main's setup calls Topology.
+	}
+
+	return t
 }
 
 // Run runs the command line the binary was given, cancelled by runtime.Interrupts: SIGINT, SIGTERM, and SIGHUP unless it's ignored. It exits with the command's exit code.
