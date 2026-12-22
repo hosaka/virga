@@ -95,7 +95,7 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 		return err
 	}
 
-	mirror, err := release.StartMirror(ctx, o.Store, e.Release, e.Gateway().String())
+	mirror, err := release.StartMirror(ctx, o.Store, e.Release, "", e.Gateway().String())
 	if err != nil {
 		return err
 	}

@@ -21,7 +21,7 @@ func Offer(ctx context.Context, e *env.Env, o Options, version string) (*release
 		return nil, err
 	}
 
-	mirror, err := release.StartMirror(ctx, o.Store, version, e.Gateway().String())
+	mirror, err := release.StartMirror(ctx, o.Store, version, "", e.Gateway().String())
 	if err != nil {
 		return nil, err
 	}

@@ -34,7 +34,7 @@ func bootingStable(t *testing.T) []string {
 		t.Fatalf("Fetch: %v", err)
 	}
 
-	return slices.DeleteFunc(idx.Stable(), func(v string) bool { return slices.Contains(unbooted, v) })
+	return slices.DeleteFunc(idx.On(release.StableChannel), func(v string) bool { return slices.Contains(unbooted, v) })
 }
 
 // testLog writes the install's progress lines to the test's log.
