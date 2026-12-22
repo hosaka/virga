@@ -179,6 +179,10 @@ func TestOfferOfADailyBuildGivesTheNodesItsChannel(t *testing.T) {
 
 	t.Cleanup(func() { _ = m.Close() })
 
+	if m.Channel() != "daily" {
+		t.Fatalf("the mirror's channel is %q, want daily", m.Channel())
+	}
+
 	puts := f.node.put()
 	if len(puts) != 2 || puts[0].path != "/os/1.0/system/provider" || puts[1].path != "/os/1.0/system/update" {
 		t.Fatalf("PUTs %v, want the provider's and the update's", puts)

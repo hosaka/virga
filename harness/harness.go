@@ -244,7 +244,7 @@ func (c *Cluster) Offer(t testing.TB, version string) {
 	c.mirrors = append(c.mirrors, m)
 	c.mu.Unlock()
 
-	c.run.Say("release", fmt.Sprintf("release %s: offered to every node on channel %s", version, release.StableChannel))
+	c.run.Say("release", fmt.Sprintf("release %s: offered to every node on channel %s", version, m.Channel()))
 }
 
 // closeMirrors stops every mirror Offer started.
