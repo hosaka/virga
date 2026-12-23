@@ -19,7 +19,7 @@ var Unbooted = []string{
 
 // Run is what a test run takes.
 type Run struct {
-	// Channel is the channel the run prunes.
+	// Channel is the channel the run tests.
 	Channel string
 	// Release is the release under test.
 	Release string
@@ -116,20 +116,23 @@ func (r Run) Pair() (older, newer string, err error) {
 	return r.Older, r.Release, nil
 }
 
-// Prune is the stored releases a run that passed deletes, oldest first: those on its channel older than every release it took on that channel.
+// Prune is the stored releases a run that passed deletes, oldest first: on a run of another channel a stable release older than beforeOlder, any other on the run's channel older than oldestTaken.
 func Prune(stored []release.Stored, r Run) []string {
-	oldest := r.Release
-
-	for _, s := range stored {
-		if s.Version == r.Older && slices.Contains(s.Channels, r.Channel) {
-			oldest = r.Older
-		}
-	}
+	onChannel, onStable := oldestTaken(stored, r), beforeOlder(stored, r)
 
 	var prune []string
 
 	for _, s := range stored {
-		if s.Version < oldest && slices.Contains(s.Channels, r.Channel) {
+		var oldest string
+
+		switch {
+		case r.Channel != release.StableChannel && slices.Contains(s.Channels, release.StableChannel):
+			oldest = onStable
+		case slices.Contains(s.Channels, r.Channel):
+			oldest = onChannel
+		}
+
+		if s.Version < oldest {
 			prune = append(prune, s.Version)
 		}
 	}
@@ -137,4 +140,28 @@ func Prune(stored []release.Stored, r Run) []string {
 	slices.Sort(prune)
 
 	return prune
+}
+
+// oldestTaken is the oldest release the run took on its own channel.
+func oldestTaken(stored []release.Stored, r Run) string {
+	for _, s := range stored {
+		if s.Version == r.Older && slices.Contains(s.Channels, r.Channel) {
+			return r.Older
+		}
+	}
+
+	return r.Release
+}
+
+// beforeOlder is the newest stored stable release older than the run's older one, "" when there is none.
+func beforeOlder(stored []release.Stored, r Run) string {
+	before := ""
+
+	for _, s := range stored {
+		if s.Version < r.Older && slices.Contains(s.Channels, release.StableChannel) {
+			before = max(before, s.Version)
+		}
+	}
+
+	return before
 }

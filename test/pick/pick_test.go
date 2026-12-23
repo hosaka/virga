@@ -189,10 +189,40 @@ func TestPrune(t *testing.T) {
 		want   []string
 	}{
 		{
-			name:   "a daily run keeps the stable releases",
+			name:   "a daily run keeps its older release and the stable one before it",
 			stored: slices.Concat(stored("daily", "30", "20", "10"), stored("stable", "15", "05")),
 			run:    pick.Run{Channel: "daily", Release: "30", Older: "15"},
 			want:   []string{"10", "20"},
+		},
+		{
+			name:   "a daily run deletes the stable releases older than the one before its older release",
+			stored: slices.Concat(stored("daily", "30"), stored("stable", "15", "12", "08", "05")),
+			run:    pick.Run{Channel: "daily", Release: "30", Older: "15"},
+			want:   []string{"05", "08"},
+		},
+		{
+			name:   "a stable release newer than a daily run's older one stays",
+			stored: slices.Concat(stored("daily", "30"), stored("stable", "40", "15", "12", "08")),
+			run:    pick.Run{Channel: "daily", Release: "30", Older: "15"},
+			want:   []string{"08"},
+		},
+		{
+			name:   "a daily run with no older release deletes no stable release",
+			stored: slices.Concat(stored("daily", "30", "20"), stored("stable", "15", "05")),
+			run:    pick.Run{Channel: "daily", Release: "30"},
+			want:   []string{"20"},
+		},
+		{
+			name: "a testing run keeps its older release and the one before it",
+			stored: []release.Stored{
+				{Version: "25", Channels: []string{"testing", "stable"}},
+				{Version: "15", Channels: []string{"testing", "stable"}},
+				{Version: "12", Channels: []string{"testing"}},
+				{Version: "10", Channels: []string{"testing", "stable"}},
+				{Version: "05", Channels: []string{"testing", "stable"}},
+			},
+			run:  pick.Run{Channel: "testing", Release: "25", Older: "15"},
+			want: []string{"05", "12"},
 		},
 		{
 			name:   "a stable run keeps its older release",

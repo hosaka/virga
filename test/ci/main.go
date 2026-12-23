@@ -112,7 +112,11 @@ it on a machine someone keeps environments on: clean deletes them all and asks n
 			Short: "Prune the release store after a run that passed, and record its release",
 			Long: `Delete from the release store the releases of the run's channel that the tests no
 longer take, the ones older than those the run took, then write the release under test
-to the file passed-<channel> beside the store, unless the file names a newer release.`,
+to the file passed-<channel> beside the store, unless the file names a newer release.
+
+A stable release goes by a rule of its own on a run of another channel. The run keeps
+the one it took as its older release and the stored one before it, deletes the stable
+releases older than those, and deletes none newer than the one it took.`,
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				return passed(cmd.Context(), store(), os.Getenv("VIRGA_RELEASE"), cmd.OutOrStdout())

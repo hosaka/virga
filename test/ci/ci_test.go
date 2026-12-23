@@ -159,9 +159,9 @@ func TestTakenPrintsOutputLines(t *testing.T) {
 }
 
 func TestPassedPrunesAndRecords(t *testing.T) {
-	s := served(t, on("30", "daily"), on("20", "daily"), on("15", "stable"), on("10", "daily"))
+	s := served(t, on("30", "daily"), on("20", "daily"), on("15", "stable"), on("12", "stable"), on("10", "daily"), on("05", "stable"))
 
-	for _, version := range []string{"10", "15", "20", "30"} {
+	for _, version := range []string{"05", "10", "12", "15", "20", "30"} {
 		_, err := s.Ensure(t.Context(), version)
 		if err != nil {
 			t.Fatalf("Ensure: %v", err)
@@ -171,8 +171,8 @@ func TestPassedPrunesAndRecords(t *testing.T) {
 	var out bytes.Buffer
 
 	err := passed(t.Context(), s, "30", &out)
-	if err != nil || out.String() != "release 10 is deleted from the store\nrelease 20 is deleted from the store\n" {
-		t.Fatalf("passed = %q, %v, want a line for 10 and one for 20", out.String(), err)
+	if err != nil || out.String() != "release 05 is deleted from the store\nrelease 10 is deleted from the store\nrelease 20 is deleted from the store\n" {
+		t.Fatalf("passed = %q, %v, want a line for each of 05, 10 and 20", out.String(), err)
 	}
 
 	stored, err := s.List()
@@ -186,8 +186,8 @@ func TestPassedPrunesAndRecords(t *testing.T) {
 		left = append(left, r.Version+" on "+strings.Join(r.Channels, " "))
 	}
 
-	if strings.Join(left, ", ") != "30 on daily, 15 on stable" {
-		t.Fatalf("the store holds %v, want 30 alone on daily, and the stable 15", left)
+	if strings.Join(left, ", ") != "30 on daily, 15 on stable, 12 on stable" {
+		t.Fatalf("the store holds %v, want 30 alone on daily, the stable 15 and the stable 12 before it", left)
 	}
 
 	record, err := os.ReadFile(passedFile("daily"))
