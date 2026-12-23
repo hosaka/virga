@@ -96,11 +96,16 @@ func (p PoolSettings) check(t *topology.Topology) error {
 		}
 	}
 
+	return CheckLayout(p.Name, p.Drives, p.Layout)
+}
+
+// CheckLayout refuses a pool of more than one drive without a layout, and a layout that is no IncusOS pool type.
+func CheckLayout(pool string, drives []string, layout string) error {
 	switch {
-	case len(p.Drives) > 1 && p.Layout == "":
-		return fmt.Errorf("pool %s has %d drives and no layout, which more than one drive needs: one of %s", p.Name, len(p.Drives), strings.Join(layouts, ", "))
-	case p.Layout != "" && !slices.Contains(layouts, p.Layout):
-		return fmt.Errorf("pool %s has layout %q, which isn't one of %s", p.Name, p.Layout, strings.Join(layouts, ", "))
+	case len(drives) > 1 && layout == "":
+		return fmt.Errorf("pool %s has %d drives and no layout, which more than one drive needs: one of %s", pool, len(drives), strings.Join(layouts, ", "))
+	case layout != "" && !slices.Contains(layouts, layout):
+		return fmt.Errorf("pool %s has layout %q, which isn't one of %s", pool, layout, strings.Join(layouts, ", "))
 	}
 
 	return nil
