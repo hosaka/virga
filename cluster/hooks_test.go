@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lxc/incus/v7/shared/api"
+
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -128,9 +130,24 @@ func TestTakesPart(t *testing.T) {
 			t.Fatalf("%s takes no part with a module that only names infrastructure, want it to", d.Name())
 		}
 	}
+
+	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join} {
+		if !d.TakesPart(configurer{}) {
+			t.Fatalf("%s takes no part with a module that only answers for a joining member's config, want it to", d.Name())
+		}
+	}
 }
 
 // namer only names infrastructure, as ovn names its centrals.
 type namer struct{ incusos.Module }
 
 func (namer) Infrastructure(*model.Cluster) []cluster.Instance { return nil }
+
+// configurer only answers for a joining member's config, with its source of the pool remote.
+type configurer struct{ incusos.Module }
+
+func (configurer) Name() string { return "configurer" }
+
+func (configurer) MemberConfig(_ *model.Cluster, a cluster.JoinArgs) []api.ClusterMemberConfigKey {
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/" + a.Node}}
+}

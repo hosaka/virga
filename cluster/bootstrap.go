@@ -61,9 +61,8 @@ of yet, and the last step adds that remote.`,
 	Forms: true,
 	TakesPart: func(m module.Module) bool {
 		_, bootstraps := m.(Bootstrapper)
-		_, joins := m.(Joiner)
 
-		return bootstraps || joins
+		return bootstraps || takesPartInJoin(m)
 	},
 })
 

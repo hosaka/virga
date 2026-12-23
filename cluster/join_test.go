@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,9 +21,9 @@ import (
 // secret is the secret of the join token the fakes give.
 const secret = "2b2284d44db32675923fe0d2020477e0e9be11801ff70c435e032b97028c35cd"
 
-// joinPlan is the plan of a join with a, built from c.
-func joinPlan(c *model.Cluster, a cluster.JoinArgs) *plan.Plan {
-	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+// joinPlan is the plan of a join with a, built from c by Virga's modules and others.
+func joinPlan(c *model.Cluster, a cluster.JoinArgs, others ...module.Module) *plan.Plan {
+	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, others...))
 	cluster.Join.With(a).Plan(p, c)
 
 	return p
@@ -181,26 +182,28 @@ func TestClearCertificate(t *testing.T) {
 	}
 }
 
+// joinFakes are the fakes of node-1, a member, and node-3, whose PUT /1.0/cluster answer sets, with the step that joins node-3 in a plan others take part in.
+func joinFakes(t *testing.T, answer func(n *fake.Node), others ...module.Module) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
+	t.Helper()
+
+	node1, node3 := fake.NewNode(t), fake.NewNode(t)
+
+	s := server("node-1", true)
+	s.Environment.Certificate = node1.Certificate()
+	node1.Handle("/1.0", s)
+	node1.Operation("/1.0/cluster/members", token("node-3"))
+
+	node3.Handle("/1.0", server("node-3", false))
+	answer(node3)
+
+	c := at(at(formed(nodes(3), "node-1"), "node-1", node1), "node-3", node3)
+	a, _ := action(envTarget(t, []*fake.Node{node1, node3}))
+
+	return node1, node3, stepOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}, others...), "join node-3"), a
+}
+
 func TestJoin(t *testing.T) {
-	// the fakes of node-1, a member, and node-3, which joins, the token given and node-3's PUT /1.0/cluster answered by answer.
-	fakes := func(answer func(n *fake.Node)) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
-		node1, node3 := fake.NewNode(t), fake.NewNode(t)
-
-		s := server("node-1", true)
-		s.Environment.Certificate = node1.Certificate()
-		node1.Handle("/1.0", s)
-		node1.Operation("/1.0/cluster/members", token("node-3"))
-
-		node3.Handle("/1.0", server("node-3", false))
-		answer(node3)
-
-		c := at(at(formed(nodes(3), "node-1"), "node-1", node1), "node-3", node3)
-		a, _ := action(envTarget(t, []*fake.Node{node1, node3}))
-
-		return node1, node3, stepOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}), "join node-3"), a
-	}
-
-	node1, node3, step, a := fakes(func(n *fake.Node) { n.Operation("/1.0/cluster", nil) })
+	node1, node3, step, a := joinFakes(t, func(n *fake.Node) { n.Operation("/1.0/cluster", nil) })
 
 	err := step.Do(t.Context(), a)
 	if err != nil {
@@ -258,7 +261,7 @@ func TestJoin(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		_, _, step, a := fakes(tc.answer)
+		_, _, step, a := joinFakes(t, tc.answer)
 
 		err := step.Do(t.Context(), a)
 		requireFails(t, err, tc.want)
@@ -266,6 +269,28 @@ func TestJoin(t *testing.T) {
 		if plan.IsFinal(err) != tc.final || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), given) {
 			t.Fatalf("Do = %v, final %t, want final %t and neither the secret nor the token in it", err, plan.IsFinal(err), tc.final)
 		}
+	}
+}
+
+func TestJoinSendsAModulesMemberConfig(t *testing.T) {
+	_, node3, step, a := joinFakes(t, func(n *fake.Node) { n.Operation("/1.0/cluster", nil) }, configurer{})
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	var put api.ClusterPut
+
+	decodeOne(t, node3.Bodies("/1.0/cluster"), &put)
+
+	want := []api.ClusterMemberConfigKey{
+		{Entity: "storage-pool", Name: "data", Key: "source", Value: "data/incus"},
+		{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/node-3"},
+	}
+
+	if !slices.Equal(put.MemberConfig, want) {
+		t.Fatalf("node-3's PUT /1.0/cluster has the member config\n%+v\nwant\n%+v", put.MemberConfig, want)
 	}
 }
 

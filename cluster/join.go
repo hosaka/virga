@@ -41,6 +41,20 @@ type Joiner interface {
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
+// MemberConfigurer is a module that answers for a joining member's own config.
+type MemberConfigurer interface {
+	// MemberConfig are the keys Incus takes from a.Node as it joins, beside its source of each of the topology's pools.
+	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
+}
+
+// takesPartInJoin reports whether m implements one of a join's hooks.
+func takesPartInJoin(m module.Module) bool {
+	_, joins := m.(Joiner)
+	_, configures := m.(MemberConfigurer)
+
+	return joins || configures
+}
+
 // Join joins an installed node to the cluster.
 var Join = op.New(op.Spec[JoinArgs]{
 	Name:    "join",
@@ -49,13 +63,9 @@ var Join = op.New(op.Spec[JoinArgs]{
 rebuilt after a loss once its old member is removed. A server certificate an earlier join
 left under its name is deleted, the node gets its storage, then it joins with its own
 source for each pool. A drive is wiped only when --wipe names it.`,
-	Examples: []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
-	Plan:     planJoin,
-	TakesPart: func(m module.Module) bool {
-		_, ok := m.(Joiner)
-
-		return ok
-	},
+	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
+	Plan:      planJoin,
+	TakesPart: takesPartInJoin,
 })
 
 // planJoin joins a.Node to the cluster, reached at its members that are online.
@@ -85,7 +95,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, s, a.Node, members))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
@@ -172,10 +182,9 @@ func noLeftover(node string) model.Check {
 	}
 }
 
-// joinStep asks the cluster for a join token for node and joins node with it. The token lives in Do alone.
-func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Step {
+// joinStep asks the cluster for a join token for node and joins node with it and its own config. The token lives in Do alone.
+func joinStep(c *model.Cluster, node string, members []string, config []api.ClusterMemberConfigKey) plan.Step {
 	address := c.Nodes[node].Address
-	config := memberConfig(s.settings)
 
 	return plan.Step{
 		Name: "join " + node,
@@ -226,11 +235,15 @@ func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Ste
 	}
 }
 
-// memberConfig is a joining member's own source for each pool of s.
-func memberConfig(s Settings) []api.ClusterMemberConfigKey {
+// memberConfig is a joining member's own source for each pool of s, then what each module of p answers for it.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) []api.ClusterMemberConfigKey {
 	config := make([]api.ClusterMemberConfigKey, len(s.Pools))
-	for i, p := range s.Pools {
-		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: p.Name, Key: "source", Value: source(p.Name)}
+	for i, pool := range s.Pools {
+		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool.Name, Key: "source", Value: source(pool.Name)}
+	}
+
+	for _, h := range plan.Hooks[MemberConfigurer](p) {
+		config = append(config, h.MemberConfig(c, a)...)
 	}
 
 	return config
