@@ -21,4 +21,6 @@ The scenario applies the root to a new cluster, moves the app to another member 
 
 To start a repository of your own from a copy of this directory, drop the `replace` line of `virga/go.mod` and require a version of Virga there. Run `git init` in the copy, since Virga stages only what git lists. Nothing needs committing.
 
+The values in `environment.auto.tfvars` and the address in `backend.tf` are made up. Put your own cluster's there.
+
 `.terraform.lock.hcl` pins the provider `lxc/incus` at 1.2.1, which replaces the instance on a placement edit, so its disk starts empty. Later releases will move it in place.
