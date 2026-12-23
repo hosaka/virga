@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
@@ -86,6 +88,44 @@ func doIn(t *testing.T, o runtime.Options, do func(ctx context.Context, a *plan.
 	return r, out, r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
 		p.Step(plan.Step{Name: "s", Do: do})
 	})})
+}
+
+// oneStep is an operation whose one step is do, in which the modules takesPart holds for take part.
+func oneStep(name string, do func(ctx context.Context, a *plan.Action) error, takesPart func(m module.Module) bool) *op.Operation[struct{}] {
+	return op.New(op.Spec[struct{}]{
+		Name:      name,
+		Plan:      func(p *plan.Plan, _ *model.Cluster, _ struct{}) { p.Step(plan.Step{Name: "s", Do: do}) },
+		TakesPart: takesPart,
+	})
+}
+
+// stager is a module that works on the staged copy and owns apply.
+type stager struct {
+	worldModule
+
+	apply *op.Operation[struct{}]
+}
+
+// newStager is a stager whose apply has the one step do.
+func newStager(do func(ctx context.Context, a *plan.Action) error) stager {
+	return stager{worldModule: worldModule{w: newWorld()}, apply: oneStep("apply", do, nil)}
+}
+
+func (stager) Name() string {
+	return "stager"
+}
+
+func (stager) StagedCopy() {}
+
+func (s stager) Operations() []op.Definition {
+	return []op.Definition{s.apply}
+}
+
+// request runs apply with q's settings.
+func (s stager) request(q runtime.Request) runtime.Request {
+	q.Name, q.Intent = "stager.apply", s.apply.With(struct{}{})
+
+	return q
 }
 
 func TestFactsOf(t *testing.T) {
@@ -296,5 +336,117 @@ func TestKept(t *testing.T) {
 	})
 	if err != nil || before != nil || string(after) != `{"N":1}` {
 		t.Fatalf("Operate() = %v with m keeping %s, then %s, want nothing and then the document Keep saved", err, before, after)
+	}
+}
+
+func TestAnOperationOfASeamUserChecksTheRepositoryFirst(t *testing.T) {
+	dir := checkout(t, infraFiles())
+	ran := 0
+	do := func(context.Context, *plan.Action) error {
+		ran++
+
+		return errors.New("boom")
+	}
+
+	s := newStager(do)
+	takesPart := oneStep("op", do, func(m module.Module) bool { return m.Name() == s.Name() }).With(struct{}{})
+	takesNoPart := oneStep("op", do, nil).With(struct{}{})
+
+	target := func() *module.Target {
+		target := lab()
+		target.ID = "env:lab:1"
+
+		return target
+	}
+
+	state := t.TempDir()
+	options := func(m *seam.Manifest) runtime.Options {
+		return runtime.Options{Target: target(), Modules: []module.Module{s}, Dir: dir, Seam: m}
+	}
+
+	// The repository fits, so the step runs, and nothing was staged for the check.
+	first := options(infra())
+	first.StateDir = state
+	r, _ := start(t, first)
+
+	err := r.Operate(t.Context(), s.request(runtime.Request{}))
+	if err == nil || errors.Is(err, runtime.ErrRefused) || ran != 1 || exists(filepath.Join(r.Dir, "workspace"))(nil) == nil {
+		t.Fatalf("Operate() on a repository that fits = %v after %d steps, want the step's failure and nothing staged", err, ran)
+	}
+
+	resumed := r.ID
+
+	write(t, filepath.Join(filepath.Dir(dir), "infra", "prod.auto.tfvars"), "production")
+
+	for name, q := range map[string]runtime.Request{
+		"its own":          s.request(runtime.Request{}),
+		"a dry run":        s.request(runtime.Request{DryRun: true}),
+		"a resume":         s.request(runtime.Request{Resume: resumed}),
+		"it takes part in": {Name: "test.op", Intent: takesPart},
+	} {
+		o := options(infra())
+		o.StateDir = t.TempDir()
+		records := 0
+
+		if q.Resume != "" {
+			o.StateDir, records = state, 1
+		}
+
+		r, _ = start(t, o)
+
+		err := r.Operate(t.Context(), q)
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "infra/prod.auto.tfvars holds values") || ran != 1 {
+			t.Errorf("%s: Operate() = %v with %d steps run, want it refused for the forgotten file and the first run's step alone", name, err, ran)
+		}
+
+		list, err := r.Records().List()
+		if err != nil || len(list) != records || records == 1 && len(list[0].Runs) != 1 {
+			t.Errorf("%s: the records are %+v, %v, want nothing written", name, list, err)
+		}
+	}
+
+	t.Setenv("PATH", "")
+
+	r, _ = start(t, options(infra()))
+
+	err = r.Operate(t.Context(), s.request(runtime.Request{}))
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "git") {
+		t.Errorf("Operate() without git = %v, want it refused naming git", err)
+	}
+
+	// Neither needs git.
+	for name, o := range map[string]struct {
+		manifest *seam.Manifest
+		q        runtime.Request
+	}{
+		"no such module takes part": {infra(), runtime.Request{Name: "test.op", Intent: takesNoPart}},
+		"no manifest":               {nil, s.request(runtime.Request{})},
+	} {
+		before := ran
+		r, _ = start(t, options(o.manifest))
+
+		err = r.Operate(t.Context(), o.q)
+		if errors.Is(err, runtime.ErrRefused) || ran != before+1 {
+			t.Errorf("%s: Operate() without git = %v, want its step run", name, err)
+		}
+	}
+}
+
+func TestARepositoryThatChangesAfterTheCheckFailsItsStep(t *testing.T) {
+	dir := checkout(t, infraFiles())
+	s := newStager(func(ctx context.Context, a *plan.Action) error {
+		write(t, filepath.Join(filepath.Dir(dir), "infra", "prod.auto.tfvars"), "production")
+
+		_, err := a.Workspace(ctx)
+
+		return err
+	})
+
+	r, _ := start(t, runtime.Options{Target: lab(), Modules: []module.Module{s}, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
+	r.Target().ID = "env:lab:1"
+
+	err := r.Operate(t.Context(), s.request(runtime.Request{}))
+	if err == nil || errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "infra/prod.auto.tfvars holds values") || !strings.Contains(err.Error(), "is unfinished") {
+		t.Fatalf("Operate() = %v, want the step failed and the operation unfinished", err)
 	}
 }

@@ -9,6 +9,9 @@ import (
 	"slices"
 
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/seam"
 )
@@ -67,6 +70,27 @@ func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error
 
 		return inputs, m.Packages(), nil
 	}
+}
+
+// gateRepository adds the check of the repository to p's gates when a module that works on the staged copy owns d or takes part in it.
+func (r *Run) gateRepository(ctx context.Context, p *plan.Plan, d op.Definition) {
+	if r.manifest == nil || !slices.ContainsFunc(r.modules, func(m module.Module) bool { return stagesFor(m, d) }) {
+		return
+	}
+
+	p.Gate("repository", func(*model.Cluster) error {
+		_, _, err := Repository(ctx, r.manifest, r.commandDir)
+
+		return err
+	})
+}
+
+// stagesFor reports whether m works on the staged copy and owns d or takes part in it.
+func stagesFor(m module.Module, d op.Definition) bool {
+	_, user := m.(seam.User)
+	_, _, owns := op.OwnerOf([]module.Module{m}, d)
+
+	return user && (owns || d.TakesPart(m))
 }
 
 // SetPlacement gives the run the placement edits that each staging from now on makes, in place of the ones it had.
