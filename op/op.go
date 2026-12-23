@@ -244,6 +244,7 @@ type Local struct {
 type LocalInput struct {
 	Topology *topology.Topology // as the setup gave it, with its hardware
 	Store    *release.Store
+	Seeds    func(node string) module.Seeds // the loaded modules' part in a node's seeds
 	Out      io.Writer
 }
 
