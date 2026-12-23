@@ -51,7 +51,7 @@ Three the user confirmed from a production cluster, so Task 3 can expect them: a
 
 ## Review Focus
 
-- **A resume after the install failed halfway.** apt leaves a half-configured package. The script is safe to run twice, and the step has a `Done`: the controller answers at the wanted version. Test in Task 11.
+- **A resume after the install failed halfway.** apt leaves a half-configured package. The script is safe to run twice, and the step has no `Done`, so the record decides: a resume runs a failed install again and skips one that finished. Test in Task 11.
 - **`--founder node-2` with the placement naming node-1.** The check's step fails with both names before tofu runs. Test in Task 11.
 - **The controller answers at another version than the members have staged,** as after a restore onto a newer release. The wait fails at once and names both versions, since waiting changes nothing. Test in Task 7.
 - **A satellite that is `ONLINE` on a node whose LINSTOR storage pool is missing,** as after a join that failed between the two steps. The storage pool's step has its own `Done`, so a resume makes it. Test in Task 8.
@@ -65,7 +65,7 @@ Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example
 | Finding, by its title in section 14 | The proof depends on it | Where |
 |---|---|---|
 | `just example` runs an example of any shape | yes: the driver's steps expect four layers with `platform` last, and cluster-linstor has no `platform` | Task 11 Step 3 |
-| The test that holds an example to what `virga init` writes takes a module with dependencies of its own | only if `virga/controller` imports a module Virga doesn't require, which adds `// indirect` lines to the example's `go.mod`. What else that test misses can move | Task 11 Step 2 |
+| The test that holds an example to what `virga init` writes takes a module with dependencies of its own | yes: golinstor and what it needs become `// indirect` lines of the example's `go.mod` once `linstor` imports it, and `lxc/incus` or `hcl` a direct requirement where `virga/controller` imports it. What else that test misses can move | Task 5, Task 11 Step 2 |
 | `examples/cluster-linstor`'s README says how to use a copy | yes, it is part of the example | Task 11 Step 2 |
 | A layer that bootstraps and applies in one build waits until every member reaches the others | decided by Task 3: if an apply right after the joins meets `Target cluster member is unavailable`, yes, and the wait goes into the bootstrap's entries. If three runs don't meet it, it can move | Task 3, then Task 7 |
 | Two applies with the same targets fit in one plan | no: the bootstrap's two applies have different targets | can move |
@@ -89,8 +89,8 @@ Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example
 ### Task 2: A module's part in the seeds
 
 **Files:**
-- Modify: `module/module.go`, `install/install.go`, `seed/real.go`, `incusos/media.go`, `op/op.go` (`LocalInput`), `cli/operation.go` (`localCommand`, which fills it), `runtime/layers.go` (`installNodes`), `cli/shell.go` (`envReinstall`) and `harness/harness.go` (`c.Reinstall`)
-- Test: `module/module_test.go`, `install/install_test.go`, `seed/real_test.go`, `incusos/media_test.go`
+- Modify: `module/module.go`, `install/install.go`, `seed/real.go`, `incusos/media.go`, `op/op.go` (`LocalInput`), `cli/operation.go` (`localCommand`, which fills it), `runtime/layers.go` (`installNodes`), `cli/shell.go` (`envReinstall`), `harness/harness.go` (`c.Reinstall`), `layer/key.go` (`Layer.data`) and `docs/SPEC.md` 5.7
+- Test: `module/module_test.go`, `install/install_test.go`, `seed/real_test.go`, `incusos/media_test.go`, `layer/key_test.go`
 
 **Interfaces:**
 - Produces:
@@ -127,7 +127,8 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3: Implement.** `runtime.installNodes` and the two reinstalls, `virga env reinstall`'s and the harness's, pass the run's modules in `install.Options`. `install.attachMedia` gives `seed.Node` the application `incus` alone today. The CLI fills `LocalInput.Seeds` from `module.SeedsOf`, and `incusos.MediaOptions` carries the node's to `seed.Real`.
 - [ ] **Step 4: The store.** Nothing to change here. `release.Store.Ensure` keeps the release's signed index alone, and the mirror, `Store.Handler`, serves every file that index lists for the release, which `Store.File` downloads the first time a node asks. So a node whose seed names `incus-linstor` gets that application's image as it gets Incus's. `TestMirrorFetchesThrough` in `release/mirror_test.go` shows it for a file that isn't in the store yet. Say so in the report.
-- [ ] **Step 5:** Run the tests. Commit per package: `module: Give a module a part in a node's seeds`, `install: ...`, `seed: Refuse a second primary application`, `incusos: ...`.
+- [ ] **Step 5: The key of `installed`.** What the modules seed is on the installed disks, so each node's applications from `module.SeedsOf` become an input of `installed`'s key, beside the release. `Layer.data` has the modules and the topology already. The test first, `TestInstalledIsKeyedByTheModulesApplications` in `layer/key_test.go`: an environment whose modules seed `incus-linstor` has another key for `installed` than one whose modules seed nothing. The row `installed` of SPEC 5.7's table of layers says so too.
+- [ ] **Step 6:** Run the tests. Commit per package: `module: Give a module a part in a node's seeds`, `install: ...`, `seed: Refuse a second primary application`, `incusos: ...`, `layer: Key the installed layer by what the modules seed`, and SPEC 5.7 as `docs: ...`.
 
 ### Task 3: The settings, the seed, and LINSTOR brought up by hand
 
@@ -362,7 +363,7 @@ The entries `ClusterFormed` adds, in order, where the topology has the section:
 
 Postconditions: every member's satellite is `ONLINE`. That the pool is `Created` on every member is the cluster module's `every pool is created on every member` already, which goes through every pool Incus has.
 
-- [ ] **Step 1: Decide tests** on recorded models of the reference topology with a linstor part built in the test: `TestBootstrapPlan` lists the entries above by name in order, after the cluster module's and before the joins. `TestBootstrapWithoutTheSection` adds nothing. `TestBootstrapGates` refuses a node without the application and two satellite versions. `TestBootstrapCallsTheControllerHook` with a test module, whose entries sit between 3 and 5. `TestBootstrapWithNoHook` has the wait alone, and its timeout's text says to set the key and resume. `TestControllerAtAnotherVersionFailsAtOnce`. `TestRegisterRefusesANodeAtAnotherAddress`. `TestTakesPartThrough`.
+- [ ] **Step 1: Decide tests** on recorded models of the reference topology with a linstor part built in the test: `TestBootstrapPlan` lists the entries above by name in order, after the cluster module's and before the joins. `TestBootstrapWithoutTheSection` adds nothing. `TestBootstrapGates` refuses a node without the application and two satellite versions. `TestBootstrapGatesHoldBeforeAController`: every gate of a whole bootstrap plan, the joins' included, holds on the model before any controller, its key unset. Task 8's gate comes under it. `TestBootstrapCallsTheControllerHook` with a test module, whose entries sit between 3 and 5. `TestBootstrapWithNoHook` has the wait alone, and its timeout's text says to set the key and resume. `TestControllerAtAnotherVersionFailsAtOnce`. `TestRegisterRefusesANodeAtAnotherAddress`. `TestTakesPartThrough`.
 - [ ] **Step 2: Do tests** for steps 3, 6, 8 and 9 against the fakes of Task 5.
 - [ ] **Step 3:** Implement, run, commit as `incusos: Give a pool's volume a name and a use` and `linstor: Bring LINSTOR up once the cluster is formed`.
 
@@ -377,7 +378,9 @@ Postconditions: every member's satellite is `ONLINE`. That the pool is `Created`
 
 `BeforeJoin` adds: the gate `<node>'s satellite is the controller's version`, on the node's staged version, the node's storage as in Task 7, `enable <node>'s satellite`, `register <node> in LINSTOR`, the wait `SatelliteOnline(node)` and the node's storage pool. `AfterJoin` adds nothing: the cluster module's own wait covers the pool on the member. `MemberConfig` gives the pool's `source` as Task 3 Step 3.8 found Incus wants it.
 
-- [ ] **Step 1: Decide tests.** `TestJoinPlan`: the entries by name, between the clear step and the node's local storage. `TestJoinGateRefusesAnotherVersion`, `TestJoinOfADisklessNode`, `TestJoinResumesAfterTheSatelliteCameOnline`, where the model has the satellite `ONLINE` and no storage pool and only that step is left to do. `TestMemberConfig`.
+The gate holds while `storage.linstor.controller_connection` is unset, since a bootstrap's plan has the join entries and its gates are checked before a controller exists. Task 7's gate `one satellite version` covers the bootstrap. A `virga cluster join` on a cluster whose key is unset fails at `register <node> in LINSTOR`, with that as the reason.
+
+- [ ] **Step 1: Decide tests.** `TestJoinPlan`: the entries by name, between the clear step and the node's local storage. `TestJoinGateRefusesAnotherVersion`, `TestJoinGateHoldsWithTheKeyUnset`, `TestJoinOfADisklessNode`, `TestJoinResumesAfterTheSatelliteCameOnline`, where the model has the satellite `ONLINE` and no storage pool and only that step is left to do. `TestMemberConfig`.
 - [ ] **Step 2:** Implement, run, commit as `linstor: Bring a node's satellite online before it joins`.
 
 ### Task 9: A real node joins a cluster that is formed
@@ -413,13 +416,20 @@ The user's decision, from 9a's whole-branch review: "Virga refuses a root that n
 
 Decisions, held against the code in Task 1:
 
-- **What a root needs is asked of tofu, not parsed.** After `tofu init` and before `tofu apply`, the step reads the providers tofu selected for the root and its modules, from tofu's own answer (`tofu providers` or the dependency lock file in the copy, whichever a run on the real tofu shows to be complete for a module's provider). A provider the manifest doesn't name fails the step, final: `the root needs the provider <source>, and the seam manifest doesn't name it, so nothing was applied. Name it in Providers once its settings come from an environment file`. tofu's built-in provider, `terraform.io/builtin/terraform`, needs no naming. `init` downloads a provider and runs none of its code, so "before anything is applied" holds.
+- **What a root needs is asked of tofu, not parsed, and before `tofu init` fetches a provider if tofu can answer there.** `just test` downloads nothing, section 10.2, and a provider the manifest doesn't name is then never downloaded. Find out first, on the real tofu, what `tofu providers` answers for a root and its local modules. Task 1 tried OpenTofu 1.13.12 on a root with a backend override as Virga writes one:
+  - After `tofu get` alone it refuses with `Backend initialization required`.
+  - After an `init` with `-plugin-dir` at an empty directory, which fails and downloads nothing, it lists every provider, a module's too, and one that no `required_providers` names.
+  - A dependency lock file in the root makes it refuse with `Required plugins are not installed`, until the file is set aside.
+  - That `init` leaves the empty directory in `TF_DATA_DIR` as `plugin_path`, and a plain `init` after it still uses it. So ask with a `TF_DATA_DIR` of its own.
+
+  If none of this holds up, the step reads them after `tofu init` and before `tofu apply`, from `tofu providers` or the dependency lock file in the copy, whichever a run on the real tofu shows to be complete for a module's provider.
+- **The refusal.** A provider the manifest doesn't name fails the step, final: `the root needs the provider <source>, and the seam manifest doesn't name it, so nothing was applied. Name it in Providers once its settings come from an environment file`. tofu's built-in provider, `terraform.io/builtin/terraform`, needs no naming. "Before anything is applied" holds after `init` too, which downloads a provider and runs none of its code.
 - **A manifest that names a provider the root doesn't need** is no error.
 - **The allowlist** is what tofu and its plugins need to run and to fetch a provider: `PATH`, `HOME`, `TMPDIR`, the proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`), and what Virga sets itself: `INCUS_CONF`, `INCUS_GLOBAL_CONF`, `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR` and `TF_IN_AUTOMATION`. `HOME` stays, since tofu and git need it, which is why the refusal comes first. The list is a variable of the package with a test that holds it, not a setting.
 
 - **tofu's CLI configuration is decided here too, both directions together.** A file such as `~/.tofurc` reaches tofu today, and its `dev_overrides` or a mirror can swap a provider for a local build, so a test runs a provider the lock file doesn't name. And `TF_CLI_CONFIG_FILE` is dropped with the other `TF_` variables, so an operator who applies with a provider override tests without it. Put the choice to the user before Step 1: either the test runs with the operator's CLI configuration, named and hashed into the layer's key, or with none, `TF_CLI_CONFIG_FILE` pointed at an empty file Virga writes.
 
-- [ ] **Step 1: Tests first.** `TestApplyRefusesAProviderTheManifestDoesNotName` on the fake, which is to answer with two providers and gets its own `FAKE_TOFU_*` settings through the environment today: the step fails before `apply` runs, and passes once the manifest names both. `TestApplyGivesTofuTheListedEnvironmentAlone`: a variable that isn't on the list, `AWS_SECRET_ACCESS_KEY` for one, is missing from what the fake saw, and each listed one that was set is there. On the real tofu, beside `TestTheOverrideReplacesARemoteBackend`: a fixture root whose local module requires a second provider is refused by its source.
+- [ ] **Step 1: Tests first.** `TestApplyRefusesAProviderTheManifestDoesNotName` on the fake, which is to answer with two providers and gets its own `FAKE_TOFU_*` settings through the environment today: the step fails before `apply` runs, and passes once the manifest names both. `TestApplyGivesTofuTheListedEnvironmentAlone`: a variable that isn't on the list, `AWS_SECRET_ACCESS_KEY` for one, is missing from what the fake saw, and each listed one that was set is there. On the real tofu, beside `TestTheOverrideReplacesARemoteBackend`: a fixture root whose local module requires a second provider is refused by its source, with no provider downloaded. If the real tofu can't answer before `init`, this test stays on the fake and the task's report says why.
 - [ ] **Step 2:** Implement, `just check`, `just test`. Commit as `seam: Name the providers a root may need` and `tofu: Refuse a provider the manifest doesn't name, and list what reaches tofu`.
 - [ ] **Step 3:** `examples/cluster-basic/virga/seam.go` names `lxc/incus`, and `just example cluster-basic` passes. Commit as `examples: Name cluster-basic's provider`.
 - [ ] **Step 4:** SPEC 6.6's bullet on tofu's environment and 7.3's manifest. Commit as `docs: ...`.
