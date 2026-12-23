@@ -84,6 +84,11 @@ func NamedWant(name string, below layer.Manifest, code []layer.Input, keyErr err
 	return namedWant(name, below, code, keyErr)
 }
 
+// Build builds the layer of m on what e is, at its own release, then takes its snapshot.
+func (r *Run) Build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest) error {
+	return r.build(ctx, e, l, m, e.Release)
+}
+
 // Whole are the manifests whose snapshot every machine has.
 func Whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
 	return whole(manifests, snapshots)

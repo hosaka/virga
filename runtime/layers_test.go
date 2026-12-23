@@ -547,3 +547,94 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 		}
 	}
 }
+
+func TestALayerWhoseRepositoryChangedWhileItWasBuiltIsNotTaken(t *testing.T) {
+	const release = "202612151427"
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	w := newWorld()
+	f, s := former{worldModule{w: w}, oneStep("form", w.set("formed"), nil)}, newStager(w.set("applied"))
+	modules := []module.Module{f, s}
+
+	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
+	platform := layer.New("platform", clustered, s.apply.With(struct{}{}))
+
+	// files are the inputs of the files a, b and on with those hashes, "" for one the repository lacks.
+	files := func(hashes ...string) []layer.Input {
+		var inputs []layer.Input
+
+		for i, hash := range hashes {
+			if hash != "" {
+				inputs = append(inputs, layer.Input{Name: "file " + string(rune('a'+i)), Hash: hash})
+			}
+		}
+
+		return inputs
+	}
+
+	before := files("1", "1", "1", "1")
+
+	for _, tc := range []struct {
+		name    string
+		layer   string
+		after   []layer.Input // the files once the layer is built
+		refusal error         // why the repository can't be staged by then
+		asked   int           // how often the files are asked for, the key's time included
+		want    string        // the build's error, "" for a snapshot
+	}{
+		{name: "nothing changed", layer: "platform", after: before, asked: 2},
+		{name: "a file changed", layer: "platform", after: files("1", "2", "1", "1"), asked: 2, want: "file b changed while it was built, so no snapshot was taken"},
+		{
+			name: "every file changed", layer: "platform", after: files("2", "2", "", "2", "1"), asked: 2,
+			want: "file a changed, file b changed, file d changed and 2 more while it was built, so no snapshot was taken",
+		},
+		{
+			name: "the repository no longer passes the check", layer: "platform", refusal: errors.New("git lists no file under infra"), asked: 2,
+			want: "the repository could no longer be staged once it was built, so no snapshot was taken: git lists no file under infra",
+		},
+		{name: "a layer without staged files", layer: "clustered", after: files("2"), asked: 1},
+	} {
+		asked := 0
+		staged := func() ([]layer.Input, []string, error) {
+			asked++
+			if asked == 1 {
+				return before, nil, nil
+			}
+
+			return tc.after, nil, tc.refusal
+		}
+
+		wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: staged}, modules, coder{})
+		if err != nil {
+			t.Fatalf("%s: Wanted: %v", tc.name, err)
+		}
+
+		h, connected := hostOf(t, top, release, wanted[:2])
+
+		e, err := env.Open(connected, "lab")
+		if err != nil {
+			t.Fatalf("%s: Open: %v", tc.name, err)
+		}
+
+		// A build neither starts nor waits for a lost node.
+		err = e.SetLost([]string{"node-1"})
+		if err != nil {
+			t.Fatalf("%s: SetLost: %v", tc.name, err)
+		}
+
+		m := wanted[slices.IndexFunc(wanted, func(m layer.Manifest) bool { return m.Layer == tc.layer })]
+		r, _ := start(t, runtime.Options{Target: lab(), Modules: modules})
+
+		got := ""
+
+		err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{clustered, platform}, Topology: top, Staged: staged}, m)
+		if err != nil {
+			got = err.Error()
+		}
+
+		taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: m.Layer, Key: m.Key}))
+		if got != tc.want || taken != (tc.want == "") || asked != tc.asked {
+			t.Errorf("%s: the build = %q with a snapshot %t, the files asked for %d times, want %q, %t and %d", tc.name, got, taken, asked, tc.want, tc.want == "", tc.asked)
+		}
+	}
+}

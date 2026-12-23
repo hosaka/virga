@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -14,6 +15,12 @@ import (
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/seam"
 )
+
+// fileInput and a file's path make the name of the input that is a staged file.
+const fileInput = "file "
+
+// namedChanges is how many of a repository's changed files an error names.
+const namedChanges = 3
 
 // unstageable is why a repository can't be staged, with the refusal's own text.
 type unstageable struct {
@@ -80,11 +87,36 @@ func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error
 				return nil, nil, unstageable{err}
 			}
 
-			inputs = append(inputs, layer.Input{Name: "file " + e.Path, Hash: sum})
+			inputs = append(inputs, layer.Input{Name: fileInput + e.Path, Hash: sum})
 		}
 
 		return inputs, m.Packages(), nil
 	}
+}
+
+// checkUnchanged fails when the repository's files aren't the ones the key of m is made of. A layer without staged files reads none.
+func (l Layers) checkUnchanged(m layer.Manifest) error {
+	keyed := slices.DeleteFunc(slices.Clone(m.Inputs), func(in layer.Input) bool { return !strings.HasPrefix(in.Name, fileInput) })
+	if len(keyed) == 0 {
+		return nil
+	}
+
+	files, _, err := l.Staged()
+	if err != nil {
+		return fmt.Errorf("the repository could no longer be staged once it was built, so no snapshot was taken: %w", err)
+	}
+
+	changed := layer.Diff(layer.Manifest{Inputs: keyed}, layer.Manifest{Inputs: files})
+	if len(changed) == 0 {
+		return nil
+	}
+
+	named := strings.Join(changed[:min(len(changed), namedChanges)], ", ")
+	if len(changed) > namedChanges {
+		named += fmt.Sprintf(" and %d more", len(changed)-namedChanges)
+	}
+
+	return fmt.Errorf("%s while it was built, so no snapshot was taken", named)
 }
 
 // checkRepository refuses d when a module that works on the staged copy owns it or takes part in it and the repository can't be staged.

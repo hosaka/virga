@@ -61,7 +61,7 @@ func hostOf(t *testing.T, top *topology.Topology, release string, manifests []la
 	h.HandleFunc("/1.0/profiles/virga-lock", h.profile)
 	h.HandleFunc("/1.0/instances/node-1", h.machine)
 	h.Handle("/1.0/instances/node-1/state", api.InstanceState{Status: "Stopped", StatusCode: api.Stopped})
-	h.HandleFunc("/1.0/instances/node-1/snapshots", h.listSnapshots)
+	h.HandleFunc("/1.0/instances/node-1/snapshots", h.machineSnapshots)
 
 	dir := t.TempDir()
 	cert, key := fake.ClientCertificate(t)
@@ -147,13 +147,28 @@ func (h *host) machine(r *http.Request) (int, any) {
 
 	h.restored = append(h.restored, put.Restore)
 
-	// One that has ended already, so the client waits for no event.
-	return http.StatusAccepted, api.Operation{ID: "restore", Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success}
+	return ended("restore")
 }
 
-func (h *host) listSnapshots(*http.Request) (int, any) {
+// ended answers with an operation that has ended already, so the client waits for no event.
+func ended(id string) (int, any) {
+	return http.StatusAccepted, api.Operation{ID: id, Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success}
+}
+
+// machineSnapshots lists the machine's snapshots, or takes one.
+func (h *host) machineSnapshots(r *http.Request) (int, any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	if r.Method == http.MethodPost {
+		var post api.InstanceSnapshotsPost
+
+		_ = json.NewDecoder(r.Body).Decode(&post)
+
+		h.snapshots = append(h.snapshots, post.Name)
+
+		return ended("snapshot")
+	}
 
 	urls := make([]string, 0, len(h.snapshots))
 	for _, name := range h.snapshots {

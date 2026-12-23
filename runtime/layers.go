@@ -681,7 +681,7 @@ func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *to
 	return nil
 }
 
-// build builds the layer of m on what e is now, at the release version, then takes its snapshot.
+// build builds the layer of m on what e is now, at the release version, then takes its snapshot, or none when the repository changed meanwhile.
 func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest, version string) error {
 	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "building"})
 
@@ -694,6 +694,11 @@ func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest,
 		err = r.runIntents(ctx, e, built)
 	}
 
+	if err != nil {
+		return err
+	}
+
+	err = l.checkUnchanged(m)
 	if err != nil {
 		return err
 	}
