@@ -737,7 +737,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 | Layer | Its data | What builds it |
 |---|---|---|
 | `empty` | the topology without its `release` and `modules`, and the host settings | `hosaka.cc/virga/env` |
-| `installed` | the release | `hosaka.cc/virga/install` |
+| `installed` | the release, and the applications the loaded modules add to each node's seeds, section 5.4 | `hosaka.cc/virga/install` |
 | a declared layer | the arguments of each intent, and the topology's section of each module that builds it. Where one of them works on the staged copy, section 7.3, an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, section 6.3. Where one of them works on the staged copy, the package of each environment file's writer too. |
 
 The code is what the layer actually depends on, package by package:
