@@ -239,6 +239,16 @@ func virga(t *testing.T, args ...string) (int, string, string) {
 	return runWith(t, cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Layers: []layer.Layer{cluster.Clustered}}, args...)
 }
 
+func TestMediaOfARemoteTheClientLacks(t *testing.T) {
+	clientConfig(t, "remotes: {}\n", nil)
+	t.Chdir(t.TempDir())
+
+	code, stdout, stderr := virga(t, "incusos", "media", "node-1", "--remote", "nowhere")
+	if code != 2 || !strings.Contains(stderr, "no remote nowhere") {
+		t.Fatalf("media of a remote the client lacks = %d, %q, %q, want 2 naming it", code, stdout, stderr)
+	}
+}
+
 // requests are the requests every fake saw.
 func requests(nodes []*fake.Node) []string {
 	var seen []string
