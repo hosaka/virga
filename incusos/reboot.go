@@ -230,15 +230,15 @@ func othersOnline(member string) model.Check {
 	})
 }
 
-// noLinstor holds when no node that was read has the application incus-linstor.
+// noLinstor holds when no node that was read and has a say has the application incus-linstor.
 func noLinstor(c *model.Cluster) error {
-	s := From(c)
+	read := withSay(c, From(c).Nodes)
 
 	var nodes []string
 
-	for _, name := range slices.Sorted(maps.Keys(s.Nodes)) {
-		_, ok := s.Nodes[name].Applications[linstorApplication]
-		if ok && s.Nodes[name].Unread == "" {
+	for _, name := range slices.Sorted(maps.Keys(read)) {
+		_, ok := read[name].Applications[linstorApplication]
+		if ok && read[name].Unread == "" {
 			nodes = append(nodes, name)
 		}
 	}

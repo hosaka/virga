@@ -111,7 +111,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 // readByReportedPorts tries each node no route of its client read and whose fallback port was unknown at its host on each port the nodes read report for their listeners, by the fallback route alone.
 func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster, clients map[string]*Client, nodes map[string]Node) {
-	ports := reportedPorts(nodes)
+	ports := reportedPorts(withSay(c, nodes))
 	if len(ports) == 0 {
 		return
 	}
@@ -158,12 +158,20 @@ func keepFallbackAddresses(t *module.Target, nodes map[string]Node) {
 	}
 }
 
+// withSay are the nodes of nodes whose answers count for more than themselves: all but those c has on a certificate of their own, which have a say in their own join alone.
+func withSay(c *model.Cluster, nodes map[string]Node) map[string]Node {
+	counted := maps.Clone(nodes)
+	maps.DeleteFunc(counted, func(name string, _ Node) bool { return c.Nodes[name].OwnCertificate != "" })
+
+	return counted
+}
+
 // FallbackUntried reports whether node of a real cluster went unanswered by every route while neither its kept address nor a node read gives the port of its fallback listener, so its own listener couldn't be tried.
 func FallbackUntried(c *model.Cluster, node string) bool {
 	s := From(c)
 	n, ok := s.Nodes[node]
 
-	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == "" && len(reportedPorts(s.Nodes)) == 0
+	return !s.Virtual && ok && n.Unread != "" && n.Route == "" && n.Fallback.Address == "" && len(reportedPorts(withSay(c, s.Nodes))) == 0
 }
 
 // reportedPorts are the ports of the fallback listeners of the nodes read, in order and none twice.

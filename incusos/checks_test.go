@@ -34,6 +34,32 @@ func requireFails(t *testing.T, err error, want string) {
 	}
 }
 
+// withOutsider is c with node-4 beside its nodes, one that change made of node-1's part, held to certificate as its own.
+func withOutsider(c *model.Cluster, certificate string, change func(n *incusos.Node)) *model.Cluster {
+	n := incusos.From(c).Nodes["node-1"]
+	n.Applications, n.Provider.Config = maps.Clone(n.Applications), maps.Clone(n.Provider.Config)
+	change(&n)
+
+	incusos.From(c).Nodes["node-4"] = n
+	c.Nodes["node-4"] = model.Node{Address: "10.0.0.14:8443", OwnCertificate: certificate}
+
+	return c
+}
+
+func TestNoCheckTakesAnOutsidersWord(t *testing.T) {
+	good := func(n *incusos.Node) { n.Security.Trusted = true }
+
+	for name, check := range map[string]model.Check{"Ready": incusos.Ready, "Diagnosable": incusos.Diagnosable, "Trusted": incusos.Trusted} {
+		err := check(withOutsider(fixture(t), "", good))
+		if err != nil {
+			t.Fatalf("%s with node-4 a node as any other: %v", name, err)
+		}
+
+		requireFails(t, check(withOutsider(fixture(t), "own", good)), "node-4 isn't a member, and nothing has verified the certificate it answers with")
+		requireFails(t, check(withOutsider(fixture(t), "own", func(n *incusos.Node) { n.Unread = "connection refused" })), "node-4 doesn't answer: connection refused")
+	}
+}
+
 func unread(_ *incusos.State, n *incusos.Node) {
 	n.Unread = "connection refused"
 }
