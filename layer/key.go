@@ -67,7 +67,7 @@ type Coder interface {
 // ErrUnknownCode means the binary can't tell what code it was built from.
 var ErrUnknownCode = errors.New("this binary can't tell what code it was built from")
 
-// ErrNoStagedCopy means the repository a layer's modules work on can't be staged.
+// ErrNoStagedCopy means the repository can't be staged: Wanted returns it with the manifests, Key "" from the first layer that takes the copy up, and their Inputs, lacking its files, aren't to be compared.
 var ErrNoStagedCopy = errors.New("the repository can't be staged")
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
@@ -86,7 +86,7 @@ var packageOf = func(m module.Module) string {
 	return t.PkgPath()
 }
 
-// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When d.Staged fails, the first layer that takes the staged copy and those above it have Key "" and the error, an ErrNoStagedCopy, is returned with the manifests. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
+// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests. For a d.Staged that fails see ErrNoStagedCopy.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
 	if d.Topology == nil {
 		return nil, errors.New("the layers' data has no topology")
@@ -253,7 +253,9 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 	}
 
-	return append(inputs, files...), roots, nil
+	sorted := slices.SortedFunc(slices.Values(files), func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
+
+	return append(inputs, sorted...), roots, nil
 }
 
 // usesStagedCopy reports whether m's steps work on the staged copy.

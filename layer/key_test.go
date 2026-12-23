@@ -306,6 +306,24 @@ func TestWantedTakesTheStagedCopy(t *testing.T) {
 			before[2].Key, after[2].Key, before[3].Key, after[3].Key)
 	}
 
+	inOrder := func(names ...string) string {
+		d := data()
+		d.Staged = func() ([]layer.Input, []string, error) {
+			var files []layer.Input
+			for _, name := range names {
+				files = append(files, layer.Input{Name: name, Hash: "f0"})
+			}
+
+			return files, nil, nil
+		}
+
+		return wanted(t, platform, d, modules, fakeCoder{})[3].Key
+	}
+
+	if inOrder("file a.tf", "file b.tf") != inOrder("file b.tf", "file a.tf") {
+		t.Errorf("platform's key changed with the order of the staged files")
+	}
+
 	calls = 0
 	l, modules := clustered("local")
 	wanted(t, l, stagedFile("f0", &calls), modules, fakeCoder{})
@@ -360,6 +378,17 @@ func TestWantedPassesOnAStagingRefusal(t *testing.T) {
 
 	if manifests[2].Key != before[2].Key || manifests[3].Key != "" || manifests[4].Key != "" {
 		t.Errorf("keys of clustered, platform and top = %q, %q, %q, want %q and none above", manifests[2].Key, manifests[3].Key, manifests[4].Key, before[2].Key)
+	}
+
+	manifests, err = layer.Wanted(top, d, modules, fakeCoder{err: layer.ErrUnknownCode})
+	if !errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+		t.Errorf("Wanted with unknown code and a refusal = %v, want ErrUnknownCode", err)
+	}
+
+	for _, m := range manifests {
+		if m.Key != "" {
+			t.Errorf("%s's key with unknown code and a refusal = %q, want none", m.Layer, m.Key)
+		}
 	}
 }
 
