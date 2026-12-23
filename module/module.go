@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/topology"
 )
 
 // Module owns one part of the model: it observes it, decodes it from a recorded model and checks it.
@@ -58,6 +59,36 @@ type StatusColumns interface {
 type Column struct {
 	Header string
 	Value  func(c *model.Cluster, node string) string
+}
+
+// Seeds is a module's part in one node's seeds.
+type Seeds struct {
+	Applications []string // the IncusOS applications it adds
+}
+
+// Seeder is a module with a part in a node's seeds. It can be asked for a node t lacks.
+type Seeder interface {
+	Seeds(t *topology.Topology, node string) Seeds
+}
+
+// SeedsOf is every module's part for node, each application once, in module order.
+func SeedsOf(modules []Module, t *topology.Topology, node string) Seeds {
+	var all Seeds
+
+	for _, m := range modules {
+		s, ok := m.(Seeder)
+		if !ok {
+			continue
+		}
+
+		for _, application := range s.Seeds(t, node).Applications {
+			if !slices.Contains(all.Applications, application) {
+				all.Applications = append(all.Applications, application)
+			}
+		}
+	}
+
+	return all
 }
 
 // Order sorts modules so each comes after the modules it reads, taking the first in list order whose reads are placed.
