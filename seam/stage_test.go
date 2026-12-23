@@ -262,6 +262,27 @@ func TestStageEmptiesOnlyACopy(t *testing.T) {
 	}
 }
 
+func TestReadFollowsNoLink(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, ".gitignore", "secret\n")
+	write(t, repo, "secret", "s")
+	write(t, repo, "file", "a")
+
+	entries := list(t, repo)
+	wantPaths(t, entries, ".gitignore", "file")
+
+	content, err := seam.Read(repo, entries[1])
+	if err != nil || string(content) != "a" {
+		t.Fatalf("Read(file) = %q, %v, want its content", content, err)
+	}
+
+	must(t, os.Remove(filepath.Join(repo, "file")))
+	must(t, os.Symlink("secret", filepath.Join(repo, "file")))
+
+	_, err = seam.Read(repo, entries[1])
+	wantError(t, err, "file changed while it was staged")
+}
+
 func TestSum(t *testing.T) {
 	repo := newCheckout(t)
 	file, link := filepath.Join(repo, "file"), filepath.Join(repo, "link")

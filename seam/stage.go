@@ -70,6 +70,30 @@ func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit)
 	return editFile(to, path.Join(m.Root, m.Placement), edits)
 }
 
+// Read is the content of a regular file git lists.
+func Read(repo string, e Entry) ([]byte, error) {
+	from, err := openRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+
+	defer from.Close()
+
+	file, err := openEntry(from, e)
+	if err != nil {
+		return nil, err
+	}
+
+	defer file.Close()
+
+	content, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", e.Path, err)
+	}
+
+	return content, nil
+}
+
 // Sum is the hash of a staged file: its mode and content, or a link's target.
 func Sum(repo string, e Entry) (string, error) {
 	from, err := openRepo(repo)
