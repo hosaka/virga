@@ -383,7 +383,7 @@ Decision 14. `model.Node` gains `Presented string`, the SHA-256 of the certifica
 - Create: the rest of `examples/cluster-linstor/`
 - Modify: `adapter/examples_test.go` (decision 1)
 
-`versions.tf`, `.gitignore` and `.terraform.lock.hcl`: cluster-basic's. `backend.tf`: cluster-basic's with the address `https://state.example.test/cluster-linstor`.
+`versions.tf`, `.gitignore`, `secrets.auto.tfvars.example` and `.terraform.lock.hcl`: cluster-basic's. There is no `backend.tf`, the example keeps its state in a local file as cluster-basic does.
 
 `variables.tf`: cluster-basic's four variables, and:
 
@@ -544,7 +544,7 @@ app_member                = "node-2"
 
 `virga/main.go`: init's, with `linstor.Module{}`, `tofu.Module{}` and `controller.Module{}` after `cluster.Module{}`, `Layers: []layer.Layer{cluster.Clustered}` and `Seam: &seamManifest`.
 
-`virga/seam.go`: cluster-basic's, with the controller's address in `environment`: `f.Subnet`'s host `.101`, its prefix length and `f.Gateway`.
+`virga/seam.go`: cluster-basic's, both environment files, with the controller's address in `environment`: `f.Subnet`'s host `.101`, its prefix length and `f.Gateway`.
 
 `virga/controller/module.go`, the example's own module:
 
