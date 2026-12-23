@@ -1,0 +1,48 @@
+# cluster-linstor
+
+A complete small repository whose cluster keeps its volumes on LINSTOR, replicated between three IncusOS nodes. Its OpenTofu root makes the LINSTOR controller and puts one container on the replicated pool, and `virga/` tests that root on a virtual copy of the cluster.
+
+It is `examples/cluster-basic` with these added:
+
+- **A drive for LINSTOR on every node,** and the section `linstor` in `virga/topology.yaml`. It names the Incus pool, `remote`, and the drives it is on.
+- **The controller's instance** in `main.tf`, at an address of its own on the members' network, and the setting of the cluster's Incus that names it.
+- **A module of the repository's own,** `virga/controller`. LINSTOR has to be there before the second node joins, so the controller comes in the middle of `virga cluster bootstrap`. The module applies the two parts of the root that make it, and between them installs `linstor-controller` with `install.sh`, at the version the nodes' satellites run. A bootstrap of a real cluster is refused with this module, since Virga applies tofu code to a virtual cluster alone.
+- **`linstor_controller_member`** in the placement file, the member the controller runs on. It has to be the founder, the only member there is when the controller is made. Bootstrap stops with both names when it isn't.
+
+The files of the root are of three kinds:
+
+| Kind | File | In a test |
+|---|---|---|
+| structure | `versions.tf`, `variables.tf`, `main.tf` | copied as they are |
+| placement | `placement.auto.tfvars` | copied, and edited by a scenario the way an operator edits it |
+| environment | `environment.auto.tfvars`, `secrets.auto.tfvars` | never copied, written for the virtual machines |
+
+`virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
+
+`virga test`, from this directory, runs its scenario and keeps the environment and its snapshots for the next run. The scenario starts from a new cluster with LINSTOR up, applies the root, moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
+
+A run asks these hosts outside:
+
+| Host | For what |
+|---|---|
+| `images.linuxcontainers.org` | IncusOS, and the images of the controller and the app |
+| `registry.opentofu.org` and GitHub | the provider `lxc/incus` |
+| `deb.debian.org` | the packages the controller's depends on |
+| `packages.linbit.com` | `linstor-controller`, from LINBIT's public repository |
+
+When Debian's mirror or LINBIT's repository can't be reached, the step `install linstor-controller <version>` fails with the last lines the script printed, which name the host it asked. The bootstrap stops there with the cluster formed, and `virga operation resume <id>` runs the step again. `virga test` run again builds the cluster from the installed nodes. A repository that answers and lacks the version fails the same step with `packages.linbit.com has no linstor-controller <version>`, and nothing installs another version in its place, since LINSTOR refuses a satellite of another version than its controller's.
+
+There is no `platform` layer yet, as `cluster-basic` has one. Its build would power off a cluster whose volumes are on LINSTOR, and Virga has no part for that so far. So the scenario starts from the layer `clustered`, where LINSTOR holds no volume, and applies the root itself.
+
+To start a repository of your own from a copy of this directory, run these two commands in the copy's `virga/`, since the example's `virga/go.mod` points at the checkout it sits in and a copy takes Virga as any Go module:
+
+```sh
+go mod edit -dropreplace hosaka.cc/virga
+go get hosaka.cc/virga@latest
+```
+
+Then run `git init` at the top of the copy, since Virga stages only what git lists. Nothing needs committing.
+
+The values in `environment.auto.tfvars` are made up. Put your own cluster's there, and for the controller an address on the members' network that nothing else has. Copy `secrets.auto.tfvars.example` to `secrets.auto.tfvars` and put the real token in that file, which git ignores and Virga never opens. A test writes a made-up one.
+
+`.terraform.lock.hcl` pins the provider `lxc/incus` at 1.2.1, which replaces the instance on a placement edit, so the app's disk starts empty. Later releases will move it in place. The controller is an instance like any other there, and it keeps its database on its disk, so leave `linstor_controller_member` as it is once the cluster holds volumes.

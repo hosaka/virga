@@ -2,7 +2,11 @@ module cluster-linstor/virga
 
 go 1.26.12
 
-require hosaka.cc/virga v0.0.0
+require (
+	github.com/hashicorp/hcl/v2 v2.26.0
+	github.com/lxc/incus/v7 v7.8.0
+	hosaka.cc/virga v0.0.0
+)
 
 require (
 	github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6 // indirect
@@ -37,14 +41,12 @@ require (
 	github.com/gorilla/securecookie v1.1.2 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/gosexy/gettext v0.0.0-20160830220431-74466a0a0c4a // indirect
-	github.com/hashicorp/hcl/v2 v2.26.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/kdomanski/iso9660 v0.4.0 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/pgzip v1.3.1 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/lxc/incus-os/incus-osd v0.0.0-20261218003849-f64ffc4529ab // indirect
-	github.com/lxc/incus/v7 v7.8.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-runewidth v0.0.33 // indirect
