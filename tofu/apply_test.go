@@ -160,7 +160,7 @@ func (b *bench) workspace(ctx context.Context) (*seam.Workspace, error) {
 
 	m, dir := seam.Manifest{Root: "infra"}, filepath.Join(b.t.TempDir(), "copy")
 
-	err = m.Stage(b.repo, dir, entries, seam.Facts{}, nil)
+	_, err = m.Stage(b.repo, dir, entries, seam.Facts{}, nil)
 	if err != nil {
 		return nil, err
 	}

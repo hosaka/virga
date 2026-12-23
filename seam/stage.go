@@ -6,47 +6,50 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 )
 
-// Stage makes dir the staged copy: the staged files of repo, the environment files written from f, and the edits made in the placement file.
-func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit) error {
+// Stage makes dir the staged copy: the staged files of repo, the environment files written from f, and the edits made in the placement file. sums are what Sum gives for each of staged, in its order, of the bytes that were copied, before the edits.
+func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit) (sums []string, err error) {
 	if len(edits) > 0 && m.Placement == "" {
-		return errors.New("the seam manifest names no placement file")
+		return nil, errors.New("the seam manifest names no placement file")
 	}
 
 	root := path.Clean(m.Root)
 	if !anyUnder(staged, root) {
-		return fmt.Errorf("nothing under %s is staged", root)
+		return nil, fmt.Errorf("nothing under %s is staged", root)
 	}
 
-	err := checkCopyDir(repo, dir)
+	err = checkCopyDir(repo, dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	from, err := openRepo(repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	defer from.Close()
 
 	to, err := openEmptied(dir)
 	if err != nil {
-		return fmt.Errorf("emptying the staged copy: %w", err)
+		return nil, fmt.Errorf("emptying the staged copy: %w", err)
 	}
 
 	defer func() { _ = to.Close() }()
 
 	for _, e := range staged {
-		err := copyEntry(from, to, e)
+		sum, err := copyEntry(from, to, e)
 		if err != nil {
-			return err
+			return nil, err
 		}
+
+		sums = append(sums, sum)
 	}
 
 	for _, file := range m.Environment {
@@ -54,20 +57,20 @@ func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit)
 
 		content, err := file.Write(f)
 		if err != nil {
-			return fmt.Errorf("writing %s from the facts: %w", name, err)
+			return nil, fmt.Errorf("writing %s from the facts: %w", name, err)
 		}
 
 		err = create(to, name, 0o600, bytes.NewReader(content))
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if len(edits) == 0 {
-		return nil
+		return sums, nil
 	}
 
-	return editFile(to, path.Join(m.Root, m.Placement), edits)
+	return sums, editFile(to, path.Join(m.Root, m.Placement), edits)
 }
 
 // Read is the content of a regular file git lists.
@@ -103,8 +106,7 @@ func Sum(repo string, e Entry) (string, error) {
 
 	defer from.Close()
 
-	sum := sha256.New()
-	_, _ = fmt.Fprintf(sum, "%o\x00%s\x00", e.Mode, e.Link)
+	sum := newSum(e)
 
 	if e.Mode == fs.ModeSymlink {
 		err := checkLink(from, e)
@@ -130,11 +132,22 @@ func Sum(repo string, e Entry) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func copyEntry(from *os.File, to *os.Root, e Entry) error {
+// newSum is the hash of a staged file as far as its mode and a link's target go. A regular file's content follows.
+func newSum(e Entry) hash.Hash {
+	sum := sha256.New()
+	_, _ = fmt.Fprintf(sum, "%o\x00%s\x00", e.Mode, e.Link)
+
+	return sum
+}
+
+// copyEntry copies a staged file and is the hash of what it copied, as Sum gives it.
+func copyEntry(from *os.File, to *os.Root, e Entry) (string, error) {
+	sum := newSum(e)
+
 	if e.Mode == fs.ModeSymlink {
 		err := checkLink(from, e)
 		if err != nil {
-			return err
+			return "", err
 		}
 
 		err = to.MkdirAll(path.Dir(e.Path), 0o700)
@@ -143,20 +156,25 @@ func copyEntry(from *os.File, to *os.Root, e Entry) error {
 		}
 
 		if err != nil {
-			return fmt.Errorf("staging the link %s: %w", e.Path, err)
+			return "", fmt.Errorf("staging the link %s: %w", e.Path, err)
 		}
 
-		return nil
+		return hex.EncodeToString(sum.Sum(nil)), nil
 	}
 
 	file, err := openEntry(from, e)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	defer file.Close()
 
-	return create(to, e.Path, e.Mode, file)
+	err = create(to, e.Path, e.Mode, io.TeeReader(file, sum))
+	if err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // create writes a file the staged copy doesn't have yet.

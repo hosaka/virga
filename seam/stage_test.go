@@ -48,6 +48,27 @@ func tree(t *testing.T, dir string) map[string]string {
 	return found
 }
 
+// stage stages and fails the test unless the hashes of what was copied are the ones Sum gives for the repository's files.
+func stage(t *testing.T, m seam.Manifest, repo, dir string, staged []seam.Entry, f seam.Facts, edits []seam.Edit) {
+	t.Helper()
+
+	got, err := m.Stage(repo, dir, staged, f, edits)
+	must(t, err)
+
+	var want []string
+
+	for _, e := range staged {
+		sum, err := seam.Sum(repo, e)
+		must(t, err)
+
+		want = append(want, sum)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("Stage's hashes of %+v = %q, want Sum's, %q", staged, got, want)
+	}
+}
+
 func TestStage(t *testing.T) {
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "secret\n")
@@ -66,7 +87,7 @@ func TestStage(t *testing.T) {
 
 	manifest := seam.Manifest{Environment: environment("environment.auto.tfvars", "envs/more.auto.tfvars")}
 	staged := manifest.Staged(list(t, repo), "virga")
-	must(t, manifest.Stage(repo, dir, staged, seam.Facts{Name: "made-up"}, nil))
+	stage(t, manifest, repo, dir, staged, seam.Facts{Name: "made-up"}, nil)
 
 	got := tree(t, dir)
 	want := map[string]string{
@@ -97,7 +118,7 @@ func TestStageWritesASecretsFileGitIgnores(t *testing.T) {
 	must(t, manifest.Check(entries))
 
 	dir := filepath.Join(t.TempDir(), "copy")
-	must(t, manifest.Stage(repo, dir, manifest.Staged(entries, "virga"), seam.Facts{Name: "made-up"}, nil))
+	stage(t, manifest, repo, dir, manifest.Staged(entries, "virga"), seam.Facts{Name: "made-up"}, nil)
 
 	got := tree(t, dir)
 	want := map[string]string{
@@ -122,7 +143,7 @@ func TestStageAppliesEdits(t *testing.T) {
 
 	dir := t.TempDir()
 	manifest := seam.Manifest{Root: "infra", Placement: "placement.auto.tfvars"}
-	must(t, manifest.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits()))
+	stage(t, manifest, repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
 
 	want := map[string]string{
 		"infra/placement.auto.tfvars": "0644 # where the app runs\napp_member = \"node-3\"\ndb_member  = \"node-1\"\n",
@@ -138,7 +159,7 @@ func TestStageAppliesEdits(t *testing.T) {
 		t.Fatalf("the repository's file = %q, %v", kept, err)
 	}
 
-	err = seam.Manifest{}.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
+	_, err = seam.Manifest{}.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
 	wantError(t, err, "the seam manifest names no placement file")
 }
 
@@ -203,7 +224,8 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 
 			dir := t.TempDir()
 			want := tc.path + " changed while it was staged"
-			wantError(t, seam.Manifest{}.Stage(repo, dir, entries, seam.Facts{}, nil), want)
+			_, err := seam.Manifest{}.Stage(repo, dir, entries, seam.Facts{}, nil)
+			wantError(t, err, want)
 
 			for path, content := range tree(t, dir) {
 				if path == tc.path || strings.Contains(content, "secret") {
@@ -211,7 +233,7 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 				}
 			}
 
-			_, err := seam.Sum(repo, changed)
+			_, err = seam.Sum(repo, changed)
 			wantError(t, err, want)
 		})
 	}
@@ -225,7 +247,8 @@ func TestStageNeedsAFileUnderTheRoot(t *testing.T) {
 	manifest := seam.Manifest{Root: "virga/infra"}
 	staged := manifest.Staged(list(t, repo), "virga")
 
-	wantError(t, manifest.Stage(repo, t.TempDir(), staged, seam.Facts{}, nil), "nothing under virga/infra is staged")
+	_, err := manifest.Stage(repo, t.TempDir(), staged, seam.Facts{}, nil)
+	wantError(t, err, "nothing under virga/infra is staged")
 }
 
 func TestStageEmptiesOnlyACopy(t *testing.T) {
@@ -281,7 +304,8 @@ func TestStageEmptiesOnlyACopy(t *testing.T) {
 			from, to := tc.paths(t, repo, copied)
 			before := []map[string]string{tree(t, repo), tree(t, copied)}
 
-			wantError(t, seam.Manifest{}.Stage(from, to, entries, seam.Facts{}, nil), tc.want)
+			_, err := seam.Manifest{}.Stage(from, to, entries, seam.Facts{}, nil)
+			wantError(t, err, tc.want)
 
 			if !maps.Equal(tree(t, repo), before[0]) || !maps.Equal(tree(t, copied), before[1]) {
 				t.Error("Stage changed a directory it refused")

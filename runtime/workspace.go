@@ -209,7 +209,7 @@ func (r *Run) stage(ctx context.Context) (*seam.Workspace, error) {
 	facts := r.facts()
 	facts.Address = addrs[0]
 
-	err = r.manifest.Stage(repo, dir, staged, facts, r.placement)
+	_, err = r.manifest.Stage(repo, dir, staged, facts, r.placement)
 	if err != nil {
 		return nil, errors.Join(err, closed())
 	}

@@ -172,7 +172,7 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	// Without a file to write or to edit, staging is a copy of what git lists.
-	err = seam.Manifest{}.Stage(example, e.repo, listed, seam.Facts{}, nil)
+	_, err = seam.Manifest{}.Stage(example, e.repo, listed, seam.Facts{}, nil)
 	if err != nil {
 		t.Fatalf("copying %s: %v", example, err)
 	}
