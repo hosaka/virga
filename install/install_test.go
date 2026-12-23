@@ -93,11 +93,13 @@ func TestWaitAgentDetectsSecureBoot(t *testing.T) {
 func TestWaitAgentTimesOutWithTheConsole(t *testing.T) {
 	shortWaits(t)
 
-	m := &fakeMachine{name: "node-1", console: "first line\nsecond line\nthe last line\n"}
+	// The tail of 40 is taken of the lines with something to read, the screens after them left out.
+	console := "\x1b[2J\x1b[001;001Hfirst line\r\nthe last line\x1b[0m\r\n" + strings.Repeat("\x1b[2J\x1b[001;001H   \r\n", 40)
+	m := &fakeMachine{name: "node-1", console: console}
 
 	err := waitAgent(context.Background(), m)
-	if err == nil || !strings.Contains(err.Error(), "the last line") || !strings.Contains(err.Error(), "node-1") {
-		t.Fatalf("waitAgent = %v, want a timeout with the console's last line", err)
+	if err == nil || !strings.HasSuffix(err.Error(), "last lines:\nfirst line\nthe last line") || !strings.Contains(err.Error(), "node-1") {
+		t.Fatalf("waitAgent = %q, want a timeout with the console's readable lines", err)
 	}
 }
 
