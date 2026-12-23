@@ -37,7 +37,7 @@ func installed(t *testing.T, section any) *model.Cluster {
 
 	for i, n := range c.Topology.Nodes {
 		c.Topology.Nodes[i].Drives = append(n.Drives, topology.Drive{Name: "linstor"})
-		s.Members[n.Name] = linstor.Member{Staged: "1.35.3"}
+		s.Members[n.Name] = linstor.Member{Staged: "1.35.3", Addresses: []string{strings.TrimSuffix(c.Nodes[n.Name].Address, ":8443")}}
 
 		node := incusos.From(c).Nodes[n.Name]
 		node.Drives = append(node.Drives, incusos.Drive{ID: linstorID})
@@ -195,7 +195,7 @@ func TestBootstrapPlan(t *testing.T) {
 
 func TestBootstrapWipesADriveOfTheFounder(t *testing.T) {
 	p := plan.New(nil)
-	linstor.Module{}.ClusterFormed(p, installed(t, remote), cluster.BootstrapArgs{Wipe: []string{"node-1:linstor", "node-2:linstor"}})
+	linstor.Module{}.ClusterFormed(p, installed(t, remote), cluster.BootstrapArgs{Founder: "node-1", Wipe: []string{"node-1:linstor", "node-2:linstor"}})
 
 	names := entryNames(p)
 	requireNames(t, "first entries", names[:min(2, len(names))], []string{"wipe node-1:linstor", "create pool linstor on node-1"})
@@ -411,6 +411,9 @@ func TestEnableTheSatellite(t *testing.T) {
 
 	node.HandleFunc("/os/1.0/services/linstor", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
 	requireNotDone(t, step, a, true, "boom")
+
+	a.Target.ClientKey = "no key"
+	requireNotDone(t, step, a, true, "TLS configuration")
 }
 
 // withoutNode1 is what the recorded controller answers before node-1 is registered.
@@ -436,28 +439,32 @@ func withoutNode1(t *testing.T) map[string][]byte {
 	return answers
 }
 
-// observedAt is the model a run observes of three members with the controller at connection, node-1 at address.
-func observedAt(t *testing.T, address, connection string) *model.Cluster {
-	t.Helper()
-
-	c := formed(t, threeNodes(t), connection)
-	observe(t, newTarget(t), c)
-	c.Nodes["node-1"] = model.Node{Address: address}
+// setAddresses makes addresses those of node-1 in c, as if a host name resolved to them.
+func setAddresses(c *model.Cluster, addresses ...string) *model.Cluster {
+	m := linstor.From(c).Members["node-1"]
+	m.Addresses = addresses
+	linstor.From(c).Members["node-1"] = m
 
 	return c
 }
 
+// observed is the model a run observes of three members with the controller at connection, but for node-1's addresses.
+func observed(t *testing.T, connection string, addresses ...string) *model.Cluster {
+	t.Helper()
+
+	c := formed(t, threeNodes(t), connection)
+	observe(t, newTarget(t), c)
+
+	return setAddresses(c, addresses...)
+}
+
 func TestRegister(t *testing.T) {
-	fake.Names(t)
-
-	for address, ip := range map[string]string{"10.171.0.11:8443": "10.171.0.11", "node-1.virga.test:8443": "127.0.0.1"} {
+	for _, addresses := range [][]string{{"10.171.0.11"}, {"10.171.0.11", "10.171.0.21"}} {
 		ctl := serveController(t, withoutNode1(t))
+		step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", ctl.URL)
+		setAddresses(a.Target.Earlier, addresses...)
 
-		c := installed(t, remote)
-		c.Nodes["node-1"] = model.Node{Address: address}
-		step, a := toDo(t, c, "register node-1 in LINSTOR", ctl.URL)
-
-		requireContains(t, step.Done(observedAt(t, address, ctl.URL)), "LINSTOR has no node node-1")
+		requireContains(t, step.Done(observed(t, ctl.URL, addresses...)), "LINSTOR has no node node-1")
 
 		// The second finds the node there.
 		for range 2 {
@@ -467,25 +474,66 @@ func TestRegister(t *testing.T) {
 			}
 		}
 
-		requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes {"name":"node-1","type":"SATELLITE","net_interfaces":[{"name":"default","address":"` + ip + `","satellite_port":3366,"satellite_encryption_type":"PLAIN"}]}`})
+		requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes {"name":"node-1","type":"SATELLITE","net_interfaces":[{"name":"default","address":"10.171.0.11","satellite_port":3366,"satellite_encryption_type":"PLAIN"}]}`})
 
-		err := step.Done(observedAt(t, address, ctl.URL))
+		err := step.Done(observed(t, ctl.URL, addresses...))
 		if err != nil {
 			t.Fatalf("Done with node-1 registered: %v", err)
 		}
 	}
 }
 
-func TestRegisterRefusesANodeAtAnotherAddress(t *testing.T) {
+func TestRegisterTakesANodeAtAnyOfItsAddresses(t *testing.T) {
 	ctl := serveController(t, recorded(t, "app"))
+	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", ctl.URL)
+	setAddresses(a.Target.Earlier, "10.171.0.1", "10.171.0.11")
 
-	c := installed(t, remote)
-	c.Nodes["node-1"] = model.Node{Address: "10.171.0.99:8443"}
-	step, a := toDo(t, c, "register node-1 in LINSTOR", ctl.URL)
+	err := step.Do(t.Context(), a)
+	if err != nil || len(ctl.asked()) != 0 {
+		t.Fatalf("Do with LINSTOR listing node-1 at its second address: %v, after %q, want no change", err, ctl.asked())
+	}
 
-	requireContains(t, step.Done(observedAt(t, "10.171.0.99:8443", ctl.URL)), "10.171.0.11", "10.171.0.99")
-	requireNotDone(t, step, a, true, "10.171.0.11", "10.171.0.99")
+	err = step.Done(observed(t, ctl.URL, "10.171.0.1", "10.171.0.11"))
+	if err != nil {
+		t.Fatalf("Done with LINSTOR listing node-1 at its second address: %v", err)
+	}
+}
+
+func TestRegisterRefusesANodeAtAnotherAddress(t *testing.T) {
+	fake.Names(t)
+
+	ctl := serveController(t, recorded(t, "app"))
+	nodes := threeNodes(t)
+
+	// The name resolves to 127.0.0.1, and LINSTOR has the node from before.
+	named := formed(t, nodes, ctl.URL)
+	named.Nodes["node-1"] = model.Node{Address: strings.Replace(nodes[0].Addr(), "127.0.0.1", "node-1.virga.test", 1)}
+	observe(t, newTarget(t), named)
+
+	for want, live := range map[string]*model.Cluster{
+		"LINSTOR lists node-1 at 10.171.0.11, not at 127.0.0.1.":                  named,
+		"LINSTOR lists node-1 at 10.171.0.11, not at 10.171.0.98 or 10.171.0.99.": observed(t, ctl.URL, "10.171.0.98", "10.171.0.99"),
+	} {
+		step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", ctl.URL)
+		a.Target.Earlier = live
+
+		requireContains(t, step.Done(live), want)
+		requireNotDone(t, step, a, true, want, "linstor node lost node-1")
+	}
+
 	requireNames(t, "changes", ctl.asked(), nil)
+}
+
+func TestRegisterWithoutAnAddress(t *testing.T) {
+	ctl := serveController(t, recorded(t, "app"))
+	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", ctl.URL)
+
+	live := observed(t, ctl.URL)
+	linstor.From(live).Members["node-1"] = linstor.Member{AddressesUnread: "no such host"}
+	a.Target.Earlier = live
+
+	requireContains(t, step.Done(live), "node-1", "no such host")
+	requireNotDone(t, step, a, true, "node-1", "no such host")
 }
 
 func TestRegisterWithoutAnAnswer(t *testing.T) {
@@ -509,7 +557,7 @@ func TestCreateTheStoragePool(t *testing.T) {
 	ctl := serveController(t, answers)
 	step, a := toDo(t, installed(t, remote), name, ctl.URL)
 
-	requireContains(t, step.Done(observedAt(t, "", ctl.URL)), "no storage pool linstor on node-1")
+	requireContains(t, step.Done(observed(t, ctl.URL)), "no storage pool linstor on node-1")
 
 	// The second finds the storage pool there.
 	for range 2 {
@@ -521,7 +569,7 @@ func TestCreateTheStoragePool(t *testing.T) {
 
 	requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes/node-1/storage-pools {"storage_pool_name":"linstor","provider_kind":"ZFS_THIN","props":{"StorDriver/StorPoolName":"linstor/linstor"}}`})
 
-	err := step.Done(observedAt(t, "", ctl.URL))
+	err := step.Done(observed(t, ctl.URL))
 	if err != nil {
 		t.Fatalf("Done with the storage pool there: %v", err)
 	}

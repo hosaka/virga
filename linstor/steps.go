@@ -101,7 +101,7 @@ func enableStep(c *model.Cluster, node string) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			client, err := incusos.NodeClient(a.To(c, node), c, node)
 			if err != nil {
-				return err
+				return plan.Final(err)
 			}
 
 			// A map, so the PUT gives back every field the node has.
@@ -148,22 +148,20 @@ func enabled(node string) model.Check {
 	}
 }
 
-// registerStep registers node in LINSTOR as a satellite at the node's own address.
+// registerStep registers node in LINSTOR as a satellite at the first of the node's own IP addresses.
 func registerStep(c *model.Cluster, node string) plan.Step {
-	host := hostOf(c.Nodes[node].Address)
-
 	return plan.Step{
 		Name: fmt.Sprintf("register %s in LINSTOR", node),
-		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, host),
+		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, hostOf(c.Nodes[node].Address)),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			client, err := controllerOf(a, c, node)
 			if err != nil {
 				return err
 			}
 
-			address, err := ipOf(ctx, host)
+			addresses, err := addressesOf(newest(a, c), node)
 			if err != nil {
-				return plan.Final(fmt.Errorf("LINSTOR takes a satellite at an IP address: %w", err))
+				return plan.Final(err)
 			}
 
 			nodes, err := client.Nodes.GetAll(ctx)
@@ -173,45 +171,57 @@ func registerStep(c *model.Cluster, node string) plan.Step {
 
 			i := slices.IndexFunc(nodes, func(n golinstor.Node) bool { return n.Name == node })
 			if i >= 0 {
-				return plan.Final(isAt(node, satelliteAddress(nodes[i]), address))
+				return plan.Final(isAt(node, satelliteAddress(nodes[i]), addresses))
 			}
 
 			return answered(client.Nodes.Create(ctx, golinstor.Node{
 				Name: node,
 				Type: satelliteType,
 				NetInterfaces: []golinstor.NetInterface{{
-					Name: satelliteInterface, Address: address, SatellitePort: satellitePort, SatelliteEncryptionType: satelliteEncryption,
+					Name: satelliteInterface, Address: net.ParseIP(addresses[0]), SatellitePort: satellitePort, SatelliteEncryptionType: satelliteEncryption,
 				}},
 			}))
 		},
-		Done: registered(node, host),
+		Done: registered(node),
 	}
 }
 
-// registered holds when LINSTOR lists node at host. What a host name resolves to isn't in the model, so with one any address does.
-func registered(node, host string) model.Check {
+// registered holds when LINSTOR lists node at one of the node's own IP addresses.
+func registered(node string) model.Check {
 	return func(c *model.Cluster) error {
-		satellite, err := satelliteOf(From(c), node)
+		s := From(c)
+
+		satellite, err := satelliteOf(s, node)
 		if err != nil {
 			return err
 		}
 
-		address := net.ParseIP(host)
-		if address == nil {
-			return nil
+		addresses, err := addressesOf(s, node)
+		if err != nil {
+			return err
 		}
 
-		return isAt(node, satellite.Address, address)
+		return isAt(node, satellite.Address, addresses)
 	}
 }
 
-// isAt refuses a node that LINSTOR lists at another address than want.
-func isAt(node, listed string, want net.IP) error {
-	if want.Equal(net.ParseIP(listed)) {
+// addressesOf are node's own IP addresses, at least one, or why s has none.
+func addressesOf(s *State, node string) ([]string, error) {
+	m := s.Members[node]
+	if len(m.Addresses) == 0 {
+		return nil, fmt.Errorf("the IP address of %s, which LINSTOR takes a satellite at, isn't known: %s", node, cmp.Or(m.AddressesUnread, "it wasn't looked up"))
+	}
+
+	return m.Addresses, nil
+}
+
+// isAt refuses a node that LINSTOR lists at none of its addresses.
+func isAt(node, listed string, addresses []string) error {
+	if slices.Contains(addresses, listed) {
 		return nil
 	}
 
-	return fmt.Errorf("LINSTOR lists %s at %s, not at %s. If that is a node that is gone, remove it with linstor node lost %s and resume the operation", node, cmp.Or(listed, "no address"), want, node)
+	return fmt.Errorf("LINSTOR lists %s at %s, not at %s. If that is a node that is gone, remove it with linstor node lost %s and resume the operation", node, cmp.Or(listed, "no address"), strings.Join(addresses, " or "), node)
 }
 
 // storagePoolStep creates LINSTOR's storage pool on node's volume for it.
@@ -273,9 +283,14 @@ func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
 	}
 }
 
+// newest is the module's part of the newest model a's run has, before any of the plan's model c.
+func newest(a *plan.Action, c *model.Cluster) *State {
+	return From(cmp.Or(a.Target.Earlier, c))
+}
+
 // controllerOf is a client for the controller the newest model has the cluster's Incus use, for a step on node.
 func controllerOf(a *plan.Action, c *model.Cluster, node string) (*controllerClient, error) {
-	connection := From(cmp.Or(a.Target.Earlier, c)).Controller.Connection
+	connection := newest(a, c).Controller.Connection
 	if connection == "" {
 		return nil, plan.Final(unset(From(c).Members[node].Staged))
 	}
@@ -293,29 +308,4 @@ func answered(err error) error {
 	}
 
 	return err
-}
-
-// hostOf is the host of a node's address, a host:port.
-func hostOf(address string) string {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return address
-	}
-
-	return host
-}
-
-// ipOf is host's IP address, the first of those a name resolves to.
-func ipOf(ctx context.Context, host string) (net.IP, error) {
-	address := net.ParseIP(host)
-	if address != nil {
-		return address, nil
-	}
-
-	found, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
-	}
-
-	return found[0], nil
 }

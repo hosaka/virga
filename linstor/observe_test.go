@@ -250,9 +250,9 @@ func requireMembersRead(t *testing.T, s *linstor.State) {
 	t.Helper()
 
 	want := map[string]linstor.Member{
-		"node-1": {Staged: "1.35.3", Pinned: true, Enabled: true},
-		"node-2": {Staged: "1.35.3", Pinned: true, Enabled: true},
-		"node-3": {Staged: "1.35.3", Pinned: true, Enabled: true, Diskless: true},
+		"node-1": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}},
+		"node-2": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}},
+		"node-3": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}, Diskless: true},
 	}
 
 	if !reflect.DeepEqual(s.Members, want) {
@@ -269,9 +269,9 @@ func TestObserveBeforeAnyController(t *testing.T) {
 	want := &linstor.State{
 		Settings: &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, Diskless: []string{"node-3"}, PlaceCount: 2},
 		Members: map[string]linstor.Member{
-			"node-1": {Staged: "1.35.3", Pinned: true, Enabled: true},
-			"node-2": {Staged: "1.35.3", Pinned: true},
-			"node-3": {Staged: "1.35.3", Pinned: true, Enabled: true, Diskless: true},
+			"node-1": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}},
+			"node-2": {Staged: "1.35.3", Pinned: true, Addresses: []string{"127.0.0.1"}},
+			"node-3": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}, Diskless: true},
 		},
 		Satellites: map[string]linstor.Satellite{},
 		Resources:  []linstor.Resource{},
@@ -310,18 +310,40 @@ func TestObserveUnreadMembers(t *testing.T) {
 	}
 
 	got = members["node-2"]
-	if got != (linstor.Member{Unread: "no route"}) {
+	if !reflect.DeepEqual(got, linstor.Member{Unread: "no route", Addresses: []string{"127.0.0.1"}}) {
 		t.Errorf("a node that wasn't read is %+v, want it unread with no route", got)
 	}
 
 	got = members["node-3"]
-	if got != (linstor.Member{Diskless: true, Unread: "no file"}) {
+	if !reflect.DeepEqual(got, linstor.Member{Diskless: true, Unread: "no file", Addresses: []string{"127.0.0.1"}}) {
 		t.Errorf("a node whose application wasn't read is %+v, want it unread with no file", got)
 	}
 
 	got = members["node-4"]
-	if got != (linstor.Member{}) {
+	if !reflect.DeepEqual(got, linstor.Member{Addresses: []string{"127.0.0.1"}}) {
 		t.Errorf("a node without the application is %+v, want nothing staged and nothing unread", got)
+	}
+}
+
+func TestObserveTheAddressesOfAHostName(t *testing.T) {
+	forget := fake.Names(t, "127.0.0.2", "127.0.0.1")
+	nodes := threeNodes(t)
+
+	c := formed(t, nodes, "")
+	c.Nodes["node-1"] = model.Node{Address: strings.Replace(nodes[0].Addr(), "127.0.0.1", "node-1.virga.test", 1)}
+
+	got := observe(t, newTarget(t), c).Members["node-1"]
+	if !slices.Equal(got.Addresses, []string{"127.0.0.1", "127.0.0.2"}) || got.AddressesUnread != "" || !got.Enabled {
+		t.Errorf("a node at a name of two addresses is %+v, want both in order and its service read", got)
+	}
+
+	forget()
+
+	s := observe(t, newTarget(t), c)
+
+	got = s.Members["node-1"]
+	if len(got.Addresses) != 0 || !strings.Contains(got.AddressesUnread, "node-1.virga.test") || !slices.Equal(s.Members["node-2"].Addresses, []string{"127.0.0.1"}) {
+		t.Errorf("the members are %+v, want why node-1's name didn't resolve and node-2's address all the same", s.Members)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -70,7 +71,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _
 	return s, nil
 }
 
-// observeMembers reads the satellite of every node of c.
+// observeMembers reads the satellite of every node of c, and looks its address up meanwhile.
 func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, settings *Settings) map[string]Member {
 	var (
 		mu      sync.Mutex
@@ -80,8 +81,20 @@ func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, set
 
 	for name := range c.Nodes {
 		wg.Go(func() {
+			var (
+				lookup    sync.WaitGroup
+				addresses []string
+				unread    string
+			)
+
+			lookup.Go(func() { addresses, unread = resolve(ctx, hostOf(c.Nodes[name].Address)) })
+
 			m := observeMember(ctx, t, c, name)
 			m.Diskless = settings != nil && settings.isDiskless(name)
+
+			lookup.Wait()
+
+			m.Addresses, m.AddressesUnread = addresses, unread
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -133,6 +146,39 @@ func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node
 	m.Enabled = service.Config.Enabled
 
 	return m
+}
+
+// resolve is every IP address of host, an IP address or a name, in order and within RequestTimeout. Without any, unread says why.
+func resolve(ctx context.Context, host string) (addresses []string, unread string) {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return []string{}, module.WhyUnread(ctx, "the lookup of "+host, err)
+	}
+
+	for i := range found {
+		found[i] = found[i].Unmap()
+	}
+
+	slices.SortFunc(found, netip.Addr.Compare)
+
+	for _, address := range slices.Compact(found) {
+		addresses = append(addresses, address.String())
+	}
+
+	return addresses, ""
+}
+
+// hostOf is the host of a node's address, a host:port.
+func hostOf(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return address
+	}
+
+	return host
 }
 
 // lists are what the controller lists.

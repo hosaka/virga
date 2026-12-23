@@ -1,7 +1,6 @@
 package linstor
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,7 +16,7 @@ import (
 
 // ControllerHost is a module that brings the LINSTOR controller, since where it runs is the repository's to decide.
 type ControllerHost interface {
-	// Controller adds what makes storage.linstor.controller_connection name a controller that answers at the satellites' version.
+	// Controller adds what makes storage.linstor.controller_connection name a controller that answers at the satellites' version. a.Founder is set whether --founder named it or not.
 	Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
 }
 
@@ -54,18 +53,16 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 		return err
 	})
 
-	founder := cmp.Or(a.Founder, c.Topology.Nodes[0].Name)
-
-	storageEntries(p, c, s, founder, a.Wipe)
-	p.Step(enableStep(c, founder))
+	storageEntries(p, c, s, a.Founder, a.Wipe)
+	p.Step(enableStep(c, a.Founder))
 
 	for _, h := range plan.Hooks[ControllerHost](p) {
 		h.Controller(p, c, a)
 	}
 
 	p.Wait(controllerWait(c))
-	satelliteEntries(p, c, s, founder)
-	p.Step(incusPoolStep(c, founder, s))
+	satelliteEntries(p, c, s, a.Founder)
+	p.Step(incusPoolStep(c, a.Founder, s))
 
 	p.Post("every member's satellite is online", everySatelliteOnline)
 }

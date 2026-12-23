@@ -30,13 +30,15 @@ type Controller struct {
 	InstanceUnread string `json:"instance_unread,omitempty"` // why its instance couldn't be looked for, or one that may be it couldn't be read
 }
 
-// Member is a node's part in LINSTOR: its satellite as its IncusOS has it, and what the topology's section says of its storage.
+// Member is a node's part in LINSTOR: its satellite as its IncusOS has it, what the topology's section says of its storage, and where LINSTOR may have it.
 type Member struct {
-	Staged   string `json:"staged"` // the satellite its next start runs, "1.35.3", "" on a node without the application and on one that wasn't read
-	Pinned   bool   `json:"pinned"`
-	Enabled  bool   `json:"enabled"`  // the IncusOS service is switched on, which doesn't say that the satellite runs
-	Diskless bool   `json:"diskless"` // the topology's section lists the node as diskless, whatever storage pools its satellite has
-	Unread   string `json:"unread,omitempty"`
+	Staged          string   `json:"staged"` // the satellite its next start runs, "1.35.3", "" on a node without the application and on one that wasn't read
+	Pinned          bool     `json:"pinned"`
+	Enabled         bool     `json:"enabled"`   // the IncusOS service is switched on, which doesn't say that the satellite runs
+	Diskless        bool     `json:"diskless"`  // the topology's section lists the node as diskless, whatever storage pools its satellite has
+	Addresses       []string `json:"addresses"` // the IP addresses of the host in the node's address, every one a name resolves to where Virga runs, in order. Empty when AddressesUnread is set
+	Unread          string   `json:"unread,omitempty"`
+	AddressesUnread string   `json:"addresses_unread,omitempty"` // why the name in its address didn't resolve
 }
 
 // Satellite is a node as LINSTOR lists it.
