@@ -29,9 +29,10 @@ check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (o
       exit 1
     fi
 
-[doc('format the Go code the way `just check` expects')]
-fmt: (onpath 'golangci-lint')
+[doc('format the Go and HCL code the way `just check` expects')]
+fmt: (onpath 'golangci-lint') (onpath 'tofu')
     golangci-lint fmt
+    tofu fmt -recursive examples
 
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [doc('run the Go tests')]
