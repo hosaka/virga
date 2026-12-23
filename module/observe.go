@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -180,6 +181,17 @@ func answered(err error) bool {
 	_, ok := errors.AsType[unanswered](err)
 
 	return !ok
+}
+
+// WhyUnread is why a read within RequestTimeout failed, on one line, naming the read and that limit when ctx's deadline passed.
+func WhyUnread(ctx context.Context, read string, err error) string {
+	text := strings.ReplaceAll(err.Error(), "\n", ", ")
+
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Sprintf("%s took over %s: %s", read, RequestTimeout, text)
+	}
+
+	return text
 }
 
 // Unresolved is the name whose failed lookup err is from. ok is false for any other error.
