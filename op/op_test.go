@@ -347,6 +347,49 @@ func TestOwnerOf(t *testing.T) {
 	}
 }
 
+// opener is a module whose part in an operation has a hook that the modules named answerers answer.
+type opener struct {
+	plain
+	answerers []string
+}
+
+func (o opener) TakesPartThrough(_ op.Definition, m module.Module) bool {
+	return slices.Contains(o.answerers, m.Name())
+}
+
+func TestTakingPartThroughAnother(t *testing.T) {
+	bootstrap := op.New(op.Spec[args]{
+		Name:      "bootstrap",
+		Plan:      planNothing[args],
+		TakesPart: func(m module.Module) bool { return m.Name() == "storage" },
+	})
+	modules := []module.Module{
+		plain{name: "controller"},
+		opener{plain: plain{name: "storage"}, answerers: []string{"controller", "proxy"}},
+		plain{name: "idle"},
+		opener{plain: plain{name: "proxy"}, answerers: []string{"certificates", "storage"}},
+		opener{plain: plain{name: "aside"}, answerers: []string{"idle"}},
+		plain{name: "certificates"},
+	}
+
+	for _, tc := range []struct {
+		d    op.Definition
+		want []string
+	}{
+		{bootstrap, []string{"controller", "storage", "proxy", "certificates"}},
+		{test, nil},
+	} {
+		var names []string
+		for _, m := range op.TakingPart(modules, tc.d) {
+			names = append(names, m.Name())
+		}
+
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("TakingPart(%s) = %q, want %q", tc.d.Name(), names, tc.want)
+		}
+	}
+}
+
 // power is a module that powers its cluster off and on.
 type power struct {
 	plain
