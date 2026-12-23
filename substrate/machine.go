@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -347,6 +349,31 @@ func (m *Machine) consoleLog() (string, error) {
 	}
 
 	return string(data), nil
+}
+
+// controlSequence is a terminal's CSI or OSC sequence, or a shorter escape sequence such as a charset selection.
+var controlSequence = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[0-~])`)
+
+// ReadableLines are the lines of a console log that have text, without control sequences, control characters and trailing whitespace.
+func ReadableLines(console string) []string {
+	var lines []string
+
+	for line := range strings.Lines(console) {
+		line = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) && r != '\t' {
+				return -1
+			}
+
+			return r
+		}, controlSequence.ReplaceAllString(line, ""))
+
+		line = strings.TrimRightFunc(line, unicode.IsSpace)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+
+	return lines
 }
 
 // AgentReady tells whether the machine's agent answers, which it does once it reports a process count.
