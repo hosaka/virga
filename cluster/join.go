@@ -90,7 +90,7 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 // joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers.
 func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string) {
-	if c.Nodes[a.Node].Presented != "" {
+	if c.Nodes[a.Node].OwnCertificate != "" {
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
 
@@ -113,9 +113,9 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 }
 
-// presents says which certificate node presented when it was read unverified, n what the model has of it.
+// presents says which certificate of its own node is held to, n what the model has of it.
 func presents(node string, n model.Node) string {
-	fingerprint, err := incustls.CertFingerprintStr(n.Presented)
+	fingerprint, err := incustls.CertFingerprintStr(n.OwnCertificate)
 	if err != nil {
 		fingerprint = fmt.Sprintf("that can't be read, %v", err)
 	}

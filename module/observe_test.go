@@ -546,7 +546,7 @@ func TestObserveARealNodeThatIsNoMember(t *testing.T) {
 
 	presented := map[string]string{}
 	for name, node := range c.Nodes {
-		presented[name] = node.Presented
+		presented[name] = node.OwnCertificate
 	}
 
 	if presented["node-3"] != joining.Certificate() || presented["node-1"]+presented["node-2"]+presented["node-4"] != "" {
@@ -565,15 +565,15 @@ func TestObserveARealNodeThatIsNoMember(t *testing.T) {
 	joining.Present(impostor)
 
 	c = observe(t)
-	if c.Nodes["node-3"].Presented != presented["node-3"] || reached(t, target, c)["node-3"] || len(joining.Requests()) != seen {
-		t.Fatalf("once pinned, node-3 with another certificate is held to\n%s\nand saw %q, want the pinned one and no request", c.Nodes["node-3"].Presented, joining.Requests()[seen:])
+	if c.Nodes["node-3"].OwnCertificate != presented["node-3"] || reached(t, target, c)["node-3"] || len(joining.Requests()) != seen {
+		t.Fatalf("once pinned, node-3 with another certificate is held to\n%s\nand saw %q, want the pinned one and no request", c.Nodes["node-3"].OwnCertificate, joining.Requests()[seen:])
 	}
 
 	target.Pins = map[string]string{}
 
 	c = observe(t)
-	if c.Nodes["node-3"].Presented != "" || len(joining.Requests()) != seen {
-		t.Fatalf("a plan that pinned nothing has node-3 presenting\n%s\nand it saw %q, want it not read", c.Nodes["node-3"].Presented, joining.Requests()[seen:])
+	if c.Nodes["node-3"].OwnCertificate != "" || len(joining.Requests()) != seen {
+		t.Fatalf("a plan that pinned nothing has node-3 presenting\n%s\nand it saw %q, want it not read", c.Nodes["node-3"].OwnCertificate, joining.Requests()[seen:])
 	}
 
 	env := envTarget(t, []*fake.Node{members[0], impostor, joining})

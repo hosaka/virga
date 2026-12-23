@@ -115,26 +115,26 @@ func (t *Target) Rehome(ctx context.Context, certificate string) error {
 	return nil
 }
 
-// Pin holds each node of c that is no member to the certificate c has of it from now on. No other node's is read unverified after it.
+// Pin holds each node of c with an own certificate to that one from now on. No other node's is read unverified after it.
 func (t *Target) Pin(c *model.Cluster) {
 	t.Pins = map[string]string{}
 
 	for name, node := range c.Nodes {
-		if node.Presented != "" {
-			t.Pins[name] = node.Presented
+		if node.OwnCertificate != "" {
+			t.Pins[name] = node.OwnCertificate
 		}
 	}
 }
 
-// To is t for the requests to node's own address: held to the certificate c has of a node that is no member, else t itself.
+// To is t for the requests to node's own address: held to the certificate c has as node's own, else t itself.
 func (t *Target) To(c *model.Cluster, node string) *Target {
-	presented := c.Nodes[node].Presented
-	if presented == "" {
+	own := c.Nodes[node].OwnCertificate
+	if own == "" {
 		return t
 	}
 
 	to := *t
-	to.ServerCertificate = presented
+	to.ServerCertificate = own
 
 	return &to
 }

@@ -576,11 +576,11 @@ func TestOperateHoldsANodeToWhatThePlanSaw(t *testing.T) {
 
 	// The step asks node-4 for its /1.0, held to what the newest model has.
 	ask := intent(func(p *plan.Plan, c *model.Cluster) {
-		planned = append(planned, c.Nodes["node-4"].Presented)
+		planned = append(planned, c.Nodes["node-4"].OwnCertificate)
 
 		p.Wait(plan.Wait{Name: "observes again", Check: holds, Deadline: time.Minute})
 		p.Step(plan.Step{Name: "ask", Do: func(ctx context.Context, a *plan.Action) error {
-			held = append(held, a.Target.Earlier.Nodes["node-4"].Presented)
+			held = append(held, a.Target.Earlier.Nodes["node-4"].OwnCertificate)
 
 			_, err := a.Target.To(a.Target.Earlier, "node-4").Incus(ctx, joining.URL())
 

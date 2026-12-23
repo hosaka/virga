@@ -31,7 +31,7 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 		return nil, err
 	}
 
-	t.observePresented(ctx, c)
+	t.holdOutsiders(ctx, c)
 
 	var kept map[string]json.RawMessage
 
@@ -266,22 +266,22 @@ func (t *Target) setCluster(c *model.Cluster, candidate string, server *api.Serv
 	}
 }
 
-// observePresented gives each node of c that is no member of its real cluster the certificate it is held to: its pin, or without Pins the one it presents. A node without either is expected to present the cluster's.
-func (t *Target) observePresented(ctx context.Context, c *model.Cluster) {
+// holdOutsiders holds each node of c that is no member of its formed real cluster to a certificate of its own: its pin, or without Pins the one it presents now. A node without either is held to the cluster's.
+func (t *Target) holdOutsiders(ctx context.Context, c *model.Cluster) {
 	if t.Insecure || c.Server == nil {
 		return
 	}
 
 	names := outsiders(c)
 
-	presented := t.Pins
-	if presented == nil {
-		presented = t.readPresented(ctx, c, names)
+	certificates := t.Pins
+	if certificates == nil {
+		certificates = t.readPresented(ctx, c, names)
 	}
 
 	for _, name := range names {
 		node := c.Nodes[name]
-		node.Presented = presented[name]
+		node.OwnCertificate = certificates[name]
 		c.Nodes[name] = node
 	}
 }

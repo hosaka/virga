@@ -614,9 +614,9 @@ func TestObserveHoldsANodeToWhatItPresented(t *testing.T) {
 
 	c := model.New()
 	c.Nodes["node-1"] = model.Node{Address: member.Addr()}
-	c.Nodes["node-2"] = model.Node{Address: joining.Addr(), Presented: joining.Certificate()}
-	c.Nodes["node-3"] = model.Node{Address: swapped.Addr(), Presented: joining.Certificate()}
-	c.Nodes["node-4"] = model.Node{Address: down.Addr(), Presented: listener.Certificate()}
+	c.Nodes["node-2"] = model.Node{Address: joining.Addr(), OwnCertificate: joining.Certificate()}
+	c.Nodes["node-3"] = model.Node{Address: swapped.Addr(), OwnCertificate: joining.Certificate()}
+	c.Nodes["node-4"] = model.Node{Address: down.Addr(), OwnCertificate: listener.Certificate()}
 
 	routes := map[string]incusos.Route{}
 	for name, n := range observe(t, target, c).Nodes {

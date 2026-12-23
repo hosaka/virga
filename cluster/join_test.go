@@ -302,10 +302,10 @@ func TestJoinSendsAModulesMemberConfig(t *testing.T) {
 	}
 }
 
-// presenting is c with node having presented certificate.
-func presenting(c *model.Cluster, node, certificate string) *model.Cluster {
+// withOwn is c with node held to certificate as its own.
+func withOwn(c *model.Cluster, node, certificate string) *model.Cluster {
 	n := c.Nodes[node]
-	n.Presented = certificate
+	n.OwnCertificate = certificate
 	c.Nodes[node] = n
 
 	return c
@@ -319,7 +319,7 @@ func TestJoinNotesTheFingerprint(t *testing.T) {
 		t.Fatalf("CertFingerprintStr: %v", err)
 	}
 
-	c := presenting(formed(realNodes(3), "node-1", "node-2"), "node-3", certificate)
+	c := withOwn(formed(realNodes(3), "node-1", "node-2"), "node-3", certificate)
 	want := []string{"node-3 at node-3:8443 presents the certificate " + fingerprint + ", which nothing has verified"}
 
 	requireNames(t, "a join's notes", joinPlan(c, cluster.JoinArgs{Node: "node-3"}).Notes(), want)
@@ -341,7 +341,7 @@ func TestJoinPinsWhatThePlanSaw(t *testing.T) {
 		joining.Handle("/os/1.0", map[string]any{})
 		joining.HandleFunc("/os/1.0/system/storage/:create-volume", func(*http.Request) (int, any) { return http.StatusOK, nil })
 
-		c := presenting(at(at(formed(realNodes(3), "node-1"), "node-1", member), "node-3", joining), "node-3", joining.Certificate())
+		c := withOwn(at(at(formed(realNodes(3), "node-1"), "node-1", member), "node-3", joining), "node-3", joining.Certificate())
 		p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
 
 		if swapped {
