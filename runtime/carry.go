@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -102,12 +101,7 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (er
 		return c.ended(ctx, r, nil, err)
 	}
 
-	defer func() {
-		removed := os.RemoveAll(dir)
-		if removed != nil {
-			err = errors.Join(err, fmt.Errorf("%s holds the client key of %s and is left behind: %w", dir, r.target.Name, removed))
-		}
-	}()
+	defer func() { err = errors.Join(err, removeClientConfig(dir, r.target)) }()
 
 	stderr, err := c.run(ctx, r, q, dir)
 

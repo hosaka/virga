@@ -14,6 +14,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -38,6 +39,22 @@ func ForEnv(e *env.Env) *module.Target {
 		ID:                "env:" + e.Name + ":" + e.ID,
 		Keeper:            e.Keeper(),
 	}
+}
+
+// FactsOf are what the machines of an environment have, without the cluster's address, which each staging finds.
+func FactsOf(e *env.Env) seam.Facts {
+	facts := seam.Facts{Name: e.Name, Domain: e.Topology.Domain, Subnet: e.Subnet, Gateway: e.Gateway(), Release: e.Release}
+
+	for _, n := range e.Topology.Nodes {
+		drives := map[string]string{}
+		for _, d := range n.Drives {
+			drives[d.Name] = topology.VirtualDriveID(d)
+		}
+
+		facts.Nodes = append(facts.Nodes, seam.Node{Name: n.Name, Address: e.NodeAddress(n.Name).Addr(), MAC: e.MAC(n.Name), Drives: drives})
+	}
+
+	return facts
 }
 
 // ForTopology is the target of the real cluster name before the Incus client has a remote for it, its nodes at t's addresses with their servers unverified. It has the client's own certificate, connects to nothing and keeps in FileKeeper's files under module.RemoteID.

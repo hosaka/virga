@@ -1,0 +1,300 @@
+package runtime_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
+	"hosaka.cc/virga/topology"
+)
+
+// adapterIn writes a repository with files and an adapter in virga/, and is the adapter's directory. It isn't a git checkout.
+func adapterIn(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	repo := t.TempDir()
+	write(t, filepath.Join(repo, "virga", "go.mod"), "module example.test/virga\n")
+
+	for name, content := range files {
+		write(t, filepath.Join(repo, name), content)
+	}
+
+	return filepath.Join(repo, "virga")
+}
+
+// checkout is adapterIn a git checkout, with the developer's git configuration out of the way.
+func checkout(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+
+	dir := adapterIn(t, files)
+
+	// Under git rebase --exec GIT_DIR names the developer's own repository.
+	git := exec.CommandContext(t.Context(), "git", "init", "--quiet", filepath.Dir(dir))
+	git.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+
+	out, err := git.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+
+	return dir
+}
+
+// infra is the manifest of a root infra with a placement file and an environment file that has the cluster's name and address.
+func infra() *seam.Manifest {
+	return &seam.Manifest{Root: "infra", Placement: "placement.auto.tfvars", Environment: []seam.File{{Path: "environment.auto.tfvars", Write: nameAndAddress}}}
+}
+
+func nameAndAddress(f seam.Facts) ([]byte, error) {
+	return []byte(f.Name + " at " + f.Address), nil
+}
+
+// infraFiles are the files of a repository that infra fits.
+func infraFiles() map[string]string {
+	return map[string]string{
+		"infra/main.tf":                 "main",
+		"infra/placement.auto.tfvars":   "app = \"node-1\"\n",
+		"infra/environment.auto.tfvars": "production",
+		"README.md":                     "read me",
+	}
+}
+
+// doIn carries out an operation whose one step is do in a run of o.
+func doIn(t *testing.T, o runtime.Options, do func(ctx context.Context, a *plan.Action) error) (*runtime.Run, *bytes.Buffer, error) {
+	t.Helper()
+
+	o.Modules = []module.Module{worldModule{w: newWorld()}}
+	r, out := start(t, o)
+
+	return r, out, r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "s", Do: do})
+	})})
+}
+
+func TestFactsOf(t *testing.T) {
+	e := &env.Env{Name: "lab", ID: "1a2b3c4d", Release: "202612151427", Topology: topology.Reference(), Subnet: netip.MustParsePrefix("10.171.4.0/24")}
+	facts := runtime.FactsOf(e)
+
+	if facts.Name != "lab" || facts.Domain != "virga.test" || facts.Subnet != e.Subnet || facts.Gateway != e.Gateway() || facts.Release != e.Release || facts.Address != "" {
+		t.Fatalf("FactsOf() = %+v, want the environment's name, domain, subnet, gateway and release and no address", facts)
+	}
+
+	if len(facts.Nodes) != len(e.Topology.Nodes) {
+		t.Fatalf("FactsOf() has the nodes %+v, want the topology's", facts.Nodes)
+	}
+
+	for i, n := range facts.Nodes {
+		name := e.Topology.Nodes[i].Name
+		if n.Name != name || n.Address != e.NodeAddress(name).Addr() || n.MAC != e.MAC(name) || len(n.Drives) != 1 ||
+			n.Drives["data"] != "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data" {
+			t.Fatalf("FactsOf() has the node %+v, want %s with its address, MAC and drive", n, name)
+		}
+	}
+}
+
+func TestStagedGivesOneInputPerFile(t *testing.T) {
+	if runtime.Staged(nil, "") != nil {
+		t.Fatal("Staged(nil) isn't nil")
+	}
+
+	dir := checkout(t, infraFiles())
+	repo := filepath.Dir(dir)
+
+	inputs, roots, err := runtime.Staged(infra(), dir)()
+	if err != nil {
+		t.Fatalf("Staged: %v", err)
+	}
+
+	entries, err := seam.List(t.Context(), repo)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	var want []layer.Input
+
+	for _, e := range entries {
+		sum, err := seam.Sum(repo, e)
+		if err != nil {
+			t.Fatalf("Sum(%s): %v", e.Path, err)
+		}
+
+		if e.Path != "infra/environment.auto.tfvars" && e.Path != "virga/go.mod" {
+			want = append(want, layer.Input{Name: "file " + e.Path, Hash: sum})
+		}
+	}
+
+	if len(want) != 3 || !slices.Equal(inputs, want) || !slices.Equal(roots, infra().Packages()) {
+		t.Fatalf("Staged() = %+v and the roots %q, want %+v and the manifest's packages", inputs, roots, want)
+	}
+}
+
+func TestWorkspaceStages(t *testing.T) {
+	target, tmp := served(t)
+	dir := checkout(t, infraFiles())
+	o := runtime.Options{Target: target, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}}
+
+	_, _, err := doIn(t, o, func(ctx context.Context, a *plan.Action) error {
+		first, err := a.Workspace(ctx)
+		if err != nil {
+			return err
+		}
+
+		base := filepath.Dir(first.Dir)
+		if filepath.Base(first.Dir) != "copy" || filepath.Base(base) != "workspace" || first.Root != filepath.Join(first.Dir, "infra") || first.Scratch != filepath.Join(base, "scratch") {
+			t.Errorf("the workspace is %+v, want copy and scratch in the run's workspace, and the root infra in the copy", first)
+		}
+
+		info, err := os.Stat(first.Scratch)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the scratch is %v, %v, want mode 0700", info, err)
+		}
+
+		address := "https://" + target.Addresses["node-1"]
+
+		environment, err := os.ReadFile(filepath.Join(first.Root, "environment.auto.tfvars"))
+		if err != nil || first.Facts.Address != address || string(environment) != "lab at "+address {
+			t.Errorf("the environment file is %q, %v, with the facts %+v, want lab at %s", environment, err, first.Facts, address)
+		}
+
+		i := slices.IndexFunc(first.Env, func(kv string) bool { return strings.HasPrefix(kv, "INCUS_CONF="+tmp) })
+		if i < 0 || loadClientConfig(t, strings.TrimPrefix(first.Env[i], "INCUS_CONF=")).DefaultRemote != "lab" {
+			t.Errorf("the environment is %q, want INCUS_CONF to name a configuration of lab in %s", first.Env, tmp)
+		}
+
+		write(t, filepath.Join(first.Scratch, "state"), "kept")
+		write(t, filepath.Join(first.Dir, "left"), "gone")
+
+		err = first.Close()
+		if err != nil {
+			return err
+		}
+
+		left, err := os.ReadDir(tmp)
+		if err != nil || len(left) != 0 {
+			t.Errorf("%s has %v, %v after Close, want the client configuration gone", tmp, left, err)
+		}
+
+		second, err := a.Workspace(ctx)
+		if err != nil {
+			return err
+		}
+
+		if exists(filepath.Join(second.Scratch, "state"))(nil) != nil || exists(filepath.Join(second.Dir, "left"))(nil) == nil {
+			t.Errorf("a second staging lost the scratch's file or kept the copy's")
+		}
+
+		return second.Close()
+	})
+	if err != nil {
+		t.Fatalf("Operate() = %v", err)
+	}
+}
+
+func TestWorkspaceHoldsInterrupts(t *testing.T) {
+	target, tmp := served(t)
+	o := runtime.Options{Target: target, Dir: checkout(t, infraFiles()), Seam: infra(), Facts: &seam.Facts{Name: "lab"}}
+	o.Modules = []module.Module{worldModule{w: newWorld()}}
+
+	r, _ := start(t, o)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	_ = r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "s", Do: func(ctx context.Context, a *plan.Action) error {
+			w, err := a.Workspace(ctx)
+			if err != nil {
+				t.Errorf("Workspace: %v", err)
+
+				return err
+			}
+
+			cancel()
+			until(t, "the run holds interrupts", func() bool { return strings.Contains(runLog(t, r), "interrupts are held") })
+
+			return w.Close()
+		}})
+	})})
+
+	left, err := os.ReadDir(tmp)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("%s has %v, %v, want the client configuration gone", tmp, left, err)
+	}
+}
+
+func TestWorkspaceRefuses(t *testing.T) {
+	for want, o := range map[string]runtime.Options{
+		"this setup has no seam manifest":                                        {Target: lab(), Facts: &seam.Facts{}},
+		"the workspace is staged for an environment, and home is a real cluster": {Target: &module.Target{Name: "home"}, Seam: infra()},
+	} {
+		r, _ := start(t, o)
+
+		_, err := r.Workspace(t.Context())
+		if err == nil || err.Error() != want || !plan.IsFinal(err) {
+			t.Errorf("Workspace() = %v, want the final error %q", err, want)
+		}
+	}
+}
+
+func TestWorkspaceAppliesTheRunsPlacement(t *testing.T) {
+	target, _ := served(t)
+	o := runtime.Options{Target: target, Dir: checkout(t, infraFiles()), Seam: infra(), Facts: &seam.Facts{Name: "lab"}}
+
+	r, _ := start(t, o)
+	r.SetPlacement([]seam.Edit{{Name: "app", Member: "node-3"}})
+
+	w, err := r.Workspace(t.Context())
+	if err != nil {
+		t.Fatalf("Workspace: %v", err)
+	}
+
+	t.Cleanup(func() { _ = w.Close() })
+
+	placement, err := os.ReadFile(filepath.Join(w.Root, "placement.auto.tfvars"))
+	if err != nil || string(placement) != "app = \"node-3\"\n" {
+		t.Fatalf("the copy's placement file is %q, %v, want app on node-3", placement, err)
+	}
+}
+
+func TestKept(t *testing.T) {
+	target := lab()
+	target.ID, target.Keeper = "env:lab:1", runtime.FileKeeper(t.TempDir())
+
+	var before, after json.RawMessage
+
+	_, _, err := doIn(t, runtime.Options{Target: target}, func(ctx context.Context, a *plan.Action) error {
+		var err error
+
+		before, err = a.Kept(ctx, "m")
+		if err != nil {
+			return err
+		}
+
+		err = a.Keep("m", struct{ N int }{1})
+		if err != nil {
+			return err
+		}
+
+		after, err = a.Kept(ctx, "m")
+
+		return err
+	})
+	if err != nil || before != nil || string(after) != `{"N":1}` {
+		t.Fatalf("Operate() = %v with m keeping %s, then %s, want nothing and then the document Keep saved", err, before, after)
+	}
+}

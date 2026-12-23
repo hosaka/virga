@@ -11,6 +11,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/seam"
 )
 
 // SetInterval sets the wait's interval for the rest of the test.
@@ -36,6 +37,11 @@ func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration
 // GatesHold holds when every gate of intent's plan on the model holds.
 func GatesHold(modules []module.Module, intent op.Intent) model.Check {
 	return gatesHold(modules, intent)
+}
+
+// Workspace stages the repository as a step's Workspace does.
+func (r *Run) Workspace(ctx context.Context) (*seam.Workspace, error) {
+	return r.workspace(ctx)
 }
 
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.

@@ -26,29 +26,47 @@ const imagesRemote = "images"
 
 // ClientConfig writes an Incus client configuration whose default remote is t's cluster under t's name, beside the public image server images, in a new directory only this user can read. The remote of a target without entries lists every member online. The caller removes dir.
 func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
-	remote = t.Name
-
-	why := reservedRemote(remote)
-	if why != "" {
-		return "", "", refused(fmt.Sprintf("%s, so no configuration can name %s's cluster by it", why, remote))
-	}
-
-	addrs, server, err := endpoint(ctx, t, c)
+	dir, _, err = clientConfig(ctx, t, c)
 	if err != nil {
 		return "", "", err
 	}
 
+	return dir, t.Name, nil
+}
+
+// clientConfig is ClientConfig's directory and the addresses its remote of t's cluster has.
+func clientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir string, addrs []string, err error) {
+	why := reservedRemote(t.Name)
+	if why != "" {
+		return "", nil, refused(fmt.Sprintf("%s, so no configuration can name %s's cluster by it", why, t.Name))
+	}
+
+	addrs, server, err := endpoint(ctx, t, c)
+	if err != nil {
+		return "", nil, err
+	}
+
 	dir, err = os.MkdirTemp("", "virga-incus-")
 	if err != nil {
-		return "", "", fmt.Errorf("the client configuration of %s: %w", t.Name, err)
+		return "", nil, fmt.Errorf("the client configuration of %s: %w", t.Name, err)
 	}
 
-	err = writeClientConfig(dir, t, remote, addrs, server)
+	err = writeClientConfig(dir, t, t.Name, addrs, server)
 	if err != nil {
-		return "", "", errors.Join(fmt.Errorf("the client configuration of %s: %w", t.Name, err), os.RemoveAll(dir))
+		return "", nil, errors.Join(fmt.Errorf("the client configuration of %s: %w", t.Name, err), os.RemoveAll(dir))
 	}
 
-	return dir, remote, nil
+	return dir, addrs, nil
+}
+
+// removeClientConfig removes the client configuration in dir, which reaches t's cluster.
+func removeClientConfig(dir string, t *module.Target) error {
+	err := os.RemoveAll(dir)
+	if err != nil {
+		return fmt.Errorf("%s holds the client key of %s and is left behind: %w", dir, t.Name, err)
+	}
+
+	return nil
 }
 
 // reservedRemote is why no cluster can have the remote name in a client configuration, "" when one can.

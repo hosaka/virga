@@ -425,7 +425,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	// After the restore, since the target holds the environment's topology.
-	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
+	r.setEnv(e)
 
 	for _, m := range rt.build {
 		err = r.build(ctx, e, w.Layers, m, version)
@@ -494,7 +494,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
+	r.setEnv(e)
 
 	return e, nil
 }
