@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/substrate"
@@ -58,6 +59,9 @@ type Options struct {
 
 	// Nodes are the nodes to install, every node of the topology when nil.
 	Nodes []string
+
+	// Modules are the run's modules, for their part in the seeds.
+	Modules []module.Module
 }
 
 // Status is one read of a node's IncusOS API.
@@ -107,7 +111,7 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 
 	for _, node := range o.nodes(e) {
 		g.Go(func() error {
-			return installNode(gctx, e, node, iso, mirror.URL(), log, o.Wrap)
+			return installNode(gctx, e, node, iso, mirror.URL(), log, o)
 		})
 	}
 
@@ -161,7 +165,7 @@ func importImage(ctx context.Context, e *env.Env, store *release.Store) (string,
 	return volume, e.Project.ImportISO(e.Settings.Pool, volume, f)
 }
 
-func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, log *logger, wrap func(http.RoundTripper) http.RoundTripper) error {
+func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, log *logger, o Options) error {
 	m := e.Machine(node)
 	seedVolume := "seed-" + node
 
@@ -180,7 +184,12 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 
 	log.step(node, 2, "attaching the install and seed images and starting")
 
-	err = attachMedia(e, m, node, iso, seedVolume, mirrorURL)
+	files, err := seeds(e, node, mirrorURL, o.Modules)
+	if err != nil {
+		return err
+	}
+
+	err = attachMedia(e, m, node, iso, seedVolume, files)
 	if err != nil {
 		return err
 	}
@@ -204,7 +213,7 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 
 	log.step(node, 6, "waiting until the node is ready")
 
-	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, wrap)
+	a, err := newNodeAPI(e.NodeAddress(node).Addr(), e.ClientCertificate, e.ClientKey, o.Wrap)
 	if err != nil {
 		return err
 	}
@@ -233,7 +242,8 @@ func installNode(ctx context.Context, e *env.Env, node, iso, mirrorURL string, l
 	return nil
 }
 
-func attachMedia(e *env.Env, m *substrate.Machine, node, iso, seedVolume, mirrorURL string) error {
+// seeds are the node's seed files, file name to YAML, with the modules' part in them.
+func seeds(e *env.Env, node, mirrorURL string, modules []module.Module) (map[string][]byte, error) {
 	files, err := seed.Files(seed.Node{
 		Name:              node,
 		Domain:            e.Topology.Domain,
@@ -243,15 +253,19 @@ func attachMedia(e *env.Env, m *substrate.Machine, node, iso, seedVolume, mirror
 		Gateway:           e.Gateway(),
 		ClientCertificate: string(e.ClientCertificate),
 		MirrorURL:         mirrorURL,
-		Applications:      []string{"incus"},
+		Applications:      append([]string{"incus"}, module.SeedsOf(modules, e.Topology, node).Applications...),
 	})
 	if err != nil {
-		return fmt.Errorf("%s: seeds: %w", node, err)
+		return nil, fmt.Errorf("%s: seeds: %w", node, err)
 	}
 
+	return files, nil
+}
+
+func attachMedia(e *env.Env, m *substrate.Machine, node, iso, seedVolume string, files map[string][]byte) error {
 	var img bytes.Buffer
 
-	err = seed.Image(&img, files)
+	err := seed.Image(&img, files)
 	if err != nil {
 		return fmt.Errorf("%s: seed image: %w", node, err)
 	}
