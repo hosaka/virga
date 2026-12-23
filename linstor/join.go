@@ -1,0 +1,58 @@
+package linstor
+
+import (
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
+)
+
+var (
+	_ cluster.Joiner           = Module{}
+	_ cluster.MemberConfigurer = Module{}
+)
+
+// BeforeJoin brings the node's satellite up as one the controller places volumes on, since Incus creates its pool on LINSTOR as the node joins.
+func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
+	s := sectionGate(p, c, "the linstor section, for "+a.Node)
+	if s == nil {
+		return
+	}
+
+	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
+
+	storageEntries(p, c, s, a.Node, a.Wipe)
+	p.Step(enableStep(c, a.Node))
+	satelliteEntries(p, c, s, a.Node)
+}
+
+// AfterJoin adds nothing, the cluster module waits for the member's pools.
+func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
+
+// MemberConfig is the source of the Incus pool on LINSTOR, the resource group Incus names after the pool. A diskless node has it too.
+func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
+	s, err := SettingsOf(c.Topology)
+	if s == nil || err != nil {
+		return nil
+	}
+
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: s.Pool}}
+}
+
+// matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
+func matchesControllerIfAny(node string) model.Check {
+	return func(c *model.Cluster) error {
+		s := From(c)
+		if s.Controller.Connection == "" {
+			return nil
+		}
+
+		_, err := staged(s, node)
+		if err != nil {
+			return withApplication(err)
+		}
+
+		return StagedMatchesController(node)(c)
+	}
+}

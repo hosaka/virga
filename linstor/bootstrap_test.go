@@ -2,6 +2,7 @@ package linstor_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -77,8 +78,15 @@ func founded(c *model.Cluster, ctl linstor.Controller) *model.Cluster {
 func bootstrapPlan(t *testing.T, c *model.Cluster, a cluster.BootstrapArgs, others ...module.Module) *plan.Plan {
 	t.Helper()
 
+	return planOf(t, c, cluster.Bootstrap.With(a), others...)
+}
+
+// planOf is the plan of intent, built from c by Virga's modules and others.
+func planOf(t *testing.T, c *model.Cluster, intent op.Intent, others ...module.Module) *plan.Plan {
+	t.Helper()
+
 	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}}, others...))
-	cluster.Bootstrap.With(a).Plan(p, c)
+	intent.Plan(p, c)
 
 	err := p.Validate()
 	if err != nil {
@@ -159,10 +167,11 @@ func TestBootstrapPlan(t *testing.T) {
 	for _, tc := range []struct {
 		section linstor.Settings
 		founder string // --founder
+		joiners []string
 		gates   []string
 		entries []string
 	}{
-		{remote, "", []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "drive node-1:linstor"}, []string{
+		{remote, "", []string{"node-2", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "drive node-1:linstor"}, []string{
 			"create pool linstor on node-1",
 			"create volume linstor/linstor on node-1",
 			"enable node-1's satellite",
@@ -172,7 +181,7 @@ func TestBootstrapPlan(t *testing.T) {
 			"create LINSTOR's storage pool on node-1",
 			"create the Incus pool remote",
 		}},
-		{withoutStorage("node-2"), "node-2", []string{"the linstor section", "every node runs incus-linstor", "one satellite version"}, []string{
+		{withoutStorage("node-2"), "node-2", []string{"node-1", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version"}, []string{
 			"enable node-2's satellite",
 			"the controller answers",
 			"register node-2 in LINSTOR",
@@ -184,21 +193,33 @@ func TestBootstrapPlan(t *testing.T) {
 		bare := bootstrapPlan(t, installed(t, nil), args)
 		p := bootstrapPlan(t, installed(t, tc.section), args)
 
-		requireNames(t, "gates", checkNames(p.Gates()), append(checkNames(bare.Gates()), tc.gates...))
-		requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{"every member's satellite is online"})
+		gates := append(checkNames(bare.Gates()), tc.gates...)
 
 		// The cluster module's pool is the last of its own entries before the first join's.
-		entries := entryNames(bare)
-		requireNames(t, "entries", entryNames(p), slices.Insert(entries, slices.Index(entries, "create pool data")+1, tc.entries...))
+		entries := insertAfter(entryNames(bare), "create pool data", tc.entries...)
+
+		for _, node := range tc.joiners {
+			gates = append(gates, joinGates(node)...)
+			entries = insertAfter(entries, fmt.Sprintf("clear %s's certificate", node), joinEntries(node)...)
+		}
+
+		requireNames(t, "gates", checkNames(p.Gates()), gates)
+		requireNames(t, "entries", entryNames(p), entries)
+		requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{"every member's satellite is online"})
 	}
 }
 
-func TestBootstrapWipesADriveOfTheFounder(t *testing.T) {
-	p := plan.New(nil)
-	linstor.Module{}.ClusterFormed(p, installed(t, remote), cluster.BootstrapArgs{Founder: "node-1", Wipe: []string{"node-1:linstor", "node-2:linstor"}})
+func TestWipesADriveOfTheNode(t *testing.T) {
+	wipe := []string{"node-1:linstor", "node-2:linstor"}
 
-	names := entryNames(p)
-	requireNames(t, "first entries", names[:min(2, len(names))], []string{"wipe node-1:linstor", "create pool linstor on node-1"})
+	founding, joining := plan.New(nil), plan.New(nil)
+	linstor.Module{}.ClusterFormed(founding, installed(t, remote), cluster.BootstrapArgs{Founder: "node-1", Wipe: wipe})
+	linstor.Module{}.BeforeJoin(joining, installed(t, remote), cluster.JoinArgs{Node: "node-2", Wipe: wipe})
+
+	for node, p := range map[string]*plan.Plan{"node-1": founding, "node-2": joining} {
+		names := entryNames(p)
+		requireNames(t, "first entries", names[:min(2, len(names))], []string{"wipe " + node + ":linstor", "create pool linstor on " + node})
+	}
 }
 
 func TestBootstrapWithoutTheSection(t *testing.T) {
@@ -232,7 +253,7 @@ func TestBootstrapGates(t *testing.T) {
 
 	wrong := installed(t, withoutStorage("node-9"))
 	p := bootstrapPlan(t, wrong, cluster.BootstrapArgs{})
-	requireNames(t, "gates of a wrong section", added(checkNames(p.Gates()), checkNames(bare.Gates())), []string{"the linstor section"})
+	requireNames(t, "gates of a wrong section", added(checkNames(p.Gates()), checkNames(bare.Gates())), []string{"the linstor section", "the linstor section, for node-2", "the linstor section, for node-3"})
 	requireNames(t, "entries of a wrong section", entryNames(p), entryNames(bare))
 	requireNames(t, "postconditions of a wrong section", checkNames(p.Posts()), checkNames(bare.Posts()))
 	requireContains(t, checkOf(t, p.Gates(), "the linstor section")(wrong), "module linstor", "node-9")
@@ -309,7 +330,7 @@ func TestTakesPartThrough(t *testing.T) {
 		want []string
 	}{
 		{cluster.Bootstrap, []string{"linstor", "host"}},
-		{cluster.Join, nil},
+		{cluster.Join, []string{"linstor"}},
 	} {
 		var names []string
 		for _, m := range op.TakingPart(modules, tc.d) {

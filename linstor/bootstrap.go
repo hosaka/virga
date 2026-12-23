@@ -42,7 +42,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 	p.Gate("every node runs "+application, func(c *model.Cluster) error {
 		err := everyNodeStaged(c)
 		if err != nil {
-			return fmt.Errorf("%w. A node without the application %s gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology", err, application)
+			return withApplication(err)
 		}
 
 		return nil
@@ -81,6 +81,11 @@ func sectionGate(p *plan.Plan, c *model.Cluster, name string) *Settings {
 	})
 
 	return s
+}
+
+// withApplication is err, that a node's staged satellite isn't known, with how a node gets the application.
+func withApplication(err error) error {
+	return fmt.Errorf("%w. A node without the application %s gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology", err, application)
 }
 
 // everyNodeStaged holds when every node has a satellite staged.
