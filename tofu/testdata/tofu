@@ -33,7 +33,7 @@ if [ "$1" = apply ]; then
     fi
 
     if [ -n "${FAKE_TOFU_ERRORED:-}" ]; then
-        printf '{"serial": 2}' >errored.tfstate
+        printf '%s' "$FAKE_TOFU_ERRORED" >errored.tfstate
     fi
 
     if [ -n "${FAKE_TOFU_HANG:-}" ]; then

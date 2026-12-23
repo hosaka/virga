@@ -40,6 +40,9 @@ const interruptGrace = 30 * time.Second
 // fromNoState ends the error of an apply that started from no state.
 const fromNoState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
 
+// unnamed ends the error of an apply that has lost the state of an earlier one.
+const unnamed = "the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
+
 // callersAccess are the variables that would point the provider at the caller's own cluster.
 var callersAccess = []string{"INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"}
 
@@ -176,11 +179,13 @@ func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
 
 	if kept.InFlight != "" {
 		state, err := leftState(kept.InFlight)
-		if err != nil || isState(state) {
-			return state, err
-		}
 
-		if len(state) > 0 {
+		switch {
+		case err != nil || isState(state):
+			return state, err
+		case len(state) > 0 && kept.State == "":
+			return nil, fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
+		case len(state) > 0:
 			a.Log(fmt.Sprintf("tofu apply: %s isn't a state, so the apply starts from what was kept before it", kept.InFlight))
 		}
 	}
@@ -202,7 +207,7 @@ func leftState(file string) ([]byte, error) {
 
 	_, err = os.Stat(filepath.Dir(file))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("an apply never kept its state and %s is gone, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore", file)
+		return nil, fmt.Errorf("an apply never kept its state and %s is gone, so %s", file, unnamed)
 	}
 
 	return nil, err
@@ -283,19 +288,24 @@ func keepState(a *plan.Action, file string, started []byte) error {
 	return a.Keep(moduleName, Kept{State: stored})
 }
 
-// keepWithoutState moves content, which tofu left in file and is no state, aside, and puts the state the apply started from back or keeps nothing without one.
+// keepWithoutState ends an apply whose tofu left content in file, which is no state.
 func keepWithoutState(a *plan.Action, file string, content, started []byte) error {
 	left := "tofu left the state file empty or gone"
 
 	if len(content) > 0 {
+		left = "tofu left a state file that isn't a state"
 		broken := file + ".broken"
 
 		err := os.Rename(file, broken)
-		if err != nil {
-			return fmt.Errorf("tofu left a state file that isn't a state: %w", err)
+
+		switch {
+		case err != nil && len(started) > 0:
+			return fmt.Errorf("%s and can't be moved aside, so the state the apply started from was not put back: %w", left, err)
+		case err != nil:
+			return fmt.Errorf("%s and can't be moved aside: %w", left, err)
 		}
 
-		left = "tofu left a state file that isn't a state, moved to " + broken
+		left += ", moved to " + broken
 	}
 
 	if len(started) > 0 {
@@ -320,21 +330,43 @@ func putBack(left, file string, started []byte) error {
 	return fmt.Errorf("%s, and the state the apply started from is back in %s", left, file)
 }
 
-// saveErrored moves the state tofu couldn't save out of the staged root, which the next staging empties, and is an error that names where it is. It is nil without one.
+// saveErrored moves the state tofu couldn't save out of the staged root, which the next staging empties. Its error names where that state is.
 func saveErrored(root, scratch string) error {
-	from, to := filepath.Join(root, erroredFile), filepath.Join(scratch, erroredFile)
+	from := filepath.Join(root, erroredFile)
 
 	_, err := os.Lstat(from)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 
-	err = errors.Join(err, os.Rename(from, to))
+	to, err := freePath(filepath.Join(scratch, erroredFile))
+	if err == nil {
+		err = os.Rename(from, to)
+	}
+
 	if err != nil {
 		return fmt.Errorf("the state tofu couldn't save can't be moved out of the staged root: %w", err)
 	}
 
 	return fmt.Errorf("The state tofu couldn't save is in %s", to)
+}
+
+// freePath is path, or path with the first number after it that gives a name no file has.
+func freePath(path string) (string, error) {
+	free := path
+
+	for i := 1; ; i++ {
+		_, err := os.Lstat(free)
+		if errors.Is(err, fs.ErrNotExist) {
+			return free, nil
+		}
+
+		if err != nil {
+			return "", err
+		}
+
+		free = fmt.Sprintf("%s.%d", path, i)
+	}
 }
 
 // pack is state as the module keeps it, gzip then base64.

@@ -470,6 +470,27 @@ func TestApplyAfterOneCutShort(t *testing.T) {
 	}
 }
 
+func TestApplyStopsWhenNoStateCanBeRead(t *testing.T) {
+	b := newBench(t)
+	file := filepath.Join(t.TempDir(), "terraform.tfstate")
+
+	err := errors.Join(os.WriteFile(file, []byte(cut), 0o600), b.keep("tofu", tofu.Kept{InFlight: file}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requireParts(t, b.apply(t.Context()), "an apply never kept its state and what "+file+" holds isn't a state, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore")
+
+	if len(b.calls()) != 0 || len(b.kept) != 1 {
+		t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept[1:])
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != cut {
+		t.Fatalf("%s holds %q, %v, want it as it was", file, data, err)
+	}
+}
+
 // overAllowance is a state of 100 KiB of random bytes, as text on one line, which the fake's log can hold.
 func overAllowance() string {
 	random := make([]byte, 100<<10)
@@ -628,17 +649,42 @@ func TestApplyNeverKeepsAFileThatIsNoState(t *testing.T) {
 	}
 }
 
+func TestApplyThatCannotMoveABrokenStateAside(t *testing.T) {
+	b := newBench(t)
+	b.requireApplied()
+
+	// No file can be renamed over a directory.
+	err := os.Mkdir(b.path()+".broken", 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.writes(cut)
+	requireParts(t, b.apply(t.Context()), "tofu left a state file that isn't a state", "the state the apply started from was not put back", b.path()+".broken")
+
+	kept, state := b.keptNow()
+	if state != written || kept.InFlight != b.path() {
+		t.Fatalf("the module keeps the state %q with %q in flight, want what the apply was marked with", state, kept.InFlight)
+	}
+}
+
 func TestApplySavesAnErroredState(t *testing.T) {
 	b := newBench(t)
-	t.Setenv("FAKE_TOFU_ERRORED", "1")
 	t.Setenv("FAKE_TOFU_FAIL", "apply")
 
-	errored := filepath.Join(b.scratch, "errored.tfstate")
-	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+errored)
+	first, second := filepath.Join(b.scratch, "errored.tfstate"), filepath.Join(b.scratch, "errored.tfstate.1")
 
-	data, err := os.ReadFile(errored)
-	if err != nil || string(data) != `{"serial": 2}` {
-		t.Fatalf("%s holds %q, %v, want the state tofu couldn't save", errored, data, err)
+	t.Setenv("FAKE_TOFU_ERRORED", earlier)
+	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+first)
+
+	t.Setenv("FAKE_TOFU_ERRORED", later)
+	requireParts(t, b.apply(t.Context()), "The state tofu couldn't save is in "+second)
+
+	for path, state := range map[string]string{first: earlier, second: later} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != state {
+			t.Fatalf("%s holds %q, %v, want %q", path, data, err, state)
+		}
 	}
 }
 
