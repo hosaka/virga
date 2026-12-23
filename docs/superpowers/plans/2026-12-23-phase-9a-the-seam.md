@@ -18,7 +18,7 @@ The second stage, linstor on `examples/cluster-linstor`, is `2026-12-23-phase-9b
 - Work on the branch `seam-on-cluster-basic`, from `main`, never on `main`.
 - The engine imports no module, `test/lint/engine-imports-no-module.sh`. `seam`, `layer`, `runtime` and `harness` are engine code, so none of them imports `tofu`.
 - **Nothing of this stage is run against a real cluster.** No command with `--cluster`. Name the remote in every incus command, `virga:` for test machines.
-- **The user's own repository is closed.** Nothing here reads `~/Code/selfhosted`, and nothing is designed for it.
+- **The user's own repository is closed.** Nothing here reads it, and nothing is designed for it.
 - **Virga never opens, copies, hashes or prints a file git ignores,** and never an environment file the manifest names. Every code path that touches the repository's files goes through `seam.List`.
 - **The examples stay out of `just system` and out of both workflows.** `just example <name>` and `just example all` run them.
 - Every dependency must be compatible with Apache 2.0. No GPL, AGPL or LGPL code. `hcl/v2` is MPL-2.0 and `go-cty` is MIT, and `test/lint/licenses.sh` passes both as it stands.
