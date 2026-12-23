@@ -181,11 +181,11 @@ touch "$DIR/done"
 		t.Fatalf("the command's environment is\n%s\nwant no INCUS_REMOTE in it", environ)
 	}
 
-	// A plain incus in the script reaches the cluster under test and nothing else.
+	// A plain incus in the script reaches the cluster under test.
 	client := loadClientConfig(t, filepath.Join(dir, "incus"))
-	if client.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(client.Remotes)), []string{"lab", "local"}) ||
+	if client.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(client.Remotes)), []string{"images", "lab", "local"}) ||
 		!slices.Equal(client.Remotes["lab"].Addrs, []string{"https://" + target.Addresses["node-1"]}) {
-		t.Fatalf("the command's configuration is %+v, want lab at its node alone as its default, beside the static local", client)
+		t.Fatalf("the command's configuration is %+v, want lab at its node alone as its default, beside images and the static local", client)
 	}
 
 	gone(t, dir, tmp)

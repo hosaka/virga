@@ -21,14 +21,16 @@ import (
 // globalDir is the empty directory of a client configuration that INCUS_GLOBAL_CONF names, so no system-wide remote is merged in.
 const globalDir = "global"
 
-// ClientConfig writes an Incus client configuration whose only remote, and its default, is t's cluster under t's name, in a new directory only this user can read. The remote of a target without entries lists every member online. The caller removes dir.
+// imagesRemote is the remote of the public image server in every client configuration, as in the Incus client's own first one.
+const imagesRemote = "images"
+
+// ClientConfig writes an Incus client configuration whose default remote is t's cluster under t's name, beside the public image server images, in a new directory only this user can read. The remote of a target without entries lists every member online. The caller removes dir.
 func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
 	remote = t.Name
 
-	// The Incus client puts its own in place of a remote of such a name.
-	_, static := cliconfig.StaticRemotes[remote]
-	if static {
-		return "", "", refused(fmt.Sprintf("the Incus client keeps the remote name %s for itself, so no configuration can name %s's cluster by it", remote, remote))
+	why := reservedRemote(remote)
+	if why != "" {
+		return "", "", refused(fmt.Sprintf("%s, so no configuration can name %s's cluster by it", why, remote))
 	}
 
 	addrs, server, err := endpoint(ctx, t, c)
@@ -47,6 +49,20 @@ func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir,
 	}
 
 	return dir, remote, nil
+}
+
+// reservedRemote is why no cluster can have the remote name in a client configuration, "" when one can.
+func reservedRemote(name string) string {
+	_, static := cliconfig.StaticRemotes[name]
+
+	switch {
+	case static:
+		return fmt.Sprintf("the Incus client keeps the remote name %s for itself", name)
+	case name == imagesRemote:
+		return fmt.Sprintf("the remote name %s is the public image server's", name)
+	default:
+		return ""
+	}
 }
 
 // ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
@@ -133,10 +149,14 @@ func serverCertificate(ctx context.Context, t *module.Target, url string) (strin
 	return server.Environment.Certificate, nil
 }
 
-// writeClientConfig writes the configuration of remote at addrs into dir, with t's client certificate and server pinned unless it's "".
+// writeClientConfig writes the configuration of remote at addrs, and of the public image server, into dir, with t's client certificate and server pinned unless it's "".
 func writeClientConfig(dir string, t *module.Target, remote string, addrs []string, server string) error {
 	conf := cliconfig.NewConfig(dir, false)
-	conf.Remotes = map[string]cliconfig.Remote{remote: {Addrs: addrs, Protocol: "incus", AuthType: api.AuthenticationMethodTLS}}
+	conf.Remotes = map[string]cliconfig.Remote{
+		remote:       {Addrs: addrs, Protocol: "incus", AuthType: api.AuthenticationMethodTLS},
+		imagesRemote: cliconfig.ImagesRemote,
+	}
+
 	conf.SetDefaultRemote(remote)
 
 	err := os.WriteFile(conf.ConfigPath("client.crt"), []byte(t.ClientCertificate), 0o600)

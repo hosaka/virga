@@ -139,6 +139,7 @@ func TestForTopologyRefuses(t *testing.T) {
 	}{
 		{"home", withCertificate, topology.Reference(), "a topology whose nodes have addresses"},
 		{"local", withCertificate, addressed(), "local"},
+		{"images", withCertificate, addressed(), "images"},
 		{"", withCertificate, addressed(), "can't name a cluster's remote"},
 		{"a:b", withCertificate, addressed(), "can't name a cluster's remote"},
 		{"a=b", withCertificate, addressed(), "can't name a cluster's remote"},

@@ -66,9 +66,9 @@ func TestClientConfigOfAnEnvironment(t *testing.T) {
 	// The server that answered first, then the other members online.
 	addrs := []string{node.URL(), "https://10.0.0.10:8443", "https://10.0.0.13:8443"}
 
-	if remote != "lab" || conf.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(conf.Remotes)), []string{"lab", "local"}) ||
+	if remote != "lab" || conf.DefaultRemote != "lab" || !slices.Equal(slices.Sorted(maps.Keys(conf.Remotes)), []string{"images", "lab", "local"}) ||
 		!slices.Equal(conf.Remotes["lab"].Addrs, addrs) {
-		t.Fatalf("ClientConfig gave the remote %s and the configuration %+v, want lab at %v as its default, beside the static local", remote, conf, addrs)
+		t.Fatalf("ClientConfig gave the remote %s and the configuration %+v, want lab at %v as its default, beside images and the static local", remote, conf, addrs)
 	}
 
 	server, err := os.ReadFile(filepath.Join(dir, "servercerts", "lab.crt"))
@@ -93,6 +93,24 @@ func TestClientConfigOfAnEnvironment(t *testing.T) {
 	fingerprint, _ := incustls.CertFingerprintStr(cert)
 	if err != nil || len(node.Requests()) == before || node.Peer() != fingerprint {
 		t.Fatalf("GetInstanceServer(lab) = %v, the node saw %v from %s, want it reached with the client certificate %s", err, node.Requests()[before:], node.Peer(), fingerprint)
+	}
+}
+
+func TestClientConfigListsTheImageServer(t *testing.T) {
+	target := &module.Target{Name: "home", Entries: []string{"https://10.0.0.1:8443"}}
+
+	dir, _, err := runtime.ClientConfig(t.Context(), target, model.New())
+	if err != nil {
+		t.Fatalf("ClientConfig: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	conf := loadClientConfig(t, dir)
+	images := conf.Remotes["images"]
+
+	if !slices.Equal(images.Addrs, []string{"https://images.linuxcontainers.org"}) || images.Protocol != "simplestreams" || !images.Public || conf.DefaultRemote != "home" {
+		t.Fatalf("the configuration has images %+v and the default remote %s, want the public image server and home", images, conf.DefaultRemote)
 	}
 }
 
@@ -216,10 +234,21 @@ func TestClientEnv(t *testing.T) {
 }
 
 func TestClientConfigRefusesALocalName(t *testing.T) {
-	target := &module.Target{Name: "local", Entries: []string{"https://10.0.0.1:8443"}}
+	refusesName(t, "local")
+}
+
+func TestAnEnvironmentNamedImagesIsRefused(t *testing.T) {
+	refusesName(t, "images")
+}
+
+// refusesName fails the test unless ClientConfig refuses a cluster of the name and writes nothing.
+func refusesName(t *testing.T, name string) {
+	t.Helper()
+
+	target := &module.Target{Name: name, Entries: []string{"https://10.0.0.1:8443"}}
 
 	dir, _, err := runtime.ClientConfig(t.Context(), target, model.New())
-	if !errors.Is(err, runtime.ErrRefused) || dir != "" || !strings.Contains(err.Error(), "local") {
-		t.Fatalf("ClientConfig of a cluster named local = %q, %v, want it refused", dir, err)
+	if !errors.Is(err, runtime.ErrRefused) || dir != "" || !strings.Contains(err.Error(), name) {
+		t.Fatalf("ClientConfig of a cluster named %s = %q, %v, want it refused", name, dir, err)
 	}
 }

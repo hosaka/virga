@@ -79,13 +79,13 @@ func ForTopology(conf *cliconfig.Config, name string, t *topology.Topology) (*mo
 	}, nil
 }
 
-// checkRemoteName refuses a name that the Incus client can't give a remote, or that FileKeeper can't make a directory of.
+// checkRemoteName refuses a name that no cluster can have as its remote, or that FileKeeper can't make a directory of.
 func checkRemoteName(name string) error {
-	_, static := cliconfig.StaticRemotes[name]
+	why := reservedRemote(name)
 
 	switch {
-	case static:
-		return refused(fmt.Sprintf("the Incus client keeps the remote name %s for itself. Give the cluster another name", name))
+	case why != "":
+		return refused(why + ". Give the cluster another name")
 	case name == "" || strings.ContainsAny(name, ":=/"):
 		return refused(fmt.Sprintf(`%q can't name a cluster's remote, which has a name without ":", "=" or "/"`, name))
 	}
