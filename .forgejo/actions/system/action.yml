@@ -61,6 +61,7 @@ runs:
       if: success() && steps.taken.outputs.skip != 'true'
       shell: bash
       env:
+        VIRGA_CI_PASSED: "1"
         VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
         VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
       run: go run ./test/ci passed
