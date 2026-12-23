@@ -43,9 +43,9 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks are none.
+// Checks are linstor.synced and linstor.agrees.
 func (Module) Checks() []model.NamedCheck {
-	return nil
+	return []model.NamedCheck{{Name: "linstor.synced", Check: Synced}, {Name: "linstor.agrees", Check: Agrees}}
 }
 
 // Seeds is the satellite's application on every node, the diskless ones included, when the topology has the module's section.
