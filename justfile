@@ -15,7 +15,7 @@ init: (onpath 'prek')
     prek install
 
 [doc('static analysis (formatting, linters and the style checks)')]
-check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck')
+check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck') (onpath 'tofu')
     #!/usr/bin/env bash
     set -euo pipefail
     failed=()
@@ -37,6 +37,7 @@ fmt: (onpath 'golangci-lint')
 [doc('run the Go tests')]
 test *args: (onpath 'go')
     go test -v {{ args }} ./...
+    for m in examples/*/virga; do [ -d "$m" ] || continue; (cd "$m" && go test {{ args }} ./...) || exit; done
 
 # Static, since the probe packs the test binary into its image.
 [arg('args', help='Passed to go test, e.g. -run TestName')]
