@@ -66,7 +66,7 @@ func post(ctx context.Context, a *plan.Action, c *model.Cluster, node, path stri
 
 // clientOf is a client for node's IncusOS API by the routes c gives it, held to the certificate the newest model has of a node that is no member.
 func clientOf(a *plan.Action, c *model.Cluster, node string) (*Client, error) {
-	client, err := NewClient(a.To(c, node), endpoint(a.Target, c, node))
+	client, err := NodeClient(a.To(c, node), c, node)
 	if err != nil {
 		return nil, plan.Final(err)
 	}

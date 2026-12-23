@@ -69,7 +69,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	clients := map[string]*Client{}
 
 	for name := range c.Nodes {
-		clients[name], err = NewClient(t.To(c, name), endpoint(t, c, name))
+		clients[name], err = NodeClient(t.To(c, name), c, name)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +299,7 @@ func fallbackListener(s *State, n Node) string {
 
 // Diagnose says whether the node answers on its IncusOS API and by which route, and when it does the tail of its incus-osd and incus journals.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
-	client, err := NewClient(t.To(c, node), endpoint(t, c, node))
+	client, err := NodeClient(t.To(c, node), c, node)
 	if err != nil {
 		return module.Diagnosis{Lines: []string{"doesn't answer on its IncusOS API: " + err.Error()}}
 	}
@@ -345,7 +345,7 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	}
 
 	host, _, err := net.SplitHostPort(e.Address)
-	port := fallbackPort(t, node)
+	port := fallbackPort(t, c, node)
 
 	if err == nil && port != "" {
 		e.Fallback = net.JoinHostPort(host, port)
@@ -354,22 +354,24 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	return e
 }
 
-// fallbackPort is the port of node's fallback listener: the one a virtual node's install fixed, or where an earlier observation found a real node's. "" when unknown.
-func fallbackPort(t *module.Target, node string) string {
+// fallbackPort is the port of node's fallback listener: the one a virtual node's install fixed, or for a real node the one t's earlier model has, else the one c has. "" when unknown.
+func fallbackPort(t *module.Target, c *model.Cluster, node string) string {
 	if t.Virtual {
 		return virtualFallbackPort
 	}
 
-	if t.Earlier == nil || !t.Earlier.HasPart(moduleName) {
-		return ""
+	for _, m := range []*model.Cluster{t.Earlier, c} {
+		if m == nil || !m.HasPart(moduleName) {
+			continue
+		}
+
+		_, port, err := net.SplitHostPort(From(m).Nodes[node].Fallback.Address)
+		if err == nil {
+			return port
+		}
 	}
 
-	_, port, err := net.SplitHostPort(From(t.Earlier).Nodes[node].Fallback.Address)
-	if err != nil {
-		return ""
-	}
-
-	return port
+	return ""
 }
 
 // observeNode reads the node within RequestTimeout, or records why it couldn't.
