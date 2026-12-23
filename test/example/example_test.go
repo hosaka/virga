@@ -1,0 +1,479 @@
+//go:build example
+
+// Package example runs the repositories under examples/ through the launcher, and needs what the system tests need, and tofu.
+package example
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
+)
+
+// ignoredName is a file every example's .gitignore ignores, and listedName one that none does.
+const (
+	ignoredName = "local.private.auto.tfvars"
+	listedName  = "listed-by-git.txt"
+)
+
+// packed is the start of whatever is gzip then base64, and the rest of it.
+var packed = regexp.MustCompile(`H4sI[A-Za-z0-9+/]+=*`)
+
+// exampleTest is what the steps of one example share, each working on what the ones before it left.
+type exampleTest struct {
+	name     string // the example's, its topology's and its environment's
+	checkout string // the Virga that the copy's virga/ is built with
+	launcher string // the path of the built cmd/virga
+	repo     string // the copy
+	state    string // $XDG_STATE_HOME of every command
+	builds   string // where the launcher builds the copy's virga/, "" until copy
+
+	ignored, listed trace        // of the file git ignores and of the one it lists
+	printed         bytes.Buffer // by every virga command
+}
+
+// trace is what would show that a file was read, each string by what to call it, since the marker itself is never printed.
+type trace map[string]string
+
+// place is something a run leaves behind, a file, a key of the environment's project or the launcher's output.
+type place struct {
+	name    string
+	content []byte
+}
+
+func TestExample(t *testing.T) {
+	// The scenario's environment is the topology's, and its layers are the copy's.
+	t.Setenv("VIRGA_ENV", "")
+	t.Setenv("VIRGA_REUSE_STALE", "")
+
+	state := filepath.Join(os.TempDir(), "virga-example", "state")
+	t.Setenv("XDG_STATE_HOME", state)
+
+	checkout, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range chosen(t, checkout) {
+		e := &exampleTest{name: name, checkout: checkout, state: state}
+
+		// A failed example leaves its machines running, so the next one isn't started beside them.
+		if !t.Run(name, e.run) {
+			t.FailNow()
+		}
+	}
+}
+
+// chosen are the examples VIRGA_EXAMPLE takes, one by its name or all of them.
+func chosen(t *testing.T, checkout string) []string {
+	t.Helper()
+
+	adapters, err := filepath.Glob(filepath.Join(checkout, "examples", "*", "virga"))
+	if err != nil || len(adapters) == 0 {
+		t.Fatalf("there is no example under %s: %v", checkout, err)
+	}
+
+	var names []string
+	for _, dir := range adapters {
+		names = append(names, filepath.Base(filepath.Dir(dir)))
+	}
+
+	want := os.Getenv("VIRGA_EXAMPLE")
+
+	switch {
+	case want == "all":
+		return names
+	case slices.Contains(names, want):
+		return []string{want}
+	default:
+		t.Fatalf("VIRGA_EXAMPLE=%q, want all or one of %s", want, strings.Join(names, ", "))
+
+		return nil
+	}
+}
+
+func (e *exampleTest) run(t *testing.T) {
+	_, taken := e.project(t)
+	if taken {
+		t.Fatalf("the environment %s exists, and this test makes and deletes its own. virga env delete %s makes way for it", e.name, e.name)
+	}
+
+	tmp := t.TempDir()
+	e.launcher, e.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, e.name)
+
+	t.Cleanup(func() {
+		if e.builds == "" {
+			return
+		}
+
+		err := os.RemoveAll(e.builds)
+		if err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+
+	steps := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"copy", e.copy},
+		{"no checkout", e.noCheckout},
+		{"marker", e.marker},
+		{"scenario", e.scenario},
+		{"nowhere", e.nowhere},
+		{"stale", e.stale},
+		{"delete", e.delete},
+	}
+
+	for _, s := range steps {
+		if !t.Run(s.name, s.run) {
+			t.Fatalf("%s failed. The environment is left as it is, if there is one: virga env shell %s looks into it, and virga env delete %s makes way for the next run", s.name, e.name, e.name)
+		}
+	}
+}
+
+// copy builds the launcher and copies the example out of the checkout, with its virga/ on that checkout.
+func (e *exampleTest) copy(t *testing.T) {
+	command(t, e.checkout, "go", "build", "-o", e.launcher, "./cmd/virga")
+
+	example := filepath.Join(e.checkout, "examples", e.name)
+
+	listed, err := seam.List(t.Context(), example)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without a file to write or to edit, staging is a copy of what git lists.
+	err = seam.Manifest{}.Stage(example, e.repo, listed, seam.Facts{}, nil)
+	if err != nil {
+		t.Fatalf("copying %s: %v", example, err)
+	}
+
+	dir := filepath.Join(e.repo, "virga")
+	command(t, dir, "go", "mod", "edit", "-replace", adapter.Own+"="+e.checkout)
+
+	binary, err := adapter.Build(t.Context(), dir, adapter.CacheDir(), t.Output())
+	if err != nil {
+		t.Fatalf("building the copy's virga/: %v", err)
+	}
+
+	e.builds = filepath.Dir(binary)
+}
+
+// noCheckout has the launcher refuse the copy while git knows nothing of it.
+func (e *exampleTest) noCheckout(t *testing.T) {
+	s, err := env.SettingsFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"env", "create", "--layer", "platform", "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	if s.Pool != "" {
+		args = append(args, "--pool", s.Pool)
+	}
+
+	code, _, stderr := e.virga(t, args...)
+	if code != 2 || !strings.Contains(stderr, "isn't in a git checkout") || !strings.Contains(stderr, "git init") {
+		t.Fatalf("env create outside a checkout = %d, %q, want 2 naming git init", code, stderr)
+	}
+
+	_, made := e.project(t)
+	if made {
+		t.Fatalf("a refused env create left the project %s", env.ProjectName(e.name))
+	}
+}
+
+// marker makes the copy a git checkout and puts two files in it, one git ignores and one it lists, each with a marker.
+func (e *exampleTest) marker(t *testing.T) {
+	command(t, e.repo, "git", "init", "--quiet")
+
+	e.ignored = e.write(t, ignoredName, "app_token = %q\n")
+	e.listed = e.write(t, listedName, "%s\n")
+
+	command(t, e.repo, "git", "check-ignore", "--quiet", ignoredName)
+}
+
+func (e *exampleTest) scenario(t *testing.T) {
+	code, stdout, _ := e.virga(t, "test")
+	if code != 0 || !strings.Contains(stdout, "--- PASS: ") {
+		t.Fatalf("virga test = %d, want 0 with a scenario passed", code)
+	}
+}
+
+// nowhere looks for the ignored file in everything the scenario left, once the same search has found the listed one.
+func (e *exampleTest) nowhere(t *testing.T) {
+	left := e.left(t)
+
+	for _, known := range []struct{ what, text, in string }{
+		{"the listed file's marker", e.listed["marker"], "/workspace/copy/" + listedName},
+		{"the listed file's hash", e.listed["hash in a key"], "user.virga.manifest.platform."},
+		{"the listed file's name", listedName, "user.virga.manifest.platform."},
+		{"tofu's summary", "Apply complete!", "/log"},
+		{"the unpacked state", `"terraform_version"`, "user.virga.kept.tofu"},
+		{"the unpacked state", `"terraform_version"`, "user.virga.manifest.platform."},
+		{"the scenario's result", "--- PASS: ", "virga's output"},
+	} {
+		if !slices.ContainsFunc(left, func(p place) bool { return strings.Contains(p.name, known.in) && p.has(known.text) }) {
+			t.Errorf("the search doesn't find %s in %s, so what it doesn't find proves nothing", known.what, known.in)
+		}
+	}
+
+	for _, p := range left {
+		for what, text := range e.ignored {
+			if p.has(text) {
+				t.Errorf("the ignored file's %s is in %s", what, p.name)
+			}
+		}
+	}
+
+	t.Logf("searched %d files, keys and outputs", len(left))
+}
+
+// stale edits a file of the root, which platform is built from, then a scenario, which nothing is.
+func (e *exampleTest) stale(t *testing.T) {
+	for _, s := range e.layers(t) {
+		if !s.Current {
+			t.Fatalf("%s is stale before any edit: %v", s.Layer, s.Changed)
+		}
+	}
+
+	appendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
+
+	edited := e.layers(t)
+	for _, s := range edited {
+		if s.Current != (s.Layer != "platform") || s.Layer == "platform" && !slices.Equal(s.Changed, []string{"file main.tf changed"}) {
+			t.Fatalf("after an edit of main.tf the layers are %+v, want platform alone stale, with file main.tf changed", edited)
+		}
+	}
+
+	appendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
+
+	after := e.layers(t)
+	if !slices.EqualFunc(after, edited, sameState) {
+		t.Fatalf("after an edit of a scenario the layers are %+v, want them as they were, %+v", after, edited)
+	}
+}
+
+func (e *exampleTest) delete(t *testing.T) {
+	code, _, stderr := e.virga(t, "env", "delete", e.name)
+	if code != 0 {
+		t.Fatalf("env delete = %d, %q, want 0", code, stderr)
+	}
+
+	_, left := e.project(t)
+	if left {
+		t.Fatalf("env delete left the project %s", env.ProjectName(e.name))
+	}
+}
+
+// virga runs the launcher in the copy, its output going to the test's as it comes, and returns the exit code, stdout and stderr.
+func (e *exampleTest) virga(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), e.launcher, args...)
+	cmd.Dir = e.repo
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, t.Output()), io.MultiWriter(&stderr, t.Output())
+
+	started := time.Now()
+	err := cmd.Run()
+
+	_, exited := errors.AsType[*exec.ExitError](err)
+	if err != nil && !exited {
+		t.Fatalf("virga %s: %v", strings.Join(args, " "), err)
+	}
+
+	t.Logf("virga %s took %s", strings.Join(args, " "), time.Since(started).Round(time.Second))
+	e.printed.Write(stdout.Bytes())
+	e.printed.Write(stderr.Bytes())
+
+	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+}
+
+// project is the config of the environment's project, and false when there is none.
+func (e *exampleTest) project(t *testing.T) (map[string]string, bool) {
+	t.Helper()
+
+	var projects []api.Project
+
+	err := json.Unmarshal(command(t, "", "incus", "project", "list", "virga:", "--format", "json"), &projects)
+	if err != nil {
+		t.Fatalf("incus project list virga:: %v", err)
+	}
+
+	for _, p := range projects {
+		if p.Name == env.ProjectName(e.name) {
+			return p.Config, true
+		}
+	}
+
+	return nil, false
+}
+
+// layers are the environment's layers as the launcher lists them.
+func (e *exampleTest) layers(t *testing.T) []runtime.LayerState {
+	t.Helper()
+
+	code, stdout, stderr := e.virga(t, "env", "snapshot", "list", e.name, "--format", "json")
+	if code != 0 {
+		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
+	}
+
+	var states []runtime.LayerState
+
+	err := json.Unmarshal([]byte(stdout), &states)
+	if err != nil {
+		t.Fatalf("env snapshot list --format json: %v", err)
+	}
+
+	if len(states) != 4 || states[3].Layer != "platform" {
+		t.Fatalf("the layers are %+v, want four with platform last", states)
+	}
+
+	return states
+}
+
+// write makes a file with a fresh marker in the copy.
+func (e *exampleTest) write(t *testing.T, name, format string) trace {
+	t.Helper()
+
+	random := make([]byte, 16)
+	_, _ = rand.Read(random)
+	marker := hex.EncodeToString(random)
+	content := []byte(fmt.Sprintf(format, marker))
+
+	err := os.WriteFile(filepath.Join(e.repo, name), content, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inKey, err := seam.Sum(e.repo, seam.Entry{Path: name, Mode: 0o644})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(content)
+
+	return trace{"marker": marker, "name": name, "SHA-256": hex.EncodeToString(sum[:]), "hash in a key": inKey}
+}
+
+// left is every file under the state directory, every key of the environment's project that is Virga's and what the launcher printed.
+func (e *exampleTest) left(t *testing.T) []place {
+	t.Helper()
+
+	places := []place{{name: "virga's output", content: e.printed.Bytes()}}
+
+	err := filepath.WalkDir(e.state, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+
+		content, err := os.ReadFile(path)
+		places = append(places, place{name: path, content: unpacked(content)})
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("reading what the runs left: %v", err)
+	}
+
+	config, _ := e.project(t)
+	for key, value := range config {
+		if !strings.HasPrefix(key, "user.virga.") {
+			continue
+		}
+
+		if strings.HasPrefix(key, "user.virga.kept.") || strings.HasPrefix(key, "user.virga.manifest.") {
+			t.Logf("%s takes %d bytes", key, len(value))
+		}
+
+		places = append(places, place{name: key, content: unpacked([]byte(value))})
+	}
+
+	return places
+}
+
+// has reports text in the place's content or in its name, as a file's path.
+func (p place) has(text string) bool {
+	return strings.Contains(p.name, text) || bytes.Contains(p.content, []byte(text))
+}
+
+// unpacked is content with everything in it that is gzip then base64, tofu's state for one, unpacked behind it.
+func unpacked(content []byte) []byte {
+	out := slices.Clone(content)
+
+	for _, text := range packed.FindAll(content, -1) {
+		r, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(text)))
+		if err != nil {
+			continue
+		}
+
+		// One that is cut short is searched as far as it goes.
+		plain, _ := io.ReadAll(r)
+		out = append(out, plain...)
+	}
+
+	return out
+}
+
+func sameState(a, b runtime.LayerState) bool {
+	return a.Layer == b.Layer && a.Key == b.Key && a.Current == b.Current && slices.Equal(a.Changed, b.Changed)
+}
+
+// command runs a command in dir, "" for the test's own directory, and is what it prints on stdout.
+func command(t *testing.T, dir, name string, args ...string) []byte {
+	t.Helper()
+
+	var stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), name, args...)
+	cmd.Dir, cmd.Stderr = dir, &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, &stderr)
+	}
+
+	return out
+}
+
+// appendLine appends line to the file at path, which has to exist.
+func appendLine(t *testing.T, path, line string) {
+	t.Helper()
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.WriteString(line + "\n")
+
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		t.Fatal(err)
+	}
+}
