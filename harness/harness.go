@@ -232,7 +232,7 @@ func (c *Cluster) Start(t testing.TB, node string) {
 func (c *Cluster) Reinstall(t testing.TB, node string) {
 	t.Helper()
 
-	o := install.Options{Store: c.layers.Store, Log: c.run.Lines("install"), Wrap: c.run.Transport}
+	o := install.Options{Store: c.layers.Store, Log: c.run.Lines("install"), Wrap: c.run.Transport, Modules: c.modules}
 
 	c.inflict(t, "reinstall", node, func(ctx context.Context, e *env.Env, node string) error {
 		return fault.Reinstall(ctx, e, node, o)
