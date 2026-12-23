@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
+	"time"
 )
 
 // ErrNotACheckout means the repository isn't in a git checkout, or git isn't on the path.
@@ -25,6 +25,17 @@ type notACheckout string
 func (e notACheckout) Error() string { return string(e) }
 
 func (notACheckout) Unwrap() error { return ErrNotACheckout }
+
+// localEnvVars are what git rev-parse --local-env-vars prints, each of which could point git elsewhere.
+var localEnvVars = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+	"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+	"GIT_COMMON_DIR",
+}
+
+// submoduleMode is the mode git's index gives a submodule.
+const submoduleMode = "160000"
 
 // Entry is a file git lists.
 type Entry struct {
@@ -68,7 +79,7 @@ func List(ctx context.Context, repo string) ([]Entry, error) {
 	entries := make([]Entry, 0, len(paths))
 
 	for _, p := range paths {
-		entry, ok, err := read(repo, p)
+		entry, ok, err := entryAt(repo, p)
 		if err != nil {
 			return nil, err
 		}
@@ -78,35 +89,77 @@ func List(ctx context.Context, repo string) ([]Entry, error) {
 		}
 	}
 
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("git lists no file under %s. A checkout above it may ignore the directory, and git init there gives it a list of its own", repo)
+	}
+
 	return entries, nil
 }
 
-// gitPaths is what git would commit under repo, sorted, including files deleted since the last commit.
+// gitPaths is every path git tracks or would add under repo, sorted, deleted ones included.
 func gitPaths(ctx context.Context, repo string) ([]string, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return nil, notACheckout(fmt.Sprintf("Virga needs git to list %s, and it isn't on the path", repo))
 	}
 
-	var stdout, stderr bytes.Buffer
-
-	cmd := exec.CommandContext(ctx, git, "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	cmd.Env = gitEnv()
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
-	err = cmd.Run()
+	tracked, err := lsFiles(ctx, git, repo, "--stage")
 	if err != nil {
-		if strings.Contains(stderr.String(), "not a git repository") {
-			return nil, notACheckout(repo + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing")
-		}
-
-		return nil, fmt.Errorf("listing %s with git: %w: %s", repo, err, strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 
-	paths := strings.FieldsFunc(stdout.String(), func(r rune) bool { return r == 0 })
+	paths, err := lsFiles(ctx, git, repo, "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+
+	for _, p := range paths {
+		// git ends a nested repository it doesn't track with a slash.
+		nested, found := strings.CutSuffix(p, "/")
+		if found {
+			return nil, fmt.Errorf("%s is a nested repository, which Virga can't stage", nested)
+		}
+	}
+
+	for _, line := range tracked {
+		meta, p, _ := strings.Cut(line, "\t")
+		if strings.HasPrefix(meta, submoduleMode) {
+			return nil, fmt.Errorf("%s is a submodule, which Virga can't stage", p)
+		}
+
+		paths = append(paths, p)
+	}
+
+	// A conflicted path is listed once per stage.
 	slices.Sort(paths)
 
 	return slices.Compact(paths), nil
+}
+
+// lsFiles is what one git ls-files prints, refused when git warns, since the list may then be wrong.
+func lsFiles(ctx context.Context, git, repo string, args ...string) ([]string, error) {
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(ctx, git, append([]string{"-C", repo, "ls-files", "-z"}, args...)...)
+	cmd.Env = gitEnv()
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = time.Second // for a child that keeps the pipe open
+
+	err := cmd.Run()
+	warned := strings.TrimSpace(stderr.String())
+
+	switch {
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("listing %s with git: %w", repo, ctx.Err())
+	case err != nil && strings.Contains(warned, "not a git repository"):
+		return nil, notACheckout(repo + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing")
+	case err != nil:
+		return nil, fmt.Errorf("listing %s with git: %w: %s", repo, err, warned)
+	case warned != "":
+		return nil, fmt.Errorf("git warned while listing %s, and Virga stages only a list git is sure of: %s", repo, warned)
+	}
+
+	return strings.FieldsFunc(stdout.String(), func(r rune) bool { return r == 0 }), nil
 }
 
 // gitEnv keeps the caller's git variables from pointing git at another checkout.
@@ -114,21 +167,19 @@ func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
 
-		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"}, name)
+		return slices.Contains(localEnvVars, name)
 	})
 
-	// The C locale keeps git's messages the ones gitPaths looks for.
+	// The C locale keeps git's messages the ones lsFiles looks for.
 	return append(env, "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 }
 
-// read is the entry at p, and false when the working tree no longer has it.
-func read(repo, p string) (Entry, bool, error) {
-	// git ends a nested repository it doesn't track with a slash.
-	p = strings.TrimSuffix(p, "/")
+// entryAt is the entry at p, and false when the working tree has no file or link there.
+func entryAt(repo, p string) (Entry, bool, error) {
 	file := filepath.Join(repo, filepath.FromSlash(p))
 
-	linked, err := behindLink(repo, p)
-	if err != nil || linked {
+	blocked, err := underNonDirectory(repo, p)
+	if err != nil || blocked {
 		return Entry{}, false, err
 	}
 
@@ -143,30 +194,36 @@ func read(repo, p string) (Entry, bool, error) {
 
 	switch mode := info.Mode(); {
 	case mode.IsDir():
-		return Entry{}, false, fmt.Errorf("%s is a submodule or a nested repository, which Virga can't stage", p)
+		return Entry{}, false, nil
 	case mode&fs.ModeSymlink != 0:
 		return readLink(file, p)
 	case !mode.IsRegular():
 		return Entry{}, false, fmt.Errorf("%s is neither a regular file nor a link", p)
-	case mode&0o111 != 0:
+	case mode&0o100 != 0:
 		return Entry{Path: p, Mode: 0o755}, true, nil
 	default:
 		return Entry{Path: p, Mode: 0o644}, true, nil
 	}
 }
 
-// behindLink reports a link or a file where p has a directory, which git counts as p being deleted.
-func behindLink(repo, p string) (bool, error) {
-	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		info, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(dir)))
+// underNonDirectory reports a link or a plain file where p has a directory, looking at nothing past it.
+func underNonDirectory(repo, p string) (bool, error) {
+	elements := strings.Split(p, "/")
+	dir := repo
 
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case errors.Is(err, syscall.ENOTDIR):
-			return true, nil
-		case err != nil:
-			return false, fmt.Errorf("reading %s: %w", dir, err)
-		case !info.IsDir():
+	for _, element := range elements[:len(elements)-1] {
+		dir = filepath.Join(dir, element)
+
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("reading %s: %w", p, err)
+		}
+
+		if !info.IsDir() {
 			return true, nil
 		}
 	}

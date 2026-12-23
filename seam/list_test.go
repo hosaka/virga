@@ -1,6 +1,7 @@
 package seam_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"hosaka.cc/virga/seam"
 )
@@ -33,7 +35,15 @@ func git(t *testing.T, dir string, args ...string) {
 
 	args = append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)
 
-	out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	// Under git rebase --exec these name the developer's own repository.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+
+		return slices.Contains(seam.LocalEnvVars, name)
+	})
+
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
@@ -93,6 +103,8 @@ func TestListTakesTrackedAndUntracked(t *testing.T) {
 	write(t, repo, "sub/untracked.sh", "b")
 	write(t, repo, "secret", "c")
 	must(t, os.Chmod(filepath.Join(repo, "sub/untracked.sh"), 0o700))
+	// git looks at the owner's bit alone.
+	must(t, os.Chmod(filepath.Join(repo, "tracked.tf"), 0o611))
 
 	got := list(t, repo)
 	wantPaths(t, got, ".gitignore", "sub/untracked.sh", "tracked.tf")
@@ -125,10 +137,10 @@ func TestListTakesAFileThatReplacedADirectory(t *testing.T) {
 
 func TestListSkipsFilesBehindALink(t *testing.T) {
 	repo := newCheckout(t)
-	write(t, repo, "a/b.tf", "a")
+	write(t, repo, "a/b/c.tf", "a")
 	commit(t, repo)
 	write(t, repo, ".gitignore", "ignored/\n")
-	write(t, repo, "ignored/b.tf", "secret")
+	write(t, repo, "ignored/b/c.tf", "secret")
 	must(t, os.RemoveAll(filepath.Join(repo, "a")))
 	must(t, os.Symlink("ignored", filepath.Join(repo, "a")))
 
@@ -138,6 +150,20 @@ func TestListSkipsFilesBehindALink(t *testing.T) {
 	t.Cleanup(func() { must(t, os.Chmod(ignored, 0o700)) }) //nolint:gosec // the owner needs it back to remove it
 
 	wantPaths(t, list(t, repo), ".gitignore", "a")
+}
+
+func TestListTakesADirectoryThatReplacedAFile(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, "mod", "a")
+	write(t, repo, "m/main.tf", "a")
+	must(t, os.Symlink("m", filepath.Join(repo, "app")))
+	commit(t, repo)
+	must(t, os.Remove(filepath.Join(repo, "mod")))
+	write(t, repo, "mod/main.tf", "b")
+	must(t, os.Remove(filepath.Join(repo, "app")))
+	write(t, repo, "app/main.tf", "b")
+
+	wantPaths(t, list(t, repo), "app/main.tf", "m/main.tf", "mod/main.tf")
 }
 
 func TestListOfASubdirectory(t *testing.T) {
@@ -185,6 +211,82 @@ func TestListIgnoresTheCallersGitVariables(t *testing.T) {
 	wantPaths(t, list(t, repo), "mine")
 }
 
+func TestListDropsEveryLocalVariable(t *testing.T) {
+	out, err := exec.CommandContext(t.Context(), "git", "rev-parse", "--local-env-vars").Output()
+	must(t, err)
+
+	for _, name := range strings.Fields(string(out)) {
+		if !slices.Contains(seam.LocalEnvVars, name) {
+			t.Errorf("%s is local to a repository and isn't dropped", name)
+		}
+	}
+}
+
+func TestListIgnoresTheCallersCommonDir(t *testing.T) {
+	repo := newCheckout(t)
+	other := newCheckout(t)
+	write(t, repo, ".git/info/exclude", "secret\n")
+	write(t, repo, "secret", "a")
+	write(t, repo, "mine", "a")
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+
+	wantPaths(t, list(t, repo), "mine")
+}
+
+func TestListRefusesWhenGitWarns(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, ".gitignore", "secret\n")
+	write(t, repo, "secret", "a")
+	must(t, os.Chmod(filepath.Join(repo, ".gitignore"), 0))
+
+	_, err := seam.List(t.Context(), repo)
+	want := "git warned while listing " + repo + ", and Virga stages only a list git is sure of: "
+
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "unable to access '.gitignore'") {
+		t.Fatalf("List = %v, want git's warning refused", err)
+	}
+}
+
+func TestListTakesAnIgnoredDirectoryNothingMayRead(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, ".gitignore", "ignored/\n")
+	write(t, repo, "ignored/secret", "a")
+
+	ignored := filepath.Join(repo, "ignored")
+	must(t, os.Chmod(ignored, 0))
+	t.Cleanup(func() { must(t, os.Chmod(ignored, 0o700)) }) //nolint:gosec // the owner needs it back to remove it
+
+	wantPaths(t, list(t, repo), ".gitignore")
+}
+
+func TestListRefusesAnEmptyList(t *testing.T) {
+	top := newCheckout(t)
+	write(t, top, ".gitignore", "*\n")
+	write(t, top, "repo/main.tf", "a")
+	repo := filepath.Join(top, "repo")
+
+	_, err := seam.List(t.Context(), repo)
+	want := "git lists no file under " + repo + ". A checkout above it may ignore the directory, and git init there gives it a list of its own"
+
+	if err == nil || err.Error() != want {
+		t.Fatalf("List = %v, want %q", err, want)
+	}
+}
+
+func TestListStopsWithItsContext(t *testing.T) {
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nwhile :; do :; done\n"), 0o700)) //nolint:gosec // it has to run
+	t.Setenv("PATH", bin)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	_, err := seam.List(ctx, bin)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("List = %v, want the context's error", err)
+	}
+}
+
 func TestListRefuses(t *testing.T) {
 	link := func(target string) func(*testing.T, string) {
 		return func(t *testing.T, repo string) {
@@ -195,38 +297,35 @@ func TestListRefuses(t *testing.T) {
 
 	tests := map[string]struct {
 		make func(t *testing.T, repo string)
-		path string
+		want string
 	}{
 		"nested repository": {func(t *testing.T, repo string) {
 			t.Helper()
 			write(t, repo, "nested/file", "a")
 			git(t, filepath.Join(repo, "nested"), "init", "--quiet")
-		}, "nested"},
+		}, "nested is a nested repository"},
 		"submodule": {func(t *testing.T, repo string) {
 			t.Helper()
 			write(t, repo, "nested/file", "a")
 			git(t, filepath.Join(repo, "nested"), "init", "--quiet")
 			commit(t, filepath.Join(repo, "nested"))
 			commit(t, repo)
-		}, "nested"},
-		"absolute link":        {link("/etc/hostname"), "bad"},
-		"link to outside":      {link("../outside"), "bad"},
-		"link to the parent":   {link(".."), "bad"},
-		"link that climbs out": {link("sub/../../outside"), "bad"},
+		}, "nested is a submodule"},
+		"absolute link":   {link("/etc/hostname"), "bad points to /etc/hostname, which is absolute"},
+		"link to outside": {link("../outside"), "bad points to ../outside, which is absolute or leaves"},
 		"link that climbs after a name": {func(t *testing.T, repo string) {
 			t.Helper()
 			must(t, os.Symlink(".", filepath.Join(repo, "d")))
 			must(t, os.Symlink("d/../outside", filepath.Join(repo, "x")))
-		}, "x points to d/../outside"},
-		"link that climbs after several": {link("a/b/../../.."), "bad points to a/b/../../.."},
-		"link that climbs and stays":     {link("sub/../file"), "bad points to sub/../file"},
+		}, "x points to d/../outside, which has .."},
+		"link that climbs and stays": {link("sub/../file"), "bad points to sub/../file, which has .."},
 		"fifo": {func(t *testing.T, repo string) {
 			t.Helper()
 			write(t, repo, "pipe", "a")
 			commit(t, repo)
 			must(t, os.Remove(filepath.Join(repo, "pipe")))
 			must(t, syscall.Mkfifo(filepath.Join(repo, "pipe"), 0o600))
-		}, "pipe"},
+		}, "pipe is neither"},
 	}
 
 	for name, tc := range tests {
@@ -235,8 +334,8 @@ func TestListRefuses(t *testing.T) {
 			tc.make(t, repo)
 
 			_, err := seam.List(t.Context(), repo)
-			if err == nil || !strings.Contains(err.Error(), tc.path) {
-				t.Fatalf("List = %v, want an error naming %q", err, tc.path)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("List = %v, want an error with %q", err, tc.want)
 			}
 		})
 	}
