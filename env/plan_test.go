@@ -116,3 +116,10 @@ func TestCheckNameRefusesLocal(t *testing.T) {
 		t.Fatalf("Create of an environment named local = %v, want an error naming local", err)
 	}
 }
+
+func TestAnEnvironmentNamedImagesIsRefused(t *testing.T) {
+	err := env.CheckName("images")
+	if err == nil || !strings.Contains(err.Error(), "can't be named images") {
+		t.Fatalf("CheckName(images) = %v, want an error naming images", err)
+	}
+}
