@@ -473,7 +473,7 @@ The engine's `model.Cluster` holds what the Incus API says about any cluster, an
 | Field | What it holds | From |
 |---|---|---|
 | `Topology` | the cluster's description as it was given, section 8.1, without any node's `hardware`. Empty when a real cluster is read without one. | the setup, or the environment's project |
-| `Nodes` | by name: every node of the topology and every member, each with the address it's reached at, a member's own and else the topology's. A node that isn't a member of its real cluster has the certificate it presented too, section 7.2. | the member list, the topology and what the node presents |
+| `Nodes` | by name: every node of the topology and every member, each with the address it's reached at, a member's own and else the topology's. A node that isn't a member of its formed real cluster has the certificate of its own that it is held to as well, section 7.2. | the member list, the topology and what the node presents |
 | `Server` | the server's version, its cluster-wide config keys, the address of the member that answered and the fingerprint of the cluster's certificate, which names a real cluster, section 5.6. Absent until the cluster is formed. | `GET /1.0` |
 | `Members` | by name: address, roles, status and its message, architecture, failure domain, groups | `GET /1.0/cluster/members` |
 
@@ -1005,7 +1005,7 @@ The boot is the answer's time less the uptime, to the second, `booted`, the late
 
 The update state is read before `GET /1.0`, so a check that ends between the two is never read as over with its release not staged yet. The journal is read last, so one that never answers takes no other read's time.
 
-In an update's run the part also holds `offers`, what each `images` provider the nodes follow offers: for each `server_url` and channel, the newest release that carries the channel, none when no release does, or why the index couldn't be read. The update reads `<server_url>/index.sjson` once per server when the run starts, section 5.6, within 30 seconds each, and presents no certificate. A virtual cluster's is read with no proxy, since the mirror is on the host's bridge. A real cluster's is read through the workstation's proxy settings and verified, section 5.3. No observation reads an index: a status and a power-on's waits must not depend on upstream, and after a power cut there may be no internet yet.
+In an update's run the part also holds `offers`, what each `images` provider the nodes follow offers: for each `server_url` and channel, the newest release that carries the channel, none when no release does, or why the index couldn't be read. A node that isn't a member of a formed real cluster is left out, section 7.2. The update reads `<server_url>/index.sjson` once per server when the run starts, section 5.6, within 30 seconds each, and presents no certificate. A virtual cluster's is read with no proxy, since the mirror is on the host's bridge. A real cluster's is read through the workstation's proxy settings and verified, section 5.3. No observation reads an index: a status and a power-on's waits must not depend on upstream, and after a power cut there may be no internet yet.
 
 An application whose read fails keeps the reason and leaves the rest of the node read. With Incus stopped, incus-osd answers 500 for the `incus` application, and that is the node the fallback route exists to read.
 
@@ -1041,7 +1041,7 @@ The module's client tries three routes to a node, in order:
 - **A virtual node gets `listen_address: ":8445"` at install** and nothing else. A failed Incus is then reachable at a known port, and the listener still starts only when incus-osd starts it, as on a real node with defaults.
 - **A virtual node's listener trusts Virga** because the environment's client certificate is in every node's Incus seed, section 5.4.
 - **A real node's listener is found in an earlier model:** the run's last whole observation, or for a resume's first observation the recorded model. An observation that leaves the node unread keeps the listener's address the earlier model had, so the route outlasts it when no other node reports the same port. The update's waits on a real cluster are where that matters.
-- **The other nodes' ports are tried next.** A run's first observation has no earlier model, so it would have no fallback route to a node whose Incus is already down, the very node a removal must not take for lost. Once every node is read, each real node that no route answered and whose port was unknown is tried at its host on each port the nodes read report for their listeners, by that route alone, in port order. The first that answers reads the node, by the route `fallback`. A listener on a random port has no `listen_address` and reports no port, so on a cluster where no node reports one, a node whose Incus died and whose address no earlier model has can't be tried this way, and `virga cluster remove` notes it, section 6.3.
+- **The other nodes' ports are tried next.** A run's first observation has no earlier model, so it would have no fallback route to a node whose Incus is already down, the very node a removal must not take for lost. Once every node is read, each real node that no route answered and whose port was unknown is tried at its host on each port the nodes read report for their listeners, by that route alone, in port order. What a node that isn't a member of a formed cluster reports isn't tried on another, section 7.2. The first that answers reads the node, by the route `fallback`. A listener on a random port has no `listen_address` and reports no port, so on a cluster where no node reports one, a node whose Incus died and whose address no earlier model has can't be tried this way, and `virga cluster remove` notes it, section 6.3.
 - **A real cluster's fallback listener is read and never changed.** `virga status` reports two things per member: whether the listener has a fixed port, and whether it trusts the certificate Virga is using. Without both, that member can't be diagnosed through the API once its Incus fails.
 
 #### The nodes' storage
@@ -1128,7 +1128,7 @@ An `images` provider with no `server_url` follows upstream's server, `https://im
 | `no member is evacuated` | a member is `Evacuated`, as a reboot that didn't finish leaves it, and names `virga incusos reboot <member>`, which finishes that reboot. It passes a member whose evacuation an earlier run of this update began. |
 | `the provider offers a release` | the target is unknown, unless `--stage-only`, or the offer is one of the two that refuse. It judges the offer the plan was built from, so a resume keeps the first run's. |
 | `the order among members holds` | the hooks' constraints contradict each other, section 5.6 |
-| `no node runs incus-linstor` | a node has the application `incus-linstor`. Until the linstor module has its parts in the update and the reboot, phase 10, nothing waits for `Synced` between two members' reboots, and the refusal names the linstor module as what is missing. |
+| `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. Until the linstor module has its parts in the update and the reboot, phase 10, nothing waits for `Synced` between two members' reboots, and the refusal names the linstor module as what is missing. |
 | `no member reboots by itself after an update` | a member has `auto_reboot` set, with or without `--stage-only`. IncusOS would reboot it as soon as its check staged the update, unevacuated, and Virga never changes a node's update settings. The refusal names the members. |
 
 **Stage**, one member at a time by name, for each member that hasn't staged the target, every member when the target is unknown:
@@ -1656,13 +1656,14 @@ A real cluster that isn't formed has no remote and no certificate to expect. `vi
 A node that joins a cluster that is formed presents its own certificate as well, while Virga expects the cluster's from every member. Such a node is trusted by its fingerprint:
 
 - **Only a node of the topology that isn't a member is read unverified,** and only at its topology address. A node at a member's address isn't, whatever its name. Members and the remote's addresses are held to the cluster's certificate in the same observation, so a node that comes back at an address the remote still has is never taken for the cluster.
-- **One request of an observation is unverified,** a `GET /1.0` that takes the certificate the node presents. The observation's other reads of the node are held to that certificate.
-- **The plan notes it before the confirmation,** as `<node> at <address> presents the certificate <SHA-256>, which nothing has verified`. A bootstrap through the remote notes it for each node it still has to join.
+- **One request per such node is unverified in an observation,** a `GET /1.0` that takes the certificate the node presents. The observation's other reads of the node are held to that certificate.
+- **The plan notes it before the confirmation,** as `<node> at <address> presents the certificate <SHA-256>, which nothing has verified`. A bootstrap through the remote of a formed cluster joins the nodes that aren't members the same way, each with the same note and held to its certificate.
 - **From the plan on, the run holds the node to that certificate.** A request to it fails when it presents another one, so neither a change nor the join token goes to a machine that took its address since. A node the plan has no certificate of isn't read unverified any more.
 - **A resume holds it to the certificate in the record's model,** whatever the node presents then.
 - **Once the cluster lists the node as a member,** Virga expects the cluster's certificate from it, as from every member.
+- **Until then it has a say in its own join alone.** An update reads no index from a server it names, its `incus-linstor` refuses no update and no reboot, and the port it reports for its fallback listener is tried on no other node, section 6.2. The incusos module's checks judge every node, and they fail on it whatever it answers, as on a node that doesn't.
 
-A command that only reads, `virga status` for one, has no plan, so each of its observations takes the certificate the node presents then.
+A command that only reads, `virga status` for one, has no plan, so each of its observations takes the certificate the node presents then. The table of `virga status` gives its SHA-256 in the column `OWN CERTIFICATE`, followed by `unverified`.
 
 #### Operations never use the incus-agent
 
