@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/linstor"
@@ -95,11 +98,144 @@ func TestPlacementMustNameTheFounder(t *testing.T) {
 	}
 }
 
-func TestInstallRunsAgainAfterAFailure(t *testing.T) {
+// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages half installed.
+const stub = `#!/bin/sh
+ran="${0##*/} $*"
+echo "$ran" >> "$HOST/ran"
+
+fail() { echo "$1" >&2; exit 100; }
+running() { [ -n "$INTERRUPTED" ] && [ ! -e "$HOST/waited" ]; }
+
+case "$ran" in
+"pgrep -x apt-get") running; exit ;;
+"sleep "*) : > "$HOST/waited" ;;
+"dpkg "* | "apt-get "*) running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend" ;;
+esac
+
+case "$ran" in
+"dpkg --configure -a") : > "$HOST/configured" ;;
+"tee /etc/apt/sources.list.d/"*) read -r list; echo "$list" > "$HOST/list" ;;
+"apt-get install "*) [ -z "$INTERRUPTED" ] || [ -e "$HOST/configured" ] || fail "E: dpkg was interrupted" ;;
+"apt-get update"*)
+	[ -n "$UNREACHABLE" ] && [ -e "$HOST/list" ] || exit 0
+	[ "$ran" = "apt-get update --error-on=any" ] && fail "E: Failed to fetch http://packages.linbit.com/public"
+	echo "W: Failed to fetch http://packages.linbit.com/public" >&2 ;;
+"apt-cache madison linstor-controller")
+	[ -z "$UNREACHABLE" ] && [ -e "$HOST/list" ] || exit 0
+	for version in $LISTED; do echo "linstor-controller | $version | http://packages.linbit.com/public trixie/misc amd64 Packages"; done ;;
+esac
+`
+
+// setExecute has the install step run its command with run until the test ends.
+func setExecute(t *testing.T, run func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)) {
+	t.Helper()
+
 	saved := execute
 
 	t.Cleanup(func() { execute = saved })
 
+	execute = func(ctx context.Context, _ *plan.Action, _ *model.Cluster, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+		return run(ctx, command, stdin, stdout, stderr)
+	}
+}
+
+// stubHost has the install step run install.sh on this machine with env and no command but the stubs, and is the file they write what ran to.
+func stubHost(t *testing.T, env ...string) string {
+	t.Helper()
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, bin := t.TempDir(), t.TempDir()
+
+	for _, name := range []string{"apt-cache", "apt-get", "curl", "dpkg", "gpg", "pgrep", "sleep", "systemctl", "tee"} {
+		err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setExecute(t, func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+		cmd := exec.CommandContext(ctx, sh, command[1:]...)
+		cmd.Env = append([]string{"PATH=" + bin, "HOST=" + host}, env...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+
+		err := cmd.Run()
+
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode(), nil
+		}
+
+		return 0, err
+	})
+
+	return filepath.Join(host, "ran")
+}
+
+func TestInstallScript(t *testing.T) {
+	const lacks = "packages.linbit.com has no linstor-controller 1.35.3"
+
+	installed := []string{"apt-get install -y linstor-controller=1.35.3-1 linstor-common=1.35.3-1 linstor-client", "systemctl enable --now linstor-controller"}
+
+	for _, tc := range []struct {
+		name      string
+		env       []string
+		installed []string
+		err       string // how the step's error ends, "" for none
+		logged    string
+	}{
+		{name: "the version is listed", env: []string{"LISTED=1.36.0-1 1.35.30-1 1.35.3-1 1.35.2-1"}, installed: installed},
+		{name: "only near versions are listed", env: []string{"LISTED=1.36.0-1 1.35.30-1 1.35.2-1"}, err: "exited with 3. Its stderr ended with: " + lacks},
+		{name: "the repository can't be reached", env: []string{"LISTED=1.35.3-1", "UNREACHABLE=1"}, err: "exited with 100. Its stderr ended with: E: Failed to fetch http://packages.linbit.com/public"},
+		{name: "an earlier run was interrupted", env: []string{"LISTED=1.35.3-1", "INTERRUPTED=1"}, installed: installed, logged: "install.sh stderr: waiting for the apt-get that is already running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []string
+
+			a := action(t, "node-1")
+			a.Log = func(lines ...string) { log = append(log, lines...) }
+			path := stubHost(t, tc.env...)
+
+			err := entries("node-1")[2].Step.Do(t.Context(), a)
+			if (err == nil) != (tc.err == "") || err != nil && !strings.HasSuffix(err.Error(), tc.err) {
+				t.Errorf("the step returned %v, want an error that ends with %q", err, tc.err)
+			}
+
+			ran, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := slices.DeleteFunc(strings.Split(string(ran), "\n"), func(line string) bool {
+				return !strings.HasPrefix(line, "systemctl ") && !strings.HasPrefix(line, "apt-get install -y linstor")
+			})
+			if !slices.Equal(got, tc.installed) {
+				t.Errorf("the script installed with %q, want %q", got, tc.installed)
+			}
+
+			if tc.logged != "" && !slices.Contains(log, tc.logged) {
+				t.Errorf("the log is %q, want it to have %q", log, tc.logged)
+			}
+		})
+	}
+}
+
+func TestInstallThatEndsAtTheDeadlineIsDone(t *testing.T) {
+	setExecute(t, func(context.Context, []string, io.Reader, io.Writer, io.Writer) (int, error) { return 0, nil })
+
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+
+	err := entries("node-1")[2].Step.Do(ctx, action(t, "node-1"))
+	if err != nil {
+		t.Fatalf("with exit code 0 after the deadline the step returned %v, want it done", err)
+	}
+}
+
+func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 	step := entries("node-1")[2].Step
 	if step.Done != nil {
 		t.Fatal("the step has a Done, want the operation's record to decide whether it ran")
@@ -113,7 +249,7 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 		{100, "E: dpkg was interrupted"},
 		{0, "W: a warning\n"},
 	} {
-		execute = func(_ context.Context, _ *plan.Action, _ *model.Cluster, command []string, stdin io.Reader, _, stderr io.Writer) (int, error) {
+		setExecute(t, func(_ context.Context, command []string, stdin io.Reader, _, stderr io.Writer) (int, error) {
 			script, err := io.ReadAll(stdin)
 			if err != nil || string(script) != installScript {
 				t.Errorf("stdin has %d bytes, %v, want install.sh", len(script), err)
@@ -126,7 +262,7 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 			_, err = io.WriteString(stderr, run.stderr)
 
 			return run.code, err
-		}
+		})
 
 		err := step.Do(t.Context(), action(t, "node-1"))
 		if run.code == 0 {
