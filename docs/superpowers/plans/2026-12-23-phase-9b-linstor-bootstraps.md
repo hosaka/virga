@@ -10,7 +10,7 @@
 
 **Spec:** `docs/SPEC.md` section 14 "Phase 9b" as 9a's Task 1 wrote it, and sections 6.4, 5.4 "The seeds", 6.2 "`virga incusos media <node>`", 6.3 "`virga cluster bootstrap`" and "`virga cluster join <node>`", 7.2 "Before the cluster has a remote", 7.3. Where this plan and SPEC.md disagree, stop and say so.
 
-**This plan was written before 9a was built.** Task 1 holds it against 9a as merged. Upstream facts below were read in source, at incus-os `464517a4`, Incus 7.8.0, linstor-server 1.36.0 and the provider's v1.2.1. Task 3 sees them on a node before any step is written on them.
+**This plan was written before 9a was built.** Task 1 held it against 9a as merged at `e9a43d5`, and the names, paths and signatures below are the code's there. Upstream facts below were read in source, at incus-os `464517a4`, Incus 7.8.0, linstor-server 1.36.0 and the provider's v1.2.1. Task 3 sees them on a node before any step is written on them.
 
 Three the user confirmed from a production cluster, so Task 3 can expect them: a volume whose `use` is `linstor` works on an IncusOS pool that isn't named `local`. Incus never registers a satellite, so the node has to be created in LINSTOR, and its satellite has to be online before a join. LINBIT's `trixie` `misc` lists the same `linstor-controller` versions as the section IncusOS builds from, 1.31.3 to 1.36.0 at the time of writing.
 
@@ -25,7 +25,7 @@ Three the user confirmed from a production cluster, so Task 3 can expect them: a
 - The examples stay out of `just system` and out of both workflows.
 - Exit codes: 0 done, 1 failed, 2 refused with nothing changed.
 - Exact values: the application is `incus-linstor`. The satellite listens on 3366, the controller's REST API on 3370. A member's storage for LINSTOR is the IncusOS pool `linstor` on its LINSTOR drives, with the volume `linstor` whose `use` is `linstor`, and the LINSTOR storage pool on it is `linstor`, on the dataset `linstor/linstor`. Its kind is `zfs` until Task 3 has tried it, decision 17. The example's Incus pool is `remote`. The controller's instance is `linstor-controller` in the project `default`, at host `.101` of the environment's subnet.
-- The model holds no secrets. The observer leaves out every LINSTOR property whose key ends in `key`, `password`, `secret` or `token`, as section 5.5 rules for config keys.
+- The model holds no secrets. The observer leaves out every LINSTOR property whose key ends in `key`, `password`, `secret` or `token`, as section 5.5 rules for config keys. `model.Secret` is that rule, and it splits a key at `.`, `_` and `-` alone, so ask it about what comes after a LINSTOR key's last `/`.
 - Commits follow `CONTRIBUTING.md`. `linstor: ...` for the module, `examples: ...` for an example's HCL and adapter.
 - Run `just fmt` before `just check`. Keep Bash output small.
 
@@ -89,7 +89,7 @@ Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example
 ### Task 2: A module's part in the seeds
 
 **Files:**
-- Modify: `module/module.go`, `install/install.go`, `seed/real.go`, `incusos/media.go`, `op/local.go` or where `LocalInput` is, `release/store.go` if Step 4 needs it
+- Modify: `module/module.go`, `install/install.go`, `seed/real.go`, `incusos/media.go`, `op/op.go` (`LocalInput`), `cli/operation.go` (`localCommand`, which fills it), `runtime/layers.go` (`installNodes`), `cli/shell.go` (`envReinstall`) and `harness/harness.go` (`c.Reinstall`)
 - Test: `module/module_test.go`, `install/install_test.go`, `seed/real_test.go`, `incusos/media_test.go`
 
 **Interfaces:**
@@ -125,8 +125,8 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
   - `seed`, `TestRealSeedsRefuseASecondPrimaryApplication`: a node whose `hardware.applications` names `operations-center` or `migration-manager` is refused, and the error names the application and says an image has one primary application, Incus. Take the list of primary applications from incus-os's `doc/reference/applications/` and name the commit in the test.
   - `incusos`, `TestMediaCommand` gains both cases: the module's application in the image, and exit code 2 for the second primary one.
 - [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3: Implement.** `runtime.installNodes` and a reinstall pass the run's modules. The CLI fills `LocalInput.Seeds` from `module.SeedsOf`.
-- [ ] **Step 4: The store.** Read which of a release's files `release.Store.Ensure` keeps and the mirror serves. A node whose seed names `incus-linstor` asks the mirror for that application's image. If the store keeps every file of the host's architecture, say so in the report. If it keeps Incus's alone, make it keep the application of every name a setup's modules seed, with a test beside `TestEnsure`.
+- [ ] **Step 3: Implement.** `runtime.installNodes` and the two reinstalls, `virga env reinstall`'s and the harness's, pass the run's modules in `install.Options`. `install.attachMedia` gives `seed.Node` the application `incus` alone today. The CLI fills `LocalInput.Seeds` from `module.SeedsOf`, and `incusos.MediaOptions` carries the node's to `seed.Real`.
+- [ ] **Step 4: The store.** Nothing to change here. `release.Store.Ensure` keeps the release's signed index alone, and the mirror, `Store.Handler`, serves every file that index lists for the release, which `Store.File` downloads the first time a node asks. So a node whose seed names `incus-linstor` gets that application's image as it gets Incus's. `TestMirrorFetchesThrough` in `release/mirror_test.go` shows it for a file that isn't in the store yet. Say so in the report.
 - [ ] **Step 5:** Run the tests. Commit per package: `module: Give a module a part in a node's seeds`, `install: ...`, `seed: Refuse a second primary application`, `incusos: ...`.
 
 ### Task 3: The settings, the seed, and LINSTOR brought up by hand
@@ -185,9 +185,9 @@ modules:
 ```
 
 - [ ] **Step 1: Tests first.** `TestSettingsOf`: the section above parses, `PlaceCount` reads as 2. A table of refusals, as the cluster module's `checkPools` refuses: no pool name, the pool's name is one of the cluster section's, no drives while not every node is diskless, a drive a node lacks, a drive a cluster pool is on, more than one drive and no layout, a diskless name that is no node. `TestSeeds`: with the section every node gets `incus-linstor`, without it none does.
-- [ ] **Step 2:** Implement, run, commit as `linstor: Read the topology's section and seed the application`. Commit the example's four files as `examples: Start cluster-linstor with its topology`.
-- [ ] **Step 3: Bring LINSTOR up by hand,** on an environment this topology makes. Build the launcher into the scratchpad and run `virga env create --layer clustered` from `examples/cluster-linstor`, in the background. Then, through `virga env shell cluster-linstor` and the nodes' IncusOS API, follow the sequence below and write down what each request returns. Nothing from this step is committed but the findings, which go into the task's report and decide the wording of Tasks 5 to 8.
-  1. `GET /os/1.0/applications/incus-linstor` on a node: the exact `friendly_version`. Then, at the end of this sequence, offer a newer release on an environment made on the older one, stage it with `virga incusos update --stage-only`, and read it again before any reboot: decisions 3 and 16 expect the newer satellite's version there while LINSTOR still has the node `ONLINE`. Where the two newest releases carry the same satellite, say so, and take a daily build as the newer one.
+- [ ] **Step 2:** Implement, run, commit as `linstor: Read the topology's section and seed the application`. `main.go` is what `virga init` writes with `linstor.Module{}` added, since `TestExamplesKeepWhatInitWrites` and `test/lint/examples.sh` take every `examples/*/virga` from this commit on. Commit the example's four files as `examples: Start cluster-linstor with its topology`.
+- [ ] **Step 3: Bring LINSTOR up by hand,** on an environment this topology makes. Build the launcher into the scratchpad and run `virga env create` from `examples/cluster-linstor`, in the background, which ends at `installed`. The items start from a cluster of one member, since item 8 joins node-2: run `virga cluster bootstrap --founder node-1`, interrupt it once it prints `step create pool data: done`, and give its record up with `virga operation abandon <id>`, or the join is refused. Then, through `virga env shell cluster-linstor` and the nodes' IncusOS API, follow the sequence below and write down what each request returns. Nothing from this step is committed but the findings, which go into the task's report and decide the wording of Tasks 5 to 8.
+  1. `GET /os/1.0/applications/incus-linstor` on a node: the exact `friendly_version`. Then, at the end of this sequence, offer a newer release on an environment made on the older one, stage it on a node with `POST /os/1.0/system/update/:check`, and read it again before any reboot. `virga incusos update --stage-only` can't do it, since its gate `no node runs incus-linstor` refuses this cluster until phase 10. No command offers a release either. The harness's `c.Offer` does, and its mirror ends with the test, so this takes a scenario that isn't committed and that waits while the rest is done by hand, LINSTOR's own part included, since `harness.Start` restores a layer first. Decisions 3 and 16 expect the newer satellite's version there while LINSTOR still has the node `ONLINE`. Where the two newest releases carry the same satellite, say so, and take a daily build as the newer one.
   2. The IncusOS pool `linstor` on the drive, as `incusos.StorageSteps` makes one, then `POST /os/1.0/system/storage/:create-volume` with `{"pool":"linstor","name":"linstor","use":"linstor"}`. Expected to work, as the user confirmed.
   3. `PUT /os/1.0/services/linstor` with `{"config":{"enabled":true}}`, and what the `GET` then says. Whether port 3366 answers.
   4. A Debian 13 container on node-1 with a `bridged` NIC on `uplink` and a static address, the controller installed from `packages.linbit.com/public trixie misc` at the satellite's version.
@@ -203,8 +203,8 @@ modules:
 ### Task 4: `op.Through` and `cluster.MemberConfigurer`
 
 **Files:**
-- Modify: `op/op.go`, `layer/key.go` (`builders`), `cli` where the help names the modules that take part, `cluster/join.go`
-- Test: `op/op_test.go`, `layer/key_test.go`, `cluster/join_test.go`
+- Modify: `op/op.go`, `layer/key.go` (`builders`), `runtime/workspace.go` (`checkRepository`), `cli/operation.go` (`operationHelp`), `cluster/join.go` (`joinStep`, `memberConfig`)
+- Test: `op/op_test.go`, `layer/key_test.go`, `runtime/workspace_test.go`, `cluster/join_test.go`
 
 **Interfaces:**
 - Produces:
@@ -227,16 +227,18 @@ type MemberConfigurer interface {
 }
 ```
 
-- [ ] **Step 1: Tests.** `TestTakingPartThroughAnother`: a module that implements a second module's hook, where the second takes part in the operation and implements `Through`, is among them, and one that implements nothing isn't. `layer`: such a module's package is in the layer's code and, when it is a `seam.User`, the staged copy is in its data. `cluster`, `TestJoinSendsAModulesMemberConfig`: the `PUT /1.0/cluster` body has the module's key after the topology pools'.
-- [ ] **Step 2:** Implement. `layer`'s `builders` and the CLI's help both call `op.TakingPart`. Run, commit per package.
+- [ ] **Step 1: Tests.** `TestTakingPartThroughAnother`: a module that implements a second module's hook, where the second takes part in the operation and implements `Through`, is among them, and one that implements nothing isn't. `layer`: such a module's package is in the layer's code and, when it is a `seam.User`, the staged copy is in its data. `runtime`: a repository that can't be staged refuses an operation such a module takes part in, before its record. `cluster`, `TestJoinSendsAModulesMemberConfig`: the `PUT /1.0/cluster` body has the module's key after the topology pools'.
+- [ ] **Step 2:** Implement. `layer`'s `builders`, `runtime`'s `checkRepository` and the CLI's help each ask `d.TakesPart(m)` today, and call `op.TakingPart` from here on. Run, commit per package.
 
 ### Task 5: The observer
 
 **Files:**
 - Modify: `go.mod`, `go.sum` (their own commit)
+- Modify: `examples/cluster-linstor/virga/go.mod`, `go.sum`, `adapter/examples_test.go`, in the commit that has `linstor` import golinstor. `go mod tidy` then adds golinstor and four modules it needs to the example's `go.mod` as `// indirect`, `test/lint/examples.sh` wants the file tidy, and `TestExamplesKeepWhatInitWrites` fails on lines init's `go.mod` lacks
 - Create: `linstor/state.go`, `linstor/observe.go`, `linstor/client.go`, `linstor/observe_test.go`, `linstor/export_test.go`
 
 **Interfaces:**
+- Consumes: `incusos.From(c).Nodes[node].Applications["incus-linstor"]`, whose `FriendlyVersion`, `Pinned` and `Unread` are read already. `incusos.NewClient(t, incusos.Endpoint{...})` for the service, since `incusos`'s own `endpoint` and `clientOf` aren't exported.
 - Produces:
 
 ```go
@@ -305,10 +307,10 @@ func From(c *model.Cluster) *State
   - `TestObserveBeforeAnyController`: the key unset, so `Controller.Connection` is empty, nothing is unread, and each member has its staged version from `friendly_version` and its service's `Enabled`.
   - `TestObserveReadsTheController`: the version, the satellites with their connection and storage pools, a resource with two replicas, a volume definition with its exact size.
   - `TestObserveFindsTheControllersInstance`: the instance whose address is the connection's host gives the project, the name and the member. Read instance addresses with `GET /1.0/instances/<name>/state` for the instances of the default project alone, and only while `Controller.Instance` is unknown.
-  - `TestObserveAControllerThatDoesNotAnswer`: `Controller.Unread` and `Unread` have the reason, the members are read, and `Observe` returns no error. The same for one that accepts and never answers, within the module's `RequestTimeout`.
+  - `TestObserveAControllerThatDoesNotAnswer`: `Controller.Unread` and `Unread` have the reason, the members are read, and `Observe` returns no error. The same for one that accepts and never answers, within `module.RequestTimeout`.
   - `TestObserveLeavesOutSecrets`: a property `DrbdOptions/Net/shared-secret` and an `Aux/.../token` reach no field.
   - `TestStateRoundTrips`.
-- [ ] **Step 3:** Implement. The module's client is golinstor's, made from the connection in the model with the target's `Wrap` as its transport.
+- [ ] **Step 3:** Implement. The module's client is golinstor's, made from the connection in the model, its transport passed through the target's `Wrap` unless that is nil.
 - [ ] **Step 4:** Run. Commit as `linstor: Observe the controller, the satellites and the volumes`.
 
 ### Task 6: The checks
@@ -319,7 +321,7 @@ func From(c *model.Cluster) *State
 **Interfaces:**
 - Produces: `Synced model.Check`, `SatelliteOnline(member string) model.Check`, `NoDrift`, `Idle`, `Agrees`, `StagedMatchesController(member string)`, and `ControllerAnswers model.Check`, which holds when the connection is set, the controller is read and its version is the one every member has staged.
 
-- [ ] **Step 1: Decide tests,** one per row of section 6.4's table, on states built in the test: `TestSynced` with `ONLINE`, `VERSION_MISMATCH`, a replica being deleted, a disk `Inconsistent`, a peer `Connecting`, a replication state `SyncTarget`, and a `StandAlone` connection whose report says that waiting won't help. `TestSyncedWhenUnread` fails with the reason. `TestNoDrift`, `TestIdle`, `TestAgrees`, `TestSatelliteOnline`, whose report for `VERSION_MISMATCH` says the member runs another satellite than the controller until it reboots, `TestStagedMatchesController`, `TestControllerAnswers` with a version that differs, whose error is marked so a wait fails at once.
+- [ ] **Step 1: Decide tests,** one per row of section 6.4's table, on states built in the test: `TestSynced` with `ONLINE`, `VERSION_MISMATCH`, a replica being deleted, a disk `Inconsistent`, a peer `Connecting`, a replication state `SyncTarget`, and a `StandAlone` connection whose report `model.WontRecover` marks. `TestSyncedWhenUnread` fails with the reason. `TestNoDrift`, `TestIdle`, `TestAgrees`, `TestSatelliteOnline`, whose report for `VERSION_MISMATCH` says the member runs another satellite than the controller until it reboots, `TestStagedMatchesController`, `TestControllerAnswers` with a version that differs, whose error `model.WontRecover` marks, so a wait fails at once.
 - [ ] **Step 2:** Implement. `Module.Checks` lists `Synced`, `NoDrift` and `Agrees` for `virga status`. Run, commit as `linstor: Check sync, drift and what Incus and LINSTOR know`.
 
 ### Task 7: Its part in bootstrap
@@ -329,7 +331,7 @@ func From(c *model.Cluster) *State
 - Modify: `incusos/storage.go` (`PoolSpec` gains the volume's name and its use, `incus` when empty)
 
 **Interfaces:**
-- Consumes: `cluster.Bootstrapper`, `incusos.StorageGates`, `incusos.StorageSteps`, `plan.Hooks`, `op.Through`.
+- Consumes: `cluster.Bootstrapper`, `incusos.StorageGates(p, c, node, pools)`, `incusos.StorageSteps(p, c, node, pools, wipe)`, `plan.Hooks[ControllerHost](p)`, `op.Through`.
 - Produces:
 
 ```go
@@ -358,7 +360,7 @@ The entries `ClusterFormed` adds, in order, where the topology has the section:
 8. Step `create LINSTOR's storage pool on <founder>`, of decision 17's kind. Done: `linstor` among the satellite's storage pools. Left out for a diskless founder.
 9. Step `create the Incus pool <pool>`: pending on the founder, then created with `linstor.resource_group.storage_pool` and `linstor.resource_group.place_count`. Done: the cluster module's part has the pool `Created` on the founder.
 
-Postconditions: the pool is `Created` on every member, every member's satellite is `ONLINE`.
+Postconditions: every member's satellite is `ONLINE`. That the pool is `Created` on every member is the cluster module's `every pool is created on every member` already, which goes through every pool Incus has.
 
 - [ ] **Step 1: Decide tests** on recorded models of the reference topology with a linstor part built in the test: `TestBootstrapPlan` lists the entries above by name in order, after the cluster module's and before the joins. `TestBootstrapWithoutTheSection` adds nothing. `TestBootstrapGates` refuses a node without the application and two satellite versions. `TestBootstrapCallsTheControllerHook` with a test module, whose entries sit between 3 and 5. `TestBootstrapWithNoHook` has the wait alone, and its timeout's text says to set the key and resume. `TestControllerAtAnotherVersionFailsAtOnce`. `TestRegisterRefusesANodeAtAnotherAddress`. `TestTakesPartThrough`.
 - [ ] **Step 2: Do tests** for steps 3, 6, 8 and 9 against the fakes of Task 5.
@@ -381,18 +383,18 @@ Postconditions: the pool is `Created` on every member, every member's satellite 
 ### Task 9: A real node joins a cluster that is formed
 
 **Files:**
-- Modify: `module/observe.go`, `module/module.go` (`Target`), `model/model.go` (`Node`), `cluster/join.go`, `runtime/target.go`
+- Modify: `module/observe.go`, `module/target.go` (`Target`), `model/model.go` (`Node`), `cluster/join.go`, `runtime/target.go`, `docs/SPEC.md` 7.2 and 12
 - Test: `module/observe_test.go`, `cluster/join_test.go`, `runtime/target_test.go`
 
 Decision 14. `model.Node` gains `Presented string`, the SHA-256 of the certificate a node that isn't a member presented when it was read unverified. `module.Target` gains `Pins map[string]string`, node to the PEM it is pinned to, which the join's plan fills from the model and a resume from the recorded one.
 
 - [ ] **Step 1: Tests on fakes.** `TestObserveARealNodeThatIsNoMember`: a real cluster whose certificate is expected and a topology node that presents its own. The node is read, `Presented` has its fingerprint, and the members are still verified against the cluster's. `TestJoinNotesTheFingerprint`: the plan's notes have `<node> at <address> presents the certificate <fingerprint>, which nothing has verified`. `TestJoinPinsWhatThePlanSaw`: the join's requests to the node fail when it presents another certificate than the model has. `TestJoinOfARealNode`: the whole join on fakes, section 14's test.
-- [ ] **Step 2:** Implement. Rewrite section 7.2's last paragraph and section 12's line. Commit per package.
+- [ ] **Step 2:** Implement. Rewrite the last paragraph of section 7.2's "Before the cluster has a remote" and section 12's line "A real node can't join a cluster that is formed". Commit per package.
 
 ### Task 10: The image trusts the certificate its cluster is reached with
 
 **Files:**
-- Modify: `incusos/media.go`, `op` (`LocalInput.ClientCertificate func(remote string) (string, error)`), `cli/model.go` or where `LocalInput` is filled
+- Modify: `incusos/media.go`, `op/op.go` (`LocalInput.ClientCertificate func(remote string) (string, error)`), `cli/operation.go` (`localCommand`, which fills it)
 - Test: `incusos/media_test.go`, `cli/cli_test.go`
 
 - [ ] **Step 1: Tests.** `TestMediaTakesTheRemotesCertificate`: with `--remote home` and a client configuration whose remote `home` has a certificate of its own, the `incus` seed trusts that one. `TestMediaOfARemoteTheClientLacks` exits 2 and names the remote. Without `--remote` the client's own goes in.
@@ -403,21 +405,21 @@ Decision 14. `model.Node` gains `Presented string`, the SHA-256 of the certifica
 The user's decision, from 9a's whole-branch review: "Virga refuses a root that needs a provider the seam manifest doesn't name, before anything is applied, and an allowlist for tofu's environment comes on top. An allowlist alone doesn't do it, since providers also read credentials from files in the home directory." Today everything of the shell but `TF_*` and three `INCUS_*` variables reaches tofu, section 6.6, so a root with a second provider would apply from an empty state against whatever the shell's credentials reach.
 
 **Files:**
-- Modify: `seam/manifest.go` (`Manifest.Providers`), `tofu/apply.go`, `adapter/template/` if init's manifest names one, `examples/cluster-basic/virga/seam.go`, `docs/SPEC.md` 6.6 and 7.3
-- Test: `seam/manifest_test.go`, `tofu/apply_test.go`, `tofu/backend_test.go`'s fixture for the real tofu
+- Modify: `seam/manifest.go` (`Manifest.Providers`), `seam/workspace.go` and `runtime/workspace.go`, since the apply's step has the `seam.Workspace` alone and that doesn't carry the manifest, `tofu/apply.go`, `examples/cluster-basic/virga/seam.go`, `docs/SPEC.md` 6.6 and 7.3. What `virga init` writes has no manifest, so `adapter/template/` stays as it is
+- Test: `seam/manifest_test.go`, `tofu/apply_test.go` with the fake `tofu/testdata/tofu`, `tofu/backend_test.go` with a root of its own beside `tofu/testdata/remote-backend` for the real tofu
 
 **Interfaces:**
 - Produces: `Manifest.Providers []string`, each a provider's source as `required_providers` writes it, `lxc/incus`. Task 11's `seam.go` names `lxc/incus`.
 
-Decisions, to hold against the code in Task 1:
+Decisions, held against the code in Task 1:
 
 - **What a root needs is asked of tofu, not parsed.** After `tofu init` and before `tofu apply`, the step reads the providers tofu selected for the root and its modules, from tofu's own answer (`tofu providers` or the dependency lock file in the copy, whichever a run on the real tofu shows to be complete for a module's provider). A provider the manifest doesn't name fails the step, final: `the root needs the provider <source>, and the seam manifest doesn't name it, so nothing was applied. Name it in Providers once its settings come from an environment file`. tofu's built-in provider, `terraform.io/builtin/terraform`, needs no naming. `init` downloads a provider and runs none of its code, so "before anything is applied" holds.
 - **A manifest that names a provider the root doesn't need** is no error.
-- **The allowlist** is what tofu and its plugins need to run and to fetch a provider: `PATH`, `HOME`, `TMPDIR`, the proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`), and what Virga sets itself. `HOME` stays, since tofu and git need it, which is why the refusal comes first. The list is a variable of the package with a test that holds it, not a setting.
+- **The allowlist** is what tofu and its plugins need to run and to fetch a provider: `PATH`, `HOME`, `TMPDIR`, the proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`), and what Virga sets itself: `INCUS_CONF`, `INCUS_GLOBAL_CONF`, `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR` and `TF_IN_AUTOMATION`. `HOME` stays, since tofu and git need it, which is why the refusal comes first. The list is a variable of the package with a test that holds it, not a setting.
 
 - **tofu's CLI configuration is decided here too, both directions together.** A file such as `~/.tofurc` reaches tofu today, and its `dev_overrides` or a mirror can swap a provider for a local build, so a test runs a provider the lock file doesn't name. And `TF_CLI_CONFIG_FILE` is dropped with the other `TF_` variables, so an operator who applies with a provider override tests without it. Put the choice to the user before Step 1: either the test runs with the operator's CLI configuration, named and hashed into the layer's key, or with none, `TF_CLI_CONFIG_FILE` pointed at an empty file Virga writes.
 
-- [ ] **Step 1: Tests first.** `TestApplyRefusesAProviderTheManifestDoesNotName` on the fake, which answers with two providers: the step fails before `apply` runs, and passes once the manifest names both. `TestApplyGivesTofuTheListedEnvironmentAlone`: a variable that isn't on the list, `AWS_SECRET_ACCESS_KEY` for one, is missing from what the fake saw, and each listed one that was set is there. On the real tofu, beside `TestTheOverrideReplacesARemoteBackend`: a fixture root whose local module requires a second provider is refused by its source.
+- [ ] **Step 1: Tests first.** `TestApplyRefusesAProviderTheManifestDoesNotName` on the fake, which is to answer with two providers and gets its own `FAKE_TOFU_*` settings through the environment today: the step fails before `apply` runs, and passes once the manifest names both. `TestApplyGivesTofuTheListedEnvironmentAlone`: a variable that isn't on the list, `AWS_SECRET_ACCESS_KEY` for one, is missing from what the fake saw, and each listed one that was set is there. On the real tofu, beside `TestTheOverrideReplacesARemoteBackend`: a fixture root whose local module requires a second provider is refused by its source.
 - [ ] **Step 2:** Implement, `just check`, `just test`. Commit as `seam: Name the providers a root may need` and `tofu: Refuse a provider the manifest doesn't name, and list what reaches tofu`.
 - [ ] **Step 3:** `examples/cluster-basic/virga/seam.go` names `lxc/incus`, and `just example cluster-basic` passes. Commit as `examples: Name cluster-basic's provider`.
 - [ ] **Step 4:** SPEC 6.6's bullet on tofu's environment and 7.3's manifest. Commit as `docs: ...`.
@@ -426,7 +428,7 @@ Decisions, to hold against the code in Task 1:
 
 **Files:**
 - Create: the rest of `examples/cluster-linstor/`
-- Modify: `adapter/examples_test.go` (decision 1)
+- Modify: `adapter/examples_test.go` (decision 1), `test/example/example_test.go` (Steps 3 and 4)
 
 `versions.tf`, `.gitignore`, `secrets.auto.tfvars.example` and `.terraform.lock.hcl`: cluster-basic's. There is no `backend.tf`, the example keeps its state in a local file as cluster-basic does.
 
@@ -603,7 +605,7 @@ var _ seam.User = Module{}
 func (Module) Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
 ```
 
-Its entries: step `the controller's placement names the founder`, decision 6, which reads `linstor_controller_member` from the staged copy's placement file. `tofu.Entries` with the target `incus_instance.linstor_controller`. Step `install linstor-controller <version>`, which runs `install.sh`, embedded, in the instance through the Incus exec API with the staged version from `linstor.Version` as its argument, 10 minutes, Done: nothing, since the controller isn't in the model until the connection is set. `tofu.Entries` with the target `incus_server.linstor`.
+Its entries: step `the controller's placement names the founder`, decision 6, which reads `linstor_controller_member` from the staged copy's placement file. `tofu.Entries` with the target `incus_instance.linstor_controller`. Step `install linstor-controller <version>`, which runs `install.sh`, embedded, in the instance through the Incus exec API with the staged version from `linstor.Version` as its argument, within 10 minutes that its `Do` keeps itself, since a step's `Deadline` is for its `Done` alone. Done: nothing, since the controller isn't in the model until the connection is set. `tofu.Entries` with the target `incus_server.linstor`.
 
 `virga/controller/install.sh`:
 
@@ -631,7 +633,7 @@ apt-get install -y "linstor-controller=$package" linstor-client
 systemctl enable --now linstor-controller
 ```
 
-`virga/cluster_test.go`:
+`virga/cluster_test.go`, with `//go:build virga`, `package main` and `appRunsOn` as cluster-basic's has them:
 
 ```go
 // TestAppRunsOnLINSTOR starts from the cluster with LINSTOR up, applies the root and moves the app.
@@ -655,10 +657,10 @@ func TestAppRunsOnLINSTOR(t *testing.T) {
 }
 ```
 
-- [ ] **Step 1: Tests of the example's module,** in `virga/controller/module_test.go`, on a fake action: `TestPlacementMustNameTheFounder` with `--founder node-2` and the placement on node-1, whose error has both names. `TestInstallRunsAgainAfterAFailure`: the exec's command is `sh -s <version>` with the script on stdin, and an exit code 3 is final with the script's last line. `TestControllerEntries`: the four names in order.
-- [ ] **Step 2:** Write the files, `README.md` included: what the example adds to cluster-basic, the outside hosts a run asks, decision 9, and that it has no `platform` layer yet. Extend `TestExamplesKeepWhatInitWrites` with decision 1's three files.
-- [ ] **Step 3: Run it.** `just example cluster-linstor`, in the background. The driver's `stale` step, for this example, also appends a comment to `virga/controller/module.go` and expects `clustered` stale with `package cluster-linstor/virga/controller changed`. Fix what the run finds, each fix with its test.
-- [ ] **Step 4: Record a model** of the bootstrapped cluster with the app on it, `test/models/linstor.json`, through the driver's `VIRGA_RECORD`, and point the decide tests of Tasks 6 to 8 at it where they built their state by hand.
+- [ ] **Step 1: Tests of the example's module,** in `virga/controller/module_test.go`, on a `plan.Action` the test makes, its `Workspace` with `seam.NewWorkspace`. The example is a Go module of its own, so it can't import `internal/fake`: `TestPlacementMustNameTheFounder` with `--founder node-2` and the placement on node-1, whose error has both names. `TestInstallRunsAgainAfterAFailure`: the exec's command is `sh -s <version>` with the script on stdin, and an exit code 3 is final with the script's last line. `TestControllerEntries`: the four names in order.
+- [ ] **Step 2:** Write the files, `README.md` included, in the shape of cluster-basic's with its steps for a copy: what the example adds to cluster-basic, the outside hosts a run asks, decision 9, and that it has no `platform` layer yet. Extend `TestExamplesKeepWhatInitWrites` with decision 1's three files.
+- [ ] **Step 3: Run it.** `just example cluster-linstor`, in the background. The driver's `no checkout`, `nowhere` and `stale` steps name the layer `platform`, and its `layers` wants four. Here the last of three is `clustered`, which an edit of `main.tf` makes stale too, since the example's module works on the staged copy. The `stale` step, for this example, also appends a comment to `virga/controller/module.go` and expects `clustered` stale with `package cluster-linstor/virga/controller changed`. Fix what the run finds, each fix with its test.
+- [ ] **Step 4: Record a model** of the bootstrapped cluster with the app on it, `test/models/linstor.json`, with `virga model record` before the driver's `delete` step. `VIRGA_RECORD` is the system tests' alone, `recordModel` in `test/system/cli_test.go`, so the driver has to gain it. The recording has a part `controller`, the example's module's, which the `model.Codec` of the tests that load it has to name. Then point the decide tests of Tasks 6 to 8 at it where they built their state by hand.
 - [ ] **Step 5: Cut the outside off once.** Start the scenario with the nodes' route to `packages.linbit.com` dropped on the environment's bridge, and see decision 9 as written: the step's failure, the resume after the route is back. This is a run by hand, and its output goes into section 14.
 - [ ] **Step 6:** `just check`, `just test`, `just example all`. Commit as `examples: Add cluster-linstor`, `tests: ...`, `docs: ...`.
 
