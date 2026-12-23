@@ -352,10 +352,37 @@ func TestTakesPartThrough(t *testing.T) {
 	}
 }
 
+func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
+	c := bootstrapped(t)
+	p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
+
+	for _, e := range p.Entries() {
+		var err error
+
+		switch {
+		case e.Wait != nil:
+			err = e.Wait.Check(c)
+		case e.Step.Done != nil:
+			err = e.Step.Done(c)
+		}
+
+		if err != nil {
+			t.Errorf("%s %s: %v, want it done", e.Kind(), e.Name(), err)
+		}
+	}
+
+	for _, post := range p.Posts() {
+		err := post.Check(c)
+		if err != nil {
+			t.Errorf("the postcondition %s: %v, want it to hold", post.Name, err)
+		}
+	}
+}
+
 func TestEverySatelliteOnline(t *testing.T) {
 	check := checkOf(t, bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}).Posts(), "every member's satellite is online")
 
-	c := inSync()
+	c := inSync(t)
 
 	err := check(c)
 	if err != nil {

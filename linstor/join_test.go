@@ -10,7 +10,6 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
@@ -123,17 +122,14 @@ func TestJoinGateHoldsWithTheKeyUnset(t *testing.T) {
 }
 
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
-	p := joinPlan(t, founded(installed(t, remote), atVersion("1.35.3")))
-	live := founded(installed(t, remote), atVersion("1.35.3"))
+	live := bootstrapped(t)
+	delete(live.Members, "node-3")
 
-	node := incusos.From(live).Nodes["node-3"]
-	node.Pools = append(node.Pools, incusos.Pool{Name: "linstor", Drives: []string{linstorID}, Volumes: []string{"linstor"}})
-	incusos.From(live).Nodes["node-3"] = node
+	satellite := linstor.From(live).Satellites["node-3"]
+	satellite.StoragePools = nil
+	linstor.From(live).Satellites["node-3"] = satellite
 
-	member := linstor.From(live).Members["node-3"]
-	member.Enabled = true
-	linstor.From(live).Members["node-3"] = member
-	linstor.From(live).Satellites["node-3"] = linstor.Satellite{Address: member.Addresses[0], Connection: "ONLINE"}
+	p := joinPlan(t, live)
 
 	var left []string
 

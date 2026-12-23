@@ -2,50 +2,67 @@ package linstor_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/tofu"
 )
 
-// inSync is the model of three members online with their satellites, and an app's volume with a snapshot and an image on two of them, node-3 the tie breaker.
-func inSync() *model.Cluster {
-	c := model.New()
-	c.Server = &model.Server{Config: map[string]string{}}
+// bootstrapped is the model that just example cluster-linstor recorded of its cluster: LINSTOR up on three members and the app on it, running on node-3.
+func bootstrapped(t *testing.T) *model.Cluster {
+	t.Helper()
 
-	s := &linstor.State{
-		Controller: linstor.Controller{Connection: "http://10.0.0.5:3370", Version: "1.35.3"},
-		Members:    map[string]linstor.Member{},
-		Satellites: map[string]linstor.Satellite{},
-		Incus:      []string{"containers/incus-volume-app", "containers/incus-volume-app/s1", "images/incus-volume-" + fingerprint},
+	codec := module.Codec([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tofu.Module{}})
+	codec["controller"] = tofu.Module{}.DecodePart // the example's own module, whose part is empty too
+
+	c, err := model.Load("../test/models/linstor.json", codec)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	for _, name := range []string{"node-1", "node-2", "node-3"} {
-		c.Members[name] = model.Member{Status: model.Online}
-		s.Members[name] = linstor.Member{Staged: "1.35.3"}
-		s.Satellites[name] = linstor.Satellite{Connection: "ONLINE"}
+	return c
+}
+
+// inSync is bootstrapped with no resource in use, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's.
+func inSync(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := bootstrapped(t)
+	s := linstor.From(c)
+
+	byType := map[string]linstor.Resource{}
+
+	for _, r := range s.Resources {
+		for i := range r.Replicas {
+			r.Replicas[i].InUse = new(bool)
+		}
+
+		byType[r.IncusType] = r
 	}
 
-	replicas := func() []linstor.Replica {
-		return []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}
-	}
+	app, image := byType["containers"], byType["images"]
+	app.Name, image.Name = "app", "image"
+	app.Snapshots = []string{"s1"}
 
-	s.Resources = []linstor.Resource{
-		{Name: "app", IncusType: "containers", IncusName: "incus-volume-app", Snapshots: []string{"s1"}, Replicas: replicas()},
-		{Name: "image", IncusType: "images", IncusName: "incus-volume-" + fingerprint, Replicas: replicas()},
-		{Name: "linstor-db", Replicas: replicas()},
-	}
-
-	c.SetPart("linstor", s)
+	other := linstor.Resource{Name: "linstor-db", Replicas: []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}}
+	s.Resources = []linstor.Resource{app, image, other}
+	s.Incus = append(s.Incus, "containers/incus-volume-app/s1")
+	slices.Sort(s.Incus)
 
 	return c
 }
 
 // changed is inSync after change.
-func changed(change func(s *linstor.State)) *model.Cluster {
-	c := inSync()
+func changed(t *testing.T, change func(s *linstor.State)) *model.Cluster {
+	t.Helper()
+
+	c := inSync(t)
 	change(linstor.From(c))
 
 	return c
@@ -81,8 +98,27 @@ func TestChecksWithoutACluster(t *testing.T) {
 	}
 }
 
+func TestChecksOnTheRecordedModel(t *testing.T) {
+	c := bootstrapped(t)
+
+	checks := map[string]model.Check{"Synced": linstor.Synced, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers}
+	for member := range c.Members {
+		checks["SatelliteOnline of "+member] = linstor.SatelliteOnline(member)
+		checks["StagedMatchesController of "+member] = linstor.StagedMatchesController(member)
+	}
+
+	for name, check := range checks {
+		err := check(c)
+		if err != nil {
+			t.Errorf("%s: %v, want it to hold", name, err)
+		}
+	}
+
+	requireContains(t, linstor.Idle(c), "is in use on node-3")
+}
+
 func TestSynced(t *testing.T) {
-	err := linstor.Synced(inSync())
+	err := linstor.Synced(inSync(t))
 	if err != nil {
 		t.Fatalf("Synced on replicas in sync, the tie breaker's disk Diskless: %v", err)
 	}
@@ -106,12 +142,12 @@ func TestSynced(t *testing.T) {
 			s.Resources[0].Replicas[0].Replication["node-2"] = "SyncTarget"
 		},
 	} {
-		err = linstor.Synced(changed(change))
+		err = linstor.Synced(changed(t, change))
 		requireError(t, err, want)
 		requireWontRecover(t, err, false)
 	}
 
-	err = linstor.Synced(changed(func(s *linstor.State) {
+	err = linstor.Synced(changed(t, func(s *linstor.State) {
 		s.Resources[0].Replicas[0].Connections["node-2"] = "StandAlone"
 		s.Resources[1].Replicas[1].Disks = []string{"Outdated"}
 	}))
@@ -136,7 +172,7 @@ func TestSyncedWithASatelliteThatBootedAnotherVersion(t *testing.T) {
 // A satellite that still has to reboot: its DRBD runs on, and it gives no state of its own replicas.
 func TestSyncedWithASatelliteStillToReboot(t *testing.T) {
 	toReboot := func(change func(s *linstor.State)) *model.Cluster {
-		return changed(func(s *linstor.State) {
+		return changed(t, func(s *linstor.State) {
 			setConnection(s, "node-3", "VERSION_MISMATCH")
 
 			for i := range s.Resources {
@@ -166,7 +202,7 @@ func TestChecksWithoutAController(t *testing.T) {
 
 	// A section SettingsOf refuses is a section all the same.
 	for section, want := range map[string]string{"": "", "{drives: [linstor]}": "storage.linstor.controller_connection is unset"} {
-		c := changed(func(s *linstor.State) { *s = linstor.State{} })
+		c := changed(t, func(s *linstor.State) { *s = linstor.State{} })
 		c.Topology = withSection(t, "data", section)
 
 		for name, check := range checks {
@@ -179,7 +215,7 @@ func TestChecksWithoutAController(t *testing.T) {
 }
 
 func TestSyncedWhenUnread(t *testing.T) {
-	c := changed(func(s *linstor.State) { *s = linstor.State{Unread: "no route"} })
+	c := changed(t, func(s *linstor.State) { *s = linstor.State{Unread: "no route"} })
 
 	for _, check := range []model.Check{linstor.Synced, linstor.Idle, linstor.Agrees, linstor.SatelliteOnline("node-1")} {
 		requireError(t, check(c), "the controller's lists weren't read: no route")
@@ -189,7 +225,7 @@ func TestSyncedWhenUnread(t *testing.T) {
 func TestSatelliteOnline(t *testing.T) {
 	check := linstor.SatelliteOnline("node-2")
 
-	err := check(inSync())
+	err := check(inSync(t))
 	if err != nil {
 		t.Fatalf("SatelliteOnline on an online satellite: %v", err)
 	}
@@ -199,20 +235,20 @@ func TestSatelliteOnline(t *testing.T) {
 		"OFFLINE":          offline,
 		"CONNECTED":        "node-2 is CONNECTED",
 	} {
-		requireError(t, check(changed(func(s *linstor.State) { setConnection(s, "node-2", connection) })), want)
+		requireError(t, check(changed(t, func(s *linstor.State) { setConnection(s, "node-2", connection) })), want)
 	}
 
-	requireError(t, check(changed(func(s *linstor.State) { delete(s.Satellites, "node-2") })), "LINSTOR has no node node-2")
-	requireError(t, check(changed(func(s *linstor.State) { s.Controller = linstor.Controller{} })), "storage.linstor.controller_connection is unset")
+	requireError(t, check(changed(t, func(s *linstor.State) { delete(s.Satellites, "node-2") })), "LINSTOR has no node node-2")
+	requireError(t, check(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{} })), "storage.linstor.controller_connection is unset")
 }
 
 func TestIdle(t *testing.T) {
-	err := linstor.Idle(inSync())
+	err := linstor.Idle(inSync(t))
 	if err != nil {
 		t.Fatalf("Idle with no resource in use: %v", err)
 	}
 
-	err = linstor.Idle(changed(func(s *linstor.State) {
+	err = linstor.Idle(changed(t, func(s *linstor.State) {
 		s.Resources[0].Replicas[1] = replica("node-2", "UpToDate", true)
 		s.Resources[1].Replicas[2].InUse = nil
 		setConnection(s, "node-3", "VERSION_MISMATCH")
@@ -221,18 +257,20 @@ func TestIdle(t *testing.T) {
 }
 
 func TestAgrees(t *testing.T) {
-	err := linstor.Agrees(inSync())
+	image := "images/" + linstor.From(inSync(t)).Resources[1].IncusName
+
+	err := linstor.Agrees(inSync(t))
 	if err != nil {
 		t.Fatalf("Agrees on the same volumes and snapshot: %v", err)
 	}
 
-	err = linstor.Agrees(changed(func(s *linstor.State) { s.Incus = []string{} }))
-	requireError(t, err, "Incus lacks containers/incus-volume-app, Incus lacks containers/incus-volume-app/s1, Incus lacks images/incus-volume-"+fingerprint)
+	err = linstor.Agrees(changed(t, func(s *linstor.State) { s.Incus = []string{} }))
+	requireError(t, err, "Incus lacks containers/incus-volume-app, Incus lacks containers/incus-volume-app/s1, Incus lacks "+image)
 
-	err = linstor.Agrees(changed(func(s *linstor.State) { s.Resources = s.Resources[2:] }))
-	requireError(t, err, "LINSTOR lacks containers/incus-volume-app, LINSTOR lacks containers/incus-volume-app/s1, LINSTOR lacks images/incus-volume-"+fingerprint)
+	err = linstor.Agrees(changed(t, func(s *linstor.State) { s.Resources = s.Resources[2:] }))
+	requireError(t, err, "LINSTOR lacks containers/incus-volume-app, LINSTOR lacks containers/incus-volume-app/s1, LINSTOR lacks "+image)
 
-	err = linstor.Agrees(changed(func(s *linstor.State) { s.IncusUnread = "no route" }))
+	err = linstor.Agrees(changed(t, func(s *linstor.State) { s.IncusUnread = "no route" }))
 	requireError(t, err, "what Incus has in the LINSTOR pool wasn't read: no route")
 }
 
@@ -240,7 +278,7 @@ func TestStagedMatchesController(t *testing.T) {
 	check := linstor.StagedMatchesController("node-2")
 
 	// The satellite's service not being read says nothing of what is staged.
-	err := check(changed(func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.35.3", Unread: "boom"} }))
+	err := check(changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.35.3", Unread: "boom"} }))
 	if err != nil {
 		t.Fatalf("StagedMatchesController on the controller's version: %v", err)
 	}
@@ -253,7 +291,7 @@ func TestStagedMatchesController(t *testing.T) {
 		"the controller wasn't read: no route":                         func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} },
 		"storage.linstor.controller_connection is unset":               func(s *linstor.State) { s.Controller = linstor.Controller{} },
 	} {
-		err = check(changed(change))
+		err = check(changed(t, change))
 		requireError(t, err, want)
 		requireWontRecover(t, err, false)
 	}
@@ -261,20 +299,20 @@ func TestStagedMatchesController(t *testing.T) {
 
 func TestControllerAnswers(t *testing.T) {
 	// A node that is no member yet has no say.
-	err := linstor.ControllerAnswers(changed(func(s *linstor.State) { s.Members["node-4"] = linstor.Member{Staged: "1.34.0"} }))
+	err := linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Members["node-4"] = linstor.Member{Staged: "1.34.0"} }))
 	if err != nil {
 		t.Fatalf("ControllerAnswers on the members' version: %v", err)
 	}
 
-	err = linstor.ControllerAnswers(changed(func(s *linstor.State) { s.Controller.Version = "1.34.0" }))
+	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Controller.Version = "1.34.0" }))
 	requireError(t, err, "node-1 has satellite 1.35.3 staged, the controller is 1.34.0, node-2 has satellite 1.35.3 staged, the controller is 1.34.0, node-3 has satellite 1.35.3 staged, the controller is 1.34.0")
 	requireWontRecover(t, err, true)
 
-	err = linstor.ControllerAnswers(changed(func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} }))
+	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} }))
 	requireError(t, err, "the controller wasn't read: no route")
 	requireWontRecover(t, err, false)
 
-	err = linstor.ControllerAnswers(changed(func(s *linstor.State) { s.Controller = linstor.Controller{} }))
+	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{} }))
 	requireError(t, err, "storage.linstor.controller_connection is unset")
 }
 
