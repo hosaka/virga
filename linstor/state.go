@@ -6,7 +6,7 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool.
+// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty and nothing is unread.
 type State struct {
 	Settings    *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
 	Controller  Controller           `json:"controller"`
@@ -15,27 +15,27 @@ type State struct {
 	Resources   []Resource           `json:"resources"`              // by name
 	Volumes     []VolumeDefinition   `json:"volumes"`                // by resource, then number
 	Incus       []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
-	Unread      string               `json:"unread,omitempty"`       // why the controller's lists weren't read
+	Unread      string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
 	IncusUnread string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
 }
 
-// Controller is the LINSTOR controller the cluster uses.
+// Controller is the LINSTOR controller the cluster uses, empty without a connection.
 type Controller struct {
-	Connection     string `json:"connection"` // storage.linstor.controller_connection, "" when unset
-	Version        string `json:"version"`
-	Project        string `json:"project"` // of the instance it runs in, "" when none owns its address
+	Connection     string `json:"connection"` // storage.linstor.controller_connection, "" when unset and when no member of the cluster answered
+	Version        string `json:"version"`    // "" when Unread is set
+	Project        string `json:"project"`    // of the instance it runs in, "" when InstanceUnread is set, and when no instance has its address that is in the project default and not stopped
 	Instance       string `json:"instance"`
 	Member         string `json:"member"`
 	Unread         string `json:"unread,omitempty"`
-	InstanceUnread string `json:"instance_unread,omitempty"` // why an instance that may own its address couldn't be read
+	InstanceUnread string `json:"instance_unread,omitempty"` // why its instance couldn't be looked for, or one that may be it couldn't be read
 }
 
-// Member is a node's satellite as the node's IncusOS has it.
+// Member is a node's part in LINSTOR: its satellite as its IncusOS has it, and what the topology's section says of its storage.
 type Member struct {
-	Staged   string `json:"staged"` // the satellite its next start runs, "1.35.3", "" on a node without the application
+	Staged   string `json:"staged"` // the satellite its next start runs, "1.35.3", "" on a node without the application and on one that wasn't read
 	Pinned   bool   `json:"pinned"`
 	Enabled  bool   `json:"enabled"`  // the IncusOS service is switched on, which doesn't say that the satellite runs
-	Diskless bool   `json:"diskless"` // the topology's section has the node without LINSTOR storage
+	Diskless bool   `json:"diskless"` // the topology's section lists the node as diskless, whatever storage pools its satellite has
 	Unread   string `json:"unread,omitempty"`
 }
 

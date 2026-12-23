@@ -471,6 +471,36 @@ func TestObserveFindsTheControllersInstance(t *testing.T) {
 	}
 }
 
+func TestObserveAControllerByItsHostName(t *testing.T) {
+	fake.Names(t)
+
+	nodes := threeNodes(t)
+	connection := strings.Replace(serveController(t, recorded(t, "app")).URL, "127.0.0.1", "linstor.test", 1)
+
+	c := formed(t, nodes, connection)
+	cluster.From(c).Instances = []cluster.Instance{{Project: "default", Name: "linstor-controller", Member: "node-1", Status: "Running"}}
+
+	got := observe(t, newTarget(t), c).Controller
+	if got.Version != "1.35.3" || got.Instance != "" || !strings.Contains(got.InstanceUnread, "linstor.test") {
+		t.Errorf("the controller is %+v, want its version read and why its instance can't be looked for", got)
+	}
+
+	asked := nodes[0].Requests()
+	if slices.ContainsFunc(asked, func(r string) bool { return strings.Contains(r, "/1.0/instances") }) {
+		t.Errorf("the requests are %v, want no instance asked", asked)
+	}
+}
+
+func TestObserveASatelliteWithoutAnAddress(t *testing.T) {
+	answers := recorded(t, "app")
+	answers["/v1/nodes"] = []byte(`[{"name": "node-1", "net_interfaces": [{"name": "default", "is_active": true}]}]`)
+
+	s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
+	if s.Unread != "" || s.Satellites["node-1"].Address != "" {
+		t.Fatalf("the satellites are %+v, the lists unread %q, want node-1 without an address", s.Satellites, s.Unread)
+	}
+}
+
 func TestObserveAControllerThatDoesNotAnswer(t *testing.T) {
 	savedDial, savedRequest := module.DialTimeout, module.RequestTimeout
 
@@ -684,8 +714,8 @@ func TestClientTakesNothingFromTheShell(t *testing.T) {
 	t.Setenv("LS_ROOT_CA_FILE", missing)
 
 	s = observe(t, newTarget(t), c)
-	if !strings.Contains(s.Controller.Unread, missing) || !strings.Contains(s.Unread, missing) {
-		t.Errorf("with LS_ROOT_CA_FILE at a file that isn't there the controller is %+v, the lists unread %q, want both unread with its name", s.Controller, s.Unread)
+	if !strings.Contains(s.Controller.Unread, missing) || !strings.Contains(s.Controller.InstanceUnread, missing) || !strings.Contains(s.Unread, missing) {
+		t.Errorf("with LS_ROOT_CA_FILE at a file that isn't there the controller is %+v, the lists unread %q, want all unread with its name", s.Controller, s.Unread)
 	}
 }
 

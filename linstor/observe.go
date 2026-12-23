@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -159,14 +159,14 @@ func observeController(ctx context.Context, t *module.Target, c *model.Cluster) 
 
 	client, err := newControllerClient(t, ctl.Connection)
 	if err != nil {
-		ctl.Unread = err.Error()
+		ctl.Unread, ctl.InstanceUnread = err.Error(), err.Error()
 
-		return ctl, emptyLists(), ctl.Unread
+		return ctl, emptyLists(), err.Error()
 	}
 
 	ctl.Version, l, ctl.Unread, unread = readController(ctx, client)
 
-	findInstance(ctx, t, c, client.BaseURL(), &ctl)
+	findInstance(ctx, t, c, client.BaseURL().Hostname(), &ctl)
 
 	return ctl, l, unread
 }
@@ -235,7 +235,7 @@ func readLists(ctx context.Context, client *controllerClient) (lists, error) {
 	return l, nil
 }
 
-// satelliteAddress is the address of n's active interface, or of its first when none is, "" without any.
+// satelliteAddress is the address of n's active interface, or of its first when none is, "" when it has none.
 func satelliteAddress(n golinstor.Node) string {
 	if len(n.NetInterfaces) == 0 {
 		return ""
@@ -243,7 +243,12 @@ func satelliteAddress(n golinstor.Node) string {
 
 	active := slices.IndexFunc(n.NetInterfaces, func(i golinstor.NetInterface) bool { return i.IsActive })
 
-	return n.NetInterfaces[max(active, 0)].Address.String()
+	address := n.NetInterfaces[max(active, 0)].Address
+	if address == nil {
+		return ""
+	}
+
+	return address.String()
 }
 
 // storagePools are node's storage pools of pools but the one every node has, by name.
@@ -347,8 +352,14 @@ func volumesOf(d golinstor.ResourceDefinitionWithVolumeDefinition) []VolumeDefin
 	return volumes
 }
 
-// findInstance sets the instance of the default project that owns address on ctl, or why it couldn't be found. It reads the instances' addresses only while the run's last observation doesn't have the instance.
-func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, address *url.URL, ctl *Controller) {
+// findInstance sets the instance of the default project that has the controller's address on ctl, or why it couldn't be found. It reads the instances' addresses only while the run's last observation doesn't have the instance.
+func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, host string, ctl *Controller) {
+	if net.ParseIP(host) == nil {
+		ctl.InstanceUnread = fmt.Sprintf("the connection names the host %s, and an instance is found by its IP address alone", host)
+
+		return
+	}
+
 	local := cluster.From(c)
 	if local.Unread != "" {
 		ctl.InstanceUnread = "the instances weren't read: " + local.Unread
@@ -363,7 +374,7 @@ func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, addre
 
 		var err error
 
-		i, err = instanceAt(ctx, t, c, local.Instances, address.Hostname())
+		i, err = instanceAt(ctx, t, c, local.Instances, host)
 		if err != nil {
 			ctl.InstanceUnread = module.WhyUnread(ctx, "the read of the instances' addresses", err)
 		}
