@@ -462,12 +462,16 @@ func formed(t *testing.T, n int) []*fake.Node {
 
 func TestObserveARealClusterWithATopology(t *testing.T) {
 	nodes := formed(t, 3)
+
+	down := fake.NewNode(t)
+	down.Stop()
+
 	target := realTarget(t, nodes...)
 	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{
 		{Name: "node-1", Address: "10.0.0.11"}, // another cluster's machine of the same name
 		{Name: "node-2", Address: nodes[1].Addr()},
 		{Name: "node-3", Address: nodes[2].Addr()},
-		{Name: "node-4", Address: "10.0.0.14"},
+		{Name: "node-4", Address: down.Addr()},
 	}}
 
 	c, err := module.Observe(t.Context(), target, nil)
@@ -475,13 +479,108 @@ func TestObserveARealClusterWithATopology(t *testing.T) {
 		t.Fatalf("Observe: %v", err)
 	}
 
-	want := map[string]model.Node{"node-4": {Address: "10.0.0.14:8443"}}
+	want := map[string]model.Node{"node-4": {Address: down.Addr()}}
 	for i, n := range nodes {
 		want[fmt.Sprintf("node-%d", i+1)] = model.Node{Address: n.Addr()}
 	}
 
 	if c.Topology != target.Topology || !reflect.DeepEqual(c.Nodes, want) || len(c.Members) != 3 {
 		t.Fatalf("the core is topology %v, nodes %v, members %v, want the target's topology, the four nodes %v, the members at their own addresses, and three members", c.Topology, c.Nodes, c.Members, want)
+	}
+}
+
+// reached is whether GET /1.0 of each node of c is answered, held to what c has the node held to.
+func reached(t *testing.T, target *module.Target, c *model.Cluster) map[string]bool {
+	t.Helper()
+
+	answered := map[string]bool{}
+
+	for name, node := range c.Nodes {
+		to, url := target.To(c, name), "https://"+node.Address
+
+		byIncus, byHTTP := getServer(t.Context(), to, url), get(to, url+"/1.0")
+		if (byIncus == nil) != (byHTTP == nil) {
+			t.Fatalf("%s: Incus() = %v and HTTPClient() = %v, want both held to one certificate", name, byIncus, byHTTP)
+		}
+
+		answered[name] = byIncus == nil
+	}
+
+	return answered
+}
+
+func TestObserveARealNodeThatIsNoMember(t *testing.T) {
+	members, joining, impostor := fake.NewCluster(t, 1), fake.NewNode(t), fake.NewNode(t)
+
+	s := server("node-1", true, members[0].Addr())
+	s.Environment.CertificateFingerprint = fingerprint(t, members[0].Certificate())
+	members[0].Handle("/1.0", s)
+	members[0].Handle("/1.0/cluster/members", []api.ClusterMember{
+		member("node-1", members[0], "Online", "Fully operational"),
+		member("node-2", impostor, "Online", "Fully operational"),
+	})
+	impostor.Handle("/1.0", server("node-2", true, ""))
+	joining.Handle("/1.0", server("ubuntu", false, ""))
+
+	// The remote keeps the address of a node that was removed and comes back.
+	target := realTarget(t, members[0], joining)
+	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{
+		{Name: "node-1", Address: members[0].Addr()},
+		{Name: "node-2", Address: impostor.Addr()},
+		{Name: "node-3", Address: joining.Addr()},
+		{Name: "node-4", Address: impostor.Addr()}, // a member's address under another name
+	}}
+
+	observe := func(t *testing.T) *model.Cluster {
+		t.Helper()
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+
+		return c
+	}
+
+	c := observe(t)
+
+	presented := map[string]string{}
+	for name, node := range c.Nodes {
+		presented[name] = node.Presented
+	}
+
+	if presented["node-3"] != joining.Certificate() || presented["node-1"]+presented["node-2"]+presented["node-4"] != "" {
+		t.Fatalf("the nodes presented %v, want node-3's own certificate and none of a node at a member's address", presented)
+	}
+
+	want := map[string]bool{"node-1": true, "node-2": false, "node-3": true, "node-4": false}
+	got := reached(t, target, c)
+
+	if !maps.Equal(got, want) || len(impostor.Requests()) != 0 {
+		t.Fatalf("the nodes that answer are %v and the impostor saw %q, want %v and nothing sent to a member that presents another certificate than the cluster's", got, impostor.Requests(), want)
+	}
+
+	target.Pin(c)
+	seen := len(joining.Requests())
+	joining.Present(impostor)
+
+	c = observe(t)
+	if c.Nodes["node-3"].Presented != presented["node-3"] || reached(t, target, c)["node-3"] || len(joining.Requests()) != seen {
+		t.Fatalf("once pinned, node-3 with another certificate is held to\n%s\nand saw %q, want the pinned one and no request", c.Nodes["node-3"].Presented, joining.Requests()[seen:])
+	}
+
+	target.Pins = map[string]string{}
+
+	c = observe(t)
+	if c.Nodes["node-3"].Presented != "" || len(joining.Requests()) != seen {
+		t.Fatalf("a plan that pinned nothing has node-3 presenting\n%s\nand it saw %q, want it not read", c.Nodes["node-3"].Presented, joining.Requests()[seen:])
+	}
+
+	env := envTarget(t, []*fake.Node{members[0], impostor, joining})
+
+	c, err := module.Observe(t.Context(), env, nil)
+	if err != nil || c.Nodes["node-3"] != (model.Node{Address: joining.Addr()}) {
+		t.Fatalf("Observe() of an environment = %v with node-3 %+v, want its address alone", err, c.Nodes["node-3"])
 	}
 }
 
