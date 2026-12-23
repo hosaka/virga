@@ -154,7 +154,10 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-var errUnset = errors.New(connectionKey + " is unset")
+var (
+	errUnset      = errors.New(connectionKey + " is unset")
+	errNoneStaged = errors.New("has no satellite staged")
+)
 
 // onCluster is check on a model with a cluster, since without one the module's part is empty and would pass.
 func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
@@ -306,7 +309,7 @@ func staged(s *State, member string) (string, error) {
 	case m.Staged == "" && m.Unread != "":
 		return "", fmt.Errorf("%s's satellite wasn't read: %s", member, m.Unread)
 	case m.Staged == "":
-		return "", fmt.Errorf("%s has no satellite staged", member)
+		return "", fmt.Errorf("%s %w", member, errNoneStaged)
 	}
 
 	return m.Staged, nil

@@ -1,6 +1,8 @@
 package linstor
 
 import (
+	"fmt"
+
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
@@ -48,11 +50,16 @@ func matchesControllerIfAny(node string) model.Check {
 			return nil
 		}
 
-		_, err := staged(s, node)
+		version, err := staged(s, node)
 		if err != nil {
 			return withApplication(err)
 		}
 
-		return StagedMatchesController(node)(c)
+		err = StagedMatchesController(node)(c)
+		if err == nil || s.Controller.Unread != "" {
+			return err
+		}
+
+		return fmt.Errorf("%w. The join needs %s to have %s staged, or a controller of version %s, which takes no member with another satellite", err, node, s.Controller.Version, version)
 	}
 }

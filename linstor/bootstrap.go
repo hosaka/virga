@@ -39,14 +39,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 		return
 	}
 
-	p.Gate("every node runs "+application, func(c *model.Cluster) error {
-		err := everyNodeStaged(c)
-		if err != nil {
-			return withApplication(err)
-		}
-
-		return nil
-	})
+	p.Gate("every node runs "+application, func(c *model.Cluster) error { return withApplication(unstaged(c)...) })
 	p.Gate("one satellite version", func(c *model.Cluster) error {
 		_, err := Version(c)
 
@@ -83,26 +76,33 @@ func sectionGate(p *plan.Plan, c *model.Cluster, name string) *Settings {
 	return s
 }
 
-// withApplication is err, that a node's staged satellite isn't known, with how a node gets the application.
-func withApplication(err error) error {
+// withApplication is the report of errs, with how a node gets the application when one of them is that a node has no satellite staged.
+func withApplication(errs ...error) error {
+	err := report(errs)
+	if !errors.Is(errors.Join(errs...), errNoneStaged) {
+		return err
+	}
+
 	return fmt.Errorf("%w. A node without the application %s gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology", err, application)
 }
 
-// everyNodeStaged holds when every node has a satellite staged.
-func everyNodeStaged(c *model.Cluster) error {
+// unstaged are why the staged satellite of a node of c isn't known, for each such node.
+func unstaged(c *model.Cluster) []error {
 	var errs []error
 
 	for _, node := range slices.Sorted(maps.Keys(c.Nodes)) {
 		_, err := staged(From(c), node)
-		errs = append(errs, err)
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	return report(errs)
+	return errs
 }
 
 // Version is the one satellite version every node of c has staged, and an error that names the nodes when they differ or one is unread.
 func Version(c *model.Cluster) (string, error) {
-	err := everyNodeStaged(c)
+	err := report(unstaged(c))
 	if err != nil {
 		return "", err
 	}

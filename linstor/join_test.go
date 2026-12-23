@@ -93,17 +93,17 @@ func TestJoinGateRefusesAnotherVersion(t *testing.T) {
 	for _, tc := range []struct {
 		ctl  linstor.Controller
 		node linstor.Member
-		want []string
+		want string
 	}{
-		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, []string{"node-3 has satellite 1.35.3 staged, the controller is 1.36.0"}},
-		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Member{Staged: "1.35.3"}, []string{"the controller wasn't read: no route"}},
-		{atVersion("1.35.3"), linstor.Member{Unread: "no route"}, []string{"node-3's satellite wasn't read: no route"}},
-		{atVersion("1.35.3"), linstor.Member{}, []string{"node-3 has no satellite staged", "incus-linstor", "virga incusos media"}},
+		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged, the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite"},
+		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Member{Staged: "1.35.3"}, "the controller wasn't read: no route"},
+		{atVersion("1.35.3"), linstor.Member{Unread: "no route"}, "node-3's satellite wasn't read: no route"},
+		{atVersion("1.35.3"), linstor.Member{}, "node-3 has no satellite staged" + getsApplication},
 	} {
 		c := founded(installed(t, remote), tc.ctl)
 		linstor.From(c).Members["node-3"] = tc.node
 
-		requireContains(t, checkOf(t, joinPlan(t, c).Gates(), "node-3's satellite is the controller's version")(c), tc.want...)
+		requireError(t, checkOf(t, joinPlan(t, c).Gates(), "node-3's satellite is the controller's version")(c), tc.want)
 	}
 }
 

@@ -231,22 +231,29 @@ func TestBootstrapWithoutTheSection(t *testing.T) {
 	}
 }
 
+// getsApplication is what follows a gate's report of a node with no satellite staged.
+const getsApplication = ". A node without the application incus-linstor gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology"
+
 func TestBootstrapGates(t *testing.T) {
 	for _, tc := range []struct {
 		gate   string
 		change func(s *linstor.State)
-		want   []string
+		want   string
 	}{
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} }, []string{"node-2 has no satellite staged", "incus-linstor", "virga incusos media"}},
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-3"] = linstor.Member{Unread: "no route"} }, []string{"node-3", "no route"}},
-		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.36.0"} }, []string{"node-1 1.35.3", "node-2 1.36.0", "node-3 1.35.3"}},
-		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} }, []string{"node-2", "no route"}},
+		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} }, "node-2 has no satellite staged" + getsApplication},
+		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-3"] = linstor.Member{Unread: "no route"} }, "node-3's satellite wasn't read: no route"},
+		{"every node runs incus-linstor", func(s *linstor.State) { delete(s.Members, "node-3") }, "node-3 isn't in the model"},
+		{"every node runs incus-linstor", func(s *linstor.State) {
+			s.Members["node-2"], s.Members["node-3"] = linstor.Member{}, linstor.Member{Unread: "no route"}
+		}, "node-2 has no satellite staged, node-3's satellite wasn't read: no route" + getsApplication},
+		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.36.0"} }, "the nodes have different satellites staged: node-1 1.35.3, node-2 1.36.0, node-3 1.35.3"},
+		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} }, "node-2's satellite wasn't read: no route"},
 	} {
 		c := installed(t, remote)
 		tc.change(linstor.From(c))
 
 		p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
-		requireContains(t, checkOf(t, p.Gates(), tc.gate)(c), tc.want...)
+		requireError(t, checkOf(t, p.Gates(), tc.gate)(c), tc.want)
 	}
 
 	bare := bootstrapPlan(t, installed(t, nil), cluster.BootstrapArgs{})
