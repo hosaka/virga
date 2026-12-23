@@ -119,23 +119,62 @@ func TestSynced(t *testing.T) {
 	requireWontRecover(t, err, true)
 }
 
-// Observed from the recorded answers: node-3's replicas have no disk state, and its peers have it at Connecting.
-func TestSyncedWithASatelliteOfAnotherVersion(t *testing.T) {
+// Observed from the recorded answers: node-3 booted a satellite of another version, and its peers have its copies at Connecting.
+func TestSyncedWithASatelliteThatBootedAnotherVersion(t *testing.T) {
 	ctl := serveController(t, recorded(t, "node-3-version-mismatch", "app"))
 	c := formed(t, threeNodes(t), ctl.URL)
-	s := observe(t, newTarget(t), c)
+	observe(t, newTarget(t), c)
 
-	err := linstor.Synced(c)
-	if err != nil {
-		t.Fatalf("Synced with node-3 at VERSION_MISMATCH: %v", err)
+	requireError(t, linstor.Synced(c), strings.Join([]string{
+		appResource + "'s connection from node-1 to node-3 is Connecting",
+		appResource + "'s connection from node-2 to node-3 is Connecting",
+		imageResource + "'s connection from node-1 to node-3 is Connecting",
+		imageResource + "'s connection from node-2 to node-3 is Connecting",
+	}, ", "))
+}
+
+// A satellite that still has to reboot: its DRBD runs on, and it gives no state of its own replicas.
+func TestSyncedWithASatelliteStillToReboot(t *testing.T) {
+	toReboot := func(change func(s *linstor.State)) *model.Cluster {
+		return changed(func(s *linstor.State) {
+			setConnection(s, "node-3", "VERSION_MISMATCH")
+
+			for i := range s.Resources {
+				s.Resources[i].Replicas[2] = linstor.Replica{Node: "node-3", Disks: []string{""}}
+			}
+
+			change(s)
+		})
 	}
 
-	// The same replicas on a satellite that is online aren't in sync.
-	setConnection(s, "node-3", "ONLINE")
+	err := linstor.Synced(toReboot(func(*linstor.State) {}))
+	if err != nil {
+		t.Fatalf("Synced with node-3's peers connected to it: %v", err)
+	}
 
-	err = linstor.Synced(c)
-	if err == nil || !strings.Contains(err.Error(), "on node-3 has a disk with no state") || !strings.Contains(err.Error(), "from node-1 to node-3 is Connecting") {
-		t.Fatalf("Synced with node-3 ONLINE returned %v, want its disks and its peers' connections", err)
+	err = linstor.Synced(toReboot(func(s *linstor.State) {
+		s.Resources[0].Replicas[0].Connections["node-3"] = "StandAlone"
+		s.Resources[0].Replicas[1].Replication["node-3"] = "SyncSource"
+	}))
+	requireError(t, err, "app's connection from node-1 to node-3 is StandAlone, app's replication from node-2 to node-3 is SyncSource")
+	requireWontRecover(t, err, true)
+}
+
+// The key being unset matters on a cluster that should have a controller.
+func TestChecksWithoutAController(t *testing.T) {
+	checks := map[string]model.Check{"Synced": linstor.Synced, "Idle": linstor.Idle, "Agrees": linstor.Agrees}
+
+	// A section SettingsOf refuses is a section all the same.
+	for section, want := range map[string]string{"": "", "{drives: [linstor]}": "storage.linstor.controller_connection is unset"} {
+		c := changed(func(s *linstor.State) { *s = linstor.State{} })
+		c.Topology = withSection(t, "data", section)
+
+		for name, check := range checks {
+			err := check(c)
+			if want == "" && err != nil || want != "" && (err == nil || err.Error() != want) {
+				t.Errorf("%s with the section %q returned %v, want %q", name, section, err, want)
+			}
+		}
 	}
 }
 
@@ -176,8 +215,9 @@ func TestIdle(t *testing.T) {
 	err = linstor.Idle(changed(func(s *linstor.State) {
 		s.Resources[0].Replicas[1] = replica("node-2", "UpToDate", true)
 		s.Resources[1].Replicas[2].InUse = nil
+		setConnection(s, "node-3", "VERSION_MISMATCH")
 	}))
-	requireError(t, err, "app is in use on node-2, whether image is in use on node-3 is unknown")
+	requireError(t, err, "app is in use on node-2, whether image is in use on node-3 is unknown, its satellite is VERSION_MISMATCH")
 }
 
 func TestAgrees(t *testing.T) {

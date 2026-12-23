@@ -16,7 +16,7 @@ import (
 const (
 	online          = "ONLINE"
 	offline         = "OFFLINE"
-	versionMismatch = "VERSION_MISMATCH" // its satellite is another version than the controller's, so it configures nothing
+	versionMismatch = "VERSION_MISMATCH" // its satellite is another version than the controller's, so it gives no state of its replicas
 )
 
 // The states of a DRBD disk and connection that a check tells apart.
@@ -28,9 +28,10 @@ const (
 )
 
 // Synced holds when every satellite is ONLINE or VERSION_MISMATCH, and on the online ones every replica is in sync with its peers.
-var Synced = onCluster(func(_ *model.Cluster, s *State) error {
-	if s.Unread != "" {
-		return listsUnread(s)
+var Synced = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
 	}
 
 	var errs []error
@@ -45,7 +46,7 @@ var Synced = onCluster(func(_ *model.Cluster, s *State) error {
 		for _, replica := range r.Replicas {
 			satellite, listed := s.Satellites[replica.Node]
 			if !listed || satellite.Connection == online {
-				errs = append(errs, inSync(s, r.Name, replica)...)
+				errs = append(errs, inSync(r.Name, replica)...)
 			}
 		}
 	}
@@ -68,9 +69,10 @@ func SatelliteOnline(member string) model.Check {
 }
 
 // Idle holds when every replica is known not to be in use.
-var Idle = onCluster(func(_ *model.Cluster, s *State) error {
-	if s.Unread != "" {
-		return listsUnread(s)
+var Idle = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
 	}
 
 	var errs []error
@@ -79,7 +81,8 @@ var Idle = onCluster(func(_ *model.Cluster, s *State) error {
 		for _, replica := range r.Replicas {
 			switch {
 			case replica.InUse == nil:
-				errs = append(errs, fmt.Errorf("whether %s is in use on %s is unknown", r.Name, replica.Node))
+				status := cmp.Or(s.Satellites[replica.Node].Connection, "not listed")
+				errs = append(errs, fmt.Errorf("whether %s is in use on %s is unknown, its satellite is %s", r.Name, replica.Node, status))
 			case *replica.InUse:
 				errs = append(errs, fmt.Errorf("%s is in use on %s", r.Name, replica.Node))
 			}
@@ -90,10 +93,12 @@ var Idle = onCluster(func(_ *model.Cluster, s *State) error {
 })
 
 // Agrees holds when Incus and LINSTOR know the same volumes and snapshots. A resource Incus didn't make is left out.
-var Agrees = onCluster(func(_ *model.Cluster, s *State) error {
+var Agrees = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+
 	switch {
-	case s.Unread != "":
-		return listsUnread(s)
+	case err != nil:
+		return err
 	case s.IncusUnread != "":
 		return fmt.Errorf("what Incus has in the LINSTOR pool wasn't read: %s", s.IncusUnread)
 	}
@@ -170,6 +175,24 @@ func listsUnread(s *State) error {
 	return fmt.Errorf("the controller's lists weren't read: %s", s.Unread)
 }
 
+// listsRead holds when the lists were read, or the cluster has no controller and its topology asks for none.
+func listsRead(c *model.Cluster, s *State) error {
+	if s.Unread != "" {
+		return listsUnread(s)
+	}
+
+	if s.Controller.Connection != "" || c.Topology == nil {
+		return nil
+	}
+
+	_, section := c.Topology.Modules[moduleName]
+	if section {
+		return errUnset
+	}
+
+	return nil
+}
+
 // satelliteOnline holds when node's satellite is ONLINE.
 func satelliteOnline(s *State, node string) error {
 	satellite, ok := s.Satellites[node]
@@ -188,8 +211,8 @@ func satelliteOnline(s *State, node string) error {
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
 }
 
-// inSync are what keeps replica of resource from being in sync. A peer at VERSION_MISMATCH isn't held against it.
-func inSync(s *State, resource string, replica Replica) []error {
+// inSync are what keeps replica of resource from being in sync.
+func inSync(resource string, replica Replica) []error {
 	var errs []error
 
 	if replica.Deleting {
@@ -208,7 +231,7 @@ func inSync(s *State, resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Connections)) {
 		state := replica.Connections[peer]
-		if state == connected || s.Satellites[peer].Connection == versionMismatch {
+		if state == connected {
 			continue
 		}
 
@@ -222,7 +245,7 @@ func inSync(s *State, resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Replication)) {
 		state := replica.Replication[peer]
-		if state != established && s.Satellites[peer].Connection != versionMismatch {
+		if state != established {
 			errs = append(errs, fmt.Errorf("%s's replication from %s to %s is %s", resource, replica.Node, peer, cmp.Or(state, "unknown")))
 		}
 	}
