@@ -24,6 +24,7 @@ import (
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	releases "hosaka.cc/virga/release"
 	"hosaka.cc/virga/topology"
@@ -324,7 +325,8 @@ func TestMediaCommand(t *testing.T) {
 
 	var out bytes.Buffer
 
-	in := op.LocalInput{Topology: o.Topology, Store: o.Store, Out: &out}
+	seeds := func(node string) module.Seeds { return module.Seeds{Applications: []string{"app-of-" + node}} }
+	in := op.LocalInput{Topology: o.Topology, Store: o.Store, Seeds: seeds, Out: &out}
 
 	// Without its key, the certificate is replaced by the pair incus remote generate-certificate makes.
 	for _, file := range []string{"client.crt", "client.key"} {
@@ -361,5 +363,22 @@ func TestMediaCommand(t *testing.T) {
 
 	if !bytes.Contains(seedOf(t, path, "incus.yaml"), []byte("PEM of client.crt")) {
 		t.Fatal("incus.yaml doesn't hold the certificate in client.crt")
+	}
+
+	if !bytes.Contains(seedOf(t, path, "applications.yaml"), []byte("app-of-node-1")) {
+		t.Fatal("applications.yaml doesn't list the modules' application for node-1")
+	}
+
+	o.Topology.Nodes[0].Hardware.Applications = &osseed.Applications{Version: "1", Applications: []osseed.Application{{Name: "operations-center"}}}
+	values["output"] = []string{"second.img"}
+
+	err = media.Run(t.Context(), in, values)
+	if !errors.Is(err, op.ErrRefused) || !strings.Contains(err.Error(), "operations-center") {
+		t.Fatalf("media with a second primary application = %v, want ErrRefused naming it", err)
+	}
+
+	_, err = os.Lstat("second.img")
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("media with a second primary application left second.img, %v, want no file", err)
 	}
 }

@@ -30,10 +30,11 @@ var media = op.Local{
 in its seed partition, for a USB stick. Whoever boots the stick installs IncusOS on
 the disk the node's hardware.install picks.
 
-The seeds come from the node's hardware in the topology. Unless hardware.network sets
-them, its hostname is the node's name and its domain and timezone are the topology's.
-The node trusts the Incus client's own certificate, client.crt, and not one that a
-remote has for itself. The release's index has to be signed by upstream.
+The seeds come from the node's hardware in the topology, and the modules add the
+applications they need. Unless hardware.network sets them, its hostname is the node's
+name and its domain and timezone are the topology's. The node trusts the Incus client's
+own certificate, client.crt, and not one that a remote has for itself. The release's
+index has to be signed by upstream.
 
 Only you can read the image, since the seeds may hold a key or a password. An output
 that exists is refused, and a failure leaves none.`,
@@ -77,6 +78,7 @@ func runMedia(ctx context.Context, in op.LocalInput, values map[string][]string)
 		Architecture:      value("architecture"),
 		Output:            value("output"),
 		Store:             in.Store,
+		Seeds:             in.Seeds(value("node")),
 		ClientCertificate: certificate,
 	}
 
@@ -114,7 +116,8 @@ type MediaOptions struct {
 	Architecture      string // "" is the workstation's
 	Output            string // "" is <node>-<release>.img in the working directory
 	Store             *release.Store
-	ClientCertificate string // PEM
+	Seeds             module.Seeds // the modules' part in the node's seeds
+	ClientCertificate string       // PEM
 }
 
 // Media writes the node's install image and returns its path.
@@ -137,7 +140,7 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 		}
 	}
 
-	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate, module.Seeds{})
+	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate, o.Seeds)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", op.ErrRefused, err)
 	}
