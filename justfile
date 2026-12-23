@@ -36,7 +36,7 @@ fmt: (onpath 'golangci-lint') (onpath 'tofu')
 
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [doc('run the Go tests')]
-test *args: (onpath 'go')
+test *args: (onpath 'go') (onpath 'tofu')
     go test -v {{ args }} ./...
     for m in examples/*/virga; do [ -d "$m" ] || continue; (cd "$m" && go test {{ args }} ./...) || exit; done
 
