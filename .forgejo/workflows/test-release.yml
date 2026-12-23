@@ -3,8 +3,9 @@ name: Test release
 on:
   workflow_dispatch:
     inputs:
+      # A build that isn't the newest on its channel can be tested only if the runner's store fetched it while it was
       release:
-        description: An IncusOS version to test, a daily build included. Empty for the newest stable release. A build that isn't the newest on its channel can be tested only if the runner's store fetched it while it was.
+        description: IncusOS version, stable or daily. Empty for the newest stable.
         type: string
         required: false
 
