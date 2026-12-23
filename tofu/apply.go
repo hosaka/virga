@@ -1,0 +1,416 @@
+package tofu
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+
+	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/seam"
+)
+
+// allowance is how many bytes a state may take as the module keeps it.
+const allowance = 64 * 1024
+
+// overrideFile is the file in the copy's root that puts the state beside the copy.
+const overrideFile = "virga_override.tf"
+
+// stderrTail is how many of its last stderr lines a failure of tofu gives.
+const stderrTail = 20
+
+// interruptGrace is how long tofu may take to end once it is interrupted, before it is killed.
+const interruptGrace = 30 * time.Second
+
+// fromNoState ends the error of an apply that started from no state.
+const fromNoState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
+
+// callersAccess are the variables that would point the provider at the caller's own cluster.
+var callersAccess = []string{"INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"}
+
+// command is what runs as tofu. Tests set it.
+var command = "tofu"
+
+// ApplyArgs are what an apply takes.
+type ApplyArgs struct {
+	Targets []string `flag:"target" help:"Apply this resource and what it depends on alone, as tofu's -target"`
+}
+
+// Kept is what the module keeps: tofu's state, and the file it is in while an apply runs.
+type Kept struct {
+	State    string `json:"state,omitempty"`     // the state file's content, gzip then base64
+	InFlight string `json:"in_flight,omitempty"` // the state file tofu is writing, set until the state it left is kept
+}
+
+// Apply applies the repository's root to an environment.
+var Apply = op.New(op.Spec[ApplyArgs]{
+	Name:    "apply",
+	Summary: "Apply the repository's tofu root to an environment",
+	Description: `Apply the repository's tofu root to an environment. It runs tofu init and tofu apply on a
+copy of what git lists of the repository, with the environment files written from the
+machines' facts, and keeps tofu's state with the environment. A real cluster is refused,
+run tofu in your own root there.`,
+	Examples: []string{"virga tofu apply", "virga tofu apply --target incus_instance.app"},
+	Plan:     Entries,
+})
+
+// Entries adds an apply's gates and its step to p, for a module that applies part of the root in its part of another operation.
+func Entries(p *plan.Plan, _ *model.Cluster, a ApplyArgs) {
+	gate(p, "tofu runs on an environment", onEnvironment)
+	gate(p, "tofu is installed", installed)
+
+	targets := make([]string, 0, len(a.Targets))
+	for _, target := range a.Targets {
+		targets = append(targets, "-target="+target)
+	}
+
+	name := strings.Join(append([]string{"tofu apply"}, targets...), " ")
+
+	p.Step(plan.Step{
+		Name: name,
+		Say:  "run " + name + " on a staged copy of the repository",
+		Do:   func(ctx context.Context, act *plan.Action) error { return plan.Final(apply(ctx, act, targets)) },
+	})
+}
+
+// gate adds a gate unless p has it, since a plan may hold more than one apply.
+func gate(p *plan.Plan, name string, check model.Check) {
+	if !slices.ContainsFunc(p.Gates(), func(g model.NamedCheck) bool { return g.Name == name }) {
+		p.Gate(name, check)
+	}
+}
+
+// onEnvironment refuses a real cluster, by its topology's name when it has one.
+func onEnvironment(c *model.Cluster) error {
+	if incusos.From(c).Virtual {
+		return nil
+	}
+
+	name := "this"
+	if c.Topology != nil {
+		name = c.Topology.Name
+	}
+
+	return fmt.Errorf("%s is a real cluster. Run tofu in your own root there", name)
+}
+
+// installed refuses when there is no tofu to run.
+func installed(*model.Cluster) error {
+	_, err := exec.LookPath(command)
+	if err != nil {
+		return errors.New("tofu isn't on the path. Run mise install")
+	}
+
+	return nil
+}
+
+// apply stages the repository and runs tofu there from the state the module keeps, then keeps the state tofu left, whether tofu failed or not.
+func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
+	w, err := a.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, w.Close()) }()
+
+	_, err = os.Lstat(filepath.Join(w.Root, overrideFile))
+	if err == nil {
+		return fmt.Errorf("the repository has a %s in its root, which is the file Virga writes there. Rename it", overrideFile)
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	state, err := startingState(ctx, a)
+	if err != nil {
+		return err
+	}
+
+	file := filepath.Join(w.Scratch, "terraform.tfstate")
+
+	err = markInFlight(a, file, state)
+	if err != nil {
+		return err
+	}
+
+	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file))
+	if err != nil && len(state) == 0 {
+		return fmt.Errorf("%w\n%s", err, fromNoState)
+	}
+
+	return err
+}
+
+// startingState is the state an apply starts from, empty for none: what an apply that never kept its state left in its file, else the kept one.
+func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
+	doc, err := a.Kept(ctx, moduleName)
+	if err != nil {
+		return nil, err
+	}
+
+	var kept Kept
+
+	if len(doc) > 0 {
+		err = json.Unmarshal(doc, &kept)
+		if err != nil {
+			return nil, fmt.Errorf("what tofu kept: %w", err)
+		}
+	}
+
+	if kept.InFlight != "" {
+		state, err := leftState(kept.InFlight)
+		if err != nil || len(state) > 0 {
+			return state, err
+		}
+	}
+
+	state, err := unpack(kept.State)
+	if err != nil {
+		return nil, fmt.Errorf("the state tofu kept: %w", err)
+	}
+
+	return state, nil
+}
+
+// leftState is the state in the file of an apply that never kept it, empty when tofu wrote none. It fails when the file's directory is gone.
+func leftState(file string) ([]byte, error) {
+	state, err := os.ReadFile(file)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return state, err
+	}
+
+	_, err = os.Stat(filepath.Dir(file))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("an apply never kept its state and %s is gone, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore", file)
+	}
+
+	return nil, err
+}
+
+// markInFlight makes state the content of file, which is removed for none, and keeps that tofu is writing it. A state over the allowance is in the file alone.
+func markInFlight(a *plan.Action, file string, state []byte) error {
+	if len(state) == 0 {
+		err := os.Remove(file)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+
+		return a.Keep(moduleName, Kept{InFlight: file})
+	}
+
+	err := os.WriteFile(file, state, 0o600)
+	if err != nil {
+		return err
+	}
+
+	stored, err := pack(state)
+	if err != nil {
+		return err
+	}
+
+	if len(stored) > allowance {
+		stored = ""
+	}
+
+	return a.Keep(moduleName, Kept{State: stored, InFlight: file})
+}
+
+// keepState keeps the state tofu left in file, nothing for none. A state over the allowance fails and leaves what is kept, which names the file.
+func keepState(a *plan.Action, file string) error {
+	state, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	if len(state) == 0 {
+		return a.Keep(moduleName, nil)
+	}
+
+	stored, err := pack(state)
+	if err != nil {
+		return err
+	}
+
+	if len(stored) > allowance {
+		return fmt.Errorf("tofu's state takes %d bytes as stored, over the allowance of %d KiB. The state stays in %s", len(stored), allowance/1024, file)
+	}
+
+	return a.Keep(moduleName, Kept{State: stored})
+}
+
+// pack is state as the module keeps it, gzip then base64.
+func pack(state []byte) (string, error) {
+	var buf bytes.Buffer
+
+	w := gzip.NewWriter(&buf)
+	_, err := w.Write(state)
+
+	err = errors.Join(err, w.Close())
+	if err != nil {
+		return "", err
+	}
+
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// unpack is the state in what pack made of it, empty for "".
+func unpack(stored string) ([]byte, error) {
+	if stored == "" {
+		return nil, nil
+	}
+
+	r, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(stored)))
+	if err != nil {
+		return nil, err
+	}
+
+	return io.ReadAll(r)
+}
+
+// initAndApply has tofu keep its state in file and runs its init and its apply in the copy's root, then says the last line of the apply.
+func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file string, targets []string) error {
+	override := hclwrite.NewEmptyFile()
+	override.Body().AppendNewBlock("terraform", nil).Body().AppendNewBlock("backend", []string{"local"}).Body().SetAttributeValue("path", cty.StringVal(file))
+
+	err := os.WriteFile(filepath.Join(w.Root, overrideFile), override.Bytes(), 0o600)
+	if err != nil {
+		return err
+	}
+
+	env, err := environment(w)
+	if err != nil {
+		return err
+	}
+
+	_, err = run(ctx, a, w.Root, env, "init", "-input=false", "-no-color")
+	if err != nil {
+		return err
+	}
+
+	last, err := run(ctx, a, w.Root, env, "apply", append([]string{"-input=false", "-auto-approve", "-no-color"}, targets...)...)
+	if err != nil {
+		return err
+	}
+
+	if last != "" {
+		a.Say(last)
+	}
+
+	return nil
+}
+
+// environment is w's without what the caller set for tofu and its provider, and with tofu's own files outside the copy. It makes the plugin cache, which tofu wants to be there.
+func environment(w *seam.Workspace) ([]string, error) {
+	plugins := filepath.Join(adapter.CacheDir(), "virga", "tofu", "plugins")
+
+	err := os.MkdirAll(plugins, 0o700)
+	if err != nil {
+		return nil, fmt.Errorf("making tofu's plugin cache: %w", err)
+	}
+
+	environ := slices.DeleteFunc(slices.Clone(w.Env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+
+		return strings.HasPrefix(name, "TF_") || slices.Contains(callersAccess, name)
+	})
+
+	return append(environ, "TF_DATA_DIR="+filepath.Join(w.Scratch, "data"), "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
+}
+
+// run runs a subcommand of tofu in dir with env, logs every line it prints, and is the last line of its stdout that isn't blank. Its error has the last lines of stderr.
+func run(ctx context.Context, a *plan.Action, dir string, env []string, subcommand string, args ...string) (last string, err error) {
+	cmd := exec.CommandContext(ctx, command, append([]string{subcommand}, args...)...)
+	cmd.Dir, cmd.Env = dir, env
+
+	var tail []string
+
+	stdout := &lineWriter{line: func(line string) {
+		a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
+
+		if strings.TrimSpace(line) != "" {
+			last = line
+		}
+	}}
+	stderr := &lineWriter{line: func(line string) {
+		a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
+
+		tail = append(tail, line)
+		if len(tail) > stderrTail {
+			tail = tail[1:]
+		}
+	}}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+
+	// In a group of its own tofu gets a terminal's interrupt from Cancel alone, and a second one would end it without saving its state.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = interruptGrace
+
+	err = cmd.Run()
+
+	stdout.flush()
+	stderr.flush()
+
+	if err == nil {
+		return last, nil
+	}
+
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+
+	if len(tail) > 0 {
+		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail, "\n"))
+	}
+
+	return "", fmt.Errorf("tofu %s: %w", subcommand, err)
+}
+
+// lineWriter calls line with each line written to it.
+type lineWriter struct {
+	line    func(text string)
+	partial []byte
+}
+
+// Write calls line with each line p completes.
+func (l *lineWriter) Write(p []byte) (int, error) {
+	l.partial = append(l.partial, p...)
+
+	for {
+		line, rest, found := bytes.Cut(l.partial, []byte("\n"))
+		if !found {
+			return len(p), nil
+		}
+
+		l.line(string(line))
+		l.partial = rest
+	}
+}
+
+// flush calls line with what was written after the last newline, if anything was.
+func (l *lineWriter) flush() {
+	if len(l.partial) > 0 {
+		l.line(string(l.partial))
+		l.partial = nil
+	}
+}
