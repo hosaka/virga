@@ -10,6 +10,7 @@ import (
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
 	"go.yaml.in/yaml/v4"
 
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/topology"
 )
@@ -32,11 +33,11 @@ func home() *topology.Topology {
 	}
 }
 
-// realSeeds are node-1's seeds in t, decoded, by file name.
-func realSeeds(t *testing.T, top *topology.Topology) map[string]any {
+// realSeeds are node-1's seeds in top with more, decoded, by file name.
+func realSeeds(t *testing.T, top *topology.Topology, more module.Seeds) map[string]any {
 	t.Helper()
 
-	files, err := seed.Real(top, "node-1", "PEM")
+	files, err := seed.Real(top, "node-1", "PEM", more)
 	if err != nil {
 		t.Fatalf("Real: %v", err)
 	}
@@ -69,7 +70,7 @@ func expectFiles(t *testing.T, docs map[string]any, want ...string) {
 
 func TestRealSeeds(t *testing.T) {
 	top := home()
-	docs := realSeeds(t, top)
+	docs := realSeeds(t, top, module.Seeds{})
 
 	expectFiles(t, docs, "applications.yaml", "incus.yaml", "install.yaml", "network.yaml")
 
@@ -104,7 +105,7 @@ func TestRealSeedsKeepWhatTheHardwareSets(t *testing.T) {
 	hardware.Provider = &osseed.Provider{Version: "1", SystemProviderConfig: osapi.SystemProviderConfig{Name: "images"}}
 	hardware.Services = &osseed.Services{Version: "1", OVN: &osapi.ServiceOVNConfig{Enabled: true, Database: "tcp:10.0.0.11:6642", TunnelAddress: "10.0.0.11", TunnelProtocol: "geneve"}}
 
-	docs := realSeeds(t, top)
+	docs := realSeeds(t, top, module.Seeds{})
 
 	expectFiles(t, docs, "applications.yaml", "incus.yaml", "install.yaml", "network.yaml", "provider.yaml", "services.yaml", "update.yaml")
 
@@ -115,6 +116,17 @@ func TestRealSeedsKeepWhatTheHardwareSets(t *testing.T) {
 	expect(t, "services.yaml", docs["services.yaml"], map[string]any{
 		"enabled": true, "database": "tcp:10.0.0.11:6642", "tunnel_address": "10.0.0.11", "tunnel_protocol": "geneve",
 	}, "ovn")
+}
+
+func TestRealSeedsTakeAModulesApplication(t *testing.T) {
+	for _, named := range [][]osseed.Application{nil, {{Name: "incus-linstor"}}} {
+		top := home()
+		top.Nodes[0].Hardware.Applications = &osseed.Applications{Version: "1", Applications: named}
+
+		docs := realSeeds(t, top, module.Seeds{Applications: []string{"incus-linstor"}})
+
+		expect(t, "applications.yaml", docs["applications.yaml"], []any{map[string]any{"name": "incus"}, map[string]any{"name": "incus-linstor"}}, "applications")
+	}
 }
 
 func TestRealSeedsRefuse(t *testing.T) {
@@ -133,9 +145,22 @@ func TestRealSeedsRefuse(t *testing.T) {
 	}
 
 	for _, r := range refusals {
-		_, err := seed.Real(r.topology, r.node, "PEM")
+		_, err := seed.Real(r.topology, r.node, "PEM", module.Seeds{})
 		if err == nil || !strings.Contains(err.Error(), r.want) || strings.Contains(err.Error(), "PRIVATE") {
 			t.Fatalf("%s: Real = %v, want an error with %q in it and no value of the hardware's", r.name, err, r.want)
+		}
+	}
+}
+
+func TestRealSeedsRefuseASecondPrimaryApplication(t *testing.T) {
+	// The applications of incus-os's doc/reference/applications/ that non-primary.md there doesn't list, but for incus, at 464517a425e5e06992f4aa8e7ba1a450e34d06ef.
+	for _, name := range []string{"incus-lts-7.0", "migration-manager", "operations-center"} {
+		top := home()
+		top.Nodes[0].Hardware.Applications = &osseed.Applications{Version: "1", Applications: []osseed.Application{{Name: "gpu-support"}, {Name: name}}}
+
+		_, err := seed.Real(top, "node-1", "PEM", module.Seeds{})
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "an image has one primary application, Incus") {
+			t.Fatalf("Real with %s = %v, want an error naming it that says an image has one primary application, Incus", name, err)
 		}
 	}
 }

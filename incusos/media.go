@@ -12,6 +12,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
 
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/seed"
@@ -136,7 +137,7 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 		}
 	}
 
-	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate)
+	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate, module.Seeds{})
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", op.ErrRefused, err)
 	}
