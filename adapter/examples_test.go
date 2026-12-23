@@ -27,7 +27,7 @@ func TestExamplesKeepWhatInitWrites(t *testing.T) {
 	}
 }
 
-// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line, the running toolchain's go line, requirements that Virga's own go.mod has at the same version, and which of them are direct, every line of init's main.go but those an example changes, and for cluster-basic init's topology.yaml.
+// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line, the running toolchain's go line, requirements that Virga's own go.mod has at the same version, and which of them are direct, every line of init's main.go but those an example changes, cluster-basic's copy of the files all examples share, and for cluster-basic init's topology.yaml.
 func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	t.Helper()
 
@@ -55,6 +55,13 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	for _, line := range linesBut(t, filepath.Join(written, "main.go"), "// ", "\tModules: ", "\tLayers: ") {
 		if !slices.Contains(own, line) {
 			t.Errorf("main.go lacks init's line %q", line)
+		}
+	}
+
+	// An example is a complete repository, so each has its own copy of these.
+	for _, file := range []string{"versions.tf", ".gitignore", ".terraform.lock.hcl"} {
+		if !slices.Equal(linesBut(t, filepath.Join(dir, "..", file)), linesBut(t, filepath.Join(source, "examples", "cluster-basic", file))) {
+			t.Errorf("%s isn't cluster-basic's", file)
 		}
 	}
 
