@@ -12,7 +12,7 @@ The files of the root are of three kinds:
 
 `virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
 
-`virga test`, from this directory, runs its scenario and keeps the environment and its snapshots for the next run. The scenario applies the root to a new cluster, moves the app to another member by editing the placement and applies again.
+`virga test`, from this directory, runs its scenario and keeps the environment and its snapshots for the next run. The scenario applies the root to a new cluster, moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
 
 To start a repository of your own from a copy of this directory, run these two commands in the copy's `virga/`, since the example's `virga/go.mod` points at the checkout it sits in and a copy takes Virga as any Go module:
 
