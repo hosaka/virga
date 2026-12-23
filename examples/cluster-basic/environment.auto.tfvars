@@ -5,6 +5,3 @@ cluster = {
 }
 
 members = ["node-1", "node-2", "node-3"]
-
-# Made up. A real one stays out of git.
-app_token = "made-up-for-the-example"

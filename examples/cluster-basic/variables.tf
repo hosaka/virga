@@ -18,6 +18,6 @@ variable "app_token" {
 }
 
 variable "app_member" {
-  description = "Placement: the member the app runs on."
+  description = "A cluster member the app runs on."
   type        = string
 }

@@ -5,4 +5,4 @@
 crash.log
 
 # Values that stay on this machine
-*.private.auto.tfvars
+secrets.auto.tfvars
