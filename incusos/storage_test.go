@@ -493,24 +493,45 @@ func TestWipeOutlastsTheRequestTimeout(t *testing.T) {
 }
 
 func TestCreateVolume(t *testing.T) {
-	node := fake.NewNode(t)
-	answerRoot(node)
+	for _, tc := range []struct {
+		volume, use         string // the spec's
+		wantVolume, wantUse string
+	}{
+		{"", "", "incus", "incus"},
+		{"replicas", "linstor", "replicas", "linstor"},
+	} {
+		node := fake.NewNode(t)
+		answerRoot(node)
 
-	var body map[string]any
+		var body map[string]any
 
-	node.HandleFunc("/os/1.0/system/storage/:create-volume", func(r *http.Request) (int, any) {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		node.HandleFunc("/os/1.0/system/storage/:create-volume", func(r *http.Request) (int, any) {
+			_ = json.NewDecoder(r.Body).Decode(&body)
 
-		return http.StatusOK, nil
-	})
+			return http.StatusOK, nil
+		})
 
-	a, _ := action(newTarget(t, true))
+		pool := dataPool
+		pool.Volume, pool.Use = tc.volume, tc.use
 
-	err := stepOf(t, planned(at(installed(incusos.Drive{ID: dataID}), node)), "create volume data/incus on node-1").Do(t.Context(), a)
+		p := plan.New(nil)
+		incusos.StorageSteps(p, at(installed(incusos.Drive{ID: dataID}), node), "node-1", []incusos.PoolSpec{pool}, nil)
+		step := stepOf(t, p, "create volume data/"+tc.wantVolume+" on node-1")
+		a, _ := action(newTarget(t, true))
 
-	want := map[string]any{"pool": "data", "name": "incus", "use": "incus"}
-	if err != nil || sent(node, "POST /os/1.0/system/storage/:create-volume") != 1 || !reflect.DeepEqual(body, want) {
-		t.Fatalf("Do = %v, the node saw %v with the body %v, want one create-volume with %v", err, node.Requests(), body, want)
+		err := step.Do(t.Context(), a)
+
+		want := map[string]any{"pool": "data", "name": tc.wantVolume, "use": tc.wantUse}
+		if err != nil || sent(node, "POST /os/1.0/system/storage/:create-volume") != 1 || !reflect.DeepEqual(body, want) {
+			t.Fatalf("Do = %v, the node saw %v with the body %v, want one create-volume with %v", err, node.Requests(), body, want)
+		}
+
+		requireFails(t, step.Done(inPool("other")), "node-1's pool data has no volume "+tc.wantVolume)
+
+		err = step.Done(inPool("other", tc.wantVolume))
+		if err != nil {
+			t.Fatalf("Done with the volume %s there: %v", tc.wantVolume, err)
+		}
 	}
 }
 
