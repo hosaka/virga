@@ -11,8 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	incus "github.com/lxc/incus/v7/client"
-
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/model"
@@ -164,7 +162,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 			return err
 		}
 
-		err = r.reached(ctx, nodes, reachDeadline)
+		err = r.reached(ctx, reachDeadline)
 		if err != nil {
 			return stuck(e, err)
 		}
@@ -307,10 +305,10 @@ func (r *Run) formed(ctx context.Context, nodes []string, deadline time.Duration
 	return err == nil && a.clustered, err
 }
 
-// reached waits until every one of nodes that is a member passes a request to every other. Incus on a member that saw another down refuses to until its next heartbeat, though both are Online by then.
-func (r *Run) reached(ctx context.Context, nodes []string, deadline time.Duration) error {
+// reached waits until every member the cluster lists passes a request to every other. Incus on a member that saw another down refuses to until its next heartbeat, though both are Online by then.
+func (r *Run) reached(ctx context.Context, deadline time.Duration) error {
 	return r.rounds(ctx, reachWait, deadline, func(ctx context.Context) (bool, error) {
-		report := r.askPeers(ctx, nodes)
+		report := r.askPeers(ctx)
 
 		return report == nil, report
 	})
@@ -400,38 +398,24 @@ func (r *Run) ask(ctx context.Context, nodes []string) answers {
 	return answers{clustered: clustered.Load(), failed: failed.Load(), report: report}
 }
 
-// askPeers has every one of nodes that is clustered pass a request to every other at once, and is every failure, named by its nodes.
-func (r *Run) askPeers(ctx context.Context, nodes []string) error {
-	var mu sync.Mutex
-
-	members := map[string]incus.InstanceServer{}
-
-	err := eachNode(nodes, func(node string) error {
-		srv, err := r.target.Incus(ctx, "https://"+r.target.Addresses[node])
-		if err != nil {
-			return fmt.Errorf("%s: %w", node, err)
-		}
-
-		if srv.IsClustered() {
-			mu.Lock()
-			defer mu.Unlock()
-
-			members[node] = srv
-		}
-
-		return nil
-	})
+// askPeers has every member the cluster lists pass a request to every other at once, and is every failure, named by its nodes.
+func (r *Run) askPeers(ctx context.Context) error {
+	c, err := module.Observe(ctx, r.target, nil)
 	if err != nil {
 		return err
 	}
 
-	names := slices.Sorted(maps.Keys(members))
+	if c.Server == nil {
+		return module.ErrNoCluster
+	}
 
-	return eachNode(names, func(node string) error {
-		others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == node })
+	members := slices.Sorted(maps.Keys(c.Members))
+
+	return eachNode(members, func(node string) error {
+		others := slices.DeleteFunc(slices.Clone(members), func(name string) bool { return name == node })
 
 		return eachNode(others, func(other string) error {
-			_, _, err := members[node].UseTarget(other).GetServer()
+			err := r.askPeer(ctx, c.Nodes[node].Address, other)
 			if err != nil {
 				return fmt.Errorf("%s to %s: %w", node, other, err)
 			}
@@ -439,4 +423,19 @@ func (r *Run) askPeers(ctx context.Context, nodes []string) error {
 			return nil
 		})
 	})
+}
+
+// askPeer has the member at address pass GET /1.0 to the member other, within RequestTimeout.
+func (r *Run) askPeer(ctx context.Context, address, other string) error {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	srv, err := r.target.Incus(ctx, "https://"+address)
+	if err != nil {
+		return err
+	}
+
+	_, _, err = srv.UseTarget(other).GetServer()
+
+	return err
 }

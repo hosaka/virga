@@ -34,9 +34,9 @@ func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration
 	return r.formed(ctx, nodes, deadline)
 }
 
-// Reached waits within deadline until every one of nodes that is a member passes a request to every other.
-func (r *Run) Reached(ctx context.Context, nodes []string, deadline time.Duration) error {
-	return r.reached(ctx, nodes, deadline)
+// Reached waits within deadline until every member of the cluster passes a request to every other.
+func (r *Run) Reached(ctx context.Context, deadline time.Duration) error {
+	return r.reached(ctx, deadline)
 }
 
 // GatesHold holds when every gate of intent's plan on the model holds.
