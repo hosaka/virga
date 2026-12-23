@@ -27,6 +27,7 @@ import (
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
@@ -50,6 +51,9 @@ type Cluster struct {
 	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
 	code    *layer.Hasher  // which keys a named layer on the test's code
 
+	seam      *seam.Manifest
+	placement []seam.Edit // every edit Placement made, one of a name
+
 	mu      sync.Mutex
 	mirrors []*release.Mirror // what Offer started, closed when the test that called Start ends
 }
@@ -72,6 +76,11 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	err = layer.Check(s.Layers, s.Modules)
 	if err != nil {
 		t.Fatalf("the setup's layers: %v", err)
+	}
+
+	err = runtime.CheckSeam(s.Seam, s.Modules)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	below, _ := l.Below()
@@ -99,12 +108,12 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 
 	out := &output{w: t.Output()}
 
-	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules})
+	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules, Seam: s.Seam})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layer.NewHasher("")}
+	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layer.NewHasher(""), seam: s.Seam}
 
 	t.Cleanup(func() {
 		err := r.Close()
@@ -125,7 +134,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Channel:  o.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code}
+	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, "")}
 
 	w := runtime.Want{
 		Name:       o.env,
@@ -153,12 +162,8 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		})
 	}
 
-	if errors.Is(err, layer.ErrUnknownCode) {
-		err = fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
-	}
-
 	if err != nil {
-		c.fail(t, err)
+		c.fail(t, reuseHint(err))
 	}
 
 	err = r.StartEnv(t.Context(), c.env)
@@ -169,6 +174,15 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	t.Cleanup(c.closeMirrors)
 
 	return c
+}
+
+// reuseHint is err of Ensure, with what gets past it when the layer has no key.
+func reuseHint(err error) error {
+	if errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+		return fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
+	}
+
+	return err
 }
 
 // Check asserts a check on one observation.
