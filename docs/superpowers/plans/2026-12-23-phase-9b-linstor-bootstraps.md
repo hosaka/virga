@@ -70,6 +70,7 @@ Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example
 | A layer that bootstraps and applies in one build waits until every member reaches the others | decided by Task 3: if an apply right after the joins meets `Target cluster member is unavailable`, yes, and the wait goes into the bootstrap's entries. If three runs don't meet it, it can move | Task 3, then Task 7 |
 | Two applies with the same targets fit in one plan | no: the bootstrap's two applies have different targets | can move |
 | A module declared in the adapter's `main` package can build a layer | no: the example's module is the package `virga/controller` | can move |
+| A root that needs a provider the seam manifest doesn't name is refused | no, but it stays: the user decided that its delivery is this stage's | Task 10a |
 | What phase 9a's reviews left in `seam` | no, none of them | can move |
 | What they left in `runtime` | no, none of them | can move |
 | What they left in `tofu` | no, none of them | can move |
@@ -396,6 +397,28 @@ Decision 14. `model.Node` gains `Presented string`, the SHA-256 of the certifica
 
 - [ ] **Step 1: Tests.** `TestMediaTakesTheRemotesCertificate`: with `--remote home` and a client configuration whose remote `home` has a certificate of its own, the `incus` seed trusts that one. `TestMediaOfARemoteTheClientLacks` exits 2 and names the remote. Without `--remote` the client's own goes in.
 - [ ] **Step 2:** Implement, run, commit as `incusos: Put a remote's own certificate into its nodes' images`.
+
+### Task 10a: A root's providers are named, and tofu's environment is a list
+
+The user's decision, from 9a's whole-branch review: "Virga refuses a root that needs a provider the seam manifest doesn't name, before anything is applied, and an allowlist for tofu's environment comes on top. An allowlist alone doesn't do it, since providers also read credentials from files in the home directory." Today everything of the shell but `TF_*` and three `INCUS_*` variables reaches tofu, section 6.6, so a root with a second provider would apply from an empty state against whatever the shell's credentials reach.
+
+**Files:**
+- Modify: `seam/manifest.go` (`Manifest.Providers`), `tofu/apply.go`, `adapter/template/` if init's manifest names one, `examples/cluster-basic/virga/seam.go`, `docs/SPEC.md` 6.6 and 7.3
+- Test: `seam/manifest_test.go`, `tofu/apply_test.go`, `tofu/backend_test.go`'s fixture for the real tofu
+
+**Interfaces:**
+- Produces: `Manifest.Providers []string`, each a provider's source as `required_providers` writes it, `lxc/incus`. Task 11's `seam.go` names `lxc/incus`.
+
+Decisions, to hold against the code in Task 1:
+
+- **What a root needs is asked of tofu, not parsed.** After `tofu init` and before `tofu apply`, the step reads the providers tofu selected for the root and its modules, from tofu's own answer (`tofu providers` or the dependency lock file in the copy, whichever a run on the real tofu shows to be complete for a module's provider). A provider the manifest doesn't name fails the step, final: `the root needs the provider <source>, and the seam manifest doesn't name it, so nothing was applied. Name it in Providers once its settings come from an environment file`. tofu's built-in provider, `terraform.io/builtin/terraform`, needs no naming. `init` downloads a provider and runs none of its code, so "before anything is applied" holds.
+- **A manifest that names a provider the root doesn't need** is no error.
+- **The allowlist** is what tofu and its plugins need to run and to fetch a provider: `PATH`, `HOME`, `TMPDIR`, the proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`), and what Virga sets itself. `HOME` stays, since tofu and git need it, which is why the refusal comes first. The list is a variable of the package with a test that holds it, not a setting.
+
+- [ ] **Step 1: Tests first.** `TestApplyRefusesAProviderTheManifestDoesNotName` on the fake, which answers with two providers: the step fails before `apply` runs, and passes once the manifest names both. `TestApplyGivesTofuTheListedEnvironmentAlone`: a variable that isn't on the list, `AWS_SECRET_ACCESS_KEY` for one, is missing from what the fake saw, and each listed one that was set is there. On the real tofu, beside `TestTheOverrideReplacesARemoteBackend`: a fixture root whose local module requires a second provider is refused by its source.
+- [ ] **Step 2:** Implement, `just check`, `just test`. Commit as `seam: Name the providers a root may need` and `tofu: Refuse a provider the manifest doesn't name, and list what reaches tofu`.
+- [ ] **Step 3:** `examples/cluster-basic/virga/seam.go` names `lxc/incus`, and `just example cluster-basic` passes. Commit as `examples: Name cluster-basic's provider`.
+- [ ] **Step 4:** SPEC 6.6's bullet on tofu's environment and 7.3's manifest. Commit as `docs: ...`.
 
 ### Task 11: `examples/cluster-linstor`
 
