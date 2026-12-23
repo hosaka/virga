@@ -246,7 +246,7 @@ func (w *Workspace) Close() error
 ### Task 5: A run stages the workspace
 
 **Files:**
-- Modify: `plan/plan.go` (`Action`), `module/module.go` (`Target.Facts`), `runtime/target.go` (`ForEnv`), `runtime/client.go`, `runtime/run.go`, `runtime/layers.go`, `virga.go`, `cli/cli.go`, `cli/env.go`, `harness/harness.go`
+- Modify: `plan/plan.go` (`Action`), `runtime/target.go` (`FactsOf`), `topology/` and `incusos/storage.go` (`VirtualDriveID`), `runtime/client.go`, `runtime/run.go`, `runtime/layers.go`, `virga.go`, `cli/cli.go`, `cli/env.go`, `harness/harness.go`
 - Create: `runtime/workspace.go`, `runtime/workspace_test.go`, `harness/placement.go`
 - Test: `runtime/client_test.go`, `runtime/target_test.go`, `harness/harness_test.go`, `cli/cli_test.go`
 
@@ -260,11 +260,10 @@ Workspace func(ctx context.Context) (*seam.Workspace, error)              // sta
 Kept      func(ctx context.Context, module string) (json.RawMessage, error) // what the module keeps now, nil when nothing
 Log       func(lines ...string)                                           // lines for the run's log alone
 
-// package module, new field of Target
-Facts *seam.Facts // an environment's, without Address. nil for a real cluster.
-
-// package runtime
-Options.Seam *seam.Manifest                                  // nil without one
+// package runtime. module.Target is unchanged: env and install import module, so seam there would put it into empty's and installed's keys.
+Options.Seam  *seam.Manifest                                 // nil without one
+Options.Facts *seam.Facts                                    // an environment's, without Address. nil for a real cluster.
+func FactsOf(e *env.Env) seam.Facts                           // set wherever ForEnv(e) builds a run's target
 Layers.Staged func() ([]layer.Input, []string, error)        // for layer.Data.Staged
 func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error) // nil for a nil m
 func (r *Run) SetPlacement(edits []seam.Edit)
@@ -278,7 +277,7 @@ func (c *Cluster) Placement(t testing.TB, fn func(p *seam.Placement))
 
 - [ ] **Step 1: Write the failing tests.**
   - `runtime`, `TestClientConfigListsTheImageServer`: the written `config.yml` has the remote `images` at `https://images.linuxcontainers.org`, protocol `simplestreams`, public, and the default remote is still the target's.
-  - `runtime`, `TestForEnvGivesTheFacts`: for an environment of the reference topology the target's facts have its name, domain, subnet, gateway, release, and three nodes with the addresses of `e.NodeAddress`, the MACs of `e.MAC` and `Drives["data"]` equal to the id `incusos.DriveID` gives a virtual drive. `runtime` can't import a module, so the virtual form moves to `topology` as `VirtualDriveID(d Drive) string` and `incusos.DriveID` calls it.
+  - `runtime`, `TestFactsOf`: for an environment of the reference topology the facts have its name, domain, subnet, gateway, release, and three nodes with the addresses of `e.NodeAddress`, the MACs of `e.MAC` and `Drives["data"]` equal to the id `incusos.DriveID` gives a virtual drive. `runtime` can't import a module, so the virtual form moves to `topology` as `VirtualDriveID(d Drive) string` and `incusos.DriveID` calls it.
   - `runtime`, `TestWorkspaceStages`: a run with a seam, a fake target and a checkout in a temporary directory. `Workspace` returns the copy under `<run dir>/workspace/copy`, `Root` inside it, `Scratch` beside it with mode 0700, `Env` with `INCUS_CONF`, and facts with `Address`. A file written to `Scratch` survives a second call and a file written to the copy doesn't. `Close` removes the client configuration.
   - `runtime`, `TestWorkspaceRefuses`: no seam, `this setup has no seam manifest`. A target that isn't virtual, `the workspace is staged for an environment, and <name> is a real cluster`. Both are `plan.IsFinal`.
   - `runtime`, `TestWorkspaceAppliesTheRunsPlacement`: after `SetPlacement`, the copy's placement file has the edit.
@@ -293,7 +292,7 @@ func (c *Cluster) Placement(t testing.TB, fn func(p *seam.Placement))
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3: Implement.** `Run.workspace(ctx)` observes the cluster once for `ClientConfig`, takes `Facts.Address` from the first address `endpoint` gives, and holds interrupts from `Close`'s start until the configuration is gone, as `Command.carry` does. `Run.action` sets the three new fields. The three `layer.Data{` literals in `runtime/layers.go` get the layers' `Staged`. `virga.Run` and `harness.Start` pass the setup's seam to `runtime.Options.Seam` and `runtime.Staged(seam, dir)` to the layers, where `dir` is `VIRGA_DIR` for the binary and `""` for a test. Both run `Manifest.Validate` and the `seam.User` check where they run `layer.Check`. `c.Placement` reads the placement file from the repository, which git lists, runs `seam.CheckEdits` and hands the run every edit made so far, a later one of a name replacing the earlier.
 - [ ] **Step 4:** Run `just test 2>&1 | grep -E '^(FAIL|ok)'`. Expected: every package `ok`.
-- [ ] **Step 5:** Commit per package: `plan: Give a step the workspace, its kept document and the log`, `module: Give a target its environment's facts`, `runtime: Stage a run's workspace`, `virga: Take a setup's seam`, `cli: ...`, `harness: Edit placement`.
+- [ ] **Step 5:** Commit per package: `plan: Give a step the workspace, its kept document and the log`, `topology: Name a virtual drive's id`, `runtime: Stage a run's workspace`, `virga: Take a setup's seam`, `cli: ...`, `harness: Edit placement`.
 
 ### Task 6: The `tofu` module
 
