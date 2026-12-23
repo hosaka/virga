@@ -118,6 +118,7 @@ func TestCheckNeedsRealPaths(t *testing.T) {
 		"environment file through a link": {seam.Manifest{Environment: environment("envs/e.auto.tfvars")}, through("envs/e.auto.tfvars")},
 		"placement file through a link":   {seam.Manifest{Placement: "envs/e.auto.tfvars"}, through("envs/e.auto.tfvars")},
 		"root through a link":             {seam.Manifest{Root: "envs/app"}, through("envs/app")},
+		"environment file is a link":      {seam.Manifest{Environment: environment("p.auto.tfvars")}, "p.auto.tfvars is a link, and the seam manifest names real paths"},
 		"environment file is a directory": {seam.Manifest{Environment: environment("prod")}, "prod is a directory"},
 		"placement file is a link":        {seam.Manifest{Placement: "p.auto.tfvars"}, "p.auto.tfvars, the seam manifest's placement file, is a link"},
 	}

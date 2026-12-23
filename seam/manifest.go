@@ -116,7 +116,7 @@ func (m Manifest) Check(entries []Entry) error {
 	return nil
 }
 
-// checkRealPaths refuses a manifest path that goes through a listed link, and an environment file that is a directory.
+// checkRealPaths refuses a manifest path that goes through a listed link, and an environment file that is a link or a directory.
 func (m Manifest) checkRealPaths(entries []Entry) error {
 	paths := []string{path.Clean(m.Root), path.Join(m.Root, m.Placement)}
 
@@ -124,6 +124,11 @@ func (m Manifest) checkRealPaths(entries []Entry) error {
 		file := path.Join(m.Root, f.Path)
 		if anyUnder(entries, file) {
 			return fmt.Errorf("%s is a directory, and the seam manifest names it as an environment file", file)
+		}
+
+		isLink := func(e Entry) bool { return e.Path == file && e.Mode == fs.ModeSymlink }
+		if slices.ContainsFunc(entries, isLink) {
+			return fmt.Errorf("%s is a link, and the seam manifest names real paths", file)
 		}
 
 		paths = append(paths, file)
