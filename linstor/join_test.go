@@ -122,14 +122,14 @@ func TestJoinGateHoldsWithTheKeyUnset(t *testing.T) {
 }
 
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
+	p := joinPlan(t, founded(installed(t, remote), atVersion("1.35.3")))
+
 	live := bootstrapped(t)
 	delete(live.Members, "node-3")
 
 	satellite := linstor.From(live).Satellites["node-3"]
 	satellite.StoragePools = nil
 	linstor.From(live).Satellites["node-3"] = satellite
-
-	p := joinPlan(t, live)
 
 	var left []string
 

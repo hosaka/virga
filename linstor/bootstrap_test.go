@@ -353,8 +353,8 @@ func TestTakesPartThrough(t *testing.T) {
 }
 
 func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
+	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
 	c := bootstrapped(t)
-	p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
 
 	for _, e := range p.Entries() {
 		var err error
