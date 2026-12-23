@@ -2,9 +2,6 @@
 package linstor
 
 import (
-	"context"
-	"encoding/json"
-
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
@@ -34,21 +31,16 @@ func (Module) Reads() []string {
 	return []string{"incusos", "cluster"}
 }
 
-// Observe is an empty part.
-func (Module) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
-	return struct{}{}, nil
-}
-
-// DecodePart reads the empty part from a recorded model, refusing any field.
+// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
 func (Module) DecodePart(data []byte) (any, error) {
-	var part struct{}
+	var s State
 
-	err := model.UnmarshalStrict(data, &part)
+	err := model.UnmarshalStrict(data, &s)
 	if err != nil {
 		return nil, err
 	}
 
-	return part, nil
+	return &s, nil
 }
 
 // Checks are none.

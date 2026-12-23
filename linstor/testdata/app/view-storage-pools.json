@@ -1,0 +1,110 @@
+[
+  {
+    "storage_pool_name": "DfltDisklessStorPool",
+    "node_name": "node-1",
+    "provider_kind": "DISKLESS",
+    "static_traits": {
+      "SupportsSnapshots": "false"
+    },
+    "free_capacity": 9223372036854775807,
+    "total_capacity": 9223372036854775807,
+    "free_space_mgr_name": "node-1;DfltDisklessStorPool",
+    "uuid": "706df41b-6da3-43c4-88f1-f10f94414c1d",
+    "supports_snapshots": false,
+    "external_locking": false
+  },
+  {
+    "storage_pool_name": "DfltDisklessStorPool",
+    "node_name": "node-2",
+    "provider_kind": "DISKLESS",
+    "static_traits": {
+      "SupportsSnapshots": "false"
+    },
+    "free_capacity": 9223372036854775807,
+    "total_capacity": 9223372036854775807,
+    "free_space_mgr_name": "node-2;DfltDisklessStorPool",
+    "uuid": "c4c776ab-c0c5-40c1-8e97-f7ba8abdc367",
+    "supports_snapshots": false,
+    "external_locking": false
+  },
+  {
+    "storage_pool_name": "DfltDisklessStorPool",
+    "node_name": "node-3",
+    "provider_kind": "DISKLESS",
+    "static_traits": {
+      "SupportsSnapshots": "false"
+    },
+    "free_capacity": 9223372036854775807,
+    "total_capacity": 9223372036854775807,
+    "free_space_mgr_name": "node-3;DfltDisklessStorPool",
+    "uuid": "2efda1c6-5b4f-4e7f-887a-7a63deff7c69",
+    "supports_snapshots": false,
+    "external_locking": false
+  },
+  {
+    "storage_pool_name": "linstor",
+    "node_name": "node-1",
+    "provider_kind": "ZFS_THIN",
+    "props": {
+      "StorDriver/StorPoolName": "linstor/linstor",
+      "StorDriver/internal/AllocationGranularity": "16",
+      "StorDriver/internal/discardGranularity": "16384",
+      "StorDriver/internal/minIoSize": "4096",
+      "StorDriver/internal/optIoSize": "33554432"
+    },
+    "static_traits": {
+      "Provisioning": "Thin",
+      "SupportsSnapshots": "true"
+    },
+    "free_capacity": 3911856,
+    "total_capacity": 4063232,
+    "free_space_mgr_name": "node-1;linstor",
+    "uuid": "abfe2088-ce22-4679-afe0-961987ed303d",
+    "supports_snapshots": true,
+    "external_locking": false
+  },
+  {
+    "storage_pool_name": "linstor",
+    "node_name": "node-2",
+    "provider_kind": "ZFS_THIN",
+    "props": {
+      "StorDriver/StorPoolName": "linstor/linstor",
+      "StorDriver/internal/AllocationGranularity": "16",
+      "StorDriver/internal/discardGranularity": "16384",
+      "StorDriver/internal/minIoSize": "4096",
+      "StorDriver/internal/optIoSize": "33554432"
+    },
+    "static_traits": {
+      "Provisioning": "Thin",
+      "SupportsSnapshots": "true"
+    },
+    "free_capacity": 3911856,
+    "total_capacity": 4063232,
+    "free_space_mgr_name": "node-2;linstor",
+    "uuid": "f9715710-44bb-4bbb-bbee-18b380541375",
+    "supports_snapshots": true,
+    "external_locking": false
+  },
+  {
+    "storage_pool_name": "linstor",
+    "node_name": "node-3",
+    "provider_kind": "ZFS_THIN",
+    "props": {
+      "StorDriver/StorPoolName": "linstor/linstor",
+      "StorDriver/internal/AllocationGranularity": "16",
+      "StorDriver/internal/discardGranularity": "16384",
+      "StorDriver/internal/minIoSize": "4096",
+      "StorDriver/internal/optIoSize": "33554432"
+    },
+    "static_traits": {
+      "Provisioning": "Thin",
+      "SupportsSnapshots": "true"
+    },
+    "free_capacity": 3931476,
+    "total_capacity": 4063232,
+    "free_space_mgr_name": "node-3;linstor",
+    "uuid": "6a3f84f0-ddb0-456d-9947-dc9952271055",
+    "supports_snapshots": true,
+    "external_locking": false
+  }
+]

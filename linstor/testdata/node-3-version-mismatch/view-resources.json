@@ -1,0 +1,370 @@
+[
+  {
+    "name": "incus-volume-12f0cc1e084842178c0d78c4c6713782",
+    "node_name": "node-1",
+    "props": {
+      "StorPoolName": "linstor"
+    },
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 0,
+        "tcp_ports": [
+          7001
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "INITIALIZED"
+        ],
+        "connections": {
+          "node-3.virga.test": {
+            "connected": false,
+            "message": "Connecting"
+          },
+          "node-2.virga.test": {
+            "connected": true,
+            "message": "Connected"
+          }
+        },
+        "promotion_score": 10102,
+        "may_promote": false
+      }
+    },
+    "state": {
+      "in_use": false
+    },
+    "uuid": "de372911-615b-4ee4-a3db-9a4bc030578a",
+    "create_timestamp": 1798056489621,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "linstor",
+        "provider_kind": "ZFS_THIN",
+        "device_path": "/dev/drbd1001",
+        "allocated_size_kib": 9692,
+        "flags": [
+          "CLONING_FINISHED"
+        ],
+        "state": {
+          "disk_state": "UpToDate",
+          "replication_states": {
+            "node-2": {
+              "replication_state": "Established"
+            }
+          }
+        },
+        "uuid": "92980c4c-a681-40d2-acfb-0984413ec513"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-12f0cc1e084842178c0d78c4c6713782",
+    "node_name": "node-2",
+    "props": {
+      "StorPoolName": "linstor"
+    },
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 1,
+        "tcp_ports": [
+          7001
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "INITIALIZED"
+        ],
+        "connections": {
+          "node-3.virga.test": {
+            "connected": false,
+            "message": "Connecting"
+          },
+          "node-1.virga.test": {
+            "connected": true,
+            "message": "Connected"
+          }
+        },
+        "promotion_score": 10102,
+        "may_promote": false
+      }
+    },
+    "state": {
+      "in_use": true
+    },
+    "uuid": "78409ccc-f96d-4385-a932-92e5c7232804",
+    "create_timestamp": 1798056489602,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "linstor",
+        "provider_kind": "ZFS_THIN",
+        "device_path": "/dev/drbd1001",
+        "allocated_size_kib": 9692,
+        "flags": [
+          "CLONING_FINISHED"
+        ],
+        "state": {
+          "disk_state": "UpToDate",
+          "replication_states": {
+            "node-1": {
+              "replication_state": "Established"
+            }
+          }
+        },
+        "uuid": "814c9962-8af5-4f9c-b310-cca4849ace09"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-12f0cc1e084842178c0d78c4c6713782",
+    "node_name": "node-3",
+    "props": {
+      "StorPoolName": "DfltDisklessStorPool"
+    },
+    "flags": [
+      "DISKLESS",
+      "DRBD_DISKLESS",
+      "TIE_BREAKER"
+    ],
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 2,
+        "tcp_ports": [
+          7001
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "DISKLESS",
+          "INITIALIZED"
+        ]
+      }
+    },
+    "uuid": "7466c142-06ae-4c92-b399-41f537ec1830",
+    "create_timestamp": 1798056489542,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "DfltDisklessStorPool",
+        "provider_kind": "DISKLESS",
+        "device_path": "/dev/drbd1001",
+        "allocated_size_kib": 0,
+        "uuid": "6dccd7fc-e839-4b83-a60b-b16c45278b06"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-876f3ed9e6a749c9b07e36d507d357fd",
+    "node_name": "node-1",
+    "props": {
+      "StorPoolName": "linstor"
+    },
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 0,
+        "tcp_ports": [
+          7000
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "INITIALIZED"
+        ],
+        "connections": {
+          "node-3.virga.test": {
+            "connected": false,
+            "message": "Connecting"
+          },
+          "node-2.virga.test": {
+            "connected": true,
+            "message": "Connected"
+          }
+        },
+        "promotion_score": 10102,
+        "may_promote": true
+      }
+    },
+    "state": {
+      "in_use": false
+    },
+    "uuid": "02822644-7247-4506-aa0f-2d85fa02c5be",
+    "create_timestamp": 1798056486850,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "linstor",
+        "provider_kind": "ZFS_THIN",
+        "device_path": "/dev/drbd1000",
+        "allocated_size_kib": 9488,
+        "state": {
+          "disk_state": "UpToDate",
+          "replication_states": {
+            "node-2": {
+              "replication_state": "Established"
+            }
+          }
+        },
+        "uuid": "d35bf8dc-ea22-48f5-b184-36c6aa039266"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-876f3ed9e6a749c9b07e36d507d357fd",
+    "node_name": "node-2",
+    "props": {
+      "StorPoolName": "linstor"
+    },
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 1,
+        "tcp_ports": [
+          7000
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "INITIALIZED"
+        ],
+        "connections": {
+          "node-3.virga.test": {
+            "connected": false,
+            "message": "Connecting"
+          },
+          "node-1.virga.test": {
+            "connected": true,
+            "message": "Connected"
+          }
+        },
+        "promotion_score": 10102,
+        "may_promote": true
+      }
+    },
+    "state": {
+      "in_use": false
+    },
+    "uuid": "8d16e38b-be79-4cd7-98fc-1bd8598babce",
+    "create_timestamp": 1798056481767,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "linstor",
+        "provider_kind": "ZFS_THIN",
+        "device_path": "/dev/drbd1000",
+        "allocated_size_kib": 9488,
+        "state": {
+          "disk_state": "UpToDate",
+          "replication_states": {
+            "node-1": {
+              "replication_state": "Established"
+            }
+          }
+        },
+        "uuid": "a742798a-df86-4a5a-939c-b2e440194464"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-876f3ed9e6a749c9b07e36d507d357fd",
+    "node_name": "node-3",
+    "props": {
+      "StorPoolName": "DfltDisklessStorPool"
+    },
+    "flags": [
+      "DISKLESS",
+      "DRBD_DISKLESS",
+      "TIE_BREAKER"
+    ],
+    "layer_object": {
+      "type": "DRBD",
+      "drbd": {
+        "drbd_resource_definition": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        },
+        "node_id": 2,
+        "tcp_ports": [
+          7000
+        ],
+        "peer_slots": 7,
+        "al_stripes": 1,
+        "al_size": 32,
+        "flags": [
+          "DISKLESS",
+          "INITIALIZED"
+        ]
+      }
+    },
+    "uuid": "05b882ea-e3d2-4522-84d5-7e1f56efe30d",
+    "create_timestamp": 1798056481389,
+    "volumes": [
+      {
+        "volume_number": 0,
+        "storage_pool_name": "DfltDisklessStorPool",
+        "provider_kind": "DISKLESS",
+        "device_path": "/dev/drbd1000",
+        "allocated_size_kib": 0,
+        "uuid": "f60e70ae-5d99-422a-be95-58e61ee9cfcc"
+      }
+    ]
+  }
+]
