@@ -147,6 +147,51 @@ func TestFormedPrintsItsReportWhenItChanges(t *testing.T) {
 	}
 }
 
+// member makes n answer that it is clustered, and pass a request to each peer refuses doesn't hold for.
+func member(n *fake.Node, refuses func(peer string) bool) {
+	n.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		peer := r.URL.Query().Get("target")
+		if peer != "" && refuses(peer) {
+			return http.StatusInternalServerError, "Target cluster member is unavailable"
+		}
+
+		return http.StatusOK, server(true)
+	})
+}
+
+// askReached waits within deadline until the members at the addresses reach each other, with a 10 ms interval, and is what the run printed.
+func askReached(t *testing.T, deadline time.Duration, addresses ...string) (string, error) {
+	t.Helper()
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, addresses...)})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	err := r.Reached(t.Context(), slices.Sorted(maps.Keys(r.Target().Addresses)), deadline)
+
+	return out.String(), err
+}
+
+func TestReachedWaitsUntilEveryMemberReachesTheOthers(t *testing.T) {
+	var refused atomic.Int32
+
+	nodes := fake.NewCluster(t, 3)
+	member(nodes[0], func(string) bool { return false })
+	member(nodes[1], func(peer string) bool { return peer == "node-1" && refused.Add(1) == 1 })
+	nodes[2].Handle("/1.0", server(false))
+
+	out, err := askReached(t, time.Minute, nodes[0].Addr(), nodes[1].Addr(), nodes[2].Addr())
+	if err != nil || refused.Load() != 2 || !strings.Contains(out, "node-2 to node-1: Target cluster member is unavailable") {
+		t.Errorf("Reached(node-2 refuses node-1 once, node-3 unclustered) = %v after %d requests for node-1, printing %q, want nil after 2", err, refused.Load(), out)
+	}
+
+	member(nodes[1], func(string) bool { return true })
+
+	_, err = askReached(t, 100*time.Millisecond, nodes[0].Addr(), nodes[1].Addr())
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 to node-1") {
+		t.Errorf("Reached(node-2 always refuses node-1) = %v, want ErrTimeout naming both", err)
+	}
+}
+
 func TestGatesHold(t *testing.T) {
 	gated := intent(func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("a", holds)
