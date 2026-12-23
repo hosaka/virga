@@ -23,8 +23,8 @@ const overrideName = "virga_override"
 // extensions are those of the files tofu loads from the root.
 var extensions = []string{".tf", ".tofu", ".tf.json", ".tofu.json"}
 
-// ownStates are where a root with a local backend has its state. Its init would want to migrate them to Virga's.
-var ownStates = []string{"terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d"}
+// ownStates are where a root that tofu ran in has its state. tofu's init would want to migrate it to Virga's backend.
+var ownStates = []string{"terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", erroredFile}
 
 // terraformSchema finds a file's terraform blocks, and backendSchema what sets a backend in one.
 var (

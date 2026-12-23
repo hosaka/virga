@@ -31,6 +31,9 @@ const allowance = 64 * 1024
 // stderrTail is how many of its last stderr lines a failure of tofu gives.
 const stderrTail = 20
 
+// erroredFile is where tofu writes a state it couldn't save, in the directory it runs in.
+const erroredFile = "errored.tfstate"
+
 // interruptGrace is how long tofu may take to end once it is interrupted, before it is killed.
 const interruptGrace = 30 * time.Second
 
@@ -147,7 +150,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 		return err
 	}
 
-	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file, state))
+	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file, state), saveErrored(w.Root, w.Scratch))
 	if err != nil && len(state) == 0 {
 		return fmt.Errorf("%w\n%s", err, fromNoState)
 	}
@@ -155,7 +158,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 	return err
 }
 
-// startingState is the state an apply starts from, empty for none: what an apply that never kept its state left in its file, else the kept one.
+// startingState is the state an apply starts from, empty for none: the state that an apply that never kept it left in its file, else the kept one.
 func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
 	doc, err := a.Kept(ctx, moduleName)
 	if err != nil {
@@ -173,8 +176,12 @@ func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
 
 	if kept.InFlight != "" {
 		state, err := leftState(kept.InFlight)
-		if err != nil || len(state) > 0 {
+		if err != nil || isState(state) {
 			return state, err
+		}
+
+		if len(state) > 0 {
+			a.Log(fmt.Sprintf("tofu apply: %s isn't a state, so the apply starts from what was kept before it", kept.InFlight))
 		}
 	}
 
@@ -186,7 +193,7 @@ func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
 	return state, nil
 }
 
-// leftState is the state in the file of an apply that never kept it, empty when tofu wrote none. It fails when the file's directory is gone.
+// leftState is the content of the state file of an apply that never kept its state, empty when tofu wrote none. It fails when the file's directory is gone.
 func leftState(file string) ([]byte, error) {
 	state, err := os.ReadFile(file)
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -240,7 +247,7 @@ func writeState(file string, state []byte) error {
 
 	_, err = tmp.Write(state)
 
-	err = errors.Join(err, tmp.Close())
+	err = errors.Join(err, tmp.Sync(), tmp.Close())
 	if err != nil {
 		return err
 	}
@@ -248,25 +255,20 @@ func writeState(file string, state []byte) error {
 	return os.Rename(tmp.Name(), file)
 }
 
-// keepState keeps the state tofu left in file, nothing for none. It fails and leaves what is kept, which names the file, for a state over the allowance, and for none where the apply started from one, which it puts back.
+// isState reports whether content is a JSON object, as a state is and a file that was cut off isn't.
+func isState(content []byte) bool {
+	return json.Valid(content) && bytes.HasPrefix(bytes.TrimSpace(content), []byte("{"))
+}
+
+// keepState keeps the state tofu left in file. A state over the allowance fails and leaves what is kept, which names the file.
 func keepState(a *plan.Action, file string, started []byte) error {
 	state, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 
-	// tofu empties its file before it writes a state, so a full disk or a kill can leave it so.
-	if len(state) == 0 && len(started) > 0 {
-		err = writeState(file, started)
-		if err != nil {
-			return fmt.Errorf("tofu left the state file %s empty or gone, and the state the apply started from can't be put back: %w", file, err)
-		}
-
-		return fmt.Errorf("tofu left the state file empty or gone, and the state the apply started from is back in %s", file)
-	}
-
-	if len(state) == 0 {
-		return a.Keep(moduleName, nil)
+	if !isState(state) {
+		return keepWithoutState(a, file, state, started)
 	}
 
 	stored, err := pack(state)
@@ -279,6 +281,60 @@ func keepState(a *plan.Action, file string, started []byte) error {
 	}
 
 	return a.Keep(moduleName, Kept{State: stored})
+}
+
+// keepWithoutState moves content, which tofu left in file and is no state, aside, and puts the state the apply started from back or keeps nothing without one.
+func keepWithoutState(a *plan.Action, file string, content, started []byte) error {
+	left := "tofu left the state file empty or gone"
+
+	if len(content) > 0 {
+		broken := file + ".broken"
+
+		err := os.Rename(file, broken)
+		if err != nil {
+			return fmt.Errorf("tofu left a state file that isn't a state: %w", err)
+		}
+
+		left = "tofu left a state file that isn't a state, moved to " + broken
+	}
+
+	if len(started) > 0 {
+		return putBack(left, file, started)
+	}
+
+	err := a.Keep(moduleName, nil)
+	if len(content) > 0 {
+		return errors.Join(errors.New(left), err)
+	}
+
+	return err
+}
+
+// putBack makes started, the state an apply started from, the content of file again. It is the apply's error, which begins with what tofu left there.
+func putBack(left, file string, started []byte) error {
+	err := writeState(file, started)
+	if err != nil {
+		return fmt.Errorf("%s, and the state the apply started from can't be put back in %s: %w", left, file, err)
+	}
+
+	return fmt.Errorf("%s, and the state the apply started from is back in %s", left, file)
+}
+
+// saveErrored moves the state tofu couldn't save out of the staged root, which the next staging empties, and is an error that names where it is. It is nil without one.
+func saveErrored(root, scratch string) error {
+	from, to := filepath.Join(root, erroredFile), filepath.Join(scratch, erroredFile)
+
+	_, err := os.Lstat(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	err = errors.Join(err, os.Rename(from, to))
+	if err != nil {
+		return fmt.Errorf("the state tofu couldn't save can't be moved out of the staged root: %w", err)
+	}
+
+	return fmt.Errorf("The state tofu couldn't save is in %s", to)
 }
 
 // pack is state as the module keeps it, gzip then base64.

@@ -32,6 +32,10 @@ if [ "$1" = apply ]; then
         printf '{"serial": 1}' >"$state"
     fi
 
+    if [ -n "${FAKE_TOFU_ERRORED:-}" ]; then
+        printf '{"serial": 2}' >errored.tfstate
+    fi
+
     if [ -n "${FAKE_TOFU_HANG:-}" ]; then
         sleep 60 &
         sleeping=$!

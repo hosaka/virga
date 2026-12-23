@@ -29,9 +29,12 @@ import (
 	"hosaka.cc/virga/tofu"
 )
 
-// The state the fake writes, and the end of the error of an apply that started from none.
+// The state the fake writes, others that a test makes up, one that is cut off, and the end of the error of an apply that started from none.
 const (
 	written = `{"serial": 1}`
+	earlier = `{"lineage": "earlier"}`
+	later   = `{"lineage": "later"}`
+	cut     = `{"serial": 2, "resou`
 	noState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
 )
 
@@ -388,7 +391,7 @@ func TestApplyKeepsTheState(t *testing.T) {
 func TestApplyWithNothingKeptStartsFromNoState(t *testing.T) {
 	b := newBench(t)
 
-	err := os.WriteFile(b.path(), []byte("left behind"), 0o600)
+	err := os.WriteFile(b.path(), []byte(earlier), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,16 +434,17 @@ func TestApplyAfterOneCutShort(t *testing.T) {
 		left  func(file string) error // what the earlier apply left at the file it was writing
 		start string                  // the state the next one starts from
 	}{
-		"its file is there":                     {left: func(file string) error { return os.WriteFile(file, []byte("newer"), 0o600) }, start: "newer"},
-		"its file is there and tofu wrote none": {left: func(file string) error { return os.WriteFile(file, nil, 0o600) }, start: "kept"},
-		"its file is absent":                    {left: func(string) error { return nil }, start: "kept"},
+		"its file is there":                     {left: func(file string) error { return os.WriteFile(file, []byte(later), 0o600) }, start: later},
+		"its file is there and tofu wrote none": {left: func(file string) error { return os.WriteFile(file, nil, 0o600) }, start: earlier},
+		"its file is there and is cut off":      {left: func(file string) error { return os.WriteFile(file, []byte(cut), 0o600) }, start: earlier},
+		"its file is absent":                    {left: func(string) error { return nil }, start: earlier},
 		"its directory is gone":                 {left: func(file string) error { return os.Remove(filepath.Dir(file)) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t)
 			file := filepath.Join(t.TempDir(), "terraform.tfstate")
 
-			err := errors.Join(tc.left(file), b.keep("tofu", tofu.Kept{State: packed(t, "kept"), InFlight: file}))
+			err := errors.Join(tc.left(file), b.keep("tofu", tofu.Kept{State: packed(t, earlier), InFlight: file}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -471,11 +475,11 @@ func overAllowance() string {
 	random := make([]byte, 100<<10)
 	_, _ = rand.Read(random)
 
-	return base64.StdEncoding.EncodeToString(random)
+	return `{"lineage": "` + base64.StdEncoding.EncodeToString(random) + `"}`
 }
 
 func TestApplyOverTheAllowance(t *testing.T) {
-	large, repeated := overAllowance(), strings.Repeat("a", 100<<10)
+	large, repeated := overAllowance(), `{"lineage": "`+strings.Repeat("a", 100<<10)+`"}`
 
 	b := newBench(t)
 	b.writes(large)
@@ -544,14 +548,14 @@ func TestApplyKeepsAStateThatTofuEmptied(t *testing.T) {
 			}
 
 			b.scratch = t.TempDir()
-			b.writes("later")
+			b.writes(later)
 			b.requireApplied()
 
 			if b.calls()[4].state != tc.start {
 				t.Fatalf("the next apply started from a state of %d bytes, want the %d the last one started from", len(b.calls()[4].state), len(tc.start))
 			}
 
-			b.requireKept("later")
+			b.requireKept(later)
 		})
 	}
 }
@@ -566,7 +570,7 @@ func TestApplyThatCannotPutTheStateBack(t *testing.T) {
 		}
 	}
 
-	requireParts(t, b.apply(t.Context()), "tofu left the state file "+b.path()+" empty", "can't be put back: ")
+	requireParts(t, b.apply(t.Context()), "tofu left the state file empty", "can't be put back in "+b.path()+": ")
 
 	kept, state := b.keptNow()
 	if state != written || kept.InFlight != b.path() {
@@ -574,9 +578,74 @@ func TestApplyThatCannotPutTheStateBack(t *testing.T) {
 	}
 }
 
+func TestApplyNeverKeepsAFileThatIsNoState(t *testing.T) {
+	for name, start := range map[string]string{"from a state": written, "from no state": ""} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+
+			if start != "" {
+				b.requireApplied()
+			}
+
+			broken := b.path() + ".broken"
+
+			err := os.WriteFile(broken, []byte("an older one"), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b.writes(cut)
+			err = b.apply(t.Context())
+			requireParts(t, err, "tofu left a state file that isn't a state, moved to "+broken)
+
+			data, readErr := os.ReadFile(broken)
+			if readErr != nil || string(data) != cut {
+				t.Fatalf("%s holds %q, %v, want what tofu left", broken, data, readErr)
+			}
+
+			if start == "" {
+				requireParts(t, err, noState)
+				b.requireKept("")
+
+				return
+			}
+
+			requireParts(t, err, "the state the apply started from is back in "+b.path())
+
+			kept, state := b.keptNow()
+			if state != start || kept.InFlight != b.path() {
+				t.Fatalf("the module keeps the state %q with %q in flight, want %q and %q", state, kept.InFlight, start, b.path())
+			}
+
+			b.writes(later)
+			b.requireApplied()
+
+			calls := b.calls()
+			if calls[len(calls)-1].state != start {
+				t.Fatalf("the next apply started from the state %q, want %q", calls[len(calls)-1].state, start)
+			}
+		})
+	}
+}
+
+func TestApplySavesAnErroredState(t *testing.T) {
+	b := newBench(t)
+	t.Setenv("FAKE_TOFU_ERRORED", "1")
+	t.Setenv("FAKE_TOFU_FAIL", "apply")
+
+	errored := filepath.Join(b.scratch, "errored.tfstate")
+	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+errored)
+
+	data, err := os.ReadFile(errored)
+	if err != nil || string(data) != `{"serial": 2}` {
+		t.Fatalf("%s holds %q, %v, want the state tofu couldn't save", errored, data, err)
+	}
+}
+
 func TestApplyLeavesTheStateOfTheRepositoryOut(t *testing.T) {
 	files := map[string]string{
-		"infra/terraform.tfstate":                          "production",
+		"infra/terraform.tfstate":                          `{"lineage": "production"}`,
+		"infra/errored.tfstate":                            `{"lineage": "production's errored"}`,
 		"infra/terraform.tfstate.backup":                   "production before",
 		"infra/terraform.tfstate.d/prod/terraform.tfstate": "production's workspace",
 		"infra/.terraform/terraform.tfstate":               "production's backend",
@@ -594,7 +663,7 @@ func TestApplyLeavesTheStateOfTheRepositoryOut(t *testing.T) {
 		t.Fatalf("tofu started from the state %q, want none", b.calls()[0].state)
 	}
 
-	if !slices.Contains(b.logged, "tofu apply: left terraform.tfstate, terraform.tfstate.backup, terraform.tfstate.d out of the staged root, since Virga keeps the state") {
+	if !slices.Contains(b.logged, "tofu apply: left terraform.tfstate, terraform.tfstate.backup, terraform.tfstate.d, errored.tfstate out of the staged root, since Virga keeps the state") {
 		t.Fatalf("the step logged %q, want what it left out among it", b.logged)
 	}
 
