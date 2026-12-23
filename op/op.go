@@ -281,7 +281,9 @@ type LocalInput struct {
 	Topology *topology.Topology // as the setup gave it, with its hardware
 	Store    *release.Store
 	Seeds    func(node string) module.Seeds // the loaded modules' part in a node's seeds
-	Out      io.Writer
+	// ClientCertificate is the PEM certificate the remote is reached with, the client's own for "", and "" when the client lacks it or its key.
+	ClientCertificate func(remote string) (string, error)
+	Out               io.Writer
 }
 
 // LocalOwner is a module with local commands.
