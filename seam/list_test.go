@@ -235,9 +235,10 @@ func TestListIgnoresTheCallersCommonDir(t *testing.T) {
 
 func TestListRefusesWhenGitWarns(t *testing.T) {
 	repo := newCheckout(t)
-	write(t, repo, ".gitignore", "secret\n")
+	write(t, repo, "patterns", "secret\n")
 	write(t, repo, "secret", "a")
-	must(t, os.Chmod(filepath.Join(repo, ".gitignore"), 0))
+	// git won't follow a linked .gitignore, and warns whoever runs it.
+	must(t, os.Symlink("patterns", filepath.Join(repo, ".gitignore")))
 
 	_, err := seam.List(t.Context(), repo)
 	want := "git warned while listing " + repo + ", and Virga stages only a list git is sure of: "
@@ -287,6 +288,25 @@ func TestListStopsWithItsContext(t *testing.T) {
 	}
 }
 
+// replacedByRepository commits what tracked makes at mod, then puts a repository of its own there.
+func replacedByRepository(tracked func(t *testing.T, mod string), then ...string) func(*testing.T, string) {
+	return func(t *testing.T, repo string) {
+		t.Helper()
+
+		mod := filepath.Join(repo, "mod")
+		tracked(t, mod)
+		write(t, repo, "z", "a")
+		commit(t, repo)
+		must(t, os.Remove(mod))
+		write(t, repo, "mod/file", "a")
+		git(t, mod, "init", "--quiet")
+
+		if slices.Contains(then, "commit") {
+			commit(t, mod)
+		}
+	}
+}
+
 func TestListRefuses(t *testing.T) {
 	link := func(target string) func(*testing.T, string) {
 		return func(t *testing.T, repo string) {
@@ -304,6 +324,14 @@ func TestListRefuses(t *testing.T) {
 			write(t, repo, "nested/file", "a")
 			git(t, filepath.Join(repo, "nested"), "init", "--quiet")
 		}, "nested is a nested repository"},
+		"repository where a file was": {replacedByRepository(func(t *testing.T, mod string) {
+			t.Helper()
+			must(t, os.WriteFile(mod, []byte("a"), 0o600))
+		}), "mod is a nested repository"},
+		"repository with a commit where a link was": {replacedByRepository(func(t *testing.T, mod string) {
+			t.Helper()
+			must(t, os.Symlink("z", mod))
+		}, "commit"), "mod is a nested repository"},
 		"submodule": {func(t *testing.T, repo string) {
 			t.Helper()
 			write(t, repo, "nested/file", "a")
@@ -311,8 +339,9 @@ func TestListRefuses(t *testing.T) {
 			commit(t, filepath.Join(repo, "nested"))
 			commit(t, repo)
 		}, "nested is a submodule"},
-		"absolute link":   {link("/etc/hostname"), "bad points to /etc/hostname, which is absolute"},
-		"link to outside": {link("../outside"), "bad points to ../outside, which is absolute or leaves"},
+		"absolute link":      {link("/etc/hostname"), "bad points to /etc/hostname, which is absolute"},
+		"link to the parent": {link(".."), "bad points to .., which is absolute or leaves"},
+		"link to outside":    {link("../outside"), "bad points to ../outside, which is absolute or leaves"},
 		"link that climbs after a name": {func(t *testing.T, repo string) {
 			t.Helper()
 			must(t, os.Symlink(".", filepath.Join(repo, "d")))

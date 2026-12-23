@@ -117,7 +117,7 @@ func gitPaths(ctx context.Context, repo string) ([]string, error) {
 		// git ends a nested repository it doesn't track with a slash.
 		nested, found := strings.CutSuffix(p, "/")
 		if found {
-			return nil, fmt.Errorf("%s is a nested repository, which Virga can't stage", nested)
+			return nil, nestedRepository(nested)
 		}
 	}
 
@@ -194,7 +194,7 @@ func entryAt(repo, p string) (Entry, bool, error) {
 
 	switch mode := info.Mode(); {
 	case mode.IsDir():
-		return Entry{}, false, nil
+		return Entry{}, false, refuseRepository(file, p)
 	case mode&fs.ModeSymlink != 0:
 		return readLink(file, p)
 	case !mode.IsRegular():
@@ -204,6 +204,24 @@ func entryAt(repo, p string) (Entry, bool, error) {
 	default:
 		return Entry{Path: p, Mode: 0o644}, true, nil
 	}
+}
+
+// refuseRepository refuses a repository where a tracked path was, which git's untracked list leaves out.
+func refuseRepository(dir, p string) error {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("reading %s: %w", p, err)
+	default:
+		return nestedRepository(p)
+	}
+}
+
+func nestedRepository(p string) error {
+	return fmt.Errorf("%s is a nested repository, which Virga can't stage", p)
 }
 
 // underNonDirectory reports a link or a plain file where p has a directory, looking at nothing past it.
