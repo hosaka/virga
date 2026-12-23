@@ -252,7 +252,7 @@ type State struct {
 	Satellites map[string]Satellite `json:"satellites"` // by LINSTOR node name
 	Resources  []Resource           `json:"resources"`
 	Volumes    []VolumeDefinition   `json:"volumes"`
-	Incus      []string             `json:"incus"`      // the pool's volumes and snapshots as Incus names them
+	Incus      []string             `json:"incus"`      // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
 	Unread     string               `json:"unread,omitempty"` // why the controller's lists weren't read
 }
 
@@ -314,8 +314,13 @@ What Task 3 saw of the REST API, and the types follow:
 - **A satellite at `VERSION_MISMATCH` gives no state** of its replicas: no `in_use`, no disk states and no connections. That is why `InUse` is a `*bool`.
 - **A disk state `Diskless` alone doesn't tell a tie breaker from a replica that lost its disk,** as DRBD is understood, not seen. The flag does.
 - **The DRBD device's size isn't in it,** so there is no field for it in this stage unless the user decides otherwise. `usable_size_kib` reads 8 KiB over the exact size on every fresh volume with a disk and stayed the same when the device grew.
-- **`Agrees` in Task 6 needs both sides' names.** Incus's `container` `app` is the resource whose definition has `Aux/Incus/type` `containers` and `Aux/Incus/name` `incus-volume-app`. An image has the type `images` and the name `incus-volume-<fingerprint>`. No other type was seen. A snapshot `s1` is the key `Aux/Incus/snapshot-name/s1` on its volume's resource definition.
-- **Where Incus lists an instance volume's snapshots wasn't seen.** `GET /1.0/storage-pools/remote/volumes?recursion=1` didn't have one. Read it in Incus's source for `State.Incus`, and give SPEC 15.2 a row that says it is read and not seen. Task 11 Step 3 sees it.
+- **`State.Incus` has one string per volume and one per snapshot,** `<Aux/Incus/type>/<Aux/Incus/name>`, and `/<snapshot>` after its volume's for a snapshot. A resource definition has the first two as those properties, and a snapshot `s1` as the key `Aux/Incus/snapshot-name/s1`. So `Agrees` in Task 6 makes the same strings from `Resource` and compares, and parses none:
+  - an instance's volume, Incus's `container` `app`: `containers/incus-volume-app`
+  - an image, Incus's `image` `<fingerprint>`: `images/incus-volume-<fingerprint>`
+  - a snapshot `s1` of that instance: `containers/incus-volume-app/s1`
+
+  The observer makes them from what Incus lists. Incus's types are `container`, `virtual-machine`, `image` and `custom`, LINSTOR has `containers`, `virtual-machines`, `images` and `custom`. The name is the pool's `linstor.volume.prefix`, `incus-volume-` when unset, then the volume's name, and between them `<project>_` for a custom volume of any project and for an instance outside `default`. A container in `default` and an image were seen, the rest is read in Incus 7.8.0, `internal/server/storage/drivers/driver_linstor_utils.go` and `internal/server/project/project.go`.
+- **Incus's list of a pool's volumes leaves snapshots out,** seen in Task 3 with `recursion=1` and read in Incus 7.7.0 and 7.8.0. So list the volumes of every project with `GetStoragePoolVolumesAllProjects`, and the snapshots of each volume that isn't an image with `GetStoragePoolVolumeSnapshotNames` in the volume's project, which Incus answers from its database. `recursion=2` has the snapshots too, but it asks LINSTOR for each unmounted volume's usage, and one that fails fails the whole list. The snapshots' list of an instance's volume is read and not seen, so give SPEC 15.2 a row that says so. Task 11 Step 3 sees it.
 
 - [ ] **Step 1:** `go get github.com/LINBIT/golinstor@v0.66.0`, commit `go.mod` and `go.sum` alone.
 - [ ] **Step 2: Write the failing tests** against an `httptest` server that answers as Task 3 recorded, and a fake node. The raw answers are in `.superpowers/sdd/2026-12-23-phase-9b-linstor-bootstraps/task-3b-files/rest/` of the main checkout, which git ignores, in the directories `zfsthin-app-running`, `zfsthin-app-stopped`, `zfsthin-app-snapshot` and `node-3-version-mismatch`. Copy what the tests answer with into `linstor/testdata/`, and check each file for secrets first. Every field `secret` is `<redacted>` there already, and nothing else was replaced. Leave `controller-properties.json` out, it has LINSTOR's default keystore passwords.
@@ -325,7 +330,7 @@ What Task 3 saw of the REST API, and the types follow:
   - `TestObserveFindsTheControllersInstance`: the instance whose address is the connection's host gives the project, the name and the member. Read instance addresses with `GET /1.0/instances/<name>/state` for the instances of the default project alone, and only while `Controller.Instance` is unknown.
   - `TestObserveAControllerThatDoesNotAnswer`: `Controller.Unread` and `Unread` have the reason, the members are read, and `Observe` returns no error. The same for one that accepts and never answers, within `module.RequestTimeout`.
   - `TestObserveLeavesOutSecrets`: a property `DrbdOptions/Net/shared-secret`, an `Aux/.../token`, the field `secret` of a resource definition's `layer_data[].data` and that of a resource's `layer_object.drbd.drbd_resource_definition` reach no field, each with a value the test gives it. A snapshot named `token` is kept.
-  - `TestClientTakesNothingFromTheShell`: with `LS_USERNAME`, `LS_PASSWORD`, `LS_BEARER_TOKEN_FILE`, `LS_CONTROLLERS` and the `LS_*` certificate variables all set, the request goes to the connection's address without an `Authorization` header or a client certificate, and nothing is written to stderr.
+  - `TestClientTakesNothingFromTheShell`: with `LS_USERNAME`, `LS_PASSWORD`, `LS_CONTROLLERS`, and `LS_BEARER_TOKEN_FILE` and the `LS_*_FILE` certificate variables at readable files the test writes, a valid certificate and key among them, the request goes to the connection's address without an `Authorization` header or a client certificate, and nothing is written to stderr. An assertion of its own, with `LS_ROOT_CA_FILE` at a file that isn't there: `Controller.Unread` has the error of `NewClient`, and `Observe` returns none.
   - `TestStateRoundTrips`.
 - [ ] **Step 3:** Implement. The module's client is golinstor's, made from the connection in the model, its transport passed through the target's `Wrap` unless that is nil. `client.NewClient` takes credentials, certificates and the controller's address from the shell's `LS_*` variables and logs every request to stderr, so an operator's credentials for another controller would be sent to this one. Give it `BaseURL`, an `HTTPClient` of the module's own, `BasicAuth` with an empty `BasicAuthCfg`, `BearerToken("")` and `Log(nil)`, or a logger into the action's log. No option helps where a variable names a file that can't be read: `NewClient` fails before it applies one, and its error is then the reason in `Controller.Unread`.
 
@@ -342,11 +347,21 @@ What Task 3 saw of the REST API, and the types follow:
 
 `NoDrift` of section 6.4 isn't built in this stage unless the user decides otherwise, since the REST API doesn't have a DRBD device's size, and on `usable_size_kib` every fresh volume would read as drifted by 8 KiB.
 
+`Synced` takes a disk `Diskless` on any replica, as section 6.4 has it, and doesn't consult `Replica.Diskless`.
+
+`Agrees` compares two sets of strings. One is `State.Incus`, which Task 5 fills with the names LINSTOR has for what Incus lists. The other is made from each `Resource` with an `IncusType`: `<IncusType>/<IncusName>`, and `<IncusType>/<IncusName>/<snapshot>` for each of its `Snapshots`. It names what one side has and the other lacks. A resource without an `IncusType` isn't Incus's and is left out. Nothing is parsed or translated here:
+
+- an instance's volume, Incus's `container` `app`: `containers/incus-volume-app`
+- an image, Incus's `image` `<fingerprint>`: `images/incus-volume-<fingerprint>`
+- a snapshot `s1` of that instance: `containers/incus-volume-app/s1`
+
+No other type was seen, `virtual-machines` and `custom` are read in Incus's source.
+
 `Idle` doesn't hold while a replica's `InUse` is unknown, and names the node, or a power-off could pass on a node nobody asked.
 
 A satellite at `VERSION_MISMATCH` reads `OFFLINE` each time it reconnects, for up to 10 s as Task 3 saw. So the reports of `Synced` and `SatelliteOnline` for `OFFLINE` say that a satellite of another version than the controller's reads so for a moment too. A wait rides it out. A gate reads once and can refuse on it, which no operation of this stage meets.
 
-- [ ] **Step 1: Decide tests,** one per row of section 6.4's table but `NoDrift`'s, on states built in the test: `TestSynced` with `ONLINE`, `VERSION_MISMATCH`, a replica being deleted, a disk `Inconsistent`, a peer `Connecting`, a replication state `SyncTarget`, and a `StandAlone` connection whose report `model.WontRecover` marks. `TestSyncedWhenUnread` fails with the reason. `TestIdle`, with a replica in use and with one whose `InUse` is unknown. `TestAgrees`, with an instance's volume, an image and a snapshot, each missing on either side. `TestSatelliteOnline`, whose report for `VERSION_MISMATCH` says the member runs another satellite than the controller until it reboots, `TestStagedMatchesController`, `TestControllerAnswers` with a version that differs, whose error `model.WontRecover` marks, so a wait fails at once.
+- [ ] **Step 1: Decide tests,** one per row of section 6.4's table but `NoDrift`'s, on states built in the test: `TestSynced` with `ONLINE`, `VERSION_MISMATCH`, a replica being deleted, a disk `Inconsistent`, a tie breaker's disk `Diskless`, which holds, a peer `Connecting`, a replication state `SyncTarget`, and a `StandAlone` connection whose report `model.WontRecover` marks. `TestSyncedWhenUnread` fails with the reason. `TestIdle`, with a replica in use and with one whose `InUse` is unknown. `TestAgrees`, with an instance's volume, an image and a snapshot as written above, each missing on either side, and a resource that isn't Incus's. `TestSatelliteOnline`, whose report for `VERSION_MISMATCH` says the member runs another satellite than the controller until it reboots, `TestStagedMatchesController`, `TestControllerAnswers` with a version that differs, whose error `model.WontRecover` marks, so a wait fails at once.
 - [ ] **Step 2:** Implement. `Module.Checks` lists `Synced` and `Agrees` for `virga status`. Run, commit as `linstor: Check sync and what Incus and LINSTOR know`.
 
 ### Task 7: Its part in bootstrap
@@ -392,7 +407,7 @@ LINSTOR answers the creates of steps 6 and 8 with 500 when the node or the stora
 Postconditions: every member's satellite is `ONLINE`. That the pool is `Created` on every member is the cluster module's `every pool is created on every member` already, which goes through every pool Incus has.
 
 - [ ] **Step 1: Decide tests** on recorded models of the reference topology with a linstor part built in the test: `TestBootstrapPlan` lists the entries above by name in order, after the cluster module's and before the joins. `TestBootstrapWithoutTheSection` adds nothing. `TestBootstrapGates` refuses a node without the application, two satellite versions and a wrong `linstor` section, which leaves the plan without a step or a wait of linstor's. `TestBootstrapGatesHoldBeforeAController`: every gate of a whole bootstrap plan, the joins' included, holds on the model before any controller, its key unset. Task 8's gate comes under it. `TestBootstrapCallsTheControllerHook` with a test module, whose entries sit between 3 and 5. `TestBootstrapWithNoHook` has the wait alone, and its timeout's text says to set the key and resume. `TestControllerAtAnotherVersionFailsAtOnce`. `TestRegisterRefusesANodeAtAnotherAddress`. `TestTakesPartThrough`: a `ControllerHost` in `cluster.Bootstrap`, and not in `cluster.Join`.
-- [ ] **Step 2: Do tests** for steps 3, 6, 8 and 9 against the fakes of Task 5, 6 and 8 also where LINSTOR has the node or the storage pool already.
+- [ ] **Step 2: Do tests** for steps 3, 6, 8 and 9 against Task 5's fakes. Steps 6 and 8 also where LINSTOR already has the node or the storage pool.
 - [ ] **Step 3:** Implement, run, commit as `incusos: Give a pool's volume a name and a use` and `linstor: Bring LINSTOR up once the cluster is formed`.
 
 ### Task 8: Its part in join
@@ -470,7 +485,7 @@ Decisions, held against the code in Task 1:
 
 **Files:**
 - Create: the rest of `examples/cluster-linstor/`
-- Modify: `adapter/examples_test.go` (decision 1), `test/example/example_test.go` (Steps 3 and 4)
+- Modify: `adapter/examples_test.go` (decision 1), `test/example/example_test.go` (Steps 3 and 4), `docs/SPEC.md` (Step 3's row of 15.2)
 
 `versions.tf`, `.gitignore`, `secrets.auto.tfvars.example` and `.terraform.lock.hcl`: cluster-basic's. There is no `backend.tf`, the example keeps its state in a local file as cluster-basic does.
 
@@ -711,7 +726,7 @@ func TestAppRunsOnLINSTOR(t *testing.T) {
 
 ### Task 12: SPEC.md as built, and the pull request
 
-- [ ] **Step 1:** Section 6.4: drop "Contract depth" for what this stage built, with the topology's section, the bootstrap's and the join's entries as built, and `ControllerHost`. Sections 5.4 and 6.2 for the seeds and `--remote`. Section 6.1 for `op.Through`. Section 6.3 for `MemberConfigurer`. Section 7.2 and 12 for decision 14. Section 8.1 for decision 8. Section 15.2 gains a row for each upstream fact Task 3 saw.
+- [ ] **Step 1:** Section 6.4: drop "Contract depth" for what this stage built, with the topology's section, the bootstrap's and the join's entries as built, and `ControllerHost`. Sections 5.4 and 6.2 for the seeds and `--remote`. Section 6.1 for `op.Through`. Section 6.3 for `MemberConfigurer`. Section 7.2 and 12 for decision 14. Section 8.1 for decision 8. Section 15.2 gains a row for each upstream fact Task 3 saw. `NoDrift` and the size of a volume's DRBD device weren't built in this stage, while 6.4 and section 14 promise both, and what becomes of that is the user's decision. Ask the controller for it before touching those lines of 6.4 and of section 14, in Step 2 too, and drop nothing silently.
 - [ ] **Step 2:** Section 14 "Phase 9b": Proven by, with the commit, the release, the satellite's version, the times and Step 5's output. Settles: decision 14, decision 7's reason as Task 3 found it, decision 17's kind with the refusal's words, that `friendly_version` is the staged version, and what else Task 3 found that the sources didn't say.
 - [ ] **Step 3:** Each deferred finding goes under the phase that will fix it, and so does each finding of "What 9a left under this phase" that this stage didn't take. Commit as `docs: Describe LINSTOR's bootstrap as built`.
 - [ ] **Step 4:** Ask before pushing. Open the pull request with `fj`, titled "Bootstrap a cluster with LINSTOR storage, its controller brought by the repository's own tofu code".
