@@ -19,11 +19,8 @@ import (
 // IncusVolume is the volume a pool gets for Incus.
 const IncusVolume = "incus"
 
-// The directories of drive ids: a virtual drive's by the name of its device, and a real one's by the id hardware gives it.
-const (
-	virtualDriveIDs = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_"
-	driveIDs        = "/dev/disk/by-id/"
-)
+// driveIDs is the directory of drives by the id hardware gives them.
+const driveIDs = "/dev/disk/by-id/"
 
 // importPool is how a drive's old pool is imported with its key, as the plan's messages give it.
 const importPool = "Import it with its key, POST /1.0/system/storage/:import-pool"
@@ -57,7 +54,7 @@ func (p PoolSpec) ids() []string {
 // DriveID is where a drive of the topology is on a node: by the id hardware gives it, or on a virtual node by its device's name.
 func DriveID(virtual bool, d topology.Drive) string {
 	if virtual {
-		return virtualDriveIDs + d.Name
+		return topology.VirtualDriveID(d)
 	}
 
 	return driveIDs + d.ID
