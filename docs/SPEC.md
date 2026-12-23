@@ -473,7 +473,7 @@ The engine's `model.Cluster` holds what the Incus API says about any cluster, an
 | Field | What it holds | From |
 |---|---|---|
 | `Topology` | the cluster's description as it was given, section 8.1, without any node's `hardware`. Empty when a real cluster is read without one. | the setup, or the environment's project |
-| `Nodes` | by name: every node of the topology and every member, each with the address it's reached at, a member's own and else the topology's | the member list and the topology |
+| `Nodes` | by name: every node of the topology and every member, each with the address it's reached at, a member's own and else the topology's. A node that isn't a member of its real cluster has the certificate it presented too, section 7.2. | the member list, the topology and what the node presents |
 | `Server` | the server's version, its cluster-wide config keys, the address of the member that answered and the fingerprint of the cluster's certificate, which names a real cluster, section 5.6. Absent until the cluster is formed. | `GET /1.0` |
 | `Members` | by name: address, roles, status and its message, architecture, failure domain, groups | `GET /1.0/cluster/members` |
 
@@ -481,7 +481,7 @@ A node is a machine. A member is a node that Incus counts in the cluster. Before
 
 The topology is in the model because a plan is decided from the model and the arguments alone, and bootstrap and join decide from the description.
 
-A topology whose nodes have addresses, section 8.1, describes one real cluster, and the binary may be pointed at another whose members have the same names. So a member is reached at the address its cluster lists for it, whatever the topology says, and the topology's address is for a node that is no member. Such a node presents another certificate than the remote's, so it stays unread and an operation on it refuses, section 7.2. An environment's nodes are reached at the addresses the environment gave them, and those of a bootstrap that has no remote yet at the topology's.
+A topology whose nodes have addresses, section 8.1, describes one real cluster, and the binary may be pointed at another whose members have the same names. So a member is reached at the address its cluster lists for it, whatever the topology says, and the topology's address is for a node that is no member. Such a node presents a certificate of its own, which section 7.2 has the rules for. An environment's nodes are reached at the addresses the environment gave them, and those of a bootstrap that has no remote yet at the topology's.
 
 A member's status is what Incus reports: `Online`, `Offline`, `Evacuated`, `Evacuating`, `Restoring` or `Blocked`. The core's types are Virga's own, not Incus's `shared/api` structs, so a new Incus major version doesn't change the import path of every module.
 
@@ -1653,7 +1653,16 @@ A real cluster that isn't formed has no remote and no certificate to expect. `vi
 - **The name** has to be one an Incus remote can have: not empty, not one the client keeps for itself, not `images`, section 7.1, and without `:`, `=` or `/`.
 - **A topology whose nodes have no addresses,** Virga's reference topology for one, is refused.
 
-A real node can't join a cluster that is formed already. Virga expects the cluster's certificate from every node, and a node that isn't a member presents its own, so it stays unread and `virga cluster join` refuses it. Phase 9b has what changes that, section 14.
+A node that joins a cluster that is formed presents its own certificate as well, while Virga expects the cluster's from every member. Such a node is trusted by its fingerprint:
+
+- **Only a node of the topology that isn't a member is read unverified,** and only at its topology address. A node at a member's address isn't, whatever its name. Members and the remote's addresses are held to the cluster's certificate in the same observation, so a node that comes back at an address the remote still has is never taken for the cluster.
+- **One request of an observation is unverified,** a `GET /1.0` that takes the certificate the node presents. The observation's other reads of the node are held to that certificate.
+- **The plan notes it before the confirmation,** as `<node> at <address> presents the certificate <SHA-256>, which nothing has verified`. A bootstrap through the remote notes it for each node it still has to join.
+- **From the plan on, the run holds the node to that certificate.** A request to it fails when it presents another one, so neither a change nor the join token goes to a machine that took its address since. A node the plan has no certificate of isn't read unverified any more.
+- **A resume holds it to the certificate in the record's model,** whatever the node presents then.
+- **Once the cluster lists the node as a member,** Virga expects the cluster's certificate from it, as from every member.
+
+A command that only reads, `virga status` for one, has no plan, so each of its observations takes the certificate the node presents then.
 
 #### Operations never use the incus-agent
 
@@ -2246,7 +2255,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **A real node's network isn't reproduced.** A virtual node has one NIC that carries every role, whatever bonds and VLANs the hardware has.
 - **A real bootstrap verifies no server.** An IncusOS node presents a certificate it made at its first boot, and its console shows no fingerprint to compare, so there is nothing to ask the operator for. Bootstrap can't tell a real node from a machine that answers at its address, from its first step to its last and in a resume. Someone on the nodes' network could read a join token, or have a certificate of their own stored as the remote's. Every run through the remote expects the certificate that was stored, section 7.2.
 - **A power-off needs every member's name until it has asked the member.** When the members' addresses are names and an app of the cluster serves them, the step that stops the apps takes the names away. The first member's step then fails, the apps are stopped and every member runs. Names that this machine resolves without the cluster, in `/etc/hosts` for one, get past it.
-- **A real node can't join a cluster that is formed.** `virga cluster join` refuses it, section 7.2. It works on a virtual cluster, and phase 9b has the real one, section 14.
+- **A real node that joins is trusted by the certificate it presents first.** The plan of `virga cluster join` notes its SHA-256, and the node's console shows none to compare it with, as in a bootstrap. A machine that answers at the node's address while the plan is made is given the join token, and can become a member with it. One that takes the address after that gets nothing, section 7.2.
 - **An evacuation may stop an instance in place.** When no other member can take an instance, Incus stops it on the member it evacuates, and the reboot's notes, which say that it moves, don't show it. The causes are the instance's cluster group, a project's `restricted.cluster.groups`, and members with `scheduler.instance` set to `manual` or `group`. A placement scriptlet does it too when it asks Incus for something that isn't there, such as a project. One that fails in any other way fails the evacuation. Read at Incus 7.8.0: `evacuateMoveInstanceStep` and `evacuateClusterSelectTarget` in `cmd/incusd/api_cluster_evacuation.go`, `GetCandidateMembers` in `internal/server/db/node.go`, `InstancePlacementRun` in `internal/server/scriptlet/instance_placement.go`.
 - **A member that dies while it evacuates stays `Evacuating`.** Incus gives the maintenance state before it looks at the heartbeat, `ToAPI` in `internal/server/db/node.go` at 7.8.0, so the member never shows as `Offline`. A resume waits for it and says `<member> still evacuates` every 15 minutes, until the member's Incus is back or the run is interrupted.
 - **A password on the `virga` remote's own client key isn't asked for.** Every command on an environment and `harness.Start` fail with the Incus client's `Private key is password protected and no helper was configured`. Virga asks for the password of a real cluster's key alone, section 7.1. The `virga` remote needs a key without one.
