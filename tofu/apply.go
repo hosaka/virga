@@ -18,10 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hashicorp/hcl/v2/hclwrite"
-	"github.com/zclconf/go-cty/cty"
-
-	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/op"
@@ -31,9 +27,6 @@ import (
 
 // allowance is how many bytes a state may take as the module keeps it.
 const allowance = 64 * 1024
-
-// overrideFile is the file in the copy's root that puts the state beside the copy.
-const overrideFile = "virga_override.tf"
 
 // stderrTail is how many of its last stderr lines a failure of tofu gives.
 const stderrTail = 20
@@ -132,12 +125,8 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 
 	defer func() { err = errors.Join(err, w.Close()) }()
 
-	_, err = os.Lstat(filepath.Join(w.Root, overrideFile))
-	if err == nil {
-		return fmt.Errorf("the repository has a %s in its root, which is the file Virga writes there. Rename it", overrideFile)
-	}
-
-	if !errors.Is(err, fs.ErrNotExist) {
+	err = refuseOverrides(w.Root)
+	if err != nil {
 		return err
 	}
 
@@ -287,22 +276,26 @@ func unpack(stored string) ([]byte, error) {
 	return io.ReadAll(r)
 }
 
-// initAndApply has tofu keep its state in file and runs its init and its apply in the copy's root, then says the last line of the apply.
+// initAndApply has tofu keep its state in file and runs its init and its apply in the copy's root, the apply only on that backend, then says the last line of the apply.
 func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file string, targets []string) error {
-	override := hclwrite.NewEmptyFile()
-	override.Body().AppendNewBlock("terraform", nil).Body().AppendNewBlock("backend", []string{"local"}).Body().SetAttributeValue("path", cty.StringVal(file))
-
-	err := os.WriteFile(filepath.Join(w.Root, overrideFile), override.Bytes(), 0o600)
+	err := writeOverride(w.Root, file)
 	if err != nil {
 		return err
 	}
 
-	env, err := environment(w)
+	dataDir := filepath.Join(w.Scratch, "data")
+
+	env, err := environment(w.Env, dataDir)
 	if err != nil {
 		return err
 	}
 
 	_, err = run(ctx, a, w.Root, env, "init", "-input=false", "-no-color")
+	if err != nil {
+		return err
+	}
+
+	err = checkBackend(dataDir, file)
 	if err != nil {
 		return err
 	}
@@ -319,22 +312,42 @@ func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file s
 	return nil
 }
 
-// environment is w's without what the caller set for tofu and its provider, and with tofu's own files outside the copy. It makes the plugin cache, which tofu wants to be there.
-func environment(w *seam.Workspace) ([]string, error) {
-	plugins := filepath.Join(adapter.CacheDir(), "virga", "tofu", "plugins")
+// environment is environ without what the caller set for tofu and its provider, and with tofu's own files outside the copy. It makes the plugin cache, which tofu wants to be there.
+func environment(environ []string, dataDir string) ([]string, error) {
+	cache, err := cacheDir()
+	if err != nil {
+		return nil, err
+	}
 
-	err := os.MkdirAll(plugins, 0o700)
+	plugins := filepath.Join(cache, "virga", "tofu", "plugins")
+
+	err = os.MkdirAll(plugins, 0o700)
 	if err != nil {
 		return nil, fmt.Errorf("making tofu's plugin cache: %w", err)
 	}
 
-	environ := slices.DeleteFunc(slices.Clone(w.Env), func(kv string) bool {
+	environ = slices.DeleteFunc(slices.Clone(environ), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 
 		return strings.HasPrefix(name, "TF_") || slices.Contains(callersAccess, name)
 	})
 
-	return append(environ, "TF_DATA_DIR="+filepath.Join(w.Scratch, "data"), "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
+	return append(environ, "TF_DATA_DIR="+dataDir, "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
+}
+
+// cacheDir is the user's cache directory, $XDG_CACHE_HOME or ~/.cache.
+func cacheDir() (string, error) {
+	cache := os.Getenv("XDG_CACHE_HOME")
+	if cache != "" {
+		return cache, nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(home, ".cache"), nil
 }
 
 // run runs a subcommand of tofu in dir with env, logs every line it prints, and is the last line of its stdout that isn't blank. Its error has the last lines of stderr.

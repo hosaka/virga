@@ -1,5 +1,5 @@
 #!/bin/sh
-# Logs how it was called to $FAKE_TOFU_LOG, and on apply writes a state where virga_override.tf puts it.
+# Logs how it was called to $FAKE_TOFU_LOG, on init records its backend, and on apply writes a state where virga_override.tf puts it.
 set -eu
 
 state=$(sed -n 's/^ *path *= *"\(.*\)"$/\1/p' virga_override.tf)
@@ -13,6 +13,12 @@ state=$(sed -n 's/^ *path *= *"\(.*\)"$/\1/p' virga_override.tf)
 
 echo "tofu's $1 begins"
 echo "a warning of $1" >&2
+
+if [ "$1" = init ]; then
+    backend="{\"type\": \"local\", \"config\": {\"path\": \"$state\"}}"
+    mkdir -p "$TF_DATA_DIR"
+    printf '{"version": 3, "backend": %s}' "${FAKE_TOFU_BACKEND:-$backend}" >"$TF_DATA_DIR/terraform.tfstate"
+fi
 
 if [ "$1" = apply ]; then
     if [ -n "${FAKE_TOFU_STATE:-}" ]; then

@@ -558,14 +558,73 @@ func TestApplyDropsTheCallersTofuVariables(t *testing.T) {
 	}
 }
 
-func TestApplyRefusesAnOverrideFileOfItsName(t *testing.T) {
-	b := newBench(t)
-	b.write("infra/virga_override.tf", "")
-
-	requireParts(t, b.apply(t.Context()), "virga_override.tf")
+// requireNothingRan fails the test if tofu ran or the step kept anything.
+func (b *bench) requireNothingRan() {
+	b.t.Helper()
 
 	if len(b.calls()) != 0 || len(b.kept) != 0 {
-		t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept)
+		b.t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept)
+	}
+}
+
+func TestApplyRefusesAnOverrideFileOfItsName(t *testing.T) {
+	for _, name := range []string{"virga_override.tf", "virga_override.tofu", "virga_override.tf.json", "virga_override.tofu.json"} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.write("infra/"+name, "")
+
+			requireParts(t, b.apply(t.Context()), "the repository's root has a "+name)
+			b.requireNothingRan()
+		})
+	}
+}
+
+func TestApplyRefusesAnOverridesBackend(t *testing.T) {
+	const sets = " sets a backend in an override file, which would take the place of Virga's local one. Keep the backend in the root's own files"
+
+	for name, tc := range map[string]struct{ content, refusal string }{
+		"zzz_override.tf":      {"terraform {\n  backend \"http\" {}\n}\n", sets},
+		"zzz_override.tf.json": {`{"terraform": [{"required_version": ">= 1.10"}, {"backend": {"http": {}}}]}`, sets},
+		"override.tofu":        {"terraform {\n  cloud {}\n}\n", sets},
+		"cut_override.tf":      {"terraform {", " can't be read as an override file: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.write("infra/"+name, tc.content)
+
+			requireParts(t, b.apply(t.Context()), name+tc.refusal)
+			b.requireNothingRan()
+		})
+	}
+
+	b := newBench(t)
+	b.write("infra/aaa_override.tf", "terraform {\n  required_version = \">= 1.10\"\n}\n")
+	b.write("infra/module/zzz_override.tf", "terraform {\n  backend \"http\" {}\n}\n")
+	b.requireApplied()
+}
+
+func TestApplyStopsWhenTofuChoseAnotherBackend(t *testing.T) {
+	for kind, backend := range map[string]string{
+		"http":  `{"type": "http", "config": {"password": "hunter2"}}`,
+		"local": `{"type": "local", "config": {"path": "/elsewhere/terraform.tfstate"}}`,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			b := newBench(t)
+			t.Setenv("FAKE_TOFU_BACKEND", backend)
+
+			err := b.apply(t.Context())
+			requireParts(t, err, "tofu chose the backend "+kind+", not Virga's local one, so nothing was applied")
+
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("the backend's password is in the error %v", err)
+			}
+
+			if len(b.calls()) != 1 {
+				t.Fatalf("tofu ran as %+v, want init alone", b.calls())
+			}
+
+			b.requireKept("")
+		})
 	}
 }
 
