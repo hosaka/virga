@@ -418,12 +418,14 @@ func (u *updateTest) reboot(t *testing.T) {
 }
 
 func (u *updateTest) delete(t *testing.T) {
+	pool := open(t, u.name).Settings.Pool
+
 	code, stdout, stderr := u.virga(t, "env", "delete", u.name)
 	if code != 0 {
 		t.Fatalf("env delete = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	requireGone(t, u.name, settings(t).Pool)
+	requireGone(t, u.name, pool)
 }
 
 // records are the ids of the operations virga operation list lists.
