@@ -216,7 +216,7 @@ func (e *exampleTest) noCheckout(t *testing.T) {
 	}
 }
 
-// marker makes the copy a git checkout and puts two files in it, a real secrets file, which git ignores, and one it lists, each with a marker.
+// marker makes the copy a git checkout and puts two files in it, a real secrets file, which git ignores and no one can open, and one it lists, each with a marker.
 func (e *exampleTest) marker(t *testing.T) {
 	command(t, e.repo, "git", "init", "--quiet")
 
@@ -224,6 +224,12 @@ func (e *exampleTest) marker(t *testing.T) {
 	e.listed = e.write(t, listedName, "%s\n")
 
 	command(t, e.repo, "git", "check-ignore", "--quiet", ignoredName)
+
+	// Every command that opens it fails.
+	err := os.Chmod(filepath.Join(e.repo, ignoredName), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *exampleTest) scenario(t *testing.T) {
