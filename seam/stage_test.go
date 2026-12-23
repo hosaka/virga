@@ -1,0 +1,209 @@
+package seam_test
+
+import (
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"hosaka.cc/virga/seam"
+)
+
+// tree is every file under dir by its path, as its mode and content or a link's target.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+
+	found := map[string]string{}
+
+	must(t, fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		file := filepath.Join(dir, path)
+
+		if d.Type() == fs.ModeSymlink {
+			target, err := os.Readlink(file)
+			found[path] = "to " + target
+
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		content, err := os.ReadFile(file) //nolint:gosec // a file of this test's own directory
+		found[path] = fmt.Sprintf("%#o %s", info.Mode().Perm(), content)
+
+		return err
+	}))
+
+	return found
+}
+
+func TestStage(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, ".gitignore", "secret\n")
+	write(t, repo, "main.tf", "structure")
+	write(t, repo, "sub/run.sh", "script")
+	must(t, os.Chmod(filepath.Join(repo, "sub/run.sh"), 0o700)) //nolint:gosec // the test's point is its exec bit
+	write(t, repo, "environment.auto.tfvars", "production")
+	must(t, os.Chmod(filepath.Join(repo, "environment.auto.tfvars"), 0))
+	write(t, repo, "secret", "production")
+	must(t, os.Chmod(filepath.Join(repo, "secret"), 0))
+	must(t, os.Symlink("secret", filepath.Join(repo, "link")))
+
+	dir := filepath.Join(t.TempDir(), "copy")
+	write(t, dir, "old/left.tf", "earlier")
+	write(t, dir, "environment.auto.tfvars", "earlier")
+
+	manifest := seam.Manifest{Environment: environment("environment.auto.tfvars", "envs/more.auto.tfvars")}
+	staged := manifest.Staged(list(t, repo), "virga")
+	must(t, manifest.Stage(repo, dir, staged, seam.Facts{Name: "made-up"}, nil))
+
+	got := tree(t, dir)
+	want := map[string]string{
+		".gitignore":              "0644 secret\n",
+		"main.tf":                 "0644 structure",
+		"sub/run.sh":              "0755 script",
+		"link":                    "to secret",
+		"environment.auto.tfvars": "0600 made-up",
+		"envs/more.auto.tfvars":   "0600 made-up",
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("copy = %q, want %q", got, want)
+	}
+}
+
+func TestStageAppliesEdits(t *testing.T) {
+	const content = "# where the app runs\napp_member = \"node-2\"\ndb_member  = \"node-1\"\n"
+
+	repo := newCheckout(t)
+	write(t, repo, "infra/placement.auto.tfvars", content)
+
+	var placement seam.Placement
+	placement.Set("app_member", "node-3")
+
+	dir := t.TempDir()
+	manifest := seam.Manifest{Root: "infra", Placement: "placement.auto.tfvars"}
+	must(t, manifest.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits()))
+
+	want := map[string]string{
+		"infra/placement.auto.tfvars": "0644 # where the app runs\napp_member = \"node-3\"\ndb_member  = \"node-1\"\n",
+	}
+
+	got := tree(t, dir)
+	if !maps.Equal(got, want) {
+		t.Fatalf("copy = %q, want %q", got, want)
+	}
+
+	kept, err := os.ReadFile(filepath.Join(repo, "infra/placement.auto.tfvars")) //nolint:gosec // a file of this test's own checkout
+	if err != nil || string(kept) != content {
+		t.Fatalf("the repository's file = %q, %v", kept, err)
+	}
+
+	err = seam.Manifest{}.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
+	wantError(t, err, "the seam manifest names no placement file")
+}
+
+func TestStageRefusesWhatChanged(t *testing.T) {
+	tests := map[string]struct {
+		path   string
+		change func(t *testing.T, repo string)
+	}{
+		"file is gone": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
+		}},
+		"file became a link": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
+			must(t, os.Symlink("../ignored/main.tf", filepath.Join(repo, "mod/main.tf")))
+		}},
+		"file became a directory": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
+			write(t, repo, "mod/main.tf/new", "b")
+		}},
+		"directory became a link": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.RemoveAll(filepath.Join(repo, "mod")))
+			must(t, os.Symlink("ignored", filepath.Join(repo, "mod")))
+		}},
+		"link points elsewhere": {"app", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(repo, "app")))
+			must(t, os.Symlink("ignored", filepath.Join(repo, "app")))
+		}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := newCheckout(t)
+			write(t, repo, ".gitignore", "ignored/\n")
+			write(t, repo, "ignored/main.tf", "secret")
+			write(t, repo, "mod/main.tf", "a")
+			must(t, os.Symlink("mod", filepath.Join(repo, "app")))
+
+			entries := list(t, repo)
+			changed := entries[slices.IndexFunc(entries, func(e seam.Entry) bool { return e.Path == tc.path })]
+			tc.change(t, repo)
+
+			want := tc.path + " changed while it was staged"
+			wantError(t, seam.Manifest{}.Stage(repo, t.TempDir(), entries, seam.Facts{}, nil), want)
+
+			_, err := seam.Sum(repo, changed)
+			wantError(t, err, want)
+		})
+	}
+}
+
+func TestSum(t *testing.T) {
+	repo := newCheckout(t)
+	file, link := filepath.Join(repo, "file"), filepath.Join(repo, "link")
+	write(t, repo, "file", "a")
+	must(t, os.Symlink("file", link))
+
+	sums := func() (string, string) {
+		entries := list(t, repo)
+		wantPaths(t, entries, "file", "link")
+
+		ofFile, err := seam.Sum(repo, entries[0])
+		must(t, err)
+
+		ofLink, err := seam.Sum(repo, entries[1])
+		must(t, err)
+
+		return ofFile, ofLink
+	}
+
+	first, firstLink := sums()
+
+	write(t, repo, "file", "b")
+
+	second, secondLink := sums()
+	if second == first || secondLink != firstLink {
+		t.Errorf("new content: file %s to %s, link %s to %s", first, second, firstLink, secondLink)
+	}
+
+	must(t, os.Chmod(file, 0o700)) //nolint:gosec // the test's point is its exec bit
+
+	third, _ := sums()
+	if third == second {
+		t.Errorf("the exec bit leaves the hash at %s", third)
+	}
+
+	must(t, os.Remove(link))
+	must(t, os.Symlink("gone", link))
+
+	fourth, fourthLink := sums()
+	if fourth != third || fourthLink == firstLink {
+		t.Errorf("new target: file %s to %s, link %s to %s", third, fourth, firstLink, fourthLink)
+	}
+}

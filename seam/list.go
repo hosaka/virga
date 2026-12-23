@@ -1,4 +1,4 @@
-// Package seam reads a user's repository as git sees it, so no file git ignores is ever opened.
+// Package seam stages a user's repository from what git lists, so no file git ignores is ever opened.
 package seam
 
 import (
