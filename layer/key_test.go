@@ -354,6 +354,39 @@ func TestWantedTakesTheStagedCopy(t *testing.T) {
 	}
 }
 
+// opener is a mod whose part in an operation has a hook that the module named answerer answers.
+type opener struct {
+	mod
+	answerer string
+}
+
+func (o opener) TakesPartThrough(_ op.Definition, m module.Module) bool {
+	return m.Name() == o.answerer
+}
+
+func TestWantedTakesAModuleThatTakesPartThroughAnother(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	l, modules := clustered("local")
+	modules[1] = opener{mod: modules[1].(mod), answerer: "u"}
+	calls := 0
+
+	for _, tc := range []struct {
+		answers module.Module
+		want    []string
+	}{
+		{mod{name: "u"}, []string{"package example.test/h", "package example.test/m", "package example.test/u"}},
+		{user{mod{name: "u"}}, []string{"file main.tf", "package example.test/h", "package example.test/m", "package example.test/u", "package example.test/x/virga"}},
+	} {
+		got := names(wanted(t, l, stagedFile("f0", &calls), append(modules[:3:3], tc.answers), fakeCoder{})[2])
+		want := append([]string{"the arguments of m.bootstrap", "the section of module m"}, tc.want...)
+
+		if !slices.Equal(got, want) {
+			t.Errorf("clustered's inputs with the module %T = %q, want %q", tc.answers, got, want)
+		}
+	}
+}
+
 func TestWantedAsksForTheStagedCopyOnce(t *testing.T) {
 	calls := 0
 	_, platform, modules := staged()

@@ -287,22 +287,20 @@ func (l Layer) builders(modules []module.Module) []module.Module {
 		defs = append(defs, p.PowerOff().Definition(), p.PowerOn().Definition())
 	}
 
-	var builders []module.Module
+	builds := map[string]bool{}
 
-	for _, m := range modules {
-		if slices.ContainsFunc(defs, func(d op.Definition) bool { return builds(m, d) }) {
-			builders = append(builders, m)
+	for _, d := range defs {
+		owner, _, ok := op.OwnerOf(modules, d)
+		if ok {
+			builds[owner.Name()] = true
+		}
+
+		for _, m := range op.TakingPart(modules, d) {
+			builds[m.Name()] = true
 		}
 	}
 
-	return builders
-}
-
-// builds reports whether m owns d or takes part in it.
-func builds(m module.Module, d op.Definition) bool {
-	_, _, owns := op.OwnerOf([]module.Module{m}, d)
-
-	return owns || d.TakesPart(m)
+	return slices.DeleteFunc(slices.Clone(modules), func(m module.Module) bool { return !builds[m.Name()] })
 }
 
 // NamedManifest is the manifest of a named layer on below: its key is of its name, below's key and code, and its release is below's. One the command line takes has no code.
