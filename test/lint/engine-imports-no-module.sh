@@ -6,7 +6,7 @@ echo "Checking that the engine imports no module and no module imports cobra..."
 IMPORTS=$(go list -f '{{.ImportPath}} {{join .Imports " "}}' ./...)
 
 OUT=$(echo "${IMPORTS}" | awk '
-    function module(pkg) { return pkg ~ /^hosaka\.cc\/virga\/(incusos|cluster|linstor|ovn)(\/|$)/ }
+    function module(pkg) { return pkg ~ /^hosaka\.cc\/virga\/(incusos|cluster|tofu|linstor|ovn)(\/|$)/ }
     function engine(pkg) { return !module(pkg) && pkg !~ /^hosaka\.cc\/virga\/(cmd\/virga|test)(\/|$)/ }
     {
         for (i = 2; i <= NF; i++) {

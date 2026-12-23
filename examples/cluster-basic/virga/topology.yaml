@@ -1,0 +1,27 @@
+name: cluster-basic
+release: ""
+domain: virga.test
+timezone: UTC
+nodes:
+    - name: node-1
+      drives:
+        - name: data
+    - name: node-2
+      drives:
+        - name: data
+    - name: node-3
+      drives:
+        - name: data
+virtual:
+    cpu: 2
+    memory: 4GiB
+    root: 50GiB
+    drives:
+        data: 4GiB
+modules:
+    cluster:
+        pools:
+            - driver: zfs
+              drives:
+                - data
+              name: data

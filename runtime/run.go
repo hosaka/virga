@@ -20,9 +20,12 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/seam"
 )
 
 // StateDir is Virga's state, $XDG_STATE_HOME or ~/.local/state, then /virga.
@@ -51,7 +54,9 @@ type Options struct {
 	Target   *module.Target // nil until SetTarget gives the run one
 	Modules  []module.Module
 	Machine  func(node string) Machine // nil for a real cluster
-	Dir      string                    // where a command's relative path is from, "" for the working directory
+	Dir      string                    // the adapter's directory, where a command's relative path is from, "" for the working directory
+	Seam     *seam.Manifest            // the setup's, nil without one
+	Facts    *seam.Facts               // the environment's, without Address, nil for a real cluster
 }
 
 // Run is one invocation's work, its events printed and everything it did in its log.
@@ -69,6 +74,11 @@ type Run struct {
 	named   bool // a record has the run's id, so the record of a later operation needs its own
 
 	commandDir string // Options.Dir
+
+	manifest  *seam.Manifest
+	facts     func() seam.Facts // the environment's as they are now, nil for a real cluster
+	placement []seam.Edit       // what each staging edits in the placement file
+	building  *layer.Manifest   // the layer that is being built, nil outside a build
 
 	mu  sync.Mutex
 	log *os.File
@@ -138,6 +148,12 @@ func Start(o Options) (*Run, error) {
 		log:     log,
 
 		commandDir: o.Dir,
+		manifest:   o.Seam,
+	}
+
+	if o.Facts != nil {
+		facts := *o.Facts
+		r.facts = func() seam.Facts { return facts }
 	}
 
 	if o.Target != nil {
@@ -180,6 +196,12 @@ func (r *Run) SetTarget(t *module.Target, machine func(node string) Machine) {
 	r.target.Wrap = r.Transport
 }
 
+// setEnv gives a run that started without a target the environment e, its facts read from e at each staging, since a reinstall changes e's release.
+func (r *Run) setEnv(e *env.Env) {
+	r.facts = func() seam.Facts { return FactsOf(e) }
+	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
+}
+
 // Target is the run's target, nil before SetTarget.
 func (r *Run) Target() *module.Target {
 	return r.target
@@ -220,6 +242,10 @@ func (r *Run) action(ctx context.Context, kind, name string) *plan.Action {
 		Target: r.target,
 		Say:    func(text string) { r.event(Event{Kind: kind, Name: name, Message: text}) },
 		Keep:   func(owner string, doc any) error { return r.keep(ctx, owner, doc) },
+
+		Workspace: r.workspace,
+		Kept:      r.kept,
+		Log:       r.Log,
 	}
 }
 
@@ -240,6 +266,20 @@ func (r *Run) keep(ctx context.Context, owner string, doc any) error {
 	}
 
 	return nil
+}
+
+// kept is what the module owner keeps about the run's cluster now, nil when it keeps nothing. Its error is final, as keep's is.
+func (r *Run) kept(ctx context.Context, owner string) (json.RawMessage, error) {
+	if r.target.Keeper == nil {
+		return nil, nil
+	}
+
+	docs, err := r.target.Keeper.Load(ctx, r.cluster)
+	if err != nil {
+		return nil, plan.Final(fmt.Errorf("reading the document of module %s: %w", owner, err))
+	}
+
+	return docs[owner], nil
 }
 
 // document is doc as JSON, nil for an untyped nil and for a nil pointer, slice or map.

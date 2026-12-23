@@ -179,7 +179,8 @@ with no key when it was never built.
 A snapshot is current when its key is the one this binary gives its layer, and a named
 one when the layer it was taken on is current. Any other is stale, one of a layer this
 binary no longer builds among them. RUNS marks the one the machines run from. A binary
-that can't tell what code it was built from counts every snapshot stale, and says why.
+that can't tell what code it was built from counts every snapshot stale, and says why. A
+repository that can't be staged does so for the layers that need it.
 
 ` + columns.help() + `
 json and yaml print every layer's whole state, with what changed since a stale one was
@@ -269,7 +270,8 @@ no manifest names, which a build left half taken.
 
 A snapshot is current as virga env snapshot list says, and empty stays, being the
 environment itself. prune prints a line for each snapshot it deletes. A binary that
-can't tell what code it was built from can't tell which are current, and refuses.
+can't tell what code it was built from can't tell which are current, and refuses. So
+does one whose layers need your repository when it can't be staged.
 
 The environment is locked while prune runs.
 
@@ -277,8 +279,8 @@ Exit codes:
   0  pruned
   1  a delete failed
   2  refused with nothing changed: a usage error, no virga remote, an environment
-     that doesn't exist, is of another schema or is in use, or a binary that can't
-     tell what code it was built from`,
+     that doesn't exist, is of another schema or is in use, a binary that can't
+     tell what code it was built from, or a repository that can't be staged`,
 		Example: `  virga env snapshot prune
   virga env snapshot prune lab`,
 		Args: cobra.MaximumNArgs(1),

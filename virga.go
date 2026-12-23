@@ -19,14 +19,16 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
-// Setup is what a binary is built with: its modules, the layers it knows above the engine's and the topology of its environments.
+// Setup is what a binary is built with: its modules, the layers it knows above the engine's, the topology of its environments and the seam manifest of its repository, nil when no module works on it.
 type Setup struct {
 	Modules  []module.Module
 	Layers   []layer.Layer
 	Topology *topology.Topology
+	Seam     *seam.Manifest
 }
 
 // Topology is the topology in data, which a virga directory's main embeds from its file. When data isn't one, it prints why in one line to stderr and exits with code 2.
@@ -47,7 +49,7 @@ func Run(s Setup) {
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)
 
-	c := cli.Config{Modules: s.Modules, Topology: s.Topology, Layers: s.Layers, Dir: os.Getenv(adapter.DirEnv)}
+	c := cli.Config{Modules: s.Modules, Topology: s.Topology, Layers: s.Layers, Seam: s.Seam, Dir: os.Getenv(adapter.DirEnv)}
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		c.Confirm = confirm
 		c.Password = func(file string) (string, error) { return password(ctx, file) }

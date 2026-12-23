@@ -14,6 +14,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -38,6 +39,22 @@ func ForEnv(e *env.Env) *module.Target {
 		ID:                "env:" + e.Name + ":" + e.ID,
 		Keeper:            e.Keeper(),
 	}
+}
+
+// FactsOf are what the machines of an environment have, without the cluster's address, which each staging finds.
+func FactsOf(e *env.Env) seam.Facts {
+	facts := seam.Facts{Name: e.Name, Domain: e.Topology.Domain, Subnet: e.Subnet, Gateway: e.Gateway(), Release: e.Release}
+
+	for _, n := range e.Topology.Nodes {
+		drives := map[string]string{}
+		for _, d := range n.Drives {
+			drives[d.Name] = topology.VirtualDriveID(d)
+		}
+
+		facts.Nodes = append(facts.Nodes, seam.Node{Name: n.Name, Address: e.NodeAddress(n.Name).Addr(), MAC: e.MAC(n.Name), Drives: drives})
+	}
+
+	return facts
 }
 
 // ForTopology is the target of the real cluster name before the Incus client has a remote for it, its nodes at t's addresses with their servers unverified. It has the client's own certificate, connects to nothing and keeps in FileKeeper's files under module.RemoteID.
@@ -79,13 +96,13 @@ func ForTopology(conf *cliconfig.Config, name string, t *topology.Topology) (*mo
 	}, nil
 }
 
-// checkRemoteName refuses a name that the Incus client can't give a remote, or that FileKeeper can't make a directory of.
+// checkRemoteName refuses a name that no cluster can have as its remote, or that FileKeeper can't make a directory of.
 func checkRemoteName(name string) error {
-	_, static := cliconfig.StaticRemotes[name]
+	why := reservedRemote(name)
 
 	switch {
-	case static:
-		return refused(fmt.Sprintf("the Incus client keeps the remote name %s for itself. Give the cluster another name", name))
+	case why != "":
+		return refused(why + ". Give the cluster another name")
 	case name == "" || strings.ContainsAny(name, ":=/"):
 		return refused(fmt.Sprintf(`%q can't name a cluster's remote, which has a name without ":", "=" or "/"`, name))
 	}

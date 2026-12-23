@@ -147,6 +147,96 @@ func TestFormedPrintsItsReportWhenItChanges(t *testing.T) {
 	}
 }
 
+// member makes n a member of a cluster of node-1 and node-2, and answers what pass gives for a request to pass on to a peer.
+func member(n *fake.Node, pass func(r *http.Request, peer string) (int, any)) {
+	s := server(true)
+	s.APIExtensions = []string{"clustering"}
+
+	n.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1"}, {ServerName: "node-2"}})
+	n.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		peer := r.URL.Query().Get("target")
+		if peer != "" {
+			return pass(r, peer)
+		}
+
+		return http.StatusOK, s
+	})
+}
+
+// passes is a member's answer to a request its peer answered.
+func passes(*http.Request, string) (int, any) {
+	return http.StatusOK, server(true)
+}
+
+// refuses is a member's answer to a request for a peer it has no event connection to.
+func refuses(*http.Request, string) (int, any) {
+	return http.StatusInternalServerError, "Target cluster member is unavailable"
+}
+
+// askReached waits within deadline until the members at the addresses reach each other, with a 10 ms interval, and is what the run printed.
+func askReached(t *testing.T, deadline time.Duration, addresses ...string) (string, error) {
+	t.Helper()
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, addresses...)})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	err := r.Reached(t.Context(), deadline)
+
+	return out.String(), err
+}
+
+func TestReached(t *testing.T) {
+	var asked atomic.Int32
+
+	nodes := fake.NewCluster(t, 2)
+	member(nodes[0], passes)
+	member(nodes[1], func(r *http.Request, peer string) (int, any) {
+		if asked.Add(1) == 1 {
+			return refuses(r, peer)
+		}
+
+		return passes(r, peer)
+	})
+
+	out, err := askReached(t, 5*time.Second, nodes[0].Addr(), nodes[1].Addr(), fake.Stalled(t))
+	if err != nil || asked.Load() != 2 || !strings.Contains(out, "node-2 to node-1: Target cluster member is unavailable") {
+		t.Errorf("Reached(node-2 refuses node-1 once, node-3 stalled and no member) = %v after %d requests for node-1, printing %q, want nil after 2", err, asked.Load(), out)
+	}
+
+	member(nodes[1], refuses)
+
+	_, err = askReached(t, 100*time.Millisecond, nodes[0].Addr(), nodes[1].Addr())
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 to node-1") {
+		t.Errorf("Reached(node-2 always refuses node-1) = %v, want ErrTimeout naming both", err)
+	}
+}
+
+func TestReachedAsksAStalledMemberAgain(t *testing.T) {
+	before := module.RequestTimeout
+	module.RequestTimeout = time.Second
+
+	t.Cleanup(func() {
+		module.RequestTimeout = before
+	})
+
+	var asked atomic.Int32
+
+	nodes := fake.NewCluster(t, 2)
+	member(nodes[0], passes)
+	member(nodes[1], func(r *http.Request, peer string) (int, any) {
+		if asked.Add(1) == 1 {
+			<-r.Context().Done()
+		}
+
+		return passes(r, peer)
+	})
+
+	_, err := askReached(t, 5*time.Second, nodes[0].Addr(), nodes[1].Addr())
+	if err != nil || asked.Load() != 2 {
+		t.Errorf("Reached(node-2 stalls once on a request for node-1) = %v after %d requests, want nil after 2", err, asked.Load())
+	}
+}
+
 func TestGatesHold(t *testing.T) {
 	gated := intent(func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("a", holds)

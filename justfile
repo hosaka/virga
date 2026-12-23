@@ -15,7 +15,7 @@ init: (onpath 'prek')
     prek install
 
 [doc('static analysis (formatting, linters and the style checks)')]
-check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck')
+check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck') (onpath 'tofu')
     #!/usr/bin/env bash
     set -euo pipefail
     failed=()
@@ -29,14 +29,16 @@ check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (o
       exit 1
     fi
 
-[doc('format the Go code the way `just check` expects')]
-fmt: (onpath 'golangci-lint')
+[doc('format the Go and HCL code the way `just check` expects')]
+fmt: (onpath 'golangci-lint') (onpath 'tofu')
     golangci-lint fmt
+    tofu fmt -recursive examples
 
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [doc('run the Go tests')]
-test *args: (onpath 'go')
+test *args: (onpath 'go') (onpath 'tofu')
     go test -v {{ args }} ./...
+    for m in examples/*/virga; do [ -d "$m" ] || continue; (cd "$m" && go test {{ args }} ./...) || exit; done
 
 # Static, since the probe packs the test binary into its image.
 [arg('args', help='Passed to go test, e.g. -run TestName')]
@@ -44,6 +46,12 @@ test *args: (onpath 'go')
 [positional-arguments]
 system *args: (onpath 'go')
     CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 150m -v "$@" ./test/system/...
+
+# Its timeout is over the 120 minutes virga test gives a scenario, so the driver outlives one that hangs.
+[arg('name', help='A directory under examples/, or all')]
+[doc('run an example on a virtual cluster (needs what `just system` needs, and tofu)')]
+example name: (onpath 'go') (onpath 'git') (onpath 'tofu')
+    VIRGA_EXAMPLE={{ quote(name) }} go test -tags example -count=1 -timeout 150m -v ./test/example/...
 
 [private]
 @onpath tool:

@@ -208,6 +208,11 @@ func (t *Topology) WithoutHardware() *Topology {
 	return out
 }
 
+// VirtualDriveID is where a drive of a virtual node is, by its device's name.
+func VirtualDriveID(d Drive) string {
+	return "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_" + d.Name
+}
+
 // DriveSize is the size of a drive's virtual volume.
 func (t *Topology) DriveSize(drive string) string {
 	size, ok := t.Virtual.Drives[drive]

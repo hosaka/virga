@@ -47,13 +47,16 @@ func SettingsFromEnv() (Settings, error) {
 	return s, nil
 }
 
-// CheckName refuses the name local, which the Incus client keeps for its own remote.
+// CheckName refuses the names local and images, remotes that every client configuration Virga writes has beside the environment's.
 func CheckName(name string) error {
-	if name == "local" {
+	switch name {
+	case "local":
 		return errors.New("an environment can't be named local, the Incus client keeps that remote name for itself")
+	case "images":
+		return errors.New("an environment can't be named images, that remote name is the public image server's")
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 // CheckTopology validates a topology for a virtual cluster.

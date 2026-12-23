@@ -12,10 +12,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -51,6 +53,9 @@ type Data struct {
 	Release  string
 	Host     any    // the host settings, hashed as their JSON
 	Dir      string // where a command's relative path is from, "" for the working directory
+
+	// Staged is the inputs of the staged copy and the roots of the code that builds it, nil for a setup without a seam.
+	Staged func() (inputs []Input, roots []string, err error)
 }
 
 // Coder hashes the code that builds a layer. *Hasher is the one a binary uses.
@@ -61,6 +66,9 @@ type Coder interface {
 
 // ErrUnknownCode means the binary can't tell what code it was built from.
 var ErrUnknownCode = errors.New("this binary can't tell what code it was built from")
+
+// ErrNoStagedCopy means the repository can't be staged: Wanted returns it with the manifests, Key "" from the first layer that takes the copy up, and their Inputs, lacking its files, aren't to be compared.
+var ErrNoStagedCopy = errors.New("the repository can't be staged")
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
 const belowChanged = "the layer below changed"
@@ -78,20 +86,30 @@ var packageOf = func(m module.Module) string {
 	return t.PkgPath()
 }
 
-// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests.
+// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests. For a d.Staged that fails see ErrNoStagedCopy.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
 	if d.Topology == nil {
 		return nil, errors.New("the layers' data has no topology")
 	}
 
+	if d.Staged != nil {
+		d.Staged = once(d.Staged)
+	}
+
 	chain := l.Chain()
 	manifests := make([]Manifest, len(chain))
 	roots := make([][]string, len(chain))
+	keyed := len(chain) // how many layers, from Empty, have a key
+
+	var unstaged error
 
 	for i, c := range chain {
 		inputs, of, err := c.data(d, modules)
-		if err != nil {
+		switch {
+		case err != nil && !errors.Is(err, ErrNoStagedCopy):
 			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
+		case err != nil && unstaged == nil:
+			keyed, unstaged = i, fmt.Errorf("layer %s: %w", c.Name(), err)
 		}
 
 		manifests[i], roots[i] = Manifest{Layer: c.Name(), Inputs: inputs}, of
@@ -119,13 +137,32 @@ func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, e
 			m.BelowKey = manifests[i-1].Key
 		}
 
-		m.Key = key(m.Layer, m.BelowKey, m.Inputs)
+		if i < keyed {
+			m.Key = key(m.Layer, m.BelowKey, m.Inputs)
+		}
 	}
 
-	return manifests, nil
+	return manifests, unstaged
 }
 
-// data is the inputs of what l reads and the roots of the code that builds it.
+// once is staged, asked at most once.
+func once(staged func() ([]Input, []string, error)) func() ([]Input, []string, error) {
+	var (
+		inputs []Input
+		roots  []string
+		err    error
+	)
+
+	ask := sync.OnceFunc(func() { inputs, roots, err = staged() })
+
+	return func() ([]Input, []string, error) {
+		ask()
+
+		return inputs, roots, err
+	}
+}
+
+// data is the inputs of what l reads and the roots of the code that builds it. With ErrNoStagedCopy they are those without the staged copy's.
 func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) {
 	switch l {
 	case Empty:
@@ -177,7 +214,9 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 
 	var roots []string
 
-	for _, m := range l.builders(modules) {
+	builders := l.builders(modules)
+
+	for _, m := range builders {
 		section, ok := d.Topology.Modules[m.Name()]
 		if ok {
 			doc, err := json.Marshal(section)
@@ -194,7 +233,36 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 	}
 
-	return inputs, roots, nil
+	user := slices.IndexFunc(builders, usesStagedCopy)
+	if user < 0 {
+		return inputs, roots, nil
+	}
+
+	if d.Staged == nil {
+		return nil, nil, fmt.Errorf("module %s works on the staged copy and the setup has no seam manifest", builders[user].Name())
+	}
+
+	files, of, err := d.Staged()
+	if err != nil {
+		return inputs, roots, fmt.Errorf("%w: %w", ErrNoStagedCopy, err)
+	}
+
+	for _, root := range of {
+		if !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+
+	sorted := slices.SortedFunc(slices.Values(files), func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
+
+	return append(inputs, sorted...), roots, nil
+}
+
+// usesStagedCopy reports whether m's steps work on the staged copy.
+func usesStagedCopy(m module.Module) bool {
+	_, ok := m.(seam.User)
+
+	return ok
 }
 
 // builders are the modules, in module order, that own or take part in one of l's intents or the power operations a build runs.

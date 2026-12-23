@@ -220,8 +220,8 @@ func (c *layersTest) start(t *testing.T) {
 	kept := projectConfig(t, c.name)["user.virga.kept.cluster"]
 
 	code, stdout, stderr := c.virga(t, "env", "start")
-	if code != 0 || !hasLine(stdout, "wait every member is online and answers for its pools: done") || !hasLine(stdout, "step start the apps of priority 0: done") {
-		t.Fatalf("env start = %d, %q, %q, want 0 with every member online and the apps of priority 0 started", code, stdout, stderr)
+	if code != 0 || !hasLine(stdout, "wait every member is online and answers for its pools: done") || !hasLine(stdout, "step start the apps of priority 0: done") || !hasLine(stdout, "wait every member reaches the others: done") {
+		t.Fatalf("env start = %d, %q, %q, want 0 with every member online, the apps of priority 0 started and every member reaching the others", code, stdout, stderr)
 	}
 
 	probed, _, err := nodeClient(t, c.env, c.probe.Node).GetInstance(c.probe.Instance)

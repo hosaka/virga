@@ -25,14 +25,14 @@ func (a *app) envShellCommand() *cobra.Command {
 		Use:   "shell [name] [-- <command>...]",
 		Short: "Open a shell, or run a command, whose incus reaches an environment's cluster",
 		Long: `Open a local shell, or run one command, whose Incus client reaches the environment's
-cluster and nothing else.
+cluster and no other.
 
-shell writes an Incus client configuration whose only remote, and its default, is the
-environment's cluster under the environment's name, and points INCUS_CONF at it, as an
-external command gets its target. A plain incus then reaches the cluster under test,
-whatever INCUS_REMOTE or a system-wide configuration says. Its address is that of a
-member that answers, or on nodes that aren't clustered of the first node by name that
-answers. It is a shell on this machine, not inside a node.
+shell writes an Incus client configuration whose default remote is the environment's
+cluster under the environment's name, beside images, the public image server, and points
+INCUS_CONF at it, as an external command gets its target. A plain incus then reaches the
+cluster under test, whatever INCUS_REMOTE or a system-wide configuration says. Its
+address is that of a member that answers, or on nodes that aren't clustered of the first
+node by name that answers. It is a shell on this machine, not inside a node.
 
 A command after -- runs in place of the shell, which is how a script or an agent uses
 shell. Without one, shell runs $SHELL, /bin/sh when it's unset, and needs a terminal on
@@ -42,7 +42,7 @@ can read, and is removed when the shell or the command ends.
 shell takes no lock, so it opens on an environment a test holds, such as one whose test
 waits on a person for virga env continue. Run virga env continue outside this shell. A
 virga started inside finds no virga remote, since the configuration has only the
-environment's.
+environment's and images.
 
 Exit codes:
   n  the shell's or the command's own exit code, once it ran

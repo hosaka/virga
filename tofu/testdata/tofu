@@ -1,0 +1,53 @@
+#!/bin/sh
+# Logs how it was called to $FAKE_TOFU_LOG, on init records its backend, and on apply writes a state where virga_override.tf puts it.
+set -eu
+
+state=$(sed -n 's/^ *path *= *"\(.*\)"$/\1/p' virga_override.tf)
+
+{
+    echo "call: $*"
+    echo "dir: $(pwd)"
+    if [ -e "$state" ]; then echo "state: $(cat "$state")"; fi
+    env | sed 's/^/env: /'
+} >>"$FAKE_TOFU_LOG"
+
+echo "tofu's $1 begins"
+echo "a warning of $1" >&2
+
+if [ "$1" = init ]; then
+    if [ -e terraform.tfstate ] || [ -e terraform.tfstate.d ]; then
+        echo "Error: Can't ask approval for state migration when interactive input is disabled." >&2
+        exit 1
+    fi
+
+    backend="{\"type\": \"local\", \"config\": {\"path\": \"$state\"}}"
+    mkdir -p "$TF_DATA_DIR"
+    printf '{"version": 3, "backend": %s}' "${FAKE_TOFU_BACKEND:-$backend}" >"$TF_DATA_DIR/terraform.tfstate"
+fi
+
+if [ "$1" = apply ]; then
+    if [ -n "${FAKE_TOFU_STATE:-}" ]; then
+        cp "$FAKE_TOFU_STATE" "$state"
+    else
+        printf '{"serial": 1}' >"$state"
+    fi
+
+    if [ -n "${FAKE_TOFU_ERRORED:-}" ]; then
+        printf '%s' "$FAKE_TOFU_ERRORED" >errored.tfstate
+    fi
+
+    if [ -n "${FAKE_TOFU_HANG:-}" ]; then
+        sleep 60 &
+        sleeping=$!
+        trap 'echo "signal: INT" >>"$FAKE_TOFU_LOG"; kill "$sleeping"; exit 1' INT
+        echo "tofu hangs"
+        wait "$sleeping"
+    fi
+fi
+
+if [ "$1" = "${FAKE_TOFU_FAIL:-}" ]; then
+    echo "Error: the fake's $1 fails" >&2
+    exit "${FAKE_TOFU_EXIT:-1}"
+fi
+
+printf 'tofu ends its %s\n\n' "$1"

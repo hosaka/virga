@@ -11,6 +11,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/seam"
 )
 
 // SetInterval sets the wait's interval for the rest of the test.
@@ -33,9 +34,19 @@ func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration
 	return r.formed(ctx, nodes, deadline)
 }
 
+// Reached waits within deadline until every member of the cluster passes a request to every other.
+func (r *Run) Reached(ctx context.Context, deadline time.Duration) error {
+	return r.reached(ctx, deadline)
+}
+
 // GatesHold holds when every gate of intent's plan on the model holds.
 func GatesHold(modules []module.Module, intent op.Intent) model.Check {
 	return gatesHold(modules, intent)
+}
+
+// Workspace stages the repository as a step's Workspace does.
+func (r *Run) Workspace(ctx context.Context) (*seam.Workspace, error) {
+	return r.workspace(ctx)
 }
 
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.
@@ -69,8 +80,13 @@ func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool,
 }
 
 // NamedWant is the manifest of the named layer a test of code wants on below, and why it has no key.
-func NamedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
-	return namedWant(name, below, code, codeErr)
+func NamedWant(name string, below layer.Manifest, code []layer.Input, keyErr error) (layer.Manifest, error) {
+	return namedWant(name, below, code, keyErr)
+}
+
+// Build builds the layer of m on what e is, at its own release, then takes its snapshot.
+func (r *Run) Build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest) error {
+	return r.build(ctx, e, l, m, e.Release)
 }
 
 // Whole are the manifests whose snapshot every machine has.

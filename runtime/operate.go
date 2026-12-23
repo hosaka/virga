@@ -46,7 +46,7 @@ type operation struct {
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
+// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
 
@@ -99,9 +99,14 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	o.newest = c
 
-	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first.
+	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first. It runs no step, so it stages nothing either.
 	if o.by == nil {
 		err = o.gates(c)
+		if err != nil {
+			return err
+		}
+
+		err = r.checkRepository(ctx, q.Intent.Definition())
 		if err != nil {
 			return err
 		}

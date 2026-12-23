@@ -3,12 +3,14 @@ package plan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/seam"
 )
 
 // DefaultStepDeadline is how long a step's Done may take to hold after Do when the step names none.
@@ -290,4 +292,8 @@ type Action struct {
 	Target *module.Target
 	Say    func(text string)                  // a line of the run
 	Keep   func(module string, doc any) error // replaces what the module keeps, a nil doc removes it
+
+	Workspace func(ctx context.Context) (*seam.Workspace, error)                // stages the repository anew for the run's environment, for the step to Close
+	Kept      func(ctx context.Context, module string) (json.RawMessage, error) // what the module keeps now, nil when nothing
+	Log       func(lines ...string)                                             // lines for the run's log alone
 }

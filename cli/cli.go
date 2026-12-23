@@ -19,6 +19,7 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
@@ -33,7 +34,10 @@ type Config struct {
 	// Layers are the layers above the engine's the binary knows, which env create --layer and env rebuild name.
 	Layers []layer.Layer
 
-	// Dir is where a command spec's relative path is from, "" for the working directory.
+	// Seam is the seam manifest of the repository, nil for a setup whose modules don't work on it.
+	Seam *seam.Manifest
+
+	// Dir is the adapter's directory, where a command spec's relative path is from, "" for the working directory.
 	Dir string
 
 	// Code hashes the code that builds a layer, nil for layer.NewHasher(Dir).
@@ -52,6 +56,7 @@ type app struct {
 	topology *topology.Topology // with no node's hardware
 	given    *topology.Topology // as Config gave it, hardware and all
 	layers   []layer.Layer
+	seam     *seam.Manifest
 	dir      string      // Config.Dir
 	code     layer.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
@@ -104,6 +109,10 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		err = layer.Check(c.Layers, modules)
 	}
 
+	if err == nil {
+		err = runtime.CheckSeam(c.Seam, modules)
+	}
+
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 
@@ -114,7 +123,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	given := c.Topology
 	c.Topology = given.WithoutHardware()
 
-	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, seam: c.Seam, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -293,9 +302,9 @@ func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, err
 		return nil, nil, nil, err
 	}
 
-	target := runtime.ForEnv(e)
+	target, facts := runtime.ForEnv(e), runtime.FactsOf(e)
 
-	r, err := a.startRun(target, func(node string) runtime.Machine { return e.Machine(node) })
+	r, err := a.startRun(runtime.Options{Target: target, Facts: &facts, Machine: func(node string) runtime.Machine { return e.Machine(node) }})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -351,7 +360,7 @@ func (a *app) startReal(target *module.Target, err error) (*runtime.Run, *module
 		return nil, nil, nil, refusal{err}
 	}
 
-	r, err := a.startRun(target, nil)
+	r, err := a.startRun(runtime.Options{Target: target})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -371,18 +380,14 @@ func (a *app) askPassword(file string) (string, error) {
 	}
 }
 
-// startRun starts the invocation's run, on target unless it's nil, with its events in JSON when --format is json.
-func (a *app) startRun(target *module.Target, machine func(node string) runtime.Machine) (*runtime.Run, error) {
+// startRun starts the invocation's run on the target of o, none when it has none, with its events in JSON when --format is json.
+func (a *app) startRun(o runtime.Options) (*runtime.Run, error) {
+	o.Out, o.JSON = a.stdout, a.format == formatJSON
+	o.Modules, o.Seam, o.Dir = a.modules, a.seam, a.dir
+
 	var err error
 
-	a.run, err = runtime.Start(runtime.Options{
-		Out:     a.stdout,
-		JSON:    a.format == formatJSON,
-		Target:  target,
-		Modules: a.modules,
-		Machine: machine,
-		Dir:     a.dir,
-	})
+	a.run, err = runtime.Start(o)
 
 	return a.run, err
 }

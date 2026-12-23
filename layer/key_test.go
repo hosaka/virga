@@ -14,6 +14,7 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -63,6 +64,34 @@ func data() layer.Data {
 	t.Modules = map[string]any{"m": map[string]any{"pool": "local"}, "x": map[string]any{"pool": "remote"}}
 
 	return layer.Data{Topology: t, Release: "202612010000", Host: map[string]any{"pool": "default", "secureboot": true}}
+}
+
+// user is a mod that works on the staged copy.
+type user struct{ mod }
+
+func (user) StagedCopy() {}
+
+// staged is clustered, platform on it built by u's apply, which works on the staged copy, and top on that built by m's join.
+func staged() (top, platform layer.Layer, modules []module.Module) {
+	below, modules := clustered("local")
+	apply, join := operation("apply"), operation("join")
+	modules[0] = mod{name: "m", ops: append(modules[0].(mod).ops, join)}
+	modules = append(modules, user{mod{name: "u", ops: []op.Definition{apply}}})
+	platform = layer.New("platform", below, apply.With(args{}))
+
+	return layer.New("top", platform, join.With(args{})), platform, modules
+}
+
+// stagedFile is data whose staged copy is main.tf with hash, built by the package example.test/x/virga. It counts its calls in calls.
+func stagedFile(hash string, calls *int) layer.Data {
+	d := data()
+	d.Staged = func() ([]layer.Input, []string, error) {
+		*calls++
+
+		return []layer.Input{{Name: "file main.tf", Hash: hash}}, []string{"example.test/x/virga"}, nil
+	}
+
+	return d
 }
 
 func names(m layer.Manifest) []string {
@@ -255,6 +284,114 @@ func TestWantedWithUnknownCode(t *testing.T) {
 	}
 }
 
+func TestWantedTakesTheStagedCopy(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	calls := 0
+	_, platform, modules := staged()
+	before := wanted(t, platform, stagedFile("f0", &calls), modules, fakeCoder{})
+
+	for _, m := range before {
+		got := names(m)
+		takes := m.Layer == "platform"
+
+		if slices.Contains(got, "file main.tf") != takes || slices.Contains(got, "package example.test/x/virga") != takes {
+			t.Errorf("%s's inputs = %q, want the file and its package %t", m.Layer, got, takes)
+		}
+	}
+
+	after := wanted(t, platform, stagedFile("f1", &calls), modules, fakeCoder{})
+	if after[2].Key != before[2].Key || after[3].Key == before[3].Key {
+		t.Errorf("keys after an edit to main.tf: clustered %s to %s, platform %s to %s, want only platform's changed",
+			before[2].Key, after[2].Key, before[3].Key, after[3].Key)
+	}
+
+	inOrder := func(names ...string) string {
+		d := data()
+		d.Staged = func() ([]layer.Input, []string, error) {
+			var files []layer.Input
+			for _, name := range names {
+				files = append(files, layer.Input{Name: name, Hash: "f0"})
+			}
+
+			return files, nil, nil
+		}
+
+		return wanted(t, platform, d, modules, fakeCoder{})[3].Key
+	}
+
+	if inOrder("file a.tf", "file b.tf") != inOrder("file b.tf", "file a.tf") {
+		t.Errorf("platform's key changed with the order of the staged files")
+	}
+
+	calls = 0
+	l, modules := clustered("local")
+	wanted(t, l, stagedFile("f0", &calls), modules, fakeCoder{})
+
+	if calls != 0 {
+		t.Errorf("Wanted(clustered) asked for the staged copy %d times, want none", calls)
+	}
+}
+
+func TestWantedAsksForTheStagedCopyOnce(t *testing.T) {
+	calls := 0
+	_, platform, modules := staged()
+	again := operation("apply_again")
+	modules = append(modules, user{mod{name: "v", ops: []op.Definition{again}}})
+
+	wanted(t, layer.New("applied", platform, again.With(args{})), stagedFile("f0", &calls), modules, fakeCoder{})
+
+	if calls != 1 {
+		t.Errorf("Wanted(applied) asked for the staged copy %d times, want once", calls)
+	}
+}
+
+func TestWantedWithoutASeam(t *testing.T) {
+	_, platform, modules := staged()
+
+	_, err := layer.Wanted(platform, data(), modules, fakeCoder{})
+
+	want := "layer platform: module u works on the staged copy and the setup has no seam manifest"
+	if err == nil || err.Error() != want || errors.Is(err, layer.ErrNoStagedCopy) {
+		t.Errorf("Wanted without a seam = %v, want %s", err, want)
+	}
+}
+
+func TestWantedPassesOnAStagingRefusal(t *testing.T) {
+	top, _, modules := staged()
+	calls := 0
+	before := wanted(t, top, stagedFile("f0", &calls), modules, fakeCoder{})
+
+	d := data()
+	d.Staged = func() ([]layer.Input, []string, error) {
+		return nil, nil, fmt.Errorf("%w: /tmp/x", seam.ErrNotACheckout)
+	}
+
+	manifests, err := layer.Wanted(top, d, modules, fakeCoder{})
+	if !errors.Is(err, layer.ErrNoStagedCopy) || !errors.Is(err, seam.ErrNotACheckout) || !strings.HasPrefix(err.Error(), "layer platform: ") {
+		t.Errorf("Wanted = %v, want ErrNoStagedCopy and ErrNotACheckout of layer platform", err)
+	}
+
+	if len(manifests) != 5 {
+		t.Fatalf("Wanted = %d manifests, want 5", len(manifests))
+	}
+
+	if manifests[2].Key != before[2].Key || manifests[3].Key != "" || manifests[4].Key != "" {
+		t.Errorf("keys of clustered, platform and top = %q, %q, %q, want %q and none above", manifests[2].Key, manifests[3].Key, manifests[4].Key, before[2].Key)
+	}
+
+	manifests, err = layer.Wanted(top, d, modules, fakeCoder{err: layer.ErrUnknownCode})
+	if !errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+		t.Errorf("Wanted with unknown code and a refusal = %v, want ErrUnknownCode", err)
+	}
+
+	for _, m := range manifests {
+		if m.Key != "" {
+			t.Errorf("%s's key with unknown code and a refusal = %q, want none", m.Layer, m.Key)
+		}
+	}
+}
+
 func TestKeyTakesACommand(t *testing.T) {
 	layer.SetPackageOf(t, byName)
 
@@ -397,6 +534,13 @@ func TestDiff(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: Diff = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+
+	file := layer.Input{Name: "file main.tf", Hash: "f0"}
+
+	edited := layer.Diff(with("i0", file), with("i0", layer.Input{Name: file.Name, Hash: "f1"}))
+	if !slices.Equal(edited, []string{"file main.tf changed"}) {
+		t.Errorf("Diff of an edited file = %q, want file main.tf changed", edited)
 	}
 
 	twice := with("i0", args, layer.Input{Name: args.Name, Hash: "a1"})
