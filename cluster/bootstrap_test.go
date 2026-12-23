@@ -477,6 +477,30 @@ func TestCreatePool(t *testing.T) {
 	}
 }
 
+func TestCreatePoolAgainAfterAFailure(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+	node.Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor", Status: api.StoragePoolStatusErrored})
+
+	post := api.StoragePoolsPost{Name: "remote", Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"linstor.resource_group.place_count": "2"}}}
+
+	err := cluster.CreatePool(t.Context(), envTarget(t, []*fake.Node{node}), at(nodes(3), "node-1", node), "node-1", post, nil)
+	if err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+
+	requireNames(t, "POSTs", posts(node), []string{"POST /1.0/storage-pools"})
+
+	var body api.StoragePoolsPost
+
+	decodeOne(t, node.Bodies("/1.0/storage-pools"), &body)
+
+	if body.Name != "remote" || body.Driver != "linstor" || len(body.Config) != 0 {
+		t.Fatalf("the POST carries %+v, want the pool remote without the config Incus has already", body)
+	}
+}
+
 // ownClientConfig keeps the machine's global remotes and default remote out of the test's client configurations.
 func ownClientConfig(t *testing.T) {
 	t.Helper()

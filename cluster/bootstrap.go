@@ -162,36 +162,44 @@ func formStep(c *model.Cluster, founder string) plan.Step {
 	}
 }
 
-// poolStep creates the Incus pool on founder, first defining it there with its source unless the cluster has it.
+// poolStep creates the Incus pool on founder with its source there.
 func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
-	address := c.Nodes[founder].Address
-
 	return plan.Step{
 		Name: "create pool " + pool.Name,
 		Say:  fmt.Sprintf("create the Incus pool %s, %s on %s's %s, with POST /1.0/storage-pools", pool.Name, pool.Driver, founder, source(pool.Name)),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a.Target, []string{address})
-			if err != nil {
-				return err
-			}
+			post := api.StoragePoolsPost{Name: pool.Name, Driver: pool.Driver}
 
-			existing, _, err := srv.GetStoragePool(pool.Name)
-
-			switch {
-			case api.StatusErrorCheck(err, http.StatusNotFound):
-				err = srv.UseTarget(founder).CreateStoragePool(api.StoragePoolsPost{Name: pool.Name, Driver: pool.Driver, StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"source": source(pool.Name)}}})
-			case err == nil && existing.Status == api.StoragePoolStatusCreated:
-				return nil
-			}
-
-			if err != nil {
-				return answered(nil, err)
-			}
-
-			return answered(nil, srv.CreateStoragePool(api.StoragePoolsPost{Name: pool.Name, Driver: pool.Driver}))
+			return CreatePool(ctx, a.Target, c, founder, post, api.ConfigMap{"source": source(pool.Name)})
 		},
-		Done: poolCreated(pool.Name, founder),
+		Done: PoolCreated(pool.Name, founder),
 	}
+}
+
+// CreatePool creates the Incus pool post describes through founder's own Incus, unless it is Created. It first defines the pool there with own, the config of that member alone, unless the cluster has it.
+func CreatePool(ctx context.Context, t *module.Target, c *model.Cluster, founder string, post api.StoragePoolsPost, own api.ConfigMap) error {
+	srv, _, err := reach(ctx, t, []string{c.Nodes[founder].Address})
+	if err != nil {
+		return err
+	}
+
+	existing, _, err := srv.GetStoragePool(post.Name)
+
+	switch {
+	case api.StatusErrorCheck(err, http.StatusNotFound):
+		err = srv.UseTarget(founder).CreateStoragePool(api.StoragePoolsPost{Name: post.Name, Driver: post.Driver, StoragePoolPut: api.StoragePoolPut{Config: own}})
+	case err == nil && existing.Status == api.StoragePoolStatusCreated:
+		return nil
+	case err == nil && existing.Status == api.StoragePoolStatusErrored:
+		// Incus has the config from the create that failed, and refuses one that brings any.
+		post.Config = nil
+	}
+
+	if err != nil {
+		return answered(nil, err)
+	}
+
+	return answered(nil, srv.CreateStoragePool(post))
 }
 
 // remoteStep adds the Incus client's remote of the cluster at the addresses of nodes, pinning the certificate founder presents.
