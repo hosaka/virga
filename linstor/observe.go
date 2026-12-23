@@ -145,7 +145,7 @@ func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	client, err := osClient(t, c, node)
+	client, err := incusos.NodeClient(t.To(c, node), c, node)
 	if err != nil {
 		m.Unread = err.Error()
 
@@ -156,7 +156,7 @@ func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node
 
 	err = client.Get(ctx, "/1.0/services/linstor", &service)
 	if err != nil {
-		m.Unread = reason(ctx, "the LINSTOR service's read", err)
+		m.Unread = module.WhyUnread(ctx, "the LINSTOR service's read", err)
 	}
 
 	m.Enabled = service.Config.Enabled
@@ -205,14 +205,14 @@ func readController(ctx context.Context, client *controllerClient) (version stri
 
 	answer, err := client.Controller.GetVersion(ctx)
 	if err != nil {
-		unread = reason(ctx, "the controller's read", err)
+		unread = module.WhyUnread(ctx, "the controller's read", err)
 
 		return "", emptyLists(), unread, unread
 	}
 
 	l, err = readLists(ctx, client)
 	if err != nil {
-		return answer.Version, emptyLists(), "", reason(ctx, "the read of the controller's lists", err)
+		return answer.Version, emptyLists(), "", module.WhyUnread(ctx, "the read of the controller's lists", err)
 	}
 
 	return answer.Version, l, "", ""
@@ -392,7 +392,7 @@ func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, addre
 
 		i, err = instanceAt(ctx, t, c, local.Instances, address.Hostname())
 		if err != nil {
-			ctl.InstanceUnread = reason(ctx, "the read of the instances' addresses", err)
+			ctl.InstanceUnread = module.WhyUnread(ctx, "the read of the instances' addresses", err)
 		}
 	}
 
@@ -482,7 +482,7 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
-		return []string{}, reason(ctx, "the read of Incus's volumes", err)
+		return []string{}, module.WhyUnread(ctx, "the read of Incus's volumes", err)
 	}
 
 	names = []string{}
@@ -490,7 +490,7 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 	for _, pool := range pools {
 		volumes, err := readVolumes(srv, pool)
 		if err != nil {
-			return []string{}, reason(ctx, "the read of Incus's volumes", fmt.Errorf("pool %s: %w", pool, err))
+			return []string{}, module.WhyUnread(ctx, "the read of Incus's volumes", fmt.Errorf("pool %s: %w", pool, err))
 		}
 
 		names = append(names, volumes...)
@@ -546,15 +546,4 @@ func linstorName(prefix string, v api.StorageVolume) string {
 	}
 
 	return linstorTypes[v.Type] + "/" + prefix + name
-}
-
-// reason is why a read failed, on one line, naming the read and its deadline when ctx's passed.
-func reason(ctx context.Context, read string, err error) string {
-	text := strings.ReplaceAll(err.Error(), "\n", ", ")
-
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Sprintf("%s took over %s: %s", read, module.RequestTimeout, text)
-	}
-
-	return text
 }

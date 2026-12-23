@@ -5,17 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 
 	golinstor "github.com/LINBIT/golinstor/client"
 	"github.com/lxc/incus/v7/shared/util"
 
-	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 )
 
@@ -143,28 +139,4 @@ func (c *controllerClient) replicaViews(ctx context.Context) ([]replicaView, err
 	}
 
 	return views, nil
-}
-
-// osClient is a client for node's IncusOS API, by the routes the incusos module has for it.
-func osClient(t *module.Target, c *model.Cluster, node string) (*incusos.Client, error) {
-	e := incusos.Endpoint{Name: node, Address: c.Nodes[node].Address}
-
-	_, member := c.Members[node]
-	if member {
-		for _, other := range slices.Sorted(maps.Keys(c.Members)) {
-			status := c.Members[other].Status
-			if other != node && (status == model.Online || status == model.Blocked) {
-				e.Via = append(e.Via, c.Nodes[other].Address)
-			}
-		}
-	}
-
-	host, _, err := net.SplitHostPort(e.Address)
-	_, port, portErr := net.SplitHostPort(incusos.From(c).Nodes[node].Fallback.Address)
-
-	if err == nil && portErr == nil {
-		e.Fallback = net.JoinHostPort(host, port)
-	}
-
-	return incusos.NewClient(t.To(c, node), e)
 }
