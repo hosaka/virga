@@ -99,16 +99,17 @@ func oneStep(name string, do func(ctx context.Context, a *plan.Action) error, ta
 	})
 }
 
-// stager is a module that works on the staged copy and owns apply.
+// stager is a module that works on the staged copy, owns apply and answers an opener's hook with the step do.
 type stager struct {
 	worldModule
 
+	do    func(ctx context.Context, a *plan.Action) error
 	apply *op.Operation[struct{}]
 }
 
 // newStager is a stager whose apply has the one step do.
 func newStager(do func(ctx context.Context, a *plan.Action) error) stager {
-	return stager{worldModule: worldModule{w: newWorld()}, apply: oneStep("apply", do, nil)}
+	return stager{worldModule: worldModule{w: newWorld()}, do: do, apply: oneStep("apply", do, nil)}
 }
 
 func (stager) Name() string {
@@ -127,6 +128,43 @@ func (s stager) request(q runtime.Request) runtime.Request {
 
 	return q
 }
+
+func (s stager) Opened(p *plan.Plan) {
+	p.Step(plan.Step{Name: "answer", Do: s.do})
+}
+
+// answerer is the hook of an opener's part in an operation.
+type answerer interface {
+	Opened(p *plan.Plan)
+}
+
+// opener is a module whose part in the operation opened has a hook of its own.
+type opener struct{ worldModule }
+
+func (opener) Name() string {
+	return "opener"
+}
+
+func (opener) TakesPartThrough(_ op.Definition, m module.Module) bool {
+	_, ok := m.(answerer)
+
+	return ok
+}
+
+// opened is an operation in which an opener alone takes part directly.
+var opened = op.New(op.Spec[struct{}]{
+	Name: "opened",
+	Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		for _, h := range plan.Hooks[answerer](p) {
+			h.Opened(p)
+		}
+	},
+	TakesPart: func(m module.Module) bool {
+		_, ok := m.(opener)
+
+		return ok
+	},
+})
 
 func TestFactsOf(t *testing.T) {
 	e := &env.Env{Name: "lab", ID: "1a2b3c4d", Release: "202612151427", Topology: topology.Reference(), Subnet: netip.MustParsePrefix("10.171.4.0/24")}
@@ -361,7 +399,7 @@ func TestAnOperationOfASeamUserChecksTheRepositoryFirst(t *testing.T) {
 
 	state := t.TempDir()
 	options := func(m *seam.Manifest) runtime.Options {
-		return runtime.Options{Target: target(), Modules: []module.Module{s}, Dir: dir, Seam: m}
+		return runtime.Options{Target: target(), Modules: []module.Module{s, opener{s.worldModule}}, Dir: dir, Seam: m}
 	}
 
 	// The repository fits, so the step runs, and nothing was staged for the check.
@@ -379,10 +417,11 @@ func TestAnOperationOfASeamUserChecksTheRepositoryFirst(t *testing.T) {
 	write(t, filepath.Join(filepath.Dir(dir), "infra", "prod.auto.tfvars"), "production")
 
 	for name, q := range map[string]runtime.Request{
-		"its own":          s.request(runtime.Request{}),
-		"a dry run":        s.request(runtime.Request{DryRun: true}),
-		"a resume":         s.request(runtime.Request{Resume: resumed}),
-		"it takes part in": {Name: "test.op", Intent: takesPart},
+		"its own":                          s.request(runtime.Request{}),
+		"a dry run":                        s.request(runtime.Request{DryRun: true}),
+		"a resume":                         s.request(runtime.Request{Resume: resumed}),
+		"it takes part in":                 {Name: "test.op", Intent: takesPart},
+		"it takes part in through another": {Name: "test.op", Intent: opened.With(struct{}{})},
 	} {
 		o := options(infra())
 		o.StateDir = t.TempDir()
@@ -449,6 +488,25 @@ func TestAnOperationOfASeamUserChecksTheRepositoryFirst(t *testing.T) {
 		if errors.Is(err, runtime.ErrRefused) || ran != before+1 {
 			t.Errorf("%s: Operate() without git = %v, want its step run", name, err)
 		}
+	}
+}
+
+func TestAModuleThatTakesPartThroughAnotherGetsItsWorkspace(t *testing.T) {
+	target, _ := served(t)
+	s := newStager(func(ctx context.Context, a *plan.Action) error {
+		w, err := a.Workspace(ctx)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(exists(filepath.Join(w.Root, "environment.auto.tfvars"))(nil), w.Close())
+	})
+
+	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{s, opener{s.worldModule}}, Dir: checkout(t, infraFiles()), Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
+
+	err := r.Operate(t.Context(), runtime.Request{Name: "test.opened", Intent: opened.With(struct{}{})})
+	if err != nil {
+		t.Fatalf("Operate() = %v, want the module's step given the staged copy", err)
 	}
 }
 

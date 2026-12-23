@@ -101,7 +101,7 @@ func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error
 
 // checkRepository refuses d when a module that works on the staged copy owns it or takes part in it and the repository can't be staged.
 func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
-	if r.manifest == nil || !slices.ContainsFunc(r.modules, func(m module.Module) bool { return stagesFor(m, d) }) {
+	if r.manifest == nil || !usesStagedCopy(r.modules, d) {
 		return nil
 	}
 
@@ -113,12 +113,20 @@ func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
 	return nil
 }
 
-// stagesFor reports whether m works on the staged copy and owns d or takes part in it.
-func stagesFor(m module.Module, d op.Definition) bool {
-	_, user := m.(seam.User)
-	_, _, owns := op.OwnerOf([]module.Module{m}, d)
+// usesStagedCopy reports whether one of modules works on the staged copy and owns d or takes part in it.
+func usesStagedCopy(modules []module.Module, d op.Definition) bool {
+	working := op.TakingPart(modules, d)
 
-	return user && (owns || d.TakesPart(m))
+	owner, _, ok := op.OwnerOf(modules, d)
+	if ok {
+		working = append(working, owner)
+	}
+
+	return slices.ContainsFunc(working, func(m module.Module) bool {
+		_, user := m.(seam.User)
+
+		return user
+	})
 }
 
 // SetPlacement gives the run the placement edits that each staging from now on makes, in place of the ones it had.
