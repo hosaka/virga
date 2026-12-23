@@ -81,7 +81,11 @@ func runTofu(t *testing.T, path, dir string, env []string, args ...string) {
 	cmd.Dir, cmd.Env = dir, env
 
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+
 	if err != nil {
-		t.Fatalf("tofu %s: %v, %v\n%s", args[0], err, ctx.Err(), out)
+		t.Fatalf("tofu %s: %v\n%s", args[0], err, out)
 	}
 }

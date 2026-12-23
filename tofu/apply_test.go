@@ -29,13 +29,14 @@ import (
 	"hosaka.cc/virga/tofu"
 )
 
-// The state the fake writes, others that a test makes up, one that is cut off, and the end of the error of an apply that started from none.
+// The state the fake writes, others that a test makes up, one that is cut off, and the ends of the error of an apply that started from none and from one older than an apply that was cut short.
 const (
 	written = `{"serial": 1}`
 	earlier = `{"lineage": "earlier"}`
 	later   = `{"lineage": "later"}`
 	cut     = `{"serial": 2, "resou`
 	noState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
+	older   = "the apply started from the state kept before one that was cut short, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
 )
 
 // bench is a checkout with its root in infra/, the fake tofu, and an action that records what an apply does with it.
@@ -470,6 +471,28 @@ func TestApplyAfterOneCutShort(t *testing.T) {
 	}
 }
 
+func TestApplySaysThatItStartsFromAnOlderState(t *testing.T) {
+	b := newBench(t)
+	file := filepath.Join(t.TempDir(), "terraform.tfstate")
+
+	err := errors.Join(os.WriteFile(file, []byte(cut), 0o600), b.keep("tofu", tofu.Kept{State: packed(t, earlier), InFlight: file}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("FAKE_TOFU_FAIL", "apply")
+
+	err = b.apply(t.Context())
+	if err == nil || !strings.HasSuffix(err.Error(), "\n"+older) {
+		t.Fatalf("the apply = %v, want it to end with the line %q", err, older)
+	}
+
+	said := "an apply never kept its state and what " + file + " holds isn't a state, so this one starts from the state kept before it"
+	if !slices.Equal(b.said, []string{said}) {
+		t.Fatalf("the step said %q, want %q", b.said, said)
+	}
+}
+
 func TestApplyStopsWhenNoStateCanBeRead(t *testing.T) {
 	b := newBench(t)
 	file := filepath.Join(t.TempDir(), "terraform.tfstate")
@@ -675,10 +698,10 @@ func TestApplySavesAnErroredState(t *testing.T) {
 	first, second := filepath.Join(b.scratch, "errored.tfstate"), filepath.Join(b.scratch, "errored.tfstate.1")
 
 	t.Setenv("FAKE_TOFU_ERRORED", earlier)
-	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+first)
+	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+first+". Restore a layer with virga env snapshot restore")
 
 	t.Setenv("FAKE_TOFU_ERRORED", later)
-	requireParts(t, b.apply(t.Context()), "The state tofu couldn't save is in "+second)
+	requireParts(t, b.apply(t.Context()), "The state tofu couldn't save is in "+second+". Restore a layer with virga env snapshot restore")
 
 	for path, state := range map[string]string{first: earlier, second: later} {
 		data, err := os.ReadFile(path)

@@ -40,8 +40,14 @@ const interruptGrace = 30 * time.Second
 // fromNoState ends the error of an apply that started from no state.
 const fromNoState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
 
+// restoreLayer is the way out for a cluster whose state is lost.
+const restoreLayer = "Restore a layer with virga env snapshot restore"
+
 // unnamed ends the error of an apply that has lost the state of an earlier one.
-const unnamed = "the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
+const unnamed = "the cluster may hold resources that no state names. " + restoreLayer
+
+// fromOlderState ends the error of an apply that started from the state before one that was cut short.
+const fromOlderState = "the apply started from the state kept before one that was cut short, so " + unnamed
 
 // callersAccess are the variables that would point the provider at the caller's own cluster.
 var callersAccess = []string{"INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"}
@@ -141,7 +147,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 		return err
 	}
 
-	state, err := startingState(ctx, a)
+	state, caveat, err := startingState(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -154,18 +160,18 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 	}
 
 	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file, state), saveErrored(w.Root, w.Scratch))
-	if err != nil && len(state) == 0 {
-		return fmt.Errorf("%w\n%s", err, fromNoState)
+	if err != nil && caveat != "" {
+		return fmt.Errorf("%w\n%s", err, caveat)
 	}
 
 	return err
 }
 
-// startingState is the state an apply starts from, empty for none: the state that an apply that never kept it left in its file, else the kept one.
-func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
+// startingState is the state an apply starts from, empty for none: the state that an apply that never kept it left in its file, else the kept one. caveat ends the apply's error when that state may lack what the cluster holds, "" when it doesn't.
+func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat string, err error) {
 	doc, err := a.Kept(ctx, moduleName)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	var kept Kept
@@ -173,29 +179,35 @@ func startingState(ctx context.Context, a *plan.Action) ([]byte, error) {
 	if len(doc) > 0 {
 		err = json.Unmarshal(doc, &kept)
 		if err != nil {
-			return nil, fmt.Errorf("what tofu kept: %w", err)
+			return nil, "", fmt.Errorf("what tofu kept: %w", err)
 		}
+	}
+
+	if kept.State == "" {
+		caveat = fromNoState
 	}
 
 	if kept.InFlight != "" {
-		state, err := leftState(kept.InFlight)
+		left, err := leftState(kept.InFlight)
 
 		switch {
-		case err != nil || isState(state):
-			return state, err
-		case len(state) > 0 && kept.State == "":
-			return nil, fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
-		case len(state) > 0:
-			a.Log(fmt.Sprintf("tofu apply: %s isn't a state, so the apply starts from what was kept before it", kept.InFlight))
+		case err != nil || isState(left):
+			return left, "", err
+		case len(left) > 0 && kept.State == "":
+			return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
+		case len(left) > 0:
+			a.Say(fmt.Sprintf("an apply never kept its state and what %s holds isn't a state, so this one starts from the state kept before it", kept.InFlight))
+
+			caveat = fromOlderState
 		}
 	}
 
-	state, err := unpack(kept.State)
+	state, err = unpack(kept.State)
 	if err != nil {
-		return nil, fmt.Errorf("the state tofu kept: %w", err)
+		return nil, "", fmt.Errorf("the state tofu kept: %w", err)
 	}
 
-	return state, nil
+	return state, caveat, nil
 }
 
 // leftState is the content of the state file of an apply that never kept its state, empty when tofu wrote none. It fails when the file's directory is gone.
@@ -288,7 +300,7 @@ func keepState(a *plan.Action, file string, started []byte) error {
 	return a.Keep(moduleName, Kept{State: stored})
 }
 
-// keepWithoutState ends an apply whose tofu left content in file, which is no state.
+// keepWithoutState ends an apply whose tofu left no state in file: content that isn't one, or none when file is empty or gone.
 func keepWithoutState(a *plan.Action, file string, content, started []byte) error {
 	left := "tofu left the state file empty or gone"
 
@@ -330,7 +342,7 @@ func putBack(left, file string, started []byte) error {
 	return fmt.Errorf("%s, and the state the apply started from is back in %s", left, file)
 }
 
-// saveErrored moves the state tofu couldn't save out of the staged root, which the next staging empties. Its error names where that state is.
+// saveErrored moves the state tofu couldn't save out of the staged root, which the next staging empties. Its error names where that state is and the way out.
 func saveErrored(root, scratch string) error {
 	from := filepath.Join(root, erroredFile)
 
@@ -348,7 +360,7 @@ func saveErrored(root, scratch string) error {
 		return fmt.Errorf("the state tofu couldn't save can't be moved out of the staged root: %w", err)
 	}
 
-	return fmt.Errorf("The state tofu couldn't save is in %s", to)
+	return fmt.Errorf("The state tofu couldn't save is in %s. %s", to, restoreLayer)
 }
 
 // freePath is path, or path with the first number after it that gives a name no file has.
