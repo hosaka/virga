@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	"hosaka.cc/virga/seam"
@@ -126,6 +128,15 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
 			must(t, os.Symlink("../ignored/main.tf", filepath.Join(repo, "mod/main.tf")))
 		}},
+		"file became a pipe": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
+			must(t, syscall.Mkfifo(filepath.Join(repo, "mod/main.tf"), 0o600))
+		}},
+		"file became executable": {"mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Chmod(filepath.Join(repo, "mod/main.tf"), 0o700)) //nolint:gosec // the test's point is its exec bit
+		}},
 		"file became a directory": {"mod/main.tf", func(t *testing.T, repo string) {
 			t.Helper()
 			must(t, os.Remove(filepath.Join(repo, "mod/main.tf")))
@@ -136,10 +147,15 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 			must(t, os.RemoveAll(filepath.Join(repo, "mod")))
 			must(t, os.Symlink("ignored", filepath.Join(repo, "mod")))
 		}},
+		"directory above became a link": {"deep/mod/main.tf", func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.RemoveAll(filepath.Join(repo, "deep")))
+			must(t, os.Symlink("ignored", filepath.Join(repo, "deep")))
+		}},
 		"link points elsewhere": {"app", func(t *testing.T, repo string) {
 			t.Helper()
 			must(t, os.Remove(filepath.Join(repo, "app")))
-			must(t, os.Symlink("ignored", filepath.Join(repo, "app")))
+			must(t, os.Symlink("module", filepath.Join(repo, "app")))
 		}},
 	}
 
@@ -148,18 +164,100 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 			repo := newCheckout(t)
 			write(t, repo, ".gitignore", "ignored/\n")
 			write(t, repo, "ignored/main.tf", "secret")
+			write(t, repo, "ignored/mod/main.tf", "secret")
 			write(t, repo, "mod/main.tf", "a")
+			write(t, repo, "deep/mod/main.tf", "a")
 			must(t, os.Symlink("mod", filepath.Join(repo, "app")))
 
 			entries := list(t, repo)
 			changed := entries[slices.IndexFunc(entries, func(e seam.Entry) bool { return e.Path == tc.path })]
 			tc.change(t, repo)
 
+			dir := t.TempDir()
 			want := tc.path + " changed while it was staged"
-			wantError(t, seam.Manifest{}.Stage(repo, t.TempDir(), entries, seam.Facts{}, nil), want)
+			wantError(t, seam.Manifest{}.Stage(repo, dir, entries, seam.Facts{}, nil), want)
+
+			for path, content := range tree(t, dir) {
+				if path == tc.path || strings.Contains(content, "secret") {
+					t.Errorf("the copy has %s: %s", path, content)
+				}
+			}
 
 			_, err := seam.Sum(repo, changed)
 			wantError(t, err, want)
+		})
+	}
+}
+
+func TestStageNeedsAFileUnderTheRoot(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, "main.tf", "a")
+	write(t, repo, "virga/infra/main.tf", "a")
+
+	manifest := seam.Manifest{Root: "virga/infra"}
+	staged := manifest.Staged(list(t, repo), "virga")
+
+	wantError(t, manifest.Stage(repo, t.TempDir(), staged, seam.Facts{}, nil), "nothing under virga/infra is staged")
+}
+
+func TestStageEmptiesOnlyACopy(t *testing.T) {
+	const overlap = "overlap"
+
+	tests := map[string]struct {
+		paths func(t *testing.T, repo, copied string) (from, to string)
+		want  string
+	}{
+		"swapped": {func(t *testing.T, repo, copied string) (string, string) {
+			t.Helper()
+
+			return copied, repo
+		}, "isn't in a git checkout"},
+		"the repository": {func(t *testing.T, repo, _ string) (string, string) {
+			t.Helper()
+
+			return repo, repo
+		}, overlap},
+		"around the repository": {func(t *testing.T, repo, _ string) (string, string) {
+			t.Helper()
+
+			return repo, filepath.Dir(repo)
+		}, overlap},
+		"inside the repository": {func(t *testing.T, repo, _ string) (string, string) {
+			t.Helper()
+
+			return repo, filepath.Join(repo, "new/copy")
+		}, overlap},
+		"inside through a link": {func(t *testing.T, repo, copied string) (string, string) {
+			t.Helper()
+			must(t, os.Symlink(repo, filepath.Join(copied, "link")))
+
+			return repo, filepath.Join(copied, "link", "new")
+		}, overlap},
+		"a link": {func(t *testing.T, repo, copied string) (string, string) {
+			t.Helper()
+
+			link := filepath.Join(t.TempDir(), "link")
+			must(t, os.Symlink(copied, link))
+
+			return repo, link
+		}, "isn't a directory"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo, copied := newCheckout(t), t.TempDir()
+			write(t, repo, "main.tf", "a")
+			write(t, copied, "main.tf", "a")
+
+			entries := list(t, repo)
+			from, to := tc.paths(t, repo, copied)
+			before := []map[string]string{tree(t, repo), tree(t, copied)}
+
+			wantError(t, seam.Manifest{}.Stage(from, to, entries, seam.Facts{}, nil), tc.want)
+
+			if !maps.Equal(tree(t, repo), before[0]) || !maps.Equal(tree(t, copied), before[1]) {
+				t.Error("Stage changed a directory it refused")
+			}
 		})
 	}
 }

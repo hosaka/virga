@@ -45,6 +45,7 @@ func TestValidate(t *testing.T) {
 		"absolute root":       {seam.Manifest{Root: "/srv/root"}, `root "/srv/root"`},
 		"path that climbs":    {seam.Manifest{Environment: environment("../x.auto.tfvars")}, `environment file "../x.auto.tfvars"`},
 		"placement not clean": {seam.Manifest{Placement: "./p.auto.tfvars"}, `placement file "./p.auto.tfvars"`},
+		"root with a slash":   {seam.Manifest{Root: "infra/"}, `root "infra/" has to be written "infra"`},
 		"no writer":           {seam.Manifest{Environment: []seam.File{{Path: "x.auto.tfvars"}}}, "x.auto.tfvars has no Write"},
 		"path twice":          {seam.Manifest{Environment: environment("x.auto.tfvars", "x.auto.tfvars")}, "names x.auto.tfvars twice"},
 		"placement as environment": {
@@ -101,6 +102,33 @@ func TestCheckNeedsAFileInTheRoot(t *testing.T) {
 	wantError(t, seam.Manifest{Root: "envs/current"}.Check(entries), "git lists no file under envs/current")
 }
 
+func TestCheckNeedsRealPaths(t *testing.T) {
+	entries := append(files("prod/app/main.tf", "prod/e.auto.tfvars"),
+		seam.Entry{Path: "envs", Mode: fs.ModeSymlink, Link: "prod"},
+		seam.Entry{Path: "p.auto.tfvars", Mode: fs.ModeSymlink, Link: "prod/e.auto.tfvars"})
+
+	through := func(path string) string {
+		return path + " is reached through the link envs, and the seam manifest names real paths"
+	}
+
+	tests := map[string]struct {
+		manifest seam.Manifest
+		want     string
+	}{
+		"environment file through a link": {seam.Manifest{Environment: environment("envs/e.auto.tfvars")}, through("envs/e.auto.tfvars")},
+		"placement file through a link":   {seam.Manifest{Placement: "envs/e.auto.tfvars"}, through("envs/e.auto.tfvars")},
+		"root through a link":             {seam.Manifest{Root: "envs/app"}, through("envs/app")},
+		"environment file is a directory": {seam.Manifest{Environment: environment("prod")}, "prod is a directory"},
+		"placement file is a link":        {seam.Manifest{Placement: "p.auto.tfvars"}, "p.auto.tfvars, the seam manifest's placement file, is a link"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			wantError(t, tc.manifest.Check(entries), tc.want)
+		})
+	}
+}
+
 func TestStagedLeavesOutTheEnvironmentAndTheAdapter(t *testing.T) {
 	manifest := seam.Manifest{
 		Root:        "infra",
@@ -126,5 +154,11 @@ func TestPackages(t *testing.T) {
 	got := manifest.Packages()
 	if !slices.Equal(got, []string{"hosaka.cc/virga/seam"}) {
 		t.Fatalf("Packages = %q", got)
+	}
+
+	// The runtime escapes a dot in a path's last element.
+	escaped := seam.PackageOf("example.test/x/my%2epkg.environment")
+	if escaped != "example.test/x/my.pkg" {
+		t.Fatalf("PackageOf = %q", escaped)
 	}
 }

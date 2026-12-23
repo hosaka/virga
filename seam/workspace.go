@@ -19,11 +19,14 @@ func NewWorkspace(dir, root, scratch string, env []string, f Facts, closed func(
 	return &Workspace{Dir: dir, Root: root, Scratch: scratch, Env: env, Facts: f, closed: closed}
 }
 
-// Close gives up what the workspace's environment needed.
+// Close gives up what the workspace's environment needed, the first time it's called.
 func (w *Workspace) Close() error {
-	if w.closed == nil {
+	closed := w.closed
+	w.closed = nil
+
+	if closed == nil {
 		return nil
 	}
 
-	return w.closed()
+	return closed()
 }

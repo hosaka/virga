@@ -18,12 +18,22 @@ func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit)
 		return errors.New("the seam manifest names no placement file")
 	}
 
-	from, err := os.OpenRoot(repo)
-	if err != nil {
-		return fmt.Errorf("opening the repository: %w", err)
+	root := path.Clean(m.Root)
+	if !anyUnder(staged, root) {
+		return fmt.Errorf("nothing under %s is staged", root)
 	}
 
-	defer func() { _ = from.Close() }()
+	err := checkCopyDir(repo, dir)
+	if err != nil {
+		return err
+	}
+
+	from, err := openRepo(repo)
+	if err != nil {
+		return err
+	}
+
+	defer from.Close()
 
 	to, err := openEmptied(dir)
 	if err != nil {
@@ -62,18 +72,18 @@ func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit)
 
 // Sum is the hash of a staged file: its mode and content, or a link's target.
 func Sum(repo string, e Entry) (string, error) {
-	from, err := os.OpenRoot(repo)
+	from, err := openRepo(repo)
 	if err != nil {
-		return "", fmt.Errorf("opening the repository: %w", err)
+		return "", err
 	}
 
-	defer func() { _ = from.Close() }()
+	defer from.Close()
 
 	sum := sha256.New()
 	_, _ = fmt.Fprintf(sum, "%o\x00%s\x00", e.Mode, e.Link)
 
 	if e.Mode == fs.ModeSymlink {
-		_, err := lstatEntry(from, e)
+		err := checkLink(from, e)
 		if err != nil {
 			return "", err
 		}
@@ -96,33 +106,9 @@ func Sum(repo string, e Entry) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-// openEmptied opens dir, made when it's missing, with nothing left in it.
-func openEmptied(dir string) (*os.Root, error) {
-	err := os.MkdirAll(dir, 0o700)
-	if err != nil {
-		return nil, err
-	}
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	left, err := fs.ReadDir(root.FS(), ".")
-	for _, entry := range left {
-		err = errors.Join(err, root.RemoveAll(entry.Name()))
-	}
-
-	if err != nil {
-		return nil, errors.Join(err, root.Close())
-	}
-
-	return root, nil
-}
-
-func copyEntry(from, to *os.Root, e Entry) error {
+func copyEntry(from *os.File, to *os.Root, e Entry) error {
 	if e.Mode == fs.ModeSymlink {
-		_, err := lstatEntry(from, e)
+		err := checkLink(from, e)
 		if err != nil {
 			return err
 		}
@@ -148,77 +134,6 @@ func copyEntry(from, to *os.Root, e Entry) error {
 
 	return create(to, e.Path, e.Mode, file)
 }
-
-// openEntry opens the regular file e lists.
-func openEntry(repo *os.Root, e Entry) (*os.File, error) {
-	listed, err := lstatEntry(repo, e)
-	if err != nil {
-		return nil, err
-	}
-
-	file, err := repo.Open(e.Path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", e.Path, err)
-	}
-
-	opened, err := file.Stat()
-	if err != nil {
-		file.Close()
-
-		return nil, fmt.Errorf("reading %s: %w", e.Path, err)
-	}
-
-	// Open follows a link put there since.
-	if !os.SameFile(listed, opened) {
-		file.Close()
-
-		return nil, changed(e)
-	}
-
-	return file, nil
-}
-
-// lstatEntry is what is at e's path, refused when the list no longer describes it.
-func lstatEntry(repo *os.Root, e Entry) (fs.FileInfo, error) {
-	blocked, err := underNonDirectory(repo.Name(), e.Path)
-	if err != nil {
-		return nil, err
-	}
-
-	if blocked {
-		return nil, changed(e)
-	}
-
-	info, err := repo.Lstat(e.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, changed(e)
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", e.Path, err)
-	}
-
-	if info.Mode().Type() != e.Mode.Type() {
-		return nil, changed(e)
-	}
-
-	if e.Mode != fs.ModeSymlink {
-		return info, nil
-	}
-
-	target, err := repo.Readlink(e.Path)
-	if err != nil {
-		return nil, fmt.Errorf("reading the link %s: %w", e.Path, err)
-	}
-
-	if target != e.Link {
-		return nil, changed(e)
-	}
-
-	return info, nil
-}
-
-func changed(e Entry) error { return fmt.Errorf("%s changed while it was staged", e.Path) }
 
 // create writes a file the staged copy doesn't have yet.
 func create(to *os.Root, name string, mode fs.FileMode, content io.Reader) error {
