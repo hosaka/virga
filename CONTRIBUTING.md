@@ -19,6 +19,7 @@ Separate commits should be used for:
 - An engine package (`<package>: Change XYZ`, e.g. `substrate: Restore snapshots by layer key`)
 - CLI (`cmd/virga: Add XYZ` for changes to `cmd/virga/`)
 - Tests (`tests: Add test for XYZ` for scenarios and system tests)
+- Examples (`examples: Add XYZ` for an example's HCL and adapter under `examples/`)
 - Dependencies (`go.mod: Update XYZ` for `go.mod` and `go.sum`, nothing else)
 - Tools (`tools: Change XYZ` for `mise.toml`, `justfile`, `prek.toml`, `.golangci.yml` and `test/lint/`)
 - CI (`ci: Change XYZ` for anything related to CI changes)

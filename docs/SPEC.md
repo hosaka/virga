@@ -32,8 +32,8 @@ Every operation observes the cluster, decides a plan and only then acts, and the
 
 The spec is written at two depths.
 
-- **Full depth** for everything the reference topology exercises: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, layers, environments, bindings, the CLI, the harness and the adapter. A builder can plan from these sections without asking.
-- **Contract depth** for LINSTOR, OVN and the seam: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
+- **Full depth** for everything the reference topology and `examples/cluster-basic` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
+- **Contract depth** for LINSTOR and OVN: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
 
 Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
 
@@ -51,7 +51,7 @@ Sections at contract depth say so in their first line. The module API is designe
 ### 2.2 Non-goals
 
 - **Hardware.** GPU firmware, a UPS that stops answering on USB, NVMe quirks. Virga tests what you configure and how you operate it, not what the machine does.
-- **A task runner.** Chores that work on the repository and not on the cluster stay outside: plan and apply, linting, encrypting secrets, scaffolding. A module interface built to observe, decide and act on a cluster is no fit for them.
+- **A task runner.** Chores that work on the repository and not on the cluster stay outside: plan and apply on a real cluster, linting, encrypting secrets, scaffolding. A module interface built to observe, decide and act on a cluster is no fit for them.
 - **What runs on the cluster.** Apps and their configuration stay in your infrastructure code.
 - **Backups and restores of your data.** They are too specific to each setup. They are your modules, and the harness checks their outcome.
 - **Testing Incus or IncusOS themselves.** Both have their own test suites.
@@ -75,6 +75,7 @@ A virtual cluster needs more of the host:
 | a btrfs storage pool on that server: an existing one that is given to Virga, or a loop-backed one Virga creates | a layer is a snapshot of every machine at once. Section 5.2 has the other drivers. |
 | memory for the topology: 4 GiB a node by default | the reference topology takes about 12 GiB |
 | a node reaches the host on the bridge's address, on a port Virga picks | the mirror listens there, section 5.3. The development workstation needed no firewall change for it. |
+| `git` and `tofu`, for a repository whose tofu code is applied | the staged copy is built from git's list, section 7.3, and tofu runs on it, section 6.6 |
 | disk for the release store, about 4.3 GB a release | the release's files and its install ISO, decompressed, section 8.2 |
 
 Developed on: Void Linux, kernel 6.18, Incus 7.6, QEMU 11.1, a btrfs pool.
@@ -154,20 +155,20 @@ From the start:
 | `smallstep/pkcs7` | the signature of a release index, section 5.3. MIT. |
 | `klauspost/pgzip` | decompressing release files, and compressing the probe's image |
 | `kdomanski/iso9660` | the seed ISO. BSD-2-Clause. Neither upstream uses it. It writes plain ISO 9660 names, lower case with a `;1` version, and IncusOS reads them because Linux mounts the image without the version. Phase 1 installed every node from such an image. |
+| `hashicorp/hcl/v2` with `hclwrite`, `zclconf/go-cty` | the seam's placement edits and environment files, section 7.3. MPL-2.0 and MIT. |
 
 When a module needs them:
 
 | Module | For Virga |
 |---|---|
 | `LINBIT/golinstor` v0.66.0 | the linstor module. It is the client Incus's own LINSTOR driver uses. |
-| `hashicorp/hcl/v2` with `hclwrite` | placement edits in the seam |
 | `ovn-kubernetes/libovsdb` v0.9.1 | the ovn module, once reading the databases needs typed rows. Running `ovs-appctl` through exec comes first. |
 
 ### 4.2 Build
 
 - **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
 - **`cmd/virga`** is the launcher, section 7.1. Where it finds no `virga/` directory it is Virga itself, with Virga's own modules and the reference topology.
-- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just test` runs the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. `just system` stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written.
+- **The tools** are pinned in `mise.toml`, tofu among them. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just check` also checks the formatting of the examples' HCL and lints their modules. `just test` runs the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. `just system` stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written. `just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them, section 10.2.
 - **Releases** are built by goreleaser for Linux and macOS, statically linked.
 
 The build of a repository's `virga/` directory is in section 7.1.
@@ -189,16 +190,17 @@ The engine is a library, and the binary is a thin layer on it. Knowledge flows o
 | `plan` | gates, steps, waits, postconditions, notes, and the order among members |
 | `op` | operation specs, their arguments, a module's local commands and `op.Power` |
 | `module` | the module interface, hooks and the order among modules |
-| `runtime` | running a plan: confirmation, records, resuming, detaching, deadlines and the diagnosis. Carrying an operation out by an external command or by hand, and the client configuration either gets. Stopping and starting an environment, and bringing it to a layer. |
+| `runtime` | running a plan: confirmation, records, resuming, detaching, deadlines and the diagnosis. Carrying an operation out by an external command or by hand, and the client configuration either gets. Staging the workspace a step runs a tool in. Stopping and starting an environment, and bringing it to a layer. |
 | `env` | environments: the project's keys, the lock, their life cycle, a layer's snapshots and manifests |
 | `layer` | declaring layers, keys, manifests and hashing the code |
 | `fault` | faults: killing, starting and reinstalling a node |
-| `workspace` | the staged copy of your repository and the tools run on it |
+| `seam` | what git would commit of your repository, the seam manifest, the facts, the staged copy and placement edits, section 7.3 |
 | `harness` | scenarios and their bindings |
 | `harness/probe` | the probe: its image, its container and its process |
 | `adapter` | a repository's `virga/` directory: creating it, finding it, building it and running its scenarios |
 | `cli` | the command tree, formats and help |
 | `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
+| `tofu` | Virga's module that runs tofu on the staged copy, section 6.6 |
 | the root package | `virga.Setup` and `virga.Run` |
 | `cmd/virga` | the launcher |
 
@@ -443,7 +445,7 @@ preseed:
 
 `update.yaml` and `provider.yaml` are in section 5.3.
 
-`applications.yaml` lists `incus`. From phase 9 a module adds what it needs through its part in the seeds: linstor adds `incus-linstor`.
+`applications.yaml` lists `incus`. From phase 9b a module adds what it needs through its part in the seeds: linstor adds `incus-linstor`.
 
 #### Installing a node
 
@@ -527,7 +529,18 @@ A step can keep such a fact: a small JSON document under its module's name, whic
 - **For a real cluster** it is a file per module under `<state>/virga/clusters/<fingerprint>/`, local as the records are. Until bootstrap has formed the cluster the directory is named after the remote, section 5.6.
 - **A document that couldn't be saved fails its step at once,** since no observation would bring it back.
 - **A gate never rests on it,** because it may be missing. Kept state feeds notes and choices: what a power-on starts, a warning about a drive.
-- **It holds no secrets,** as the rest of the model.
+- **It holds no secrets,** as the rest of the model. A tool's state, below, may.
+
+#### A tool's state
+
+A tool that Virga runs on your code has a state of its own, tofu's for one, section 6.6. It travels as its module's kept document and is a different kind of thing from a kept fact. A kept fact is small and may be missing. A state is neither.
+
+It is saved gzip then base64, and a layer's manifest copies it as it copies every kept document. Restoring `platform` brings back the state that matches the machines, and restoring `clustered` brings back none. This holds for it:
+
+- **It has an allowance, 64 KiB as stored.** Every command reads the project's config whole, and each layer's manifest holds a copy. An apply whose state is over the allowance fails once tofu has run. The state stays in its file, the document goes on naming that file, as the next point says, and the error names the size, the allowance and the path.
+- **The next apply rests on it, so an apply marks itself before tofu runs.** The document is `{"state": ..., "in_flight": "<the state file tofu is writing>"}` from before tofu starts until its state is kept. An apply that finds `in_flight` set was preceded by one that never kept its state. When the file is there, it takes the file's content as its state. When the file is absent and its directory is there, the earlier apply wrote no state, and it goes on from the kept one. When the directory is gone, it fails before tofu runs: `an apply never kept its state and <path> is gone, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore`.
+- **With no document at all an apply plans from no state,** which is right on a cluster nothing was applied to. Where the root's resources exist all the same, tofu can only create, and Incus refuses the first resource that exists. The step then fails with tofu's error and one line more: `the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match`. Nothing that exists is changed or destroyed on the way.
+- **It may hold secrets, an environment's alone,** which the adapter made up for the test. The module's part of the model is empty, so the state reaches no model, record or status, and no gate rests on it.
 
 #### Recorded models
 
@@ -714,7 +727,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 |---|---|---|
 | `empty` | the topology without its `release` and `modules`, and the host settings | `hosaka.cc/virga/env` |
 | `installed` | the release | `hosaka.cc/virga/install` |
-| a declared layer | the arguments of each intent, and the topology's section of each module that builds it. The staged copy of your infrastructure code joins it with the seam. | the module that owns each intent and every loaded module that takes part in one, and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, section 6.3 |
+| a declared layer | the arguments of each intent, and the topology's section of each module that builds it. Where one of them works on the staged copy, section 7.3, an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, section 6.3. Where one of them works on the staged copy, the package of each environment file's writer too. |
 
 The code is what the layer actually depends on, package by package:
 
@@ -724,6 +737,7 @@ The code is what the layer actually depends on, package by package:
 - **As the binary was built.** `go list` runs with the build's own `CGO_ENABLED`, and outside a workspace when the binary was built outside it, which Virga tells by a workspace module the build has at a released version. A binary built outside a workspace that none of its dependencies is part of, and run inside one, isn't told apart. Where another module of that workspace asks for a newer version of a shared dependency, the key has the newer version.
 - **The standard library** counts as the Go version.
 - **An intent whose spec names a command,** section 6.1, adds the hash of the file at that path, an input `command <path>`. A relative path is resolved as section 7.1 says. A file that can't be read fails the key. A layer is built by its intents' own specs and never through a scenario's bindings, section 10.1, so a binding adds nothing.
+- **A module that works on the staged copy** implements `seam.User`, and the copy is then data of each layer the module helps build. A staged file's hash is of its mode and content, or of a link's target. An environment file isn't staged from your repository, so its content there is in no key, and the code that writes it is. An edit to `main.tf` makes `platform` stale, `file main.tf changed`, and leaves `clustered` alone.
 
 Editing an app module or a test leaves the cluster layer alone. Editing bootstrap, or a helper it imports, makes the cluster layer and every layer above it stale. A comment counts as an edit, which is the price of not parsing the code.
 
@@ -749,7 +763,7 @@ A named layer's key is a hash of its name, the key of the layer it was taken on 
 
 Each layer has a manifest on the project, `user.virga.manifest.<layer>.<key>`: every input with its own hash, the code one local package or released module at a time, and the release the layer was built on. `clustered`'s is about 7.5 KB. When a key doesn't match, the engine compares manifests and says what changed, "package hosaka.cc/virga/cluster changed" or "the topology changed", not just that something did.
 
-The manifest also holds what the modules kept when the snapshot was taken, section 5.5. The list of apps `poweroff` stopped is there, which `poweron` needs to start them again.
+The manifest also holds what the modules kept when the snapshot was taken, section 5.5. The list of apps `poweroff` stopped is there, which `poweron` needs to start them again, and so is tofu's state, which the next apply starts from.
 
 #### Getting to a layer
 
@@ -1491,6 +1505,36 @@ Incus's own OVN client lives under `internal/` and can't be imported, which is w
 
 The test LAN's MTU of 9000 is for ovn: the southbound raft never settles over Geneve at 1500.
 
+### 6.6 tofu
+
+The tofu module applies your infrastructure code to a virtual cluster. It runs `tofu` on the staged copy of your repository, section 7.3, and keeps tofu's state with the environment. It reads the incusos module's part, its own part of the model is empty, and it has no checks.
+
+#### `virga tofu apply`
+
+Applies the root of your repository. `--target <resource>`, given once for each, applies that resource and what it depends on alone, as tofu's `-target` does. A scenario runs it with `c.Do(t, tofu.Apply.With(tofu.ApplyArgs{}))`, and the same intent builds a `platform` layer, section 5.7.
+
+| Gate | Refuses when |
+|---|---|
+| `tofu runs on an environment` | the cluster is a real one, `<name> is a real cluster. Run tofu in your own root there`. A real cluster's apply is yours, in your own root with your own backend. |
+| `tofu is installed` | `tofu` isn't on the path. The refusal names `mise install`. |
+
+Its one step is `tofu apply`, or with targets `tofu apply -target=<a> -target=<b>`. It has no `Done`, section 5.6, so a resume runs it again. In it Virga:
+
+1. Stages the workspace anew, section 7.3. A `virga_override.tf` that your repository has in the root fails the step.
+2. Takes the state to start from, writes it to `scratch/terraform.tfstate` in the workspace and marks the apply as in flight, section 5.5.
+3. Writes `virga_override.tf` into the copy's root, with a `backend "local"` at that state file.
+4. Runs `tofu init`, then `tofu apply` with the targets, both in the copy's root and neither with a question.
+5. Keeps the state tofu left, whether the apply failed or not, so the next apply knows what this one created.
+
+Every line tofu prints goes to the run's log, and a failure carries the last 20 lines of its stderr. An interrupt sends tofu SIGINT and gives it 30 seconds to end, and the state it wrote by then is kept.
+
+- **The state is the module's kept document,** `user.virga.kept.tofu` on the project. Section 5.5 has its allowance, what follows an apply that was cut short, and what an apply does when there is none.
+- **tofu's own files stay outside the copy.** `TF_DATA_DIR` is `scratch/data`, and the state is in `scratch/` too. A `.terraform/` or a state file that your repository fails to ignore is then copied and never read.
+- **tofu gets a clean environment.** Every `TF_*` variable of the caller's shell is dropped, since `TF_VAR_*` and `TF_CLI_ARGS` carry production's values. `INCUS_CONF` names a client configuration made for the step, as an external command gets, section 7.1.
+- **The provider is fetched once per machine.** `TF_PLUGIN_CACHE_DIR` is `<cache>/virga/tofu/plugins`, section 8.2. With it and a `.terraform.lock.hcl` that your repository commits, `tofu init` works offline after the first run, measured at 0.05 seconds.
+- **How a placement edit moves an instance is the provider's, and differs by version.** `lxc/incus` 1.2.1 replaces it: a changed `target` is planned as destroy and create. Later releases will move it in place: upstream's commit `fed2cd9`, "instance: Move instance on target change", does so and is in no release yet. `examples/cluster-basic` pins 1.2.1 in its lock file, and its scenario asserts where the instance is after the apply and that it runs, and nothing about how it got there.
+- **Another module can apply part of the root** in its part of another operation, section 7.3. `tofu.Entries` adds the two gates and the step to that operation's plan.
+
 ## 7. Integration
 
 ### 7.1 The adapter
@@ -1501,7 +1545,7 @@ The adapter is a Go module in a `virga/` directory next to your infrastructure c
 
 | In it | What it holds |
 |---|---|
-| `main.go` | the `virga.Setup` value: the module list, the topology, embedded from `topology.yaml`, and the layers |
+| `main.go` | the `virga.Setup` value: the module list, the topology, embedded from `topology.yaml`, the layers, and the seam manifest where there is one, section 7.3 |
 | your modules | whatever your setup needs: `backup/`, or `state/`, which cleans the tofu state after a member is removed |
 | `topology.yaml` | the topology, when it isn't built in Go, section 8.1 |
 | `*_test.go` | the scenarios and their bindings |
@@ -1530,7 +1574,7 @@ An external command is glue for a script a user already has. It carries out one 
 
 | It gets | How |
 |---|---|
-| the target | `INCUS_CONF` names a client configuration made for this run, whose only remote, and default, is the target cluster under the target's name. A script's plain `incus` commands then reach the cluster under test and nothing else. `INCUS_GLOBAL_CONF` names an empty directory inside it, so no system-wide remote is merged in, and `INCUS_REMOTE` is dropped. |
+| the target | `INCUS_CONF` names a client configuration made for this run, whose default remote is the target cluster under the target's name. Its only other remote is the public image server, below. A script's plain `incus` commands then reach the cluster under test and nothing else. `INCUS_GLOBAL_CONF` names an empty directory inside it, so no system-wide remote is merged in, and `INCUS_REMOTE` is dropped. |
 | the operation's arguments | as JSON on stdin, then a newline |
 | what it's part of | `VIRGA_OPERATION`, `<module>.<operation>`, and `VIRGA_TARGET`, which is `virtual` or `real` |
 
@@ -1543,7 +1587,8 @@ An external command is glue for a script a user already has. It carries out one 
 
 Every other line of its stdout and every line of its stderr goes to the run's log. It has no model, no plan and no dry run. That is enough because the postconditions are checked afterwards, whoever did the work.
 
-- **The client configuration** is a directory `$TMPDIR/virga-incus-*`, mode 0700. `config.yml` has the one remote: an environment's members online, the one that answered first ahead of the others, or before it is formed its first node by name that answers, and a real cluster's remote's own addresses. `client.crt` is the target's certificate. `client.key` is a symlink to the file the key was read from, so a killed run leaves no copy of a real cluster's key behind, and a 0600 copy only for a key that no file holds as it is: an environment's, one a remote holds itself, and one with a password, below. `servercerts/<remote>.crt` pins the cluster's certificate, an environment's as its node presents it and a real remote's as the client stored it. A real remote with none stored gets none, so the `incus` command verifies against the system's roots, as it does for that remote. A target with the name of a remote the client keeps for itself, `local`, is refused with exit code 2.
+- **The client configuration** is a directory `$TMPDIR/virga-incus-*`, mode 0700. `config.yml` has the target's remote: an environment's members online, the one that answered first ahead of the others, or before it is formed its first node by name that answers, and a real cluster's remote's own addresses. `client.crt` is the target's certificate. `client.key` is a symlink to the file the key was read from, so a killed run leaves no copy of a real cluster's key behind, and a 0600 copy only for a key that no file holds as it is: an environment's, one a remote holds itself, and one with a password, below. `servercerts/<remote>.crt` pins the cluster's certificate, an environment's as its node presents it and a real remote's as the client stored it. A real remote with none stored gets none, so the `incus` command verifies against the system's roots, as it does for that remote. A target with the name of a remote the client keeps for itself, `local`, is refused with exit code 2.
+- **It lists the public image server `images`** beside the target, `https://images.linuxcontainers.org`, as the Incus client's own first configuration does. `images:alpine/3.25` then resolves in a script, in `virga env shell` and for tofu's provider, which gets such a configuration too, section 6.6.
 - **A client key with a password** is asked for at the terminal, `password of <file>: `, by every command that reaches the real cluster. An external command gets the decrypted key as a 0600 copy. Without a terminal, and with `--detach`, it is refused with exit code 2 and no record, and the refusal says how to get asked.
 - **The directory is removed** when the command ends, however it ends. From the moment an interrupt ends the run until the directory is gone, Virga holds SIGINT, SIGTERM and SIGHUP, so a second Ctrl-C does nothing for up to 10 seconds. A run that is killed or crashes leaves the directory behind, and with it the decrypted copy of a key with a password.
 - **The command runs in the process's working directory.** Its own path, when it is relative, is resolved against `VIRGA_DIR`, and against the working directory when that isn't set, never from `PATH`, since a layer's key hashes the file at that path, section 5.7. Section 10.1 has a scenario's.
@@ -1579,7 +1624,7 @@ A real cluster that isn't formed has no remote and no certificate to expect. `vi
 - **The name** has to be one an Incus remote can have: not empty, not one the client keeps for itself, and without `:`, `=` or `/`.
 - **A topology whose nodes have no addresses,** Virga's reference topology for one, is refused.
 
-A real node can't join a cluster that is formed already. Virga expects the cluster's certificate from every node, and a node that isn't a member presents its own, so it stays unread and `virga cluster join` refuses it. Phase 9 has what changes that, section 14.
+A real node can't join a cluster that is formed already. Virga expects the cluster's certificate from every node, and a node that isn't a member presents its own, so it stays unread and `virga cluster join` refuses it. Phase 9b has what changes that, section 14.
 
 #### Operations never use the incus-agent
 
@@ -1595,8 +1640,6 @@ Enabling the agent makes a virtual node report a degraded security state. The in
 
 ### 7.3 Working with your HCL
 
-Contract depth. Written in full when the roadmap reaches the first real configuration.
-
 Your infrastructure code isn't instrumented, it's fed. Every input to tofu is one of three kinds, and each kind has exactly one way into a test:
 
 | Kind | What it is | Into the test |
@@ -1605,17 +1648,89 @@ Your infrastructure code isn't instrumented, it's fed. Every input to tofu is on
 | placement | which member runs what | edited as data in the staged copy |
 | environment | drives, MACs, addresses, seeds, outside endpoints, secrets, the state backend | written each run from the virtual machines' facts. Your real environment files are never copied. |
 
-tofu then runs on the staged copy.
+tofu then runs on the staged copy, section 6.6.
 
-- **The staged copy** is your working tree as it is, minus the environment files. The adapter lists those in a seam manifest, so a forgotten file is an error and not a file from production.
-- **Placement edits** go through `hclwrite` and fail when the attribute they're told to set isn't there. A scenario changes placement the way an operator does, with `c.Placement`, and applies with `c.Apply`.
-- **An override file,** tofu's own `*_override.tf`, swaps the backend and the providers without touching your files.
+- **Your repository** is the directory that holds `virga/`, not the git checkout's top. For the binary that is the parent of `VIRGA_DIR`. For a test it is the parent of the directory of the `go.mod` at or above its working directory. An example inside Virga's checkout is therefore a repository of its own.
+- **The staged copy** is built from what git would commit: tracked files and untracked ones that aren't ignored, with uncommitted changes as they are. Virga never opens, copies, hashes or prints a file git ignores.
+- **The list is git's,** `git ls-files --cached --others --exclude-standard` run in the repository. A tracked file that is deleted in the working tree is left out. The adapter's directory is left out too, so an edit to a scenario doesn't change the copy.
+- **A directory that isn't in a git checkout is refused** with exit code 2 and nothing changed: `<dir> isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing`. No fallback copies the tree, since without git's ignore rules a secret can't be told from a source file. A missing `git` command is refused the same way and named. A setup without a seam never runs git.
+- **What git lists and Virga can't stage is refused and named:** a submodule or a nested repository, a symbolic link that is absolute or leaves the repository, and anything that is neither a regular file nor a link. A link inside the repository is copied as a link.
+- **Environment files** are named in the seam manifest, below. Each is left out of the copy unread, and written there from the facts under the same path. A path git doesn't list, an ignored one for one, is written all the same.
+- **A forgotten file is an error** and not a file from production. It is a listed file in the root that tofu loads as values and the manifest doesn't name: `terraform.tfvars`, `terraform.tfvars.json`, `*.auto.tfvars` and `*.auto.tfvars.json`. The refusal is `<path> holds values and the seam manifest names it neither as an environment file nor as the placement file, so a test would run on it as production has it`.
+- **Placement is one file** of top-level attributes whose values are member names. A scenario changes it the way an operator does, with `c.Placement(t, fn)`, which sets attributes through `hclwrite` and fails the test at the call when one isn't there or isn't a string. Edits last for the test's run and are applied at every staging. Literals spread over resource blocks aren't edited.
+- **An apply is an operation,** `tofu.Apply`. A scenario runs it with `c.Do`, so bindings, refusals and `c.Fails` work on it as on any other.
+- **Every staging is fresh.** A step that works on the copy asks for the workspace, and Virga lists, checks and stages your repository again into the run's `workspace/copy` and writes the environment anew. `workspace/scratch` survives the run's stagings and holds what a tool keeps for itself, tofu's data and state file for two.
+- **The state travels with the layers.** tofu's is kept on the environment, and a restored layer brings back the state that matches its machines, section 5.5.
+- **tofu gets a clean environment,** without the `TF_*` variables of your shell, section 6.6. The client configuration it gets lists the cluster under test and the public image server `images`, section 7.1.
+- **An override file,** tofu's own `*_override.tf`, swaps the backend without touching your files. It is `virga_override.tf` and holds the backend alone. No provider is overridden: your provider block takes the remote's name and address from inputs, as the contract below asks.
+- **On a real cluster the apply is refused.** That one is yours, in your own root with your own backend.
 - **There are no `var.is_test` switches.** A configuration that branches on being tested isn't the one being tested. The contract is that your code reads everything environment-specific from inputs.
 - **The root is the real root.** Most bugs are in its wiring, so a test-only root that calls your modules would skip exactly them.
 
 Your code can take part in an operation. In a configuration where tofu creates the LINSTOR controller, the controller comes into being in the middle of bootstrap: linstor's bootstrap part has a hook for it, and your module answers by applying that part of your code to the staged copy.
 
 Where this ends up is placement as data: every node name in the root moves into one placement file that operators, operations and tests edit alike. tofu is only the first workspace. The engine can feed any tool that takes files and runs commands the same way.
+
+#### The seam manifest
+
+The seam manifest names the files of the root that aren't structure. The adapter's setup has it as `Seam`. This is the one of `examples/cluster-basic`:
+
+```go
+// virga/seam.go
+var seamManifest = seam.Manifest{
+	Placement:   "placement.auto.tfvars",
+	Environment: []seam.File{{Path: "environment.auto.tfvars", Write: environment}},
+}
+```
+
+| Field | What it holds |
+|---|---|
+| `Root` | where tofu runs, relative to the repository, empty for its top |
+| `Placement` | the placement file, relative to the root, empty for none. Git has to list it. |
+| `Environment` | each environment file, its `Path` relative to the root and its `Write`, the function that writes it from the facts |
+
+A module whose steps work on the staged copy implements `seam.User`, as the tofu module does. A setup that has such a module and no manifest refuses to start with exit code 2, and so does one whose manifest names a path outside the repository, a path twice or a file with no `Write`.
+
+#### The facts
+
+The facts are what an environment's machines have. An environment file's `Write` gets them at every staging:
+
+```go
+type Facts struct {
+	Name    string       // the environment's, and its cluster's remote in the client configuration
+	Address string       // where the cluster's API answers, "https://10.71.3.11:8443"
+	Domain  string
+	Subnet  netip.Prefix
+	Gateway netip.Addr
+	Release string
+	Nodes   []Node // in topology order
+}
+
+type Node struct {
+	Name    string
+	Address netip.Addr
+	MAC     string
+	Drives  map[string]string // the topology's drive name to its /dev/disk/by-id path
+}
+```
+
+`seam.Values` makes a tfvars file of a map, its attributes sorted by name. `examples/cluster-basic` writes its environment file with it:
+
+```go
+// virga/seam.go
+func environment(f seam.Facts) ([]byte, error) {
+	members := make([]string, len(f.Nodes))
+	for i, n := range f.Nodes {
+		members[i] = n.Name
+	}
+
+	return seam.Values(map[string]any{
+		"cluster":   map[string]string{"remote": f.Name, "address": f.Address},
+		"members":   members,
+		"app_token": "made-up-for-the-test",
+	})
+}
+```
 
 ### 7.4 Logging and error reporting
 
@@ -1754,10 +1869,12 @@ On the machine that runs Virga:
 | the release store | `<cache>/virga/releases/<version>/` | until removed. Deleting it costs a download. |
 | the release that last passed the system tests on a channel, which only a CI run writes, section 10.2 | `<cache>/virga/passed-<channel>`, one line with the version | until removed. Deleting it costs one nightly run of a build that had passed. |
 | the launcher's builds | `<cache>/virga/builds/<hash>/`, mode 0700, the binary and the lock its builds take. `<hash>` is of the `virga/` directory's absolute path. | until removed. Deleting it costs a build. |
+| the provider plugins tofu fetched, section 6.6 | `<cache>/virga/tofu/plugins` | until removed. Deleting it costs a download of 10 MB. |
 | operation records | `<state>/virga/operations/<id>/` | until `virga operation delete` |
 | run logs | `<state>/virga/runs/<id>/` | until removed |
+| a run's workspace | `<state>/virga/runs/<id>/workspace/`, the staged copy in `copy/` and the tool's own files in `scratch/`, section 7.3 | with the run's log |
 | what modules keep about a real cluster | `<state>/virga/clusters/<fingerprint>/`, and `clusters/remote:<name>/` until bootstrap has formed it, section 5.6 | until removed. Section 5.5 says what is lost with it. |
-| the client configuration an external command or `virga env shell` gets | `$TMPDIR/virga-incus-*/`, mode 0700, section 7.1 | removed when the command or the shell ends. A Virga that is killed leaves it behind, with the decrypted key when the client's key has a password. |
+| the client configuration an external command, `virga env shell` or tofu gets | `$TMPDIR/virga-incus-*/`, mode 0700, section 7.1 | removed when the command, the shell or tofu's step ends. A Virga that is killed leaves it behind, with the decrypted key when the client's key has a password. |
 | an install image | what `virga incusos media` was given as `--output`, mode 0600, section 6.2 | yours |
 
 A build embeds its topology, so it holds what `hardware` does, and only you can read it. Go's own build cache holds a copy too, as private as your cache directory is.
@@ -1917,11 +2034,11 @@ func TestRemoveLostNode(t *testing.T) {
 | `c.Probe(t, node)` | starts a probe on a member, below |
 | `c.Offer(t, release)` | offers the cluster a release: the mirror serves it as the newest on its channel, `stable` before any other, and each node that isn't lost follows it on that channel, section 5.3. A line names the channel. The mirror serves until the test that called `harness.Start` ends. |
 | `c.Snapshot(t, name)` | stops the cluster, keeps it as a named layer later tests start from with `harness.Start(t, setup, layer.Named(name, below), bindings)`, and starts it again, section 5.7. It replaces what the name had on that layer. |
-| `c.Placement(t, fn)`, `c.Apply(t)` | change placement and apply your infrastructure code, section 7.3 |
+| `c.Placement(t, fn)` | sets attributes of the placement file for the test's run, section 7.3. It fails the test at the call when the setup names no placement file, or an attribute isn't in it or isn't a string. |
 
 - **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
 - **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7. An environment named `local` fails the test, section 5.8.
-- **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code names `VIRGA_REUSE_STALE`, which can still restore there.
+- **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7 or its seam manifest that of section 7.3, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code names `VIRGA_REUSE_STALE`, which can still restore there.
 - **A run's lines go to the output of the test that made the call,** a subtest's to that subtest, and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log, and so does a failure of the run's cleanup.
 - **A failure prints the diagnosis** of section 7.4, unless a wait's timeout printed it already, and the command that opens a shell on the environment. Every call on the running cluster fails this way, `c.Check` and `c.Eventually` included, and so does a check of a probe.
 
@@ -1953,6 +2070,7 @@ The test then waits until `virga env continue` is run. A test has no stdin to as
 |---|---|---|---|
 | unit tests | checks and decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
 | system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory, and the `incus` command on `PATH` | `just system`, on the developer's machine and on a CI runner, below |
+| examples | a repository's own code staged and applied, by the scenarios of the complete small repositories under `examples/` | what the system tests need, and tofu | `just example <name>`, on the developer's machine only. They aren't part of `just system` or of a workflow. |
 
 The paragraphs below name the releases as a run on the default channel with no release named takes them, the two newest stable ones. Any other run takes the release under test and the newest stable release older than it, below.
 
@@ -1991,7 +2109,7 @@ Which releases a run takes is decided in one place, the package `test/pick`, for
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
-Every roadmap phase is proven by a system test run on a workstation, and the phase's entry in section 14 says which tests.
+Every roadmap phase is proven by a run on a workstation, of system tests, or of an example from phase 9a on, and the phase's entry in section 14 says which.
 
 #### In CI
 
@@ -2064,7 +2182,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **A real node's network isn't reproduced.** A virtual node has one NIC that carries every role, whatever bonds and VLANs the hardware has.
 - **A real bootstrap verifies no server.** An IncusOS node presents a certificate it made at its first boot, and its console shows no fingerprint to compare, so there is nothing to ask the operator for. Bootstrap can't tell a real node from a machine that answers at its address, from its first step to its last and in a resume. Someone on the nodes' network could read a join token, or have a certificate of their own stored as the remote's. Every run through the remote expects the certificate that was stored, section 7.2.
 - **A power-off needs every member's name until it has asked the member.** When the members' addresses are names and an app of the cluster serves them, the step that stops the apps takes the names away. The first member's step then fails, the apps are stopped and every member runs. Names that this machine resolves without the cluster, in `/etc/hosts` for one, get past it.
-- **A real node can't join a cluster that is formed.** `virga cluster join` refuses it, section 7.2. It works on a virtual cluster, and phase 9 has the real one, section 14.
+- **A real node can't join a cluster that is formed.** `virga cluster join` refuses it, section 7.2. It works on a virtual cluster, and phase 9b has the real one, section 14.
 - **An evacuation may stop an instance in place.** When no other member can take an instance, Incus stops it on the member it evacuates, and the reboot's notes, which say that it moves, don't show it. The causes are the instance's cluster group, a project's `restricted.cluster.groups`, and members with `scheduler.instance` set to `manual` or `group`. A placement scriptlet does it too when it asks Incus for something that isn't there, such as a project. One that fails in any other way fails the evacuation. Read at Incus 7.8.0: `evacuateMoveInstanceStep` and `evacuateClusterSelectTarget` in `cmd/incusd/api_cluster_evacuation.go`, `GetCandidateMembers` in `internal/server/db/node.go`, `InstancePlacementRun` in `internal/server/scriptlet/instance_placement.go`.
 - **A member that dies while it evacuates stays `Evacuating`.** Incus gives the maintenance state before it looks at the heartbeat, `ToAPI` in `internal/server/db/node.go` at 7.8.0, so the member never shows as `Offline`. A resume waits for it and says `<member> still evacuates` every 15 minutes, until the member's Incus is back or the run is interrupted.
 - **A password on the `virga` remote's own client key isn't asked for.** Every command on an environment and `harness.Start` fail with the Incus client's `Private key is password protected and no helper was configured`. Virga asks for the password of a real cluster's key alone, section 7.1. The `virga` remote needs a key without one.
@@ -2095,7 +2213,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 
 ## 14. Roadmap
 
-Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9 to 12 are the first real configuration, four nodes with LINSTOR and OVN, and are at contract depth until they are reached.
+Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached.
 
 ### Phase 1: one machine
 
@@ -2260,7 +2378,7 @@ A repository's own modules and builds first reach the layer keys in this phase, 
 `virga test` and real topologies put people's own shells, remotes and keys in front of Virga, and these fixes come with them:
 
 - **`virga env shell` holds its signals for its configuration's whole life,** section 9, and an external command's run from its interrupt on, section 7.1, so a second Ctrl-C leaves no key behind. `TestShellHoldsItsSignalsUntilTheConfigurationIsGone`, `TestShellInterruptedWhileItsConfigurationIsWritten`, `TestShellNeverStartsOnceItsRunIsCancelled` and `TestCommandInterruptedTwice`.
-- **`virga env shell`'s help says `virga env continue` runs outside it,** since the configuration has only the environment's remote. `TestShellHelpSaysContinueRunsOutside`.
+- **`virga env shell`'s help says `virga env continue` runs outside it,** since the configuration has no `virga` remote. `TestShellHelpSaysContinueRunsOutside`.
 - **A target named `local` is refused with exit code 2,** section 7.1. `TestCommandOnATargetNamedLocalIsRefused`.
 - **A command gets a client key it can use,** one with a password included, section 7.1. `TestClientConfigOfAPasswordProtectedKey` and `TestAKeyWithAPasswordNeedsATerminal`.
 - **`harness/probe` builds for darwin,** which `just check` shows.
@@ -2335,11 +2453,21 @@ Where the workstation's 84 minutes go:
 | builds of `installed` | Eight a run at about 150 seconds each, about 20 minutes. `clustered` is built 5 times. Section 13 has layers shared between a run's tests. |
 | `TestLayers` and `TestLoseANode` | 48 minutes together, with many of both in them. |
 
-### Phase 9: your configuration bootstraps
+### Phase 9a: a repository's code is applied
 
-The seam and linstor's bootstrap part together, because in this configuration tofu creates the LINSTOR controller in the middle of bootstrap.
+`examples/cluster-basic` is a complete small repository on the reference topology that uses each part of the seam once: its cluster forms, its root is applied, and a placement edit moves its instance.
 
-**Delivers:** the staged copy, the seam manifest, the environment written from the machines' facts, the override file. The linstor module's observer, checks, seed and its parts in bootstrap and join. The hook through which your module brings the controller by applying your code.
+**Delivers:** the staged copy from git's list, the seam manifest, the environment written from the machines' facts, the override file and placement edits, section 7.3. The `tofu` module, section 6.6, whose state travels with the layers, section 5.5. The staged files in the key of each layer built from them, section 5.7. `examples/cluster-basic`, and `just example`, which runs it, section 10.2.
+
+**Proven by:** `just example cluster-basic`.
+
+**Settles:** where the tofu state lives, section 5.5, what a directory that isn't a git checkout gets, section 7.3, and how a module's use of the staged copy reaches a layer's key, section 5.7.
+
+### Phase 9b: a cluster with LINSTOR bootstraps
+
+linstor's bootstrap part on `examples/cluster-linstor`, where the controller is an instance the example's tofu code creates in the middle of bootstrap. The controller's version is the satellites', read from the release under test.
+
+**Delivers:** the linstor module's observer, checks, seed and its parts in bootstrap and join. The hook through which your module brings the controller by applying your code. `StagedMatchesController`, section 6.4, on IncusOS's `friendly_version` for `incus-linstor`. `examples/cluster-linstor`.
 
 linstor's seed is the first a module adds, and a real node gets it from an install image, so these come with it:
 
@@ -2348,7 +2476,7 @@ linstor's seed is the first a module adds, and a real node gets it from an insta
 - **A real node joins a cluster that is formed.** Virga expects the cluster's certificate from every node it reaches, and a node that isn't a member presents its own, so it stays unread and `virga cluster join` refuses it, section 7.2. The answer to the question below fixes it. A test on fakes joins a node that presents a certificate of its own to a real cluster whose certificate is expected.
 - **The image trusts the certificate its cluster is reached with.** `virga incusos media` always puts the client's own `client.crt` into the image, so a node made for a cluster whose remote has a certificate of its own doesn't trust the one the join presents. The command takes the remote's name and uses its certificate. A test with such a remote finds that certificate in the `incus` seed.
 
-**Proven by:** the configuration bootstraps on a virtual cluster of its own topology.
+**Proven by:** `just example cluster-linstor`.
 
 **Settles:** how a node that isn't a member is trusted on a cluster that is formed. Bootstrap verifies no server for its whole run, section 12, and a join has a cluster whose certificate it does expect.
 
@@ -2358,8 +2486,8 @@ linstor's seed is the first a module adds, and a real node gets it from an insta
 
 linstor's parts in the update meet two things the update does, section 6.2:
 
-- **The members behind stage on their own** once the first member's Incus is updated, so a `BeforeCheck` hook runs for members whose check is then done already. linstor's unpins `incus-linstor`, checks it and pins it again, and has to work for a member that has staged already. The update scenario on this topology.
-- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, and while the member that is asked still lacks its event connection to it, so an `AfterReboot` step that goes through the cluster meets a 503 and then a 500 `Target cluster member is unavailable`, as the restore does, which asks again on both, section 6.2. Incus's 500 `Missing event connection with target cluster member` is still final there. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on this topology.
+- **The members behind stage on their own** once the first member's Incus is updated, so a `BeforeCheck` hook runs for members whose check is then done already. linstor's unpins `incus-linstor`, checks it and pins it again, and has to work for a member that has staged already. The update scenario on `examples/cluster-linstor`.
+- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, and while the member that is asked still lacks its event connection to it, so an `AfterReboot` step that goes through the cluster meets a 503 and then a 500 `Target cluster member is unavailable`, as the restore does, which asks again on both, section 6.2. Incus's 500 `Missing event connection with target cluster member` is still final there. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on `examples/cluster-linstor`.
 
 A resumed power-off goes by which members' steps an earlier run began, section 6.3, and the record's log doesn't say how the member answered:
 
@@ -2369,9 +2497,9 @@ A power-off of three virtual members takes about 160 seconds, and most of that i
 
 - **A member the power-off has turned off is checked at its own address alone,** and the whole cluster is observed once, at the end. Today a member's step is asked its `Done` as any step is, section 5.6, of a whole observation at once and then every 10 seconds, and the last wait is asked the same way. `Done` reads one thing from it, whether anything answers at the member's address. The rest of the observation probes the members that are off already, on the main listener, on the fallback listener and through the other members with `?target=`, and each probe waits out a dial timeout of 3 to 5 seconds or a 503 after 10. Once two of three are off, the last member's Incus answers the cluster-wide lists with a 503 after 10 and 20 seconds. Two things lean on these observations today, and the fix keeps both. The model a step's `Done` held on is the one the next member's step is asked on before it acts, which is how a member that is off already is skipped. And each whole observation becomes the run's earlier model, section 5.5, from which a later one takes a real cluster's nodes once nothing answers, and a real node's fallback listener, section 6.2. A resume has its own first observation for the first and its recorded model for the second. The last member's own wait is another matter. It stops answering about 35 seconds after its request, likely because Incus retries its role handover for 30 seconds at shutdown while it finds no leader, `handoverMemberRole` in `cmd/incusd/api_cluster.go` at 7.8.0. That is read in the source and not in a node's journal, so it is unconfirmed.
 
-A layer's build goes through the scenario's bindings, so a configuration whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7.
+A layer's build goes through the scenario's bindings, so a repository whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7.
 
-The configuration's scripts are the first external commands that do real work, and these fixes come with them:
+These fixes to external commands come with this phase, each with its own test:
 
 - **A command that exits 0 and leaves a child holding its stdout** fails on the 10-second wait and skips the postconditions. Its output ends with its exit. An interrupt sends no signal to the processes a command left running after it exited, so they outlive the run, section 7.1. With the fix an interrupt ends them too. A test with a script that starts a background child, and one that interrupts the run once the script has exited.
 - **An interrupt of a scenario ends the command it runs.** The test binary ends at once, and the command, in a process group of its own, goes on until it next writes to stdout or stderr, whose reader is gone, section 9. Until then it can still change an environment that the next run has taken over. With the fix the interrupt ends the command as it ends one that a `virga` command runs. A test interrupts a scenario whose command runs.
@@ -2383,17 +2511,17 @@ The configuration's scripts are the first external commands that do real work, a
 - **A command that ignores SIGTERM is killed 10 seconds after an interrupt,** and a test with the grace shortened shows it.
 - **One failed read doesn't end a person's wait.** It reads `user.virga.continue` again until the test's context ends. A test whose read fails once.
 
-**Proven by:** the scenarios of phases 4 and 6 on this topology. The configuration's own scripts are bound as external commands first and the module second, and compared until they agree.
+**Proven by:** the scenarios of phases 4 and 6 on `examples/cluster-linstor`, which gains its `platform` layer here.
 
 ### Phase 11: OVN
 
 **Delivers:** the ovn module's observer, checks, seed and parts, its centrals named as infrastructure among them. Until then a poweroff of a cluster with OVN stops the centrals as apps.
 
-**Proven by:** its checks hold on the bootstrapped configuration and through a member's reboot.
+**Proven by:** its checks hold on a bootstrapped example with OVN and through a member's reboot. Which example carries OVN is decided when the phase is planned.
 
-### Phase 12: node loss on your configuration
+### Phase 12: node loss on an example
 
-**Delivers:** every module's part in remove, placement edits, and your own state module, which cleans the tofu state after the removal.
+**Delivers:** every module's part in remove, and the example's own state module, which cleans the tofu state after the removal.
 
 With them come these fixes to the removal:
 
@@ -2406,7 +2534,7 @@ With them come these fixes to the removal:
 - **The model marks what it lacks for an instance on a member that can't be reached.** Incus lists it without its config, section 6.3, so its `cluster.evacuate` and boot priorities are empty. Nothing reads them for such an instance yet, and a module's removal part that does would take the empty value for a default. A decide test on a recorded model with a dead member reads the mark.
 - **A layer keeps the list of lost nodes,** so a test can take one with a node lost, section 5.7, and the node-loss scenario can start from it. The manifest holds the list as it holds what modules keep, and a restore sets it. `TestLoseANode` takes a layer before the reinstall and restores it.
 
-**Proven by:** the node-loss scenario from DESIGN.md: the controller's member is lost, removed, the controller and a central are moved in the placement, the configuration is applied, and the data is intact.
+**Proven by:** the node-loss scenario from DESIGN.md on `examples/cluster-linstor`: the controller's member is lost, removed, the controller is moved in the placement, the root is applied, and the data is intact. The central's move is part of it once phase 11's example has OVN.
 
 ## 15. Appendix
 
@@ -2469,3 +2597,6 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | A lost member is offline, and nothing answers at :8443 (Decide is where the knowledge lives). | It is `Offline` or in a maintenance status, and nothing answers for it at its address or on its IncusOS API by any route, its fallback listener included (6.3). | Incus reports a maintenance status before it looks at the heartbeat, so a member that dies evacuated keeps it. A node whose Incus died while IncusOS runs answers only on its fallback listener, and restarting its Incus may save it. |
 | By hand, the test pauses and opens a shell (Operations observe, decide, then act). | The test prints the plan as a runbook and waits for `virga env continue`, and `virga env shell` opens the shell (10.1). | A test under `go test` has no terminal of its own, and a person and an agent end the pause the same way. |
 | A scenario keeps the cluster as a named layer once its lost node is removed, `c.Snapshot(t, "node-1-lost")` (Tests are plain Go). | No layer is taken while a node is lost, so the node is reinstalled first (5.7). | A layer doesn't keep the list of lost nodes, and its restore would start the dead node's machine from its disk as the kill left it. Phase 12 keeps the list in the layer. |
+| An override file swaps the backend and the providers (The seam). | It swaps the backend alone, and your provider block takes the cluster's remote name and address from inputs (7.3). | By contract your code reads everything environment-specific from inputs, so there is no provider left to swap. |
+| A scenario applies the code with `c.Apply(t)` (Tests are plain Go). | An apply is an operation, `tofu.Apply`, which a scenario runs with `c.Do` (6.6, 7.3). | Bindings, refusals and `c.Fails` work on it as on any other operation. |
+| LINSTOR, OVN and the seam are proven on the first real user config, its own tooling bound first and the modules second (First steps). | They are proven on the examples under `examples/` (14). | An example is a complete repository that anyone can run and copy. |
