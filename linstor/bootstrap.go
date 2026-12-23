@@ -1,0 +1,162 @@
+package linstor
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
+)
+
+// ControllerHost is a module that brings the LINSTOR controller, since where it runs is the repository's to decide.
+type ControllerHost interface {
+	// Controller adds what makes storage.linstor.controller_connection name a controller that answers at the satellites' version.
+	Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
+}
+
+var (
+	_ cluster.Bootstrapper = Module{}
+	_ op.Through           = Module{}
+)
+
+// TakesPartThrough reports whether m brings the controller in a bootstrap, the one operation with a hook of this module's.
+func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
+	_, hosts := m.(ControllerHost)
+
+	return hosts && d == cluster.Bootstrap
+}
+
+// ClusterFormed brings the founder's satellite up, has the repository's modules bring the controller, and creates the pools on the founder.
+func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs) {
+	s := sectionGate(p, c, "the linstor section")
+	if s == nil {
+		return
+	}
+
+	p.Gate("every node runs "+application, func(c *model.Cluster) error {
+		err := everyNodeStaged(c)
+		if err != nil {
+			return fmt.Errorf("%w. A node without the application %s gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology", err, application)
+		}
+
+		return nil
+	})
+	p.Gate("one satellite version", func(c *model.Cluster) error {
+		_, err := Version(c)
+
+		return err
+	})
+
+	founder := cmp.Or(a.Founder, c.Topology.Nodes[0].Name)
+
+	storageEntries(p, c, s, founder, a.Wipe)
+	p.Step(enableStep(c, founder))
+
+	for _, h := range plan.Hooks[ControllerHost](p) {
+		h.Controller(p, c, a)
+	}
+
+	p.Wait(controllerWait(c))
+	satelliteEntries(p, c, s, founder)
+	p.Step(incusPoolStep(c, founder, s))
+
+	p.Post("every member's satellite is online", everySatelliteOnline)
+}
+
+// sectionGate adds the gate name over the topology's linstor section, none without a section. The settings are nil then, and when the gate fails on c.
+func sectionGate(p *plan.Plan, c *model.Cluster, name string) *Settings {
+	s, err := SettingsOf(c.Topology)
+	if s == nil && err == nil {
+		return nil
+	}
+
+	p.Gate(name, func(c *model.Cluster) error {
+		_, err := SettingsOf(c.Topology)
+
+		return err
+	})
+
+	return s
+}
+
+// everyNodeStaged holds when every node has a satellite staged.
+func everyNodeStaged(c *model.Cluster) error {
+	var errs []error
+
+	for _, node := range slices.Sorted(maps.Keys(c.Nodes)) {
+		_, err := staged(From(c), node)
+		errs = append(errs, err)
+	}
+
+	return report(errs)
+}
+
+// Version is the one satellite version every node of c has staged, and an error that names the nodes when they differ or one is unread.
+func Version(c *model.Cluster) (string, error) {
+	err := everyNodeStaged(c)
+	if err != nil {
+		return "", err
+	}
+
+	var each []string
+
+	version, differ := "", false
+
+	for _, node := range slices.Sorted(maps.Keys(c.Nodes)) {
+		on := From(c).Members[node].Staged
+		differ = differ || (version != "" && on != version)
+		version = on
+		each = append(each, node+" "+on)
+	}
+
+	if differ {
+		return "", fmt.Errorf("the nodes have different satellites staged: %s", strings.Join(each, ", "))
+	}
+
+	return version, nil
+}
+
+// controllerWait waits for the controller the cluster's Incus uses, and says how to go on while it uses none.
+func controllerWait(c *model.Cluster) plan.Wait {
+	version, _ := Version(c) // a gate refuses the plan without one
+
+	return plan.Wait{
+		Name: "the controller answers",
+		Check: func(c *model.Cluster) error {
+			err := ControllerAnswers(c)
+			if errors.Is(err, errUnset) {
+				return unset(version)
+			}
+
+			return err
+		},
+		Deadline: controllerDeadline,
+	}
+}
+
+// unset is errUnset with what gets past it, a controller of version.
+func unset(version string) error {
+	return fmt.Errorf("%w. Set it to the address of a controller of version %s, incus config set <remote>: %s=http://<address>:%s, and resume the operation", errUnset, version, connectionKey, controllerPort)
+}
+
+// everySatelliteOnline holds when every member's satellite is ONLINE.
+var everySatelliteOnline = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		errs = append(errs, satelliteOnline(s, member))
+	}
+
+	return report(errs)
+})

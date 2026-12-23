@@ -45,10 +45,8 @@ const (
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	s := &State{}
 
-	if c.Topology != nil {
-		// The operations' gates report a section SettingsOf refuses.
-		s.Settings, _ = SettingsOf(c.Topology)
-	}
+	// The operations' gates report a section SettingsOf refuses.
+	s.Settings, _ = SettingsOf(c.Topology)
 
 	var wg sync.WaitGroup
 
@@ -83,7 +81,7 @@ func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, set
 	for name := range c.Nodes {
 		wg.Go(func() {
 			m := observeMember(ctx, t, c, name)
-			m.Diskless = settings != nil && slices.Contains(settings.Diskless, name)
+			m.Diskless = settings != nil && settings.isDiskless(name)
 
 			mu.Lock()
 			defer mu.Unlock()

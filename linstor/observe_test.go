@@ -16,7 +16,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,14 +71,94 @@ func recorded(t *testing.T, dirs ...string) map[string][]byte {
 	return answers
 }
 
-// serveController is a controller that gives each request URI its answer.
-func serveController(t *testing.T, answers map[string][]byte) *httptest.Server {
+// controller is a LINSTOR controller for a test, and the requests to change it that it saw.
+type controller struct {
+	*httptest.Server
+
+	refusal string // what it answers every change with, "" takes them
+
+	mu      sync.Mutex
+	changes []string // "POST /v1/nodes {...}"
+}
+
+// asked are the changes c was asked for, in order.
+func (c *controller) asked() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.changes)
+}
+
+// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists.
+func serveController(t *testing.T, answers map[string][]byte) *controller {
 	t.Helper()
 
-	s := httptest.NewServer(answering(answers))
-	t.Cleanup(s.Close)
+	c := &controller{}
+	gets := answering(answers)
 
-	return s
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		if r.Method == http.MethodGet {
+			gets.ServeHTTP(w, r)
+
+			return
+		}
+
+		body, _ := io.ReadAll(r.Body)
+		c.changes = append(c.changes, r.Method+" "+r.RequestURI+" "+string(bytes.TrimSpace(body)))
+
+		status, said := http.StatusInternalServerError, c.refusal
+		if said == "" {
+			status, said = create(answers, r, body)
+		}
+
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"message": said}})
+	}))
+
+	t.Cleanup(c.Close)
+
+	return c
+}
+
+// create adds the node or the storage pool r posts to its list in answers as a controller does, a node ONLINE at once. One that is there already is refused with 500.
+func create(answers map[string][]byte, r *http.Request, body []byte) (status int, said string) {
+	// Raw values, since a float has no room for a capacity LINSTOR gives.
+	var posted map[string]json.RawMessage
+
+	err := json.Unmarshal(body, &posted)
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+
+	list, key := "/v1/nodes", "name"
+
+	node, ofNode := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/nodes/"), "/storage-pools")
+	if ofNode {
+		list, key = "/v1/view/storage-pools", "storage_pool_name"
+		posted["node_name"] = json.RawMessage(strconv.Quote(node))
+	} else {
+		posted["connection_status"] = json.RawMessage(`"ONLINE"`)
+	}
+
+	var listed []map[string]json.RawMessage
+
+	err = json.Unmarshal(answers[list], &listed)
+	if r.Method != http.MethodPost || err != nil || !ofNode && r.URL.Path != list {
+		return http.StatusNotFound, "no such call"
+	}
+
+	if slices.ContainsFunc(listed, func(l map[string]json.RawMessage) bool {
+		return bytes.Equal(l[key], posted[key]) && bytes.Equal(l["node_name"], posted["node_name"])
+	}) {
+		return http.StatusInternalServerError, string(posted[key]) + " already exists."
+	}
+
+	answers[list], _ = json.Marshal(append(listed, posted))
+
+	return http.StatusCreated, "created"
 }
 
 func answering(answers map[string][]byte) http.Handler {

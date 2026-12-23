@@ -25,8 +25,12 @@ type Settings struct {
 	PlaceCount int      `json:"place_count,omitempty" yaml:"place_count,omitempty"` // 2 when 0
 }
 
-// SettingsOf reads and checks the topology's linstor section, nil without one.
+// SettingsOf reads and checks the topology's linstor section, nil without one or without a topology.
 func SettingsOf(t *topology.Topology) (*Settings, error) {
+	if t == nil {
+		return nil, nil
+	}
+
 	var s Settings
 
 	found, err := t.Section(moduleName, &s)
@@ -77,7 +81,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	for _, n := range t.Nodes {
-		if slices.Contains(s.Diskless, n.Name) {
+		if s.isDiskless(n.Name) {
 			continue
 		}
 
@@ -88,6 +92,11 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
+}
+
+// isDiskless reports whether node is listed as one without LINSTOR storage.
+func (s Settings) isDiskless(node string) bool {
+	return slices.Contains(s.Diskless, node)
 }
 
 // checkNode refuses a node with LINSTOR storage that lacks a drive for it.

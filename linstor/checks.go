@@ -57,10 +57,7 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 // SatelliteOnline holds when member's satellite is ONLINE.
 func SatelliteOnline(member string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
-		switch {
-		case s.Unread != "":
-			return listsUnread(s)
-		case s.Controller.Connection == "":
+		if s.Unread == "" && s.Controller.Connection == "" {
 			return errUnset
 		}
 
@@ -193,13 +190,27 @@ func listsRead(c *model.Cluster, s *State) error {
 	return nil
 }
 
-// satelliteOnline holds when node's satellite is ONLINE.
-func satelliteOnline(s *State, node string) error {
+// satelliteOf is node as LINSTOR lists it, or why it doesn't.
+func satelliteOf(s *State, node string) (Satellite, error) {
 	satellite, ok := s.Satellites[node]
 
 	switch {
+	case s.Unread != "":
+		return Satellite{}, listsUnread(s)
 	case !ok:
-		return fmt.Errorf("LINSTOR has no node %s", node)
+		return Satellite{}, fmt.Errorf("LINSTOR has no node %s", node)
+	}
+
+	return satellite, nil
+}
+
+// satelliteOnline holds when node's satellite is ONLINE.
+func satelliteOnline(s *State, node string) error {
+	satellite, err := satelliteOf(s, node)
+
+	switch {
+	case err != nil:
+		return err
 	case satellite.Connection == online:
 		return nil
 	case satellite.Connection == versionMismatch:
@@ -285,19 +296,31 @@ func controllerRead(s *State) error {
 	return nil
 }
 
-// stagedMatches holds when member has the controller's version staged.
-func stagedMatches(s *State, member string) error {
+// staged is the satellite member starts at its next boot, or why it isn't known.
+func staged(s *State, member string) (string, error) {
 	m, ok := s.Members[member]
 
 	switch {
 	case !ok:
-		return fmt.Errorf("%s isn't in the model", member)
+		return "", fmt.Errorf("%s isn't in the model", member)
 	case m.Staged == "" && m.Unread != "":
-		return fmt.Errorf("%s's satellite wasn't read: %s", member, m.Unread)
+		return "", fmt.Errorf("%s's satellite wasn't read: %s", member, m.Unread)
 	case m.Staged == "":
-		return fmt.Errorf("%s has no satellite staged", member)
-	case m.Staged != s.Controller.Version:
-		return fmt.Errorf("%s has satellite %s staged, the controller is %s", member, m.Staged, s.Controller.Version)
+		return "", fmt.Errorf("%s has no satellite staged", member)
+	}
+
+	return m.Staged, nil
+}
+
+// stagedMatches holds when member has the controller's version staged.
+func stagedMatches(s *State, member string) error {
+	version, err := staged(s, member)
+	if err != nil {
+		return err
+	}
+
+	if version != s.Controller.Version {
+		return fmt.Errorf("%s has satellite %s staged, the controller is %s", member, version, s.Controller.Version)
 	}
 
 	return nil

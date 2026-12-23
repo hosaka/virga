@@ -1,0 +1,321 @@
+package linstor
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	golinstor "github.com/LINBIT/golinstor/client"
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
+)
+
+// The deadlines of the waits for the controller and for a satellite it was told of.
+const (
+	controllerDeadline = 5 * time.Minute
+	satelliteDeadline  = 2 * time.Minute
+)
+
+const (
+	// osVolume is the volume for LINSTOR in osPool, and osUse what IncusOS calls that use.
+	osVolume = "linstor"
+	osUse    = "linstor"
+
+	// storagePool is the LINSTOR storage pool on a member's osVolume.
+	storagePool = "linstor"
+
+	// datasetProperty is the property of a storage pool with the ZFS dataset it is on.
+	datasetProperty = "StorDriver/StorPoolName"
+)
+
+// servicePath is a node's LINSTOR service in its IncusOS API.
+const servicePath = "/1.0/services/linstor"
+
+// A satellite as LINSTOR's REST API has it.
+const (
+	satelliteType       = "SATELLITE"
+	satelliteInterface  = "default"
+	satellitePort       = 3366
+	satelliteEncryption = "PLAIN"
+)
+
+// The config keys of an Incus pool on LINSTOR.
+const (
+	storagePoolKey = "linstor.resource_group.storage_pool"
+	placeCountKey  = "linstor.resource_group.place_count"
+)
+
+// storageEntries adds the gates and the steps of node's IncusOS pool for LINSTOR, wiping the drives of node that wipe names as <node>:<drive>. A diskless node has none.
+func storageEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string, wipe []string) {
+	if s.isDiskless(node) {
+		return
+	}
+
+	// The IncusOS pool comes from drives and a layout as one of the cluster module's does.
+	local := cluster.Settings{Pools: []cluster.PoolSettings{{Name: osPool, Drives: s.Drives, Layout: s.Layout}}}
+
+	pools := local.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
+	pools[0].Volume, pools[0].Use = osVolume, osUse
+
+	var drives []string
+
+	for _, value := range wipe {
+		drive, ok := strings.CutPrefix(value, node+":")
+		if ok {
+			drives = append(drives, drive)
+		}
+	}
+
+	incusos.StorageGates(p, c, node, pools)
+	incusos.StorageSteps(p, c, node, pools, drives)
+}
+
+// satelliteEntries adds what makes node a satellite the controller places volumes on: its registration, the wait for it to be online and, unless it is diskless, its storage pool.
+func satelliteEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string) {
+	p.Step(registerStep(c, node))
+
+	// Before ONLINE the controller refuses any storage pool, as one of a provider the satellite doesn't support.
+	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline})
+
+	if !s.isDiskless(node) {
+		p.Step(storagePoolStep(c, node))
+	}
+}
+
+// enableStep switches node's LINSTOR service on.
+func enableStep(c *model.Cluster, node string) plan.Step {
+	return plan.Step{
+		Name: fmt.Sprintf("enable %s's satellite", node),
+		Say:  fmt.Sprintf("switch on %s's LINSTOR service, with PUT %s on its IncusOS API", node, servicePath),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			client, err := incusos.NodeClient(a.To(c, node), c, node)
+			if err != nil {
+				return err
+			}
+
+			// A map, so the PUT gives back every field the node has.
+			var service struct {
+				Config map[string]any `json:"config"`
+			}
+
+			err = client.Get(ctx, servicePath, &service)
+			if err != nil {
+				return err
+			}
+
+			// IncusOS answers any PUT by taking a running satellite's DRBD devices down.
+			on, ok := service.Config["enabled"].(bool)
+			if ok && on {
+				return nil
+			}
+
+			if service.Config == nil {
+				service.Config = map[string]any{}
+			}
+
+			service.Config["enabled"] = true
+
+			return client.Do(ctx, http.MethodPut, servicePath, service, nil)
+		},
+		Done: enabled(node),
+	}
+}
+
+// enabled holds when node's LINSTOR service is switched on, whether or not its satellite runs yet.
+func enabled(node string) model.Check {
+	return func(c *model.Cluster) error {
+		m := From(c).Members[node]
+
+		switch {
+		case m.Enabled:
+			return nil
+		case m.Unread != "":
+			return fmt.Errorf("%s's LINSTOR service wasn't read: %s", node, m.Unread)
+		}
+
+		return fmt.Errorf("%s's LINSTOR service is switched off", node)
+	}
+}
+
+// registerStep registers node in LINSTOR as a satellite at the node's own address.
+func registerStep(c *model.Cluster, node string) plan.Step {
+	host := hostOf(c.Nodes[node].Address)
+
+	return plan.Step{
+		Name: fmt.Sprintf("register %s in LINSTOR", node),
+		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, host),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			client, err := controllerOf(a, c, node)
+			if err != nil {
+				return err
+			}
+
+			address, err := ipOf(ctx, host)
+			if err != nil {
+				return plan.Final(fmt.Errorf("LINSTOR takes a satellite at an IP address: %w", err))
+			}
+
+			nodes, err := client.Nodes.GetAll(ctx)
+			if err != nil {
+				return answered(err)
+			}
+
+			i := slices.IndexFunc(nodes, func(n golinstor.Node) bool { return n.Name == node })
+			if i >= 0 {
+				return plan.Final(isAt(node, satelliteAddress(nodes[i]), address))
+			}
+
+			return answered(client.Nodes.Create(ctx, golinstor.Node{
+				Name: node,
+				Type: satelliteType,
+				NetInterfaces: []golinstor.NetInterface{{
+					Name: satelliteInterface, Address: address, SatellitePort: satellitePort, SatelliteEncryptionType: satelliteEncryption,
+				}},
+			}))
+		},
+		Done: registered(node, host),
+	}
+}
+
+// registered holds when LINSTOR lists node at host. What a host name resolves to isn't in the model, so with one any address does.
+func registered(node, host string) model.Check {
+	return func(c *model.Cluster) error {
+		satellite, err := satelliteOf(From(c), node)
+		if err != nil {
+			return err
+		}
+
+		address := net.ParseIP(host)
+		if address == nil {
+			return nil
+		}
+
+		return isAt(node, satellite.Address, address)
+	}
+}
+
+// isAt refuses a node that LINSTOR lists at another address than want.
+func isAt(node, listed string, want net.IP) error {
+	if want.Equal(net.ParseIP(listed)) {
+		return nil
+	}
+
+	return fmt.Errorf("LINSTOR lists %s at %s, not at %s. If that is a node that is gone, remove it with linstor node lost %s and resume the operation", node, cmp.Or(listed, "no address"), want, node)
+}
+
+// storagePoolStep creates LINSTOR's storage pool on node's volume for it.
+func storagePoolStep(c *model.Cluster, node string) plan.Step {
+	dataset := osPool + "/" + osVolume
+
+	return plan.Step{
+		Name: "create LINSTOR's storage pool on " + node,
+		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", storagePool, node, dataset, node),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			client, err := controllerOf(a, c, node)
+			if err != nil {
+				return err
+			}
+
+			pools, err := client.Nodes.GetStoragePoolView(ctx)
+			if err != nil {
+				return answered(err)
+			}
+
+			if slices.Contains(storagePools(node, pools), storagePool) {
+				return nil
+			}
+
+			return answered(client.Nodes.CreateStoragePool(ctx, node, golinstor.StoragePool{
+				StoragePoolName: storagePool,
+				ProviderKind:    golinstor.ZFS_THIN,
+				Props:           map[string]string{datasetProperty: dataset},
+			}))
+		},
+		Done: func(c *model.Cluster) error {
+			satellite, err := satelliteOf(From(c), node)
+			if err != nil {
+				return err
+			}
+
+			if !slices.Contains(satellite.StoragePools, storagePool) {
+				return fmt.Errorf("LINSTOR has no storage pool %s on %s", storagePool, node)
+			}
+
+			return nil
+		},
+	}
+}
+
+// incusPoolStep creates the Incus pool on LINSTOR on founder.
+func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
+	config := api.ConfigMap{storagePoolKey: storagePool, placeCountKey: strconv.Itoa(s.PlaceCount)}
+
+	return plan.Step{
+		Name: "create the Incus pool " + s.Pool,
+		Say:  fmt.Sprintf("create the Incus pool %s on LINSTOR's storage pool %s with %d replicas of a volume, first on %s, with POST /1.0/storage-pools", s.Pool, storagePool, s.PlaceCount, founder),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			post := api.StoragePoolsPost{Name: s.Pool, Driver: driver, StoragePoolPut: api.StoragePoolPut{Config: config}}
+
+			return cluster.CreatePool(ctx, a.Target, c, founder, post, nil)
+		},
+		Done: cluster.PoolCreated(s.Pool, founder),
+	}
+}
+
+// controllerOf is a client for the controller the newest model has the cluster's Incus use, for a step on node.
+func controllerOf(a *plan.Action, c *model.Cluster, node string) (*controllerClient, error) {
+	connection := From(cmp.Or(a.Target.Earlier, c)).Controller.Connection
+	if connection == "" {
+		return nil, plan.Final(unset(From(c).Members[node].Staged))
+	}
+
+	client, err := newControllerClient(a.Target, connection)
+
+	return client, plan.Final(err)
+}
+
+// answered marks err final when the controller answered it. Any other error got no answer.
+func answered(err error) error {
+	_, refused := errors.AsType[golinstor.ApiCallError](err)
+	if refused || errors.Is(err, golinstor.NotFoundError) {
+		return plan.Final(err)
+	}
+
+	return err
+}
+
+// hostOf is the host of a node's address, a host:port.
+func hostOf(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return address
+	}
+
+	return host
+}
+
+// ipOf is host's IP address, the first of those a name resolves to.
+func ipOf(ctx context.Context, host string) (net.IP, error) {
+	address := net.ParseIP(host)
+	if address != nil {
+		return address, nil
+	}
+
+	found, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+
+	return found[0], nil
+}
