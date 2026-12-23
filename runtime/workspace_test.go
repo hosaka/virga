@@ -450,3 +450,23 @@ func TestARepositoryThatChangesAfterTheCheckFailsItsStep(t *testing.T) {
 		t.Fatalf("Operate() = %v, want the step failed and the operation unfinished", err)
 	}
 }
+
+func TestCheckSeam(t *testing.T) {
+	needs, other := []module.Module{newStager(nil)}, []module.Module{worldModule{}}
+
+	for _, tc := range []struct {
+		manifest *seam.Manifest
+		modules  []module.Module
+		want     string // "" for none
+	}{
+		{nil, other, ""},
+		{nil, needs, "module stager works on the staged copy and the setup has no seam manifest"},
+		{infra(), needs, ""},
+		{&seam.Manifest{Root: "../elsewhere"}, other, "../elsewhere"},
+	} {
+		err := runtime.CheckSeam(tc.manifest, tc.modules)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("CheckSeam(%+v) = %v, want %q", tc.manifest, err, tc.want)
+		}
+	}
+}

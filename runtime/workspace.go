@@ -25,6 +25,22 @@ func (u unstageable) Unwrap() error {
 	return u.error
 }
 
+// CheckSeam refuses a setup whose manifest m doesn't hold whatever the repository, or that has none while one of modules works on the staged copy.
+func CheckSeam(m *seam.Manifest, modules []module.Module) error {
+	if m != nil {
+		return m.Validate()
+	}
+
+	for _, each := range modules {
+		_, user := each.(seam.User)
+		if user {
+			return fmt.Errorf("module %s works on the staged copy and the setup has no seam manifest", each.Name())
+		}
+	}
+
+	return nil
+}
+
 // Repository is the repository whose adapter is at or above dir, "" for the working directory, and the files of it that m stages, once git's list has passed m's check. It copies nothing.
 func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string, staged []seam.Entry, err error) {
 	repo, adapter, err := seam.Locate(dir)
