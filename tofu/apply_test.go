@@ -466,12 +466,16 @@ func TestApplyAfterOneCutShort(t *testing.T) {
 	}
 }
 
-func TestApplyOverTheAllowance(t *testing.T) {
+// overAllowance is a state of 100 KiB of random bytes, as text on one line, which the fake's log can hold.
+func overAllowance() string {
 	random := make([]byte, 100<<10)
 	_, _ = rand.Read(random)
 
-	// As text on one line, which the fake's log can hold.
-	large, repeated := base64.StdEncoding.EncodeToString(random), strings.Repeat("a", 100<<10)
+	return base64.StdEncoding.EncodeToString(random)
+}
+
+func TestApplyOverTheAllowance(t *testing.T) {
+	large, repeated := overAllowance(), strings.Repeat("a", 100<<10)
 
 	b := newBench(t)
 	b.writes(large)
@@ -509,27 +513,65 @@ func TestApplyOverTheAllowance(t *testing.T) {
 }
 
 func TestApplyKeepsAStateThatTofuEmptied(t *testing.T) {
+	large := overAllowance()
+
+	for name, tc := range map[string]struct{ start, kept string }{
+		"a kept state":               {start: written, kept: written},
+		"a state over the allowance": {start: large},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.writes(tc.start)
+
+			// One over the allowance stays in this apply's file and fails it.
+			err := b.apply(t.Context())
+			if (err == nil) != (tc.kept != "") {
+				t.Fatalf("the first apply = %v", err)
+			}
+
+			b.scratch = t.TempDir()
+			b.writes("")
+			requireParts(t, b.apply(t.Context()), "tofu left the state file empty", "the state the apply started from is back in "+b.path())
+
+			kept, state := b.keptNow()
+			if state != tc.kept || kept.InFlight != b.path() {
+				t.Fatalf("the module keeps a state of %d bytes with %q in flight, want %d bytes and %q", len(state), kept.InFlight, len(tc.kept), b.path())
+			}
+
+			data, err := os.ReadFile(b.path())
+			if err != nil || string(data) != tc.start {
+				t.Fatalf("the state file has %d bytes, %v, want the %d the apply started from", len(data), err, len(tc.start))
+			}
+
+			b.scratch = t.TempDir()
+			b.writes("later")
+			b.requireApplied()
+
+			if b.calls()[4].state != tc.start {
+				t.Fatalf("the next apply started from a state of %d bytes, want the %d the last one started from", len(b.calls()[4].state), len(tc.start))
+			}
+
+			b.requireKept("later")
+		})
+	}
+}
+
+func TestApplyThatCannotPutTheStateBack(t *testing.T) {
 	b := newBench(t)
 	b.requireApplied()
 
-	b.scratch = t.TempDir()
-	b.writes("")
-	requireParts(t, b.apply(t.Context()), "tofu left the state file "+b.path()+" empty", "the kept state is unchanged")
+	b.onLog = func(line string) {
+		if strings.HasSuffix(line, "tofu ends its apply") {
+			_ = os.RemoveAll(b.scratch)
+		}
+	}
+
+	requireParts(t, b.apply(t.Context()), "tofu left the state file "+b.path()+" empty", "can't be put back: ")
 
 	kept, state := b.keptNow()
 	if state != written || kept.InFlight != b.path() {
-		t.Fatalf("the module keeps the state %q with %q in flight, want the one the apply started from and %q", state, kept.InFlight, b.path())
+		t.Fatalf("the module keeps the state %q with %q in flight, want what the apply was marked with", state, kept.InFlight)
 	}
-
-	b.scratch = t.TempDir()
-	b.writes("later")
-	b.requireApplied()
-
-	if b.calls()[4].state != written {
-		t.Fatalf("the next apply started from the state %q, want %q", b.calls()[4].state, written)
-	}
-
-	b.requireKept("later")
 }
 
 func TestApplyLeavesTheStateOfTheRepositoryOut(t *testing.T) {

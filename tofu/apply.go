@@ -212,7 +212,7 @@ func markInFlight(a *plan.Action, file string, state []byte) error {
 		return a.Keep(moduleName, Kept{InFlight: file})
 	}
 
-	err := os.WriteFile(file, state, 0o600)
+	err := writeState(file, state)
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,26 @@ func markInFlight(a *plan.Action, file string, state []byte) error {
 	return a.Keep(moduleName, Kept{State: stored, InFlight: file})
 }
 
-// keepState keeps the state tofu left in file, nothing for none. It fails and leaves what is kept, which names the file, for a state over the allowance and for none where the apply started from one.
+// writeState makes state the content of file, whole or not at all, through a temporary file of mode 0600 renamed over it.
+func writeState(file string, state []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
+	if err != nil {
+		return err
+	}
+
+	defer os.Remove(tmp.Name())
+
+	_, err = tmp.Write(state)
+
+	err = errors.Join(err, tmp.Close())
+	if err != nil {
+		return err
+	}
+
+	return os.Rename(tmp.Name(), file)
+}
+
+// keepState keeps the state tofu left in file, nothing for none. It fails and leaves what is kept, which names the file, for a state over the allowance, and for none where the apply started from one, which it puts back.
 func keepState(a *plan.Action, file string, started []byte) error {
 	state, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -238,7 +257,12 @@ func keepState(a *plan.Action, file string, started []byte) error {
 
 	// tofu empties its file before it writes a state, so a full disk or a kill can leave it so.
 	if len(state) == 0 && len(started) > 0 {
-		return fmt.Errorf("tofu left the state file %s empty or gone, and the kept state is unchanged", file)
+		err = writeState(file, started)
+		if err != nil {
+			return fmt.Errorf("tofu left the state file %s empty or gone, and the state the apply started from can't be put back: %w", file, err)
+		}
+
+		return fmt.Errorf("tofu left the state file empty or gone, and the state the apply started from is back in %s", file)
 	}
 
 	if len(state) == 0 {
