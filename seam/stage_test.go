@@ -83,6 +83,34 @@ func TestStage(t *testing.T) {
 	}
 }
 
+// TestStageWritesASecretsFileGitIgnores has a real secrets file that no one can open and its tracked example, which is a file like any other.
+func TestStageWritesASecretsFileGitIgnores(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, ".gitignore", "secrets.auto.tfvars\n")
+	write(t, repo, "secrets.auto.tfvars.example", "example")
+	write(t, repo, "secrets.auto.tfvars", "production")
+	must(t, os.Chmod(filepath.Join(repo, "secrets.auto.tfvars"), 0))
+
+	manifest := seam.Manifest{Environment: environment("secrets.auto.tfvars")}
+	entries := list(t, repo)
+	wantPaths(t, entries, ".gitignore", "secrets.auto.tfvars.example")
+	must(t, manifest.Check(entries))
+
+	dir := filepath.Join(t.TempDir(), "copy")
+	must(t, manifest.Stage(repo, dir, manifest.Staged(entries, "virga"), seam.Facts{Name: "made-up"}, nil))
+
+	got := tree(t, dir)
+	want := map[string]string{
+		".gitignore":                  "0644 secrets.auto.tfvars\n",
+		"secrets.auto.tfvars.example": "0644 example",
+		"secrets.auto.tfvars":         "0600 made-up",
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("copy = %q, want %q", got, want)
+	}
+}
+
 func TestStageAppliesEdits(t *testing.T) {
 	const content = "# where the app runs\napp_member = \"node-2\"\ndb_member  = \"node-1\"\n"
 
