@@ -44,7 +44,8 @@ type Cluster struct {
 
 // Node is a machine of the cluster.
 type Node struct {
-	Address string `json:"address"` // host:port of its Incus API
+	Address   string `json:"address"`             // host:port of its Incus API
+	Presented string `json:"presented,omitempty"` // PEM of the certificate it is held to while it is no member of a real cluster, as it was read unverified
 }
 
 // Server is the server's version, its cluster-wide config keys and where it answered.
