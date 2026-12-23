@@ -9,6 +9,8 @@ It is `examples/cluster-basic` with these added:
 - **A module of the repository's own,** `virga/controller`. LINSTOR has to be there before the second node joins, so the controller comes in the middle of `virga cluster bootstrap`. The module applies the two parts of the root that make it, and between them installs `linstor-controller` with `install.sh`, at the version the nodes' satellites run. A bootstrap of a real cluster is refused with this module, since Virga applies tofu code to a virtual cluster alone.
 - **`linstor_controller_member`** in the placement file, the member the controller runs on. It has to be the founder, the only member there is when the controller is made. Bootstrap stops with both names when it isn't.
 
+On a new cluster `virga cluster bootstrap` applies the root first, a part at a time: the controller's instance, then its package, then the setting. `tofu apply` of the whole root comes after that. On a cluster without the controller it fails, since Incus asks the controller for its version when the setting is applied.
+
 The files of the root are of three kinds:
 
 | Kind | File | In a test |
@@ -31,6 +33,8 @@ A run asks these hosts outside:
 | `packages.linbit.com` | `linstor-controller`, from LINBIT's public repository |
 
 When Debian's mirror or LINBIT's repository can't be reached, the step `install linstor-controller <version>` fails with the last lines the script printed, which name the host it asked. The bootstrap stops there with the cluster formed, and `virga operation resume <id>` runs the step again. `virga test` run again builds the cluster from the installed nodes. A repository that answers and lacks the version fails the same step with `packages.linbit.com has no linstor-controller <version>`, and nothing installs another version in its place, since LINSTOR refuses a satellite of another version than its controller's.
+
+The last lines a failed install prints on stderr go into the operation's record and the run's log, in Virga's state directory on the machine that ran it. If you point `install.sh` at a repository of your own, keep credentials out of its URL, or they end up there too.
 
 There is no `platform` layer yet, as `cluster-basic` has one. Its build would power off a cluster whose volumes are on LINSTOR, and Virga has no part for that so far. So the scenario starts from the layer `clustered`, where LINSTOR holds no volume, and applies the root itself.
 

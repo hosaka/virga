@@ -52,7 +52,8 @@ resource "incus_instance" "linstor_controller" {
   }
 }
 
-# Incus asks the controller for its version when this is set, so it is applied once the controller answers.
+# Incus asks the controller for its version when this is set, and depends_on waits for the instance alone,
+# so `virga cluster bootstrap` installs the controller's package before it applies this.
 resource "incus_server" "linstor" {
   depends_on = [incus_instance.linstor_controller]
 
