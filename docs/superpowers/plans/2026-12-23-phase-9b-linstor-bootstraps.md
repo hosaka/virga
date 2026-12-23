@@ -70,7 +70,11 @@ Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example
 | A layer that bootstraps and applies in one build waits until every member reaches the others | decided by Task 3: if an apply right after the joins meets `Target cluster member is unavailable`, yes, and the wait goes into the bootstrap's entries. If three runs don't meet it, it can move | Task 3, then Task 7 |
 | Two applies with the same targets fit in one plan | no: the bootstrap's two applies have different targets | can move |
 | A module declared in the adapter's `main` package can build a layer | no: the example's module is the package `virga/controller` | can move |
-| The small findings of phase 9a's reviews | no, none of them | can move |
+| What phase 9a's reviews left in `seam` | no, none of them | can move |
+| What they left in `runtime` | no, none of them | can move |
+| What they left in `tofu` | no, none of them | can move |
+| What they left in the unit tests | no, none of them | can move |
+| What they left in the driver of `just example` | no, none of them | can move |
 
 ---
 
