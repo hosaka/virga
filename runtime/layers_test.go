@@ -1,10 +1,12 @@
 package runtime_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +14,10 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // chainNames are the layers chain builds, in order.
@@ -375,5 +380,170 @@ func TestCheckNoneLost(t *testing.T) {
 	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "env lab: node-1, node-3 lost") ||
 		!strings.Contains(err.Error(), "virga env reinstall <node> lab rebuilds one") {
 		t.Fatalf("checkNoneLost(node-1 and node-3 lost) = %v, want a refusal that names them and virga env reinstall", err)
+	}
+}
+
+// former is a module that owns form, the operation that builds clustered.
+type former struct {
+	worldModule
+
+	form *op.Operation[struct{}]
+}
+
+func (former) Name() string {
+	return "former"
+}
+
+func (f former) Operations() []op.Definition {
+	return []op.Definition{f.form}
+}
+
+// coder is a layer.Coder whose every package has one hash.
+type coder struct{}
+
+func (coder) Code(roots [][]string) ([][]layer.Input, error) {
+	code := make([][]layer.Input, len(roots))
+	for i, of := range roots {
+		for _, root := range of {
+			code[i] = append(code[i], layer.Input{Name: "package " + root, Hash: "h"})
+		}
+	}
+
+	return code, nil
+}
+
+func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
+	const release = "202612151427"
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	f, s := former{worldModule{w: newWorld()}, oneStep("form", nil, nil)}, newStager(nil)
+	modules := []module.Module{f, s}
+
+	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
+	platform := layer.New("platform", clustered, s.apply.With(struct{}{}))
+	above := layer.New("above", platform, f.form.With(struct{}{}))
+
+	layersFrom := func(dir string) runtime.Layers {
+		return runtime.Layers{Known: []layer.Layer{clustered, platform, above}, Topology: top, Code: coder{}, Staged: runtime.Staged(infra(), dir)}
+	}
+
+	checkedOut := checkout(t, infraFiles())
+
+	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: runtime.Staged(infra(), checkedOut)}, modules, coder{})
+	if err != nil {
+		t.Fatalf("Wanted: %v", err)
+	}
+
+	mine := layer.NamedManifest("mine", taken[3], []layer.Input{{Name: "the tests", Hash: "t"}})
+	h, connected := hostOf(t, top, release, append(taken, mine))
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	outside := adapterIn(t, infraFiles())
+	refusal := filepath.Dir(outside) + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing"
+
+	for dir, stale := range map[string][]string{checkedOut: nil, outside: {"platform", "above", "mine"}} {
+		states, err := runtime.LayerStates(e, modules, dir, layersFrom(dir))
+		if err != nil || len(states) != 6 {
+			t.Fatalf("LayerStates() = %+v, %v, want the six layers", states, err)
+		}
+
+		for _, state := range states {
+			wantStale := slices.Contains(stale, state.Layer)
+			if state.Current == wantStale || wantStale && !slices.Equal(state.Changed, []string{refusal}) {
+				t.Errorf("LayerStates() from %s has %+v, want stale %t with the refusal as the one reason", dir, state, wantStale)
+			}
+		}
+	}
+
+	// run is a new run from outside the checkout.
+	run := func() (*runtime.Run, *bytes.Buffer) {
+		out := &bytes.Buffer{}
+
+		r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: out, Modules: modules, Dir: outside, Seam: infra()})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		t.Cleanup(func() { _ = r.Close() })
+
+		return r, out
+	}
+
+	want := func(w runtime.Want) runtime.Want {
+		w.Name, w.Command, w.Layers = "lab", "a test", layersFrom(outside)
+
+		return w
+	}
+
+	named := &runtime.Named{Below: "platform", Code: []layer.Input{{Name: "the tests", Hash: "t"}}}
+
+	for name, do := range map[string]func(r *runtime.Run) error{
+		"a restore": func(r *runtime.Run) error {
+			return r.RestoreLayer(t.Context(), e, layersFrom(outside), "platform", false)
+		},
+		"a prune": func(r *runtime.Run) error {
+			_, err := r.PruneLayers(e, layersFrom(outside))
+
+			return err
+		},
+		"a build": func(r *runtime.Run) error {
+			_, err := r.Ensure(t.Context(), connected, want(runtime.Want{Layer: "platform"}))
+
+			return err
+		},
+		"a rebuild above it": func(r *runtime.Run) error {
+			_, err := r.Ensure(t.Context(), connected, want(runtime.Want{Layer: "above", Rebuild: true}))
+
+			return err
+		},
+		"a named layer on it": func(r *runtime.Run) error {
+			_, err := r.Ensure(t.Context(), connected, want(runtime.Want{Layer: "mine", Named: named}))
+
+			return err
+		},
+	} {
+		r, _ := run()
+
+		err := do(r)
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), "source tree") || strings.Contains(err.Error(), "env rebuild") {
+			t.Errorf("%s = %v, want a refusal with the repository's alone", name, err)
+		}
+
+		if strings.Contains(err.Error(), "--reuse-stale") != (name == "a restore") {
+			t.Errorf("%s = %v, want --reuse-stale named by the restore alone", name, err)
+		}
+	}
+
+	if len(h.restored) != 0 {
+		t.Fatalf("the refusals restored %q, want nothing", h.restored)
+	}
+
+	r, _ := run()
+
+	err = r.RestoreLayer(t.Context(), e, layersFrom(outside), "clustered", false)
+	if err != nil {
+		t.Errorf("a restore of clustered = %v, want nil", err)
+	}
+
+	reused := "reused: " + refusal + "\n"
+
+	r, out := run()
+
+	err = r.RestoreLayer(t.Context(), e, layersFrom(outside), "platform", true)
+	if err != nil || !strings.HasSuffix(out.String(), reused) {
+		t.Errorf("a restore of platform that reuses a stale one = %v with the output %q, want it to end with %q", err, out, reused)
+	}
+
+	for _, w := range []runtime.Want{{Layer: "platform", ReuseStale: true}, {Layer: "mine", Named: named, ReuseStale: true}} {
+		r, out = run()
+
+		_, err = r.Ensure(t.Context(), connected, want(w))
+		if err != nil || !strings.HasSuffix(out.String(), reused) {
+			t.Errorf("Ensure(%s) that reuses a stale one = %v with the output %q, want it to end with %q", w.Layer, err, out, reused)
+		}
 	}
 }

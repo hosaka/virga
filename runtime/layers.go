@@ -29,6 +29,8 @@ type Layers struct {
 	Release  string             // the wanted release, "" for the environment's own
 	Store    *release.Store     // for a build of installed
 	Code     layer.Coder
+
+	Staged func() ([]layer.Input, []string, error) // the staged copy as layer.Data takes it, from Staged, nil for a setup without a seam
 }
 
 // LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
@@ -137,7 +139,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 		switch {
 		case j.unknown != nil:
 			text += ", or run it from its source tree"
-		case known:
+		case known && j.keys[name] != "":
 			text += ", or build it again with virga env rebuild " + name
 		}
 
@@ -306,6 +308,10 @@ func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
 		return nil, fmt.Errorf("%w: %w, so it can't tell which layers are current. Run it from its source tree", ErrRefused, j.unknown)
 	}
 
+	if j.unstaged != nil {
+		return nil, fmt.Errorf("%w: it can't tell which layers are current: %w", ErrRefused, j.unstaged)
+	}
+
 	manifests, err := e.Manifests()
 	if err != nil {
 		return nil, err
@@ -375,9 +381,9 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
-	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
-		return e, codeErr
+	wanted, keyErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+	if keyErr != nil && !lacksKeys(keyErr) {
+		return e, keyErr
 	}
 
 	var stored []layer.Manifest
@@ -391,13 +397,13 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 	rt := routeTo(wanted, stored, w.Rebuild, w.ReuseStale)
 
-	if codeErr != nil {
-		// No key matches, so only a stale snapshot that is reused gets there.
-		if rt.restore == nil {
-			return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, codeErr)
+	if keyErr != nil {
+		// The layer has no key, so only a stale snapshot that is reused gets there.
+		if rt.recreate || len(rt.build) > 0 {
+			return e, cantKey(keyErr)
 		}
 
-		rt.stale = []string{codeErr.Error()}
+		rt.stale = whyUnkeyed(keyErr)
 	}
 
 	// A new environment's pool, once nothing refused it.
@@ -465,12 +471,12 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, codeErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir}, r.modules, w.Code)
-	if codeErr != nil && !errors.Is(codeErr, layer.ErrUnknownCode) {
-		return e, codeErr
+	wanted, keyErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+	if keyErr != nil && !lacksKeys(keyErr) {
+		return e, keyErr
 	}
 
-	want, codeErr := namedWant(w.Layer, wanted[len(wanted)-1], w.Named.Code, codeErr)
+	want, keyErr := namedWant(w.Layer, wanted[len(wanted)-1], w.Named.Code, keyErr)
 
 	stored, err := storedOf(e)
 	if err != nil {
@@ -479,12 +485,12 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 
 	m, stale, err := routeToNamed(want, stored, w.ReuseStale, e.Name)
 
-	// No key matches without the code, so only a stale snapshot that is reused gets there.
+	// The layer has no key, so only a stale snapshot that is reused gets there.
 	switch {
-	case codeErr != nil && err != nil:
-		return e, fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, codeErr)
-	case codeErr != nil:
-		stale = []string{codeErr.Error()}
+	case keyErr != nil && err != nil:
+		return e, cantKey(keyErr)
+	case keyErr != nil:
+		stale = whyUnkeyed(keyErr)
 	case err != nil:
 		return e, err
 	}
@@ -497,6 +503,30 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 	r.setEnv(e)
 
 	return e, nil
+}
+
+// lacksKeys reports whether err of layer.Wanted came with manifests, some without a key.
+func lacksKeys(err error) bool {
+	return errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy)
+}
+
+// whyUnkeyed is what changed for a snapshot of a layer that err of layer.Wanted left without a key, that reason alone.
+func whyUnkeyed(err error) []string {
+	refusal, ok := errors.AsType[unstageable](err)
+	if ok {
+		return []string{refusal.Error()}
+	}
+
+	return []string{err.Error()}
+}
+
+// cantKey refuses a layer that err of layer.Wanted left without a key.
+func cantKey(err error) error {
+	if errors.Is(err, layer.ErrNoStagedCopy) {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+
+	return fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, err)
 }
 
 // existing is the environment of name, locked for w's Command, nil when the host has none. With New it opens none, and refuses a name an environment has.
@@ -810,18 +840,18 @@ func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
 // errNoTestCode is why a named layer a test of no code wants has no key.
 var errNoTestCode = fmt.Errorf("%w: the test gave none of its own", layer.ErrUnknownCode)
 
-// namedWant is the manifest of the named layer name a test of code wants on below, and why it has no key: codeErr, the layers' code unknown, or a test of no code. A successful Tests has the Go version at least, so a test of none couldn't tell its code, and the command line takes a named layer of none.
-func namedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
-	if codeErr == nil && len(code) == 0 {
-		codeErr = errNoTestCode
+// namedWant is the manifest of the named layer name a test of code wants on below, and why it has no key: keyErr, below having none, or a test of no code. A successful Tests has the Go version at least, so a test of none couldn't tell its code, and the command line takes a named layer of none.
+func namedWant(name string, below layer.Manifest, code []layer.Input, keyErr error) (layer.Manifest, error) {
+	if keyErr == nil && len(code) == 0 {
+		keyErr = errNoTestCode
 	}
 
 	want := layer.NamedManifest(name, below, code)
-	if codeErr != nil {
+	if keyErr != nil {
 		want.Key = ""
 	}
 
-	return want, codeErr
+	return want, keyErr
 }
 
 // noneTaken is what a refusal of a named layer says when no snapshot of it was taken.
@@ -950,11 +980,12 @@ func current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string
 
 // judgement is what an environment's layers are judged by.
 type judgement struct {
-	known   []layer.Layer               // every layer the binary knows, in chain order
-	wanted  map[string][]layer.Manifest // each known layer's wanted chain, empty's first
-	keys    map[string]string           // each known layer's wanted key
-	stored  []layer.Manifest            // the manifests whose snapshots are whole, as whole orders them
-	unknown error                       // why the binary can't tell its code, nil when it can
+	known    []layer.Layer               // every layer the binary knows, in chain order
+	wanted   map[string][]layer.Manifest // each known layer's wanted chain, empty's first
+	keys     map[string]string           // each known layer's wanted key, "" for one without
+	stored   []layer.Manifest            // the manifests whose snapshots are whole, as whole orders them
+	unknown  error                       // why the binary can't tell its code, nil when it can
+	unstaged error                       // why the repository can't be staged, nil when it can or no layer takes the copy
 }
 
 // judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules and the commands of dir.
@@ -975,7 +1006,7 @@ func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgemen
 	}
 
 	// Resolve gives a release that is named as it is, so the keys need no lookup.
-	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir}
+	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir, Staged: l.Staged}
 
 	// The highest first, so a layer below one has its chain already.
 	for _, k := range slices.Backward(j.known) {
@@ -988,6 +1019,8 @@ func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgemen
 		switch {
 		case errors.Is(err, layer.ErrUnknownCode):
 			j.unknown = err
+		case errors.Is(err, layer.ErrNoStagedCopy):
+			j.unstaged = err
 		case err != nil:
 			return nil, err
 		}
@@ -1020,7 +1053,7 @@ func (j *judgement) current(m layer.Manifest) bool {
 // changed is what changed since the snapshot of m was taken, for one that isn't current.
 func (j *judgement) changed(m layer.Manifest) []string {
 	if j.unknown != nil {
-		return []string{j.unknown.Error()}
+		return whyUnkeyed(j.unknown)
 	}
 
 	chain := down(m, j.stored)
@@ -1029,6 +1062,8 @@ func (j *judgement) changed(m layer.Manifest) []string {
 		wanted, known := j.wanted[c.Layer]
 
 		switch {
+		case known && j.unstaged != nil && j.keys[c.Layer] == "":
+			return whyUnkeyed(j.unstaged)
 		case known:
 			return explain(wanted, c, j.stored)
 		case c.Built():

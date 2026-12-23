@@ -75,8 +75,8 @@ func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool,
 }
 
 // NamedWant is the manifest of the named layer a test of code wants on below, and why it has no key.
-func NamedWant(name string, below layer.Manifest, code []layer.Input, codeErr error) (layer.Manifest, error) {
-	return namedWant(name, below, code, codeErr)
+func NamedWant(name string, below layer.Manifest, code []layer.Input, keyErr error) (layer.Manifest, error) {
+	return namedWant(name, below, code, keyErr)
 }
 
 // Whole are the manifests whose snapshot every machine has.
