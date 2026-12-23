@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -168,6 +170,8 @@ func TestPassedPrunesAndRecords(t *testing.T) {
 		}
 	}
 
+	t.Setenv("VIRGA_CI_PASSED", "1")
+
 	var out bytes.Buffer
 
 	err := passed(t.Context(), s, "30", &out)
@@ -212,6 +216,8 @@ func passedOver(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 
+	t.Setenv("VIRGA_CI_PASSED", "1")
+
 	err = passed(t.Context(), s, "30", io.Discard)
 	if err != nil {
 		t.Fatalf("passed: %v", err)
@@ -239,31 +245,81 @@ func TestPassedOverwritesWhatIsNoVersion(t *testing.T) {
 	}
 }
 
-func TestCleanRefusesWithoutItsVariable(t *testing.T) {
-	// A clean that got past the refusal finds no remote, and nothing of the developer's to delete.
-	for _, variable := range []string{"INCUS_CONF", "TMPDIR", "XDG_CACHE_HOME"} {
+// apart points a command at empty directories, so one that got past its refusal finds no remote and nothing of the developer's.
+func apart(t *testing.T) {
+	t.Helper()
+
+	for _, variable := range []string{"INCUS_CONF", "INCUS_GLOBAL_CONF", "TMPDIR", "XDG_CACHE_HOME"} {
 		t.Setenv(variable, t.TempDir())
 	}
+}
+
+// refusal is what a command of root's says on stderr with variable at value, which has to make it exit 2 and print nothing.
+func refusal(t *testing.T, command, variable, value string) string {
+	t.Helper()
+	t.Setenv(variable, value)
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := root()
+	cmd.SetArgs([]string{command})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	err := cmd.ExecuteContext(t.Context())
+	if exitCode(err) != 2 || stdout.Len() != 0 {
+		t.Fatalf("%s with %s=%q exits %d and prints %q, %v, want 2 and nothing", command, variable, value, exitCode(err), stdout.String(), err)
+	}
+
+	return stderr.String()
+}
+
+func TestCleanRefusesWithoutItsVariable(t *testing.T) {
+	apart(t)
 
 	for _, value := range []string{"", "0", "yes"} {
-		t.Setenv("VIRGA_CI_CLEAN", value)
-
-		var stdout, stderr bytes.Buffer
-
-		cmd := root()
-		cmd.SetArgs([]string{"clean"})
-		cmd.SetOut(&stdout)
-		cmd.SetErr(&stderr)
-
-		err := cmd.ExecuteContext(t.Context())
-		if exitCode(err) != 2 || stdout.Len() != 0 {
-			t.Fatalf("clean with VIRGA_CI_CLEAN=%q exits %d and prints %q, %v, want 2 and nothing", value, exitCode(err), stdout.String(), err)
-		}
+		said := refusal(t, "clean", "VIRGA_CI_CLEAN", value)
 
 		for _, want := range []string{"VIRGA_CI_CLEAN=1", "every environment on the virga remote"} {
-			if !strings.Contains(stderr.String(), want) {
-				t.Errorf("the refusal with VIRGA_CI_CLEAN=%q lacks %q: %s", value, want, stderr.String())
+			if !strings.Contains(said, want) {
+				t.Errorf("the refusal with VIRGA_CI_CLEAN=%q lacks %q: %s", value, want, said)
 			}
 		}
+	}
+}
+
+func TestPassedRefusesWithoutItsVariable(t *testing.T) {
+	apart(t)
+
+	s := served(t, on("30", "daily"), on("10", "daily"))
+
+	for _, version := range []string{"10", "30"} {
+		_, err := s.Ensure(t.Context(), version)
+		if err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+	}
+
+	t.Setenv("VIRGA_CHANNEL", "daily")
+	t.Setenv("VIRGA_RELEASE", "30")
+
+	for _, value := range []string{"", "0", "yes"} {
+		said := refusal(t, "passed", "VIRGA_CI_PASSED", value)
+
+		for _, want := range []string{"VIRGA_CI_PASSED=1", "deletes from the release store", "writes passed-<channel>"} {
+			if !strings.Contains(said, want) {
+				t.Errorf("the refusal with VIRGA_CI_PASSED=%q lacks %q: %s", value, want, said)
+			}
+		}
+	}
+
+	stored, err := s.List()
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("after the refusals the store holds %+v, %v, want 10 and 30 as before", stored, err)
+	}
+
+	_, err = os.Stat(passedFile("daily"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("after the refusals passed-daily: %v, want no file", err)
 	}
 }

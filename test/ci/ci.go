@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -56,8 +57,13 @@ func taken(ctx context.Context, s *release.Store, want string, skipPassed bool, 
 	return err
 }
 
-// passed deletes the stored releases the run's tests no longer take, then keeps its release as the one that passed on its channel unless a newer one is kept.
+// passed deletes the stored releases the run's tests no longer take, then keeps its release as the one that passed on its channel unless a newer one is kept. It refuses unless VIRGA_CI_PASSED is true.
 func passed(ctx context.Context, s *release.Store, want string, w io.Writer) error {
+	allowed, _ := strconv.ParseBool(os.Getenv("VIRGA_CI_PASSED"))
+	if !allowed {
+		return fmt.Errorf("%w: passed deletes from the release store the releases the run's tests no longer take and writes passed-<channel> beside it, and runs only with VIRGA_CI_PASSED=1, which a CI run sets", errRefused)
+	}
+
 	r, err := pick.For(ctx, s, want)
 	if err != nil {
 		return err

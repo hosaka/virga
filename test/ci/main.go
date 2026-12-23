@@ -59,7 +59,7 @@ func root() *cobra.Command {
 The commands read VIRGA_CHANNEL and VIRGA_RELEASE as the system tests do: the release
 under test is the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL, else the
 newest stable. Each exits 0 when it is done and 1 when it failed, with the failure on
-stderr. clean exits 2 when it refuses, with nothing changed.`,
+stderr. clean and passed exit 2 when they refuse, with nothing changed.`,
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
@@ -116,7 +116,10 @@ to the file passed-<channel> beside the store, unless the file names a newer rel
 
 A stable release goes by a rule of its own on a run of another channel. The run keeps
 the one it took as its older release and the stored one before it, deletes the stable
-releases older than those, and deletes none newer than the one it took.`,
+releases older than those, and deletes none newer than the one it took.
+
+passed is for a runner, whose release store the runs alone fill. It refuses with exit
+code 2 unless VIRGA_CI_PASSED is 1, which the CI action sets for it.`,
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				return passed(cmd.Context(), store(), os.Getenv("VIRGA_RELEASE"), cmd.OutOrStdout())
