@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -216,7 +215,7 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 				return answered(nil, err)
 			}
 
-			joining, _, err := reach(ctx, a.Target.To(cmp.Or(a.Target.Earlier, c), node), []string{address})
+			joining, _, err := reach(ctx, a.To(c, node), []string{address})
 			if err != nil {
 				return err
 			}

@@ -2,8 +2,10 @@ package cluster_test
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -355,8 +357,10 @@ func TestJoinPinsWhatThePlanSaw(t *testing.T) {
 			a, _ := action(target)
 
 			err := stepOf(t, p, name).Do(t.Context(), a)
-			if swapped != (err != nil) {
-				t.Fatalf("%s with node-3 presenting another certificate than the plan's model has %t = %v", name, swapped, err)
+			_, unverified := errors.AsType[*tls.CertificateVerificationError](err)
+
+			if swapped != unverified || !swapped && err != nil {
+				t.Fatalf("%s with node-3 presenting another certificate than the plan's model has %t = %v, want the certificate refused then and nil otherwise", name, swapped, err)
 			}
 		}
 
