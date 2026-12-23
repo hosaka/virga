@@ -130,6 +130,11 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 		return err
 	}
 
+	err = removeStates(a, w.Root)
+	if err != nil {
+		return err
+	}
+
 	state, err := startingState(ctx, a)
 	if err != nil {
 		return err
@@ -142,7 +147,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 		return err
 	}
 
-	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file))
+	err = errors.Join(initAndApply(ctx, a, w, file, targets), keepState(a, file, state))
 	if err != nil && len(state) == 0 {
 		return fmt.Errorf("%w\n%s", err, fromNoState)
 	}
@@ -224,11 +229,16 @@ func markInFlight(a *plan.Action, file string, state []byte) error {
 	return a.Keep(moduleName, Kept{State: stored, InFlight: file})
 }
 
-// keepState keeps the state tofu left in file, nothing for none. A state over the allowance fails and leaves what is kept, which names the file.
-func keepState(a *plan.Action, file string) error {
+// keepState keeps the state tofu left in file, nothing for none. It fails and leaves what is kept, which names the file, for a state over the allowance and for none where the apply started from one.
+func keepState(a *plan.Action, file string, started []byte) error {
 	state, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+
+	// tofu empties its file before it writes a state, so a full disk or a kill can leave it so.
+	if len(state) == 0 && len(started) > 0 {
+		return fmt.Errorf("tofu left the state file %s empty or gone, and the kept state is unchanged", file)
 	}
 
 	if len(state) == 0 {

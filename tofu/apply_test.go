@@ -508,6 +508,62 @@ func TestApplyOverTheAllowance(t *testing.T) {
 	b.requireKept(repeated)
 }
 
+func TestApplyKeepsAStateThatTofuEmptied(t *testing.T) {
+	b := newBench(t)
+	b.requireApplied()
+
+	b.scratch = t.TempDir()
+	b.writes("")
+	requireParts(t, b.apply(t.Context()), "tofu left the state file "+b.path()+" empty", "the kept state is unchanged")
+
+	kept, state := b.keptNow()
+	if state != written || kept.InFlight != b.path() {
+		t.Fatalf("the module keeps the state %q with %q in flight, want the one the apply started from and %q", state, kept.InFlight, b.path())
+	}
+
+	b.scratch = t.TempDir()
+	b.writes("later")
+	b.requireApplied()
+
+	if b.calls()[4].state != written {
+		t.Fatalf("the next apply started from the state %q, want %q", b.calls()[4].state, written)
+	}
+
+	b.requireKept("later")
+}
+
+func TestApplyLeavesTheStateOfTheRepositoryOut(t *testing.T) {
+	files := map[string]string{
+		"infra/terraform.tfstate":                          "production",
+		"infra/terraform.tfstate.backup":                   "production before",
+		"infra/terraform.tfstate.d/prod/terraform.tfstate": "production's workspace",
+		"infra/.terraform/terraform.tfstate":               "production's backend",
+	}
+
+	b := newBench(t)
+	for name, content := range files {
+		b.write(name, content)
+	}
+
+	b.requireApplied()
+	b.requireKept(written)
+
+	if b.calls()[0].state != "" {
+		t.Fatalf("tofu started from the state %q, want none", b.calls()[0].state)
+	}
+
+	if !slices.Contains(b.logged, "tofu apply: left terraform.tfstate, terraform.tfstate.backup, terraform.tfstate.d out of the staged root, since Virga keeps the state") {
+		t.Fatalf("the step logged %q, want what it left out among it", b.logged)
+	}
+
+	for name, content := range files {
+		data, err := os.ReadFile(filepath.Join(b.repo, name))
+		if err != nil || string(data) != content {
+			t.Fatalf("the repository's %s holds %q, %v, want %q", name, data, err, content)
+		}
+	}
+}
+
 func TestApplyKeepsTheStateOfAFailedApply(t *testing.T) {
 	b := newBench(t)
 	t.Setenv("FAKE_TOFU_FAIL", "apply")
@@ -586,7 +642,7 @@ func TestApplyRefusesAnOverridesBackend(t *testing.T) {
 		"zzz_override.tf":      {"terraform {\n  backend \"http\" {}\n}\n", sets},
 		"zzz_override.tf.json": {`{"terraform": [{"required_version": ">= 1.10"}, {"backend": {"http": {}}}]}`, sets},
 		"override.tofu":        {"terraform {\n  cloud {}\n}\n", sets},
-		"cut_override.tf":      {"terraform {", " can't be read as an override file: "},
+		"cut_override.tf":      {"terraform {", " can't be read as an override file: 1,"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t)
@@ -599,21 +655,23 @@ func TestApplyRefusesAnOverridesBackend(t *testing.T) {
 
 	b := newBench(t)
 	b.write("infra/aaa_override.tf", "terraform {\n  required_version = \">= 1.10\"\n}\n")
+	b.write("infra/.zzz_override.tf", "terraform {\n  backend \"http\" {}\n}\n")
 	b.write("infra/module/zzz_override.tf", "terraform {\n  backend \"http\" {}\n}\n")
 	b.requireApplied()
 }
 
 func TestApplyStopsWhenTofuChoseAnotherBackend(t *testing.T) {
-	for kind, backend := range map[string]string{
-		"http":  `{"type": "http", "config": {"password": "hunter2"}}`,
-		"local": `{"type": "local", "config": {"path": "/elsewhere/terraform.tfstate"}}`,
+	for name, tc := range map[string]struct{ backend, refusal string }{
+		"http":            {`{"type": "http", "config": {"password": "hunter2"}}`, "tofu chose the backend http, not Virga's local one"},
+		"local elsewhere": {`{"type": "local", "config": {"path": "/elsewhere/terraform.tfstate"}}`, "tofu chose the backend local, not Virga's local one"},
+		"none":            {"null", "tofu recorded no backend"},
 	} {
-		t.Run(kind, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			b := newBench(t)
-			t.Setenv("FAKE_TOFU_BACKEND", backend)
+			t.Setenv("FAKE_TOFU_BACKEND", tc.backend)
 
 			err := b.apply(t.Context())
-			requireParts(t, err, "tofu chose the backend "+kind+", not Virga's local one, so nothing was applied")
+			requireParts(t, err, tc.refusal+", so nothing was applied")
 
 			if strings.Contains(err.Error(), "hunter2") {
 				t.Fatalf("the backend's password is in the error %v", err)

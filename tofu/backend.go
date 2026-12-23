@@ -2,7 +2,9 @@ package tofu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+
+	"hosaka.cc/virga/plan"
 )
 
 // overrideName is the name of Virga's override file, without its extension.
@@ -18,6 +22,9 @@ const overrideName = "virga_override"
 
 // extensions are those of the files tofu loads from the root.
 var extensions = []string{".tf", ".tofu", ".tf.json", ".tofu.json"}
+
+// ownStates are where a root with a local backend has its state. Its init would want to migrate them to Virga's.
+var ownStates = []string{"terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d"}
 
 // terraformSchema finds a file's terraform blocks, and backendSchema what sets a backend in one.
 var (
@@ -47,7 +54,8 @@ func refuseOverrides(root string) error {
 
 		sets, err := setsBackend(filepath.Join(root, name))
 		if err != nil {
-			return fmt.Errorf("%s can't be read as an override file: %w", name, err)
+			// HCL's errors start with the file's name.
+			return fmt.Errorf("%s can't be read as an override file: %s", name, strings.TrimPrefix(err.Error(), name+":"))
 		}
 
 		if sets {
@@ -58,8 +66,39 @@ func refuseOverrides(root string) error {
 	return nil
 }
 
-// overrideStem is name without its extension, and whether tofu merges a file of that name over the root's others.
+// removeStates removes the repository's own state from the staged root, and logs what it removed.
+func removeStates(a *plan.Action, root string) error {
+	var removed []string
+
+	for _, name := range ownStates {
+		path := filepath.Join(root, name)
+
+		_, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		err = errors.Join(err, os.RemoveAll(path))
+		if err != nil {
+			return err
+		}
+
+		removed = append(removed, name)
+	}
+
+	if len(removed) > 0 {
+		a.Log(fmt.Sprintf("tofu apply: left %s out of the staged root, since Virga keeps the state", strings.Join(removed, ", ")))
+	}
+
+	return nil
+}
+
+// overrideStem is name without its extension, and whether tofu merges a file of that name over the root's others. tofu loads no file whose name starts with a dot.
 func overrideStem(name string) (stem string, override bool) {
+	if strings.HasPrefix(name, ".") {
+		return "", false
+	}
+
 	for _, extension := range extensions {
 		stem, found := strings.CutSuffix(name, extension)
 		if found {
@@ -133,6 +172,10 @@ func checkBackend(dataDir, state string) error {
 	err = json.Unmarshal(data, &record)
 	if err != nil {
 		return fmt.Errorf("the backend tofu chose can't be read, so nothing was applied: %w", err)
+	}
+
+	if record.Backend.Type == "" {
+		return errors.New("tofu recorded no backend, so nothing was applied")
 	}
 
 	if record.Backend.Type != "local" || record.Backend.Config.Path != state {

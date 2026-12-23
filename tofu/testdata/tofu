@@ -15,6 +15,11 @@ echo "tofu's $1 begins"
 echo "a warning of $1" >&2
 
 if [ "$1" = init ]; then
+    if [ -e terraform.tfstate ] || [ -e terraform.tfstate.d ]; then
+        echo "Error: Can't ask approval for state migration when interactive input is disabled." >&2
+        exit 1
+    fi
+
     backend="{\"type\": \"local\", \"config\": {\"path\": \"$state\"}}"
     mkdir -p "$TF_DATA_DIR"
     printf '{"version": 3, "backend": %s}' "${FAKE_TOFU_BACKEND:-$backend}" >"$TF_DATA_DIR/terraform.tfstate"
