@@ -69,7 +69,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	clients := map[string]*Client{}
 
 	for name := range c.Nodes {
-		clients[name], err = NewClient(t, endpoint(t, c, name))
+		clients[name], err = NewClient(t.To(c, name), endpoint(t, c, name))
 		if err != nil {
 			return nil, err
 		}
@@ -96,11 +96,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	wg.Wait()
 
 	if !t.Virtual {
-		err = readByReportedPorts(ctx, t, c, s.Nodes)
-		if err != nil {
-			return nil, err
-		}
-
+		readByReportedPorts(ctx, t, c, clients, s.Nodes)
 		keepFallbackAddresses(t, s.Nodes)
 	}
 
@@ -113,16 +109,11 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	return s, nil
 }
 
-// readByReportedPorts tries each node no route read and whose fallback port was unknown at its host on each port the nodes read report for their listeners, by the fallback route alone.
-func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster, nodes map[string]Node) error {
+// readByReportedPorts tries each node no route of its client read and whose fallback port was unknown at its host on each port the nodes read report for their listeners, by the fallback route alone.
+func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster, clients map[string]*Client, nodes map[string]Node) {
 	ports := reportedPorts(nodes)
 	if len(ports) == 0 {
-		return nil
-	}
-
-	client, err := t.HTTPClient()
-	if err != nil {
-		return err
+		return
 	}
 
 	var (
@@ -138,7 +129,7 @@ func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster
 		}
 
 		wg.Go(func() {
-			n := readByFallback(ctx, client, name, host, ports, n)
+			n := readByFallback(ctx, clients[name].http, name, host, ports, n)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -149,8 +140,6 @@ func readByReportedPorts(ctx context.Context, t *module.Target, c *model.Cluster
 
 	wg.Wait()
 	maps.Copy(nodes, read)
-
-	return nil
 }
 
 // keepFallbackAddresses gives each node still unread the address of its fallback listener in t.Earlier, so the route outlasts an observation that leaves the node unread.
@@ -302,7 +291,7 @@ func fallbackListener(s *State, n Node) string {
 
 // Diagnose says whether the node answers on its IncusOS API and by which route, and when it does the tail of its incus-osd and incus journals.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
-	client, err := NewClient(t, endpoint(t, c, node))
+	client, err := NewClient(t.To(c, node), endpoint(t, c, node))
 	if err != nil {
 		return module.Diagnosis{Lines: []string{"doesn't answer on its IncusOS API: " + err.Error()}}
 	}

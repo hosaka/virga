@@ -3,6 +3,7 @@ package incusos_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -600,6 +601,36 @@ func TestObserveTriesTheFallbackPortOthersReport(t *testing.T) {
 	got = node1(virtual, fallback.Addr())
 	if !strings.Contains(got.Unread, "fallback 127.0.0.1:8445") || len(fallback.Requests()) != 0 {
 		t.Fatalf("on a virtual target node-1 is %+v and the reported listener saw %v, want it unread at the fixed port and nothing asked", got, fallback.Requests())
+	}
+}
+
+func TestObserveHoldsANodeToWhatItPresented(t *testing.T) {
+	target := newTarget(t, false)
+	member, joining, swapped, listener, down := installedNode(t, target), installedNode(t, target), installedNode(t, target), installedNode(t, target), fake.NewNode(t)
+	down.Stop()
+
+	target.Insecure, target.ServerCertificate = false, member.Certificate()
+	member.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{ListenAddress: listener.Addr()}})
+
+	c := model.New()
+	c.Nodes["node-1"] = model.Node{Address: member.Addr()}
+	c.Nodes["node-2"] = model.Node{Address: joining.Addr(), Presented: joining.Certificate()}
+	c.Nodes["node-3"] = model.Node{Address: swapped.Addr(), Presented: joining.Certificate()}
+	c.Nodes["node-4"] = model.Node{Address: down.Addr(), Presented: listener.Certificate()}
+
+	routes := map[string]incusos.Route{}
+	for name, n := range observe(t, target, c).Nodes {
+		routes[name] = n.Route
+	}
+
+	want := map[string]incusos.Route{"node-1": incusos.RouteDirect, "node-2": incusos.RouteDirect, "node-3": "", "node-4": incusos.RouteFallback}
+	if !maps.Equal(routes, want) || len(swapped.Requests()) != 0 {
+		t.Fatalf("the nodes were read by the routes %v and node-3 saw %q, want %v and nothing sent to one that presents another certificate", routes, swapped.Requests(), want)
+	}
+
+	diagnosis := incusos.Module{}.Diagnose(t.Context(), target, c, "node-2")
+	if !strings.Contains(diagnosis.Lines[0], "by the direct route") {
+		t.Fatalf("Diagnose(node-2) = %q, want its answer by the direct route", diagnosis.Lines)
 	}
 }
 
