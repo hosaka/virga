@@ -441,10 +441,14 @@ func (l localOps) Locals() []op.Local {
 	return l.locals
 }
 
-// localBare is a module with local commands alone.
+// localBare is a module with local commands, which seeds its name as an application on each node.
 type localBare struct {
 	bare
 	locals []op.Local
+}
+
+func (l localBare) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Applications: []string{l.Name()}}
 }
 
 func (l localBare) Locals() []op.Local {
@@ -577,6 +581,10 @@ func TestLocalCommand(t *testing.T) {
 
 	if got.Topology.Nodes[0].Hardware.Install == nil || got.Store == nil {
 		t.Fatalf("ops echo was given %+v, want the topology with its hardware and a store", got)
+	}
+
+	if got.Seeds == nil || !slices.Equal(got.Seeds("node-1").Applications, []string{"tool"}) {
+		t.Fatal("ops echo wasn't given the seeds of the module tool")
 	}
 
 	exits := []struct {

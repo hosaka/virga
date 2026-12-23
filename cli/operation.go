@@ -184,7 +184,9 @@ func (a *app) localCommand(l op.Local) *cobra.Command {
 				}
 			}
 
-			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Out: a.stdout}, given)
+			seeds := func(node string) module.Seeds { return module.SeedsOf(a.modules, a.given, node) }
+
+			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Seeds: seeds, Out: a.stdout}, given)
 		}),
 	}
 
