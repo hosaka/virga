@@ -47,10 +47,11 @@ test *args: (onpath 'go') (onpath 'tofu')
 system *args: (onpath 'go')
     CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 150m -v "$@" ./test/system/...
 
+# Its timeout is over the 120 minutes virga test gives a scenario, so the driver outlives one that hangs.
 [arg('name', help='A directory under examples/, or all')]
 [doc('run an example on a virtual cluster (needs what `just system` needs, and tofu)')]
 example name: (onpath 'go') (onpath 'git') (onpath 'tofu')
-    VIRGA_EXAMPLE={{ name }} go test -tags example -count=1 -timeout 90m -v ./test/example/...
+    VIRGA_EXAMPLE={{ quote(name) }} go test -tags example -count=1 -timeout 150m -v ./test/example/...
 
 [private]
 @onpath tool:
