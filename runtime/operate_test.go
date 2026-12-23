@@ -554,6 +554,79 @@ func TestResumeADarkCluster(t *testing.T) {
 	}
 }
 
+func TestOperateHoldsANodeToWhatThePlanSaw(t *testing.T) {
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	remote, _, nodes := home(t)
+	joining, other := fake.NewNode(t), fake.NewNode(t)
+	certificate := joining.Certificate()
+
+	s := api.Server{}
+	s.Auth = "trusted"
+	joining.Handle("/1.0", s)
+
+	target := func() *module.Target {
+		target := remote()
+		target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-4", Address: joining.Addr()}}}
+
+		return target
+	}
+
+	var planned, held []string
+
+	// The step asks node-4 for its /1.0, held to what the newest model has.
+	ask := intent(func(p *plan.Plan, c *model.Cluster) {
+		planned = append(planned, c.Nodes["node-4"].Presented)
+
+		p.Wait(plan.Wait{Name: "observes again", Check: holds, Deadline: time.Minute})
+		p.Step(plan.Step{Name: "ask", Do: func(ctx context.Context, a *plan.Action) error {
+			held = append(held, a.Target.Earlier.Nodes["node-4"].Presented)
+
+			_, err := a.Target.To(a.Target.Earlier, "node-4").Incus(ctx, joining.URL())
+
+			return err
+		}})
+	})
+
+	swap := func(string) (bool, error) {
+		joining.Present(other)
+
+		return true, nil
+	}
+
+	state := t.TempDir()
+
+	_, r, err := operateIn(t, state, target(), newWorld(), runtime.Request{Intent: ask, Confirm: swap})
+	if err == nil {
+		t.Fatalf("Operate() with node-4 presenting another certificate once confirmed = nil, want an error")
+	}
+
+	seen := len(joining.Requests())
+
+	_, _, err = operateIn(t, state, target(), newWorld(), runtime.Request{Intent: ask, Yes: true, Resume: r.ID})
+	if err == nil || len(joining.Requests()) != seen {
+		t.Fatalf("the resume with node-4 presenting another certificate = %v and node-4 saw %q, want an error and no request", err, joining.Requests()[seen:])
+	}
+
+	want := []string{certificate, certificate}
+	if !slices.Equal(planned, want) || !slices.Equal(held, want) {
+		t.Fatalf("the plans had node-4 presenting %q and the steps held it to %q, want its first certificate each time", planned, held)
+	}
+
+	// Once node-4 is a member it is held to the cluster's certificate, by a resume too.
+	joining.Present(nodes[0])
+
+	members := []api.ClusterMember{{ServerName: "node-1", URL: nodes[0].URL(), Status: "Online"}, {ServerName: "node-4", URL: joining.URL(), Status: "Online"}}
+	for _, n := range nodes {
+		n.Handle("/1.0/cluster/members", members)
+	}
+
+	_, _, err = operateIn(t, state, target(), newWorld(), runtime.Request{Intent: ask, Yes: true, Resume: r.ID})
+	if err != nil || held[2] != "" {
+		t.Fatalf("the resume with node-4 a member = %v with node-4 held to %q, want nil and the cluster's certificate", err, held[2])
+	}
+}
+
 // unremoted is the target of the cluster home before the Incus client has a remote for it, at nodes and keeping in k.
 func unremoted(t *testing.T, k module.Keeper, nodes ...*fake.Node) *module.Target {
 	t.Helper()
