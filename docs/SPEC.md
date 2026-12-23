@@ -1430,12 +1430,12 @@ LINSTOR refuses a satellite whose version differs from its controller's, even by
 |---|---|
 | gates | `incus-linstor` is pinned on every member. `Synced`. |
 | before a member's check | Unpin `incus-linstor`, check that one application, pin it again. The pin goes back on whether the check worked or not. |
-| once before the first reboot | A gate that every member staged the same satellite version. Then the controller's upgrade to that version when it differs. |
+| once before the first reboot | A gate that every member staged the same satellite version. Then the controller's upgrade to that version when it differs, below. |
 | the order among members | Members with LINSTOR storage first, the controller's member last among them, then the diskless ones, which need their peers on the controller's version to attach again. |
 | before a member's reboot | A wait for `Synced`. Clear the exact size of every volume that drifted, so it keeps the size it grew to. A wait for `StagedMatchesController`. |
 | after a member's reboot | A wait for `SatelliteOnline`. A wait for `Synced`, whose remedy re-attaches the replicas that are behind, unused and have two up-to-date peers, after five minutes without change. |
 
-The controller's upgrade is an operation of its own, `virga linstor upgrade-controller <version>`. linstor decides the version, waits for `Synced` before and checks the controller's version after. Installing the package where the controller runs is your module's part, through a hook, because where the controller lives is yours to decide.
+The controller's upgrade is a step of the update and no operation of its own, so Virga has no command for it. Only the update needs it, and there the version is the one the members staged, which a version given by hand could miss. linstor waits for `Synced` before and checks the controller's version after. Installing the package where the controller runs is your module's part, through a hook, because where the controller lives is yours to decide. Where no module answers the hook, the update stops before the first reboot and names the controller's version and the staged one. It goes on when it is run again once the controller runs the staged version, which is how a cluster whose controller Virga can't reach is updated.
 
 #### Its part in powering off and on
 
@@ -2352,7 +2352,7 @@ linstor's seed is the first a module adds, and a real node gets it from an insta
 
 ### Phase 10: LINSTOR's update and power parts
 
-**Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and `virga linstor upgrade-controller`. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
+**Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and the controller's upgrade as a step of the update, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
 
 linstor's parts in the update meet two things the update does, section 6.2:
 
