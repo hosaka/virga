@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -302,6 +303,28 @@ func TestBootstrapFounder(t *testing.T) {
 	p = bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-9"})
 	requireFails(t, gateOf(t, p, "topology")(c), "node-9")
 	requireOnlyTopology(t, p)
+
+	for _, named := range []string{"", "node-2"} {
+		var told string
+
+		p := plan.New([]module.Module{founderHook{told: &told}})
+		cluster.Bootstrap.With(cluster.BootstrapArgs{Founder: named}).Plan(p, nodes(3))
+
+		want := cmp.Or(named, "node-1")
+		if told != want {
+			t.Fatalf("with --founder %q the hooks get the founder %q, want %s", named, told, want)
+		}
+	}
+}
+
+// founderHook takes the founder a bootstrap hands its hooks.
+type founderHook struct {
+	incusos.Module
+	told *string
+}
+
+func (h founderHook) ClusterFormed(_ *plan.Plan, _ *model.Cluster, a cluster.BootstrapArgs) {
+	*h.told = a.Founder
 }
 
 func TestBootstrapGates(t *testing.T) {

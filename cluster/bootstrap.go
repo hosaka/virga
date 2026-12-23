@@ -36,7 +36,7 @@ type BootstrapArgs struct {
 
 // Bootstrapper is a module that takes part in bootstrap.
 type Bootstrapper interface {
-	// ClusterFormed adds what the module does once the founder is a cluster, before any join.
+	// ClusterFormed adds what the module does once the founder, a.Founder whether --founder named it or not, is a cluster, before any join.
 	ClusterFormed(p *plan.Plan, c *model.Cluster, a BootstrapArgs)
 }
 
@@ -98,6 +98,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		p.Step(poolStep(c, founder, pool))
 	}
 
+	a.Founder = founder
 	for _, h := range plan.Hooks[Bootstrapper](p) {
 		h.ClusterFormed(p, c, a)
 	}
