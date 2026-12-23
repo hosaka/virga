@@ -58,6 +58,20 @@ Three the user confirmed from a production cluster, so Task 3 can expect them: a
 - **A node reinstalled under its old name is still registered in LINSTOR.** Registering is done when LINSTOR lists the node at the node's address, and a node listed at another address fails the step and names `virga cluster remove`. Test in Task 8.
 - **LINSTOR's REST API answers slowly or not at all** while the controller's member reboots. Every read has the module's 30 seconds and leaves the part unread with the reason, never an error of the observation. Test in Task 5.
 
+## What 9a left under this phase
+
+Section 14 "Phase 9b" lists what 9a's reviews put off, under "The second example meets what was written with one in mind". This stage's proof is `just example cluster-linstor`, with `just check`, `just test` and `just example all` passing. The table says which of those findings that proof depends on. The rest can move to a later phase's Delivers if the stage runs long, and Task 12 moves each one it leaves.
+
+| Finding, by its title in section 14 | The proof depends on it | Where |
+|---|---|---|
+| `just example` runs an example of any shape | yes: the driver's steps expect four layers with `platform` last, and cluster-linstor has no `platform` | Task 11 Step 3 |
+| The test that holds an example to what `virga init` writes takes a module with dependencies of its own | only if `virga/controller` imports a module Virga doesn't require, which adds `// indirect` lines to the example's `go.mod`. What else that test misses can move | Task 11 Step 2 |
+| `examples/cluster-linstor`'s README says how to use a copy | yes, it is part of the example | Task 11 Step 2 |
+| A layer that bootstraps and applies in one build waits until every member reaches the others | decided by Task 3: if an apply right after the joins meets `Target cluster member is unavailable`, yes, and the wait goes into the bootstrap's entries. If three runs don't meet it, it can move | Task 3, then Task 7 |
+| Two applies with the same targets fit in one plan | no: the bootstrap's two applies have different targets | can move |
+| A module declared in the adapter's `main` package can build a layer | no: the example's module is the package `virga/controller` | can move |
+| The small findings of phase 9a's reviews | no, none of them | can move |
+
 ---
 
 ### Task 1: Hold this plan against 9a as merged
@@ -65,6 +79,7 @@ Three the user confirmed from a production cluster, so Task 3 can expect them: a
 - [ ] **Step 1:** Read `seam`, `tofu` and `plan.Action` on `main`. Where a name or a signature this plan uses differs, `tofu.Entries`, `ApplyArgs.Targets`, `seam.User`, `seam.Facts`, `seam.Values`, `Action.Workspace`, change the plan, not the code, and say what changed in the first commit's message.
 - [ ] **Step 2:** Read section 14 "Phase 9a"'s Settles for what cluster-basic found about the network's name and the provider, and carry it into Task 11's HCL.
 - [ ] **Step 3:** Tell the user how long `just example cluster-basic` took and what that makes likely for `cluster-linstor`, before Task 2.
+- [ ] **Step 4:** Hold the table "What 9a left under this phase" against section 14 "Phase 9b" as merged. A finding that 9a's last reviews fixed is gone from both, and one they added gets a row.
 
 ### Task 2: A module's part in the seeds
 
@@ -177,6 +192,7 @@ modules:
   8. The same for node-2 up to its storage pool, then `virga cluster join node-2`, and which `member_config` keys Incus asks the node for.
   8a. Decision 7, on an environment restored to `installed` and bootstrapped with `--founder node-1` up to its one member, which a bootstrap killed after its founder's steps leaves: `incus network create uplink --type=physical parent=uplink --target node-1`, then the create without a target. Whether a cluster of one member makes it. If it does, join node-2 and note what the join asks for the network and how it fails without an answer. A join into a cluster that has such a network is then a finding for phase 12, whose rejoin meets cluster-basic's `uplink`, and goes into its Delivers in section 14.
   9. A container on `remote`, then through golinstor's types what the REST API says of its resource: each volume's disk state, the connections, the replication states, `in_use`, the volume definition's size, each volume's allocated and usable size, and the properties Incus set on the definition.
+  10. Right after item 8's join, and again after node-3's, ask each member for every other with `GET /1.0?target=<other>` and note whether any answers `Target cluster member is unavailable`, and for how long. Three joins without it and the wait of section 5.8 stays out of the bootstrap, as the table "What 9a left under this phase" says.
 - [ ] **Step 4:** Delete the environment. Where a finding contradicts a decision or a constant above, change this plan before the task that rests on it, and tell the user.
 
 ### Task 4: `op.Through` and `cluster.MemberConfigurer`
@@ -621,5 +637,5 @@ func TestAppRunsOnLINSTOR(t *testing.T) {
 
 - [ ] **Step 1:** Section 6.4: drop "Contract depth" for what this stage built, with the topology's section, the bootstrap's and the join's entries as built, and `ControllerHost`. Sections 5.4 and 6.2 for the seeds and `--remote`. Section 6.1 for `op.Through`. Section 6.3 for `MemberConfigurer`. Section 7.2 and 12 for decision 14. Section 8.1 for decision 8. Section 15.2 gains a row for each upstream fact Task 3 saw.
 - [ ] **Step 2:** Section 14 "Phase 9b": Proven by, with the commit, the release, the satellite's version, the times and Step 5's output. Settles: decision 14, decision 7's reason as Task 3 found it, decision 17's kind with the refusal's words, that `friendly_version` is the staged version, and what else Task 3 found that the sources didn't say.
-- [ ] **Step 3:** Each deferred finding goes under the phase that will fix it. Commit as `docs: Describe LINSTOR's bootstrap as built`.
+- [ ] **Step 3:** Each deferred finding goes under the phase that will fix it, and so does each finding of "What 9a left under this phase" that this stage didn't take. Commit as `docs: Describe LINSTOR's bootstrap as built`.
 - [ ] **Step 4:** Ask before pushing. Open the pull request with `fj`, titled "Bootstrap a cluster with LINSTOR storage, its controller brought by the repository's own tofu code".
