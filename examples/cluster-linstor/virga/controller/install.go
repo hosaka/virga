@@ -54,15 +54,15 @@ func install(ctx context.Context, a *plan.Action, c *model.Cluster, version stri
 	code, err := execute(ctx, a, c, []string{"sh", "-s", version}, strings.NewReader(installScript), stdout, stderr)
 
 	switch {
+	case err == nil && code == 0:
+		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fmt.Errorf("install.sh didn't end within %s. Its stderr ended with: %s", installDeadline, stderr.tail())
 	case err != nil:
 		return fmt.Errorf("install.sh in %s: %w", instance, err)
-	case code != 0:
+	default:
 		return fmt.Errorf("install.sh exited with %d. Its stderr ended with: %s", code, stderr.tail())
 	}
-
-	return nil
 }
 
 // inInstance runs command in the controller's instance through the cluster's API.
