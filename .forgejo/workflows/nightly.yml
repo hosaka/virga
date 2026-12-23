@@ -1,0 +1,32 @@
+name: Nightly
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # One group for both workflows, a run waits for another whichever started it
+  group: system-tests
+  cancel-in-progress: false
+
+jobs:
+  system:
+    name: System tests
+    runs-on: linux-amd64-incus
+    timeout-minutes: 170
+    steps:
+      - name: Checkout
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install tools
+        uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_TOKEN }}
+
+      - name: Run
+        uses: ./.forgejo/actions/system
+        with:
+          channel: daily
+          skip-passed: ${{ github.event_name == 'schedule' }}
+          secureboot: ${{ vars.VIRGA_SECUREBOOT }}
+          pool: ${{ vars.VIRGA_POOL }}
+          firmware-command: ${{ vars.VIRGA_FIRMWARE_COMMAND }}

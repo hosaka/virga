@@ -1,0 +1,91 @@
+name: System tests
+description: Run just system on a runner set up as docs/SPEC.md section 3.3 says
+inputs:
+  channel:
+    description: The channel whose newest release is tested when none is named
+    default: stable
+  release:
+    description: The release to test, empty for the channel's newest
+    default: ""
+  skip-passed:
+    description: End before the tests when the release has passed already
+    default: "false"
+  secureboot:
+    description: The host's VIRGA_SECUREBOOT
+    default: ""
+  pool:
+    description: The host's VIRGA_POOL
+    default: ""
+  firmware-command:
+    description: A command that prints the firmware's version
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Check the runner
+      shell: bash
+      run: go run ./test/ci check
+
+    - name: Delete what an earlier run left
+      shell: bash
+      env:
+        VIRGA_CI_CLEAN: "1"
+      run: go run ./test/ci clean
+
+    - name: Decide what the run takes
+      id: taken
+      shell: bash
+      env:
+        VIRGA_CHANNEL: ${{ inputs.channel }}
+        VIRGA_RELEASE: ${{ inputs.release }}
+        SKIP_PASSED: ${{ inputs.skip-passed }}
+      run: |
+        flag=""
+        if [ "$SKIP_PASSED" = "true" ]; then flag="--skip-passed"; fi
+        go run ./test/ci taken $flag | tee -a "$GITHUB_OUTPUT"
+
+    - name: System tests
+      if: steps.taken.outputs.skip != 'true'
+      shell: bash
+      env:
+        VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
+        VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
+        VIRGA_SECUREBOOT: ${{ inputs.secureboot }}
+        VIRGA_POOL: ${{ inputs.pool }}
+      run: |
+        set -o pipefail
+        mkdir -p artifact
+        just system 2>&1 | tee artifact/system.log
+
+    - name: Prune the store and record the pass
+      if: success() && steps.taken.outputs.skip != 'true'
+      shell: bash
+      env:
+        VIRGA_CI_PASSED: "1"
+        VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
+        VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
+      run: go run ./test/ci passed
+
+    - name: Keep the runs' logs
+      if: failure()
+      shell: bash
+      run: |
+        mkdir -p artifact
+        state="${TMPDIR:-/tmp}/virga-system/state"
+        if [ -d "$state" ]; then cp -R "$state" artifact/state; fi
+
+    - name: Summarize the failure
+      if: failure() && steps.taken.outputs.release != ''
+      shell: bash
+      env:
+        VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
+        VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
+        VIRGA_FIRMWARE_COMMAND: ${{ inputs.firmware-command }}
+      run: go run ./test/ci summary | tee artifact/summary.md
+
+    - name: Keep the failure's output
+      if: failure()
+      uses: https://code.forgejo.org/forgejo/upload-artifact@5d5d22a31266ced268874388b861e4b58bb5c2f3 # v4.3.1
+      with:
+        name: system-tests
+        path: artifact
