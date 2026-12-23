@@ -125,14 +125,19 @@ func TestListTakesAFileThatReplacedADirectory(t *testing.T) {
 
 func TestListSkipsFilesBehindALink(t *testing.T) {
 	repo := newCheckout(t)
-	write(t, repo, "dir/file", "a")
+	write(t, repo, "a/b.tf", "a")
 	commit(t, repo)
 	write(t, repo, ".gitignore", "ignored/\n")
-	write(t, repo, "ignored/file", "secret")
-	must(t, os.RemoveAll(filepath.Join(repo, "dir")))
-	must(t, os.Symlink("ignored", filepath.Join(repo, "dir")))
+	write(t, repo, "ignored/b.tf", "secret")
+	must(t, os.RemoveAll(filepath.Join(repo, "a")))
+	must(t, os.Symlink("ignored", filepath.Join(repo, "a")))
 
-	wantPaths(t, list(t, repo), ".gitignore", "dir")
+	// A stat through the link would fail on a directory nothing may search.
+	ignored := filepath.Join(repo, "ignored")
+	must(t, os.Chmod(ignored, 0))
+	t.Cleanup(func() { must(t, os.Chmod(ignored, 0o700)) }) //nolint:gosec // the owner needs it back to remove it
+
+	wantPaths(t, list(t, repo), ".gitignore", "a")
 }
 
 func TestListOfASubdirectory(t *testing.T) {
@@ -208,6 +213,13 @@ func TestListRefuses(t *testing.T) {
 		"link to outside":      {link("../outside"), "bad"},
 		"link to the parent":   {link(".."), "bad"},
 		"link that climbs out": {link("sub/../../outside"), "bad"},
+		"link that climbs after a name": {func(t *testing.T, repo string) {
+			t.Helper()
+			must(t, os.Symlink(".", filepath.Join(repo, "d")))
+			must(t, os.Symlink("d/../outside", filepath.Join(repo, "x")))
+		}, "x points to d/../outside"},
+		"link that climbs after several": {link("a/b/../../.."), "bad points to a/b/../../.."},
+		"link that climbs and stays":     {link("sub/../file"), "bad points to sub/../file"},
 		"fifo": {func(t *testing.T, repo string) {
 			t.Helper()
 			write(t, repo, "pipe", "a")
@@ -251,6 +263,20 @@ func TestListTakesALinkInside(t *testing.T) {
 	wantPaths(t, got, "app", "modules/app/main.tf")
 
 	if got[0].Mode != fs.ModeSymlink || got[0].Link != "modules/app" {
+		t.Fatalf("link = %+v", got[0])
+	}
+}
+
+func TestListTakesALinkThatClimbsFirst(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, "modules/app/main.tf", "a")
+	must(t, os.MkdirAll(filepath.Join(repo, "envs/prod"), 0o750))
+	must(t, os.Symlink("../../modules/app", filepath.Join(repo, "envs/prod/mod")))
+
+	got := list(t, repo)
+	wantPaths(t, got, "envs/prod/mod", "modules/app/main.tf")
+
+	if got[0].Link != "../../modules/app" {
 		t.Fatalf("link = %+v", got[0])
 	}
 }

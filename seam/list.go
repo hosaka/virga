@@ -182,8 +182,32 @@ func readLink(file, p string) (Entry, bool, error) {
 
 	joined := path.Join(path.Dir(p), filepath.ToSlash(target))
 	if filepath.IsAbs(target) || joined == ".." || strings.HasPrefix(joined, "../") {
-		return Entry{}, false, fmt.Errorf("the link %s is absolute or leaves the repository", p)
+		return Entry{}, false, fmt.Errorf("the link %s points to %s, which is absolute or leaves the repository", p, target)
+	}
+
+	if climbsAfterName(filepath.ToSlash(target)) {
+		return Entry{}, false, fmt.Errorf("the link %s points to %s, which has .. after a name and could leave the repository", p, target)
 	}
 
 	return Entry{Path: p, Mode: fs.ModeSymlink, Link: target}, true, nil
+}
+
+// climbsAfterName reports a .. that follows a name, which path.Join resolves wrongly when the name is a link.
+func climbsAfterName(target string) bool {
+	named := false
+
+	for element := range strings.SplitSeq(target, "/") {
+		switch element {
+		case "", ".":
+		case "..":
+			if named {
+				return true
+			}
+
+		default:
+			named = true
+		}
+	}
+
+	return false
 }
