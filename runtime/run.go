@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
@@ -77,6 +78,7 @@ type Run struct {
 	manifest  *seam.Manifest
 	facts     func() seam.Facts // the environment's as they are now, nil for a real cluster
 	placement []seam.Edit       // what each staging edits in the placement file
+	building  *layer.Manifest   // the layer that is being built, nil outside a build
 
 	mu  sync.Mutex
 	log *os.File

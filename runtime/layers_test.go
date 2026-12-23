@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -548,93 +551,121 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	}
 }
 
-func TestALayerWhoseRepositoryChangedWhileItWasBuiltIsNotTaken(t *testing.T) {
+func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 	const release = "202612151427"
 
 	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
-	w := newWorld()
-	f, s := former{worldModule{w: w}, oneStep("form", w.set("formed"), nil)}, newStager(w.set("applied"))
-	modules := []module.Module{f, s}
 
-	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
-	platform := layer.New("platform", clustered, s.apply.With(struct{}{}))
-
-	// files are the inputs of the files a, b and on with those hashes, "" for one the repository lacks.
-	files := func(hashes ...string) []layer.Input {
-		var inputs []layer.Input
-
-		for i, hash := range hashes {
-			if hash != "" {
-				inputs = append(inputs, layer.Input{Name: "file " + string(rune('a'+i)), Hash: hash})
-			}
-		}
-
-		return inputs
-	}
-
-	before := files("1", "1", "1", "1")
-
-	for _, tc := range []struct {
-		name    string
-		layer   string
-		after   []layer.Input // the files once the layer is built
-		refusal error         // why the repository can't be staged by then
-		asked   int           // how often the files are asked for, the key's time included
-		want    string        // the build's error, "" for a snapshot
+	for name, tc := range map[string]struct {
+		build func(t *testing.T, root string, stage func() error) error // the layer's one step
+		want  string                                                    // in the build's error, "" for a snapshot
 	}{
-		{name: "nothing changed", layer: "platform", after: before, asked: 2},
-		{name: "a file changed", layer: "platform", after: files("1", "2", "1", "1"), asked: 2, want: "file b changed while it was built, so no snapshot was taken"},
-		{
-			name: "every file changed", layer: "platform", after: files("2", "2", "", "2", "1"), asked: 2,
-			want: "file a changed, file b changed, file d changed and 2 more while it was built, so no snapshot was taken",
+		"another branch at the staging and the keyed one at the end": {
+			build: func(t *testing.T, root string, stage func() error) error {
+				t.Helper()
+				write(t, filepath.Join(root, "main.tf"), "another branch")
+
+				others := []string{"x.tf", "y.tf", "z.tf"}
+				for _, name := range others {
+					write(t, filepath.Join(root, name), "another branch's")
+				}
+
+				staged := stage()
+
+				write(t, filepath.Join(root, "main.tf"), infraFiles()["infra/main.tf"])
+
+				for _, name := range others {
+					staged = errors.Join(staged, os.Remove(filepath.Join(root, name)))
+				}
+
+				return staged
+			},
+			want: "step s: staging the workspace: file infra/main.tf changed, file infra/x.tf is new, file infra/y.tf is new and 1 more since the layer's key was taken, so nothing was applied from the copy",
 		},
-		{
-			name: "the repository no longer passes the check", layer: "platform", refusal: errors.New("git lists no file under infra"), asked: 2,
-			want: "the repository could no longer be staged once it was built, so no snapshot was taken: git lists no file under infra",
+		"an edit after the staging": {
+			build: func(t *testing.T, root string, stage func() error) error {
+				t.Helper()
+
+				err := stage()
+
+				write(t, filepath.Join(root, "main.tf"), "an edit")
+
+				return err
+			},
 		},
-		{name: "a layer without staged files", layer: "clustered", after: files("2"), asked: 1},
+		"an edit between two stagings": {
+			build: func(t *testing.T, root string, stage func() error) error {
+				t.Helper()
+
+				err := stage()
+				if err != nil {
+					return fmt.Errorf("the first staging: %w", err)
+				}
+
+				write(t, filepath.Join(root, "main.tf"), "an edit")
+
+				return stage()
+			},
+			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy",
+		},
 	} {
-		asked := 0
-		staged := func() ([]layer.Input, []string, error) {
-			asked++
-			if asked == 1 {
-				return before, nil, nil
+		t.Run(name, func(t *testing.T) {
+			dir := checkout(t, infraFiles())
+			root := filepath.Join(filepath.Dir(dir), "infra")
+
+			s := newStager(func(ctx context.Context, a *plan.Action) error {
+				return tc.build(t, root, func() error {
+					w, err := a.Workspace(ctx)
+					if err != nil {
+						return err
+					}
+
+					return w.Close()
+				})
+			})
+			modules := []module.Module{s}
+			platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
+			staged := runtime.Staged(infra(), dir)
+
+			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: staged}, modules, coder{})
+			if err != nil {
+				t.Fatalf("Wanted: %v", err)
 			}
 
-			return tc.after, nil, tc.refusal
-		}
+			h, connected := hostOf(t, top, release, wanted[:2])
 
-		wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: staged}, modules, coder{})
-		if err != nil {
-			t.Fatalf("%s: Wanted: %v", tc.name, err)
-		}
+			e, err := env.Open(connected, "lab")
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
 
-		h, connected := hostOf(t, top, release, wanted[:2])
+			// A build neither starts nor waits for a lost node.
+			err = e.SetLost([]string{"node-1"})
+			if err != nil {
+				t.Fatalf("SetLost: %v", err)
+			}
 
-		e, err := env.Open(connected, "lab")
-		if err != nil {
-			t.Fatalf("%s: Open: %v", tc.name, err)
-		}
+			target, _ := served(t)
+			r, _ := start(t, runtime.Options{Target: target, Modules: modules, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
 
-		// A build neither starts nor waits for a lost node.
-		err = e.SetLost([]string{"node-1"})
-		if err != nil {
-			t.Fatalf("%s: SetLost: %v", tc.name, err)
-		}
+			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{platform}, Topology: top, Staged: staged}, wanted[2])
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the build = %v, want %q", err, tc.want)
+			}
 
-		m := wanted[slices.IndexFunc(wanted, func(m layer.Manifest) bool { return m.Layer == tc.layer })]
-		r, _ := start(t, runtime.Options{Target: lab(), Modules: modules})
+			taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: "platform", Key: wanted[2].Key}))
+			if taken != (tc.want == "") {
+				t.Errorf("the build took the snapshot %t, want %t", taken, tc.want == "")
+			}
 
-		got := ""
+			write(t, filepath.Join(root, "main.tf"), "an edit after the build")
 
-		err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{clustered, platform}, Topology: top, Staged: staged}, m)
-		if err != nil {
-			got = err.Error()
-		}
+			w, err := r.Workspace(t.Context())
+			if err != nil {
+				t.Fatalf("a staging outside a build = %v, want it held to no key", err)
+			}
 
-		taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: m.Layer, Key: m.Key}))
-		if got != tc.want || taken != (tc.want == "") || asked != tc.asked {
-			t.Errorf("%s: the build = %q with a snapshot %t, the files asked for %d times, want %q, %t and %d", tc.name, got, taken, asked, tc.want, tc.want == "", tc.asked)
-		}
+			t.Cleanup(func() { _ = w.Close() })
+		})
 	}
 }
