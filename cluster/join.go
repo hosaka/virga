@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -88,6 +90,10 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 // joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers.
 func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string) {
+	if c.Nodes[a.Node].Presented != "" {
+		p.Note(presents(a.Node, c.Nodes[a.Node]))
+	}
+
 	p.Step(clearStep(a.Node, members))
 
 	for _, h := range plan.Hooks[Joiner](p) {
@@ -107,13 +113,23 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 }
 
+// presents says which certificate node presented when it was read unverified, n what the model has of it.
+func presents(node string, n model.Node) string {
+	fingerprint, err := incustls.CertFingerprintStr(n.Presented)
+	if err != nil {
+		fingerprint = fmt.Sprintf("that can't be read, %v", err)
+	}
+
+	return fmt.Sprintf("%s at %s presents the certificate %s, which nothing has verified", node, n.Address, fingerprint)
+}
+
 // clearStep deletes the server certificates named node that an earlier join left in the trust store, unless node is a member.
 func clearStep(node string, members []string) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("clear %s's certificate", node),
 		Say:  fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>", node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, members)
+			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}
@@ -190,7 +206,7 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 		Name: "join " + node,
 		Say:  fmt.Sprintf("ask the cluster for a join token for %s with POST /1.0/cluster/members, then join the node at %s with it, as member %s, with PUT /1.0/cluster", node, address, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, at, err := reach(ctx, a, members)
+			srv, at, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}
@@ -200,7 +216,7 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 				return answered(nil, err)
 			}
 
-			joining, _, err := reach(ctx, a, []string{address})
+			joining, _, err := reach(ctx, a.Target.To(cmp.Or(a.Target.Earlier, c), node), []string{address})
 			if err != nil {
 				return err
 			}
@@ -411,8 +427,8 @@ func (s scope) pools(c *model.Cluster, node string) []incusos.PoolSpec {
 	return s.settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
 }
 
-// reach connects to the own Incus of the first of addresses that answers, and is its address.
-func reach(ctx context.Context, a *plan.Action, addresses []string) (incus.InstanceServer, string, error) {
+// reach connects through t to the own Incus of the first of addresses that answers, and is its address.
+func reach(ctx context.Context, t *module.Target, addresses []string) (incus.InstanceServer, string, error) {
 	if len(addresses) == 0 {
 		return nil, "", errors.New("no member is online")
 	}
@@ -420,7 +436,7 @@ func reach(ctx context.Context, a *plan.Action, addresses []string) (incus.Insta
 	var errs []error
 
 	for _, address := range addresses {
-		srv, err := a.Target.Incus(ctx, "https://"+address)
+		srv, err := t.Incus(ctx, "https://"+address)
 		if err == nil {
 			return srv, address, nil
 		}

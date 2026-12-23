@@ -128,7 +128,7 @@ func formStep(c *model.Cluster, founder string) plan.Step {
 		Name: "form the cluster on " + founder,
 		Say:  fmt.Sprintf("set %s's cluster.https_address to %s with PUT /1.0, and enable clustering on it as member %s with PUT /1.0/cluster", founder, address, founder),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, []string{address})
+			srv, _, err := reach(ctx, a.Target, []string{address})
 			if err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
 		Name: "create pool " + pool.Name,
 		Say:  fmt.Sprintf("create the Incus pool %s, %s on %s's %s, with POST /1.0/storage-pools", pool.Name, pool.Driver, founder, source(pool.Name)),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, []string{address})
+			srv, _, err := reach(ctx, a.Target, []string{address})
 			if err != nil {
 				return err
 			}
@@ -292,7 +292,7 @@ func sameCertificate(path, remote, read, address string) error {
 
 // clusterCertificate is the PEM certificate of the cluster the node at address is a member of.
 func clusterCertificate(ctx context.Context, a *plan.Action, address string) (string, error) {
-	srv, _, err := reach(ctx, a, []string{address})
+	srv, _, err := reach(ctx, a.Target, []string{address})
 	if err != nil {
 		return "", err
 	}

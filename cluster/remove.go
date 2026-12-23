@@ -281,7 +281,7 @@ func removeStep(c *model.Cluster, member string) plan.Step {
 		Name: "remove " + member,
 		Say:  fmt.Sprintf("remove %s from the cluster by force, DELETE /1.0/cluster/members/%s?force=1", member, member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, members)
+			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}

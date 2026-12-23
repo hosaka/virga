@@ -1,14 +1,20 @@
 package cluster_test
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
@@ -16,6 +22,8 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // secret is the secret of the join token the fakes give.
@@ -291,6 +299,238 @@ func TestJoinSendsAModulesMemberConfig(t *testing.T) {
 
 	if !slices.Equal(put.MemberConfig, want) {
 		t.Fatalf("node-3's PUT /1.0/cluster has the member config\n%+v\nwant\n%+v", put.MemberConfig, want)
+	}
+}
+
+// presenting is c with node having presented certificate.
+func presenting(c *model.Cluster, node, certificate string) *model.Cluster {
+	n := c.Nodes[node]
+	n.Presented = certificate
+	c.Nodes[node] = n
+
+	return c
+}
+
+func TestJoinNotesTheFingerprint(t *testing.T) {
+	certificate := fake.NewNode(t).Certificate()
+
+	fingerprint, err := incustls.CertFingerprintStr(certificate)
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	c := presenting(formed(realNodes(3), "node-1", "node-2"), "node-3", certificate)
+	want := []string{"node-3 at node-3:8443 presents the certificate " + fingerprint + ", which nothing has verified"}
+
+	requireNames(t, "a join's notes", joinPlan(c, cluster.JoinArgs{Node: "node-3"}).Notes(), want)
+	requireNames(t, "the notes of a bootstrap that joins it", bootstrapPlan(c, cluster.BootstrapArgs{}).Notes(), want)
+	requireNames(t, "the notes of a virtual join", joinPlan(formed(nodes(3), "node-1", "node-2"), cluster.JoinArgs{Node: "node-3"}).Notes(), nil)
+}
+
+func TestJoinPinsWhatThePlanSaw(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		member, joining := fake.NewNode(t), fake.NewNode(t)
+
+		s := server("node-1", true)
+		s.Environment.Certificate = member.Certificate()
+		member.Handle("/1.0", s)
+		member.Operation("/1.0/cluster/members", token("node-3"))
+
+		joining.Handle("/1.0", server("ubuntu", false))
+		joining.Operation("/1.0/cluster", nil)
+		joining.Handle("/os/1.0", map[string]any{})
+		joining.HandleFunc("/os/1.0/system/storage/:create-volume", func(*http.Request) (int, any) { return http.StatusOK, nil })
+
+		c := presenting(at(at(formed(realNodes(3), "node-1"), "node-1", member), "node-3", joining), "node-3", joining.Certificate())
+		p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+
+		if swapped {
+			joining.Present(fake.NewNode(t))
+		}
+
+		target := envTarget(t, nil)
+		target.Virtual, target.Insecure, target.ServerCertificate = false, false, member.Certificate()
+
+		for _, name := range []string{"create volume data/incus on node-3", "join node-3"} {
+			a, _ := action(target)
+
+			err := stepOf(t, p, name).Do(t.Context(), a)
+			if swapped != (err != nil) {
+				t.Fatalf("%s with node-3 presenting another certificate than the plan's model has %t = %v", name, swapped, err)
+			}
+		}
+
+		if swapped && len(joining.Requests())+len(posts(member)) != 0 {
+			t.Fatalf("node-3 with another certificate saw %q and node-1 %q, want nothing sent and no token asked for", joining.Requests(), posts(member))
+		}
+	}
+}
+
+// answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on.
+func answerJoining(t *testing.T, joining *fake.Node, members ...*fake.Node) {
+	t.Helper()
+
+	var (
+		mu      sync.Mutex
+		joined  bool
+		volumes []osapi.SystemStoragePoolVolume
+		config  osapi.SystemStorageConfig
+	)
+
+	drive := incusos.DriveID(false, topology.Drive{ID: "ata-data"})
+
+	storage := func(r *http.Request) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if r.Method == http.MethodPut {
+			var put osapi.SystemStorage
+
+			err := json.NewDecoder(r.Body).Decode(&put)
+			if err != nil {
+				return http.StatusBadRequest, err
+			}
+
+			config = put.Config
+
+			return http.StatusOK, nil
+		}
+
+		s := osapi.SystemStorage{Config: osapi.SystemStorageConfig{Pools: slices.Clone(config.Pools)}, State: osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: drive}}}}
+		for i := range s.Config.Pools {
+			s.Config.Pools[i].Volumes, s.State.Drives[0].MemberPool = volumes, s.Config.Pools[i].Name
+		}
+
+		return http.StatusOK, s
+	}
+
+	joining.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "system_is_ready": true}})
+	joining.Handle("/os/1.0/system/update", osapi.SystemUpdate{})
+	joining.Handle("/os/1.0/system/provider", osapi.SystemProvider{})
+	joining.Handle("/os/1.0/applications", []string{})
+	joining.Handle("/os/1.0/system/security", osapi.SystemSecurity{})
+	joining.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{})
+	joining.HandleFunc("/os/1.0/system/storage", storage)
+	joining.HandleFunc("/os/1.0/system/storage/:create-volume", func(*http.Request) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		volumes = append(volumes, osapi.SystemStoragePoolVolume{Name: incusos.IncusVolume})
+
+		return http.StatusOK, nil
+	})
+
+	joining.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return http.StatusOK, server("node-3", joined)
+	})
+	joining.Operation("/1.0/cluster", nil)
+	joining.HandleFunc("/1.0/operations/cluster/wait", func(*http.Request) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		joined = true
+
+		joining.Present(members[0])
+
+		return http.StatusOK, api.Operation{ID: "cluster", Status: api.Success.String(), StatusCode: api.Success}
+	})
+
+	for i, n := range members {
+		s := server(fmt.Sprintf("node-%d", i+1), true)
+		s.Environment.Certificate, s.Environment.CertificateFingerprint = n.Certificate(), "f1"
+
+		n.Handle("/1.0", s)
+		n.Handle("/1.0/certificates", []api.Certificate{})
+		n.Handle("/1.0/instances", []api.Instance{})
+		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})
+
+		// A POST asks for a join token.
+		n.HandleFunc("/1.0/cluster/members", func(r *http.Request) (int, any) {
+			if r.Method == http.MethodPost {
+				return http.StatusAccepted, api.Operation{ID: "token", Class: api.OperationClassToken, StatusCode: api.Running, Metadata: token("node-3")}
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			listed := []api.ClusterMember{}
+			for j, m := range members {
+				listed = append(listed, member(fmt.Sprintf("node-%d", j+1), m, "Online", "Fully operational"))
+			}
+
+			if joined {
+				listed = append(listed, member("node-3", joining, "Online", "Fully operational"))
+			}
+
+			return http.StatusOK, listed
+		})
+	}
+}
+
+func TestJoinOfARealNode(t *testing.T) {
+	members, joining := fake.NewCluster(t, 2), fake.NewNode(t)
+	answerJoining(t, joining, members...)
+
+	fingerprint, err := incustls.CertFingerprintStr(joining.Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	top := realNodes(3).Topology
+	for i, n := range append(slices.Clone(members), joining) {
+		top.Nodes[i].Address = n.Addr()
+	}
+
+	cert, key := fake.ClientCertificate(t)
+	state := t.TempDir()
+
+	join := func(confirm func(printed string)) string {
+		target := &module.Target{Name: "home", Topology: top, ClientCertificate: cert, ClientKey: key, ServerCertificate: members[0].Certificate(), Keeper: runtime.FileKeeper(state)}
+		for _, n := range members {
+			target.Entries = append(target.Entries, n.URL())
+		}
+
+		var out bytes.Buffer
+
+		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), Confirm: func(string) (bool, error) {
+			confirm(out.String())
+
+			return true, nil
+		}})
+		if err != nil {
+			t.Fatalf("Operate: %v, having printed\n%s", err, out.String())
+		}
+
+		err = r.Close()
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		return out.String()
+	}
+
+	note := fmt.Sprintf("note node-3 at %s presents the certificate %s, which nothing has verified\n", joining.Addr(), fingerprint)
+
+	printed := join(func(printed string) {
+		if !strings.Contains(printed, note) || len(joining.Bodies("/1.0/cluster")) != 0 {
+			t.Errorf("before the confirmation the run printed\n%s\nwant %q and node-3 not changed", printed, note)
+		}
+	})
+	if !strings.Contains(printed, "step join node-3: done\n") || len(joining.Bodies("/1.0/cluster")) != 1 {
+		t.Fatalf("the join printed\n%s\nwant node-3 joined", printed)
+	}
+
+	again := join(func(string) {})
+	if strings.Contains(again, "nothing has verified") || !strings.Contains(again, "step join node-3: done already\n") {
+		t.Fatalf("a second join printed\n%s\nwant node-3 a member like the others, and nothing noted of it", again)
 	}
 }
 

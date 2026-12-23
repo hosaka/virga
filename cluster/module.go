@@ -71,7 +71,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	for name, node := range c.Nodes {
 		wg.Go(func() {
-			n := observeNode(ctx, t, node.Address)
+			n := observeNode(ctx, t.To(c, name), node.Address)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -176,7 +176,7 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	srv, err := t.Incus(ctx, "https://"+c.Nodes[node].Address)
+	srv, err := t.To(c, node).Incus(ctx, "https://"+c.Nodes[node].Address)
 	if err != nil {
 		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + reason(ctx, "the read", err)}}
 	}
