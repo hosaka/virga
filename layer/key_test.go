@@ -125,7 +125,7 @@ func TestWantedChain(t *testing.T) {
 		inputs                []string
 	}{
 		{"empty", "", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
-		{"installed", "empty", "202612010000", []string{"the release", "package hosaka.cc/virga/install"}},
+		{"installed", "empty", "202612010000", []string{"the release", "the modules' applications", "package hosaka.cc/virga/install"}},
 		{"clustered", "installed", "202612010000", []string{
 			"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m",
 		}},
@@ -160,7 +160,7 @@ func TestWantedAsksForItsCodeOnce(t *testing.T) {
 
 	want := [][]string{
 		{"the topology", "the host settings", "package hosaka.cc/virga/env"},
-		{"the release", "package hosaka.cc/virga/install"},
+		{"the release", "the modules' applications", "package hosaka.cc/virga/install"},
 		{"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m"},
 	}
 
@@ -240,6 +240,27 @@ func TestKeyChangesWithEachInput(t *testing.T) {
 				t.Errorf("%s: key %d %s to %s, want changed %t", tc.name, i, before[i], after[i], tc.changed[i])
 			}
 		}
+	}
+}
+
+// seeder is a mod that seeds incus-linstor on every node.
+type seeder struct{ mod }
+
+func (seeder) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Applications: []string{"incus-linstor"}}
+}
+
+func TestInstalledIsKeyedByTheModulesApplications(t *testing.T) {
+	without := wanted(t, layer.Installed, data(), []module.Module{mod{name: "m"}}, fakeCoder{})
+	with := wanted(t, layer.Installed, data(), []module.Module{seeder{mod{name: "m"}}}, fakeCoder{})
+
+	if with[0].Key != without[0].Key {
+		t.Errorf("empty's key is %s with a module that seeds an application and %s without, want the same", with[0].Key, without[0].Key)
+	}
+
+	changed := layer.Diff(without[1], with[1])
+	if with[1].Key == without[1].Key || !slices.Equal(changed, []string{"the modules' applications changed"}) {
+		t.Errorf("installed's key is %s with a module that seeds an application and %s without, what changed %q, want another key for the applications alone", with[1].Key, without[1].Key, changed)
 	}
 }
 

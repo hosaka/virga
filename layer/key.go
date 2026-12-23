@@ -181,7 +181,17 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 
 		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/env"}, nil
 	case Installed:
-		return []Input{hashed("the release", []byte(d.Release))}, []string{"hosaka.cc/virga/install"}, nil
+		seeded := map[string][]string{}
+		for _, n := range d.Topology.Nodes {
+			seeded[n.Name] = module.SeedsOf(modules, d.Topology, n.Name).Applications
+		}
+
+		applications, err := json.Marshal(seeded)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the modules' applications: %w", err)
+		}
+
+		return []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", applications)}, []string{"hosaka.cc/virga/install"}, nil
 	}
 
 	var inputs []Input
