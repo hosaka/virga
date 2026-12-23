@@ -27,7 +27,7 @@ func TestExamplesKeepWhatInitWrites(t *testing.T) {
 	}
 }
 
-// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod with a replace line of its own, every line of init's main.go but those an example changes, and for cluster-basic init's topology.yaml.
+// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line and the running toolchain's go line, every line of init's main.go but those an example changes, and for cluster-basic init's topology.yaml.
 func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	t.Helper()
 
@@ -42,7 +42,7 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 
 	written := filepath.Join(in, "virga")
 
-	want, got := linesBut(t, filepath.Join(written, "go.mod"), "replace "), linesBut(t, filepath.Join(dir, "go.mod"), "replace ")
+	want, got := linesBut(t, filepath.Join(written, "go.mod"), "go ", "replace "), linesBut(t, filepath.Join(dir, "go.mod"), "go ", "replace ")
 	if !slices.Equal(got, want) {
 		t.Errorf("go.mod has the lines\n%s\nwant init's\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
