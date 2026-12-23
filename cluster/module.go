@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -178,12 +177,12 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 
 	srv, err := t.To(c, node).Incus(ctx, "https://"+c.Nodes[node].Address)
 	if err != nil {
-		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + reason(ctx, "the read", err)}}
+		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + module.WhyUnread(ctx, "the read", err)}}
 	}
 
 	server, _, err := srv.GetServer()
 	if err != nil {
-		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + reason(ctx, "the read", err)}}
+		return module.Diagnosis{Lines: []string{"its Incus doesn't answer: " + module.WhyUnread(ctx, "the read", err)}}
 	}
 
 	if !server.Environment.ServerClustered {
@@ -209,7 +208,7 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 func membership(ctx context.Context, srv incus.InstanceServer, node string) []string {
 	members, err := srv.GetClusterMembers()
 	if err != nil {
-		return []string{"its member list: " + reason(ctx, "the read", err)}
+		return []string{"its member list: " + module.WhyUnread(ctx, "the read", err)}
 	}
 
 	slices.SortFunc(members, func(a, b api.ClusterMember) int { return strings.Compare(a.ServerName, b.ServerName) })
@@ -234,7 +233,7 @@ func membership(ctx context.Context, srv incus.InstanceServer, node string) []st
 func poolStatuses(ctx context.Context, srv incus.InstanceServer, node string) []string {
 	names, err := srv.GetStoragePoolNames()
 	if err != nil {
-		return []string{"its pools: " + reason(ctx, "the read", err)}
+		return []string{"its pools: " + module.WhyUnread(ctx, "the read", err)}
 	}
 
 	var lines []string
@@ -276,14 +275,14 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	if err != nil {
 		name, _ := module.Unresolved(err)
 
-		return Node{Unread: reason(ctx, "the read", err), Unresolved: name}
+		return Node{Unread: module.WhyUnread(ctx, "the read", err), Unresolved: name}
 	}
 
 	_ = conn.Close()
 
 	srv, err := t.Incus(ctx, "https://"+address)
 	if err != nil {
-		return Node{Answers: true, Unread: reason(ctx, "the read", err)}
+		return Node{Answers: true, Unread: module.WhyUnread(ctx, "the read", err)}
 	}
 
 	return Node{Answers: true, Clustered: srv.IsClustered()}
@@ -296,7 +295,7 @@ func observePools(ctx context.Context, t *module.Target, c *model.Cluster) (pool
 
 	srv, drivers, err := readDrivers(ctx, t, c)
 	if err != nil {
-		return map[string]map[string]Pool{}, map[string]Driver{}, reason(ctx, "the pools' read", err)
+		return map[string]map[string]Pool{}, map[string]Driver{}, module.WhyUnread(ctx, "the pools' read", err)
 	}
 
 	return readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members))), drivers, ""
@@ -330,7 +329,7 @@ func observeLists(ctx context.Context, t *module.Target, c *model.Cluster, drive
 	l, err := readLists(ctx, t, c, drivers)
 	if err != nil {
 		l = emptyLists()
-		l.Unread = reason(ctx, "the lists' read", err)
+		l.Unread = module.WhyUnread(ctx, "the lists' read", err)
 	}
 
 	return l
@@ -366,7 +365,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 	if len(custom) > 0 {
 		volumeProjects, err = readVolumeProjects(srv)
 		if err != nil {
-			unread = append(unread, reason(ctx, "the lists' read", err))
+			unread = append(unread, module.WhyUnread(ctx, "the lists' read", err))
 		}
 	}
 
@@ -438,7 +437,7 @@ func readVolumes(ctx context.Context, srv incus.InstanceServer, drivers map[stri
 	for _, pool := range slices.Sorted(maps.Keys(drivers)) {
 		listed, err := srv.GetStoragePoolVolumesAllProjects(pool)
 		if err != nil {
-			unread = append(unread, fmt.Sprintf("pool %s: %s", pool, reason(ctx, "the lists' read", err)))
+			unread = append(unread, fmt.Sprintf("pool %s: %s", pool, module.WhyUnread(ctx, "the lists' read", err)))
 
 			continue
 		}
@@ -534,19 +533,8 @@ func readPools(ctx context.Context, srv incus.InstanceServer, names, members []s
 func readPool(ctx context.Context, srv incus.InstanceServer, name string) Pool {
 	pool, _, err := srv.GetStoragePool(name)
 	if err != nil {
-		return Pool{Unread: reason(ctx, "the pool's read", err)}
+		return Pool{Unread: module.WhyUnread(ctx, "the pool's read", err)}
 	}
 
 	return Pool{Status: pool.Status}
-}
-
-// reason is why a read failed, on one line, naming the read and its deadline when ctx's passed.
-func reason(ctx context.Context, read string, err error) string {
-	text := strings.ReplaceAll(err.Error(), "\n", ", ")
-
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Sprintf("%s took over %s: %s", read, module.RequestTimeout, text)
-	}
-
-	return text
 }
