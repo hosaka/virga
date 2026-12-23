@@ -44,6 +44,7 @@ const (
 // shape is what the steps expect of one example.
 type shape struct {
 	layers  []string // the lowest first
+	test    string   // the name of its scenario
 	applied string   // in tofu's state as the last layer's manifest keeps it
 	module  string   // a file of the example's own module, "" for none
 	hashed  string   // what an edit of it changes in the last layer
@@ -54,10 +55,12 @@ type shape struct {
 var shapes = map[string]shape{
 	"cluster-basic": {
 		layers:  []string{"empty", "installed", "clustered", "platform"},
+		test:    "TestPlacementMovesTheApp",
 		applied: writtenToken,
 	},
 	"cluster-linstor": {
 		layers:  []string{"empty", "installed", "clustered"},
+		test:    "TestAppRunsOnLINSTOR",
 		applied: "storage.linstor.controller_connection",
 		module:  "virga/controller/module.go",
 		hashed:  "package cluster-linstor/virga/controller changed",
@@ -267,8 +270,8 @@ func (e *exampleTest) marker(t *testing.T) {
 
 func (e *exampleTest) scenario(t *testing.T) {
 	code, stdout, _ := e.virga(t, "test")
-	if code != 0 || !strings.Contains(stdout, "--- PASS: ") {
-		t.Fatalf("virga test = %d, want 0 with a scenario passed", code)
+	if code != 0 || !strings.Contains(stdout, e.passed()) {
+		t.Fatalf("virga test = %d, want 0 with %q printed", code, e.passed())
 	}
 }
 
@@ -312,7 +315,7 @@ func (e *exampleTest) nowhere(t *testing.T) {
 		{"the listed file's name", listedName, manifest},
 		{"tofu's record of its backend", `"backend"`, run + "/workspace/scratch/data/*"},
 		{"tofu's summary", "Apply complete!", run + "/log"},
-		{"the scenario's result", "--- PASS: ", "virga's output"},
+		{"the scenario's result", e.passed(), "virga's output"},
 	} {
 		if !slices.ContainsFunc(left, func(p place) bool { return p.named(known.in) && p.has(known.text) }) {
 			t.Errorf("the search doesn't find %s in %s, so what it doesn't find proves nothing", known.what, known.in)
@@ -428,6 +431,9 @@ func (e *exampleTest) project(t *testing.T) (map[string]string, bool) {
 
 	return nil, false
 }
+
+// passed is what go test prints of the example's scenario when it passes.
+func (e *exampleTest) passed() string { return "--- PASS: " + e.test + " (" }
 
 // last is the example's last layer.
 func (e *exampleTest) last() string { return e.layers[len(e.layers)-1] }
