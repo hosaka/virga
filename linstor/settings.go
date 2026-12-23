@@ -13,6 +13,9 @@ import (
 // defaultPlaceCount is how many replicas a volume has when the section doesn't say.
 const defaultPlaceCount = 2
 
+// osPool is the IncusOS pool on a member's drives for LINSTOR.
+const osPool = "linstor"
+
 // Settings is the linstor section of a topology.
 type Settings struct {
 	Pool       string   `json:"pool" yaml:"pool"`                                   // the Incus pool
@@ -46,15 +49,18 @@ func SettingsOf(t *topology.Topology) (*Settings, error) {
 	return &s, nil
 }
 
-// check refuses a pool or a drive the cluster module's pools have, and storage Virga can't create on every node of t that isn't diskless.
+// check refuses a pool name or a drive the cluster module's pools have taken, and storage Virga can't create on every node of t that isn't diskless.
 func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) error {
 	if s.Pool == "" {
 		return errors.New("the pool has no name")
 	}
 
 	for _, p := range local {
-		if p.Name == s.Pool {
+		switch p.Name {
+		case s.Pool:
 			return fmt.Errorf("pool %s is in the section of module cluster too", s.Pool)
+		case osPool:
+			return fmt.Errorf("pool %s of module cluster and LINSTOR's storage would both be the IncusOS pool %s on a member", p.Name, osPool)
 		}
 
 		for _, d := range s.Drives {
@@ -81,11 +87,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		}
 	}
 
-	if len(s.Drives) > 1 && s.Layout == "" {
-		return fmt.Errorf("pool %s has %d drives and no layout, which more than one drive needs, such as zfs-raid1", s.Pool, len(s.Drives))
-	}
-
-	return nil
+	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
 }
 
 // checkNode refuses a node with LINSTOR storage that lacks a drive for it.

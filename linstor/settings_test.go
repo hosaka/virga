@@ -10,8 +10,8 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// withSection is a topology of three nodes, of which node-3 has no drive spare, with section, YAML, as its linstor section, "" for none.
-func withSection(t *testing.T, section string) *topology.Topology {
+// withSection is a topology of three nodes, of which node-3 has no drive spare, with the cluster module's pool local on drive data and section, YAML, as its linstor section, "" for none.
+func withSection(t *testing.T, local, section string) *topology.Topology {
 	t.Helper()
 
 	text := `
@@ -24,7 +24,7 @@ nodes:
   - name: node-3
     drives: [{name: data}, {name: linstor}]
 modules:
-  cluster: {pools: [{name: data, driver: zfs, drives: [data]}]}
+  cluster: {pools: [{name: ` + local + `, driver: zfs, drives: [data]}]}
 `
 	if section != "" {
 		text += "  linstor: " + section + "\n"
@@ -39,34 +39,37 @@ modules:
 }
 
 func TestSettingsOf(t *testing.T) {
-	s, err := linstor.SettingsOf(withSection(t, "{pool: remote, drives: [linstor]}"))
+	s, err := linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor]}"))
 
 	want := &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, PlaceCount: 2}
 	if err != nil || !reflect.DeepEqual(s, want) {
 		t.Fatalf("SettingsOf() = %+v, %v, want %+v", s, err, want)
 	}
 
-	s, err = linstor.SettingsOf(withSection(t, ""))
+	s, err = linstor.SettingsOf(withSection(t, "data", ""))
 	if err != nil || s != nil {
 		t.Fatalf("SettingsOf() of a topology without the section = %+v, %v, want nil", s, err)
 	}
 
 	for _, tc := range []struct {
+		local   string // the cluster module's pool
 		section string
 		want    []string // what the error contains, nil for none
 	}{
-		{"{drives: [linstor]}", []string{"module linstor", "no name"}},
-		{"{pool: data, drives: [linstor]}", []string{"pool data", "cluster"}},
-		{"{pool: remote, diskless: [node-1, node-3]}", []string{"no drives", "node-2"}},
-		{"{pool: remote, diskless: [node-1, node-2, node-3]}", nil},
-		{"{pool: remote, drives: [spare]}", []string{"drive spare", "node-3"}},
-		{"{pool: remote, drives: [spare], diskless: [node-3]}", nil},
-		{"{pool: remote, drives: [data]}", []string{"drive data", "pool data"}},
-		{"{pool: remote, drives: [linstor, spare], diskless: [node-3]}", []string{"layout"}},
-		{"{pool: remote, drives: [linstor, spare], diskless: [node-3], layout: zfs-raid1}", nil},
-		{"{pool: remote, drives: [linstor], diskless: [node-4]}", []string{"diskless", "node-4"}},
+		{"data", "{drives: [linstor]}", []string{"module linstor", "no name"}},
+		{"data", "{pool: data, drives: [linstor]}", []string{"pool data", "cluster"}},
+		{"data", "{pool: remote, diskless: [node-1, node-3]}", []string{"no drives", "node-2"}},
+		{"data", "{pool: remote, diskless: [node-1, node-2, node-3]}", nil},
+		{"data", "{pool: remote, drives: [spare]}", []string{"drive spare", "node-3"}},
+		{"data", "{pool: remote, drives: [spare], diskless: [node-3]}", nil},
+		{"data", "{pool: remote, drives: [data]}", []string{"drive data", "pool data"}},
+		{"data", "{pool: remote, drives: [linstor, spare], diskless: [node-3]}", []string{"layout"}},
+		{"data", "{pool: remote, drives: [linstor, spare], diskless: [node-3], layout: zfs-raid1}", nil},
+		{"data", "{pool: remote, drives: [linstor, spare], diskless: [node-3], layout: mirror}", []string{"mirror", "zfs-raid1"}},
+		{"data", "{pool: remote, drives: [linstor], diskless: [node-4]}", []string{"diskless", "node-4"}},
+		{"linstor", "{pool: remote, drives: [linstor]}", []string{"IncusOS pool linstor"}},
 	} {
-		_, err := linstor.SettingsOf(withSection(t, tc.section))
+		_, err := linstor.SettingsOf(withSection(t, tc.local, tc.section))
 
 		if tc.want == nil {
 			if err != nil {
@@ -86,7 +89,7 @@ func TestSettingsOf(t *testing.T) {
 
 func TestSeeds(t *testing.T) {
 	for section, want := range map[string][]string{"{pool: remote, drives: [linstor], diskless: [node-3]}": {"incus-linstor"}, "": nil} {
-		top := withSection(t, section)
+		top := withSection(t, "data", section)
 
 		for _, n := range top.Nodes {
 			got := linstor.Module{}.Seeds(top, n.Name).Applications
