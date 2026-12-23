@@ -56,8 +56,12 @@ type exampleTest struct {
 	printed         bytes.Buffer // by every virga command
 }
 
-// trace is what would show that a file was read, each string by what to call it, since the marker itself is never printed. The name isn't one, since a copy has a secrets file of its own.
-type trace map[string]string
+// trace is what would show that a file was read. Its name isn't in it, since a staged copy has a secrets file of its own.
+type trace struct {
+	marker string // never printed
+	sum    string // the content's SHA-256
+	inKey  string // the hash a layer's key would have
+}
 
 // place is something a run leaves behind, a file, a key of the environment's project or the launcher's output.
 type place struct {
@@ -196,6 +200,11 @@ func (e *exampleTest) noCheckout(t *testing.T) {
 		args = append(args, "--pool", s.Pool)
 	}
 
+	release := os.Getenv("VIRGA_RELEASE")
+	if release != "" {
+		args = append(args, "--release", release)
+	}
+
 	code, _, stderr := e.virga(t, args...)
 	if code != 2 || !strings.Contains(stderr, "isn't in a git checkout") || !strings.Contains(stderr, "git init") {
 		t.Fatalf("env create outside a checkout = %d, %q, want 2 naming git init", code, stderr)
@@ -229,7 +238,7 @@ func (e *exampleTest) nowhere(t *testing.T) {
 	left := e.left(t)
 	staged := "/workspace/copy/"
 
-	at := slices.IndexFunc(left, func(p place) bool { return strings.HasSuffix(p.name, staged+listedName) && p.has(e.listed["marker"]) })
+	at := slices.IndexFunc(left, func(p place) bool { return strings.HasSuffix(p.name, staged+listedName) && p.has(e.listed.marker) })
 	if at < 0 {
 		t.Fatal("the search doesn't find the listed file's marker in a staged copy, so what it doesn't find proves nothing")
 	}
@@ -239,21 +248,26 @@ func (e *exampleTest) nowhere(t *testing.T) {
 	for _, known := range []struct{ what, text, in string }{
 		{"the written token", writtenToken, run + staged + ignoredName},
 		{"the written token", writtenToken, "user.virga.kept.tofu"},
-		{"the written token", writtenToken, "user.virga.manifest.platform."},
-		{"the listed file's hash", e.listed["hash in a key"], "user.virga.manifest.platform."},
-		{"the listed file's name", listedName, "user.virga.manifest.platform."},
+		{"the written token", writtenToken, "user.virga.manifest.platform.*"},
+		{"the listed file's hash", e.listed.inKey, "user.virga.manifest.platform.*"},
+		{"the listed file's name", listedName, "user.virga.manifest.platform.*"},
+		{"tofu's record of its backend", `"backend"`, run + "/workspace/scratch/data/*"},
 		{"tofu's summary", "Apply complete!", run + "/log"},
 		{"the scenario's result", "--- PASS: ", "virga's output"},
 	} {
-		if !slices.ContainsFunc(left, func(p place) bool { return strings.Contains(p.name, known.in) && p.has(known.text) }) {
+		if !slices.ContainsFunc(left, func(p place) bool { return p.named(known.in) && p.has(known.text) }) {
 			t.Errorf("the search doesn't find %s in %s, so what it doesn't find proves nothing", known.what, known.in)
 		}
 	}
 
 	for _, p := range left {
-		for what, text := range e.ignored {
-			if p.has(text) {
-				t.Errorf("the ignored file's %s is in %s", what, p.name)
+		for _, secret := range []struct{ what, text string }{
+			{"marker", e.ignored.marker},
+			{"SHA-256", e.ignored.sum},
+			{"hash in a key", e.ignored.inKey},
+		} {
+			if p.has(secret.text) {
+				t.Errorf("the ignored file's %s is in %s", secret.what, p.name)
 			}
 		}
 	}
@@ -387,7 +401,7 @@ func (e *exampleTest) write(t *testing.T, name, format string) trace {
 
 	sum := sha256.Sum256(content)
 
-	return trace{"marker": marker, "SHA-256": hex.EncodeToString(sum[:]), "hash in a key": inKey}
+	return trace{marker: marker, sum: hex.EncodeToString(sum[:]), inKey: inKey}
 }
 
 // left is every file under the state directory, every key of the environment's project that is Virga's and what the launcher printed.
@@ -424,6 +438,13 @@ func (e *exampleTest) left(t *testing.T) []place {
 	}
 
 	return places
+}
+
+// named reports whether the place's whole name matches pattern, where a * stands for anything but a slash.
+func (p place) named(pattern string) bool {
+	matched, err := filepath.Match(pattern, p.name)
+
+	return err == nil && matched
 }
 
 // has reports text in the place's content or in its name, as a file's path.
