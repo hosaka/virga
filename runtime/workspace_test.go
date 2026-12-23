@@ -392,17 +392,37 @@ func TestAnOperationOfASeamUserChecksTheRepositoryFirst(t *testing.T) {
 			o.StateDir, records = state, 1
 		}
 
-		r, _ = start(t, o)
+		r, out := start(t, o)
 
 		err := r.Operate(t.Context(), q)
 		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "infra/prod.auto.tfvars holds values") || ran != 1 {
 			t.Errorf("%s: Operate() = %v with %d steps run, want it refused for the forgotten file and the first run's step alone", name, err, ran)
 		}
 
+		if strings.Contains(err.Error()+out.String(), "gate ") {
+			t.Errorf("%s: Operate() = %v with the output %q, want no gate named, since the plan has none for it", name, err, out)
+		}
+
 		list, err := r.Records().List()
 		if err != nil || len(list) != records || records == 1 && len(list[0].Runs) != 1 {
 			t.Errorf("%s: the records are %+v, %v, want nothing written", name, list, err)
 		}
+	}
+
+	// A failed gate refuses before the check.
+	gated := op.New(op.Spec[struct{}]{
+		Name: "op",
+		Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+			p.Gate("never", func(*model.Cluster) error { return errors.New("not here") })
+		},
+		TakesPart: func(m module.Module) bool { return m.Name() == s.Name() },
+	}).With(struct{}{})
+
+	r, _ = start(t, options(infra()))
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: gated})
+	if !errors.Is(err, runtime.ErrRefused) || !strings.HasSuffix(err.Error(), "gate never: not here") {
+		t.Errorf("Operate() with a gate that fails = %v, want the gate's refusal alone", err)
 	}
 
 	t.Setenv("PATH", "")

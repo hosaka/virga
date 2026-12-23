@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -88,17 +87,18 @@ func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error
 	}
 }
 
-// gateRepository adds the check of the repository to p's gates when a module that works on the staged copy owns d or takes part in it.
-func (r *Run) gateRepository(ctx context.Context, p *plan.Plan, d op.Definition) {
+// checkRepository refuses d when a module that works on the staged copy owns it or takes part in it and the repository can't be staged.
+func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
 	if r.manifest == nil || !slices.ContainsFunc(r.modules, func(m module.Module) bool { return stagesFor(m, d) }) {
-		return
+		return nil
 	}
 
-	p.Gate("repository", func(*model.Cluster) error {
-		_, _, err := Repository(ctx, r.manifest, r.commandDir)
+	_, _, err := Repository(ctx, r.manifest, r.commandDir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
+	}
 
-		return err
-	})
+	return nil
 }
 
 // stagesFor reports whether m works on the staged copy and owns d or takes part in it.
