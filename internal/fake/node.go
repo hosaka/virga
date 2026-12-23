@@ -24,10 +24,11 @@ import (
 
 // Node is a fake node's Incus API on 127.0.0.1.
 type Node struct {
-	server      *httptest.Server
-	certificate string
+	server *httptest.Server
 
 	mu       sync.Mutex
+	cert     string          // PEM of what pair presents
+	pair     tls.Certificate // what a connection from now on is presented
 	routes   map[string]func(r *http.Request) (int, any)
 	requests []string
 	bodies   map[string][]string // by path
@@ -58,15 +59,35 @@ func NewCluster(t testing.TB, n int) []*Node {
 }
 
 func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
-	n := &Node{certificate: cert, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}}
+	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
-	n.server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAnyClientCert}
+	n.server.TLS = &tls.Config{GetConfigForClient: n.presenting}
 	n.server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	n.server.StartTLS()
 	t.Cleanup(n.server.Close)
 
 	return n
+}
+
+// presenting is the TLS configuration of a new connection, with the certificate the node presents now.
+func (n *Node) presenting(*tls.ClientHelloInfo) (*tls.Config, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return &tls.Config{Certificates: []tls.Certificate{n.pair}, ClientAuth: tls.RequireAnyClientCert}, nil
+}
+
+// Present makes the node present other's certificate to every connection from now on, as a node that joins other's cluster does.
+func (n *Node) Present(other *Node) {
+	other.mu.Lock()
+	cert, pair := other.cert, other.pair
+	other.mu.Unlock()
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.cert, n.pair = cert, pair
 }
 
 // serverCertificate is a server certificate as PEM and as the pair a TLS server presents.
@@ -96,9 +117,12 @@ func (n *Node) URL() string {
 	return n.server.URL
 }
 
-// Certificate is the node's server certificate, PEM.
+// Certificate is the server certificate the node presents, PEM.
 func (n *Node) Certificate() string {
-	return n.certificate
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.cert
 }
 
 // Handle makes GET path answer 200 with metadata, and every other method on it 405.
