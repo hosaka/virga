@@ -33,10 +33,11 @@ import (
 	"hosaka.cc/virga/seam"
 )
 
-// ignoredName is a file every example's .gitignore ignores, and listedName one that none does.
+// ignoredName is the secrets file, which every example's .gitignore ignores and its manifest writes with writtenToken. listedName is a file git lists.
 const (
-	ignoredName = "local.private.auto.tfvars"
-	listedName  = "listed-by-git.txt"
+	ignoredName  = "secrets.auto.tfvars"
+	writtenToken = "made-up-for-the-test"
+	listedName   = "listed-by-git.txt"
 )
 
 // packed is the start of whatever is gzip then base64, and the rest of it.
@@ -55,7 +56,7 @@ type exampleTest struct {
 	printed         bytes.Buffer // by every virga command
 }
 
-// trace is what would show that a file was read, each string by what to call it, since the marker itself is never printed.
+// trace is what would show that a file was read, each string by what to call it, since the marker itself is never printed. The name isn't one, since a copy has a secrets file of its own.
 type trace map[string]string
 
 // place is something a run leaves behind, a file, a key of the environment's project or the launcher's output.
@@ -206,7 +207,7 @@ func (e *exampleTest) noCheckout(t *testing.T) {
 	}
 }
 
-// marker makes the copy a git checkout and puts two files in it, one git ignores and one it lists, each with a marker.
+// marker makes the copy a git checkout and puts two files in it, a real secrets file, which git ignores, and one it lists, each with a marker.
 func (e *exampleTest) marker(t *testing.T) {
 	command(t, e.repo, "git", "init", "--quiet")
 
@@ -226,14 +227,22 @@ func (e *exampleTest) scenario(t *testing.T) {
 // nowhere looks for the ignored file in everything the scenario left, once the same search has found the listed one.
 func (e *exampleTest) nowhere(t *testing.T) {
 	left := e.left(t)
+	staged := "/workspace/copy/"
+
+	at := slices.IndexFunc(left, func(p place) bool { return strings.HasSuffix(p.name, staged+listedName) && p.has(e.listed["marker"]) })
+	if at < 0 {
+		t.Fatal("the search doesn't find the listed file's marker in a staged copy, so what it doesn't find proves nothing")
+	}
+
+	run := strings.TrimSuffix(left[at].name, staged+listedName)
 
 	for _, known := range []struct{ what, text, in string }{
-		{"the listed file's marker", e.listed["marker"], "/workspace/copy/" + listedName},
+		{"the written token", writtenToken, run + staged + ignoredName},
+		{"the written token", writtenToken, "user.virga.kept.tofu"},
+		{"the written token", writtenToken, "user.virga.manifest.platform."},
 		{"the listed file's hash", e.listed["hash in a key"], "user.virga.manifest.platform."},
 		{"the listed file's name", listedName, "user.virga.manifest.platform."},
-		{"tofu's summary", "Apply complete!", "/log"},
-		{"the unpacked state", `"terraform_version"`, "user.virga.kept.tofu"},
-		{"the unpacked state", `"terraform_version"`, "user.virga.manifest.platform."},
+		{"tofu's summary", "Apply complete!", run + "/log"},
 		{"the scenario's result", "--- PASS: ", "virga's output"},
 	} {
 		if !slices.ContainsFunc(left, func(p place) bool { return strings.Contains(p.name, known.in) && p.has(known.text) }) {
@@ -378,7 +387,7 @@ func (e *exampleTest) write(t *testing.T, name, format string) trace {
 
 	sum := sha256.Sum256(content)
 
-	return trace{"marker": marker, "name": name, "SHA-256": hex.EncodeToString(sum[:]), "hash in a key": inKey}
+	return trace{"marker": marker, "SHA-256": hex.EncodeToString(sum[:]), "hash in a key": inKey}
 }
 
 // left is every file under the state directory, every key of the environment's project that is Virga's and what the launcher printed.
