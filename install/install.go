@@ -95,7 +95,7 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 		return err
 	}
 
-	mirror, err := release.StartMirror(ctx, o.Store, e.Release, e.Gateway().String())
+	mirror, err := release.StartMirror(ctx, o.Store, e.Release, "", e.Gateway().String())
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,7 @@ func waitAgent(ctx context.Context, m machine) error {
 		return m.AgentReady()
 	})
 	if errors.Is(err, errDeadline) {
-		return fmt.Errorf("%s: the agent didn't come up within %s. The console's last lines:\n%s", m.Name(), agentDeadline, lastLines(console, 40))
+		return fmt.Errorf("%s: the agent didn't come up within %s. The console's last lines:\n%s", m.Name(), agentDeadline, lastLines(strings.Join(substrate.ReadableLines(console), "\n"), 40))
 	}
 
 	return err

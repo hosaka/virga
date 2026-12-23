@@ -99,6 +99,11 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		e.Name = s.Topology.Name
 	}
 
+	err = CheckName(e.Name)
+	if err != nil {
+		return nil, err
+	}
+
 	err = CheckFree(h, e.Name)
 	if err != nil {
 		return nil, err

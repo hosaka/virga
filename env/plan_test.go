@@ -98,3 +98,21 @@ func TestTooManyNodes(t *testing.T) {
 		t.Fatalf("CheckTopology with 118 nodes: %v", err)
 	}
 }
+
+func TestCheckNameRefusesLocal(t *testing.T) {
+	err := env.CheckName("local")
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("CheckName(local) = %v, want an error naming local", err)
+	}
+
+	err = env.CheckName("lab")
+	if err != nil {
+		t.Fatalf("CheckName(lab): %v", err)
+	}
+
+	// The name is refused before the host is reached, so the test needs none.
+	_, err = env.Create(nil, env.Spec{Name: "local", Topology: topology.Reference(), Release: "test"})
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("Create of an environment named local = %v, want an error naming local", err)
+	}
+}

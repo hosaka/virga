@@ -366,8 +366,15 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	c := model.New()
 	c.Nodes["node-1"] = model.Node{Address: "10.171.4.11:8443"}
 
+	// A line the tail drops, the lines it keeps, then screens with nothing to read.
+	console := "scrolled off\r\n" + strings.Repeat("early line\r\n", 39) +
+		"\x1b[1m\x1b[37m\x1b[40mIncusOS is starting...\r\n" +
+		strings.Repeat("\x1b[2J\x1b[001;001H   \r\n", 40)
+
+	readable := append(slices.Repeat([]string{"early line"}, 39), "IncusOS is starting...")
+
 	diagnose := func(answered, ready bool) (*machine, string) {
-		m := &machine{ready: ready, console: "boot line\nlast line\n"}
+		m := &machine{ready: ready, console: console}
 
 		r, out := start(t, runtime.Options{
 			Modules: []module.Module{testModule{diagnosis: module.Diagnosis{Lines: []string{"doesn't answer"}, Answered: answered}}},
@@ -380,8 +387,12 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	}
 
 	m, out := diagnose(false, false)
-	if !strings.Contains(out, "console:") || !strings.Contains(out, "last line") || len(m.commands) != 0 {
-		t.Fatalf("with the agent down the diagnosis is\n%s\nand ran %v, want the console and no command", out, m.commands)
+
+	_, printed, _ := strings.Cut(out, "  console:\n")
+
+	want := "    " + strings.Join(readable, "\n    ") + "\n"
+	if printed != want || len(m.commands) != 0 {
+		t.Fatalf("with the agent down the diagnosis is\n%q\nand ran %v, want the console's last readable lines\n%q\nand no command", out, m.commands, want)
 	}
 
 	m, out = diagnose(false, true)

@@ -110,7 +110,14 @@ Exit codes:
 				return usage{errors.New("env create builds installed or a layer above it, since the machines of empty have no system to start")}
 			}
 
-			w := runtime.Want{Name: argOr(args, a.topology.Name), Settings: settings, Layer: top, New: true, Command: cmd.CommandPath()}
+			name := argOr(args, a.topology.Name)
+
+			err := env.CheckName(name)
+			if err != nil {
+				return usage{err}
+			}
+
+			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath()}
 
 			return a.envCreate(cmd.Context(), w, version)
 		}),

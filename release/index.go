@@ -111,17 +111,30 @@ func decodeIndex(content io.Reader, sjson []byte) (*Index, error) {
 	return idx, nil
 }
 
-// Stable lists the versions on the stable channel, in index order, newest first.
-func (i *Index) Stable() []string {
+// On lists the versions on channel, in index order, newest first.
+func (i *Index) On(channel string) []string {
 	var versions []string
 
 	for _, u := range i.Updates {
-		if slices.Contains(u.Channels, StableChannel) {
+		if slices.Contains(u.Channels, channel) {
 			versions = append(versions, u.Version)
 		}
 	}
 
 	return versions
+}
+
+// Channels is every channel a release of the index is on, sorted.
+func (i *Index) Channels() []string {
+	var channels []string
+
+	for _, u := range i.Updates {
+		channels = append(channels, u.Channels...)
+	}
+
+	slices.Sort(channels)
+
+	return slices.Compact(channels)
 }
 
 // Newest is the first version in index order that carries channel, the newest on it.

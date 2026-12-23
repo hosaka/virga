@@ -95,6 +95,14 @@ func (u *fakeUpstream) cutShort(path string, cut bool) {
 	u.cut[path] = cut
 }
 
+// signed is the index.sjson the upstream serves now.
+func (u *fakeUpstream) signed() []byte {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	return u.index
+}
+
 func (u *fakeUpstream) requests(path string) int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -191,6 +199,100 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveTakesTheChannelsNewest(t *testing.T) {
+	s := newStore(t, upstream(t, secondIndex(), nil))
+
+	for channel, want := range map[string]string{"daily": "400", "": "250"} {
+		s.Channel = channel
+
+		got, err := s.Resolve(t.Context(), "")
+		if err != nil || got != want {
+			t.Fatalf("Resolve(\"\") on channel %q = %q, %v, want %q", channel, got, err, want)
+		}
+	}
+}
+
+func TestResolveOfAChannelUpstreamLacks(t *testing.T) {
+	s := newStore(t, upstream(t, secondIndex(), nil))
+	s.Channel = "dayli"
+
+	_, err := s.Resolve(t.Context(), "")
+	if err == nil || !strings.Contains(err.Error(), "dayli") || !strings.Contains(err.Error(), "daily, stable") {
+		t.Fatalf("Resolve(\"\") on channel dayli = %v, want an error naming dayli and the channels daily, stable", err)
+	}
+}
+
+func TestStableBefore(t *testing.T) {
+	s := newStore(t, upstream(t, images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("500", []string{"stable"}),
+		update("400", []string{"daily"}),
+		update("200", []string{"stable"}),
+		update("100", []string{"stable"}),
+	}}, nil))
+
+	for _, c := range []struct {
+		version string
+		skip    []string
+		want    string
+	}{
+		{version: "400", want: "200"},
+		{version: "400", skip: []string{"200"}, want: "100"},
+		{version: "100", want: ""},
+	} {
+		got, err := s.StableBefore(t.Context(), c.version, c.skip)
+		if err != nil || got != c.want {
+			t.Fatalf("StableBefore(%s, %v) = %q, %v, want %q", c.version, c.skip, got, err, c.want)
+		}
+	}
+}
+
+// prunedStable is a store holding 200, stable in its stored index, against an upstream that lists 400 and 300 alone.
+func prunedStable(t *testing.T) *release.Store {
+	t.Helper()
+
+	s, _, _ := ensuredTwice(t, "200", firstIndex(), images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("400", []string{"daily"}),
+		update("300", []string{"daily"}),
+	}})
+
+	return s
+}
+
+func TestStableBeforeTakesAStoredRelease(t *testing.T) {
+	s := prunedStable(t)
+
+	got, err := s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) = %q, %v, want 200, which the store alone holds", got, err)
+	}
+
+	s.Upstream += "/missing"
+
+	got, err = s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) with no upstream to read = %q, %v, want 200", got, err)
+	}
+
+	got, err = s.StableBefore(t.Context(), "200", nil)
+	if err == nil || got != "" || !strings.Contains(err.Error(), "upstream's index failed") {
+		t.Fatalf("StableBefore(200) with no upstream to read = %q, %v, want upstream's failure, the store has none older", got, err)
+	}
+}
+
+func TestStableBeforePassesOverADirectoryWithNoIndex(t *testing.T) {
+	s := prunedStable(t)
+
+	err := os.Mkdir(filepath.Join(s.Dir, "250"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.StableBefore(t.Context(), "300", nil)
+	if err != nil || got != "200" {
+		t.Fatalf("StableBefore(300) = %q, %v, want 200", got, err)
+	}
+}
+
 func TestEnsureKeepsAPrunedRelease(t *testing.T) {
 	u := upstream(t, threeReleases(), incusFiles())
 	s := newStore(t, u)
@@ -223,6 +325,143 @@ func TestEnsureKeepsAPrunedRelease(t *testing.T) {
 	_, err = s.Ensure(ctx, "050")
 	if err == nil {
 		t.Fatalf("Ensure(050) succeeded, the release is neither upstream nor stored")
+	}
+}
+
+// ensuredTwice is a store that fetched version while upstream served before and again while it served after, with the bytes of each.
+func ensuredTwice(t *testing.T, version string, before, after images.Index) (s *release.Store, first, second []byte) {
+	t.Helper()
+
+	u := upstream(t, before, nil)
+	s = newStore(t, u)
+	first = u.signed()
+
+	_, err := s.Ensure(t.Context(), version)
+	if err != nil {
+		t.Fatalf("Ensure(%s): %v", version, err)
+	}
+
+	u.set(t, after, nil)
+	second = u.signed()
+
+	idx, err := s.Ensure(t.Context(), version)
+	if err != nil {
+		t.Fatalf("Ensure(%s) against the later index: %v", version, err)
+	}
+
+	_, ok := idx.Update(version)
+	if !ok {
+		t.Fatalf("Ensure(%s) against the later index gave one that doesn't list it", version)
+	}
+
+	return s, first, second
+}
+
+func TestEnsureKeepsTheIndexAReleaseWasNewestIn(t *testing.T) {
+	s, first, second := ensuredTwice(t, "200", firstIndex(), secondIndex())
+
+	idx, err := s.Index("200")
+	if err != nil || !bytes.Equal(idx.Signed, second) {
+		t.Fatalf("Index(200) = %v, want the index upstream served last", err)
+	}
+
+	newest, err := s.Newest("200", "stable")
+	if err != nil || !bytes.Equal(newest.Signed, first) {
+		t.Fatalf("Newest(200, stable) = %v, want the index in which 200 was the newest stable", err)
+	}
+}
+
+func TestNewestOfAReleaseUpstreamPruned(t *testing.T) {
+	s, first, _ := ensuredTwice(t, "300", firstIndex(), thirdIndex())
+
+	newest, err := s.Newest("300", "daily")
+	if err != nil || !bytes.Equal(newest.Signed, first) {
+		t.Fatalf("Newest(300, daily) = %v, want the index in which 300 was the newest daily", err)
+	}
+
+	channel, err := s.OfferChannel("300")
+	if err != nil || channel != "daily" {
+		t.Fatalf("OfferChannel(300) = %q, %v, want daily", channel, err)
+	}
+}
+
+// storeIndexAlone gives the store a release that holds index.sjson and no newest index.
+func storeIndexAlone(t *testing.T, s *release.Store, version string, signed []byte) {
+	t.Helper()
+
+	err := os.Mkdir(filepath.Join(s.Dir, version), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(filepath.Join(s.Dir, version, "index.sjson"), signed, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewestFallsBackToTheStoredIndex(t *testing.T) {
+	s := &release.Store{Dir: t.TempDir()}
+	first := fake.SignedIndex(t, firstIndex())
+
+	for _, version := range []string{"200", "100"} {
+		storeIndexAlone(t, s, version, first)
+	}
+
+	newest, err := s.Newest("200", "stable")
+	if err != nil || !bytes.Equal(newest.Signed, first) {
+		t.Fatalf("Newest(200, stable) = %v, want the stored index, in which 200 is the newest stable", err)
+	}
+
+	want := "release 100 was never the newest on stable in an index the store at " + s.Dir + " holds"
+
+	_, err = s.Newest("100", "stable")
+	if err == nil || err.Error() != want {
+		t.Fatalf("Newest(100, stable) = %v, want %q", err, want)
+	}
+}
+
+func TestEnsureSavesTheNewestIndexAStoreHeldAsItsOnlyOne(t *testing.T) {
+	u := upstream(t, secondIndex(), nil)
+	s := newStore(t, u)
+	first := fake.SignedIndex(t, firstIndex())
+
+	storeIndexAlone(t, s, "200", first)
+
+	_, err := s.Ensure(t.Context(), "200")
+	if err != nil {
+		t.Fatalf("Ensure(200): %v", err)
+	}
+
+	idx, err := s.Index("200")
+	if err != nil || !bytes.Equal(idx.Signed, u.signed()) {
+		t.Fatalf("Index(200) = %v, want the index upstream serves", err)
+	}
+
+	newest, err := s.Newest("200", "stable")
+	if err != nil || !bytes.Equal(newest.Signed, first) {
+		t.Fatalf("Newest(200, stable) = %v, want the index the store held, in which 200 is the newest stable", err)
+	}
+}
+
+func TestOfferChannelPrefersStable(t *testing.T) {
+	s := newStore(t, upstream(t, firstIndex(), nil))
+
+	for _, version := range []string{"200", "100"} {
+		_, err := s.Ensure(t.Context(), version)
+		if err != nil {
+			t.Fatalf("Ensure(%s): %v", version, err)
+		}
+	}
+
+	channel, err := s.OfferChannel("200")
+	if err != nil || channel != "stable" {
+		t.Fatalf("OfferChannel(200) = %q, %v, want stable", channel, err)
+	}
+
+	_, err = s.OfferChannel("100")
+	if err == nil || !strings.Contains(err.Error(), "stable") {
+		t.Fatalf("OfferChannel(100) = %v, want an error that names stable", err)
 	}
 }
 
@@ -404,10 +643,17 @@ func TestRaw(t *testing.T) {
 }
 
 func TestFileStaysInTheStore(t *testing.T) {
+	// Names that leave the release's directory, or are an index the store keeps in it.
+	refused := []string{"../../escape", "newest-stable.sjson", "./index.sjson"}
 	idx := threeReleases()
-	idx.Updates[1].Files = append(idx.Updates[1].Files, app("../../escape"))
+	files := map[string][]byte{}
 
-	u := upstream(t, idx, map[string][]byte{"200/../../escape": []byte("outside")})
+	for _, name := range refused {
+		idx.Updates[1].Files = append(idx.Updates[1].Files, app(name))
+		files["200/"+name] = []byte("not the release's")
+	}
+
+	u := upstream(t, idx, files)
 	s := newStore(t, u)
 	ctx := context.Background()
 
@@ -416,9 +662,11 @@ func TestFileStaysInTheStore(t *testing.T) {
 		t.Fatalf("Ensure: %v", err)
 	}
 
-	_, err = s.File(ctx, "200", "../../escape")
-	if err == nil {
-		t.Fatalf("File accepted a name that leaves the store")
+	for _, name := range refused {
+		_, err = s.File(ctx, "200", name)
+		if err == nil {
+			t.Fatalf("File accepted the name %s", name)
+		}
 	}
 
 	_, err = s.Ensure(ctx, "../200")

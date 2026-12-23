@@ -39,8 +39,8 @@ type layersTest struct {
 	name     string
 	setup    virga.Setup
 	source   string            // the copy of the repository the keys are hashed from
-	previous string            // the release create pins, the second newest stable that boots here or the only one
-	newest   string            // the release rebuild moves to, "" when one stable release boots here
+	previous string            // the release create pins, the stable one before the release under test
+	newer    string            // the release rebuild moves to, the one under test
 	env      *env.Env          // as create left it
 	keys     map[string]string // each layer's key after create
 	probe    *probe.Probe      // the probe create starts on node-2, the cluster's only app until restore
@@ -54,7 +54,7 @@ func TestLayers(t *testing.T) {
 
 	c := &layersTest{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}
 	c.source = copySource(t)
-	c.previous, c.newest = stableReleases(t)
+	c.previous, c.newer = takenPair(t)
 
 	steps := []struct {
 		name string
@@ -380,13 +380,9 @@ func (c *layersTest) unknown(t *testing.T) {
 }
 
 func (c *layersTest) release(t *testing.T) {
-	if c.newest == "" {
-		t.Skipf("upstream lists one stable release, %s, so there is no other to rebuild on", c.previous)
-	}
-
-	code, stdout, stderr := c.virga(t, "env", "rebuild", "clustered", "--release", c.newest)
+	code, stdout, stderr := c.virga(t, "env", "rebuild", "clustered", "--release", c.newer)
 	if code != 0 || !strings.Contains(stdout, "layer installed: building") || !strings.Contains(stdout, "layer clustered: building") || strings.Contains(stdout, "creating it again") {
-		t.Fatalf("env rebuild clustered --release %s = %d, %q, want 0 building installed and clustered without creating the environment again", c.newest, code, stderr)
+		t.Fatalf("env rebuild clustered --release %s = %d, %q, want 0 building installed and clustered without creating the environment again", c.newer, code, stderr)
 	}
 
 	id := open(t, c.name).ID
@@ -395,8 +391,8 @@ func (c *layersTest) release(t *testing.T) {
 	}
 
 	doc := c.show(t)
-	if doc.Release != c.newest {
-		t.Fatalf("env show has release %s, want %s", doc.Release, c.newest)
+	if doc.Release != c.newer {
+		t.Fatalf("env show has release %s, want %s", doc.Release, c.newer)
 	}
 
 	c.requireCode(t, 0, "env", "start")
@@ -408,8 +404,8 @@ func (c *layersTest) release(t *testing.T) {
 
 	for _, n := range c.setup.Topology.Nodes {
 		release := tableCell(stdout, n.Name, "RELEASE")
-		if release != c.newest {
-			t.Fatalf("%s runs %s, want %s", n.Name, release, c.newest)
+		if release != c.newer {
+			t.Fatalf("%s runs %s, want %s", n.Name, release, c.newer)
 		}
 	}
 
@@ -772,22 +768,6 @@ func startProbe(t *testing.T, name, node string) *probe.Probe {
 	t.Logf("SETTLED: the probe's image is %d bytes and took %s to upload", upload.size, upload.took)
 
 	return p
-}
-
-// stableReleases are the second newest and the newest stable release that boot here, or the newest and "" when only one does.
-func stableReleases(t *testing.T) (string, string) {
-	t.Helper()
-
-	stable := bootingStable(t)
-
-	switch len(stable) {
-	case 0:
-		t.Fatal("upstream lists no stable release that boots here")
-	case 1:
-		return stable[0], ""
-	}
-
-	return stable[1], stable[0]
 }
 
 // databaseLeader is the member with the role database-leader, as the plain client srv reads it.

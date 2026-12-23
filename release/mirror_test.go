@@ -24,7 +24,7 @@ func mirrored(t *testing.T) (*fakeUpstream, *release.Store, *httptest.Server) {
 		t.Fatalf("Ensure: %v", err)
 	}
 
-	m := httptest.NewServer(s.Handler("200"))
+	m := httptest.NewServer(s.Handler("200", ""))
 	t.Cleanup(m.Close)
 
 	return u, s, m
@@ -62,6 +62,20 @@ func TestMirrorServesTheSignedIndexUnchanged(t *testing.T) {
 	}
 }
 
+func TestMirrorServesTheIndexOfItsChannel(t *testing.T) {
+	s, first, second := ensuredTwice(t, "200", firstIndex(), secondIndex())
+
+	for channel, want := range map[string][]byte{"stable": first, "": second} {
+		m := httptest.NewServer(s.Handler("200", channel))
+		t.Cleanup(m.Close)
+
+		code, body := get(t, m.URL+"/os/index.sjson")
+		if code != http.StatusOK || !bytes.Equal(body, want) {
+			t.Fatalf("GET /os/index.sjson on channel %q = %d, %d bytes, want the %d of its index", channel, code, len(body), len(want))
+		}
+	}
+}
+
 func TestMirrorFetchesThrough(t *testing.T) {
 	u, _, m := mirrored(t)
 
@@ -91,7 +105,7 @@ func TestMirrorRefusesUnlistedPaths(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.URL.Path = "/os/200/../../etc/passwd"
 	rec := httptest.NewRecorder()
-	s.Handler("200").ServeHTTP(rec, req)
+	s.Handler("200", "").ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "root:") {
 		t.Fatalf("GET %s = %d", req.URL.Path, rec.Code)
@@ -126,13 +140,13 @@ func TestStartMirror(t *testing.T) {
 		t.Fatalf("Ensure: %v", err)
 	}
 
-	m, err := release.StartMirror(context.Background(), s, "200", "127.0.0.1")
+	m, err := release.StartMirror(context.Background(), s, "200", "", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("StartMirror: %v", err)
 	}
 
-	if !strings.HasPrefix(m.URL(), "http://127.0.0.1:") || !strings.HasSuffix(m.URL(), "/os") {
-		t.Fatalf("URL() = %s", m.URL())
+	if !strings.HasPrefix(m.URL(), "http://127.0.0.1:") || !strings.HasSuffix(m.URL(), "/os") || m.Channel() != "" {
+		t.Fatalf("URL() = %s, Channel() = %q, want no channel", m.URL(), m.Channel())
 	}
 
 	code, _ := get(t, m.URL()+"/index.sjson")
@@ -154,7 +168,7 @@ func TestStartMirror(t *testing.T) {
 func TestStartMirrorNeedsTheStoredRelease(t *testing.T) {
 	s := newStore(t, upstream(t, threeReleases(), incusFiles()))
 
-	_, err := release.StartMirror(context.Background(), s, "200", "127.0.0.1")
+	_, err := release.StartMirror(context.Background(), s, "200", "", "127.0.0.1")
 	if err == nil {
 		t.Fatalf("StartMirror succeeded without a stored index")
 	}

@@ -13,13 +13,14 @@ const mirrorPrefix = "/os/"
 
 // Mirror serves one release of a store over plain HTTP.
 type Mirror struct {
-	server *http.Server
-	url    string
-	stop   func() bool
+	server  *http.Server
+	url     string
+	channel string
+	stop    func() bool
 }
 
-// Handler serves /os/index.sjson, the stored index of version, and the files that index lists for version.
-func (s *Store) Handler(version string) http.Handler {
+// Handler serves /os/index.sjson and the files that index lists for version. The index is the one in which version is the newest on channel, the stored index of version when channel is empty.
+func (s *Store) Handler(version, channel string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -35,7 +36,7 @@ func (s *Store) Handler(version string) http.Handler {
 			return
 		}
 
-		idx, err := s.Index(version)
+		idx, err := s.mirrored(version, channel)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 
@@ -86,9 +87,18 @@ func (s *Store) Handler(version string) http.Handler {
 	})
 }
 
-// StartMirror serves a stored release on host, on a free port, until Close or until ctx ends.
-func StartMirror(ctx context.Context, s *Store, version, host string) (*Mirror, error) {
-	_, err := s.Index(version)
+// mirrored is the index a mirror of version on channel serves.
+func (s *Store) mirrored(version, channel string) (*Index, error) {
+	if channel == "" {
+		return s.Index(version)
+	}
+
+	return s.Newest(version, channel)
+}
+
+// StartMirror serves a stored release as Handler does on host, on a free port, until Close or until ctx ends.
+func StartMirror(ctx context.Context, s *Store, version, channel, host string) (*Mirror, error) {
+	_, err := s.mirrored(version, channel)
 	if err != nil {
 		return nil, err
 	}
@@ -99,11 +109,11 @@ func StartMirror(ctx context.Context, s *Store, version, host string) (*Mirror, 
 	}
 
 	server := &http.Server{
-		Handler:     s.Handler(version),
+		Handler:     s.Handler(version, channel),
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
-	m := &Mirror{server: server, url: "http://" + l.Addr().String() + "/os"}
+	m := &Mirror{server: server, url: "http://" + l.Addr().String() + "/os", channel: channel}
 	m.stop = context.AfterFunc(ctx, func() { _ = server.Close() })
 
 	go func() { _ = server.Serve(l) }()
@@ -114,6 +124,11 @@ func StartMirror(ctx context.Context, s *Store, version, host string) (*Mirror, 
 // URL is the mirror's base URL, what a node's provider seed names as server_url.
 func (m *Mirror) URL() string {
 	return m.url
+}
+
+// Channel is the channel the mirror serves its release as the newest of, empty when it serves the release's stored index.
+func (m *Mirror) Channel() string {
+	return m.channel
 }
 
 // Close stops the mirror.

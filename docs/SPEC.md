@@ -90,6 +90,42 @@ Developed on: Void Linux, kernel 6.18, Incus 7.6, QEMU 11.1, a btrfs pool.
 
 A cluster that runs Incus on another operating system isn't supported: Virga's modules reach each node through the IncusOS API.
 
+### 3.3 A runner for the system tests
+
+A runner that runs `just system` for the workflows of section 10.2 is the host of a virtual cluster, so it needs everything in the second table of section 3.1. This section says what it needs beyond that.
+
+The setup Virga expects is a runner of its own for the repository, whose job runs on the host.
+
+- **On the host, not in a container.** The mirror binds the address of the environment's bridge and the tests reach the nodes over it, sections 5.2 and 5.3, so the tests have to run in the network namespace the daemon makes its bridges in. A job on the host does. A job in a container has a namespace of its own, and Forgejo's runner sets the network for all of its jobs at once: it ignores `--network` in a job's container options, checked on runner 13.2.
+- **Of its own.** A run holds the machine for more than an hour, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
+
+| Needs | Why |
+|---|---|
+| Incus 7.0 or newer, section 3.2, installed on the host as a service that outlives the jobs | A distribution's own package can be older, as Debian 13's 6.0 is. It brings QEMU, UEFI firmware and swtpm, section 3.1. A run first deletes what an earlier one left, section 10.2. |
+| the `virga` remote in the client configuration of the user the jobs run as, `incus remote add virga unix://` | section 5.2. It is added once, when the runner is set up. |
+| that user's cache directory kept between jobs, with about 30 GB | The release store, section 8.2, and beside it the files that name the release that last passed on each channel. A release is about 4.3 GB, and the one under test 3.9 GB more with the raw image `TestMedia` downloads, section 5.3, about 8.2 GB. In a store that held nothing else, a nightly that passes leaves three releases, about 17 GB: the daily build it tested, the stable release it took as the older one and the stored stable release before that. A Test release of a stable release that passes leaves two there. The 30 GB cover that and the next night's run while no build has failed: the new build under test, 8.2 GB, and the image `TestMedia` makes beside the store while it runs, about the raw image's 3.4 GB, about 29 GB in all. They don't cover more. A new stable release to take as the older one adds 4.3 GB until the run passes, and a run that fails deletes nothing, so each build that failed stays, up to 8.2 GB each, until a later run passes, section 10.2. |
+| room for the pool: 200 GiB where Incus keeps its loop files, or an existing btrfs pool that `VIRGA_POOL` names | Virga's loop file is sparse and 200 GiB is its ceiling, section 5.2. On a file system of its own it can't fill the one the runner works on, and neither can an existing pool that has a disk to itself. Section 10.2 says which of the two the runs use. |
+| memory that is the runner's for the whole run: the reference topology's 12 GiB, and room for the daemon, the build and the page cache | section 3.1. A node that loses its memory mid-test fails the run in a way that reads as Virga's. |
+| as many CPUs as the reference topology's nodes have, 6 | section 15.1 |
+| one job at a time | section 10.2. Two runs on one daemon share its memory and the tests' names. |
+| a time limit for a job above the run's | `just system` stops itself at 150 minutes, and the workflows give the job 170 |
+| git, curl and Node on the host | The workflow's actions run on the host. Go and `just` come from mise, section 4.1. |
+| the internet | upstream's index and files, and the node `TestMedia` installs follows its default provider, section 10.2 |
+
+- **The host's settings are the repository's Actions variables.** `VIRGA_SECUREBOOT` and `VIRGA_POOL` are settings of the host, section 5.2, so the workflows read them from variables and name no host. `VIRGA_FIRMWARE_COMMAND` is a command that prints the version of the firmware the daemon uses, for a failed run's summary, section 10.2: the Incus API gives its own version and QEMU's, and nothing gives the firmware's.
+- **The daemon's firewall rules are its own.** Incus keeps an nftables table with rules for its bridges alone, and an environment's bridge exists only while the environment does. A host firewall that drops by default has to let the nodes reach the bridge's address on any port, for the mirror, and forward and masquerade what they send out, as on any host of section 3.1. Another container runtime on the host is the usual conflict: Docker sets the forward chain's policy to drop, and what Incus's bridges need then has to be allowed by hand. A runner of its own has no other runtime.
+
+#### A runner that is a virtual machine
+
+- **The hypervisor has nested virtualization on,** and gives the runner a CPU model that carries the virtualization extension, the host's own model in practice. `/dev/kvm` in the runner shows both.
+- **The nodes are then guests of a guest.** Virga's tests start containers in the nodes and never a virtual machine, so two levels are all a runner needs.
+- **The runner's memory is fixed,** with no ballooning. A hypervisor that takes memory back from the runner takes it from under running nodes, and with no swap the runner's kernel kills one.
+- **The firmware the nodes boot is the one the runner's Incus ships,** whatever the hypervisor's own. `VIRGA_SECUREBOOT` follows the package the runner's Incus comes from, section 5.2: one that brings its own QEMU and firmware decides it, whatever the distribution under it.
+- **The pool's file system is a disk of its own from the hypervisor,** which can be sized, wiped and replaced without the runner's system disk.
+- **A run takes longer than on hardware.** On the runner below `just system` took about 112 minutes, 1.32 times the development workstation's 84, section 14. Neither the runner's disk nor its number of CPUs bounded the run.
+
+Checked on: Debian 13, kernel 6.12, in a virtual machine, with Incus 7.8 from Zabbly's package, which brings its own QEMU, 11.2, and UEFI firmware, and swtpm in its `incus-base`. `VIRGA_SECUREBOOT` is `false` there, and the pool is an existing btrfs pool on a disk of its own.
+
 ## 4. Toolchain
 
 ### 4.1 Dependencies
@@ -131,7 +167,7 @@ When a module needs them:
 
 - **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
 - **`cmd/virga`** is the launcher, section 7.1. Where it finds no `virga/` directory it is Virga itself, with Virga's own modules and the reference topology.
-- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. `just test` runs the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1.
+- **The tools** are pinned in `mise.toml`. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just test` runs the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. `just system` stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written.
 - **Releases** are built by goreleaser for Linux and macOS, statically linked.
 
 The build of a repository's `virga/` directory is in section 7.1.
@@ -225,15 +261,16 @@ devices
 
 #### Secure Boot is a host setting
 
-IncusOS needs firmware that reports a Secure Boot state, and which value of `security.secureboot` gives it one depends on the firmware the host's Incus ships with.
+IncusOS needs firmware that reports a Secure Boot state, and which value of `security.secureboot` gives it one depends on the firmware the host's Incus ships with. An Incus package that brings its own QEMU and firmware decides it, whatever the distribution under it, and otherwise the distribution's firmware does.
 
 | Setting | What Incus does | Where it works |
 |---|---|---|
-| `false`, the default | uses its generic firmware, with no keys | Where that firmware has Secure Boot, as on Debian. The IncusOS installer enrolls its own keys. Upstream documents this setting for an Incus virtual machine. |
+| `false`, the default | uses its generic firmware, with no keys | Where that firmware has Secure Boot, as on Debian, and as with Zabbly's Incus package, which brings its own firmware, checked on Debian 13. The IncusOS installer enrolls its own keys. Upstream documents this setting for an Incus virtual machine. |
 | `true` | uses its Secure Boot firmware | Where the generic firmware has no Secure Boot at all, as on Void Linux. On a host of the first kind it loads Microsoft's keys and IncusOS can't enroll its own. |
 
 - **It is set when the environment is created,** with `--secureboot` at `virga env create` or `VIRGA_SECUREBOOT` for a test run, and stored in `user.virga.host`.
 - **A wrong `false` is detected.** IncusOS's initrd then stops at `Unable to determine SecureBoot state` on the console and the agent never comes up. Install step 3 reads the console log, section 5.4, and fails with an error that names the setting.
+- **A wrong `true` isn't.** On a host that takes `false` the firmware then refuses IncusOS's boot loader, the agent never comes up, and install step 3 fails after its 5 minutes with the console log, section 5.4. Its last lines hold `Access Denied -- rejected probably by Secure Boot`, and no error names the setting.
 
 #### Snapshots
 
@@ -272,6 +309,7 @@ Checked against `incus-osd` at `f64ffc4`.
 - An update check applies application updates at once and restarts them. Only the OS update waits for the reboot.
 - When no entry carries the node's channel, the provider offers only the entry of the release the node is running.
 - Upstream lists three stable releases at a time, about three weeks.
+- Its index has three channels, `daily`, `stable` and `testing`. A promotion adds a channel to a build, so every stable release is on `testing` and `stable`. A daily build isn't promoted and is on `daily` alone, and the index listed three of them at a time in December 2026.
 - It checks the index's signature and nothing else about its age: nothing in incus-osd reads a release's publish time. An index a few days old is accepted while its certificates are valid.
 
 #### The pin
@@ -285,13 +323,22 @@ channel: virga-pinned
 check_frequency: never
 ```
 
-An environment's release is the one `--release` or `VIRGA_RELEASE` names when it is created, else its topology's, else the newest on `stable`. It is recorded with the environment and is an input to the `installed` layer's key. Another can be asked for later, section 5.8. Any release upstream still lists can be pinned, on any machine.
+An environment's release is the one `--release` or `VIRGA_RELEASE` names when it is created, else its topology's, else the newest on `stable`. A test run can name another channel to take the newest of, `VIRGA_CHANNEL`, section 10.2, and a channel upstream's index lacks fails with a line that names the channels it has. The release is recorded with the environment and is an input to the `installed` layer's key. Another can be asked for later, section 5.8. Any release upstream still lists can be pinned, on any machine. Whether a daily build installs under the pin as a stable release does hasn't been seen yet, section 14.
+
+The recorded release, `user.virga.release`, is the one the environment was installed on or last restored to, section 5.7. An update doesn't change it. A reinstall sets it to the release the other nodes run, section 5.9.
 
 After a node's first boot the engine reads the version of each application from the IncusOS API and fails the install when one differs from the pinned release. The error names this section, because it means upstream changed the fallback the pin rests on.
 
 #### The release store
 
-The engine keeps releases in a store on the machine that runs Virga, one directory per release. It holds the files a virtual cluster needs for the host's architecture, each checked against its `sha256`, and a copy of the newest signed index that lists the release. From phase 8 it also keeps, for each release, the index in which it was the newest on its channel, so an update can target a release that no longer is. A file is downloaded once, when an environment first needs it. The raw image is downloaded for `virga incusos media` alone, for the architecture it builds for, and takes 3.9 GB with its compressed copy.
+The engine keeps releases in a store on the machine that runs Virga, one directory per release. It holds the files a virtual cluster needs for the host's architecture, each checked against its `sha256`, and two kinds of signed index, below. A file is downloaded once, when an environment first needs it. The raw image is downloaded for `virga incusos media` alone, for the architecture it builds for, and takes 3.9 GB with its compressed copy.
+
+| Index | What it is |
+|---|---|
+| `index.sjson` | the newest signed index that lists the release, replaced whenever upstream's index lists it |
+| `newest-<channel>.sjson` | the index in which the release was the newest on that channel, one for each such channel. It is written when a fetched index shows the release so, and never replaced by one that doesn't. |
+
+A fetch overwrites the first, so the second is what lets an update target a release that is no longer the newest, below. A release's directory that holds `index.sjson` alone works unchanged: that index counts while it shows the release as the newest on the channel, and a fetch whose index no longer does keeps it under the second name before it replaces it.
 
 A release upstream has pruned stays usable for as long as its directory is in the store. The store is plain files, and copying a release's directory into another machine's store is all that moving it takes.
 
@@ -306,7 +353,7 @@ config:
   server_url: http://<mirror>/os
 ```
 
-Plain HTTP is enough: the index is signed and every file is checked against it. The mirror serves the stored index that lists the release the environment is installing or updating to.
+Plain HTTP is enough: the index is signed and every file is checked against it. For an install the mirror serves the release's `index.sjson`. For an update it serves the index in which the release is the newest on the channel it is offered on, below.
 
 The mirror is part of the Virga process. It listens on the test bridge's address, and only while nodes install, or until the end of a test that offers a release: a node with its applications installed and `check_frequency: never` skips the check at boot, so nothing asks for the mirror between runs. A mirror that runs in an instance on the test LAN comes with support for a remote Incus server, see Further work.
 
@@ -314,13 +361,14 @@ The mirror is part of the Virga process. It listens on the test bridge's address
 
 A test moves a virtual cluster to another release in two steps. First it offers the release, `c.Offer(t, release)`, section 10.1, which is the engine's `install.Offer`:
 
-1. It fetches the release into the store, unless the store holds it, and refuses one that isn't the newest on `stable` in its stored index, since no node on `stable` would take it.
-2. It starts a mirror on the environment's bridge that serves that index.
-3. It gives each node that isn't lost the mirror's `server_url` and the channel `stable` through the IncusOS API, `PUT /1.0/system/provider` and `PUT /1.0/system/update`, each document read first and sent back whole, since a `PUT` replaces it. The provider's URL changes along with the channel, because the mirror listens on a free port each time.
+1. It stores upstream's index for the release when upstream lists it, and otherwise goes by the stored one.
+2. It takes the channel on which the store holds the release as the newest: `stable`, else another channel the release's index lists it on. A stable release is offered on `stable` and a daily build on `daily`. A release that was the newest on none of them in any index the store holds is refused, since no node would take it: `release <version> was never the newest on <channels> in an index the store at <dir> holds`, with the channels that were tried, `stable or daily` for a daily build.
+3. It starts a mirror on the environment's bridge that serves the index in which the release is the newest on that channel.
+4. It gives each node that isn't lost the mirror's `server_url` and that channel through the IncusOS API, `PUT /1.0/system/provider` and `PUT /1.0/system/update`, each document read first and sent back whole, since a `PUT` replaces it. The provider's URL changes along with the channel, because the mirror listens on a free port each time.
 
 The mirror serves until the test that called `harness.Start` ends, so an offer made in one step serves the steps after it. Then the update operation runs as it would on a real cluster, its target what the nodes' provider offers, section 6.2.
 
-The mirror can't write an index, so the target has to be the newest stable release in some index the store holds. An update test therefore installs the previous stable release and updates to the current one, which upstream's current index always allows, and needs nothing kept from an earlier run.
+The mirror can't write an index, so the target has to be the newest release on its channel in some index the store holds. A release upstream has since superseded can be offered when the store fetched it while it was the newest, and not otherwise. An update test installs the newest stable release older than the release under test and updates to the release under test, section 10.2. When the release under test is the newest on its channel, upstream's current index allows the update and nothing kept from an earlier run is needed.
 
 #### On a real cluster
 
@@ -545,7 +593,7 @@ A step says how to tell it's done with its `Done`, a check of the model like any
 
 - **Before the step,** against the live cluster. A step that is already done is skipped and shown as such.
 - **After `Do` returns,** against a fresh observation at once and then every 10 seconds until the step's deadline, a minute unless the step names another. A step that never becomes done has failed, whatever `Do` returned.
-- **An error the cluster answered fails the step at once,** an error status or an operation that ended in failure, and `Done` isn't asked. `Do` marks such an error with `plan.Final`, as it marks any failure that waiting can't change, a document it couldn't keep for one. An answer that waiting changes isn't final: the `Do` asks again for as long as it sees fit, as the reboot's evacuate and restore do while Incus answers 503 for a member it can't reach yet, section 6.2. Any other error, a connection that broke or a timeout, may have lost the answer, so it goes to the run's log and `Done` decides until the deadline: a join whose request loses its connection while Incus restarts is done once the member shows up. An error that isn't marked counts as a lost answer.
+- **An error the cluster answered fails the step at once,** an error status or an operation that ended in failure, and `Done` isn't asked. `Do` marks such an error with `plan.Final`, as it marks any failure that waiting can't change, a document it couldn't keep for one. An answer that waiting changes isn't final: the `Do` asks again for as long as it sees fit, as the reboot's evacuate and restore do while Incus answers that it can't reach the member yet, section 6.2. Any other error, a connection that broke or a timeout, may have lost the answer, so it goes to the run's log and `Done` decides until the deadline: a join whose request loses its connection while Incus restarts is done once the member shows up. An error that isn't marked counts as a lost answer.
 
 A step with nothing observable, restarting a service for one, leaves `Done` out. It fails when `Do` does, and the operation's record decides whether it ran.
 
@@ -742,7 +790,7 @@ Everything Virga knows about an environment is on its project, as `user.virga.*`
 | `user.virga.schema` | the version of this table |
 | `user.virga.id` | a random id from its creation, which operation records name |
 | `user.virga.topology` | the topology the environment was created from, replaced by the setup's at each restore by key, section 5.7 |
-| `user.virga.release` | the pinned release, section 5.3, and after a restore the one the layer was built on |
+| `user.virga.release` | the pinned release, section 5.3: the one the environment was installed on, after a restore the one the layer was built on, and after a reinstall the one the other nodes run, section 5.9. An update doesn't change it. |
 | `user.virga.subnet` | the /24 its test LAN uses, section 8.1 |
 | `user.virga.host` | the host settings it was created with: the storage pool and Secure Boot |
 | `user.virga.layer` | the name and key of the layer its machines currently run from, none while a restore runs |
@@ -759,9 +807,10 @@ Layers are snapshots of the environment's machines and volumes, so an environmen
 `virga env create` makes the machines and installs them, so it ends at `installed` with the nodes running. `--layer` names a layer above it to build to, section 5.7. `--layer empty` is a usage error, since the machines of `empty` have no system to start.
 
 - **A name that is taken is refused** with exit code 2 before the pool or anything else is touched, and the error names `virga env delete <name>`. It is checked again inside the lock: the project is the lock of an environment not made yet, since Incus creates a project of one name once. Of two creates of one name the loser is refused the same way, and is never told to delete the winner's environment.
+- **The name `local` is refused.** The Incus client keeps that remote name for itself, and an environment's cluster is a remote under the environment's name for an external command and `virga env shell`, section 7.1. `virga env create` refuses it with exit code 2 before it asks for the host, and `harness.Start` fails the test before it touches anything. The name is the environment's, so a topology named `local` is created under another name.
 - **An environment that doesn't exist is refused** with exit code 2 wherever a command names one, and the error names `virga env create <name>` and `virga env list`. `virga env delete` is the exception: it says the environment doesn't exist and exits 0.
 
-The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names, else the environment's own. `virga env rebuild <layer> --release` pins the environment to another release and builds from `installed` up. The snapshots of the old release stay, for `virga env snapshot prune` to delete.
+The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names, else the environment's own, the recorded one. `virga env rebuild <layer> --release` pins the environment to another release and builds from `installed` up. The snapshots of the old release stay, for `virga env snapshot prune` to delete. A reinstall after an update changes the recorded release, section 5.9, and with it the key of `installed` where no release is named, so the layers built before the update are no longer current.
 
 `virga env create` and `harness.Start` end with the environment running. `virga env rebuild`, `virga env snapshot create` and `virga env snapshot restore` leave it stopped, and say that `virga env start` starts it.
 
@@ -799,11 +848,18 @@ A fault is something the engine does to a virtual cluster that an operator would
 |---|---|---|
 | `Kill(node)` | stops the machine by force, as a power cut does, then records the node as lost. `virga env start` leaves it down, section 5.8. | full |
 | `Start(node)` | refuses a node that isn't lost. It powers a killed node on again with its disks as they were, then takes it off the list. It is the case "a node that answers again isn't lost". | full |
-| `Reinstall(node)` | installs the node again, section 5.4: its system from its `empty` snapshot, its data drives kept as they are. Then it takes the node off the list. It is how a lost node is rebuilt, and how a rebuilt node meets its old pool. `virga env reinstall` runs it, under the environment's lock. | full |
+| `Reinstall(node)` | installs the node again, section 5.4: its system from its `empty` snapshot, its data drives kept as they are, on the release the other nodes run, below. Then it takes the node off the list. It is how a lost node is rebuilt, and how a rebuilt node meets its old pool. `virga env reinstall` runs it, under the environment's lock. | full |
 | `Partition(groups)` | nodes in different groups can't reach each other. The host still reaches all of them. | contract |
 | `SlowDisk(node, drive, limit)` | caps a drive's throughput with the disk device's `limits.read` and `limits.write` | contract |
 
 A node the topology lacks is an error of each fault. The lost nodes are the project's `user.virga.lost`, and `virga env show` lists them. A restore removes the list, in the same project update that records the restore, since every machine comes back from the layer's snapshot. No layer holds a lost node, because none is taken while a node is lost, section 5.7.
+
+A reinstall installs the release the environment's other nodes run, so a node rebuilt after an update is on the release of the cluster it joins again.
+
+- **It asks each other node** that isn't lost and whose machine runs for its release, through the IncusOS API. A node that is lost, whose machine doesn't run, or that runs and doesn't answer has no say, and the install's log names one that didn't answer.
+- **Their release becomes the environment's,** `user.virga.release`, before the install starts, so an install that fails leaves the new record.
+- **While they run more than one release it refuses** with exit code 2 and nothing changed: `<node> runs <release> and <node> runs <release>, finish the update before a reinstall`.
+- **With no other node that answers** it installs the release the environment is recorded at, also when every other machine runs and none answers.
 
 A node killed seconds after a write loses what was still in its page cache. A test that checks data after a fault syncs first, which the probe does for it, section 10.1.
 
@@ -1074,7 +1130,7 @@ Reboots one member and brings back what ran on it. The update's roll is this pla
 2. A wait `every member but <member> is online`, 15 minutes. It holds once the member has booted again, since nothing left of its reboot takes it down.
 3. `evacuate <member>` through Incus, `POST /1.0/cluster/members/<member>/state` with action `evacuate`. Each instance's `cluster.evacuate` decides whether it moves or stops, and with `auto` its devices do, section 6.3. Done once the member is `Evacuated` or has booted again.
 4. `reboot <member>` through its own IncusOS API, `POST /1.0/system/:reboot`. Done once the member has booted again: the boot's id is another than in the plan's model. Where one of the two has no id, the earliest the live read says the member may have booted has to be after the latest the plan's model says it may have. A virtual member boots again about 10 seconds after the request, so that comparison allows for the reads' own uncertainty and adds no margin. A clock that steps can mislead the times and not the id.
-5. A wait `<member> is ready and back in the cluster`, 15 minutes: the node answers, it is ready, and the member is `Online` or `Evacuated`. That is all it proves. Incus 7.8 lists a member that has just rebooted as `Evacuated` before its heartbeat reaches the cluster, `ToAPI` in `internal/server/db/node.go` at 7.8.0, and refuses a change of its state with 503, `Cluster member "<member>" is offline`, until it does, for about 15 seconds on a virtual cluster. Evacuate and restore therefore ask again every 5 seconds while Incus answers 503, for up to 15 minutes, and a hook's step after the reboot that goes through the cluster can meet the same answer.
+5. A wait `<member> is ready and back in the cluster`, 15 minutes: the node answers, it is ready, and the member is `Online` or `Evacuated`. That is all it proves. Incus 7.8 lists a member that has just rebooted as `Evacuated` before its heartbeat reaches the cluster, `ToAPI` in `internal/server/db/node.go` at 7.8.0, and refuses a change of its state with 503, `Cluster member "<member>" is offline`, until it does, for about 15 seconds on a virtual cluster. The member that is asked may then still lack its event connection to the one that rebooted, and answers 500, `Target cluster member is unavailable`, `EventListenerWait` in `internal/server/cluster/events.go` at 7.8.0. Evacuate and restore therefore ask again every 5 seconds while Incus gives either answer, for up to 15 minutes, and a hook's step after the reboot that goes through the cluster can meet both. Incus's other answer for that connection, a 500 `Missing event connection with target cluster member`, is final.
 6. The hooks' entries after the reboot.
 7. `restore <member>` through Incus, action `restore`, which brings back what the evacuation moved or stopped. Done once the member is `Online` and has booted again.
 
@@ -1696,6 +1752,7 @@ On the machine that runs Virga:
 | What | Where | Lifetime |
 |---|---|---|
 | the release store | `<cache>/virga/releases/<version>/` | until removed. Deleting it costs a download. |
+| the release that last passed the system tests on a channel, which only a CI run writes, section 10.2 | `<cache>/virga/passed-<channel>`, one line with the version | until removed. Deleting it costs one nightly run of a build that had passed. |
 | the launcher's builds | `<cache>/virga/builds/<hash>/`, mode 0700, the binary and the lock its builds take. `<hash>` is of the `virga/` directory's absolute path. | until removed. Deleting it costs a build. |
 | operation records | `<state>/virga/operations/<id>/` | until `virga operation delete` |
 | run logs | `<state>/virga/runs/<id>/` | until removed |
@@ -1737,7 +1794,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 - **Its exit code is the shell's or the command's own.** It is 128 and the signal's number for one a signal ended. SIGINT and SIGQUIT go from the terminal to the child, and Virga relays SIGTERM and SIGHUP to it, then removes the configuration once the child ends. A signal that comes before the child has started ends the command with exit code 2, and none ends it before the configuration is gone.
 - **It takes no lock,** so it opens on an environment a test holds, one whose test waits on a person for one.
 
-`virga env continue [name]` lets a test that waits on a person go on, section 10.1, and refuses with exit code 2 when none waits. `virga env reinstall <node> [name]` reinstalls a node, section 5.9, and says how it joins again, `virga cluster join <node> --env <env>`, with `--wipe` for its drives.
+`virga env continue [name]` lets a test that waits on a person go on, section 10.1, and refuses with exit code 2 when none waits. `virga env reinstall <node> [name]` reinstalls a node on the release the other nodes run, section 5.9, and says how it joins again, `virga cluster join <node> --env <env>`, with `--wipe` for its drives. It refuses with exit code 2 while the other nodes run more than one release.
 
 `virga init` creates `virga/` in the working directory, a Go module `<name>/virga` on Virga's own modules, section 7.1: the reference topology under the name, a `main.go` that embeds it, and one scenario, `TestClusterForms`.
 
@@ -1858,12 +1915,12 @@ func TestRemoveLostNode(t *testing.T) {
 | `c.Check(t, check)` | asserts a check on one observation |
 | `c.Kill`, `c.Start`, `c.Reinstall` | faults, section 5.9 |
 | `c.Probe(t, node)` | starts a probe on a member, below |
-| `c.Offer(t, release)` | offers the cluster a release: the mirror serves it as the newest on `stable` and each node that isn't lost follows it, section 5.3. The mirror serves until the test that called `harness.Start` ends. |
+| `c.Offer(t, release)` | offers the cluster a release: the mirror serves it as the newest on its channel, `stable` before any other, and each node that isn't lost follows it on that channel, section 5.3. A line names the channel. The mirror serves until the test that called `harness.Start` ends. |
 | `c.Snapshot(t, name)` | stops the cluster, keeps it as a named layer later tests start from with `harness.Start(t, setup, layer.Named(name, below), bindings)`, and starts it again, section 5.7. It replaces what the name had on that layer. |
 | `c.Placement(t, fn)`, `c.Apply(t)` | change placement and apply your infrastructure code, section 7.3 |
 
 - **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
-- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, from phase 8 `VIRGA_CHANNEL` names the channel whose newest it takes when none is named, section 10.2, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7.
+- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7. An environment named `local` fails the test, section 5.8.
 - **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code names `VIRGA_REUSE_STALE`, which can still restore there.
 - **A run's lines go to the output of the test that made the call,** a subtest's to that subtest, and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log, and so does a failure of the run's cleanup.
 - **A failure prints the diagnosis** of section 7.4, unless a wait's timeout printed it already, and the command that opens a shell on the environment. Every call on the running cluster fails this way, `c.Check` and `c.Eventually` included, and so does a check of a probe.
@@ -1895,11 +1952,11 @@ The test then waits until `virga env continue` is run. A test has no stdin to as
 | Kind | What it proves | Needs | Runs |
 |---|---|---|---|
 | unit tests | checks and decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
-| system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory, and the `incus` command on `PATH` | `just system`, on the developer's machine, and from phase 8 in CI, below |
+| system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory, and the `incus` command on `PATH` | `just system`, on the developer's machine and on a CI runner, below |
 
 Phase 1's system tests run one node at a time, so 4 GiB of memory is enough for them. They use the two newest stable releases, about 1.7 GB of downloads and 8.5 GB in the release store, and take about six minutes once the store holds both.
 
-Phase 2 adds `TestCLI`, which installs one node through the CLI, reads it in every format, times out two waits and records three models. It takes about four minutes, most of it the install and the paused node's one-minute wait. `VIRGA_RELEASE` names the release it installs, the newest stable when it's unset. `VIRGA_RECORD` names a directory for the models it records, `test/models` to record the committed ones again. The system tests keep their run logs under `$TMPDIR/virga-system/state`, apart from the runs of real clusters.
+Phase 2 adds `TestCLI`, which installs one node through the CLI, reads it in every format, times out two waits and records three models. It takes about four minutes, most of it the install and the paused node's one-minute wait. `VIRGA_RELEASE` names the release it installs, the release under test, below. `VIRGA_RECORD` names a directory for the models it records, `test/models` to record the committed ones again. The system tests keep their run logs under `$TMPDIR/virga-system/state`, apart from the runs of real clusters.
 
 Phase 3 adds `TestBootstrap`, which creates the reference topology's environment through the CLI, its three nodes installed at once as the layer `installed`. It kills a bootstrap and resumes it, then restores `installed` and starts it again to bootstrap with another founder, to join a node with its drive wiped and to fail a join, and records three models on the way. Its `founder` step kills a bootstrap first, and the restore abandons it. Its three nodes run together at the reference sizes, 4 GiB of memory each, which is the 12 GiB of section 3.1, and a 50 GiB root and a 4 GiB data drive each, thin on the pool. That ceiling, 162 GiB, fits in the 200 GiB of the pool Virga creates, section 5.2. It takes five to six minutes, about two and a half of them the installs. `VIRGA_RELEASE` and `VIRGA_RECORD` work as for `TestCLI`.
 
@@ -1915,37 +1972,61 @@ Phase 7 adds three tests, and to `TestLayers` a named layer that a test takes an
 - **`TestAdapter`** builds the launcher from a copy of the repository, creates an adapter with `virga init --virga`, adds a module of its own to it and runs its scenario with `virga test`, which builds an environment up to `clustered`. An edit to the module then makes `clustered` stale and names the package. It takes about seven minutes, nearly all of it the scenario.
 - **`TestMedia`** builds an install image with `incusos.Media`, installs a machine from it, section 5.4, and reads the node at the address of its network seed with the client's certificate. The node follows its default provider, so it needs the internet. It takes under three minutes, and downloads the raw image, 510 MB, the first time. The image is made beside the release store, since it takes gigabytes, and goes with the test.
 
-`just system` takes about 85 minutes.
+Phase 8 adds `TestCIClean` and a step to `TestUpdate`.
+
+- **`TestCIClean`** runs `test/ci clean`, below, after it has made an environment whose lock names a holder on another host, a project that isn't Virga's, a state directory and an image as a media test leaves one. Without `VIRGA_CI_CLEAN` the command exits 2 with a line on stderr that names the variable and what `clean` deletes, and deletes nothing. With it the environment, the state directory and the image go, and the project stays. Since `clean` deletes every environment on the `virga` remote, the test skips where the remote holds one it didn't make, as a developer's machine may. It takes two seconds.
+- **`TestUpdate`'s `reinstall` step** comes once the cluster is updated. It kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, section 5.9. On the development workstation the step takes about three minutes, under two of them `virga env reinstall` itself, and `TestUpdate` about twelve with it.
+
+`just system` takes about 84 minutes on the development workstation and about 112 on the CI runner, section 14, and stops itself at 150, section 4.2.
 
 The system tests pass over 202612182214, whose install ISO doesn't boot from a CD-ROM on any machine, lxc/incus-os#1588, section 15.2. A test that needs two releases takes the two newest of the others. The entry goes once upstream lists a stable release after 202612192303, which has the fix.
 
+Which releases a run takes is decided in one place, the package `test/pick`, for the tests and for the CI's commands, below.
+
+- **The release under test** is the one `VIRGA_RELEASE` names, else the newest on the run's channel, passing over the releases above. The channel is `VIRGA_CHANNEL`, `stable` when it is unset. A named release that is neither upstream nor in the store fails the test.
+- **A test that needs two releases takes the release under test and the newest stable release older than it,** upstream or in the store, passing over the same releases. Stable to daily is the update a cluster will make, a stable release always exists, and on the day of a stable release the newest stable can be newer than the newest daily. A release with no stable one older fails those tests alone, with `release <version> has no stable release older than it, upstream or in the store, so a test that needs two releases can't run`, or with upstream's failure when upstream couldn't be read and the store has none.
+- **`TestLoseANode` and `TestAdapter`'s scenario leave the choice to `harness.Start`,** section 10.1, which reads the same two variables and passes over no release. With `VIRGA_RELEASE` set, as a CI run sets it, every test of a run is on the one release under test.
+
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
-There is no CI for system tests yet. Every roadmap phase is proven by a system test run on a workstation, and the phase's entry in section 14 says which tests.
+Every roadmap phase is proven by a system test run on a workstation, and the phase's entry in section 14 says which tests.
 
-#### In CI, from phase 8
+#### In CI
 
-Two workflow files, Test release and Nightly, run the same recipe, `just system`, on a runner. Neither runs on a push or a pull request, since a run takes more than an hour. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
+Two workflow files, Test release and Nightly, run the same recipe, `just system`, on a runner, through one composite action, `.forgejo/actions/system`. Neither runs on a push or a pull request, since a run takes the runner for almost two hours. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
 
 | Workflow | Started | Runs the tests on |
 |---|---|---|
-| Test release | by hand, for the branch named | the newest stable release, or the version its input names as `VIRGA_RELEASE`, a daily build included |
-| Nightly | on a schedule, after upstream publishes its daily build at about 20:45 UTC, and by hand | the newest build on upstream's `daily` channel |
+| Test release | by hand, for the branch named | the newest stable release, or the version its `release` input names as `VIRGA_RELEASE`, a daily build included |
+| Nightly | on a schedule, `15 21 * * *`, after upstream publishes its daily build at about 20:45 UTC, and by hand | the newest build on upstream's `daily` channel |
 
-- **A daily build is a release like any other to Virga.** Upstream lists it in the same signed index as the stable ones, with the same ISO and applications, so it is a choice of channel and nothing is built from source. The store, the mirror and the pin work unchanged, section 5.3. It isn't a supported release, section 3.2: the nightly shows what the next stable release will do before it is one.
-- **The channel is the test run's,** `VIRGA_CHANNEL`, `stable` when it is unset. A new environment with no release named takes the channel's newest.
-- **A test that needs two releases takes the release under test and the newest stable release older than it,** on either workflow, passing over the releases the system tests pass over, above. The release under test is the one `VIRGA_RELEASE` names, else the channel's newest. Stable to daily is the update a cluster will make, a stable release always exists, and on the day of a stable release the newest stable can be newer than the newest daily. A release with no stable one older, upstream or in the store, fails those tests with a line that says so.
-- **A failed nightly is run again with Test release,** given the build's version. The runner's store keeps a build after upstream prunes it, section 5.3. Reproducing the failure on another machine takes a copy of the release's directory from the runner's store.
-- **A run that passes deletes from the store the releases of its channel that the tests no longer take,** the ones older than those it ran on, about 4.3 GB each, section 3.1. A build that failed stays until a later one passes.
-- **The nightly skips a build that has passed.** A run that passes keeps the build's version in a file beside the release store, and a scheduled run that finds the newest daily there ends before its tests. A run started by hand never skips. Where nothing outlasts the job, every night runs.
-- **The workflow provides the environment.** Virga needs the requirements of section 3.1, the daemon as its `virga` remote, and the daemon's bridge in its own network namespace: the mirror binds the bridge's address, section 5.3, and the tests reach the nodes over it.
-- **One run at a time.** A run started during another waits for it, whichever workflow started each.
-- **Where the daemon outlives the job, a run first deletes the environments an earlier one left.** A test deletes its own as it ends, which a cancelled job can't. Such an environment's lock names a host and a process that went with the job, section 5.8, so the cleanup runs `virga env unlock` before it deletes. Every environment on that daemon is a run's, so none is anyone's to keep.
-- **A run that fails keeps the tests' output and the runs' logs,** section 7.4, as an artifact of the job, with a summary: the build tested, its version and channel, Virga's commit, and the host's Incus, QEMU and OVMF versions.
+The action's steps are the commands of `test/ci`, run as `go run ./test/ci <command>`. They read `VIRGA_CHANNEL` and `VIRGA_RELEASE` as the tests do. Each exits 0 when it is done and 1 when it failed, and `clean` and `passed` exit 2 when they refuse.
+
+| Command | What it does |
+|---|---|
+| `check` | fails unless `/dev/kvm` opens for reading and writing and the `virga` remote answers, with a line that names section 3.3 |
+| `clean` | deletes every environment on the `virga` remote, whoever holds its lock, the system tests' directory with their run logs, `$TMPDIR/virga-system`, and the images a media test left beside the release store |
+| `taken` | prints what the run takes, for the steps after it: the channel, the release under test, the stable release before it, and with `--skip-passed` whether the release has passed |
+| `passed` | after the tests have passed, deletes from the release store what the tests no longer take and records the release as the one that passed |
+| `summary` | prints a failed run's summary |
+
+- **A run is started from the repository's Actions page.** The forge lists only the default branch's workflows there and shows their inputs from it, and a run started for a branch checks out that branch, with its action, its `test/ci` and its tests. A workflow file has to be on the default branch before a branch can be run with it.
+- **A daily build is a release like any other to Virga.** Upstream lists it in the same signed index as the stable ones, with the same ISO and applications, so it is a choice of channel and nothing is built from source. The store and the mirror take it as they take a stable one, section 5.3. No run has installed one yet, so whether the pin holds for it is the nightly's to show, section 14. It isn't a supported release, section 3.2: the nightly shows what the next stable release will do before it is one.
+- **The release is resolved once,** by `taken`, and the tests get it as `VIRGA_RELEASE` with its channel as `VIRGA_CHANNEL`. A build upstream publishes during the run changes nothing.
+- **A failed nightly is run again with Test release,** given the build's version. The runner's store keeps a build after upstream prunes it, section 5.3. A build that is no longer the newest on its channel can be updated to only where the runner's store fetched it while it was. Reproducing the failure on another machine takes a copy of the release's directory from the runner's store.
+- **A run that passes deletes from the store the releases the tests no longer take,** about 4.3 GB each, section 3.1, and a run that fails deletes nothing. A run on `stable` deletes the stable releases older than the older one it took and no daily build, so a Test release of a stable release leaves the two it ran on in a store that held no daily build and no other stable release newer than its older one. A run on another channel deletes that channel's builds older than the one it tested, and stable releases by a rule of their own: it keeps the stable release it took as the older one and the stored stable release before it, deletes the stable releases older than those, and never one newer than the one it took. A nightly that passes leaves the daily build it tested and those two, where the store held no stable release newer than them. A build that failed stays until a later one passes. A stable release that failed a Test release stays until a Test release passes or a passing nightly has two newer stable releases.
+- **The nightly skips a build that has passed.** A run that passes writes the release's version to the file `passed-<channel>` beside the release store, section 8.2, and a scheduled run that finds the newest daily in `passed-daily` ends before its tests. A run started by hand never skips. The file only moves forward: a run that passes on an older release than the file names leaves it, and content that isn't a version counts as absent. Where nothing outlasts the job, every night runs.
+- **The channel in the file's name is the one `passed` takes the release for.** A scheduled run names no release, so `taken` reads the file of `VIRGA_CHANNEL`. `passed` gets the release by name from `taken`, and a named release's channel comes from its index: `stable` when it is on `stable`, else the first channel it is listed on. Upstream lists one build on several channels as a matter of course: every stable release is on `testing` and `stable`, since a promotion adds a channel to a build. It doesn't promote daily builds, so the nightly on `daily` is unaffected. A nightly on `testing` would never skip, since `passed` would write `passed-stable` and `taken` would read `passed-testing`. The file names a build and no commit, so a Test release of the newest daily that passes on any branch makes the next scheduled nightly skip that build.
+- **The runner provides the environment,** section 3.3: the requirements of section 3.1, the daemon as the `virga` remote, and a job that runs in the network namespace of the daemon's bridges. A workflow sets nothing up. The action's first step, `check`, looks for the remote and `/dev/kvm` and fails with a line that names section 3.3.
+- **One run at a time.** Both workflows name one concurrency group, `system-tests`, which cancels nothing, so a run started during another waits for it, whichever workflow started each. `just system` stops itself at 150 minutes and the job at 170.
+- **Where the daemon outlives the job, a run first deletes the environments an earlier one left,** with `clean`. A test deletes its own as it ends, which a cancelled job can't. Such an environment's lock names a host and a process that went with the job, section 5.8, so `clean` takes the lock away as `virga env unlock` does before it deletes. Every environment on that daemon is a run's, so none is anyone's to keep.
+- **`clean` and `passed` run on a runner alone.** `clean` refuses with exit code 2 unless `VIRGA_CI_CLEAN` holds a true value, `1` for one, before it connects to anything, and `passed` unless `VIRGA_CI_PASSED` does, before anything is deleted or written. Each refusal is a line on stderr that names the variable and what the command deletes or writes. The action sets each variable to `1` on its own step and nowhere else. On a machine someone keeps environments or releases on, neither is ever set.
+- **A run that fails keeps the tests' output and the runs' logs,** section 7.4, as an artifact of the job, `system-tests`, with a summary that the job's log has too: the release tested, its channel, the stable release before it, Virga's commit, and the host's Incus, QEMU and firmware versions. Incus's and QEMU's come from the Incus API, and the firmware's is what the command in `VIRGA_FIRMWARE_COMMAND` prints, section 3.3. One that can't be read is `unknown`. A run that failed before `taken` named a release has no summary.
+- **The runner's pool is an existing one,** a btrfs pool that has a disk to itself and that `VIRGA_POOL` names, and the development workstation's is an existing one too. The default is the other path, section 5.2, and what a new user gets: with no pool named, Virga creates its loop-backed pool `virga`, and the setting stays empty while the environment records the pool's name. A test that asks Incus about its environment's pool therefore takes the name from the environment, never from the setting. On the runner the suite took as long on one pool as on the other, section 14. No host runs the suite on the default pool by itself, so the developer runs it there on the workstation from time to time.
 
 ## 11. Status
 
-Phases 1 to 7 are built. Each roadmap phase updates this section when its proof has passed.
+Phases 1 to 7 are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
@@ -1957,6 +2038,8 @@ Phases 1 to 7 are built. Each roadmap phase updates this section when its proof 
 | update, reboot | yes, 2026-12-22 | yes, 2026-12-22, releases 202612151427 and 202612192303 | |
 | the launcher, `virga init`, `virga test` | | yes, 2026-12-22, release 202612192303 | |
 | media | | yes, 2026-12-22, release 202612192303 | |
+| a reinstall after an update | | yes, 2026-12-23, releases 202612151427 and 202612192303 | |
+| the system tests on a CI runner, Test release with no release named | | yes, 2026-12-23, releases 202612192303 and 202612151427 | |
 
 ### 11.1 Checked on real hardware
 
@@ -1998,9 +2081,13 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **Installing a build of an arbitrary IncusOS commit,** so a fix can be checked before any channel carries it. Upstream's index has the daily builds, section 10.2, and nothing between them. The lead is the route of upstream's own `make test`: an image built with test certificates, an index that `image-publisher sync` signs with them, and the ordinary `images` provider. The mirror would serve that index as it serves upstream's.
 - **ZFS and thin LVM host pools, and aarch64 hosts,** each once a run has proven it.
 - **Exporting and importing layers,** which a runner that starts empty would use to start from a built cluster.
+- **Layers shared between the tests of one run.** A test starts from a layer that another environment on the same daemon built for the same release and topology, as a clone on the pool, with no export or import. In one run of `just system`, `installed` was built 8 times and `clustered` 5 times. The first thing its plan has to answer is why the keys differ between tests for the same release and topology, and the key says why, section 5.7: each test names its topology after its own environment, the topology with its name is hashed into `empty`'s key, and every key above takes that one in. A cluster's layer can be cloned into another environment only where the two have the same node addresses, and as built they don't, which is the plan's second question. A layer lives in its environment and goes with it, section 5.8, so the environment a test clones from still exists and holds its /24, and the test's own environment gets another, section 8.1.
+- **Two environments at once,** so two tests of a run go side by side. The memory figures of the runner of section 3.3 leave room for it: three nodes are 12 GiB configured, the runner has 31 GiB, and a bootstrap's peak was 6 GiB in use. Two environments at once are on a /24 each, section 8.1, as the environment a layer is cloned from and the one that clones it are, above. A /24 each ends shared layers, so each environment would have to keep the same addresses inside. The runner's CPU use was sampled over one run, section 14: of its 6 CPUs' time 63% was idle, 11 of 224 samples of 30 seconds were busy at or above 80%, and I/O wait was 0.6% on average and 5% at most. One environment leaves most of the CPUs idle, and what two would do to a run's duration isn't measured.
+- **A nightly on the tests that face the build alone,** with the full suite left to Test release. A choice left open. The nightly runs the full suite for now, section 10.2.
+- **A wrong `true` for Secure Boot detected** from the console's `Access Denied -- rejected probably by Secure Boot`, as a wrong `false` is from its line, section 5.2.
 - **Typed OVN database access** through generated libovsdb bindings.
 - **A daemon with an API,** on top of the library, if environments ever need to outlive their users' sessions.
-- **A run for each new stable release that starts by itself,** and on a pull request the tests quick enough for it. Phase 8 tests a stable release when someone starts the run.
+- **A run for each new stable release that starts by itself,** and on a pull request the tests quick enough for it. A stable release is tested when someone starts Test release, section 10.2.
 - **System tests on a hosted runner,** with nested KVM or with a remote Incus server, for a repository that has no runner of its own.
 - **A remote Incus server,** with the mirror in an instance on the test LAN and install media uploaded through the API.
 
@@ -2194,32 +2281,57 @@ A repository's own modules and builds first reach the layer keys in this phase, 
 
 ### Phase 8: system tests in CI
 
-**Delivers:** the two workflow files of section 10.2, which share one recipe and provide what the section names. Test release is started by hand and tests the newest stable release or the version given, a daily build included. Nightly tests the newest build on upstream's `daily` channel and skips one that has passed. A choice of the channel the newest release comes from, `VIRGA_CHANNEL` for a test run, and the pair a test that needs two releases takes. The store also keeps, for each release, the index in which it was the newest on its channel, section 5.3. The runs wait for one another, delete the environments an earlier run left and keep a failed run's logs and summary. A run that passes deletes its channel's older releases from the store. AGENTS.md says how to start a run.
+**Delivers:** a runner set up as section 3.3 says, and the two workflow files of section 10.2, which share one composite action and run on it. Test release is started by hand and tests the newest stable release or the version given, a daily build included. Nightly tests the newest build on upstream's `daily` channel and skips one that has passed. `test/ci`, the commands the action's steps run, and `test/pick`, which decides what a run takes: the channel the newest release comes from, `VIRGA_CHANNEL` for a test run, and the pair a test that needs two releases takes. The store also keeps, for each release, the index in which it was the newest on a channel, section 5.3. The runs wait for one another, delete the environments an earlier run left and keep a failed run's logs and summary. A run that passes deletes from the store the releases the tests no longer take. AGENTS.md says how to start a run.
+
+The forge starts a workflow only once its file is on the default branch, section 10.2, so the two workflow files and the action went to `main` ahead of the rest, Nightly without its `schedule` trigger, which the phase's branch adds.
 
 These fixes come with it:
 
-- **Fetching a release keeps its stored index.** `release.Store.Ensure` overwrites a release's stored index with upstream's whenever upstream lists the release, so an older release can't be offered once upstream has moved on, section 5.3. A store test whose upstream index lists a newer stable release.
-- **An environment can't be named `local`.** The Incus client keeps that remote name for itself, so `virga env create local` makes an environment whose external commands and `virga env shell` are then refused, section 7.1. `virga env create` and `harness.Start` refuse the name before they touch anything. A test creates one and gets exit code 2.
-- **An environment's release follows an update.** `user.virga.release` stays the release the environment was installed from, so `virga env reinstall` would install that one in a cluster that runs another. A test reinstalls a node after an update and finds it on the release the others run.
-- **`just check` fails on a govulncheck finding.** `test/lint/govulncheck.sh` runs it with `|| true`, so a finding passes the check, and Virga reaches every real cluster over `net/http`. A test of the script with a finding.
+- **Fetching a release keeps the index it was the newest in,** section 5.3. `release.Store.Ensure` replaces a release's `index.sjson` with upstream's whenever upstream lists the release, so the index an offer needs has a file of its own, and a directory that held `index.sjson` alone loses nothing. `TestEnsureKeepsTheIndexAReleaseWasNewestIn`, `TestNewestOfAReleaseUpstreamPruned`, `TestNewestFallsBackToTheStoredIndex` and `TestEnsureSavesTheNewestIndexAStoreHeldAsItsOnlyOne`.
+- **An offer takes the channel its release is the newest on,** `stable` before any other, section 5.3, so a daily build is offered on `daily`. `TestOfferChannelPrefersStable`, `TestMirrorServesTheIndexOfItsChannel`, `TestOfferOfADailyBuildGivesTheNodesItsChannel` and `TestOfferRefusesAReleaseThatWasNeverNewest`.
+- **An environment can't be named `local`,** section 5.8. The Incus client keeps that remote name for itself, so the environment's external commands and `virga env shell` would be refused, section 7.1. `virga env create` and `harness.Start` refuse the name before they touch anything, and a topology may carry it under another environment's name. `TestCheckNameRefusesLocal`, `TestEnvCreateRefusesTheNameLocal` and `TestOptionsForRefusesLocal`.
+- **A reinstall installs the release the other nodes run,** records it as the environment's, and refuses with exit code 2 and nothing changed while they run more than one, section 5.9. `user.virga.release` stays the release the environment was installed or restored on and an update doesn't change it, so a node rebuilt after an update would otherwise be installed on the release its cluster has left. `TestRunningIsWhatTheOthersReport`, `TestRunningOfNodesThatDiffer`, `TestRunningWithNoOtherNode`, `TestRunningLeavesOutNodesWithNoSay`, `TestReinstallTakesTheOthersRelease` and `TestReinstallRefusedChangesNothing`. `TestUpdate`'s `reinstall` step reinstalled node-3 after the update and found it on the release the others ran, 202612192303, and the environment recorded at it.
+- **`just check` fails on a govulncheck finding,** section 4.2, since Virga reaches every real cluster over `net/http`. `TestGovulncheckFailsOnAFinding` and `TestGovulncheckPassesWithNone`.
+- **`just check` keeps a workflow's inputs and variables out of its `run:` lines,** and the pre-commit hook lints the action with the workflows, section 4.2. The `release` input reaches the tools through the environment alone.
+- **`just system` hands its arguments to `go test` as separate words,** section 4.2. A pattern such as `'TestCLI|TestInstall'` was split at its `|` by the recipe's shell.
+- **Evacuate and restore ask again on Incus's 500 `Target cluster member is unavailable`,** section 6.2. A run of `just system` at `7c05797` failed on it in `TestUpdate`'s `pieces` step, `step restore node-3: Target cluster member is unavailable`, about 70 seconds into the detached update. `TestRebootSteps` has a restore answered with it.
 
 **Proven by:**
-- A run started for `main` passes on the runner on the newest stable release. One given a daily build's version tests that build.
-- A build that upstream has pruned is still tested from the store. A store test against an index that no longer lists the build.
-- A rerun of a failed nightly, once a newer daily is out, updates to that build.
-- The nightly, started by hand, runs the tests on the newest daily build, and each environment's release is that build or the newest stable release older than it.
-- The scheduled run after a nightly that passed skips, and the next one runs once upstream lists a newer daily.
-- A run started while another runs waits for it, then runs.
-- A run cancelled midway leaves an environment, and the next run unlocks and deletes it before its tests.
-- A run of a branch with a test made to fail ends red, and its artifact has the test's output, the run's log and the summary.
-- `VIRGA_CHANNEL` picks a channel's newest release, and a release's pair is the newest stable one older than it. A test on an index whose newest stable release is newer than its newest daily.
-- A nightly that passes leaves one daily build in the store, and a Test release that passes leaves the two stable releases it ran on. A run that fails deletes nothing.
+- A run started for a branch passes on the runner on the newest stable release. Test release, started by hand for this phase's branch with no release named, passed at `bb35e65` on 202612192303, below. Not shown yet: a run given a daily build's version.
+- `VIRGA_CHANNEL` picks a channel's newest release, and a release's pair is the newest stable one older than it, on an index whose newest stable release is newer than its newest daily too. In `release`, `TestIndexOn`, `TestResolveTakesTheChannelsNewest`, `TestResolveOfAChannelUpstreamLacks`, `TestStableBefore`, `TestStableBeforeTakesAStoredRelease` and `TestStableBeforePassesOverADirectoryWithNoIndex`. In `test/pick`, `TestForOnStable`, `TestForOnDaily`, `TestForWhenTheNewestStableIsNewerThanTheNewestDaily`, `TestForPassesOverAnUnbootedNewest`, `TestForANamedDailyBuild`, `TestForOfAReleaseWithNoneOlder`, `TestPair`, `TestForRefusesWhatIsNoVersion` and `TestForOfAChannelUpstreamLacks`. In `harness`, `TestOptionsForReadsTheChannel`.
+- A build that upstream has pruned is still taken from the store, on store tests alone: `TestNewestOfAReleaseUpstreamPruned` and `TestForOfAStoredReleaseWhenUpstreamCantBeRead`. Not shown yet: a run on the runner of a build upstream no longer lists.
+- A run that passes prunes the store and records its release, and a run that fails deletes nothing, on tests: `TestPrune`, `TestPassedPrunesAndRecords`, `TestPassedKeepsANewerRecord`, `TestPassedOverwritesWhatIsNoVersion`, `TestPassedFileIsBesideTheStore`, `TestPassedRefusesWithoutItsVariable` and `TestCleanRefusesWithoutItsVariable`. On the runner the run that passed recorded its release: `passed-stable` held 202612192303 afterwards, and no machine was left. It had nothing to delete, since the store held the two stable releases it took and no other, before it and after it. The run that failed had left those two and no `passed-stable`. Not shown yet: `passed` deleting a release on the runner, and what a nightly that passes leaves.
+- `clean` unlocks and deletes an environment whose lock a holder on another host has, and leaves what isn't Virga's. `TestCIClean`, on the workstation and on the runner. Not shown yet: a run cancelled midway, and the next run's `clean` on what it left.
+- A run that fails ends red with its summary. The first run on the runner ended red on `TestUpdate`'s `delete` step, below, and printed its summary: release 202612192303, channel `stable`, the older release 202612151427, Incus 7.8, QEMU 11.2.0 and the firmware's version as the runner's command gave it. `TestSummary` and `TestTakenPrintsOutputLines`. The artifact's upload failed, since the action pinned the upload action at a commit without the forge's own patch. The pin is corrected, and no failed run has shown the upload since.
+- The nightly's skip goes by the file, on `TestSkips` alone.
+
+`just system` ran on 2026-12-23 at `10d5a04` on the development workstation, on an existing pool, its 27 tests passing in 5060 seconds on release 202612192303, with 202612151427 as the older one. `TestLayers` took 1523 seconds, `TestLoseANode` 1364, `TestUpdate` 717, its `reinstall` step 184 of them and `virga env reinstall` itself 1 minute 50 seconds, `TestAdapter` 364, `TestBootstrap` 283, `TestCLI` 248, `TestInstall` 154, `TestEnvCreateRace` 134, `TestMedia` 123, `TestPinHoldsThePreviousStable` 107, `TestSecureBootIsDetected` 25 and `TestCIClean` 2.
+
+Test release ran twice on the runner the same day, for this phase's branch with no release named, on the same two releases. The first run, at `1c7cdab` on Virga's own loop pool, passed every test but `TestUpdate`'s `delete` step, a bug of the test: it asked Incus about the pool the unresolved setting names, which is empty where `VIRGA_POOL` is unset, and the workstation sets it. The tests took 6835 seconds, the older release's download among them, `TestUpdate`'s `reinstall` step 266 and `virga env reinstall` itself 2 minutes 59 seconds. The second run, at `bb35e65` with the step corrected and on a btrfs pool that has a disk to itself, passed: 26 tests, and `TestSecureBootIsDetected` skipped as it does on a host that takes `false`. `just system` took about 112 minutes and the job 1 hour 52 minutes. `TestLayers` took 1891 seconds, `TestLoseANode` 1674, `TestUpdate` about 1025, in which `virga env reinstall` itself took 3 minutes 10 seconds and the `reinstall` step's own time wasn't read, `TestAdapter` 498, `TestBootstrap` 422, `TestCLI` 335, `TestInstall` 261, `TestEnvCreateRace` 202, `TestMedia` 171 and `TestPinHoldsThePreviousStable` 164. Before any workflow ran, the host tests, `TestInstall`, `TestCLI` and `TestBootstrap` passed on the runner by hand.
+
+Not run yet, and left to the first nightlies:
+
+- Test release with a daily build's version.
+- The nightly started by hand, on the newest daily build with the newest stable release older than it.
+- Two runs at once, of which the second waits.
+- A run cancelled midway, and the next run's `clean`.
+- A run that fails with its artifact.
+- A rerun of a daily build that upstream has superseded, from the runner's store.
+- The scheduled nightly and its skip, which can run only once `nightly.yml` with its `schedule` trigger is on the default branch.
 
 **Settles:**
-- Whether Virga needs more of the job's environment than section 10.2 names.
-- Which `VIRGA_SECUREBOOT` the firmware the daemon's Incus ships with takes, section 5.2.
-- How long `just system` takes on the runner.
-- Whether a daily build installs under the pin as a stable release does, section 5.3.
+- Whether Virga needs more of the job's environment than sections 3.3 and 10.2 name: the runs showed nothing more. The suite passed on a runner set up as section 3.3 says, with the Actions variables it names, and the workflows set nothing up.
+- Which `VIRGA_SECUREBOOT` the firmware the daemon's Incus ships with takes, section 5.2: `false` on the runner, whose Incus 7.8 is Zabbly's package with its own QEMU 11.2 and firmware. `TestInstall` passed there with the variable unset. With `true` the install failed after its 5 minutes, the console's last lines holding `Access Denied -- rejected probably by Secure Boot`, so a wrong `true` ends without an error that names the setting, sections 5.2 and 13.
+- How long `just system` takes on the runner: about 112 minutes, 1.32 times the workstation's 84. The pool made no measurable difference. The run on the disk's own pool was about two minutes quicker than the one on the loop pool, which the first run's download explains. Over the second run the runner's 6 CPUs were sampled every 30 seconds: 63% of their time was idle, I/O wait was 0.6% on average and 5% at most, and 11 of 224 samples were busy at or above 80%. Neither the disk nor the number of CPUs bounds the run. `just system` stops at 150 minutes for it, and the job at 170.
+- Whether a daily build installs under the pin as a stable release does, section 5.3: open. No run has installed one, and the first nightly shows it.
+
+Where the workstation's 84 minutes go:
+
+| Where | How much |
+|---|---|
+| power-offs | Ten a run at about 163 seconds each, about 27 minutes. Nine of them, of three members, took 142 to 181 seconds. The last member stopped answering 29 to 39 seconds after its request and the last wait took 20 to 25 seconds more. Most of the rest is Virga observing members it has turned off, which phase 10 ends. |
+| builds of `installed` | Eight a run at about 150 seconds each, about 20 minutes. `clustered` is built 5 times. Section 13 has layers shared between a run's tests. |
+| `TestLayers` and `TestLoseANode` | 48 minutes together, with many of both in them. |
 
 ### Phase 9: your configuration bootstraps
 
@@ -2245,11 +2357,15 @@ linstor's seed is the first a module adds, and a real node gets it from an insta
 linstor's parts in the update meet two things the update does, section 6.2:
 
 - **The members behind stage on their own** once the first member's Incus is updated, so a `BeforeCheck` hook runs for members whose check is then done already. linstor's unpins `incus-linstor`, checks it and pins it again, and has to work for a member that has staged already. The update scenario on this topology.
-- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, so an `AfterReboot` step that goes through the cluster meets a 503. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on this topology.
+- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, and while the member that is asked still lacks its event connection to it, so an `AfterReboot` step that goes through the cluster meets a 503 and then a 500 `Target cluster member is unavailable`, as the restore does, which asks again on both, section 6.2. Incus's 500 `Missing event connection with target cluster member` is still final there. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on this topology.
 
 A resumed power-off goes by which members' steps an earlier run began, section 6.3, and the record's log doesn't say how the member answered:
 
 - **A request that never left, or that the member refused, still counts as begun for a resume.** So a resume that finds nothing answering at that member's address, from a machine that can't reach it for one, takes it for off. The fix is a log that tells a member that accepted the request from one that didn't. A test resumes after a request that never left and after a refused one, with nothing answering either time.
+
+A power-off of three virtual members takes about 160 seconds, and most of that is Virga observing members it has turned off, as phase 8 measured:
+
+- **A member the power-off has turned off is checked at its own address alone,** and the whole cluster is observed once, at the end. Today a member's step is asked its `Done` as any step is, section 5.6, of a whole observation at once and then every 10 seconds, and the last wait is asked the same way. `Done` reads one thing from it, whether anything answers at the member's address. The rest of the observation probes the members that are off already, on the main listener, on the fallback listener and through the other members with `?target=`, and each probe waits out a dial timeout of 3 to 5 seconds or a 503 after 10. Once two of three are off, the last member's Incus answers the cluster-wide lists with a 503 after 10 and 20 seconds. Two things lean on these observations today, and the fix keeps both. The model a step's `Done` held on is the one the next member's step is asked on before it acts, which is how a member that is off already is skipped. And each whole observation becomes the run's earlier model, section 5.5, from which a later one takes a real cluster's nodes once nothing answers, and a real node's fallback listener, section 6.2. A resume has its own first observation for the first and its recorded model for the second. The last member's own wait is another matter. It stops answering about 35 seconds after its request, likely because Incus retries its role handover for 30 seconds at shutdown while it finds no leader, `handoverMemberRole` in `cmd/incusd/api_cluster.go` at 7.8.0. That is read in the source and not in a node's journal, so it is unconfirmed.
 
 A layer's build goes through the scenario's bindings, so a configuration whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7.
 
@@ -2311,11 +2427,11 @@ The reference topology's virtual node, in one place. Every value is from the sec
 
 ### 15.2 Assumptions about upstream
 
-Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding.
+Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last, whose row says what happens in its place.
 
 | Assumption | Where upstream | How Virga notices |
 |---|---|---|
-| A node whose channel no release carries is offered only its own release. | `checkRelease` in `incus-osd/internal/providers/provider_images.go` | The version check after a node's first boot, section 5.3. |
+| A node whose channel no release carries is offered only its own release. It held for every stable release the system tests installed, 202612151427 and 202612192303 among them. No daily build has been installed under it yet, section 14. | `checkRelease` in `incus-osd/internal/providers/provider_images.go` | The version check after a node's first boot, section 5.3. |
 | A member whose Incus waits for the others to update still answers an IncusOS API request that another member forwards. Not seen yet: from 202612151427, Incus 7.7, to 202612192303, Incus 7.8, the members behind caught up within 28 seconds and the member ahead answered at its own address, and while its Incus restarted the others answered 500 for it, section 14. | the startup check in `cmd/incusd/daemon.go`, which admits the `cluster` protocol | The update's staging wait fails on its first member after 30 minutes, section 6.2. |
 | A check's last status is `OS update check completed` or `<os> has been updated to version <version>` when it finished, and while it goes on its status is one of those section 6.2 lists. Any other is a check that failed. A node that reports `in_progress` says by itself when a check has ended. | `internal/update/update.go` in incus-osd at `f64ffc4` | A stage wait fails at once and names the status it took for an end, or runs to its 30 minutes with the check's status in its report, section 6.2. |
 | Every release in the index has files for x86_64. The update's target is the first release that carries the channel, while IncusOS passes over one with no files for the node's architecture. | the images provider in `incus-osd/internal/providers/provider_images.go` | The stage's wait fails as soon as the check ends and names what the member staged, section 6.2. |
@@ -2323,11 +2439,12 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | The raw image's second partition is `seed-data`, 100 MiB, and IncusOS reads a tar of seeds from its first sector on. | `mkosi.repart/01-seed-data.conf` and `incus-osd/internal/seed/seed.go` at `464517a4` | `virga incusos media` fails on an image whose second partition has another label, and `TestMedia` fails. |
 | IncusOS installs from a medium that takes no write when it has an install seed. By its source it refuses a medium it knows to be read-only without one, and goes on with one. What `TestMedia` shows is narrower: the node took its disk for writable, `ro` was 0, every write to it failed with an I/O error, and IncusOS installed from it. | `getSourceDevice` and `performInstall` in `incus-osd/internal/install/install.go` at `464517a4` | `TestMedia`'s `install` step fails. |
 | Incus attaches an ISO volume whose device sets `io.bus=nvme` as a disk and not as a CD-ROM. Read at 7.8.0 and seen on a host with Incus 7.6. | `internal/server/device/disk.go` and `internal/server/instance/drivers/driver_qemu.go` | `TestMedia`'s machine doesn't boot, or boots from a CD-ROM. |
-| Incus answers a change of a member's state with 503 while it can't reach the member yet, as after its reboot, and accepts it once a heartbeat reaches the member. Held on Incus 7.8, section 14. | `cluster.ResolveTarget` in Incus at 7.8.0 | The restore after a reboot fails on the answer, section 6.2. |
+| Incus answers a change of a member's state with 503 while it can't reach the member yet, as after its reboot, then with 500 `Target cluster member is unavailable` while the member asked has no event connection to it, and accepts it after that. Both seen on Incus 7.8, section 14. | `cluster.ResolveTarget` and, for the 500, `EventListenerWait` in `internal/server/cluster/events.go`, in Incus at 7.8.0 | The restore after a reboot fails on the answer, section 6.2. |
 | An application with no reload of its own, `incus-linstor`, starts its new version only at the next boot. | `common.Update` in `incus-osd/internal/applications/app_common.go` | linstor's wait for `StagedMatchesController` before a reboot, section 6.4. |
 | An Incus that has lost the database's quorum, or is shutting down, still serves the IncusOS API, so the last member of a power-off can be asked. Seen on Incus 7.7 and 7.8, section 14. | the shutdown check in `cmd/incusd/daemon.go`, which lets the `os` API through | The last member's power-off step fails with no route to the node, section 6.3. |
 | Incus sets an instance's `last_used_at` only when it starts it. | `recordLastState` in `internal/server/instance/drivers/driver_common.go` at 7.8.0 | A power-on leaves the apps of its list stopped as started since the power-off, section 6.3, and `TestLayers`' `start` step fails on the probe. It held on releases 202612151427 and 202612192303, section 14. |
 | A stable release's install ISO boots from a CD-ROM. 202612182214's doesn't, on any machine, lxc/incus-os#1588: it stops after `IncusOS is starting...`, while its raw image attached as a disk boots. 202612192303 has the fix. The system tests pass over 202612182214, section 10.2, until upstream lists a stable release after 202612192303. | the release's install image | Install step 3 fails after 5 minutes without the agent, section 5.4. |
+| Upstream promotes a build by adding a channel to it, and doesn't promote a daily build. In its index on 2026-12-23 each of the three stable releases was on `testing` and `stable`, and each of the three daily builds on `daily` alone. | upstream's `index.sjson` | Nothing fails. A nightly whose build was on `stable` too would write `passed-stable` and read `passed-daily`, so it would test the build again every night, section 10.2. |
 
 ### 15.3 Where this departs from DESIGN.md
 

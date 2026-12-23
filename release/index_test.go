@@ -40,6 +40,34 @@ func threeReleases() images.Index {
 	}}
 }
 
+// firstIndex lists 300 on daily and 200 and 100 on stable.
+func firstIndex() images.Index {
+	return images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("300", []string{"daily"}),
+		update("200", []string{"stable"}),
+		update("100", []string{"stable"}),
+	}}
+}
+
+// secondIndex is firstIndex once upstream published 400 on daily and 250 on stable.
+func secondIndex() images.Index {
+	return images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("400", []string{"daily"}),
+		update("300", []string{"daily"}),
+		update("250", []string{"stable"}),
+		update("200", []string{"stable"}),
+		update("100", []string{"stable"}),
+	}}
+}
+
+// thirdIndex is secondIndex once upstream pruned every release of firstIndex.
+func thirdIndex() images.Index {
+	return images.Index{Format: "1.0", Updates: []images.UpdateFull{
+		update("400", []string{"daily"}),
+		update("250", []string{"stable"}),
+	}}
+}
+
 func TestParseIndex(t *testing.T) {
 	signed := fake.SignedIndex(t, threeReleases())
 
@@ -48,8 +76,8 @@ func TestParseIndex(t *testing.T) {
 		t.Fatalf("ParseIndex: %v", err)
 	}
 
-	if !slices.Equal(idx.Stable(), []string{"200", "100"}) {
-		t.Fatalf("Stable() = %v", idx.Stable())
+	if !slices.Equal(idx.On(release.StableChannel), []string{"200", "100"}) {
+		t.Fatalf("On(stable) = %v", idx.On(release.StableChannel))
 	}
 
 	_, ok := idx.Update("300")
@@ -98,6 +126,22 @@ func TestNewest(t *testing.T) {
 	}
 }
 
+func TestIndexOn(t *testing.T) {
+	first, second := &release.Index{Index: firstIndex()}, &release.Index{Index: secondIndex()}
+
+	if !slices.Equal(first.On("daily"), []string{"300"}) {
+		t.Fatalf("first.On(daily) = %v, want 300", first.On("daily"))
+	}
+
+	if !slices.Equal(second.On("stable"), []string{"250", "200", "100"}) {
+		t.Fatalf("second.On(stable) = %v, want 250, 200 and 100", second.On("stable"))
+	}
+
+	if !slices.Equal(first.Channels(), []string{"daily", "stable"}) {
+		t.Fatalf("first.Channels() = %v, want daily and stable", first.Channels())
+	}
+}
+
 func TestReadIndex(t *testing.T) {
 	u := upstream(t, threeReleases(), incusFiles())
 
@@ -106,12 +150,9 @@ func TestReadIndex(t *testing.T) {
 		t.Fatalf("ReadIndex: %v", err)
 	}
 
-	u.mu.Lock()
-	served := u.index
-	u.mu.Unlock()
-
-	if !bytes.Equal(idx.Signed, served) || !slices.Equal(idx.Stable(), []string{"200", "100"}) {
-		t.Fatalf("ReadIndex gave stable %v and %d bytes, want 200 and 100 and the %d bytes served", idx.Stable(), len(idx.Signed), len(served))
+	stable := idx.On(release.StableChannel)
+	if !bytes.Equal(idx.Signed, u.signed()) || !slices.Equal(stable, []string{"200", "100"}) {
+		t.Fatalf("ReadIndex gave stable %v and %d bytes, want 200 and 100 and the %d bytes served", stable, len(idx.Signed), len(u.signed()))
 	}
 
 	_, err = release.ReadIndex(context.Background(), nil, u.URL+"/nowhere")

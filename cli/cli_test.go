@@ -263,6 +263,13 @@ func TestNeverTheDefaultRemote(t *testing.T) {
 	}
 }
 
+func TestEnvCreateRefusesTheNameLocal(t *testing.T) {
+	code, _, stderr := virga(t, "env", "create", "local")
+	if code != 2 || !strings.Contains(stderr, "can't be named local") || strings.Contains(stderr, "incus remote add virga") {
+		t.Fatalf("env create local = %d, %q, want 2 and the refusal of the name before the remote is asked for", code, stderr)
+	}
+}
+
 func TestMissingEnvironment(t *testing.T) {
 	host := fake.NewNode(t)
 	clientConfig(t, "remotes:\n  virga:\n    addr: "+host.URL()+"\n", map[string]string{"virga": host.Certificate()})

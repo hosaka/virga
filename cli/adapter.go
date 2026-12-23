@@ -79,7 +79,8 @@ test's own.
 
 The scenarios run in the environment named after the topology, unless VIRGA_ENV names
 another. VIRGA_POOL is the storage pool of its volumes, VIRGA_SECUREBOOT turns Secure
-Boot on or off and VIRGA_RELEASE is the IncusOS release it runs.
+Boot on or off and VIRGA_RELEASE is the IncusOS release it runs. With no release named,
+a new environment takes the newest on the channel VIRGA_CHANNEL names, stable when unset.
 
 --reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
 

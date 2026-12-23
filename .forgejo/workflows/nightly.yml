@@ -1,6 +1,8 @@
 name: Nightly
 
 on:
+  schedule:
+    - cron: '15 21 * * *'
   workflow_dispatch:
 
 concurrency:

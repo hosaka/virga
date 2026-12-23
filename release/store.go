@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -26,10 +27,12 @@ const Upstream = "https://images.linuxcontainers.org/os"
 
 const (
 	indexFile    = "index.sjson"
+	newestPrefix = "newest-"
 	maxIndexSize = 64 << 20
 )
 
-var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+// namePattern is what a version or a channel matches before it becomes part of a path.
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // Store keeps releases on disk, one directory per release.
 type Store struct {
@@ -41,6 +44,9 @@ type Store struct {
 
 	// Client fetches from Upstream, http.DefaultClient when nil.
 	Client *http.Client
+
+	// Channel is the channel Resolve takes the newest release of when none is named, stable when empty.
+	Channel string
 }
 
 // Stored is a release in the store.
@@ -73,7 +79,7 @@ func (s *Store) Fetch(ctx context.Context) (*Index, error) {
 	return ReadIndex(ctx, s.Client, s.Upstream)
 }
 
-// Resolve names the release to use: want when the store or upstream has it, the newest stable when want is empty.
+// Resolve names the release to use: want when the store or upstream has it, the newest on the store's channel when want is empty.
 func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	if want != "" {
 		_, err := s.Index(want)
@@ -88,12 +94,14 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	}
 
 	if want == "" {
-		stable := idx.Stable()
-		if len(stable) == 0 {
-			return "", fmt.Errorf("%s lists no stable release", s.Upstream)
+		channel := cmp.Or(s.Channel, StableChannel)
+
+		on := idx.On(channel)
+		if len(on) == 0 {
+			return "", fmt.Errorf("%s lists no release on channel %s, its channels are %s", s.Upstream, channel, strings.Join(idx.Channels(), ", "))
 		}
 
-		return stable[0], nil
+		return on[0], nil
 	}
 
 	_, ok := idx.Update(want)
@@ -104,9 +112,45 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	return want, nil
 }
 
+// StableBefore is the newest stable release older than version and not in skip, upstream or in the store, "" when upstream was read and neither has one.
+func (s *Store) StableBefore(ctx context.Context, version string, skip []string) (string, error) {
+	var stable []string
+
+	// An upstream that can't be read leaves the store's releases to answer.
+	idx, fetchErr := s.Fetch(ctx)
+	if fetchErr == nil {
+		stable = idx.On(StableChannel)
+	}
+
+	stored, err := s.List()
+	if err != nil {
+		return "", err
+	}
+
+	for _, r := range stored {
+		if slices.Contains(r.Channels, StableChannel) {
+			stable = append(stable, r.Version)
+		}
+	}
+
+	before := ""
+
+	for _, v := range stable {
+		if v < version && v > before && !slices.Contains(skip, v) {
+			before = v
+		}
+	}
+
+	if before == "" && fetchErr != nil {
+		return "", fmt.Errorf("no stable release older than %s is in the store at %s, and upstream's index failed: %w", version, s.Dir, fetchErr)
+	}
+
+	return before, nil
+}
+
 // Ensure stores upstream's index when it lists version, and otherwise falls back to the stored copy.
 func (s *Store) Ensure(ctx context.Context, version string) (*Index, error) {
-	dir, err := s.versionDir(version)
+	_, err := s.versionDir(version)
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +159,7 @@ func (s *Store) Ensure(ctx context.Context, version string) (*Index, error) {
 	if fetchErr == nil {
 		_, ok := idx.Update(version)
 		if ok {
-			err := os.MkdirAll(dir, 0o755)
-			if err != nil {
-				return nil, err
-			}
-
-			err = writeAtomic(filepath.Join(dir, indexFile), strings.NewReader(string(idx.Signed)), nil)
+			err := s.keep(version, idx)
 			if err != nil {
 				return nil, err
 			}
@@ -145,6 +184,86 @@ func (s *Store) Ensure(ctx context.Context, version string) (*Index, error) {
 	return nil, fmt.Errorf("release %s is neither upstream nor in the store at %s", version, s.Dir)
 }
 
+// keep stores idx as version's index, and as its newest index on each channel it is the newest on in idx.
+func (s *Store) keep(version string, idx *Index) error {
+	dir, err := s.versionDir(version)
+	if err != nil {
+		return err
+	}
+
+	index := filepath.Join(dir, indexFile)
+	paths := []string{index}
+	u, _ := idx.Update(version)
+
+	for _, channel := range u.Channels {
+		newest, _ := idx.Newest(channel)
+		if newest != version {
+			continue
+		}
+
+		path, err := s.newestPath(version, channel)
+		if err != nil {
+			return err
+		}
+
+		paths = append(paths, path)
+	}
+
+	err = os.MkdirAll(dir, 0o755)
+	if err != nil {
+		return err
+	}
+
+	// An index.sjson that can't be read holds nothing to save, and is replaced below.
+	stored, err := readStored(index, version)
+	if err == nil {
+		err = s.saveNewest(version, stored, idx)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, path := range paths {
+		err = writeAtomic(path, bytes.NewReader(idx.Signed), nil)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// saveNewest keeps stored as version's newest index on each channel where it shows version the newest, fetched doesn't, and none is kept.
+func (s *Store) saveNewest(version string, stored, fetched *Index) error {
+	u, _ := stored.Update(version)
+
+	for _, channel := range u.Channels {
+		was, _ := stored.Newest(channel)
+		is, _ := fetched.Newest(channel)
+
+		if was != version || is == version {
+			continue
+		}
+
+		path, err := s.newestPath(version, channel)
+		if err != nil {
+			return err
+		}
+
+		_, err = os.Stat(path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		err = writeAtomic(path, bytes.NewReader(stored.Signed), nil)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // Index is the stored index of a release.
 func (s *Store) Index(version string) (*Index, error) {
 	dir, err := s.versionDir(version)
@@ -152,8 +271,100 @@ func (s *Store) Index(version string) (*Index, error) {
 		return nil, err
 	}
 
-	path := filepath.Join(dir, indexFile)
+	return readStored(filepath.Join(dir, indexFile), version)
+}
 
+// Newest is the stored index in which version is the newest on channel.
+func (s *Store) Newest(version, channel string) (*Index, error) {
+	idx, ok, err := s.newest(version, channel)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ok {
+		return nil, s.neverNewest(version, channel)
+	}
+
+	return idx, nil
+}
+
+// OfferChannel is the channel on which the store can offer version as the newest: stable, else one its stored index lists it on.
+func (s *Store) OfferChannel(version string) (string, error) {
+	stored, err := s.Index(version)
+	if err != nil {
+		return "", err
+	}
+
+	u, _ := stored.Update(version)
+	channels := []string{StableChannel}
+
+	for _, channel := range u.Channels {
+		if channel != StableChannel {
+			channels = append(channels, channel)
+		}
+	}
+
+	for _, channel := range channels {
+		_, ok, err := s.newest(version, channel)
+		if err != nil {
+			return "", err
+		}
+
+		if ok {
+			return channel, nil
+		}
+	}
+
+	return "", s.neverNewest(version, strings.Join(channels, " or "))
+}
+
+func (s *Store) neverNewest(version, channels string) error {
+	return fmt.Errorf("release %s was never the newest on %s in an index the store at %s holds", version, channels, s.Dir)
+}
+
+// newest is the index Newest gives, and whether the store holds one.
+func (s *Store) newest(version, channel string) (*Index, bool, error) {
+	kept, err := s.newestPath(version, channel)
+	if err != nil {
+		return nil, false, err
+	}
+
+	for _, path := range []string{kept, filepath.Join(filepath.Dir(kept), indexFile)} {
+		idx, err := readStored(path, version)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return nil, false, err
+		}
+
+		newest, _ := idx.Newest(channel)
+		if newest == version {
+			return idx, true, nil
+		}
+	}
+
+	return nil, false, nil
+}
+
+// newestPath is where the store keeps the index in which version was the newest on channel.
+func (s *Store) newestPath(version, channel string) (string, error) {
+	dir, err := s.versionDir(version)
+	if err != nil {
+		return "", err
+	}
+
+	// The channel becomes part of a file's name, so it takes the characters a version does.
+	if !namePattern.MatchString(channel) {
+		return "", fmt.Errorf("%q isn't a channel name", channel)
+	}
+
+	return filepath.Join(dir, newestPrefix+channel+".sjson"), nil
+}
+
+// readStored reads an index of the store, which has to list version.
+func readStored(path, version string) (*Index, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -240,7 +451,7 @@ func (s *Store) List() ([]Stored, error) {
 	list := []Stored{}
 
 	for _, entry := range entries {
-		if !entry.IsDir() || !versionPattern.MatchString(entry.Name()) {
+		if !entry.IsDir() || !namePattern.MatchString(entry.Name()) {
 			continue
 		}
 
@@ -392,7 +603,7 @@ func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, e
 }
 
 func (s *Store) versionDir(version string) (string, error) {
-	if !versionPattern.MatchString(version) {
+	if !namePattern.MatchString(version) {
 		return "", fmt.Errorf("%q isn't a release version", version)
 	}
 
@@ -405,11 +616,12 @@ func (s *Store) path(version, filename string) (string, error) {
 		return "", err
 	}
 
-	if !filepath.IsLocal(filename) || filename == indexFile {
+	name := filepath.Clean(filepath.FromSlash(filename))
+	if !filepath.IsLocal(filename) || name == indexFile || strings.HasPrefix(name, newestPrefix) {
 		return "", fmt.Errorf("release %s: the file name %q leaves the release's directory", version, filename)
 	}
 
-	return filepath.Join(dir, filepath.FromSlash(filename)), nil
+	return filepath.Join(dir, name), nil
 }
 
 // exists is whether a file of the release is in the store.

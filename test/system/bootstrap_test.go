@@ -76,14 +76,9 @@ func TestBootstrap(t *testing.T) {
 
 func (b *bootstrapTest) create(t *testing.T) {
 	s := settings(t)
-	args := []string{"env", "create", b.name, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	version := testRelease(t)
 
-	version := testRelease()
-	if version != "" {
-		args = append(args, "--release", version)
-	}
-
-	code, stdout, stderr := b.virga(t, args...)
+	code, stdout, stderr := b.virga(t, "env", "create", b.name, "--release", version, "--pool", s.Pool, "--secureboot="+strconv.FormatBool(s.SecureBoot))
 	if code != 0 {
 		t.Fatalf("env create = %d, %q, want 0", code, stderr)
 	}
@@ -112,8 +107,8 @@ func (b *bootstrapTest) create(t *testing.T) {
 	}
 
 	b.env = open(t, b.name)
-	if version != "" && b.env.Release != version {
-		t.Fatalf("the environment is at %s, VIRGA_RELEASE names %s", b.env.Release, version)
+	if b.env.Release != version {
+		t.Fatalf("the environment is at %s, the release under test is %s", b.env.Release, version)
 	}
 }
 

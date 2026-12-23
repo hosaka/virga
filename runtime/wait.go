@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/substrate"
 )
 
 // interval is how often a wait observes, which tests shorten.
@@ -247,7 +248,7 @@ func (r *Run) diagnoseNode(ctx context.Context, c *model.Cluster, node string) [
 	return append(lines, fromMachine(ctx, r.machine(node))...)
 }
 
-// fromMachine is the node's journals through its agent when it answers, then the tail of its console log.
+// fromMachine is the node's journals through its agent when it answers, then the last readable lines of its console log.
 func fromMachine(ctx context.Context, m Machine) []string {
 	var lines []string
 
@@ -272,7 +273,7 @@ func fromMachine(ctx context.Context, m Machine) []string {
 
 	lines = append(lines, "console:")
 
-	return append(lines, indent(lastLines(console, consoleLines))...)
+	return append(lines, indent(lastLines(substrate.ReadableLines(console), consoleLines))...)
 }
 
 // agent runs argv through the machine's agent. An error is the output.
@@ -285,14 +286,9 @@ func agent(ctx context.Context, m Machine, argv ...string) string {
 	return out
 }
 
-// lastLines are the last n lines of s.
-func lastLines(s string, n int) []string {
-	lines := textLines(s)
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-
-	return lines
+// lastLines are the last n of lines.
+func lastLines(lines []string, n int) []string {
+	return lines[max(0, len(lines)-n):]
 }
 
 // textLines are the lines of s without their line endings.

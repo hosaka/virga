@@ -8,7 +8,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -44,9 +43,11 @@ func settings(t *testing.T) env.Settings {
 	return s
 }
 
-// testRelease is the release VIRGA_RELEASE names for a test run, "" for the newest stable.
-func testRelease() string {
-	return os.Getenv("VIRGA_RELEASE")
+// testRelease is the release under test: the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL that boots.
+func testRelease(t *testing.T) string {
+	t.Helper()
+
+	return taken(t).Release
 }
 
 func poolConfig(t *testing.T, pool string) map[string]string {
@@ -221,11 +222,7 @@ func TestEnvCreateRace(t *testing.T) {
 	s := settings(t)
 	config := cli.Config{Modules: modules(), Topology: oneNodeTopology(n)}
 
-	args := []string{"env", "create", n, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
-	version := testRelease()
-	if version != "" {
-		args = append(args, "--release", version)
-	}
+	args := []string{"env", "create", n, "--release", testRelease(t), "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 
 	type exit struct {
 		code           int

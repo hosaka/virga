@@ -106,7 +106,7 @@ func TestOutputGoesToTheCall(t *testing.T) {
 func TestOptionsFor(t *testing.T) {
 	top := topology.Reference()
 
-	for _, name := range []string{"VIRGA_ENV", "VIRGA_RELEASE", "VIRGA_POOL", "VIRGA_SECUREBOOT", "VIRGA_REUSE_STALE"} {
+	for _, name := range []string{"VIRGA_ENV", "VIRGA_RELEASE", "VIRGA_CHANNEL", "VIRGA_POOL", "VIRGA_SECUREBOOT", "VIRGA_REUSE_STALE"} {
 		t.Setenv(name, "")
 	}
 
@@ -133,5 +133,23 @@ func TestOptionsFor(t *testing.T) {
 	_, err = optionsFor(top)
 	if err == nil || !strings.Contains(err.Error(), "VIRGA_REUSE_STALE") {
 		t.Fatalf("maybe: %v, want an error naming VIRGA_REUSE_STALE", err)
+	}
+}
+
+func TestOptionsForReadsTheChannel(t *testing.T) {
+	t.Setenv("VIRGA_CHANNEL", "daily")
+
+	o, err := optionsFor(topology.Reference())
+	if err != nil || o.channel != "daily" {
+		t.Fatalf("VIRGA_CHANNEL=daily: channel %q, %v, want daily", o.channel, err)
+	}
+}
+
+func TestOptionsForRefusesLocal(t *testing.T) {
+	t.Setenv("VIRGA_ENV", "local")
+
+	_, err := optionsFor(topology.Reference())
+	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
+		t.Fatalf("VIRGA_ENV=local: %v, want an error naming local", err)
 	}
 }

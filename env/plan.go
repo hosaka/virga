@@ -3,6 +3,7 @@ package env
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -44,6 +45,15 @@ func SettingsFromEnv() (Settings, error) {
 	s.SecureBoot = secureBoot
 
 	return s, nil
+}
+
+// CheckName refuses the name local, which the Incus client keeps for its own remote.
+func CheckName(name string) error {
+	if name == "local" {
+		return errors.New("an environment can't be named local, the Incus client keeps that remote name for itself")
+	}
+
+	return nil
 }
 
 // CheckTopology validates a topology for a virtual cluster.
