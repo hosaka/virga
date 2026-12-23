@@ -168,7 +168,7 @@ When a module needs them:
 
 - **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
 - **`cmd/virga`** is the launcher, section 7.1. Where it finds no `virga/` directory it is Virga itself, with Virga's own modules but tofu, section 6.6, and the reference topology.
-- **The tools** are pinned in `mise.toml`, tofu among them. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just check` also checks the formatting of the examples' HCL and lints their modules. `just test` runs the unit tests, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. `just system` stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written. `just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them, section 10.2.
+- **The tools** are pinned in `mise.toml`, tofu among them. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just check` also checks the formatting of the examples' HCL and lints their modules. `just test` runs the unit tests, one of them with the real tofu, `just system` the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. `just system` stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written. `just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them, section 10.2.
 - **Releases** are built by goreleaser for Linux and macOS, statically linked.
 
 The build of a repository's `virga/` directory is in section 7.1.
@@ -1534,7 +1534,7 @@ Its one step is `tofu apply`, or with targets `tofu apply -target=<a> -target=<b
 
 1. Stages the repository anew, section 7.3. One that no longer passes the check fails the step. A `virga_override.tf` that your repository has in the root fails it too.
 2. Takes the state to start from, writes it to `scratch/terraform.tfstate` in the workspace and marks the apply as in flight, section 5.5.
-3. Writes `virga_override.tf` into the copy's root, with a `backend "local"` at that state file.
+3. Writes `virga_override.tf` into the copy's root, with a `backend "local"` at that state file. It takes the place of the backend your root has, and is written when the root has none.
 4. Runs `tofu init`, then `tofu apply` with the targets, both in the copy's root and neither with a question.
 5. Keeps the state tofu left, whether the apply failed or not, unless it is over the allowance, section 5.5. The next apply then knows what this one created.
 
@@ -1667,7 +1667,7 @@ tofu then runs on the staged copy, section 6.6.
 - **The list is git's,** `git ls-files --cached --others --exclude-standard` run in the repository. A tracked file that is deleted in the working tree is left out. The adapter's directory is left out too, so an edit to a scenario doesn't change the copy.
 - **A directory that isn't in a git checkout is refused:** `<dir> isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing`. No fallback copies the tree, since without git's ignore rules a secret can't be told from a source file. A missing `git` command is refused the same way and named.
 - **What git lists and Virga can't stage is refused and named:** a submodule or a nested repository, a symbolic link that is absolute or leaves the repository, and anything that is neither a regular file nor a link. A link inside the repository is copied as a link.
-- **Environment files** are named in the seam manifest, below. Each is left out of the copy unread, and written there from the facts under the same path. A path git doesn't list, an ignored one for one, is written all the same.
+- **Environment files** are named in the seam manifest, below. Each is left out of the copy unread, and written there from the facts under the same path. A path git doesn't list, an ignored one for one, is written all the same. `examples/cluster-basic` has one of each: `environment.auto.tfvars`, which git lists, and `secrets.auto.tfvars`, which its `.gitignore` ignores. Virga never opens the real secrets file, and a test writes its own with a made-up token.
 - **A forgotten file is an error** and not a file from production. It is a listed file in the root that tofu loads as values and the manifest doesn't name: `terraform.tfvars`, `terraform.tfvars.json`, `*.auto.tfvars` and `*.auto.tfvars.json`. The refusal is `<path> holds values and the seam manifest names it neither as an environment file nor as the placement file, so a test would run on it as production has it`.
 - **The repository is checked before anything changes,** in two places: when a layer's key takes the staged copy, section 5.7, and before the record of an operation in which a module that works on the staged copy takes part. The check is git's list and the manifest's check of it, and it copies nothing. It refuses a directory that isn't in a git checkout, a missing git, a file that can't be staged, a forgotten file and a placement file git doesn't list.
 - **Its refusal ends the operation, or a layer's build or a prune,** with exit code 2 and nothing changed. `virga env snapshot list` isn't refused and shows the layer as stale with the refusal's text, and a restore with `--reuse-stale` goes on, section 5.7. A repository that changes between the check and a step's own staging fails the step, exit code 1, as any step fails.
@@ -1677,7 +1677,7 @@ tofu then runs on the staged copy, section 6.6.
 - **Every staging is fresh.** A step that works on the copy asks for the workspace, and Virga lists, checks and stages your repository again into the run's `workspace/copy` and writes the environment anew. `workspace/scratch` survives the run's stagings and holds what a tool keeps for itself, tofu's data and state file for two.
 - **The state travels with the layers.** tofu's is kept on the environment, and a restored layer brings back the state that matches its machines, section 5.5.
 - **tofu gets a clean environment,** without the `TF_*` variables of your shell, section 6.6. The client configuration it gets lists the cluster under test and the public image server `images`, section 7.1.
-- **An override file,** tofu's own `*_override.tf`, swaps the backend without touching your files. It is `virga_override.tf` and holds the backend alone. No provider is overridden: your provider block takes the remote's name and address from inputs, as the contract below asks.
+- **An override file,** tofu's own `*_override.tf`, swaps the backend without touching your files. It is `virga_override.tf` and holds the backend alone. A remote backend that your root names is replaced before tofu asks it for anything, so a test never reaches the real state. `TestTheOverrideReplacesARemoteBackend` in `tofu` shows it with the real tofu, on a root whose backend can't be reached. The file is written for a root with no backend block too, and the run of `examples/cluster-basic`, which has none, shows that. No provider is overridden: your provider block takes the remote's name and address from inputs, as the contract below asks.
 - **On a real cluster the apply is refused.** That one is yours, in your own root with your own backend.
 - **There are no `var.is_test` switches.** A configuration that branches on being tested isn't the one being tested. The contract is that your code reads everything environment-specific from inputs.
 - **The root is the real root.** Most bugs are in its wiring, so a test-only root that calls your modules would skip exactly them.
@@ -1693,8 +1693,11 @@ The seam manifest names the files of the root that aren't structure. The adapter
 ```go
 // virga/seam.go
 var seamManifest = seam.Manifest{
-	Placement:   "placement.auto.tfvars",
-	Environment: []seam.File{{Path: "environment.auto.tfvars", Write: environment}},
+	Placement: "placement.auto.tfvars",
+	Environment: []seam.File{
+		{Path: "environment.auto.tfvars", Write: environment},
+		{Path: "secrets.auto.tfvars", Write: secrets},
+	},
 }
 ```
 
@@ -1729,7 +1732,7 @@ type Node struct {
 }
 ```
 
-`seam.Values` makes a tfvars file of a map, its attributes sorted by name. `examples/cluster-basic` writes its environment file with it:
+`seam.Values` makes a tfvars file of a map, its attributes sorted by name. `examples/cluster-basic` writes both its environment files with it:
 
 ```go
 // virga/seam.go
@@ -1740,10 +1743,13 @@ func environment(f seam.Facts) ([]byte, error) {
 	}
 
 	return seam.Values(map[string]any{
-		"cluster":   map[string]string{"remote": f.Name, "address": f.Address},
-		"members":   members,
-		"app_token": "made-up-for-the-test",
+		"cluster": map[string]string{"remote": f.Name, "address": f.Address},
+		"members": members,
 	})
+}
+
+func secrets(seam.Facts) ([]byte, error) {
+	return seam.Values(map[string]any{"app_token": "made-up-for-the-test"})
 }
 ```
 
@@ -2083,7 +2089,7 @@ The test then waits until `virga env continue` is run. A test has no stdin to as
 
 | Kind | What it proves | Needs | Runs |
 |---|---|---|---|
-| unit tests | checks and decide steps against recorded models, keys, seeds, parsers | nothing | `just test`, everywhere, on every commit |
+| unit tests | checks and decide steps against recorded models, keys, seeds, parsers, and the override file against the real tofu | tofu | `just test`, everywhere, on every commit |
 | system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory, and the `incus` command on `PATH` | `just system`, on the developer's machine and on a CI runner, below |
 | examples | a repository's own code staged and applied, by the scenarios of the complete small repositories under `examples/` | what the system tests need, and tofu | `just example <name>`, on the developer's machine only. They aren't part of `just system` or of a workflow. |
 
@@ -2121,6 +2127,8 @@ Which releases a run takes is decided in one place, the package `test/pick`, for
 - **The release under test** is the one `VIRGA_RELEASE` names, else the newest on the run's channel, passing over the releases above. The channel is `VIRGA_CHANNEL`, `stable` when it is unset. A named release that is neither upstream nor in the store fails the test.
 - **A test that needs two releases takes the release under test and the newest stable release older than it,** upstream or in the store, passing over the same releases. Stable to daily is the update a cluster will make, a stable release always exists, and on the day of a stable release the newest stable can be newer than the newest daily. A release with no stable one older fails those tests alone, with `release <version> has no stable release older than it, upstream or in the store, so a test that needs two releases can't run`, or with upstream's failure when upstream couldn't be read and the store has none.
 - **`TestLoseANode` and `TestAdapter`'s scenario leave the choice to `harness.Start`,** section 10.1, which reads the same two variables and passes over no release. With `VIRGA_RELEASE` set, as a CI run sets it, every test of a run is on the one release under test.
+
+`just example` runs an example the way its user would, on a copy that is a git checkout of its own. The copy has a real `secrets.auto.tfvars` in it, and the run passes only when what that file holds is in no file the run left, in no key of the environment and in nothing Virga printed.
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
@@ -2470,11 +2478,11 @@ Where the workstation's 84 minutes go:
 
 ### Phase 9a: a repository's code is applied
 
-`examples/cluster-basic` is a complete small repository on the reference topology that uses each part of the seam once: its cluster forms, its root is applied, and a placement edit moves its instance.
+`examples/cluster-basic` is a complete small repository on the reference topology that uses each part of the seam once: its cluster forms, its root is applied, and a placement edit moves its instance. It keeps its state in a local file and its secret in a file git ignores.
 
 **Delivers:** the staged copy from git's list, the seam manifest, the environment written from the machines' facts, the override file and placement edits, section 7.3. The `tofu` module, section 6.6, whose state travels with the layers, section 5.5. The staged files in the key of each layer built from them, section 5.7. The refusal of an environment or a cluster named `images`, sections 5.8 and 7.1. `examples/cluster-basic`, and `just example`, which runs it, section 10.2.
 
-**Proven by:** `just example cluster-basic`.
+**Proven by:** `just example cluster-basic`, and for the override of a remote backend `TestTheOverrideReplacesARemoteBackend` in `tofu`, section 7.3.
 
 **Settles:** where the tofu state lives, section 5.5, what a directory that isn't a git checkout gets, sections 5.7 and 7.3, and how a module's use of the staged copy reaches a layer's key, section 5.7.
 
