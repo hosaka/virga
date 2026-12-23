@@ -98,8 +98,9 @@ Exit codes:
   0  the environment is at the layer, and runs
   1  the create, the install, a build or the start failed
   2  refused with nothing changed: a usage error, a layer this binary doesn't
-     know, no virga remote, an environment of that name exists, or a binary that
-     can't tell what code it was built from`,
+     know, no virga remote, an environment of that name exists, a binary that
+     can't tell what code it was built from, or a layer that needs your repository
+     when it can't be staged`,
 		Example: `  virga env create
   virga env create --layer clustered
   virga env create lab --release 202612151427
@@ -203,7 +204,8 @@ Exit codes:
   1  a build failed
   2  refused with nothing changed: a usage error, a layer this binary doesn't
      know, no virga remote, an environment that doesn't exist, is of another schema
-     or is in use, or a binary that can't tell what code it was built from`,
+     or is in use, a binary that can't tell what code it was built from, or a layer
+     that needs your repository when it can't be staged`,
 		Example: `  virga env rebuild clustered
   virga env rebuild clustered lab --release 202612151427`,
 		Args: cobra.RangeArgs(1, 2),
@@ -549,7 +551,7 @@ func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 		return nil, nil, err
 	}
 
-	r, err := a.startRun(nil, nil)
+	r, err := a.startRun(runtime.Options{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -593,7 +595,7 @@ func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
 		a.code = layer.NewHasher(a.dir)
 	}
 
-	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code}
+	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code, Staged: runtime.Staged(a.seam, a.dir)}
 }
 
 // knownLayers are the layers the binary knows, the engine's first.
