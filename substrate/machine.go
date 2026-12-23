@@ -355,11 +355,13 @@ func (m *Machine) consoleLog() (string, error) {
 // controlSequence is a terminal's CSI or OSC sequence, or a shorter escape sequence such as a charset selection, with a CSI's first parameter and final byte.
 var controlSequence = regexp.MustCompile(`\x1b(?:\[(\d*)[0-?]*[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[0-~])`)
 
-// ReadableLines are the lines of text a console log draws, each where it last occurs, without control sequences, control characters and outer whitespace.
+// ReadableLines are the lines of text a console log draws, without control sequences, control characters and outer whitespace, the rows of a redrawn screen each once.
 func ReadableLines(console string) []string {
 	var lines []string
 
 	for line := range strings.Lines(console) {
+		var rows []string
+
 		for row := range strings.SplitSeq(screenRows(line), "\n") {
 			row = strings.TrimSpace(strings.Map(func(r rune) rune {
 				if unicode.IsControl(r) && r != '\t' {
@@ -369,12 +371,14 @@ func ReadableLines(console string) []string {
 				return r
 			}, row))
 			if row != "" {
-				lines = append(lines, row)
+				rows = append(rows, row)
 			}
 		}
+
+		lines = append(lines, lastOccurrences(rows)...)
 	}
 
-	return lastOccurrences(lines)
+	return lines
 }
 
 // screenRows is line without its control sequences, with a line break where the cursor goes to another row or the display is erased, and a space where it moves along its row.
@@ -402,18 +406,18 @@ func screenRows(line string) string {
 	})
 }
 
-// lastOccurrences are lines without those that occur again later, which a screen's redraws are.
-func lastOccurrences(lines []string) []string {
-	last := make(map[string]int, len(lines))
-	for i, line := range lines {
-		last[line] = i
+// lastOccurrences are rows without those that occur again later, which a screen's redraws are.
+func lastOccurrences(rows []string) []string {
+	last := make(map[string]int, len(rows))
+	for i, row := range rows {
+		last[row] = i
 	}
 
 	var kept []string
 
-	for i, line := range lines {
-		if last[line] == i {
-			kept = append(kept, line)
+	for i, row := range rows {
+		if last[row] == i {
+			kept = append(kept, row)
 		}
 	}
 

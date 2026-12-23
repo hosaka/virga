@@ -367,17 +367,11 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	c.Nodes["node-1"] = model.Node{Address: "10.171.4.11:8443"}
 
 	// A line the tail drops, the lines it keeps, then screens with nothing to read.
-	console := "scrolled off\r\n"
+	console := "scrolled off\r\n" + strings.Repeat("early line\r\n", 39) +
+		"\x1b[1m\x1b[37m\x1b[40mIncusOS is starting...\r\n" +
+		strings.Repeat("\x1b[2J\x1b[001;001H   \r\n", 40)
 
-	var readable []string
-
-	for i := range 39 {
-		readable = append(readable, fmt.Sprintf("early line %d", i))
-		console += readable[i] + "\r\n"
-	}
-
-	console += "\x1b[1m\x1b[37m\x1b[40mIncusOS is starting...\r\n" + strings.Repeat("\x1b[2J\x1b[001;001H   \r\n", 40)
-	readable = append(readable, "IncusOS is starting...")
+	readable := append(slices.Repeat([]string{"early line"}, 39), "IncusOS is starting...")
 
 	diagnose := func(answered, ready bool) (*machine, string) {
 		m := &machine{ready: ready, console: console}

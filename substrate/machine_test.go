@@ -18,7 +18,9 @@ func TestReadableLines(t *testing.T) {
 		// A full screen clears two rows, draws them and draws them again, a row's words each at their column.
 		"\x1b[H\x1b[2J\x1b[1;1H" + strings.Repeat(" ", 20) + "\x1b[2;1H" + strings.Repeat(" ", 20) +
 		"\x1b[1;1Hnode-1.virga.test\x1b[1;71HIncusOS\x1b[1;79H202612192303\x1b[2;1HSystem is starting up" +
-		"\x1b[1;1Hnode-1.virga.test\x1b[1;71HIncusOS\x1b[1;79H202612192303\x1b[2;1HSystem is ready\r\n"
+		"\x1b[1;1Hnode-1.virga.test\x1b[1;71HIncusOS\x1b[1;79H202612192303\x1b[2;1HSystem is ready\r\n" +
+		// A second boot prints what the first did.
+		"systemd-boot@0x101300000 263+4+ga050ed258\r\n"
 
 	want := []string{
 		`BdsDxe: loading Boot0006 "Linux Boot Manager" from HD(1,GPT)/\EFI\systemd\systemd-bootx64.efi`,
@@ -30,6 +32,7 @@ func TestReadableLines(t *testing.T) {
 		"System is starting up",
 		"node-1.virga.test IncusOS 202612192303",
 		"System is ready",
+		"systemd-boot@0x101300000 263+4+ga050ed258",
 	}
 
 	got := ReadableLines(console)
