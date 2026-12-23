@@ -83,7 +83,7 @@ func TestStage(t *testing.T) {
 	}
 }
 
-// TestStageWritesASecretsFileGitIgnores has a real secrets file that no one can open and its tracked example, which is a file like any other.
+// TestStageWritesASecretsFileGitIgnores has a real secrets file that no one can open and its listed example, which is a file like any other.
 func TestStageWritesASecretsFileGitIgnores(t *testing.T) {
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "secrets.auto.tfvars\n")
