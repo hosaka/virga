@@ -329,8 +329,8 @@ func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 
 	var taking []string
 
-	for _, m := range a.modules {
-		if m.Name() != owner.Name() && d.TakesPart(m) {
+	for _, m := range op.TakingPart(a.modules, d) {
+		if m.Name() != owner.Name() {
 			taking = append(taking, m.Name())
 		}
 	}

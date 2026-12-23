@@ -195,7 +195,7 @@ func (o ops) Operations() []op.Definition {
 	return o.operations
 }
 
-// helper is a module that takes part in ops mark.
+// helper is a module that takes part in ops mark, where the module guest answers a hook of its own.
 type helper struct {
 	readsCluster
 }
@@ -205,6 +205,10 @@ func (helper) Name() string {
 }
 
 func (helper) MarksToo() {}
+
+func (helper) TakesPartThrough(_ op.Definition, m module.Module) bool {
+	return m == bare("guest")
+}
 
 // bare is a module of that name with no part, check or operation.
 type bare string
@@ -513,11 +517,11 @@ func TestOperationHelp(t *testing.T) {
 		t.Fatalf("ops --help is\n%s\nwant the module's summary and the operation's", listing)
 	}
 
-	modules := []module.Module{incusos.Module{}, cluster.Module{}, o, helper{}}
+	modules := []module.Module{incusos.Module{}, cluster.Module{}, o, helper{}, bare("guest"), bare("idle")}
 
 	_, stdout, _ = runWith(t, cli.Config{Modules: modules, Topology: topology.Reference()}, "ops", "mark", "--help")
-	if !strings.Contains(stdout, "Modules that take part: helper") {
-		t.Fatalf("ops mark --help with the module helper is\n%s\nwant it to name helper", stdout)
+	if !strings.Contains(stdout, "Modules that take part: helper, guest\n") {
+		t.Fatalf("ops mark --help with the modules helper, guest and idle is\n%s\nwant it to name helper and guest", stdout)
 	}
 }
 
