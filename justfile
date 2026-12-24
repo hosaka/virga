@@ -1,5 +1,7 @@
 #!/usr/bin/env just --justfile
 
+system_areas := "host env install layer cluster update adapter ci"
+
 [doc('list recipes (default)')]
 @help:
     just --list --no-aliases
@@ -41,11 +43,21 @@ test *args: (onpath 'go') (onpath 'tofu')
     for m in examples/*/virga; do [ -d "$m" ] || continue; (cd "$m" && go test {{ args }} ./...) || exit; done
 
 # Static, since the probe packs the test binary into its image.
-[arg('args', help='Passed to go test, e.g. -run TestName')]
-[doc('run the system tests (needs KVM, swtpm and the `virga` Incus remote)')]
+[arg('args', help='An area, then what go test takes, e.g. cluster -run TestClusterBootstrap')]
+[doc('run the system tests, all of them or one area (needs KVM, swtpm and the `virga` Incus remote)')]
 [positional-arguments]
 system *args: (onpath 'go')
-    CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 150m -v "$@" ./test/system/...
+    #!/usr/bin/env bash
+    set -euo pipefail
+    run=()
+    if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+      case " {{ system_areas }} " in
+        *" $1 "*) run=(-run "^Test(?i:$1)[A-Z]") ;;
+        *) echo "no area $1, only: {{ system_areas }}" >&2; exit 2 ;;
+      esac
+      shift
+    fi
+    CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 150m -v "${run[@]}" "$@" ./test/system/...
 
 # Its timeout is over the 120 minutes virga test gives a scenario, so the driver outlives one that hangs.
 [arg('name', help='A directory under examples/, or all')]
