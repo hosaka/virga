@@ -812,7 +812,7 @@ func TestApplyGivesTofuTheListedEnvironmentAlone(t *testing.T) {
 
 	b := newBench(t)
 	plugins := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "virga", "tofu", "plugins")
-	empty := filepath.Join(b.scratch, "empty.tofurc")
+	config := filepath.Join(b.scratch, "virga.tofurc")
 
 	want := map[string]string{
 		"HOME": home, "TMPDIR": temp,
@@ -834,7 +834,7 @@ func TestApplyGivesTofuTheListedEnvironmentAlone(t *testing.T) {
 
 	maps.Copy(want, map[string]string{
 		"PATH": os.Getenv("PATH"), "INCUS_CONF": "/conf", "INCUS_GLOBAL_CONF": "/conf/global",
-		"TF_CLI_CONFIG_FILE": empty, "TF_PLUGIN_CACHE_DIR": plugins, "TF_IN_AUTOMATION": "1",
+		"TF_CLI_CONFIG_FILE": config, "TF_PLUGIN_CACHE_DIR": plugins, "TF_IN_AUTOMATION": "1",
 	})
 
 	for _, c := range b.runs() {
@@ -851,9 +851,9 @@ func TestApplyGivesTofuTheListedEnvironmentAlone(t *testing.T) {
 		}
 	}
 
-	content, err := os.ReadFile(empty)
-	if err != nil || len(content) != 0 {
-		t.Errorf("tofu's CLI configuration has %d bytes, %v, want an empty file", len(content), err)
+	content, err := os.ReadFile(config)
+	if err != nil || string(content) != "provider_installation { direct {} }\n" {
+		t.Errorf("tofu's CLI configuration is %q, %v, want providers from their registry alone", content, err)
 	}
 
 	// tofu refuses a plugin cache that isn't there.

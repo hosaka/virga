@@ -57,6 +57,9 @@ var passed = []string{
 	"INCUS_CONF", "INCUS_GLOBAL_CONF",
 }
 
+// cliConfig is tofu's CLI configuration, which has a provider come from its registry and from no directory of the root's or the user's.
+const cliConfig = "provider_installation { direct {} }\n"
+
 // command is what runs as tofu. Tests set it.
 var command = "tofu"
 
@@ -460,7 +463,7 @@ func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file s
 	return nil
 }
 
-// environment is what tofu gets of w's environment, and where its own files are, outside the copy. It makes the plugin cache, which tofu wants to be there, and the empty file that is tofu's CLI configuration in place of the user's.
+// environment is what tofu gets of w's environment, and where its own files are, outside the copy. It makes the plugin cache, which tofu wants to be there, and the file that is tofu's CLI configuration in place of the user's.
 func environment(w *seam.Workspace, dataDir string) ([]string, error) {
 	cache, err := cacheDir()
 	if err != nil {
@@ -474,11 +477,11 @@ func environment(w *seam.Workspace, dataDir string) ([]string, error) {
 		return nil, fmt.Errorf("making tofu's plugin cache: %w", err)
 	}
 
-	cliConfig := filepath.Join(w.Scratch, "empty.tofurc")
+	config := filepath.Join(w.Scratch, "virga.tofurc")
 
-	err = os.WriteFile(cliConfig, nil, 0o600)
+	err = os.WriteFile(config, []byte(cliConfig), 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("writing tofu's empty CLI configuration: %w", err)
+		return nil, fmt.Errorf("writing tofu's CLI configuration: %w", err)
 	}
 
 	environ := slices.DeleteFunc(slices.Clone(w.Env), func(kv string) bool {
@@ -487,7 +490,7 @@ func environment(w *seam.Workspace, dataDir string) ([]string, error) {
 		return !slices.Contains(passed, name)
 	})
 
-	return append(environ, "TF_CLI_CONFIG_FILE="+cliConfig, "TF_DATA_DIR="+dataDir, "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
+	return append(environ, "TF_CLI_CONFIG_FILE="+config, "TF_DATA_DIR="+dataDir, "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
 }
 
 // cacheDir is the user's cache directory, $XDG_CACHE_HOME or ~/.cache.
