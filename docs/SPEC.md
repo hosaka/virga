@@ -32,8 +32,8 @@ Every operation observes the cluster, decides a plan and only then acts, and the
 
 The spec is written at two depths.
 
-- **Full depth** for everything the reference topology and `examples/cluster-basic` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
-- **Contract depth** for LINSTOR and OVN: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
+- **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks and its part in bootstrap and join, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
+- **Contract depth** for OVN, and for LINSTOR's part in the OS update, in powering off and on and in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
 
 Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
 
@@ -167,7 +167,7 @@ When a module needs them:
 ### 4.2 Build
 
 - **The module** is `hosaka.cc/virga`, on the Go version `go.mod` names.
-- **`cmd/virga`** is the launcher, section 7.1. Where it finds no `virga/` directory it is Virga itself, with Virga's own modules but tofu, section 6.6, and the reference topology.
+- **`cmd/virga`** is the launcher, section 7.1. Where it finds no `virga/` directory it is Virga itself, with the modules incusos and cluster and the reference topology. A repository's adapter adds linstor and tofu, sections 6.4 and 6.6.
 - **The tools** are pinned in `mise.toml`, tofu among them. `just check` runs the formatting, the linters and the license check, and cross-builds and vets for macOS, the system tests included. It fails on a govulncheck finding, and needs the network for govulncheck's database. It also fails on a workflow or an action that writes an input or a variable into a `run:` line: the value goes through `env:` and is read as a shell variable. The pre-commit hook lints the workflows and the action as well. `just check` also checks the formatting of the examples' HCL and lints their modules. `just test` runs the unit tests, one of them with the real tofu, and those of the examples' modules. Both need `tofu` on the path. `just system` runs the system tests, built with `CGO_ENABLED=0` so the probe can pack the test binary, section 10.1. It stops at 150 minutes and hands its arguments to `go test` as separate words, so `just system -run 'TestCLI|TestInstall'` arrives as it is written. `just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them, section 10.2.
 - **Releases** are built by goreleaser for Linux and macOS, statically linked.
 
@@ -445,7 +445,20 @@ preseed:
 
 `update.yaml` and `provider.yaml` are in section 5.3.
 
-`applications.yaml` lists `incus`. From phase 9b a module adds what it needs through its part in the seeds: linstor adds `incus-linstor`.
+`applications.yaml` lists `incus` and then what the modules add, each application once and in the order of the module list. A module adds to a node's seeds by implementing `module.Seeder`:
+
+```go
+// package module
+type Seeder interface {
+	Seeds(t *topology.Topology, node string) Seeds
+}
+
+type Seeds struct {
+	Applications []string
+}
+```
+
+linstor adds `incus-linstor` to every node, the diskless ones as well, when the topology has its section, section 6.4. Every install takes the modules' part: a build of `installed`, `virga env reinstall`, a harness's `c.Reinstall` and the media of a real node, section 6.2. A module can be asked for a node the topology doesn't list. What the modules add is in the key of `installed`, section 5.7.
 
 #### Installing a node
 
@@ -561,7 +574,7 @@ The recorded models committed to Virga's repository come from virtual clusters o
 
 #### Checks
 
-A check is a Go function of the model that returns an error: `cluster.Healthy`, `linstor.Replicas(vol, 3)`, `ovn.RaftComplete`. A check that takes arguments is a function that returns a check. The same check serves four uses:
+A check is a Go function of the model that returns an error: `cluster.Healthy`, `linstor.SatelliteOnline("node-2")`, `ovn.RaftComplete`. A check that takes arguments is a function that returns a check. The same check serves four uses:
 
 - `Eventually` in a test, while things settle
 - an assertion after a step
@@ -704,8 +717,8 @@ A layer is the state of a whole virtual cluster at one point of its build, kept 
 |---|---|---|
 | `empty` | the machines, their disks, TPM and firmware state, the test LAN | the engine |
 | `installed` | IncusOS installed from seeds, every node ready, the release pinned | the engine |
-| `clustered` | the cluster formed, every node joined with its local pools | `virga cluster bootstrap` |
-| `platform` | LINSTOR and OVN where used, then your infrastructure code. The reference topology has none. | the modules' operations and your code |
+| `clustered` | the cluster formed, every node joined with its local pools, and LINSTOR with its Incus pool where the topology has linstor's section | `virga cluster bootstrap`, with the parts other modules have in it |
+| `platform` | OVN where used, then your infrastructure code. The reference topology has none. | the modules' operations and your code |
 | a named layer | whatever a test left, under the name it gave | that test, or `virga env snapshot create` |
 
 #### Declaring a layer
@@ -738,7 +751,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 |---|---|---|
 | `empty` | the topology without its `release` and `modules`, and the host settings | `hosaka.cc/virga/env` |
 | `installed` | the release, and the applications the loaded modules add to each node's seeds, section 5.4 | `hosaka.cc/virga/install` |
-| a declared layer | the arguments of each intent, and the topology's section of each module that builds it. Where one of them works on the staged copy, section 7.3, an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, section 6.3. Where one of them works on the staged copy, the package of each environment file's writer too. |
+| a declared layer | the arguments of each intent, and the topology's section of each module that builds it. Where one of them works on the staged copy, section 7.3, an input `file <path>` for each staged file too. | the module that owns each intent and every loaded module that takes part in one, itself or through another module's hook, section 6.1, and the same for the power-off and power-on of the module that implements `op.Power`, since every build ends with a power-off, section 6.3. Where one of them works on the staged copy, the package of each environment file's writer too. |
 
 The code is what the layer actually depends on, package by package:
 
@@ -748,7 +761,7 @@ The code is what the layer actually depends on, package by package:
 - **As the binary was built.** `go list` runs with the build's own `CGO_ENABLED`, and outside a workspace when the binary was built outside it, which Virga tells by a workspace module the build has at a released version. A binary built outside a workspace that none of its dependencies is part of, and run inside one, isn't told apart. Where another module of that workspace asks for a newer version of a shared dependency, the key has the newer version.
 - **The standard library** counts as the Go version.
 - **An intent whose spec names a command,** section 6.1, adds the hash of the file at that path, section 7.3. A relative path is resolved as section 7.1 says. A file that can't be read fails the key. A layer is built by its intents' own specs and never through a scenario's bindings, section 10.1, so a binding adds nothing.
-- **A module that works on the staged copy** implements `seam.User`, and the copy is then data of each layer the module helps build. Such a layer's key takes the copy once the repository has passed the check of section 7.3, and without that the layer has no key, below. A staged file's hash is of its mode and content, or of a link's target. An environment file isn't staged from your repository, so its content there is in no key, and the code that writes it is. A writer in the adapter's `main` package brings in everything that package imports. An edit to `main.tf` makes `platform` stale, `file main.tf changed`, and leaves `clustered` alone.
+- **A module that works on the staged copy** implements `seam.User`, and the copy is then data of each layer the module helps build. Such a layer's key takes the copy once the repository has passed the check of section 7.3, and without that the layer has no key, below. A staged file's hash is of its mode and content, or of a link's target. An environment file isn't staged from your repository, so its content there is in no key, and the code that writes it is. A writer in the adapter's `main` package brings in everything that package imports. In `examples/cluster-basic` an edit to `main.tf` makes `platform` stale, `file main.tf changed`, and leaves `clustered` alone. In `examples/cluster-linstor` a module that works on the copy takes part in bootstrap, so the same edit makes `clustered` stale.
 - **What a layer's build stages is held to its key.** The key is taken before the build starts. Each staging of the build, section 7.3, compares the files as they were copied, before the placement edits, with the ones in the key. On a difference its step fails and the build ends with exit code 1 and no snapshot. The error names the layer, the step and three files at most: `file main.tf changed since the layer's key was taken, so nothing was applied from the copy`. `virga test` run again, or `virga env rebuild <layer>`, builds the layer from the repository as it is then, on the highest layer below whose key matches, which is restored and not built again. `virga env create` run again refuses, since the environment is there. An edit after a build's last staging doesn't touch the build, and the next run finds the layer current or stale by the repository as it is then.
 
 Editing an app module or a test leaves the cluster layer alone. Editing bootstrap, or a helper it imports, makes the cluster layer and every layer above it stale. A comment counts as an edit, which is the price of not parsing the code.
@@ -966,7 +979,8 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 - A hook adds gates, steps, waits and postconditions to the plan it's given. It changes nothing itself.
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
-- An operation with more than one moment has one method per moment. The OS update has one before a member's check and one before the first reboot, the reboot one before a member's reboot and one after, which the update's roll calls for each member, and the join one before the join and one after.
+- **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
+- An operation with more than one moment has one method per moment. The OS update has one before a member's check and one before the first reboot, the reboot one before a member's reboot and one after, which the update's roll calls for each member, and the join one before the join, one after, and one for what the join answers about the member, section 6.3.
 - Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
 
 The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain ZFS loads incusos and cluster only, and its remove is the cluster module's entries alone.
@@ -975,7 +989,7 @@ The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain 
 
 A module can have a command that reaches no cluster and has no plan, as `virga incusos media` is. The module implements `op.LocalOwner`, whose `Locals` lists its commands, each an `op.Local` with a name, its help, its arguments and the function that runs it.
 
-- The function gets the topology with each node's `hardware`, section 8.1, the release store and the command's stdout.
+- The function gets the topology with each node's `hardware`, section 8.1, the release store, the loaded modules' part in a node's seeds, section 5.4, the certificate the Incus client presents to a remote and the command's stdout.
 - The command takes no `--cluster` and no `--env`, and prints plain text whatever `--format` says.
 - An error that wraps `op.ErrRefused` ends it with exit code 2, any other with 1.
 - An operation, a check and a local command of one module can't share a name.
@@ -1029,7 +1043,7 @@ The module's client tries three routes to a node, in order:
 |---|---|
 | the node's own address, port 8443, `/os` | Incus on the node is up. The normal case, and the only route to a node that isn't a member. |
 | another member that is `Online` or `Blocked`, with `?target=` | the node is a member whose Incus is starting. While a stage runs every member behind is `Blocked`, so those are tried too. |
-| the node's fallback listener | it is active, and Virga knows where it listens: on a virtual node the port the install fixed, on a real one the port found in an earlier model, else a port the other nodes report for theirs, below |
+| the node's fallback listener | it is active, and Virga knows where it listens: on a virtual node the port the install fixed, on a real one the port found in an earlier model, else in the model at hand, else a port the other nodes report for theirs, below |
 
 - **A route didn't answer** when the request failed before a response, or the response was 502 or 503. An Incus that is starting answers 503, and Incus's proxy answers 502 when incus-osd is down.
 - **On the second route a 500 is no answer either.** Incus answers 500 when the forwarding member can't reach the target, read in Incus at `b2f925d`.
@@ -1040,13 +1054,13 @@ The module's client tries three routes to a node, in order:
 - **A real cluster's certificate is pinned** to the one the Incus client stored for the remote, as the client itself does it, so a member reached at its own address verifies without a hostname. A remote with no stored certificate is verified by the system's roots.
 - **A virtual node gets `listen_address: ":8445"` at install** and nothing else. A failed Incus is then reachable at a known port, and the listener still starts only when incus-osd starts it, as on a real node with defaults.
 - **A virtual node's listener trusts Virga** because the environment's client certificate is in every node's Incus seed, section 5.4.
-- **A real node's listener is found in an earlier model:** the run's last whole observation, or for a resume's first observation the recorded model. An observation that leaves the node unread keeps the listener's address the earlier model had, so the route outlasts it when no other node reports the same port. The update's waits on a real cluster are where that matters.
+- **A real node's listener is found in an earlier model:** the run's last whole observation, or for a resume's first observation the recorded model. An observation that leaves the node unread keeps the listener's address the earlier model had, so the route outlasts it when no other node reports the same port. The update's waits on a real cluster are where that matters. A module that reads the node after this one in the same observation takes the port this one just found.
 - **The other nodes' ports are tried next.** A run's first observation has no earlier model, so it would have no fallback route to a node whose Incus is already down, the very node a removal must not take for lost. Once every node is read, each real node that no route answered and whose port was unknown is tried at its host on each port the nodes read report for their listeners, by that route alone, in port order. What a node that isn't a member of a formed cluster reports isn't tried on another, section 7.2. The first that answers reads the node, by the route `fallback`. A listener on a random port has no `listen_address` and reports no port, so on a cluster where no node reports one, a node whose Incus died and whose address no earlier model has can't be tried this way, and `virga cluster remove` notes it, section 6.3.
 - **A real cluster's fallback listener is read and never changed.** `virga status` reports two things per member: whether the listener has a fixed port, and whether it trusts the certificate Virga is using. Without both, that member can't be diagnosed through the API once its Incus fails.
 
 #### The nodes' storage
 
-Bootstrap and join give each node its storage through this module's gates and steps, section 6.3. On a node, a pool of the cluster module's settings is an IncusOS pool on the drives the pool names, with a volume `incus` in it for Incus. A drive is found by its id under `/dev/disk/by-id/`: on real hardware the id the topology gives it, on a virtual node its device's, section 5.2.
+Bootstrap and join give each node its storage through this module's gates and steps, sections 6.3 and 6.4. On a node, a pool of the cluster module's settings is an IncusOS pool on the drives the pool names, with a volume `incus` in it for Incus. linstor's is the pool `linstor` on the drives of its section, with a volume `linstor` for LINSTOR. A drive is found by its id under `/dev/disk/by-id/`: on real hardware the id the topology gives it, on a virtual node its device's, section 5.2.
 
 The gates are the drive rule of section 6.3, one per drive of each pool, and its note for a drive that looks free on a node where the module kept a pool on it. The steps, pool by pool:
 
@@ -1054,7 +1068,7 @@ The gates are the drive rule of section 6.3, one per drive of each pool, and its
 |---|---|---|
 | `wipe <node>:<drive>`, only for a drive `--wipe` names that the model shows free | reads `GET /1.0/system/storage`. A drive that is in the pool being created already is left as it is, with a line saying so. For any other it sends `POST /1.0/system/storage/:wipe-drive`, and the node's answer is the step's. The request gets 5 minutes, since IncusOS wipes while it runs and stops when it ends. | none |
 | `create pool <pool> on <node>` | reads `GET /1.0/system/storage` and sends its `config` back by `PUT` with `pools` set to this pool alone: its name, its type and its drives' ids. Every other field goes back as the node gave it, one Virga doesn't know included. Then it prints the reminder to save the pool's key, section 6.3, and keeps the pool's drives. | the node has the pool |
-| `create volume <pool>/incus on <node>` | `POST /1.0/system/storage/:create-volume`, the volume `incus` for the application `incus` | the pool has the volume |
+| `create volume <pool>/<volume> on <node>` | `POST /1.0/system/storage/:create-volume`, the volume `incus` for the use `incus`, or `linstor` for the use `linstor` | the pool has the volume |
 
 - **The wipe reads the node first.** A resume plans from the recorded model, where the drive was still free, and may add `--wipe` for a drive that an earlier run already put in its pool. IncusOS refuses to wipe a drive in a pool, so without the read that operation could only be abandoned.
 - **What the module keeps** is the pools Virga created, by node, drive and pool. A pool step writes its node's drives into what the run's newest observation shows kept, in place of what was kept for them before, so the pools a bootstrap creates on every node add up.
@@ -1071,8 +1085,9 @@ Builds the install image for a real node. It is a local command, section 6.1: it
 | `--release` | the release to install, the newest on `stable` without it |
 | `--architecture` | `x86_64` or `aarch64`, this machine's without it |
 | `--output` | the image's path, `<node>-<release>.img` in the working directory without it |
+| `--remote` | the Incus remote of the cluster the node is for, for the node to trust the certificate the client presents to it |
 | Output | one raw image file for a USB stick, the release's raw image with the node's seeds in its seed partition, section 5.4. Then a line, `wrote <path>: IncusOS <release> for <node>. Write the whole file to a USB stick`. |
-| Certificate | The Incus client's own certificate, `client.crt`, goes into the Incus seed's preseed as a trusted client. Bootstrap reaches the node with it, and the node's fallback listener trusts it from the first boot. A certificate a remote has for itself isn't used. |
+| Certificate | The certificate the Incus client presents goes into the Incus seed's preseed as a trusted client. Bootstrap and join reach the node with it, and the node's fallback listener trusts it from the first boot. It is `client.crt`. With `--remote` it is the remote's own, `clientcerts/<remote>.crt`, when the client has that one and its key, else `client.crt`. No key goes into an image. |
 
 The seeds are the node's `hardware`, completed:
 
@@ -1081,10 +1096,11 @@ The seeds are the node's `hardware`, completed:
 | `install` | `hardware.install` as it is |
 | `network` | `hardware.network`, or an empty one, which IncusOS configures by itself. Where they aren't set, its hostname is the node's name and its domain and timezone the topology's. |
 | `incus` | no defaults, and the client certificate trusted as `virga` |
-| `applications` | `incus`, then those of `hardware.applications` |
+| `applications` | `incus`, then those of `hardware.applications`, then what the modules add, section 5.4, each once |
 | `update`, `provider`, `services` | `hardware`'s, and no such seed without one, which leaves IncusOS its defaults. The pin of section 5.3 is for virtual clusters only. |
 
-- **It refuses, with exit code 2,** a node the topology lacks, a node with no `hardware.install`, since an image without an install seed runs from the stick and installs nothing, a `hardware.update` that IncusOS wouldn't take, an Incus client without a `client.crt` and its `client.key`, naming `incus remote generate-certificate`, and an output that exists.
+- **It refuses, with exit code 2,** a node the topology lacks, a node with no `hardware.install`, since an image without an install seed runs from the stick and installs nothing, a `hardware.update` that IncusOS wouldn't take, an Incus client without a `client.crt` and its `client.key`, naming `incus remote generate-certificate`, a `--remote` the client doesn't have, and an output that exists.
+- **An image has one primary application, Incus,** since IncusOS refuses a second. Applications that name `incus-lts-7.0`, `migration-manager` or `operations-center` are refused before the release is looked up, with exit code 2: `node node-1: an image has one primary application, Incus, and the node's applications name operations-center too`.
 - **The release's index has to be signed by upstream,** section 5.3. It is verified on every run, a stored index too, before the raw image is fetched. One that isn't fails the command with exit code 1.
 - **Only you can read the image,** mode 0600, since the seeds may hold a key or a password. A failure or an interrupt leaves no image.
 - **The raw image stays in the release store,** section 5.3, so a second node's image needs no download.
@@ -1219,7 +1235,7 @@ Storage comes before the joins. Incus asks a joining member for its own value of
 
 | Gate | Refuses when |
 |---|---|
-| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive a pool is on |
+| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive a pool of the section is on |
 | `<founder> founds the cluster` | a cluster is formed already and the founder isn't a member, so it would form a second one. The refusal names the members, one of which `--founder` can name. |
 | `node <node> can cluster`, for every node | it isn't ready, its Incus doesn't answer, or one of the two refusals of join's gate below |
 | `one release` | two nodes run different releases, so the members would start on different Incus versions |
@@ -1227,9 +1243,9 @@ Storage comes before the joins. Incus asks a joining member for its own value of
 
 1. The founder's storage, as in the join below.
 2. Set the founder's `cluster.https_address` and enable clustering under its topology name.
-3. Create each Incus pool on the founder: defined there with its source, unless the cluster has it pending already, then created.
-4. The hooks' entries once the cluster is formed.
-5. The join below, for every other node in topology order, reached at the founder's address.
+3. Create each Incus pool on the founder: defined there with its source, unless the cluster has it pending already, then created. A pool that a failed create left `Errored` is created again without config, since Incus has it from that create and refuses it a second time.
+4. The hooks' entries once the cluster is formed, `Bootstrapper.ClusterFormed`. Its arguments name the founder whether `--founder` did or not. linstor's controller, satellite and Incus pool on the founder come here, section 6.4.
+5. The join below, for every other node in topology order, reached at the founder's address, with the hooks' entries of a join.
 6. On a real cluster, `add the client's remote`: read the cluster's certificate from the founder and add the remote to the Incus client's configuration, at every node's address in topology order, with that certificate stored as the remote's. The configuration is saved as a removal's repoint saves it, below. Then what the modules kept moves to the cluster's fingerprint, section 5.6.
 
 On a real cluster `--cluster <name>` names the remote that step 6 adds, since none exists yet. It is the one operation whose `--cluster` may be a remote the Incus client lacks. The nodes are reached at the topology's addresses with the Incus client's own certificate, which `virga incusos media` put into every node's seed, and their servers aren't verified for the whole bootstrap, sections 7.2 and 12. A real cluster gets its topology from an adapter whose nodes have addresses, section 8.1, and without one the bootstrap is refused.
@@ -1240,6 +1256,8 @@ On a real cluster `--cluster <name>` names the remote that step 6 adds, since no
 - **The step has no `Done`,** so the record decides whether it ran.
 
 The founder is the topology's first node unless `--founder <node>` names another. A configuration that only works with one particular founder is a bug this argument exists to find. Once a cluster is formed, the founder has to be one of its members, so a resume or a second run that names a founder outside it is refused rather than forming a second cluster.
+
+`--wipe` names drives of the cluster module's pools alone. The gate `topology` refuses one of linstor's section, `--wipe node-1:linstor names drive linstor, which no pool of topology cluster-linstor is on`, in a join as in a bootstrap. The two ways out of the drive rule below are the same text for linstor's pool and name that flag all the same.
 
 Postconditions: every node of the topology is a member and `Online`, and every pool is `Created` on every member.
 
@@ -1265,11 +1283,24 @@ Whether the node can join is decided by what its own Incus says and whether the 
 | is clustered | none | refuses: the node already belongs to another cluster |
 
 1. The clear step, `clear <node>'s certificate`: delete every server certificate under the node's name that an earlier, failed join left in the cluster's trust store. It is always planned, since a resume plans from a model observed before the join failed, and it is done once no such certificate is left or the node is a member.
-2. The hooks' entries before the join.
+2. The hooks' entries before the join, `Joiner.BeforeJoin`. linstor's storage, satellite and registration on the node come here, section 6.4.
 3. The node's storage, section 6.2: for each pool of the topology, an IncusOS pool on the pool's drives and a volume in it for Incus.
-4. Join, in one step: read the cluster's certificate from a member that is online and reach the node, then ask the cluster for a join token under the node's topology name and join with it, with the node's own source for each pool. No token is asked for when either end can't be reached. The token is a secret, so it lives in this step alone and is never printed, logged or recorded, which it would have to be if a resume could start between the two.
+4. Join, in one step: read the cluster's certificate from a member that is online and reach the node, then ask the cluster for a join token under the node's topology name and join with it, with the member's own config below. No token is asked for when either end can't be reached. The token is a secret, so it lives in this step alone and is never printed, logged or recorded, which it would have to be if a resume could start between the two.
 5. A wait, `<node> is online with its pools`, until the member is `Online` and every pool is `Created` on it, within 5 minutes.
-6. The hooks' entries after the join.
+6. The hooks' entries after the join, `Joiner.AfterJoin`.
+
+On a formed real cluster the plan notes the certificate that the node presents and that nothing has verified, section 7.2.
+
+**The member's own config** is what Incus asks a joining member for, a value of each member-specific key of the pools and networks that exist. The step sends the node's source for each pool of the cluster module's section, then what each module that implements `cluster.MemberConfigurer` answers, in bootstrap's joins too:
+
+```go
+// package cluster
+type MemberConfigurer interface {
+	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
+}
+```
+
+linstor answers for its Incus pool. No module of Virga answers for a network, and one kind of network needs it: on a cluster with a `physical` network Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`, unless a module of yours answers for its `parent`. Incus has created the pools on the node by then, so the node's own Incus keeps its local pool, and each later try fails with `Config key "source" is cluster member specific` until that pool is deleted on the node.
 
 A failed join leaves the node's certificate in the cluster's trust store, which is what the clear step is for. On Incus 7.7 and 7.8 a join that failed on its pool's source left the node's server certificate trusted, and the resume's clear step deleted it before the node joined. The Incus source, read at 7.7.0 and at 7.8.0 alike, says why: `clusterPutJoin` trusts the node with `cluster.SetupTrust` before `clusterInitMember` creates its pools, and nothing takes the trust back when a later part fails. In the same source `SetupTrust` ignores the 409 of a certificate trusted already, so a retry with the node's own certificate would go through without the step. The step is for a node that comes back with a new certificate under its old name, a reinstalled one.
 
@@ -1435,15 +1466,50 @@ The root counts as movable on any pool, so an instance whose root is on a local 
 
 ### 6.4 linstor
 
-Contract depth. The procedures here are the ones a working four-node cluster is updated with. Their internals are written when the roadmap reaches LINSTOR.
+The linstor module reads the cluster's LINSTOR, judges it, and brings LINSTOR up as a cluster is bootstrapped and as nodes join. Its parts in the OS update, in powering off and on and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
+
+A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and still reads and checks a cluster that has a controller.
+
+#### Its section of the topology
+
+```yaml
+modules:
+  linstor:
+    pool: remote
+    drives: [linstor]
+```
+
+| Field | What it is |
+|---|---|
+| `pool` | the name of the Incus pool on LINSTOR |
+| `drives` | each member's drives for LINSTOR, by the names the topology gives them |
+| `layout` | the IncusOS pool type of more than one drive, as for a pool of the cluster module, section 6.3 |
+| `diskless` | the nodes without LINSTOR storage. They need no drive, and are satellites like the others. |
+| `place_count` | how many replicas a volume has, 2 when it isn't set |
+
+A section Virga can't create on every node is refused by the gate `the linstor section`, which says why: no name for the pool, a name one of the cluster module's pools has, a pool of the cluster module named `linstor`, since both would be the IncusOS pool of that name, a drive that is in one of the cluster module's pools, a diskless node the topology lacks, no drives while a node isn't diskless, a drive that a node with storage lacks, more than one drive and no layout, and an unknown layout.
 
 #### What it observes
 
 - The controller: its address from `storage.linstor.controller_connection`, its version, and the instance and member it runs on.
-- Every satellite and its connection status.
+- Every satellite: the address and the connection status LINSTOR has for it, and its storage pools but `DfltDisklessStorPool`, which every one has.
 - Every resource: its replicas, each volume's disk state, its peer connections and replication states, whether it's in use.
 - Every volume definition with an exact size, and the size of its DRBD device on each member.
-- Per member: the satellite version staged for the next boot, whether `incus-linstor` is pinned, and whether the member has LINSTOR storage or is diskless.
+- What Incus has in its pools of the driver `linstor`, the volumes and snapshots of every project, by the names LINSTOR has for them.
+- Per node of the model: the satellite version staged for the next boot, whether `incus-linstor` is pinned, whether the node's LINSTOR service is switched on, whether the topology's section lists it as diskless, and the IP addresses of its address in the topology.
+
+The controller, the nodes and Incus's lists are read side by side, each read within 30 seconds. What can't be read is recorded with the reason, and the rest is read all the same. When one of the controller's lists can't be read, all of them are empty and the reason is one, since a replica without its satellite says little. Without a formed cluster the part has the section and the nodes alone.
+
+- **The controller is read directly,** at the address Incus has for it, from where Virga runs. The key takes several addresses separated by commas. One without a scheme is `http`, and one without a port has 3370, as Incus reads them. Virga shows the controller no client certificate and takes nothing from the shell's `LS_*` variables, but one of them that names a file that can't be read leaves the controller unread.
+- **A controller on `https`** is verified as the cluster's servers are, section 6.2, against the certificate the Incus client stored for the remote. `storage.linstor.ca_cert` isn't used. So such a controller is unread on a real cluster whose certificate is stored, with the reason. In an environment no server is verified.
+- **The controller's instance** is one of the project `default` that isn't stopped and has the connection's IP address. It is looked for among the instances' own addresses, `GET /1.0/instances/<name>/state`, until an observation finds it, and taken from that one afterwards while the connection stays. A connection that names a host by name leaves the instance unread, `instance_unread`.
+- **The staged satellite** is the first word of the application's `friendly_version`, `1.35.3 [202612151427]`. IncusOS changes it as an update is staged, before the reboot, so it is the satellite the next start runs and not always the running one.
+- **A service that is switched on** doesn't say that the satellite runs. IncusOS reports no state for it, so whether it does is LINSTOR's word, the connection status.
+- **A replica's peers** are DRBD's connections, which it names by hostname. They are translated through each node's `NodeUname` property to LINSTOR's names.
+- **A replica whose satellite gives no state** has none in the model either: whether it is in use is unknown, and not false.
+- **Names in LINSTOR** follow Incus's driver: the type `containers`, `virtual-machines`, `images` or `custom`, then the pool's `linstor.volume.prefix`, `incus-volume-` by default, then the name, with the project before it for a custom volume and for an instance outside `default`. A resource without Incus's `Aux/Incus/type` isn't Incus's.
+
+Of LINSTOR's properties the model has the ones named here and no other, since a property can hold a secret.
 
 #### Checks
 
@@ -1452,15 +1518,20 @@ Contract depth. The procedures here are the ones a working four-node cluster is 
 | `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH`. On the online ones no replica is being deleted, every disk is `UpToDate` or `Diskless`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
 | `SatelliteOnline(member)` | the member's satellite is `ONLINE` |
 | `NoDrift` | no DRBD device grew past the exact size of its volume |
-| `Idle` | no resource is in use |
-| `Agrees` | Incus and LINSTOR know the same volumes and snapshots |
+| `Idle` | no resource is in use. A replica whose satellite gives no state may be, so the check fails and names the satellite's status. |
+| `Agrees` | Incus and LINSTOR know the same volumes and snapshots, resources Incus didn't make left out |
 | `StagedMatchesController(member)` | the satellite the member starts at its next boot is the controller's version |
+| `ControllerAnswers` | the controller answers and every member has its version staged. A member with another version staged means waiting won't help. |
 
-`VERSION_MISMATCH` counts as in sync because it only means the member still has to reboot into the satellite the controller already matches.
+`VERSION_MISMATCH` counts as in sync because it only means the member still has to reboot into the satellite the controller already matches. Its own replicas aren't judged, since it gives no state of them, and its peers' connections to it are. Such a satellite can read `OFFLINE` for up to 10 seconds as it connects, and the checks say so of an `OFFLINE` one.
+
+- **Without a formed cluster every check fails,** as it does when what it needs wasn't read.
+- **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle` and `Agrees` hold on a cluster whose topology has no linstor section, and fail on one whose topology has it. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either.
+- **`linstor.synced` and `linstor.agrees`** are the checks the module lists as commands, `virga linstor synced` and `virga linstor agrees`, section 9.
 
 #### Its part in the OS update
 
-LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin.
+Contract depth. LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin.
 
 | Hook | What linstor adds |
 |---|---|
@@ -1475,6 +1546,8 @@ The controller's upgrade is a step of the update and no operation of its own, so
 
 #### Its part in powering off and on
 
+Contract depth.
+
 | Hook | What linstor adds |
 |---|---|
 | poweroff gates | `Synced`, and `StagedMatchesController` for every member, since each boots what it staged. |
@@ -1484,12 +1557,67 @@ The controller's upgrade is a step of the update and no operation of its own, so
 
 #### Its part in bootstrap, join and remove
 
+With the section in the topology, every node's seeds name the application `incus-linstor`, section 5.4, and bootstrap and join make each node a LINSTOR satellite before it joins the cluster. Bootstrap brings the controller up in between, once there is a cluster for it to run on.
+
+**In bootstrap,** once the cluster is formed and has the cluster module's pools, for the founder:
+
+| Gate | Refuses when |
+|---|---|
+| `the linstor section` | the section is one Virga can't create, above. The part has no other gate and no entry then. |
+| `every node runs incus-linstor` | a node has no satellite staged, or its application wasn't read. The refusal says how a node gets the application: `POST /1.0/applications` on its IncusOS API, or an image `virga incusos media` builds for this topology. |
+| `one satellite version` | the nodes have different satellites staged. The refusal has each node's version. |
+| the drive rule of section 6.3, for each of the founder's drives of the section | a drive boots the node or belongs to another pool |
+
+1. The founder's storage, section 6.2: `create pool linstor on <founder>` and `create volume linstor/linstor on <founder>`.
+2. `enable <founder>'s satellite`: read the node's LINSTOR service, `GET /1.0/services/linstor` on its IncusOS API, and send it back by `PUT` switched on, every other field as the node gave it. A service that is on already is left alone, since IncusOS answers any `PUT` by stopping a running satellite and taking its DRBD devices down.
+3. The controller, through the hook below.
+4. A wait, `the controller answers`, for `ControllerAnswers` within 5 minutes.
+5. `register <founder> in LINSTOR`: `POST /v1/nodes` on the controller, a node of type `SATELLITE` under the member's name with one interface `default`, at the first of the node's IP addresses, port 3366, unencrypted.
+6. A wait, `<founder>'s satellite is online`, for `SatelliteOnline` within 2 minutes.
+7. `create LINSTOR's storage pool on <founder>`: the storage pool `linstor` of the kind `ZFS_THIN` on the dataset `linstor/linstor`. IncusOS makes a volume for LINSTOR without encryption, so unlike the rest of a pool what LINSTOR stores isn't encrypted on the drive.
+8. `create the Incus pool <pool>`: a pool of the driver `linstor` on the storage pool `linstor`, `linstor.resource_group.storage_pool`, with the section's `place_count` as `linstor.resource_group.place_count`.
+
+Bootstrap gets one more postcondition, `every member's satellite is online`.
+
+**In a join,** a bootstrap's joins included, before the node's own storage and the join:
+
+| Gate | Refuses when |
+|---|---|
+| `the linstor section, for <node>` | as bootstrap's |
+| `<node>'s satellite is the controller's version` | the node has another version staged than the controller's, or none. It holds while `storage.linstor.controller_connection` is unset, as it is before a bootstrap brings a controller. The refusal has both versions and both ways out: `node-3 has satellite 1.35.3 staged, the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite`. |
+| the drive rule, for each of the node's drives of the section | as bootstrap's |
+
+Then steps 1, 2, 5, 6 and 7 above, for the node. For the join itself the module answers the Incus pool's `source` on the member, the pool's own name, which is the name Incus gives its resource group in LINSTOR. Incus takes a join that doesn't answer it too, and the member then has no `source` for the pool.
+
+- **The satellite is online before the join,** since Incus mounts its pools as a node joins, and the driver's mount fails unless LINSTOR has a node of the member's name that is `ONLINE`. Incus registers no satellite itself.
+- **The storage pool waits for `ONLINE` too.** The satellite listens 2 to 4 seconds after its service is switched on, and LINSTOR takes the registration before that. It refuses a storage pool until the satellite is `ONLINE`, with `The satellite does not support the device provider ZFS`.
+- **`ZFS_THIN` and not `ZFS`,** which reserves a volume's whole size. On a 4 GiB drive it refused a volume of Incus's default size, 10 GiB, with `Not enough available nodes`.
+- **A diskless node** has no drive gate, no storage steps and no storage pool. It is switched on, registered and waited for like the others, and has the pool's `source`.
+- **A node that LINSTOR lists already** is registered when its address there is one of the node's own. At any other address the step fails, and a resume fails with it until the entry is gone: `LINSTOR lists node-3 at 10.0.0.13, not at 10.0.0.23. If that is a node that is gone, remove it with linstor node lost node-3 and resume the operation`. LINSTOR takes a node by its IP address, so a node whose address in the topology is a name is registered at the first address the name has where Virga runs.
+- **A join that is given up after the registration** leaves the node in LINSTOR, and no operation takes it out. `linstor node lost <node>` does, by hand.
+- **The Incus pool is made while the founder is the only member,** and each join brings it to one more. A section added to the topology of a cluster that has its members already doesn't get there: a second bootstrap fails at `create the Incus pool <pool>`, since Incus wants the pool defined on every member first.
+
+**The controller** is your module's to bring, since where it runs is yours to decide. The module implements `linstor.ControllerHost`, and its entries come after the founder's satellite is switched on:
+
+```go
+// package linstor
+type ControllerHost interface {
+	Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
+}
+```
+
+- **What it has to reach** is a `storage.linstor.controller_connection` that names a controller of the satellites' version. `linstor.Version(c)` is that version, the one every node has staged. The wait after the hook checks both.
+- **The founder is the only member there is** when the entries run, and `a.Founder` names it. An instance for the controller can be placed on it alone, on a pool the cluster module made and on a network that later joins don't have to answer for, section 6.3.
+- **Bootstrap is the one operation with this hook.** The module takes part in it through linstor's part, section 6.1, so in `examples/cluster-linstor` the help of `virga cluster bootstrap` names the repository's own module, and `clustered`'s key has its code.
+- **Where no module implements it,** the wait runs out while the key is unset, and says what to do: `storage.linstor.controller_connection is unset. Set it to the address of a controller of version 1.35.3, incus config set <remote>: storage.linstor.controller_connection=http://<address>:3370, and resume the operation`. A controller brought by hand goes the same way.
+- **A controller of another version** ends the wait at once, since waiting doesn't change it.
+
+The example's module makes the controller's instance and points Incus at it by applying the repository's tofu code in part, `tofu.Entries` with targets, section 6.6, and installs the package with a script in between, section 7.3.
+
+**In remove,** at contract depth:
+
 | Hook | What linstor adds |
 |---|---|
-| seeds | the `incus-linstor` application |
-| bootstrap, once the cluster is formed | The controller, through a hook your module answers, since where it runs is yours to decide. Then the LINSTOR pool in Incus. |
-| join gates | the node's satellite version is the controller's |
-| before a join | Enable the node's LINSTOR service through its IncusOS API and wait for `SatelliteOnline`. The satellite has to be online before the join creates the pool on the node. |
 | remove gates | the member's satellite isn't `ONLINE`. LINSTOR only loses a node it can't reach. |
 | remove | mark the node lost in LINSTOR |
 | remove postconditions | LINSTOR no longer lists the node |
@@ -1531,7 +1659,7 @@ The test LAN's MTU of 9000 is for ovn: the southbound raft never settles over Ge
 
 The tofu module applies your infrastructure code to a virtual cluster. It runs `tofu` on the staged copy of your repository, section 7.3, and keeps tofu's state with the environment. It reads the incusos module's part, its own part of the model is empty, and it has no checks.
 
-Virga's own build and what `virga init` writes carry incusos and cluster and leave tofu out. A repository adds `tofu.Module{}` together with its seam manifest, section 7.3.
+Virga's own build and what `virga init` writes carry incusos and cluster and leave tofu out, as they do linstor. A repository adds `tofu.Module{}` together with its seam manifest, section 7.3.
 
 #### `virga tofu apply`
 
@@ -1562,7 +1690,7 @@ Every line tofu prints goes to the run's log, and a failure carries the last 20 
 - **tofu's environment names no cluster of yours.** Every `TF_*` variable of the caller's shell is dropped, since `TF_VAR_*` and `TF_CLI_ARGS` carry production's values, and so are `INCUS_PROJECT`, `INCUS_ADDR` and `INCUS_TOKEN`, which would point the provider at a cluster or a project of the caller's. `INCUS_CONF` names a client configuration made for the step, as an external command gets, section 7.1. The rest of the shell reaches tofu, another provider's credentials included, `AWS_*` or what its configuration under `HOME` holds, so a root with a second provider applies the environment's state against whatever those reach. That provider's endpoints and secrets belong in an environment file the test writes, section 7.3.
 - **The provider is fetched once per machine.** `TF_PLUGIN_CACHE_DIR` is `<cache>/virga/tofu/plugins`, section 8.2. With it and a `.terraform.lock.hcl` that your repository commits, `tofu init` works offline after the first run, measured at 0.05 seconds.
 - **How a placement edit moves an instance is the provider's, and differs by version.** `lxc/incus` 1.2.1 replaces it: a changed `target` is planned as destroy and create, in that order, so an apply that fails in between leaves no instance. Later releases will move it in place: upstream's commit `fed2cd9`, "instance: Move instance on target change", does so and is in no release yet. `examples/cluster-basic` pins 1.2.1 in its lock file, and its scenario asserts where the instance is after the apply and that it runs, and nothing about how it got there.
-- **Another module can apply part of the root** in its part of another operation, section 7.3. `tofu.Entries` adds the two gates, unless the plan has them, and the step to that operation's plan.
+- **Another module can apply part of the root** in its part of another operation, section 7.3. `tofu.Entries` adds the two gates, unless the plan has them, and the step to that operation's plan. `examples/cluster-linstor` does so twice in a bootstrap, `tofu apply -target=incus_instance.linstor_controller` and `tofu apply -target=incus_server.linstor`, with the controller's install in between. The gates then hold for the whole operation, so a bootstrap with such a module is refused on a real cluster.
 
 ## 7. Integration
 
@@ -1648,7 +1776,7 @@ Nothing touches a real cluster unless `--cluster <remote>` names it. The remote 
 
 A real cluster that isn't formed has no remote and no certificate to expect. `virga cluster bootstrap --cluster <name>` therefore reads it at the addresses its topology gives the nodes, section 8.1.
 
-- **The client's own certificate,** `client.crt`, is what the nodes trust, since `virga incusos media` put it into their seeds. Without one the bootstrap is refused, and the refusal names `incus remote generate-certificate`.
+- **The certificate the client presents to `<name>`** is what the nodes have to trust: `client.crt`, unless the client has a `clientcerts/<name>.crt` with its key. `virga incusos media` put `client.crt` into their seeds, section 6.2. Its `--remote` takes a remote the client has and refuses this one, so an image never has the other certificate before the cluster is formed. Without any the bootstrap is refused, and the refusal names `incus remote generate-certificate`.
 - **The servers aren't verified** for the whole bootstrap, its joins and a resume of it included, section 12. The certificate the last step stores is the one the founder's address presents, read over such a connection. Every run through the remote then expects it.
 - **The name** has to be one an Incus remote can have: not empty, not one the client keeps for itself, not `images`, section 7.1, and without `:`, `=` or `/`.
 - **A topology whose nodes have no addresses,** Virga's reference topology for one, is refused.
@@ -1712,7 +1840,14 @@ tofu then runs on the staged copy, with a state backend of Virga's in place of t
 - **There are no `var.is_test` switches.** A configuration that branches on being tested isn't the one being tested. The contract is that your code reads everything environment-specific from inputs.
 - **The root is the real root.** Most bugs are in its wiring, so a test-only root that calls your modules would skip exactly them.
 
-Your code can take part in an operation. In a configuration where tofu creates the LINSTOR controller, the controller comes into being in the middle of bootstrap: linstor's bootstrap part has a hook for it, and your module answers by applying that part of your code to the staged copy.
+Your code can take part in an operation. In a configuration where tofu creates the LINSTOR controller, the controller comes into being in the middle of bootstrap: linstor's bootstrap part has a hook for it, `linstor.ControllerHost`, section 6.4, and your module answers by applying that part of your code to the staged copy. `examples/cluster-linstor` has such a module, `virga/controller`, whose entries are these:
+
+1. `the controller's placement names the founder`: the placement file has to put the controller on the founder, the only member there is at that point. The step fails otherwise, with both ways out: change the file, or bootstrap new nodes with `--founder`.
+2. `tofu apply -target=incus_instance.linstor_controller`, the instance and what it depends on.
+3. `install linstor-controller <version>`: a script run in the instance through Incus's exec API, which installs the package at the satellites' version. The step has 10 minutes, and a failure carries the last 20 lines of the script's stderr.
+4. `tofu apply -target=incus_server.linstor`, which sets `storage.linstor.controller_connection`.
+
+The module implements `seam.User`, so the repository is checked before the bootstrap and the staged copy is in the key of `clustered`, section 5.7.
 
 Where this ends up is placement as data: every node name in the root moves into one placement file that operators, operations and tests edit alike. tofu is only the first workspace. The engine can feed any tool that takes files and runs commands the same way.
 
@@ -1887,12 +2022,12 @@ modules:
 ```
 
 - **Every node is a full cluster member.** A role beyond that, where OVN's centrals run for one, belongs to the section of the module that needs it.
-- **A module's settings are its own section under `modules`,** typed by the module, as its part of the model is. A section for a module the binary doesn't have is an error. Section 6.3 has the cluster module's.
+- **A module's settings are its own section under `modules`,** typed by the module, as its part of the model is. A section for a module the binary doesn't have is an error. Section 6.3 has the cluster module's and section 6.4 the linstor module's.
 - **A topology whose nodes have an `address` describes real hardware.** Every node has one or none does. It is an IP address or a host name, with Incus's port 8443 unless it gives another, `10.0.0.11` for one, and the founder's becomes its `cluster.https_address`. A prefix length, unbalanced brackets, an empty port and port 0 are refused, and so are two nodes at the same address and port. A virtual cluster made from the same topology ignores them.
 - **`hardware` holds IncusOS's own seed types and only `virga incusos media` reads it,** section 6.2: `install`, `network`, `update`, `provider`, `services` and `applications`. A node has its own because nodes differ in them. `services` can hold OVN settings that name the node, and an application such as `gpu-support` belongs to the node that has the GPU.
 - **It may hold secrets,** a WireGuard key for one, and stays out of everything else Virga writes, section 5.5. The file is in your repository all the same, and a build that embeds it holds it too, section 8.2.
 - **A virtual node's seeds** are always generated by the engine, with one NIC that carries every role.
-- **The data drive is there on purpose.** Bootstrap creates a ZFS pool on it through the IncusOS storage API, so the gate that refuses to wipe a drive in use runs against a drive that really holds a pool, and a rebuilt node meets its old pool. It is also the drive layout LINSTOR needs later: one drive for local storage, one for LINSTOR.
+- **The data drive is there on purpose.** Bootstrap creates a ZFS pool on it through the IncusOS storage API, so the gate that refuses to wipe a drive in use runs against a drive that really holds a pool, and a rebuilt node meets its old pool. LINSTOR takes one more drive on each node, as `examples/cluster-linstor` has it: one for local storage, one for LINSTOR.
 
 #### Virtual machine sizes
 
@@ -1907,7 +2042,7 @@ The provisional defaults are settled by measurement in the roadmap phase that fi
 
 #### Addresses in a virtual cluster
 
-The engine assigns a virtual cluster's addresses. Each environment gets a free /24 on the host and its nodes get addresses in topology order, so two environments from one topology run side by side. The bridge is `.1`, nodes are static from `.11` up, and the bridge's `ipv4.dhcp.ranges` is `.129` to `.254`, so no lease can land on a node's address. The subnet is stored on the project with the rest of the environment's state.
+The engine assigns a virtual cluster's addresses. Each environment gets a free /24 on the host and its nodes get addresses in topology order, so two environments from one topology run side by side. The bridge is `.1`, nodes are static from `.11` up, and the bridge's `ipv4.dhcp.ranges` is `.129` to `.254`, so no lease can land on a node's address. Up to 90 nodes leave `.101` to `.128` free for what your code gives an address, as `examples/cluster-linstor` gives its LINSTOR controller `.101`. The subnet is stored on the project with the rest of the environment's state.
 
 #### What stays out
 
@@ -2167,18 +2302,22 @@ Which releases a run takes is decided in one place, the package `test/pick`, for
 | Step | What it does |
 |---|---|
 | `copy` | builds the launcher from the checkout, copies what git lists of the example to a directory of its own and points the copy's `virga/go.mod` at the checkout |
-| `no checkout` | has `virga env create --layer platform` refuse the copy, which is in no git checkout yet, with exit code 2, naming `git init` and leaving no project |
+| `no checkout` | has `virga env create --layer` with the example's last layer refuse the copy, which is in no git checkout yet, with exit code 2, naming `git init` and leaving no project |
 | `marker` | runs `git init` in the copy and puts two files in it with a random marker each, a real `secrets.auto.tfvars`, which git ignores, and one that git lists. The secrets file then gets mode 0, so whatever opens it from there on fails. |
 | `scenario` | runs `virga test`, which has to pass |
+| `record` | for an example whose model is kept, `linstor.json` of `cluster-linstor`: runs `virga model record` on the environment, and fails on a model with a private key or the token the test wrote in it |
 | `nowhere` | looks for the ignored file's marker, its SHA-256 and the hash a layer's key would have of it, in every file under the state directory, in each of Virga's keys on the environment's project, the kept states unpacked, and in what `virga` had printed by then. None of the three is there. The same search first has to find the listed file's marker and hash, the token the test wrote and other traces of this run. |
-| `stale` | finds every layer current, then `platform` alone stale after an edit of `main.tf`, with `file main.tf changed`, and nothing more stale after an edit of a scenario |
+| `stale` | finds every layer current, then the last one alone stale after an edit of `main.tf`, with `file main.tf changed`, and, where the example has a module of its own, for that module's package too after an edit of it, `package cluster-linstor/virga/controller changed`. An edit of a scenario changes nothing more. |
 | `delete` | deletes the environment, which leaves no project |
 
 - **It takes the settings of the shell,** `VIRGA_POOL`, `VIRGA_SECUREBOOT`, `VIRGA_RELEASE` and `VIRGA_CHANNEL`, as `virga test` does, section 10.1.
 - **It refuses to start** when an environment of the example's name exists, since it makes and deletes its own.
 - **A step that fails ends the run,** `all` included, and leaves the environment as it is.
 - **The runs' logs** are under `$TMPDIR/virga-example/state`.
-- **It takes about 11 minutes** for `examples/cluster-basic` from nothing, and stops itself at 150, more than the 120 that `virga test` gives a scenario.
+- **What an example should show is in the driver,** `shapes`: its layers, its scenario, what tofu's state has of it, its own module and the model to record. An example without an entry fails the run.
+- **`VIRGA_RECORD` names a directory for the model it records,** `test/models` to record the committed one again, as for the system tests. Without it the model goes with the test.
+- **It takes about 11 minutes** for `examples/cluster-basic` from nothing and about 10 for `examples/cluster-linstor`, and stops itself at 150, more than the 120 that `virga test` gives a scenario.
+- **It needs the internet,** for the release, the image and the provider. `examples/cluster-linstor` installs its controller from `packages.linbit.com` and Debian's mirrors on each build of `clustered`.
 
 System tests sit behind a build tag, so `just test` and a plain `go test ./...` stay fast and need no VM.
 
@@ -2219,7 +2358,7 @@ The action's steps are the commands of `test/ci`, run as `go run ./test/ci <comm
 
 ## 11. Status
 
-Phases 1 to 7 and 9a are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
+Phases 1 to 7 and 9a are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Phase 9b's proof has passed, and a part of what it delivers isn't built yet, section 14. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
@@ -2234,6 +2373,7 @@ Phases 1 to 7 and 9a are built. Phase 8 is built and its proof has passed in par
 | a reinstall after an update | | yes, 2026-12-23, releases 202612151427 and 202612192303 | |
 | the system tests on a CI runner, Test release with no release named | | yes, 2026-12-23, releases 202612192303 and 202612151427 | |
 | tofu's apply of a staged repository, a placement edit | | yes, release 202612192303 | |
+| linstor's part in bootstrap and join, a controller that tofu makes | yes | yes, release 202612192303 | |
 
 ### 11.1 Checked on real hardware
 
@@ -2244,6 +2384,8 @@ Phases 1 to 7 and 9a are built. Phase 8 is built and its proof has passed in par
 Everything else. What a virtual cluster can't show is proven by unit tests alone, and waits for the first real run of each:
 
 - **A real bootstrap:** nodes reached at their topology's addresses, the remote its last step adds, and what the modules kept moving to the cluster's fingerprint, sections 6.3 and 7.2.
+- **A join of a real node to a formed cluster:** the node read and joined on a certificate of its own, and the cluster's expected from it once it is a member, section 7.2. When Incus changes the certificate it presents during a join, and which one IncusOS's fallback listener presents before and after, hasn't been seen on hardware.
+- **LINSTOR on real nodes:** its drives found by their ids, and a controller on real hardware. The controller of `examples/cluster-linstor` can't be bootstrapped there, since tofu's gate refuses a real cluster.
 - **An install from a USB stick.** A virtual machine installed from the same image on a disk, section 5.4.
 - **An update that plans from upstream's index,** read through the workstation's proxy settings and verified, section 6.2. The test verifies the live index, and no update has used it.
 - **A real power-on whose machines come back minutes apart,** through which the member wait runs on, section 6.3.
@@ -2565,19 +2707,22 @@ linstor's bootstrap part on `examples/cluster-linstor`, where the controller is 
 
 linstor's seed is the first a module adds, and a real node gets it from an install image, so these come with it:
 
-- **A module has a part in the seeds of `virga incusos media`.** The command builds a node's seeds from its `hardware` alone, section 6.2, so with a part in a virtual node's seeds only, section 5.4, a real node would lack the application `incus-linstor` unless its topology names it. The command calls the loaded modules' part as the engine does. A test with a module that adds an application finds it in the image's `applications` seed.
-- **`virga incusos media` refuses a second primary application.** A `hardware.applications` that names another primary application than Incus makes a list that IncusOS rejects on the installed machine, since the command always puts `incus` first. The refusal has exit code 2. A test with such a node.
-- **A real node joins a cluster that is formed.** Virga expects the cluster's certificate from every node it reaches, and a node that isn't a member presents its own, so it stays unread and `virga cluster join` refuses it, section 7.2. The answer to the question below fixes it. A test on fakes joins a node that presents a certificate of its own to a real cluster whose certificate is expected.
-- **The image trusts the certificate its cluster is reached with.** `virga incusos media` always puts the client's own `client.crt` into the image, so a node made for a cluster whose remote has a certificate of its own doesn't trust the one the join presents. The command takes the remote's name and uses its certificate. A test with such a remote finds that certificate in the `incus` seed.
+- **A module has a part in every node's seeds,** those of `virga incusos media` among them, sections 5.4 and 6.2. The command built a node's seeds from its `hardware` alone, so a real node would have lacked `incus-linstor` unless its topology named it. In `module` `TestSeedsOf`, in `install` `TestSeedsTakeTheModulesApplications`, in `seed` `TestRealSeedsTakeAModulesApplication`, in `linstor` `TestSeeds`, and `TestMediaCommand`, which finds a module's application in the image. `TestInstalledIsKeyedByTheModulesApplications` in `layer`.
+- **`virga incusos media` refuses a second primary application,** section 6.2. The command puts `incus` first, and IncusOS rejects a list with another primary beside it on the installed machine. `TestRealSeedsRefuseASecondPrimaryApplication`.
+- **A real node joins a cluster that is formed,** held to the certificate it presents until it is a member, section 7.2. It stayed unread before, since Virga expected the cluster's certificate from it, and `virga cluster join` refused it. On fakes: `TestObserveARealNodeThatIsNoMember` in `module`, `TestOperateHoldsANodeToWhatThePlanSaw` in `runtime`, `TestJoinOfARealNode`, `TestJoinPinsWhatThePlanSaw` and `TestJoinNotesTheFingerprint` in `cluster`, `TestOfferOfAnOutsider`, `TestAnOutsidersFallbackPortIsNoOthers` and `TestNoCheckTakesAnOutsidersWord` in `incusos`, `TestEnableAsksTheJoiningNodeByItsOwnCertificate` in `linstor` and `TestStatusMarksANodeOnItsOwnCertificate` in `cli`. Not shown yet: a join of real hardware, section 11.2.
+- **The image trusts the certificate its cluster is reached with,** with `--remote`, section 6.2. The image had the client's own `client.crt` alone, so a node made for a cluster whose remote has a certificate of its own didn't trust the one the join presents. `TestMediaTakesTheRemotesCertificate` and `TestMediaOfARemoteTheClientLacks`.
 
 The second example meets what was written with one in mind, and these come with it:
 
-- **`just example` runs an example of any shape.** The driver's steps, section 10.2, are written for `examples/cluster-basic`: four layers with `platform` last, `--layer platform` for the refused create, an edit of `main.tf` and of `cluster_test.go`, and a secrets file whose writer gives `made-up-for-the-test`. `examples/cluster-linstor` has no `platform` yet, so `just example all` would fail on it. The recipe stops at 150 minutes, all examples together, and `virga test` stops an example that hangs at 120. So under `all` such an example outlasts the recipe once what ran before it took more than 30 minutes.
-- **The test that holds an example to what `virga init` writes takes a module with dependencies of its own.** Such a module adds `// indirect` lines to the example's `go.mod`, which `TestExamplesKeepWhatInitWrites` compares line by line. It also misses a line that init's template dropped and the example keeps, a module or a layer that init gains, the order of the lines, and init's `cluster_test.go`.
+- **`just example` runs an example of any shape,** section 10.2, `examples/cluster-linstor` among them, which has no `platform` layer. `just example all`, below. The recipe stops at 150 minutes, all examples together, and `virga test` stops an example that hangs at 120. So under `all` such an example outlasts the recipe once what ran before it took more than 30 minutes.
+- **The test that holds an example to what `virga init` writes takes a module with dependencies of its own,** whose `// indirect` lines in the example's `go.mod` init doesn't write. `TestExamplesKeepWhatInitWrites`. It also misses a line that init's template dropped and the example keeps, a module or a layer that init gains, the order of the lines, and init's `cluster_test.go`.
+- **`examples/cluster-linstor`'s README says how to use a copy,** as `examples/cluster-basic`'s does, and nothing of how Virga's own checkout runs it.
+
+These belong to the phase too and aren't built yet:
+
 - **Two applies with the same targets fit in one plan.** `tofu.Entries` names its step by the targets alone, section 6.6, and a plan with two steps of one name is refused.
 - **A layer that bootstraps and applies in one build waits until every member reaches the others,** section 5.8. `virga env start` finds no cluster there and skips the wait, and the controller's instance comes into being in the middle of the bootstrap.
 - **A module declared in the adapter's `main` package can build a layer.** Its layer's key asks `go list` for a package named `main`, which fails, section 5.7. The packages of the environment files' writers are named right already.
-- **`examples/cluster-linstor`'s README says how to use a copy,** as `examples/cluster-basic`'s does, and nothing of how Virga's own checkout runs it.
 - **A root that needs a provider the seam manifest doesn't name is refused,** before anything is applied, so no provider runs that nobody pointed at the environment. An allowlist for tofu's environment comes on top, in place of all of the shell but what section 6.6 drops. The allowlist alone doesn't do it, since providers also read credentials from files in the home directory. A CLI configuration such as `~/.tofurc` reaches tofu too, and it can swap a provider for a local build, so that a test runs a provider the lock file doesn't name. The other direction holds as well: `TF_CLI_CONFIG_FILE` is dropped with the other `TF_` variables, section 6.6, so an operator who applies with a provider override tests without it. This phase decides both together. One test has a root with a second provider refused until the manifest names it, and another finds a variable that isn't on the list missing from tofu's environment.
 - **What phase 9a's reviews left in `seam`.** A caller's `GIT_TRACE` prints to stderr, so `list.go` refuses every list. `seam.Values` writes a file that doesn't parse for a nested map whose first key is `for`. A `Stage` whose two directories are swapped empties the repository when the earlier copy is inside a checkout, which refusing a directory that holds a `.git` would close.
 - **What they left in `runtime`.** In `workspace.go` an environment without facts is refused as a real cluster, the listing for a key has no timeout and no interrupt, and a panic in an environment file's `Write` leaves the client configuration behind. `layer/key.go` and `workspace.go` each decide which modules stage. When a layer's build fails on a file that changed since its key was taken, the error doesn't say what to run, `virga test` again or `virga env rebuild <layer>`, section 5.7. A module that calls `a.Workspace` without implementing `seam.User` is to be refused by name before anything is staged. In a layer's build it fails with every file new since the layer's key was taken, which misleads.
@@ -2585,9 +2730,27 @@ The second example meets what was written with one in mind, and these come with 
 - **What they left in the unit tests.** `TestFormedPrintsItsReportWhenItChanges` has a window of 100 ms, which failed once and will fail again on the runner. None in `seam/stage_test.go` swaps a file while it is staged. Those that nothing looks at an ignored file or directory, `TestListNeverOpensAnIgnoredFile` for one, prove less as root, as in CI. Without a cluster none sees that `c.Placement` hands its edits to the run, which holds the list a second time. `TestCheckSeam` repeats two of `cli`'s tests.
 - **What they left in the driver of `just example`,** `test/example/example_test.go`. It repeats helpers of the system tests. An interrupt leaves the launcher's build of the copy in the cache. The `nowhere` step doesn't search the copy itself for a file Virga wrote there. Its state directory, `$TMPDIR/virga-example/state`, is never emptied, so each run's search walks every earlier run's copies.
 
-**Proven by:** `just example cluster-linstor`.
+**Proven by:**
+- A cluster comes up with LINSTOR, whose controller the example's tofu code creates in the middle of bootstrap. `just example cluster-linstor`, its `scenario` step: `virga test` built `clustered`, in which the bootstrap switched on node-1's satellite, applied the controller's instance, installed `linstor-controller` 1.35.3, the version the three nodes had staged, applied the setting, registered node-1 and created the pool `remote`, and then joined node-2 and node-3 with a satellite and a storage pool each. In `linstor`, `TestBootstrapPlan`, `TestBootstrapGates`, `TestBootstrapGatesHoldBeforeAController`, `TestBootstrapWithoutTheSection`, `TestBootstrapWithNoHook`, `TestVersion`, `TestControllerAtAnotherVersionFailsAtOnce`, `TestBootstrapIsDoneOnTheRecordedModel`, `TestEnableTheSatellite`, `TestRegister`, `TestRegisterRefusesANodeAtAnotherAddress`, `TestCreateTheStoragePool`, `TestCreateTheIncusPool` and `TestSettingsOf`. In `cluster`, `TestBootstrapFounder` and `TestCreatePoolAgainAfterAFailure`.
+- A joining node is a satellite before it joins, and the join answers for LINSTOR's pool. The same run's two joins. `TestJoinPlan`, `TestJoinResumesAfterTheSatelliteCameOnline`, `TestJoinGateRefusesAnotherVersion`, `TestJoinGateHoldsWithTheKeyUnset`, `TestJoinGateRefusesAWrongSection` and `TestMemberConfig`, and `TestJoinSendsAModulesMemberConfig` in `cluster`. `TestJoinOfADisklessNode`. Not shown yet: a diskless node, more than one drive or a layout on a virtual cluster, which are in unit tests alone.
+- An app runs on LINSTOR on either member the placement names. `TestAppRunsOnLINSTOR` starts from `clustered`, applies the root, and finds `app` running on node-2 with its volume in use there and nowhere else, `Synced` and `Agrees` holding. It sets `app_member` to node-3 with `c.Placement`, applies again and finds the same there. The provider replaced the instance, 1 added and 1 destroyed, so each time it is a new volume. Not shown: a volume that follows its app.
+- The model has what the controller, the nodes and Incus say, and the checks judge it. The `record` step recorded `test/models/linstor.json` from the example's cluster, and `TestChecksOnTheRecordedModel` runs on it. `TestSynced`, `TestSyncedWithASatelliteStillToReboot`, `TestSyncedWithASatelliteThatBootedAnotherVersion`, `TestSyncedWhenUnread`, `TestSatelliteOnline`, `TestIdle`, `TestAgrees`, `TestStagedMatchesController`, `TestControllerAnswers`, `TestChecksWithoutAController` and `TestChecksWithoutACluster`. `TestObserveReadsTheController`, `TestObserveFindsTheControllersInstance`, `TestObserveAControllerThatDoesNotAnswer`, `TestObserveUnreadMembers`, `TestObserveNamesIncusVolumesAsLINSTORDoes`, `TestObserveLeavesOutSecrets` and `TestClientTakesNothingFromTheShell`.
+- A repository's module takes part in a bootstrap through linstor's hook, in the help, in the key and in the check of the repository. The `stale` step finds `clustered` stale after an edit of `virga/controller`. In `op` `TestTakingPartThroughAnother`, in `layer` `TestWantedTakesAModuleThatTakesPartThroughAnother`, in `runtime` `TestAModuleThatTakesPartThroughAnotherGetsItsWorkspace`, in `cli` `TestOperationHelp`, and in `linstor` `TestTakesPartThrough` and `TestBootstrapCallsTheControllerHook`. The example's own tests: `TestControllerEntries`, `TestPlacementMustNameTheFounder`, `TestInstallScript`, `TestInstallThatEndsAtTheDeadlineIsDone` and `TestInstallRunsAgainAfterAFailure`.
+- A bootstrap that can't fetch the controller's package stops with the script's words, and a resume finishes it. By hand at `b819c63`, with `packages.linbit.com` cut off by an ACL on the environment's bridge: `install linstor-controller 1.35.3` failed after 2 minutes 39 seconds with `install.sh exited with 2` and curl's `Failed to connect to packages.linbit.com port 443`, and the error named `virga operation resume`. With the host reachable again the resume ran that step and the rest in 1 minute 50 seconds, and the three postconditions held. At `244a160` the same cut in a layer's build failed `virga test` in 3 minutes 11 seconds and left no snapshot of `clustered`, and the next `virga test` passed in 7 minutes 32 seconds, from `installed`. Not shown live: a repository that answers and lacks the version, which `TestInstallScript` has with stubbed commands.
 
-**Settles:** how a node that isn't a member is trusted on a cluster that is formed. Bootstrap verifies no server for its whole run, section 12, and a join has a cluster whose certificate it does expect.
+`just example all` passed at `14db04a` in 20 minutes 42 seconds on release 202612192303, with satellites and controller at 1.35.3: `cluster-basic` took 636 seconds and `cluster-linstor` 605. What came after that commit is documentation alone. In `cluster-linstor` the build of `installed` took 125 seconds and of `clustered` 369. Of those the bootstrap took 133, the controller's instance 21 of them and its package 51, and the power-off 204. The scenario's two applies took 15 and 10. `just example cluster-linstor` passed at `b18d261` in 10 minutes 16 seconds on the same release. LINSTOR was first brought up by hand, on release 202612151427.
+
+**Settles:**
+- **How a node that isn't a member is trusted on a cluster that is formed:** by its fingerprint, section 7.2. The plan notes the certificate the node presents, the run holds the node to it, and a resume to the one its record has. Bootstrap verifies no server for its whole run, section 12.
+- **Which kind of storage pool LINSTOR gets:** `ZFS_THIN`. On `ZFS`, which reserves a volume's whole size, Incus's instance with a volume of the default size was refused on the 4 GiB drive: `Not enough available nodes`, and `the storage pools have to have at least '10485760' free space`, in KiB.
+- **The satellite's version:** `friendly_version` is the staged one. When the daily build 202612222003 was staged it changed from 1.35.3 to 1.36.0 about 2 seconds after the application's `version` did, before any reboot. After the reboot the satellite read `VERSION_MISMATCH`, with `OFFLINE` for up to 10 seconds at a reconnect.
+- **When a satellite can be used:** it listens 2 to 4 seconds after its service is switched on, and LINSTOR takes its registration before that. In the example's runs it was `ONLINE` 1 to 30 seconds after the registration. Until then LINSTOR refuses its storage pool, `The satellite does not support the device provider ZFS`. IncusOS's `state` of the service was empty throughout.
+- **Whether a join has to answer for LINSTOR's pool:** Incus takes one that doesn't, and the member then has no `source`. linstor answers it, so every member has the same.
+- **Why the controller isn't on a cluster network:** its NIC is `bridged` on the members' interface `uplink`. A cluster of one member does make a `physical` network, but each later join then has to answer the network's `parent`, section 6.3.
+- **Whether Incus counts a pool on LINSTOR as remote:** not on the founder until its Incus restarts. Its `storage_supported_drivers` lacks `linstor` until then, and the cluster module's part takes the pool for a local one, section 6.3.
+- **What the controller's package needs:** `linstor-common` at the same version named with it, or apt takes the newest. Debian 13's cloud-init refuses `default` as a route's destination.
+- **What golinstor leaves out:** the replication states of a replica's peers, which LINSTOR's REST API gives. The module reads `GET /v1/view/resources` itself for them.
+- **Whether the joins of one bootstrap meet `Target cluster member is unavailable`:** none did, 19 to 44 seconds apart in `cluster-linstor` and 3 in `cluster-basic`.
 
 ### Phase 10: LINSTOR's update and power parts
 
@@ -2693,6 +2856,13 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | The provider `lxc/incus` reads its client configuration from the directory `INCUS_CONF` names when its block has no `config_dir`: the client's certificate, the server's and the remote `images`. Read at 1.2.1, and each run of `examples/cluster-basic` rests on it. | `Configure` in `internal/provider/provider.go` of terraform-provider-incus | The step `tofu apply` fails, since the cluster trusts no other client, and `just example cluster-basic` with it. |
 | tofu merges a root's override files in the order of their names, and a backend in one takes the place of the root's and of an earlier file's. It records the backend it chose in `terraform.tfstate` under `TF_DATA_DIR`. Read at 1.13.12 and seen there, with override files that sort before and after Virga's. | `NewModule` and `mergeFile` in `internal/configs/module.go` of OpenTofu | The step `tofu apply` applies nothing, on the check of the recorded backend, section 6.6, and `TestTheOverrideReplacesARemoteBackend` fails. |
 | Incus lists the snapshots of an instance's volume under the volume, `GET /1.0/storage-pools/<pool>/volumes/<type>/<name>/snapshots`, from its database, while its list of a pool's volumes leaves them out. That they are left out was seen on Incus 7.7 and 7.8. The snapshots' list was seen on 7.8, where `Agrees` held with a snapshot of the app of `examples/cluster-linstor`. | `storagePoolVolumeSnapshotsTypeGet` in `cmd/incusd/storage_volumes_snapshot.go` and `storagePoolVolumesGet` in `cmd/incusd/storage_volumes.go` | linstor's check `Agrees` fails and names each snapshot LINSTOR has as one Incus lacks, section 6.4. |
+| IncusOS gives `incus-linstor` the `friendly_version` `<satellite> [<image>]`, where the satellite is the one on disk, so the one the next start runs. It changed when an update was staged, before the reboot, seen from 1.35.3 to 1.36.0, section 14. | `SetFriendlyVersion` in `incus-osd/internal/applications/app_incus_services.go` | The gate `every node runs incus-linstor` refuses a node without one, and `ControllerAnswers` and `StagedMatchesController` fail with both versions, section 6.4. |
+| LINSTOR takes the registration of a satellite that doesn't listen yet, connects to it once it does, and refuses it a storage pool until it is `ONLINE`. Seen with controller 1.35.3, section 14. | LINSTOR's controller | The step `register <node> in LINSTOR`, the wait `<node>'s satellite is online` or the step `create LINSTOR's storage pool on <node>` fails, section 6.4. |
+| IncusOS makes a volume for the use `linstor` on any pool, not on `local` alone, and LINSTOR takes the dataset `<pool>/<volume>` for a `ZFS_THIN` storage pool. Seen on IncusOS 202612151427 and 202612192303. | `incus-osd/internal/rest/api_system_storage.go` | The step `create volume linstor/linstor on <node>` or `create LINSTOR's storage pool on <node>` fails, section 6.4. |
+| Incus asks the controller for its version when `storage.linstor.controller_connection` is set, and refuses the setting when none answers. Read at 7.8.0. | `NewClient` in `internal/server/storage/linstor/linstor.go` and `setupLinstor` in `cmd/incusd/daemon.go` | The key stays unset, and the wait `the controller answers` says so when it runs out, section 6.4. |
+| Incus creates a pool on LINSTOR on a cluster of one member with one satellite, whatever `place_count` asks for. Seen with a count of 2 on Incus 7.8, section 14. | `Create` in `internal/server/storage/drivers/driver_linstor.go` | The step `create the Incus pool <pool>` fails, section 6.4. |
+| Incus registers no satellite, and it mounts its pool on LINSTOR as a member joins, which fails unless LINSTOR has a node of the member's name that is `ONLINE`. Read at 7.8.0. | `Mount` in `internal/server/storage/drivers/driver_linstor.go` | The step `join <node>` fails, or `<node> is online with its pools` runs out. |
+| Incus marks its resource definitions in LINSTOR with `Aux/Incus/type`, `Aux/Incus/name` and `Aux/Incus/snapshot-name/<name>`, and names a volume by the pool's prefix, the project and the volume, section 6.4. Read at 7.8.0 and seen on 7.8. | `internal/server/storage/drivers/driver_linstor_utils.go` | `Agrees` fails and names each volume one side lacks. |
 | The provider at 1.2.1 plans a changed `target` as destroy and create, and from the release that carries `fed2cd9` as a move in place, section 6.6. The replacement was seen in `examples/cluster-basic`, section 14, the move wasn't. | the `target` attribute in `internal/instance/resource_instance.go` of terraform-provider-incus | Nothing fails. The example's lock file pins 1.2.1, and its scenario asserts the member the instance runs on alone. |
 | Upstream promotes a build by adding a channel to it, and doesn't promote a daily build. In its index on 2026-12-23 each of the three stable releases was on `testing` and `stable`, and each of the three daily builds on `daily` alone. | upstream's `index.sjson` | Nothing fails. A nightly whose build was on `stable` too would write `passed-stable` and read `passed-daily`, so it would test the build again every night, section 10.2. |
 
@@ -2706,7 +2876,7 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | An OS update stages, orders, evacuates and reboots. | Staging is a phase of its own that already updates and restarts Incus, then the members roll (6.2). | An update check applies application updates at once. Only the OS waits for the reboot. |
 | The plan is printed before anything changes. | A dry run, a run on a real cluster, a resume and a detached run list the plan first. A first run on an environment prints each entry as it ends instead (7.4). | The listing is what a confirmation is given on, and an environment asks for none. Its lines as each entry ends say the same, and output stays quiet. |
 | A plan has gates and steps. | It also has waits, postconditions and notes, and hooks can constrain the order among members (5.6). | The update needs a condition to hold again before each reboot, and LINSTOR decides which member reboots when. |
-| Storage pools are in the platform layer. | A member's local pools come with its join, so they are in `clustered`. `platform` holds LINSTOR, OVN and your infrastructure code (6.3). | Incus asks a joining member for its value of every pool's member-specific keys, so the pools exist before the joins. |
+| Storage pools are in the platform layer. | A member's local pools come with its join, so they are in `clustered`, and so is LINSTOR, whose Incus pool each join answers for (6.4). `platform` holds OVN and your infrastructure code (6.3). | Incus asks a joining member for its value of every pool's member-specific keys, so the pools exist before the joins. |
 | A node is ready when its journal says `System is ready` (A.7). | Ready is `system_is_ready` on its IncusOS API, reached by one of three routes (5.4, 6.2). | Real nodes have no agent to read a journal through. incus-osd has no network listener of its own, so the API comes through Incus or the fallback listener. |
 | A whole-cluster stop is the engine's (A.8). | It is the cluster module's `poweroff` and `poweron`, which `virga env stop` and `start` run through `op.Power`, an interface the engine defines and the module implements (6.3). | One procedure for real and virtual clusters, exercised by every layer build. |
 | Stop every member in one call with a 300 s timeout, and force the ones still running (A.8). | Each member is powered off through its own IncusOS API, one after the other with the database leader last, within 15 minutes each. Machines still running after the power-off are stopped through the host (5.8, 6.3). | Only the IncusOS API reaches a real member, and stopping every member at once makes some database role handovers fail, as A.8 says. |
