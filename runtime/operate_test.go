@@ -327,8 +327,9 @@ func TestAStepWhoseProbeHoldsIsDoneAlready(t *testing.T) {
 	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { ran = true; return nil }, Done: fails("the model is old"), Probe: w.probed("a", &asked)})
 	})
-	if err != nil || ran || !slices.Equal(lines(out), []string{"step a: done already", done(r)}) {
-		t.Fatalf("Operate() = %v with a's Do run %t, printing %q, want nil, no Do and a done already by its probe", err, ran, lines(out))
+	// One observation, the plan's.
+	if err != nil || ran || w.observed() != 1 || asked.Load() != 1 || !slices.Equal(lines(out), []string{"step a: done already", done(r)}) {
+		t.Fatalf("Operate() = %v with a's Do run %t after %d observations and %d probes, printing %q, want nil, no Do, 1, 1 and a done already by its probe", err, ran, w.observed(), asked.Load(), lines(out))
 	}
 }
 
