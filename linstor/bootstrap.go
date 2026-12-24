@@ -45,6 +45,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 
 		return err
 	})
+	p.Gate("LINSTOR lists no old storage pool on "+a.Founder, noOldStoragePool(s, a.Founder))
 
 	storageEntries(p, c, s, a.Founder, a.Wipe)
 	p.Step(enableStep(c, a.Founder))

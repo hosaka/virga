@@ -133,15 +133,20 @@ func TestJoinGateHoldsWithTheKeyUnset(t *testing.T) {
 func rebuilt(t *testing.T) *model.Cluster {
 	t.Helper()
 
-	c := bootstrapped(t)
+	c := withoutPools(bootstrapped(t), "node-3", "data", "linstor")
 	delete(c.Members, "node-3")
 	cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true}
 
-	changeNode3(c, func(n *incusos.Node) {
-		n.Pools = slices.DeleteFunc(n.Pools, func(p incusos.Pool) bool { return p.Name != "local" })
+	return c
+}
+
+// withoutPools is c with node's IncusOS lacking pools, their drives looking free.
+func withoutPools(c *model.Cluster, node string, pools ...string) *model.Cluster {
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Pools = slices.DeleteFunc(n.Pools, func(p incusos.Pool) bool { return slices.Contains(pools, p.Name) })
 
 		for i, d := range n.Drives {
-			if !d.Boot {
+			if slices.Contains(pools, d.MemberPool) {
 				n.Drives[i].MemberPool = ""
 			}
 		}
@@ -150,11 +155,21 @@ func rebuilt(t *testing.T) *model.Cluster {
 	return c
 }
 
-// changeNode3 changes node-3 as its IncusOS has it in c.
-func changeNode3(c *model.Cluster, change func(n *incusos.Node)) {
-	node := incusos.From(c).Nodes["node-3"]
-	change(&node)
-	incusos.From(c).Nodes["node-3"] = node
+// changeNode changes node as its IncusOS is in c.
+func changeNode(c *model.Cluster, node string, change func(n *incusos.Node)) {
+	n := incusos.From(c).Nodes[node]
+	change(&n)
+	incusos.From(c).Nodes[node] = n
+}
+
+// stillLists is the refusal of a storage pool that LINSTOR lists on node, which lacks the IncusOS pool.
+func stillLists(node string) string {
+	return "LINSTOR lists the storage pool linstor on " + node + ", and " + node + " has no IncusOS pool linstor. For data that exists nowhere else, import the old pool with its key, POST /1.0/system/storage/:import-pool, and run this again. Otherwise remove LINSTOR's entry and its replicas there with linstor node lost " + node + " on the controller, and run this again"
+}
+
+// offersWipe is what follows stillLists for a node with LINSTOR storage in the topology.
+func offersWipe(node string) string {
+	return ", with --wipe " + node + ":<drive> for a drive that still holds the old pool"
 }
 
 func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
@@ -164,21 +179,24 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 		change func(c *model.Cluster)
 		want   string // "" when every gate of the join holds
 	}{
-		"a rebuilt node": {func(*model.Cluster) {}, "LINSTOR still lists the storage pool linstor on node-3 from before node-3 was rebuilt, and node-3 has no IncusOS pool linstor. Remove LINSTOR's entry with linstor node lost node-3 on the controller and run this again, with --wipe node-3:<drive> for a drive that still holds the old pool"},
-		"a fresh node":   {func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-3") }, ""},
+		"a rebuilt node": {func(*model.Cluster) {}, stillLists("node-3") + offersWipe("node-3")},
+		"a rebuilt node that is diskless now": {func(c *model.Cluster) {
+			c.Topology.Modules["linstor"] = withoutStorage("node-3")
+		}, stillLists("node-3")},
+		"a fresh node": {func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-3") }, ""},
 		"a diskless node": {func(c *model.Cluster) {
 			linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "OFFLINE", StoragePools: []string{}}
 		}, ""},
 		"a join resumed after its own pool step": {func(c *model.Cluster) {
-			changeNode3(c, func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
+			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
 		}, ""},
 		"no controller": {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, ""},
 		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "whether LINSTOR still lists an old storage pool on node-3 isn't known, the controller's lists weren't read: no route"},
 		"an unread node": {func(c *model.Cluster) {
-			changeNode3(c, func(n *incusos.Node) { n.Unread = "no route" })
+			changeNode(c, "node-3", func(n *incusos.Node) { n.Unread = "no route" })
 		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 doesn't answer: no route"},
 		"a node that boots": {func(c *model.Cluster) {
-			changeNode3(c, func(n *incusos.Node) { n.Ready = false })
+			changeNode(c, "node-3", func(n *incusos.Node) { n.Ready = false })
 		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 isn't ready yet"},
 	} {
 		t.Run(name, func(t *testing.T) {

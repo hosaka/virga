@@ -26,7 +26,7 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	}
 
 	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
-	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(a.Node))
+	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(s, a.Node))
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
 	p.Step(enableStep(c, a.Node))
@@ -79,7 +79,7 @@ func matchesControllerIfAny(node string) model.Check {
 }
 
 // noOldStoragePool holds when LINSTOR lists no storage pool on node or node has the IncusOS pool it is on, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
-func noOldStoragePool(node string) model.Check {
+func noOldStoragePool(settings *Settings, node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
 
@@ -101,7 +101,12 @@ func noOldStoragePool(node string) model.Check {
 			return nil
 		}
 
-		return fmt.Errorf("LINSTOR still lists the storage pool %s on %s from before %s was rebuilt, and %s has no IncusOS pool %s. Remove LINSTOR's entry with linstor node lost %s on the controller and run this again, with --wipe %s:<drive> for a drive that still holds the old pool",
-			storagePool, node, node, node, osPool, node, node)
+		wipe := fmt.Sprintf(", with --wipe %s:<drive> for a drive that still holds the old pool", node)
+		if settings.isDiskless(node) {
+			wipe = "" // the gate topology refuses it
+		}
+
+		return fmt.Errorf("LINSTOR lists the storage pool %s on %s, and %s has no IncusOS pool %s. For data that exists nowhere else, import the old pool with its key, POST /1.0/system/storage/:import-pool, and run this again. Otherwise remove LINSTOR's entry and its replicas there with linstor node lost %s on the controller, and run this again%s",
+			storagePool, node, node, osPool, node, wipe)
 	}
 }

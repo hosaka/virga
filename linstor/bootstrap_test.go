@@ -171,7 +171,7 @@ func TestBootstrapPlan(t *testing.T) {
 		gates   []string
 		entries []string
 	}{
-		{remote, "", []string{"node-2", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "drive node-1:linstor"}, []string{
+		{remote, "", []string{"node-2", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "LINSTOR lists no old storage pool on node-1", "drive node-1:linstor"}, []string{
 			"create pool linstor on node-1",
 			"create volume linstor/linstor on node-1",
 			"enable node-1's satellite",
@@ -181,7 +181,7 @@ func TestBootstrapPlan(t *testing.T) {
 			"create LINSTOR's storage pool on node-1",
 			"create the Incus pool remote",
 		}},
-		{withoutStorage("node-2"), "node-2", []string{"node-1", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version"}, []string{
+		{withoutStorage("node-2"), "node-2", []string{"node-1", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "LINSTOR lists no old storage pool on node-2"}, []string{
 			"enable node-2's satellite",
 			"the controller answers",
 			"register node-2 in LINSTOR",
@@ -312,13 +312,28 @@ func TestBootstrapGatesHoldBeforeAController(t *testing.T) {
 			cluster.From(live).Nodes["node-1"] = cluster.Node{Answers: true, Clustered: true}
 		}
 
-		for _, gate := range bootstrapPlan(t, c, cluster.BootstrapArgs{}).Gates() {
-			err := gate.Check(live)
-			if err != nil {
-				t.Errorf("the gate %s without a controller: %v, want it to hold", gate.Name, err)
-			}
+		requireHold(t, bootstrapPlan(t, c, cluster.BootstrapArgs{}).Gates(), live)
+	}
+}
+
+func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
+	c := withoutPools(bootstrapped(t), "node-1", "linstor")
+	gates := bootstrapPlan(t, c, cluster.BootstrapArgs{Wipe: []string{"node-1:linstor"}}).Gates()
+
+	var refusals []string
+
+	for _, gate := range gates {
+		err := gate.Check(c)
+		if err != nil {
+			refusals = append(refusals, gate.Name+": "+err.Error())
 		}
 	}
+
+	requireNames(t, "refusals", refusals, []string{"LINSTOR lists no old storage pool on node-1: " + stillLists("node-1") + offersWipe("node-1")})
+
+	// As before a first bootstrap has brought the controller.
+	linstor.From(c).Controller = linstor.Controller{}
+	requireHold(t, gates, c)
 }
 
 func TestVersion(t *testing.T) {
