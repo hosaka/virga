@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,24 +30,27 @@ import (
 	"hosaka.cc/virga/tofu"
 )
 
-// The state the fake writes, others that a test makes up, one that is cut off, and the ends of the error of an apply that started from none and from one older than an apply that was cut short.
+// The state the fake writes, others that a test makes up, one that is cut off, the ends of the error of an apply that started from none and from one older than an apply that was cut short, and the refusal of a second provider.
 const (
-	written = `{"serial": 1}`
-	earlier = `{"lineage": "earlier"}`
-	later   = `{"lineage": "later"}`
-	cut     = `{"serial": 2, "resou`
-	noState = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
-	older   = "the apply started from the state kept before one that was cut short, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
+	written        = `{"serial": 1}`
+	earlier        = `{"lineage": "earlier"}`
+	later          = `{"lineage": "later"}`
+	cut            = `{"serial": 2, "resou`
+	noState        = "the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match"
+	secondProvider = "the root needs the provider hashicorp/random, and the seam manifest doesn't name it, so nothing was applied. Name it in Providers once its settings come from an environment file"
+	older          = "the apply started from the state kept before one that was cut short, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
 )
 
 // bench is a checkout with its root in infra/, the fake tofu, and an action that records what an apply does with it.
 type bench struct {
-	t       *testing.T
-	repo    string
-	scratch string // the run's
-	log     string // the fake's
-	action  *plan.Action
-	open    int // workspaces no one closed
+	t         *testing.T
+	repo      string
+	scratch   string   // the run's
+	log       string   // the fake's
+	settings  string   // the fake's
+	providers []string // the manifest names
+	action    *plan.Action
+	open      int // workspaces no one closed
 
 	doc    json.RawMessage // what the module keeps now
 	kept   []keeping
@@ -70,7 +74,7 @@ func newBench(t *testing.T) *bench {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 
-	b := &bench{t: t, repo: t.TempDir(), scratch: t.TempDir(), log: filepath.Join(t.TempDir(), "log")}
+	b := &bench{t: t, repo: t.TempDir(), scratch: t.TempDir(), log: filepath.Join(t.TempDir(), "log"), providers: []string{"lxc/incus"}}
 	b.write("infra/main.tf", "")
 	b.action = &plan.Action{Say: b.say, Keep: b.keep, Workspace: b.workspace, Kept: b.keeps, Log: b.logLines}
 
@@ -88,10 +92,35 @@ func newBench(t *testing.T) *bench {
 		t.Fatal(err)
 	}
 
-	tofu.SetCommand(t, fake)
-	t.Setenv("FAKE_TOFU_LOG", b.log)
+	command := filepath.Join(t.TempDir(), "tofu")
+
+	err = os.Symlink(fake, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tofu.SetCommand(t, command)
+	b.settings = filepath.Join(filepath.Dir(command), "settings")
+	b.set("FAKE_TOFU_LOG", b.log)
 
 	return b
+}
+
+// set gives the fake a setting from now on, whose value has no single quote.
+func (b *bench) set(name, value string) {
+	b.t.Helper()
+
+	file, err := os.OpenFile(b.settings, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+
+	_, err = fmt.Fprintf(file, "%s='%s'\n", name, value)
+
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		b.t.Fatal(err)
+	}
 }
 
 // write writes a file of the repository.
@@ -167,11 +196,14 @@ func (b *bench) workspace(ctx context.Context) (*seam.Workspace, error) {
 
 	b.open++
 
-	return seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, runtime.ClientEnv("/conf"), seam.Facts{}, func() error {
+	w := seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, runtime.ClientEnv("/conf"), seam.Facts{}, func() error {
 		b.open--
 
 		return nil
-	}), nil
+	})
+	w.Providers = b.providers
+
+	return w, nil
 }
 
 // apply carries out the step of an apply of targets. It fails the test when the step left the workspace open, let the fake's state into its lines or its error, or failed without being final.
@@ -218,7 +250,7 @@ func (b *bench) writes(state string) {
 		b.t.Fatal(err)
 	}
 
-	b.t.Setenv("FAKE_TOFU_STATE", file)
+	b.set("FAKE_TOFU_STATE", file)
 }
 
 // path is the state file of the bench's run.
@@ -257,12 +289,25 @@ type call struct {
 	args  string
 	dir   string
 	state string // what was at the state path, "" for no file
+	lock  bool   // whether the root had a dependency lock file
 	env   map[string]string
 	sigs  []string
 }
 
-// calls are the fake's runs so far.
+// asks reports a run that asks which providers the root needs.
+func (c call) asks() bool {
+	return strings.HasPrefix(c.args, "providers") || strings.Contains(c.args, " -plugin-dir=")
+}
+
+// calls are the fake's runs so far but those that ask for the root's providers.
 func (b *bench) calls() []call {
+	b.t.Helper()
+
+	return slices.DeleteFunc(b.runs(), call.asks)
+}
+
+// runs are the fake's runs so far.
+func (b *bench) runs() []call {
 	b.t.Helper()
 
 	data, err := os.ReadFile(b.log)
@@ -287,6 +332,8 @@ func (b *bench) calls() []call {
 			last.dir = value
 		case "state":
 			last.state = value
+		case "lock":
+			last.lock = true
 		case "signal":
 			last.sigs = append(last.sigs, value)
 		case "env":
@@ -382,7 +429,8 @@ func TestApplyKeepsTheState(t *testing.T) {
 	b.scratch = t.TempDir()
 	b.requireApplied()
 
-	for _, c := range b.calls()[2:] {
+	// The two that ask for the providers find it too, since a resource in state needs one.
+	for _, c := range b.runs()[4:] {
 		if c.state != written {
 			t.Fatalf("tofu %s found the state %q, want the kept one", c.args, c.state)
 		}
@@ -397,7 +445,7 @@ func TestApplyWithNothingKeptStartsFromNoState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("FAKE_TOFU_FAIL", "apply")
+	b.set("FAKE_TOFU_FAIL", "apply")
 
 	err = b.apply(t.Context())
 	if err == nil || !strings.HasSuffix(err.Error(), "\n"+noState) {
@@ -415,7 +463,7 @@ func TestApplyWithNothingKeptStartsFromNoState(t *testing.T) {
 
 	b.doc = nil
 
-	t.Setenv("FAKE_TOFU_FAIL", "init")
+	b.set("FAKE_TOFU_FAIL", "init")
 	requireParts(t, b.apply(t.Context()), noState)
 	b.requireKept("")
 }
@@ -480,7 +528,7 @@ func TestApplySaysThatItStartsFromAnOlderState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("FAKE_TOFU_FAIL", "apply")
+	b.set("FAKE_TOFU_FAIL", "apply")
 
 	err = b.apply(t.Context())
 	if err == nil || !strings.HasSuffix(err.Error(), "\n"+older) {
@@ -693,14 +741,14 @@ func TestApplyThatCannotMoveABrokenStateAside(t *testing.T) {
 
 func TestApplySavesAnErroredState(t *testing.T) {
 	b := newBench(t)
-	t.Setenv("FAKE_TOFU_FAIL", "apply")
+	b.set("FAKE_TOFU_FAIL", "apply")
 
 	first, second := filepath.Join(b.scratch, "errored.tfstate"), filepath.Join(b.scratch, "errored.tfstate.1")
 
-	t.Setenv("FAKE_TOFU_ERRORED", earlier)
+	b.set("FAKE_TOFU_ERRORED", earlier)
 	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 1", "The state tofu couldn't save is in "+first+". Restore a layer with virga env snapshot restore")
 
-	t.Setenv("FAKE_TOFU_ERRORED", later)
+	b.set("FAKE_TOFU_ERRORED", later)
 	requireParts(t, b.apply(t.Context()), "The state tofu couldn't save is in "+second+". Restore a layer with virga env snapshot restore")
 
 	for path, state := range map[string]string{first: earlier, second: later} {
@@ -746,51 +794,92 @@ func TestApplyLeavesTheStateOfTheRepositoryOut(t *testing.T) {
 
 func TestApplyKeepsTheStateOfAFailedApply(t *testing.T) {
 	b := newBench(t)
-	t.Setenv("FAKE_TOFU_FAIL", "apply")
-	t.Setenv("FAKE_TOFU_EXIT", "3")
+	b.set("FAKE_TOFU_FAIL", "apply")
+	b.set("FAKE_TOFU_EXIT", "3")
 
 	requireParts(t, b.apply(t.Context()), "tofu apply: exit status 3", "a warning of apply\nError: the fake's apply fails")
 	b.requireKept(written)
 }
 
-func TestApplyDropsTheCallersTofuVariables(t *testing.T) {
-	dropped := []string{"TF_VAR_app_token", "TF_CLI_ARGS", "TF_WORKSPACE", "INCUS_REMOTE", "INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"}
+func TestApplyGivesTofuTheListedEnvironmentAlone(t *testing.T) {
+	home, temp := t.TempDir(), os.TempDir()
+	userConfig := filepath.Join(home, ".tofurc")
+
+	err := os.WriteFile(userConfig, []byte("provider_installation {\n  dev_overrides {\n    \"lxc/incus\" = \"/src/provider\"\n  }\n}\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	b := newBench(t)
-	for _, name := range dropped {
+	plugins := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "virga", "tofu", "plugins")
+	empty := filepath.Join(b.scratch, "empty.tofurc")
+
+	want := map[string]string{
+		"HOME": home, "TMPDIR": temp,
+		"HTTP_PROXY": "http://a.invalid", "HTTPS_PROXY": "http://b.invalid", "NO_PROXY": "c.invalid",
+		"http_proxy": "http://d.invalid", "https_proxy": "http://e.invalid", "no_proxy": "f.invalid",
+		"SSL_CERT_FILE": "/certs/ca.pem", "SSL_CERT_DIR": "/certs",
+	}
+
+	for name, value := range want {
+		t.Setenv(name, value)
+	}
+
+	for _, name := range []string{"AWS_SECRET_ACCESS_KEY", "TF_VAR_app_token", "TF_CLI_ARGS", "TF_WORKSPACE", "INCUS_REMOTE", "INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"} {
 		t.Setenv(name, "production")
 	}
 
+	t.Setenv("TF_CLI_CONFIG_FILE", userConfig)
 	b.requireApplied()
 
-	for _, c := range b.calls() {
-		for _, name := range dropped {
-			_, set := c.env[name]
-			if set {
-				t.Fatalf("tofu %s got %s", c.args, name)
-			}
+	maps.Copy(want, map[string]string{
+		"PATH": os.Getenv("PATH"), "INCUS_CONF": "/conf", "INCUS_GLOBAL_CONF": "/conf/global",
+		"TF_CLI_CONFIG_FILE": empty, "TF_PLUGIN_CACHE_DIR": plugins, "TF_IN_AUTOMATION": "1",
+	})
+
+	for _, c := range b.runs() {
+		want["TF_DATA_DIR"] = filepath.Join(b.scratch, "data")
+		if c.asks() {
+			want["TF_DATA_DIR"] = filepath.Join(b.scratch, "providers", "data")
 		}
 
-		plugins := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "virga", "tofu", "plugins")
+		// The fake's shell sets these itself.
+		maps.DeleteFunc(c.env, func(name, _ string) bool { return slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name) })
 
-		for name, want := range map[string]string{
-			"TF_DATA_DIR":         filepath.Join(b.scratch, "data"),
-			"TF_PLUGIN_CACHE_DIR": plugins,
-			"TF_IN_AUTOMATION":    "1",
-			"INCUS_CONF":          "/conf",
-			"PATH":                os.Getenv("PATH"),
-			"HOME":                os.Getenv("HOME"),
-		} {
-			if c.env[name] != want {
-				t.Fatalf("tofu %s got %s=%q, want %q", c.args, name, c.env[name], want)
-			}
+		if !maps.Equal(c.env, want) {
+			t.Errorf("tofu %s got the variables %q, want %q with the test's values", c.args, slices.Sorted(maps.Keys(c.env)), slices.Sorted(maps.Keys(want)))
 		}
+	}
 
-		// tofu refuses a plugin cache that isn't there.
-		_, err := os.Stat(plugins)
-		if err != nil {
-			t.Fatal(err)
-		}
+	content, err := os.ReadFile(empty)
+	if err != nil || len(content) != 0 {
+		t.Errorf("tofu's CLI configuration has %d bytes, %v, want an empty file", len(content), err)
+	}
+
+	// tofu refuses a plugin cache that isn't there.
+	_, err = os.Stat(plugins)
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func TestApplyRefusesAProviderTheManifestDoesNotName(t *testing.T) {
+	b := newBench(t)
+	b.write("infra/.terraform.lock.hcl", "")
+	b.set("FAKE_TOFU_PROVIDERS", "registry.opentofu.org/lxc/incus terraform.io/builtin/terraform registry.opentofu.org/hashicorp/random")
+
+	err := b.apply(t.Context())
+	if err == nil || err.Error() != secondProvider {
+		t.Fatalf("the apply = %v, want %q", err, secondProvider)
+	}
+
+	b.requireNothingRan()
+
+	b.providers = []string{"lxc/incus", "random", "acme/unneeded"}
+	b.requireApplied()
+
+	if !b.calls()[0].lock {
+		t.Fatal("tofu init found no lock file, want the repository's")
 	}
 }
 
@@ -848,7 +937,7 @@ func TestApplyStopsWhenTofuChoseAnotherBackend(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t)
-			t.Setenv("FAKE_TOFU_BACKEND", tc.backend)
+			b.set("FAKE_TOFU_BACKEND", tc.backend)
 
 			err := b.apply(t.Context())
 			requireParts(t, err, tc.refusal+", so nothing was applied")
@@ -873,7 +962,7 @@ func TestApplyInterrupted(t *testing.T) {
 	defer signal.Stop(taken)
 
 	b := newBench(t)
-	t.Setenv("FAKE_TOFU_HANG", "1")
+	b.set("FAKE_TOFU_HANG", "1")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

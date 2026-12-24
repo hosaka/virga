@@ -17,10 +17,7 @@ const realTofuTimeout = 30 * time.Second
 
 // TestTheOverrideReplacesARemoteBackend runs the real tofu on a root whose backend can't be reached.
 func TestTheOverrideReplacesARemoteBackend(t *testing.T) {
-	path, err := exec.LookPath("tofu")
-	if err != nil {
-		t.Fatal("tofu isn't on the path. Run mise install")
-	}
+	path := realTofu(t)
 
 	root, err := os.ReadFile("testdata/remote-backend/main.tf")
 	if err != nil {
@@ -42,7 +39,7 @@ func TestTheOverrideReplacesARemoteBackend(t *testing.T) {
 
 	dataDir := filepath.Join(w.Scratch, "data")
 
-	env, err := tofu.Environment(w.Env, dataDir)
+	env, err := tofu.Environment(w, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +65,48 @@ func TestTheOverrideReplacesARemoteBackend(t *testing.T) {
 	if kept.InFlight != "" || !strings.Contains(state, "terraform_data") {
 		t.Fatalf("the module keeps the state %q with %q in flight, want one with the root's resource and none", state, kept.InFlight)
 	}
+}
+
+// TestAProviderOfALocalModuleIsRefusedUnfetched runs the real tofu on a root whose lock file has the one provider the manifest names, and whose module needs another.
+func TestAProviderOfALocalModuleIsRefusedUnfetched(t *testing.T) {
+	b := newBench(t)
+
+	for _, name := range []string{"main.tf", "names/main.tf", ".terraform.lock.hcl"} {
+		content, err := os.ReadFile(filepath.Join("testdata/second-provider", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		b.write(filepath.Join("infra", name), string(content))
+	}
+
+	// Nothing answers there, so a fetch would fail and not be made.
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	tofu.SetCommand(t, realTofu(t))
+
+	err := b.apply(t.Context())
+	if err == nil || err.Error() != secondProvider {
+		t.Fatalf("the apply = %v, want %q", err, secondProvider)
+	}
+
+	b.requireNothingRan()
+
+	fetched, err := os.ReadDir(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "virga", "tofu", "plugins"))
+	if err != nil || len(fetched) != 0 {
+		t.Fatalf("the plugin cache has %v, %v, want nothing", fetched, err)
+	}
+}
+
+// realTofu is the path of the tofu that mise installs.
+func realTofu(t *testing.T) string {
+	t.Helper()
+
+	path, err := exec.LookPath("tofu")
+	if err != nil {
+		t.Fatal("tofu isn't on the path. Run mise install")
+	}
+
+	return path
 }
 
 // runTofu runs the real tofu at path in dir and fails the test unless it exits 0 in time.

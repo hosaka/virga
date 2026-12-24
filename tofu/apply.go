@@ -49,8 +49,13 @@ const unnamed = "the cluster may hold resources that no state names. " + restore
 // fromOlderState ends the error of an apply that started from the state before one that was cut short.
 const fromOlderState = "the apply started from the state kept before one that was cut short, so " + unnamed
 
-// callersAccess are the variables that would point the provider at the caller's own cluster.
-var callersAccess = []string{"INCUS_PROJECT", "INCUS_ADDR", "INCUS_TOKEN"}
+// passed are the variables tofu gets of the workspace's environment: what it, git and its plugins need to run and to fetch a provider, and the client configuration made for the step.
+var passed = []string{
+	"PATH", "HOME", "TMPDIR",
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR",
+	"INCUS_CONF", "INCUS_GLOBAL_CONF",
+}
 
 // command is what runs as tofu. Tests set it.
 var command = "tofu"
@@ -148,6 +153,11 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 	}
 
 	state, caveat, err := startingState(ctx, a)
+	if err != nil {
+		return err
+	}
+
+	err = refuseProviders(ctx, a, w, state)
 	if err != nil {
 		return err
 	}
@@ -419,7 +429,7 @@ func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file s
 
 	dataDir := filepath.Join(w.Scratch, "data")
 
-	env, err := environment(w.Env, dataDir)
+	env, err := environment(w, dataDir)
 	if err != nil {
 		return err
 	}
@@ -434,20 +444,24 @@ func initAndApply(ctx context.Context, a *plan.Action, w *seam.Workspace, file s
 		return err
 	}
 
-	last, err := run(ctx, a, w.Root, env, "apply", append([]string{"-input=false", "-auto-approve", "-no-color"}, targets...)...)
+	lines, err := run(ctx, a, w.Root, env, "apply", append([]string{"-input=false", "-auto-approve", "-no-color"}, targets...)...)
 	if err != nil {
 		return err
 	}
 
-	if last != "" {
-		a.Say(last)
+	for _, line := range slices.Backward(lines) {
+		if strings.TrimSpace(line) != "" {
+			a.Say(line)
+
+			break
+		}
 	}
 
 	return nil
 }
 
-// environment is environ without what the caller set for tofu and its provider, and with tofu's own files outside the copy. It makes the plugin cache, which tofu wants to be there.
-func environment(environ []string, dataDir string) ([]string, error) {
+// environment is what tofu gets of w's environment, and where its own files are, outside the copy. It makes the plugin cache, which tofu wants to be there, and the empty file that is tofu's CLI configuration in place of the user's.
+func environment(w *seam.Workspace, dataDir string) ([]string, error) {
 	cache, err := cacheDir()
 	if err != nil {
 		return nil, err
@@ -460,13 +474,20 @@ func environment(environ []string, dataDir string) ([]string, error) {
 		return nil, fmt.Errorf("making tofu's plugin cache: %w", err)
 	}
 
-	environ = slices.DeleteFunc(slices.Clone(environ), func(kv string) bool {
+	cliConfig := filepath.Join(w.Scratch, "empty.tofurc")
+
+	err = os.WriteFile(cliConfig, nil, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("writing tofu's empty CLI configuration: %w", err)
+	}
+
+	environ := slices.DeleteFunc(slices.Clone(w.Env), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 
-		return strings.HasPrefix(name, "TF_") || slices.Contains(callersAccess, name)
+		return !slices.Contains(passed, name)
 	})
 
-	return append(environ, "TF_DATA_DIR="+dataDir, "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
+	return append(environ, "TF_CLI_CONFIG_FILE="+cliConfig, "TF_DATA_DIR="+dataDir, "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1"), nil
 }
 
 // cacheDir is the user's cache directory, $XDG_CACHE_HOME or ~/.cache.
@@ -484,8 +505,8 @@ func cacheDir() (string, error) {
 	return filepath.Join(home, ".cache"), nil
 }
 
-// run runs a subcommand of tofu in dir with env, logs every line it prints, and is the last line of its stdout that isn't blank. Its error has the last lines of stderr.
-func run(ctx context.Context, a *plan.Action, dir string, env []string, subcommand string, args ...string) (last string, err error) {
+// run runs a subcommand of tofu in dir with env, logs every line it prints, and is the lines of its stdout. Its error has the last lines of stderr.
+func run(ctx context.Context, a *plan.Action, dir string, env []string, subcommand string, args ...string) (lines []string, err error) {
 	cmd := exec.CommandContext(ctx, command, append([]string{subcommand}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 
@@ -494,9 +515,7 @@ func run(ctx context.Context, a *plan.Action, dir string, env []string, subcomma
 	stdout := &lineWriter{line: func(line string) {
 		a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
 
-		if strings.TrimSpace(line) != "" {
-			last = line
-		}
+		lines = append(lines, line)
 	}}
 	stderr := &lineWriter{line: func(line string) {
 		a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
@@ -519,7 +538,7 @@ func run(ctx context.Context, a *plan.Action, dir string, env []string, subcomma
 	stderr.flush()
 
 	if err == nil {
-		return last, nil
+		return lines, nil
 	}
 
 	if ctx.Err() != nil {
@@ -530,7 +549,7 @@ func run(ctx context.Context, a *plan.Action, dir string, env []string, subcomma
 		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail, "\n"))
 	}
 
-	return "", fmt.Errorf("tofu %s: %w", subcommand, err)
+	return nil, fmt.Errorf("tofu %s: %w", subcommand, err)
 }
 
 // lineWriter calls line with each line written to it.
