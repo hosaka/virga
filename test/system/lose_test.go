@@ -5,7 +5,6 @@ package system
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +21,6 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/fault"
@@ -44,8 +42,8 @@ var removeNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
 
 // loseTest is the environment TestLoseANode's parts share, each working on what the ones before it left.
 type loseTest struct {
-	name  string
-	setup virga.Setup
+	onEnv
+
 	c     *harness.Cluster // the plan's, which its steps share
 	probe *probe.Probe     // on node-2, which survives
 	own   *probe.Probe     // on node-1, which is lost
@@ -64,7 +62,7 @@ func TestLoseANode(t *testing.T) {
 
 	t.Setenv("VIRGA_ENV", n)
 
-	l := &loseTest{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}
+	l := &loseTest{onEnv: onEnv{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}}
 
 	runSteps(t, []step{
 		{"plan", l.plan},
@@ -405,29 +403,6 @@ func (l *loseTest) envStart(t *testing.T) {
 	}
 }
 
-// requireLost checks that env show lists nodes as lost, and no other.
-func (l *loseTest) requireLost(t *testing.T, nodes ...string) {
-	t.Helper()
-
-	code, stdout, stderr := l.virga(t, "env", "show", l.name, "--format", "json")
-	if code != 0 {
-		t.Fatalf("env show = %d, %q, want 0", code, stderr)
-	}
-
-	var doc struct {
-		Lost []string `json:"lost"`
-	}
-
-	err := json.Unmarshal([]byte(stdout), &doc)
-	if err != nil {
-		t.Fatalf("env show --format json: %v", err)
-	}
-
-	if !slices.Equal(doc.Lost, nodes) {
-		t.Fatalf("env show lists %q as lost, want %q", doc.Lost, nodes)
-	}
-}
-
 // trusted reports whether the cluster's trust store, read through node-2, has a certificate named name.
 func (l *loseTest) trusted(t *testing.T, name string) bool {
 	t.Helper()
@@ -438,18 +413,6 @@ func (l *loseTest) trusted(t *testing.T, name string) bool {
 	}
 
 	return slices.ContainsFunc(certificates, func(c api.Certificate) bool { return c.Name == name })
-}
-
-// virga runs a command line with the setup's modules, layers and topology.
-func (l *loseTest) virga(t *testing.T, args ...string) (int, string, string) {
-	t.Helper()
-
-	return runVirga(t.Context(), t, l.config(), args...)
-}
-
-// config has the setup's modules, layers and topology, so --env names the environment.
-func (l *loseTest) config() cli.Config {
-	return cli.Config{Modules: l.setup.Modules, Topology: l.setup.Topology, Layers: l.setup.Layers}
 }
 
 // runSteps runs each step as a subtest, in order, and stops at the first that fails.

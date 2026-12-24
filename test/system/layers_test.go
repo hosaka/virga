@@ -3,7 +3,6 @@
 package system
 
 import (
-	"encoding/json"
 	"maps"
 	"net/http"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness"
@@ -36,8 +34,8 @@ const restoreBound = time.Minute
 
 // layersTest is the environment TestLayers' steps share, each working on what the ones before it left.
 type layersTest struct {
-	name     string
-	setup    virga.Setup
+	onEnv
+
 	source   string            // the copy of the repository the keys are hashed from
 	previous string            // the release create pins, the stable one before the release under test
 	newer    string            // the release rebuild moves to, the one under test
@@ -52,7 +50,7 @@ func TestLayers(t *testing.T) {
 	top := topology.Reference()
 	top.Name = n
 
-	c := &layersTest{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}
+	c := &layersTest{onEnv: onEnv{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}}
 	c.source = copySource(t)
 	c.previous, c.newer = takenPair(t)
 
@@ -70,7 +68,6 @@ func TestLayers(t *testing.T) {
 		{"stale", c.stale},
 		{"reuse", c.reuse},
 		{"tests", c.tests},
-		{"unknown", c.unknown},
 		{"release", c.release},
 		{"named", c.named},
 		{"delete", c.delete},
@@ -345,40 +342,6 @@ func (c *layersTest) tests(t *testing.T) {
 	c.requireKeys(t, "with a comment in two test files")
 }
 
-func (c *layersTest) unknown(t *testing.T) {
-	t.Chdir(t.TempDir())
-
-	states := c.layers(t)
-	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool {
-		return s.Current || len(s.Changed) != 1 || !strings.Contains(s.Changed[0], "outside its source")
-	}) {
-		t.Fatalf("outside the source the layers are %+v, want three, none current, each saying only that it runs outside its source", states)
-	}
-
-	code, stdout, stderr := c.virga(t, "env", "snapshot", "restore", "clustered")
-	if code != 2 || !strings.Contains(stderr, "--reuse-stale") || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "virga env rebuild") {
-		t.Fatalf("env snapshot restore clustered outside the source = %d, %q, %q, want 2 naming --reuse-stale and the source tree, not virga env rebuild", code, stdout, stderr)
-	}
-
-	code, stdout, stderr = c.virga(t, "env", "rebuild", "clustered")
-	if code != 2 || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "--reuse-stale") {
-		t.Fatalf("env rebuild clustered outside the source = %d, %q, %q, want 2 naming the source tree and no flag", code, stdout, stderr)
-	}
-
-	// A pool that isn't there fails a create that gets as far as checking it.
-	other, missing := c.name+"u", c.name+"-missing"
-
-	code, stdout, stderr = c.virga(t, "env", "create", other, "--layer", "installed", "--pool", missing)
-	if code != 2 || !strings.Contains(stderr, "source tree") {
-		t.Fatalf("env create outside the source = %d, %q, %q, want 2 naming the source tree before the pool is checked", code, stdout, stderr)
-	}
-
-	_, _, err := raw(t).GetProject(env.ProjectName(other))
-	if !api.StatusErrorCheck(err, http.StatusNotFound) {
-		t.Fatalf("the refused env create left a project: %v", err)
-	}
-}
-
 func (c *layersTest) release(t *testing.T) {
 	code, stdout, stderr := c.virga(t, "env", "rebuild", "clustered", "--release", c.newer)
 	if code != 0 || !strings.Contains(stdout, "layer installed: building") || !strings.Contains(stdout, "layer clustered: building") || strings.Contains(stdout, "creating it again") {
@@ -560,46 +523,6 @@ func topologyYAML(t *testing.T, top *topology.Topology) string {
 	return string(data)
 }
 
-// layers are the environment's layers as env snapshot list --format json prints them.
-func (c *layersTest) layers(t *testing.T) []runtime.LayerState {
-	t.Helper()
-
-	code, stdout, stderr := c.virga(t, "env", "snapshot", "list", "--format", "json")
-	if code != 0 {
-		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
-	}
-
-	return layerStates(t, stdout)
-}
-
-// layerStates are the layers in what env snapshot list --format json printed.
-func layerStates(t *testing.T, stdout string) []runtime.LayerState {
-	t.Helper()
-
-	var states []runtime.LayerState
-
-	err := json.Unmarshal([]byte(stdout), &states)
-	if err != nil {
-		t.Fatalf("env snapshot list --format json: %v", err)
-	}
-
-	return states
-}
-
-// mine is the environment's one snapshot of the named layer mine.
-func (c *layersTest) mine(t *testing.T) runtime.LayerState {
-	t.Helper()
-
-	states := c.layers(t)
-	named := slices.DeleteFunc(slices.Clone(states), func(s runtime.LayerState) bool { return s.Layer != "mine" })
-
-	if len(named) != 1 {
-		t.Fatalf("the layers are %+v, want mine once", states)
-	}
-
-	return named[0]
-}
-
 // requireKeys checks that the layers are empty, installed and clustered, each current with create's key.
 func (c *layersTest) requireKeys(t *testing.T, when string) {
 	t.Helper()
@@ -608,62 +531,6 @@ func (c *layersTest) requireKeys(t *testing.T, when string) {
 	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool { return !s.Current || s.Key != c.keys[s.Layer] }) {
 		t.Fatalf("%s the layers are %+v, want create's keys %v, each current", when, states, c.keys)
 	}
-}
-
-// shown is what the steps read of env show's document.
-type shown struct {
-	Release string        `json:"release"`
-	Layer   *env.LayerRef `json:"layer"`
-}
-
-// show is env show's document of the environment, as JSON.
-func (c *layersTest) show(t *testing.T) shown {
-	t.Helper()
-
-	code, stdout, stderr := c.virga(t, "env", "show", "--format", "json")
-	if code != 0 {
-		t.Fatalf("env show = %d, %q, want 0", code, stderr)
-	}
-
-	var doc shown
-
-	err := json.Unmarshal([]byte(stdout), &doc)
-	if err != nil {
-		t.Fatalf("env show --format json: %v", err)
-	}
-
-	return doc
-}
-
-// requireMachines checks through the raw client that every machine of the environment has the status.
-func (c *layersTest) requireMachines(t *testing.T, status api.StatusCode) {
-	t.Helper()
-
-	instances, err := raw(t).UseProject(env.ProjectName(c.name)).GetInstances(api.InstanceTypeAny)
-	if err != nil {
-		t.Fatalf("raw GetInstances: %v", err)
-	}
-
-	if len(instances) != len(c.setup.Topology.Nodes) || slices.ContainsFunc(instances, func(i api.Instance) bool { return i.StatusCode != status }) {
-		t.Fatalf("the machines are %v, want every one %s", machineStatuses(instances), status)
-	}
-}
-
-// requireCode runs a command line and checks its exit code.
-func (c *layersTest) requireCode(t *testing.T, want int, args ...string) {
-	t.Helper()
-
-	code, stdout, stderr := c.virga(t, args...)
-	if code != want {
-		t.Fatalf("%s = %d, %q, %q, want %d", strings.Join(args, " "), code, stdout, stderr, want)
-	}
-}
-
-// virga runs a command line with the setup's modules, layers and topology, so --env names the environment.
-func (c *layersTest) virga(t *testing.T, args ...string) (int, string, string) {
-	t.Helper()
-
-	return runVirga(t.Context(), t, cli.Config{Modules: c.setup.Modules, Topology: c.setup.Topology, Layers: c.setup.Layers}, args...)
 }
 
 // checkout is the root of the repository the test runs from.

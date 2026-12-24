@@ -6,6 +6,8 @@ package system
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"flag"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,18 +23,38 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdateFromThePreviousStable's setup.
+// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdateFromThePreviousStable's setup. A run of the whole suite deletes the kept environment before its first test, and any run that passes stops it. A listing touches neither the remote nor its machines.
 func TestMain(m *testing.M) {
 	err := os.Setenv("XDG_STATE_HOME", filepath.Join(os.TempDir(), "virga-system", "state"))
 	if err != nil {
 		panic(err)
 	}
 
+	// Before the flags are read, since this process has none and would pass for a run of the whole suite.
 	if cli.Detached() {
 		virga.Run(updateSetup(topology.Reference(), &hooked.Log{}))
 	}
 
-	m.Run()
+	flag.Parse()
+
+	if wholeSuite() {
+		err = deleteKept()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "deleting environment %s: %v\n", keptName, err)
+			os.Exit(1)
+		}
+	}
+
+	code := m.Run()
+
+	if code == 0 && !given("test.list") {
+		err = stopKept()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stopping environment %s: %v\n", keptName, err)
+		}
+	}
+
+	os.Exit(code)
 }
 
 // host connects to the virga remote.
