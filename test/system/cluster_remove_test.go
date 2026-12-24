@@ -35,7 +35,7 @@ import (
 // personDeadline is how long the person by hand waits for the test to wait on them.
 const personDeadline = 10 * time.Minute
 
-// removeNode1 is the removal of node-1 the scenario asks for.
+// removeNode1 is the removal of node-1, which every test of this file asks for.
 var removeNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
 
 // removeTest is the kept environment, and what TestClusterRemoveAndRejoin's steps share, each working on what the ones before it left.
@@ -220,9 +220,10 @@ func TestClusterRemoveByCommand(t *testing.T) {
 	keptAt(t, cluster.Clustered)
 
 	l := kept()
+	before := runDirs(t)
 	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
 
-	if !strings.Contains(newestLog(t), "layer clustered: restored") {
+	if !strings.Contains(newLog(t, before), "layer clustered: restored") {
 		t.Fatal("the log of harness.Start has no line that clustered is restored")
 	}
 

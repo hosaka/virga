@@ -69,9 +69,10 @@ func (c *restoreTest) fromHarness(t *testing.T) {
 	t.Setenv("VIRGA_RELEASE", "")
 	t.Setenv("VIRGA_REUSE_STALE", "")
 
+	before := runDirs(t)
 	h := harness.Start(t, c.setup, cluster.Clustered, nil)
 
-	log := newestLog(t)
+	log := newLog(t, before)
 	if !strings.Contains(log, "layer clustered: restored") || strings.Contains(log, ": building") {
 		t.Fatalf("the log of harness.Start has no line that clustered is restored, or one that a layer is building")
 	}
