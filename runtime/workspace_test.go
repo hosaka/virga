@@ -226,12 +226,18 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 func TestWorkspaceStages(t *testing.T) {
 	target, tmp := served(t)
 	dir := checkout(t, infraFiles())
-	o := runtime.Options{Target: target, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}}
+	manifest := infra()
+	manifest.Providers = []string{"lxc/incus"}
+	o := runtime.Options{Target: target, Dir: dir, Seam: manifest, Facts: &seam.Facts{Name: "lab"}}
 
 	_, _, err := doIn(t, o, func(ctx context.Context, a *plan.Action) error {
 		first, err := a.Workspace(ctx)
 		if err != nil {
 			return err
+		}
+
+		if !slices.Equal(first.Providers, manifest.Providers) {
+			t.Errorf("the workspace names the providers %q, want the manifest's %q", first.Providers, manifest.Providers)
 		}
 
 		base := filepath.Dir(first.Dir)

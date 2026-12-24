@@ -206,7 +206,10 @@ func (r *Run) stage(ctx context.Context) (*seam.Workspace, error) {
 		return nil, errors.Join(err, closed())
 	}
 
-	return seam.NewWorkspace(dir, filepath.Join(dir, filepath.FromSlash(r.manifest.Root)), scratch, ClientEnv(conf), facts, closed), nil
+	w := seam.NewWorkspace(dir, filepath.Join(dir, filepath.FromSlash(r.manifest.Root)), scratch, ClientEnv(conf), facts, closed)
+	w.Providers = r.manifest.Providers
+
+	return w, nil
 }
 
 // holdToKey fails when what was staged, with the hashes it was copied with, isn't what the key of the layer being built is made of. Outside a layer's build it holds nothing.

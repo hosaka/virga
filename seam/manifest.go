@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"reflect"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -15,6 +16,9 @@ import (
 
 // valuePatterns are the files of its root that tofu loads as values without being told to.
 var valuePatterns = []string{"terraform.tfvars", "terraform.tfvars.json", "*.auto.tfvars", "*.auto.tfvars.json"}
+
+// providerSource is a provider's name, after its namespace and the registry's host where it has them.
+var providerSource = regexp.MustCompile(`^([^/\s]+/){0,2}[^/\s]+$`)
 
 // Facts are what an environment's machines have, which the environment files are written from.
 type Facts struct {
@@ -46,6 +50,7 @@ type Manifest struct {
 	Root        string // where the tool runs, relative to the repository, "" for its top
 	Placement   string // the placement file, relative to the root, "" for none
 	Environment []File
+	Providers   []string // the source of each provider the root and its modules may need, as required_providers writes it, "lxc/incus"
 }
 
 // Validate refuses what is wrong with the manifest whatever the repository holds.
@@ -71,6 +76,12 @@ func (m Manifest) Validate() error {
 		}
 
 		named = append(named, f.Path)
+	}
+
+	for _, source := range m.Providers {
+		if !providerSource.MatchString(source) {
+			return fmt.Errorf("the seam manifest's provider %q isn't a source as required_providers writes one, such as lxc/incus", source)
+		}
 	}
 
 	return nil

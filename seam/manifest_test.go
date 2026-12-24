@@ -52,6 +52,9 @@ func TestValidate(t *testing.T) {
 			seam.Manifest{Placement: "x.auto.tfvars", Environment: environment("x.auto.tfvars")},
 			"names x.auto.tfvars twice",
 		},
+		"provider with a version": {seam.Manifest{Providers: []string{"lxc/incus", "lxc/incus ~> 1.2"}}, `provider "lxc/incus ~> 1.2" isn't a source`},
+		"provider by URL":         {seam.Manifest{Providers: []string{"https://github.com/lxc/terraform-provider-incus"}}, "isn't a source"},
+		"provider without a name": {seam.Manifest{Providers: []string{"lxc/"}}, `provider "lxc/" isn't a source`},
 	}
 
 	for name, tc := range tests {
@@ -61,6 +64,9 @@ func TestValidate(t *testing.T) {
 	}
 
 	valid := seam.Manifest{Root: "infra", Placement: "p.auto.tfvars", Environment: environment("e.auto.tfvars", "envs/x.auto.tfvars")}
+	must(t, valid.Validate())
+
+	valid.Providers = []string{"lxc/incus", "registry.terraform.io/acme/dns", "random"}
 	must(t, valid.Validate())
 	must(t, seam.Manifest{}.Validate())
 }
