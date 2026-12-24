@@ -32,16 +32,18 @@ A full run takes the runner for more than an hour, so nobody starts one per comm
 
 A test starts from nothing, from an environment of its own, or from the layer `clustered` of the kept environment, which has a section below.
 
-| Area | Covers | Tests | Starts from | A change to these touches it |
-|---|---|---|---|---|
-| `host` | the pool, projects, the bridge, one machine | the 5 `TestHost…` | nothing | the engine |
-| `env` | create, delete, the lock, the schema, snapshots, the CLI on one node | the 11 `TestEnv…` | nothing, `TestEnvCLI` and `TestEnvCreateRace` install one node | the engine |
-| `install` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each, but for the test of the index, which installs none | `incusos`, the engine |
-| `layer` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | the engine |
-| `cluster` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | `cluster`, the engine |
-| `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | `incusos`, the engine |
-| `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | `adapter`, `cmd/virga`, the engine |
-| `ci` | `test/ci clean` | `TestCIClean` | nothing. It deletes the kept environment. | `test/ci`, `test/pick`, `.forgejo/`, the engine |
+| Area | Covers | Tests | Starts from | Minutes | A change to these touches it |
+|---|---|---|---|---|---|
+| `host` | the pool, projects, the bridge, one machine | the 5 `TestHost…` | nothing | under 1 | the engine |
+| `env` | create, delete, the lock, the schema, snapshots, the CLI on one node | the 11 `TestEnv…` | nothing, `TestEnvCLI` and `TestEnvCreateRace` install one node | 7 | the engine |
+| `install` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each, but for the test of the index, which installs none | 8 | `incusos`, the engine |
+| `layer` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | 16 | the engine |
+| `cluster` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | 23 | `cluster`, the engine |
+| `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | 12 | `incusos`, the engine |
+| `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 5 | `adapter`, `cmd/virga`, the engine |
+| `ci` | `test/ci clean` | `TestCIClean` | nothing. It deletes the kept environment. | under 1 | `test/ci`, `test/pick`, `.forgejo/`, the engine |
+
+The minutes are measured on the development workstation at 135ca39, each area alone, with `sys-kept`'s layers current. Those of `install` include the first download of the raw image.
 
 `linstor`, `ovn` and `tofu` have no area. Their proof is an example.
 
@@ -87,7 +89,7 @@ just system                                        # the whole suite
 - **`-failfast` keeps a failed test's environment for a look,** when that is the kept one: no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
 - **One run at a time uses the kept environment.** A second fails at once and says that another run uses `sys-kept`, a full run before its first test and any other in the test that takes the environment. A run claims it when it first uses it, with a lock on `$TMPDIR/virga-system/sys-kept.lock`, and holds it until the run ends.
 - **A run that uses nothing of it can run beside one that does,** `just system host` for one, where the host has the memory. Two runs write their logs to one directory, though, and a check that reads the log of a start fails when the other run begins a log at the same time. The tests of `host` write none.
-- **The recipe stops the tests at 150 minutes.** The whole suite takes more than an hour on the development workstation, and took 1.3 times as long on the runner. SPEC.md section 14 has the runs that were measured.
+- **The recipe stops the tests at 150 minutes.** The whole suite took 74 minutes on the development workstation, at 135ca39. An earlier one took 1.3 times as long on the runner as there. SPEC.md section 14 has the runs that were measured.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 
 What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual cluster:
@@ -116,7 +118,7 @@ The runs' logs are under `$TMPDIR/virga-system/state`, `/tmp` when `TMPDIR` is u
 
 `sys-kept` is one environment on the reference topology that outlasts a run, in the project `virga-sys-kept`. It holds the layers `installed` and `clustered` for the release under test. A test that starts from a layer takes it with `keptAt`, in `test/system/kept_test.go`, which restores the layer by its key, or builds it when the environment has none with that key. `keptAt` then deletes the snapshots that aren't current and every named layer.
 
-- **The first test that needs it builds it,** in about 6 minutes on the development workstation. A restore takes seconds.
+- **The first test that needs it builds it,** in about 4 minutes on the development workstation. A restore takes seconds.
 - **It holds one release and one state of the code.** An edit that changes a layer's key, SPEC.md section 5.7, or another release has the next test build the layer again, and the earlier one is deleted.
 - **A run that used it and passed stops its machines,** by force. A run that fails leaves them as the failed test left them, and a run that used nothing of it leaves them as they are. `-list` touches neither the environment nor its machines.
 - **A failed run needs no cleaning up.** The next test on it restores over whatever is there: a lost node, an unfinished operation, a named layer or the lock of a dead process.

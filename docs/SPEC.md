@@ -2341,7 +2341,7 @@ Every roadmap phase is proven on the workstation, by the system tests of the are
 - **A run with none of `-run`, `-skip` and `-list` is a full run.** `just system` alone is one, and `just system <area>` isn't.
 - **A test that starts from a layer starts from the kept environment,** `sys-kept`, in the project `virga-sys-kept`. It is on the reference topology under that name. The topology with its name is part of `empty`'s key, section 5.7, so one name gives every test on it the same keys. It holds `installed` and `clustered` for the release under test, and each test restores the layer it starts from by its key, or builds it when none matches.
 - **A test that checks the creation, the build or the deletion of an environment makes its own** and deletes it as it ends.
-- **One run at a time uses the kept environment.** A run claims it at its first use and holds it until the run ends. A second run that needs it fails at once, saying that another run uses `sys-kept`.
+- **One run at a time uses the kept environment.** A run claims it at its first use and holds it until the run ends. Any other run fails when it comes to use it, a full run before its first test, saying that another run uses `sys-kept`.
 - **The kept environment outlasts a run.** A run that used it and passed stops its machines. Five delete it: a full run before its first test, which says so, `test/ci clean` on the runner before every run, `TestCIClean` before it runs `clean`, the engine when `empty` is stale, and a developer with `go run ./cmd/virga env delete sys-kept`.
 
 #### In CI
@@ -2836,7 +2836,7 @@ A stage between two phases that changes how Virga's own tests are run, so that a
 
 **Delivers:** system test names that carry their area, `Test<Area><What>`, the areas being `host`, `env`, `install`, `layer`, `cluster`, `update`, `adapter` and `ci`. `just system <area>`, which runs one area's tests. Tests that stand alone. The kept environment `sys-kept`, from which a test that starts from a layer takes it. The Full run workflow, which runs the whole suite on the runner after a merge. `docs/TESTING.md`, which says how Virga is tested and isn't part of this specification.
 
-A full run, one without `-run`, `-skip` or `-list`, deletes `sys-kept` before its first test and says so. `test/ci clean` deletes it on the runner before every run, `TestCIClean` deletes it before it runs `clean`, the engine deletes it when `empty` is stale, and a developer deletes it with `go run ./cmd/virga env delete sys-kept`. One run at a time uses it. A second that needs it fails at once.
+A full run, one without `-run`, `-skip` or `-list`, deletes `sys-kept` before its first test and says so. `test/ci clean` deletes it on the runner before every run, `TestCIClean` deletes it before it runs `clean`, the engine deletes it when `empty` is stale, and a developer deletes it with `go run ./cmd/virga env delete sys-kept`. One run at a time uses it, the first to claim it, and any other fails when it comes to use it.
 
 `TestLayerCreateAndRebuild` starts its environment, on the older release, with `VIRGA_RELEASE` unset in its `harness` step. The layer has to be restored on the environment's own release, which `TestLayerRestore` can't show in a run that names no release, since the kept environment is on the channel's newest then.
 
@@ -2870,6 +2870,23 @@ The new names:
 | `TestUpdate` | `TestUpdateFromThePreviousStable` |
 | `TestAdapter` | `TestAdapterInitAndTest` |
 | `TestCIClean` | unchanged |
+
+**Proven by:** each area alone and then one `just system`, on the workstation, at `135ca39`. The release under test was 202612240411 and the older one 202612192303. Each area alone, with the layers of `sys-kept` current:
+
+| Area | Took |
+|---|---|
+| `host` | 6 s |
+| `env` | 401 s |
+| `install` | 461 s |
+| `layer` | 969 s |
+| `cluster` | 1390 s |
+| `update` | 739 s |
+| `adapter` | 276 s |
+| `ci` | 3 s |
+
+The full run's 35 tests passed in 4421 seconds, 188 more than the 4233 of the run at `64764bf`. None was skipped. `TestInstallDetectsSecureBoot` skips where `VIRGA_SECUREBOOT` isn't true, and on the workstation it is. The run began by deleting the kept environment and said so before its first test. `installed` was built 8 times and `clustered` 5, one of each for `sys-kept`, in `TestClusterPowerOffAndOn`, the first test that starts from it. `remedy ` is in the log once, in the line of that test which says none ran.
+
+One run between the areas and the full run failed. It was `TestLayerOutsideItsSource` alone, to build `sys-kept` again after `ci` had deleted it. It built both layers, and then upstream's server reset the connection on which `virga env create` reads the index, ahead of the refusal the test checks. The same test passed when it was run again.
 
 ### Phase 10: LINSTOR's update and power parts
 
