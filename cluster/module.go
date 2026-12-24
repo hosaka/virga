@@ -271,6 +271,25 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
+	n := probeNode(ctx, address)
+	if !n.Answers {
+		return n
+	}
+
+	srv, err := t.Incus(ctx, "https://"+address)
+	if err != nil {
+		n.Unread = module.WhyUnread(ctx, "the read", err)
+
+		return n
+	}
+
+	n.Clustered = srv.IsClustered()
+
+	return n
+}
+
+// probeNode reads whether something accepts a connection at address, within DialTimeout, and asks nothing over it.
+func probeNode(ctx context.Context, address string) Node {
 	conn, err := (&net.Dialer{Timeout: module.DialTimeout}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		name, _ := module.Unresolved(err)
@@ -280,12 +299,7 @@ func observeNode(ctx context.Context, t *module.Target, address string) Node {
 
 	_ = conn.Close()
 
-	srv, err := t.Incus(ctx, "https://"+address)
-	if err != nil {
-		return Node{Answers: true, Unread: module.WhyUnread(ctx, "the read", err)}
-	}
-
-	return Node{Answers: true, Clustered: srv.IsClustered()}
+	return Node{Answers: true}
 }
 
 // observePools reads each pool's status on each member and its driver within RequestTimeout. When the pools can't be listed, both are empty and unread says why.

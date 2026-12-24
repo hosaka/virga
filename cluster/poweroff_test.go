@@ -128,6 +128,9 @@ func TestPowerOffGates(t *testing.T) {
 }
 
 func TestPowerOffGatesOnResume(t *testing.T) {
+	forget := fake.Names(t)
+	forget() // the last wait dials the members, and no name of theirs resolves
+
 	live := memberAs(poweredOn(), "node-1", cluster.Offline, false)
 
 	p := powerOffPlan(poweredOn(), "power off node-1")
@@ -146,7 +149,7 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	off := dark(nodes(3))
 	requireFails(t, gateOf(t, p, "every member answers at its address")(off), "nothing answers at node-2's address")
 	requireFails(t, stepOf(t, p, "power off node-2").Done(off), "node-2 hasn't been asked to power off")
-	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Check(off), "node-2 hasn't been asked to power off")
+	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Probe(t.Context(), nil), "node-2 hasn't been asked to power off")
 
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3", "power off node-2")
 	requireHold(t, p.Gates(), off)
@@ -155,7 +158,7 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	cluster.From(off).Nodes["node-3"] = cluster.Node{Unresolved: "node-3.home"}
 	requireHold(t, p.Gates(), off)
 	requireFails(t, stepOf(t, p, "power off node-3").Done(off), "the name node-3.home doesn't resolve, so whether node-3 is off can't be told")
-	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Check(off), "node-3.home")
+	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Probe(t.Context(), nil), "the name node-3 doesn't resolve, so whether node-3 is off can't be told")
 	requireFails(t, p.Posts()[0].Check(off), "node-3.home")
 
 	// node-1 and node-3 are off, and node-2 answers alone without a quorum, so no Server is read.
@@ -166,6 +169,9 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-1", "power off node-3", "power off node-2").Gates(), alone)
 	requireFails(t, gateOf(t, powerOffPlan(poweredOn()), "a cluster to power off")(alone), "virga env stop")
+
+	// node-3 is a member without an address.
+	requireFails(t, stepOf(t, powerOffPlan(formed(nodes(2), "node-1", "node-2", "node-3"), "power off node-3"), "power off node-3").Probe(t.Context(), nil), "node-3 isn't in the model")
 }
 
 func TestPowerOffNotes(t *testing.T) {
@@ -653,6 +659,50 @@ func saidOff(out string) []string {
 	})
 }
 
+func TestPowerOffObservesNoClusterBetweenItsMembers(t *testing.T) {
+	h := newNamed(t, 3)
+	seen := make([]int, 3) // what each node had seen when node-1 was asked
+
+	h.poweredOff["node-1"] = func() (int, any) {
+		for i, node := range h.nodes {
+			seen[i] = len(node.Requests())
+		}
+
+		return stops(h.nodes[0])()
+	}
+
+	h.poweredOff["node-2"] = stops(h.nodes[1])
+	h.poweredOff["node-3"] = stops(h.nodes[2])
+
+	out, id, err := h.powerOff(t, "")
+	if err != nil {
+		t.Fatalf("Operate() = %v, want nil", err)
+	}
+
+	requireNames(t, "lines that say off", saidOff(out), []string{
+		"step power off node-1: done", "step power off node-2: done", "step power off node-3: done",
+		"wait nothing answers at any member's address: done", "post no member answers: ok", "operation " + id + ": done",
+	})
+
+	// Every observation reads each node's GET /1.0.
+	for i := 1; i < 3; i++ {
+		for _, request := range h.nodes[i].Requests()[seen[i]:] {
+			if strings.HasPrefix(request, "GET /1.0") {
+				t.Errorf("node-%d was asked %s after node-1 was turned off, want no observation until every member is off", i+1, request)
+			}
+		}
+	}
+}
+
+func TestPowerOffOfAMemberThatStaysOn(t *testing.T) {
+	h := newNamed(t, 1)
+	cluster.SetOffDeadline(t, 200*time.Millisecond)
+
+	_, _, err := h.powerOff(t, "")
+
+	requireFails(t, err, "step power off node-1", "didn't take effect within 200ms", "node-1 still answers at")
+}
+
 func TestAMemberNeverAskedIsNotOff(t *testing.T) {
 	h := newNamed(t, 3)
 	h.appsStopped = h.forget
@@ -715,4 +765,33 @@ func TestResumePowerOffAsksAMemberThatDoesNotAnswer(t *testing.T) {
 
 	requireNames(t, "lines that say off", saidOff(out), []string{"step power off node-1: done"})
 	requireFails(t, err, "step power off node-2", "no route to node-2 answers", "connection refused")
+}
+
+func TestResumePowerOffSkipsAMemberThatWentOff(t *testing.T) {
+	h := newNamed(t, 2)
+	h.poweredOff["node-1"] = func() (int, any) {
+		stops(h.nodes[0])()
+
+		panic(http.ErrAbortHandler) // the answer is lost
+	}
+
+	h.poweredOff["node-2"] = boom
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-2", "boom")
+
+	h.poweredOff["node-2"] = stops(h.nodes[1])
+	asked := len(h.nodes[0].Requests())
+
+	out, _, err := h.powerOff(t, id)
+	if err != nil || len(h.nodes[0].Requests()) != asked {
+		t.Fatalf("Operate() = %v after %d requests to node-1, want nil and none", err, len(h.nodes[0].Requests())-asked)
+	}
+
+	requireNames(t, "lines that say off", saidOff(out), []string{
+		"step power off node-1: done already", // the plan's list, by its Done
+		"step power off node-1: done already", // the run, by its probe
+		"step power off node-2: done",
+		"wait nothing answers at any member's address: done", "post no member answers: ok", "operation " + id + ": done",
+	})
 }

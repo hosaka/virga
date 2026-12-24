@@ -556,19 +556,19 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	return o.logged(err, outcome("wait", e.Wait.Name, err))
 }
 
-// step logs that s started and runs its Do unless it is done already, then decides from Do's error and Done whether it took effect.
+// step logs that s started and runs its Do unless it is done already, then decides from Do's error and its probe, or without one its Done, whether it took effect.
 func (o *operation) step(ctx context.Context, s *plan.Step) error {
 	if s.Done == nil && o.ran[s.Name] {
 		return o.skipped(s)
 	}
 
 	if s.Done != nil {
-		c, err := o.latest(ctx)
+		inEffect, err := o.inEffect(ctx, s)
 		if err != nil {
 			return o.ended(s, err)
 		}
 
-		if s.Done(c) == nil {
+		if inEffect {
 			return o.skipped(s)
 		}
 	}
@@ -587,12 +587,17 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 
 	deadline := cmp.Or(s.Deadline, plan.DefaultStepDeadline)
 
-	// The answer may be lost, and Done tells whether the change took effect.
+	// The answer may be lost, and the probe or Done tells whether the change took effect.
 	if err != nil {
-		o.r.Log(fmt.Sprintf("step %s: %v, Done decides within %s", s.Name, err, deadline))
+		decider := "Done"
+		if s.Probe != nil {
+			decider = "its probe"
+		}
+
+		o.r.Log(fmt.Sprintf("step %s: %v, %s decides within %s", s.Name, err, decider, deadline))
 	}
 
-	report := o.took(ctx, s.Done, deadline)
+	report := o.took(ctx, s, deadline)
 
 	switch {
 	case ctx.Err() != nil:
@@ -604,6 +609,25 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 	default:
 		return o.ended(s, fmt.Errorf("didn't take effect within %s: %w", deadline, report))
 	}
+}
+
+// inEffect asks whether s took effect before it runs: its probe, or without one its Done on the latest model. An error is the observation's, or the context's when it ended during the probe, whose answer then says nothing.
+func (o *operation) inEffect(ctx context.Context, s *plan.Step) (bool, error) {
+	if s.Probe != nil {
+		err := s.Probe(ctx, o.r.action(ctx, "step", s.Name))
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		return err == nil, nil
+	}
+
+	c, err := o.latest(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	return s.Done(c) == nil, nil
 }
 
 // latest is the newest model, observed again once a Do or a wait ran after the last.
@@ -622,14 +646,19 @@ func (o *operation) latest(ctx context.Context) (*model.Cluster, error) {
 	return c, nil
 }
 
-// took asks done of a fresh observation at once and then every interval until it holds or the deadline passes, and is its last report.
-func (o *operation) took(ctx context.Context, done model.Check, deadline time.Duration) error {
+// took polls the step's probe, or without one its Done on fresh observations, until it holds or the deadline passes, and is its last report.
+func (o *operation) took(ctx context.Context, s *plan.Step, deadline time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 
+	reports := o.r.observations(ctx, s.Done, deadline)
+	if s.Probe != nil {
+		reports = probes(ctx, s.Probe, o.r.action(ctx, "step", s.Name), deadline)
+	}
+
 	var report error
 
-	for c, err := range o.r.poll(ctx, done, deadline) {
+	for c, err := range reports {
 		report = err
 		if err == nil {
 			o.newest = c

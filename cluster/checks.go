@@ -93,22 +93,26 @@ func PoolCreated(pool, member string) model.Check {
 	}
 }
 
-// Off holds when nothing answers at node's address. It fails when the address's name didn't resolve, since nothing was asked there.
-func Off(node string) model.Check {
-	return func(c *model.Cluster) error {
-		n, ok := From(c).Nodes[node]
-
-		switch {
-		case !ok:
-			return fmt.Errorf("%s isn't in the model", node)
-		case n.Answers:
-			return fmt.Errorf("%s still answers at %s", node, c.Nodes[node].Address)
-		case n.Unresolved != "":
-			return untold(node, n.Unresolved)
-		}
-
-		return nil
+// offIn is why node isn't off as c has it, nil when it is. asked says that this run sent it the request.
+func offIn(c *model.Cluster, node string, asked bool) error {
+	n, ok := From(c).Nodes[node]
+	if !ok {
+		return fmt.Errorf("%s isn't in the model", node)
 	}
+
+	return offNode(node, c.Nodes[node].Address, n, asked)
+}
+
+// offNode is why node isn't off as n reads it, nil when it is. asked says that this run sent it the request, and then a name that doesn't resolve counts as off, since the name server may have gone down with it.
+func offNode(node, address string, n Node, asked bool) error {
+	switch {
+	case n.Answers:
+		return fmt.Errorf("%s still answers at %s", node, address)
+	case n.Unresolved != "" && !asked:
+		return untold(node, n.Unresolved)
+	}
+
+	return nil
 }
 
 // untold is the error that name, of node's address, didn't resolve.

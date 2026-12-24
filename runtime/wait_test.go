@@ -64,6 +64,38 @@ func TestWaitPrintsChanges(t *testing.T) {
 	}
 }
 
+func TestAWaitWithAProbeObservesNothing(t *testing.T) {
+	w := newWorld()
+	r, out := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: w}}})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	asked := 0
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: time.Second, Probe: func(context.Context, *plan.Action) error {
+		asked++
+		if asked < 3 {
+			return fmt.Errorf("asked %d times", asked)
+		}
+
+		return nil
+	}})
+	if err != nil || w.observed() != 0 || asked != 3 || !slices.Equal(lines(out), []string{"wait w: waiting, asked 1 times", "wait w: waiting, asked 2 times", "wait w: done"}) {
+		t.Fatalf("Wait() = %v after %d observations and %d probes, printing %q", err, w.observed(), asked, lines(out))
+	}
+}
+
+func TestAProbeTheDeadlineCutShortHoldsNothing(t *testing.T) {
+	r, out := start(t, runtime.Options{Target: lab()})
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: 50 * time.Millisecond, Probe: func(ctx context.Context, _ *plan.Action) error {
+		<-ctx.Done()
+
+		return nil
+	}})
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "no probe finished within 50ms") || slices.Contains(lines(out), "wait w: done") {
+		t.Fatalf("Wait() = %v, printing %q, want ErrTimeout because no probe finished within 50ms", err, lines(out))
+	}
+}
+
 func TestWaitWontRecover(t *testing.T) {
 	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
 

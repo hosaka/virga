@@ -211,3 +211,28 @@ func TestActionTo(t *testing.T) {
 		t.Fatalf("once an observation has node-3 as a member To() holds it to %q, want the cluster's", got)
 	}
 }
+
+func TestValidateProbes(t *testing.T) {
+	do := func(context.Context, *plan.Action) error { return nil }
+	probe := func(context.Context, *plan.Action) error { return nil }
+	holds := func(*model.Cluster) error { return nil }
+
+	for name, c := range map[string]struct {
+		build func(p *plan.Plan)
+		want  string // "" for a plan that passes
+	}{
+		"a step with a probe and a Done": {func(p *plan.Plan) { p.Step(plan.Step{Name: "s", Do: do, Done: holds, Probe: probe}) }, ""},
+		"a step with a probe alone":      {func(p *plan.Plan) { p.Step(plan.Step{Name: "s", Do: do, Probe: probe}) }, "step s has a probe and no Done"},
+		"a wait with a probe alone":      {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Probe: probe, Deadline: time.Second}) }, ""},
+		"a wait with both":               {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Check: holds, Probe: probe, Deadline: time.Second}) }, "wait w has a check and a probe"},
+		"a wait with neither":            {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Deadline: time.Second}) }, "wait w has no check"},
+	} {
+		p := plan.New(nil)
+		c.build(p)
+
+		err := p.Validate()
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: Validate() = %v, want %q", name, err, c.want)
+		}
+	}
+}
