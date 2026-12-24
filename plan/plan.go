@@ -204,6 +204,7 @@ func (e Entry) validate() error {
 }
 
 // Probe asks the cluster one thing directly, and is nil when it holds.
+// An answer it gives after the run was interrupted or the deadline passed counts for nothing.
 type Probe func(ctx context.Context, a *Action) error
 
 // Step is one change: what it says, how to do it, and how to tell it's done.
@@ -276,7 +277,7 @@ type Remedy struct {
 	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
 }
 
-// validate refuses a wait without a check or a deadline, and a remedy that can't run.
+// validate refuses a wait with neither a check nor a probe or with both, one without a deadline, and a remedy that can't run.
 func (w *Wait) validate() error {
 	switch {
 	case w.Check == nil && w.Probe == nil:
