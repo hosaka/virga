@@ -19,8 +19,11 @@ import (
 	"hosaka.cc/virga/substrate"
 )
 
-// interval is how often a wait observes, which tests shorten.
-var interval = 10 * time.Second
+// interval is how often a wait observes, and probeInterval how often a wait or a step asks its probe, which tests shorten.
+var (
+	interval      = 10 * time.Second
+	probeInterval = 2 * time.Second
+)
 
 // nodeDiagnosis bounds the diagnosis of one node.
 const nodeDiagnosis = 60 * time.Second
@@ -44,7 +47,7 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 	return err
 }
 
-// held observes and evaluates the check at once and then every interval until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on. The deadline bounds each observation too: one it cuts short reports only when no whole observation did, and one it cut short of a model reports that none finished. A remedy runs when the report stayed the same for the stall period, and again after each further one until it fixes something. The wait then fails when the report stays the same for as long again.
+// held asks the wait's probe, or without one its check on an observation, at once and then every interval of its kind until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on, nil for a probe. The deadline bounds each ask too: one it cuts short reports only when no whole one did, and one it cut short of an answer reports that none finished. A remedy runs when the report stayed the same for the stall period, and again after each further one until it fixes something. The wait then fails when the report stays the same for as long again.
 func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
@@ -58,7 +61,12 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 		changed  bool         // the report changed after the remedy fixed something
 	)
 
-	for c, err := range r.poll(waitCtx, w.Check, w.Deadline) {
+	reports := r.observations(waitCtx, w.Check, w.Deadline)
+	if w.Probe != nil {
+		reports = probes(waitCtx, w.Probe, r.action(waitCtx, "wait", w.Name), w.Deadline)
+	}
+
+	for c, err := range reports {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -116,25 +124,48 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
 }
 
-// poll observes within ctx at once and then every interval until ctx is done, yielding each model and check's report on it. Once ctx is done, an observation it cut short is yielded only when no whole one came before, and one it cut short of a model as the report that none finished within deadline.
-func (r *Run) poll(ctx context.Context, check model.Check, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
+// observations polls check on a fresh observation every interval. An observation that ctx cut short of a model reports that none finished within deadline.
+func (r *Run) observations(ctx context.Context, check model.Check, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
+	return poll(ctx, interval, func(ctx context.Context) (*model.Cluster, error) {
+		c, err := r.Observe(ctx)
+
+		switch {
+		case err == nil:
+			return c, check(c)
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("no observation finished within %s", deadline)
+		default:
+			return nil, err
+		}
+	})
+}
+
+// probes polls probe with a every probeInterval, yielding no model. A probe that ctx cut short reports that none finished within deadline.
+func probes(ctx context.Context, probe plan.Probe, a *plan.Action, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
+	return poll(ctx, probeInterval, func(ctx context.Context) (*model.Cluster, error) {
+		err := probe(ctx, a)
+		if err != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("no probe finished within %s", deadline)
+		}
+
+		return nil, err
+	})
+}
+
+// poll asks within ctx at once and then at each tick of every until ctx is done, yielding each answer. An ask that ctx cut short is yielded only when no whole one came before.
+func poll(ctx context.Context, every time.Duration, ask func(context.Context) (*model.Cluster, error)) iter.Seq2[*model.Cluster, error] {
 	return func(yield func(*model.Cluster, error) bool) {
-		ticker := time.NewTicker(interval)
+		ticker := time.NewTicker(every)
 		defer ticker.Stop()
 
 		whole := false
 
 		for {
-			c, err := r.Observe(ctx)
+			c, err := ask(ctx)
 			cut := ctx.Err() != nil
 
-			switch {
-			case cut && whole:
+			if cut && whole {
 				return
-			case cut && err != nil:
-				err = fmt.Errorf("no observation finished within %s", deadline)
-			case err == nil:
-				err = check(c)
 			}
 
 			if !yield(c, err) || cut {

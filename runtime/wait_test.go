@@ -64,6 +64,25 @@ func TestWaitPrintsChanges(t *testing.T) {
 	}
 }
 
+func TestAWaitWithAProbeObservesNothing(t *testing.T) {
+	w := newWorld()
+	r, out := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: w}}})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	asked := 0
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: time.Second, Probe: func(context.Context, *plan.Action) error {
+		asked++
+		if asked < 3 {
+			return fmt.Errorf("asked %d times", asked)
+		}
+
+		return nil
+	}})
+	if err != nil || w.observed() != 0 || asked != 3 || !slices.Equal(lines(out), []string{"wait w: waiting, asked 1 times", "wait w: waiting, asked 2 times", "wait w: done"}) {
+		t.Fatalf("Wait() = %v after %d observations and %d probes, printing %q", err, w.observed(), asked, lines(out))
+	}
+}
+
 func TestWaitWontRecover(t *testing.T) {
 	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
 

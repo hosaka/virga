@@ -14,13 +14,13 @@ import (
 	"hosaka.cc/virga/seam"
 )
 
-// SetInterval sets the wait's interval for the rest of the test.
+// SetInterval sets how often a wait or a step observes and asks its probe, for the rest of the test.
 func SetInterval(t *testing.T, d time.Duration) {
-	before := interval
-	interval = d
+	before, probeBefore := interval, probeInterval
+	interval, probeInterval = d, d
 
 	t.Cleanup(func() {
-		interval = before
+		interval, probeInterval = before, probeBefore
 	})
 }
 

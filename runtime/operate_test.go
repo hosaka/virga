@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +72,19 @@ func (w *world) observed() int {
 func (w *world) set(key string) func(context.Context, *plan.Action) error {
 	return func(context.Context, *plan.Action) error {
 		w.put(key)
+
+		return nil
+	}
+}
+
+// probed is a probe that holds once the world has key, counting how often it was asked.
+func (w *world) probed(key string, asked *atomic.Int32) plan.Probe {
+	return func(context.Context, *plan.Action) error {
+		asked.Add(1)
+
+		if !w.has(key) {
+			return fmt.Errorf("the world lacks %s", key)
+		}
 
 		return nil
 	}
@@ -286,6 +300,75 @@ func TestDoThatTheClusterRefuses(t *testing.T) {
 		if w.observed() != before || w.has("b") {
 			t.Fatalf("with a Do that changes the world %t there were %d observations after Do and b is %t, want none and no b", changes, w.observed()-before, w.has("b"))
 		}
+	}
+}
+
+func TestAStepWithAProbeObservesNothing(t *testing.T) {
+	w := newWorld()
+
+	var asked atomic.Int32
+
+	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a"), Probe: w.probed("a", &asked)})
+		p.Step(plan.Step{Name: "b", Do: w.set("b"), Done: is("b"), Probe: w.probed("b", &asked)})
+	})
+	// One observation, the plan's. Each probe was asked before its Do and after it.
+	if err != nil || w.observed() != 1 || asked.Load() != 4 || !slices.Equal(lines(out), []string{"step a: done", "step b: done", done(r)}) {
+		t.Fatalf("Operate() = %v after %d observations and %d probes, printing %q, want nil, 1, 4 and both steps done", err, w.observed(), asked.Load(), lines(out))
+	}
+}
+
+func TestAStepWhoseProbeHoldsIsDoneAlready(t *testing.T) {
+	w := newWorld("a")
+	ran := false
+
+	var asked atomic.Int32
+
+	out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { ran = true; return nil }, Done: fails("the model is old"), Probe: w.probed("a", &asked)})
+	})
+	if err != nil || ran || !slices.Equal(lines(out), []string{"step a: done already", done(r)}) {
+		t.Fatalf("Operate() = %v with a's Do run %t, printing %q, want nil, no Do and a done already by its probe", err, ran, lines(out))
+	}
+}
+
+func TestAProbeThatNeverHolds(t *testing.T) {
+	w := newWorld()
+
+	var asked atomic.Int32
+
+	_, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }, Done: holds, Probe: w.probed("a", &asked), Deadline: 100 * time.Millisecond})
+	})
+	if err == nil || !strings.Contains(err.Error(), "step a: didn't take effect within 100ms") || !strings.Contains(err.Error(), "the world lacks a") || asked.Load() < 3 {
+		t.Fatalf("Operate() = %v after %d probes, want a not in effect with its probe's report, asked more than twice", err, asked.Load())
+	}
+}
+
+func TestAnInterruptEndsAProbedStep(t *testing.T) {
+	w := newWorld()
+	ctx, cancel := context.WithCancel(t.Context())
+
+	r, out := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: w}}})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	asked := 0
+
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{
+			Name: "a", Do: func(context.Context, *plan.Action) error { return nil }, Done: holds, Deadline: time.Minute,
+			Probe: func(context.Context, *plan.Action) error {
+				asked++
+				if asked == 2 {
+					cancel()
+				}
+
+				return errors.New("not yet")
+			},
+		})
+	})})
+	if !errors.Is(err, context.Canceled) || asked != 2 || slices.Contains(lines(out), "step a: done") {
+		t.Fatalf("Operate() = %v after %d probes, printing %q, want the context's error at the second and a not done", err, asked, lines(out))
 	}
 }
 
