@@ -104,7 +104,12 @@ func neededProviders(ctx context.Context, a *plan.Action, w *seam.Workspace, sta
 		return nil, cmp.Or(initErr, err)
 	}
 
-	return sourcesIn(lines), nil
+	sources = sourcesIn(lines)
+	if len(sources) == 0 && initErr != nil {
+		return nil, fmt.Errorf("tofu providers names none, though tofu init looked for one, so nothing was applied: %w", initErr)
+	}
+
+	return sources, nil
 }
 
 // sourcesIn are the sources in what tofu providers printed, a line such as "├── provider[registry.opentofu.org/lxc/incus] ~> 1.2" for each.

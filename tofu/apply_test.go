@@ -883,6 +883,14 @@ func TestApplyRefusesAProviderTheManifestDoesNotName(t *testing.T) {
 	}
 }
 
+func TestApplyRefusesAnAnswerThatNamesNoProvider(t *testing.T) {
+	b := newBench(t)
+	b.set("FAKE_TOFU_PROVIDERS", " ")
+
+	requireParts(t, b.apply(t.Context()), "tofu providers names none, though tofu init looked for one, so nothing was applied")
+	b.requireNothingRan()
+}
+
 // requireNothingRan fails the test if tofu ran or the step kept anything.
 func (b *bench) requireNothingRan() {
 	b.t.Helper()
