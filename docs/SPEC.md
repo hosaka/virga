@@ -2836,6 +2836,45 @@ With a probe every 2 seconds the three steps take about 12, 5 and 40 seconds, th
 
 **Proven by:** one `just system` on the workstation, at `64764bf`: its 27 tests passed in 4233 seconds. `installed` was built 8 times and `clustered` 5. The run had 10 power-offs, counted from the first request to the last check. The nine of three members took 82 to 89 seconds and the one of two members 44. A member that wasn't the last was off 7 seconds after its request. A run before the fix to the power-on's apps, at `0e24e9f`, failed `TestLayers` at its `start` step: the power-on started no app, since Incus listed the app's instance in `Error` on a member it listed `Online`. In this run that step passed. No remedy ran, so the run didn't reach the restart of a member that is listed `Online` and doesn't answer for its pools, which rests on `cluster`'s unit test `TestRestartWhereTheLeaderIsLost` alone.
 
+### Phase 9d: focused system tests
+
+A stage between two phases that changes how Virga's own tests are run, so that a branch proves itself with the tests of what it touched, in minutes, and the full run moves to the runner after a merge with every check still made.
+
+**Delivers:** system test names that carry their area, `Test<Area><What>`, the areas being `host`, `env`, `install`, `layer`, `cluster`, `update`, `adapter` and `ci`. `just system <area>`, which runs one area's tests. Tests that stand alone. The kept environment `sys-kept`, from whose layers a test that starts from one takes them. The Full run workflow, which runs the whole suite on the runner after a merge. `docs/TESTING.md`, which says how Virga is tested and isn't part of this specification.
+
+A full run, one without `-run`, `-skip` or `-list`, deletes `sys-kept` before its first test. `test/ci clean` deletes it on the runner before every run, `TestCIClean` deletes it before it runs `clean`, the engine deletes it when `empty` is stale, and a developer deletes it with `go run ./cmd/virga env delete sys-kept`.
+
+The reason is the 70.5 minutes of the last full run:
+
+- `TestLoseANode` took 18.4 minutes, `TestLayers` 16.8 and `TestUpdate` 11.2.
+- `TestBootstrap` and `TestAdapter` took 4.9 minutes each, `TestCLI` 4.3 and `TestInstall` 3.1.
+- Three more tests took about 2 minutes each, and the other 17 just over a minute together.
+- Building `installed` and `clustered` takes about 4 minutes, and restoring a layer 43 seconds.
+
+The new names:
+
+| Today | Afterwards |
+|---|---|
+| `TestPoolIsBtrfs` | `TestHostPoolIsBtrfs` |
+| `TestProjectAndBridge` | `TestHostProjectAndBridge` |
+| `TestUnmarkedProjectIsNotTouched` | `TestHostUnmarkedProjectIsNotTouched` |
+| `TestDeleteProjectLeavesOtherProjects` | `TestHostDeleteProjectLeavesOtherProjects` |
+| `TestMachineLifecycle` | `TestHostMachineLifecycle` |
+| `TestEnvCreateOpenDelete`, `TestEnvCreateCleansUpAfterAFailure`, `TestEnvCreateLeavesAnExistingEnvironment`, `TestEnvCreateRace`, `TestEnvSnapshotRefusesARunningMachine`, `TestEnvKeeps`, `TestEnvLayers` | unchanged |
+| `TestEnvLock`, `TestEnvLockRace`, `TestEnvSchema` | unchanged |
+| `TestCLI` | `TestEnvCLI` |
+| `TestUpstreamIndexVerifies` | `TestInstallUpstreamIndexVerifies` |
+| `TestInstall` | `TestInstallOneNode` |
+| `TestSecureBootIsDetected` | `TestInstallDetectsSecureBoot` |
+| `TestPinHoldsThePreviousStable` | `TestInstallPinHoldsThePreviousStable` |
+| `TestMedia` | `TestInstallFromMedia` |
+| `TestBootstrap` | `TestClusterBootstrap` |
+| `TestLayers` | `TestLayerCreateAndRebuild`, `TestLayerRestore`, `TestLayerStaleAndReused`, `TestLayerOutsideItsSource`, `TestLayerNamed`, `TestClusterPowerOffAndOn` |
+| `TestLoseANode` | `TestClusterRemoveAndRejoin`, `TestClusterRemoveByCommand`, `TestClusterRemoveByHand`, `TestClusterStartLeavesALostNodeDown` |
+| `TestUpdate` | `TestUpdateFromThePreviousStable` |
+| `TestAdapter` | `TestAdapterInitAndTest` |
+| `TestCIClean` | unchanged |
+
 ### Phase 10: LINSTOR's update and power parts
 
 **Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and the controller's upgrade as a step of the update, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
