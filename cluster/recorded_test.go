@@ -12,7 +12,7 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// recorded is a model a system test recorded of its virtual nodes, TestCLI of one, TestBootstrap and TestLoseANode of three.
+// recorded is a model a system test recorded of its virtual nodes, TestEnvCLI of one, TestClusterBootstrap and TestLoseANode of three.
 func recorded(t *testing.T, file string) *model.Cluster {
 	t.Helper()
 
