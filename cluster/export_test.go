@@ -29,3 +29,13 @@ func ShortenStart(t *testing.T, deadline, retry time.Duration) {
 		startDeadline, startRetry = savedDeadline, savedRetry
 	})
 }
+
+// SetOffDeadline sets how long a member has to go off once it is asked, and all of them at the end, for the rest of the test.
+func SetOffDeadline(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	before := offDeadline
+	offDeadline = d
+
+	t.Cleanup(func() { offDeadline = before })
+}

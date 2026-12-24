@@ -86,15 +86,14 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		h.AppsStopped(p, c, a)
 	}
 
-	var off, silent []model.Check
+	var silent []model.Check
 
 	for _, member := range members {
 		p.Step(powerOffStep(c, member, asked))
-		off = append(off, asked.off(member))
 		silent = append(silent, asked.silent(member))
 	}
 
-	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Check: every(off...), Deadline: offDeadline})
+	p.Wait(plan.Wait{Name: "nothing answers at any member's address", Probe: asked.allOffNow(c, members), Deadline: offDeadline})
 
 	// A command or a person that carries the power-off out asks the members itself.
 	p.Post("no member answers", every(silent...))
@@ -135,8 +134,9 @@ type asks struct {
 // off holds when member was asked and is silent.
 func (a asks) off(member string) model.Check {
 	return func(c *model.Cluster) error {
-		if !a.sent[member] && !a.p.Began(powerOffName(member)) {
-			return fmt.Errorf("%s hasn't been asked to power off", member)
+		err := a.wasAsked(member)
+		if err != nil {
+			return err
 		}
 
 		return a.silent(member)(c)
@@ -146,12 +146,47 @@ func (a asks) off(member string) model.Check {
 // silent holds when member is Off, or when this run asked it and its name no longer resolves, as when the power-off took the name server down.
 func (a asks) silent(member string) model.Check {
 	return func(c *model.Cluster) error {
-		if a.sent[member] && From(c).Nodes[member].Unresolved != "" {
-			return nil
+		return offIn(c, member, a.sent[member])
+	}
+}
+
+// offNow asks what off does with one dial of member's address in c, and dials nothing for one that wasn't asked.
+func (a asks) offNow(c *model.Cluster, member string) plan.Probe {
+	return func(ctx context.Context, _ *plan.Action) error {
+		err := a.wasAsked(member)
+		if err != nil {
+			return err
 		}
 
-		return Off(member)(c)
+		address := c.Nodes[member].Address
+
+		return offNode(member, address, probeNode(ctx, address), a.sent[member])
 	}
+}
+
+// allOffNow asks offNow of all of members at once, and is their failures on one line.
+func (a asks) allOffNow(c *model.Cluster, members []string) plan.Probe {
+	return func(ctx context.Context, action *plan.Action) error {
+		errs := make([]error, len(members))
+
+		var wg sync.WaitGroup
+		for n, member := range members {
+			wg.Go(func() { errs[n] = a.offNow(c, member)(ctx, action) })
+		}
+
+		wg.Wait()
+
+		return join(errs)
+	}
+}
+
+// wasAsked fails when neither this run nor an earlier one asked member to go off.
+func (a asks) wasAsked(member string) error {
+	if !a.sent[member] && !a.p.Began(powerOffName(member)) {
+		return fmt.Errorf("%s hasn't been asked to power off", member)
+	}
+
+	return nil
 }
 
 // clusterToPowerOff holds when the cluster is formed, or when an earlier run of p's operation began the power-off of one of members.
@@ -464,6 +499,7 @@ func powerOffStep(c *model.Cluster, member string, asked asks) plan.Step {
 			return err
 		},
 		Done:     asked.off(member),
+		Probe:    asked.offNow(c, member),
 		Deadline: offDeadline,
 	}
 }
