@@ -1,0 +1,164 @@
+# How Virga is tested
+
+This is how Virga's tests are run and written. It isn't part of the specification. `docs/SPEC.md` is, and its section 10.2 has what these tests promise.
+
+## What a branch runs
+
+```bash
+just check
+just test
+just system <area>
+```
+
+- **`just system <area>`** runs once for each area the branch touches, on the development workstation.
+- **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
+- **A change to any other package** of SPEC.md section 5.1 is a change to the engine and touches every area.
+- **A change to `linstor`, `ovn` or `tofu`** touches no area. Its proof is an example, at the end of this file.
+- **A plan's proof** names the areas it ran, each with its time.
+
+## Where the full run happens
+
+The whole suite runs on the CI runner after a merge, by the Full run workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
+
+Two more workflows run the whole suite:
+
+- **Nightly** starts by itself, on the newest build of the daily channel.
+- **Test release** is started by hand for a branch, from the repository's Actions page, with an optional `release`.
+
+A full run takes the runner for more than an hour, so nobody starts one per commit. Start Test release when a phase needs it. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+
+## The areas
+
+A test starts from nothing, from an environment of its own, or from the layer `clustered` of the kept environment, which has a section below.
+
+| Area | Covers | Tests | Starts from | A change to these touches it |
+|---|---|---|---|---|
+| `host` | the pool, projects, the bridge, one machine | the 5 `TestHost…` | nothing | the engine |
+| `env` | create, delete, the lock, the schema, snapshots, the CLI on one node | the 11 `TestEnv…` | nothing, `TestEnvCLI` and `TestEnvCreateRace` install one node | the engine |
+| `install` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each | `incusos`, the engine |
+| `layer` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | the engine |
+| `cluster` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | `cluster`, the engine |
+| `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | `incusos`, the engine |
+| `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | `adapter`, `cmd/virga` |
+| `ci` | `test/ci clean` | `TestCIClean` | nothing. It deletes the kept environment. | `test/ci`, `test/pick`, `.forgejo/` |
+
+`linstor`, `ovn` and `tofu` have no area. Their proof is an example.
+
+What the longer tests do, where the older release is the newest stable one before the release under test:
+
+- **`TestEnvCLI`** installs one node through the CLI, reads it in every format, times out two waits and records three models.
+- **`TestInstallUpstreamIndexVerifies`** verifies upstream's live index against the embedded root.
+- **`TestInstallFromMedia`** builds an install image with `incusos.Media`, installs a machine from it, SPEC.md section 5.4, and reads the node at the address of its network seed with the client's certificate. The node follows its default provider. The image is made beside the release store, since it takes gigabytes, and goes with the test.
+- **`TestLayerCreateAndRebuild`** creates its environment at `clustered` on the older release, rebuilds it on the release under test, prunes the older layers and deletes it.
+- **`TestLayerRestore`** restores `clustered` over another topology, by `harness.Start` and with a node lost.
+- **`TestLayerStaleAndReused`** edits its copy of the repository, which makes `clustered` stale, and reuses the layer.
+- **`TestLayerOutsideItsSource`** runs command lines outside the repository, where no layer has a key.
+- **`TestLayerNamed`** takes a named layer by the command line and by a test, lists it and deletes it, and finds one taken on another refused.
+- **`TestClusterBootstrap`** creates the reference topology's environment through the CLI, its three nodes installed at once as the layer `installed`. It kills a bootstrap and resumes it, then restores `installed` and starts it again to bootstrap with another founder, to join a node with its drive wiped and to fail a join. It records three models on the way. Its `founder` step kills a bootstrap first, and the restore abandons it.
+- **`TestClusterPowerOffAndOn`** powers the cluster off and on, with a probe that its `stop` step stops and its `start` step starts. In between a start with a deadline of one second times out.
+- **`TestClusterRemoveAndRejoin`** loses a node: killed, started again and its removal refused, killed again and removed, reinstalled and joined again, with a probe's marker on a surviving member. It records two models, then takes a named layer of the rejoined cluster and starts from it.
+- **`TestClusterRemoveByCommand` and `TestClusterRemoveByHand`** do the same removal by an external command and by hand. Both use the `incus` command, through the client configuration Virga writes.
+- **`TestClusterStartLeavesALostNodeDown`** removes a lost node, stops the environment and finds the node left down at `virga env start`.
+- **`TestUpdateFromThePreviousStable`** installs the reference topology at `clustered` on the older release and updates it to the release under test.
+  - Its `staged` step finds the pinned cluster's update refused, offers the newer release with `c.Offer`, stages it with `--stage-only` while a watcher notes how each member is read, and records a model.
+  - It starts a probe on node-2, takes the reboot order and the probe's note from a dry run, detaches the update and waits for it in pieces. Then it checks a test module's hooks, the releases, the cluster's health and the probe's marker.
+  - The detached update's process is the test binary started again. `TestMain` runs it as Virga with this test's setup when `VIRGA_DETACHED` is set.
+  - Its `reinstall` step kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, SPEC.md section 5.9.
+  - Its last steps reboot node-2 alone and delete the environment.
+- **`TestAdapterInitAndTest`** builds the launcher from the checkout, creates an adapter with `virga init --virga`, adds a module of its own to it and runs its scenario with `virga test`, which builds an environment up to `clustered`. An edit to the module then makes `clustered` stale and names the package.
+- **`TestCIClean`** runs `test/ci clean` after it has made an environment whose lock names a holder on another host, a project that isn't Virga's, a state directory and an image as a media test leaves one. Without `VIRGA_CI_CLEAN` the command exits 2 with a line on stderr that names the variable and what `clean` deletes, and deletes nothing. With it the environment, the state directory and the image go, and the project stays. `clean` deletes every environment on the `virga` remote, so the test skips where the remote holds another one it didn't make, as a developer's machine may.
+
+## Running them
+
+```bash
+just system cluster                                # one area
+just system cluster -run TestClusterBootstrap      # one test
+just system -run 'TestEnvCLI|TestInstallOneNode'   # tests of several areas
+just system cluster -failfast                      # stop at the first failure
+just system                                        # the whole suite
+```
+
+- **The area comes first and go test's arguments after it.** The recipe refuses with exit code 2, before any test starts, an area it doesn't know and an area's name anywhere else but as the value of `-run`, `-skip` or `-list`. So `just system -v host` and `just system host env` run nothing.
+- **Check the spelling of a word after a flag.** One that isn't exactly an area's name, as in `just system -v layers`, reaches go test as a package, and the whole suite runs.
+- **A run with none of `-run`, `-skip` and `-list` is a full run.** It deletes the kept environment before its first test. `just system <area>` isn't one.
+- **`-failfast` keeps a failed test's environment for a look,** when that is the kept one: no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
+- **One run at a time on a host.** Two at once share the kept environment, and one fails on its lock.
+- **The recipe stops the tests at 150 minutes.** The whole suite takes more than an hour on the development workstation, and took 1.3 times as long on the runner. SPEC.md section 14 has the runs that were measured.
+- **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
+
+What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual cluster:
+
+- **KVM, swtpm, an Incus daemon with a btrfs pool under the remote `virga`, and the `incus` command on `PATH`.** So the tests run on the developer's machine and on the CI runner.
+- **4 GiB of memory** for `host`, `env` and `install`, which run one node at a time, and 12 GiB for the areas that run three. After a run that failed, the kept environment's machines can still be running and take up to 12 GiB more.
+- **Room on the pool.** A node has a 50 GiB root and a 4 GiB data drive, thin on the pool, so an environment of three nodes takes 162 GiB at most. The pool Virga creates has 200 GiB. The kept environment stands beside the one a test makes, and their two ceilings together are over that.
+- **The release store.** The two newest stable releases are about 1.7 GB of downloads and 8.5 GB in the store. `TestInstallFromMedia` downloads the raw image, 510 MB, the first time.
+- **The internet,** for upstream's index, the downloads and the node of `TestInstallFromMedia`.
+
+The variables a run reads:
+
+| Variable | What it sets |
+|---|---|
+| `VIRGA_RELEASE` | the release under test. Unset, it is the newest on the channel. A test that needs an older one takes the newest stable release before it, SPEC.md section 10.2. |
+| `VIRGA_CHANNEL` | the channel whose newest release is tested when none is named, `stable` when unset |
+| `VIRGA_POOL` | the btrfs pool of the host to use. Unset, it is the pool `virga`, which Virga creates. |
+| `VIRGA_SECUREBOOT` | the host's Secure Boot setting, `false` when unset, SPEC.md section 5.2 |
+| `VIRGA_RECORD` | the directory for the models that `TestEnvCLI`, `TestClusterBootstrap`, `TestClusterRemoveAndRejoin` and `TestUpdateFromThePreviousStable` record. Unset, they go with the test. |
+
+`VIRGA_RECORD=$PWD/test/models` records the committed models again, all but `linstor.json`, which an example records. The path has to be absolute, since the tests run in `test/system`.
+
+The runs' logs are under `$TMPDIR/virga-system/state`, `/tmp` when `TMPDIR` is unset, apart from the runs of real clusters. Each is `virga/runs/<id>/log` there, and a test that fails in a harness call or in `keptAt` prints the path of its own.
+
+## The kept environment
+
+`sys-kept` is one environment on the reference topology that outlasts a run, in the project `virga-sys-kept`. It holds the layers `installed` and `clustered` for the release under test. A test that starts from a layer takes it with `keptAt`, in `test/system/kept_test.go`, which restores the layer by its key, or builds it when the environment has none with that key. `keptAt` then deletes the snapshots that aren't current and every named layer.
+
+- **The first test that needs it builds it,** in about 6 minutes on the development workstation. A restore takes seconds.
+- **It holds one release and one state of the code.** An edit that changes a layer's key, SPEC.md section 5.7, or another release has the next test build the layer again, and the earlier one is deleted.
+- **A run that passes stops its machines,** by force. A run that fails leaves them as the failed test left them. `-list` touches neither the environment nor its machines.
+- **A failed run needs no cleaning up.** The next test on it restores over whatever is there: a lost node, an unfinished operation, a named layer or the lock of a dead process.
+- **It keeps the pool and the Secure Boot setting it was created with.** A run of an area with another `VIRGA_POOL` or `VIRGA_SECUREBOOT` still gets the old ones. Delete the environment to apply them. A full run does that itself.
+
+Five things delete it:
+
+- a full run, before its first test, so a full run starts from nothing
+- `test/ci clean`, on the runner before every run
+- `TestCIClean`, before it runs `clean`, so `just system ci` deletes it too
+- the engine, when the layer `empty` is stale, which is when the topology changed or the code that creates an environment. It creates it again.
+- you, with the command below
+
+```bash
+go run ./cmd/virga env shell sys-kept                # a shell whose incus reaches its cluster
+incus list virga: --project virga-sys-kept           # its machines on the host
+go run ./cmd/virga env delete sys-kept
+```
+
+**An edit in the checkout during a run** reaches some tests and not others:
+
+- `TestLayerCreateAndRebuild`, `TestLayerRestore`, `TestLayerNamed` and `TestLayerStaleAndReused` take a copy of the repository as they begin, with the files git doesn't list yet, and work in it. A later edit changes none of their keys.
+- The other tests on the kept environment hash the checkout at each start. A file of the engine or of a module that is saved during the run, test files aside, costs the next of them a build. It can fail `TestClusterRemoveAndRejoin` at its `named` step, as an edit in `test/system` can during that step, and `TestClusterRemoveByCommand` when it is saved in the seconds before its start. SPEC.md section 13 has why.
+
+## Writing a system test
+
+A feature gets a test of its own, named `Test<Area><What>` after one of the areas above. `just check` fails on any other name.
+
+```go
+func TestClusterDoesWhat(t *testing.T) {
+	keptAt(t, cluster.Clustered)
+
+	c := harness.Start(t, kept().setup, cluster.Clustered, nil)
+	c.Check(t, cluster.Healthy)
+}
+```
+
+- **It starts with `keptAt(t, <layer>)`** and leans on nothing another test left. `keptAt` leaves the environment stopped and unlocked. `harness.Start` starts its cluster, and so does `kept().requireCode(t, 0, "env", "start")` for a test of command lines.
+- **Steps are for one story on one cluster,** each working on what the ones before it left. They are never a place to add an unrelated check.
+- **It makes its own environment with `name(t)`** only when the creation, the build or the deletion is what it checks, and then it deletes it.
+- **`harness.Start` holds the environment's lock** until the test that called it ends. Call it in a subtest when a command line that takes the lock comes after it.
+- **A test that compares keys or edits the source** calls `copySource(t)` before `keptAt`, so an edit in the checkout can't reach it.
+- **A check on what one start logged reads that run's log:** `before := runDirs(t)` ahead of the start, then `newLog(t, before)`. `newestLog` goes by the run's id, whose time is to the second, and `keptAt` starts a run of its own. So it is only for a run with no other in the seconds before it.
+
+Excessive unit tests are discouraged.
+
+## Examples
+
+`just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and the runs' logs are under `$TMPDIR/virga-example/state`.
