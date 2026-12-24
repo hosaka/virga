@@ -74,7 +74,7 @@ func (c *restoreTest) fromHarness(t *testing.T) {
 
 	log := newLog(t, before)
 	if !strings.Contains(log, "layer clustered: restored") || strings.Contains(log, ": building") {
-		t.Fatalf("the log of harness.Start has no line that clustered is restored, or one that a layer is building")
+		t.Fatalf("the log of harness.Start has no line that clustered is restored, or one that a layer is building. keptAt and harness.Start may have given it different keys")
 	}
 
 	h.Check(t, cluster.Healthy)

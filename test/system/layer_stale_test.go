@@ -3,6 +3,8 @@
 package system
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -153,7 +155,7 @@ func checkout(t *testing.T) string {
 	return strings.TrimSpace(string(top))
 }
 
-// copySource copies the files git lists and the new ones it doesn't list yet to a temporary directory that becomes the test's working directory. The layers' keys are the checkout's at that time, and an edit in the checkout during the run changes none.
+// copySource copies the files git lists, but for the deleted ones, and the new ones it doesn't list yet to a temporary directory that becomes the test's working directory. The layers' keys are the checkout's at that time, and an edit in the checkout during the run changes none.
 func copySource(t *testing.T) string {
 	t.Helper()
 
@@ -168,7 +170,7 @@ func copySource(t *testing.T) string {
 
 	for _, file := range strings.Split(strings.TrimSuffix(string(listed), "\x00"), "\x00") {
 		err := copyFile(filepath.Join(root, file), filepath.Join(dir, file))
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("copying %s: %v", file, err)
 		}
 	}

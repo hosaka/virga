@@ -55,6 +55,7 @@ type step struct {
 
 // TestClusterRemoveAndRejoin loses node-1, removes it, rebuilds it and joins it again, then keeps the cluster as a named layer.
 func TestClusterRemoveAndRejoin(t *testing.T) {
+	copySource(t)
 	keptAt(t, cluster.Clustered)
 
 	l := &removeTest{onEnv: kept()}
@@ -205,9 +206,10 @@ func (l *removeTest) marker(t *testing.T) {
 func (l *removeTest) named(t *testing.T) {
 	l.c.Snapshot(t, "rejoined")
 
+	before := runDirs(t)
 	c := harness.Start(t, l.setup, layer.Named("rejoined", cluster.Clustered), nil)
 
-	log := newestLog(t)
+	log := newLog(t, before)
 	if !strings.Contains(log, "layer rejoined: restored") || strings.Contains(log, ": building") {
 		t.Fatal("the log of harness.Start has no line that rejoined is restored, or one that a layer is building")
 	}
@@ -224,7 +226,7 @@ func TestClusterRemoveByCommand(t *testing.T) {
 	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
 
 	if !strings.Contains(newLog(t, before), "layer clustered: restored") {
-		t.Fatal("the log of harness.Start has no line that clustered is restored")
+		t.Fatal("the log of harness.Start has no line that clustered is restored. keptAt and harness.Start may have given it different keys")
 	}
 
 	lose(t, c)
