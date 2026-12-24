@@ -23,12 +23,17 @@ func TestCIClean(t *testing.T) {
 	h := host(t)
 	r := raw(t)
 
-	_, err := env.Delete(h, keptName)
+	skipOverOthers(t, h, keptName)
+
+	err := claimKept()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = env.Delete(h, keptName)
 	if err != nil {
 		t.Fatalf("Delete %s: %v", keptName, err)
 	}
-
-	skipOverOthers(t, h, "")
 
 	tmp := t.TempDir()
 	ci := filepath.Join(tmp, "ci")

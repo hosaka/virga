@@ -229,13 +229,3 @@ func outcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.T
 
 	return log[i].Time
 }
-
-// machineStatuses are each instance's name and status.
-func machineStatuses(instances []api.Instance) []string {
-	var list []string
-	for _, i := range instances {
-		list = append(list, i.Name+" "+i.Status)
-	}
-
-	return list
-}
