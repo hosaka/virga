@@ -35,16 +35,16 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 |---|---|---|---|---|
 | `host` | the pool, projects, the bridge, one machine | the 5 `TestHost…` | nothing | the engine |
 | `env` | create, delete, the lock, the schema, snapshots, the CLI on one node | the 11 `TestEnv…` | nothing, `TestEnvCLI` and `TestEnvCreateRace` install one node | the engine |
-| `install` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each | `incusos`, the engine |
+| `install` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each, but for the test of the index, which installs none | `incusos`, the engine |
 | `layer` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | the engine |
 | `cluster` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | `cluster`, the engine |
 | `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | `incusos`, the engine |
-| `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | `adapter`, `cmd/virga` |
-| `ci` | `test/ci clean` | `TestCIClean` | nothing. It deletes the kept environment. | `test/ci`, `test/pick`, `.forgejo/` |
+| `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | `adapter`, `cmd/virga`, the engine |
+| `ci` | `test/ci clean` | `TestCIClean` | nothing. It deletes the kept environment. | `test/ci`, `test/pick`, `.forgejo/`, the engine |
 
 `linstor`, `ovn` and `tofu` have no area. Their proof is an example.
 
-What the longer tests do, where the older release is the newest stable one before the release under test:
+What the tests do. The older release is the newest stable one before the release under test.
 
 - **`TestEnvCLI`** installs one node through the CLI, reads it in every format, times out two waits and records three models.
 - **`TestInstallUpstreamIndexVerifies`** verifies upstream's live index against the embedded root.
@@ -60,7 +60,7 @@ What the longer tests do, where the older release is the newest stable one befor
 - **`TestClusterRemoveByCommand` and `TestClusterRemoveByHand`** do the same removal by an external command and by hand. Both use the `incus` command, through the client configuration Virga writes.
 - **`TestClusterStartLeavesALostNodeDown`** removes a lost node, stops the environment and finds the node left down at `virga env start`.
 - **`TestUpdateFromThePreviousStable`** installs the reference topology at `clustered` on the older release and updates it to the release under test.
-  - Its `staged` step finds the pinned cluster's update refused, offers the newer release with `c.Offer`, stages it with `--stage-only` while a watcher notes how each member is read, and records a model.
+  - Its `staged` step finds the pinned cluster's update refused, offers the newer release with `c.Offer`, stages it with `--stage-only` while a watcher notes how each member is read, and records `three-staged.json`.
   - It starts a probe on node-2, takes the reboot order and the probe's note from a dry run, detaches the update and waits for it in pieces. Then it checks a test module's hooks, the releases, the cluster's health and the probe's marker.
   - The detached update's process is the test binary started again. `TestMain` runs it as Virga with this test's setup when `VIRGA_DETACHED` is set.
   - Its `reinstall` step kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, SPEC.md section 5.9.
@@ -79,6 +79,7 @@ just system                                        # the whole suite
 ```
 
 - **The area comes first and go test's arguments after it.** The recipe refuses with exit code 2, before any test starts, an area it doesn't know and an area's name anywhere else but as the value of `-run`, `-skip` or `-list`. So `just system -v host` and `just system host env` run nothing.
+- **A `-run` after the area replaces the area's own,** so `just system layer -run Named` isn't limited to `layer`. `-skip` leaves tests of the area out.
 - **Check the spelling of a word after a flag.** One that isn't exactly an area's name, as in `just system -v layers`, reaches go test as a package, and the whole suite runs.
 - **A run with none of `-run`, `-skip` and `-list` is a full run.** It deletes the kept environment before its first test. `just system <area>` isn't one.
 - **`-failfast` keeps a failed test's environment for a look,** when that is the kept one: no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
@@ -89,7 +90,7 @@ just system                                        # the whole suite
 What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual cluster:
 
 - **KVM, swtpm, an Incus daemon with a btrfs pool under the remote `virga`, and the `incus` command on `PATH`.** So the tests run on the developer's machine and on the CI runner.
-- **4 GiB of memory** for `host`, `env` and `install`, which run one node at a time, and 12 GiB for the areas that run three. After a run that failed, the kept environment's machines can still be running and take up to 12 GiB more.
+- **4 GiB of memory** for `host`, `env` and `install`, which run one node at a time, and 12 GiB for the areas that run three. A test on the kept environment can leave its machines running, one that fails for example. They take up to 12 GiB more beside the next test that makes its own, in the same run or a later one.
 - **Room on the pool.** A node has a 50 GiB root and a 4 GiB data drive, thin on the pool, so an environment of three nodes takes 162 GiB at most. The pool Virga creates has 200 GiB. The kept environment stands beside the one a test makes, and their two ceilings together are over that.
 - **The release store.** The two newest stable releases are about 1.7 GB of downloads and 8.5 GB in the store. `TestInstallFromMedia` downloads the raw image, 510 MB, the first time.
 - **The internet,** for upstream's index, the downloads and the node of `TestInstallFromMedia`.
@@ -127,6 +128,7 @@ Five things delete it:
 - you, with the command below
 
 ```bash
+go run ./cmd/virga env start sys-kept                # a run that passed left its machines stopped
 go run ./cmd/virga env shell sys-kept                # a shell whose incus reaches its cluster
 incus list virga: --project virga-sys-kept           # its machines on the host
 go run ./cmd/virga env delete sys-kept
@@ -135,13 +137,21 @@ go run ./cmd/virga env delete sys-kept
 **An edit in the checkout during a run** reaches some tests and not others:
 
 - `TestLayerCreateAndRebuild`, `TestLayerRestore`, `TestLayerNamed` and `TestLayerStaleAndReused` take a copy of the repository as they begin, with the files git doesn't list yet, and work in it. A later edit changes none of their keys.
-- The other tests on the kept environment hash the checkout at each start. A file of the engine or of a module that is saved during the run, test files aside, costs the next of them a build. It can fail `TestClusterRemoveAndRejoin` at its `named` step, as an edit in `test/system` can during that step, and `TestClusterRemoveByCommand` when it is saved in the seconds before its start. SPEC.md section 13 has why.
+- Every other test that starts from a layer or builds one hashes the checkout itself. A file that takes part in a layer's key, SPEC.md section 5.7, costs the next test on the kept environment a build when it is saved during the run. Those are the files of `env`, `install`, `incusos` and `cluster` and of the packages they import, test files aside. `runtime`, `harness` and `cli` aren't among them.
+- Such a file can also fail the test it is saved in: `TestClusterRemoveAndRejoin` at its `named` step, `TestClusterRemoveByCommand` in the seconds before its start, `TestClusterBootstrap` at a restore of `installed` and `TestAdapterInitAndTest` at its `stale` step.
+- A file of `test/system`, or of any package it imports, can fail that `named` step when it is saved while the step runs.
+
+SPEC.md section 13 has why.
 
 ## Writing a system test
 
-A feature gets a test of its own, named `Test<Area><What>` after one of the areas above. `just check` fails on any other name.
+A feature gets a test of its own, named `Test<Area><What>` after one of the areas above. `just check` fails on any other name. It goes in `test/system/`, in a file whose name begins with the area, `cluster_remove_test.go` for one. The build tag on its first line keeps it out of `just test`.
 
 ```go
+//go:build system
+
+package system
+
 func TestClusterDoesWhat(t *testing.T) {
 	keptAt(t, cluster.Clustered)
 
