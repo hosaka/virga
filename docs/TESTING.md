@@ -89,7 +89,7 @@ just system                                        # the whole suite
 - **`-failfast` keeps a failed test's environment for a look,** when that is the kept one: no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
 - **One run at a time uses the kept environment.** A second fails at once and says that another run uses `sys-kept`, a full run before its first test and any other in the test that takes the environment. A run claims it when it first uses it, with a lock on `$TMPDIR/virga-system/sys-kept.lock`, and holds it until the run ends.
 - **A run that uses nothing of it can run beside one that does,** `just system host` for one, where the host has the memory. Two runs write their logs to one directory, though, and a check that reads the log of a start fails when the other run begins a log at the same time. The tests of `host` write none.
-- **The recipe stops the tests at 150 minutes.** The whole suite took 74 minutes on the development workstation, at 135ca39. An earlier one took 1.3 times as long on the runner as there. SPEC.md section 14 has the runs that were measured.
+- **The recipe stops the tests at 150 minutes.** The whole suite took 74 minutes on the development workstation, at 135ca39. An earlier run of the suite took 1.3 times as long on the runner as on the workstation. SPEC.md section 14 has the runs that were measured.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 
 What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual cluster:
