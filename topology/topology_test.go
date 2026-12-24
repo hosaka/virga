@@ -45,6 +45,9 @@ func TestParseAppliesDefaults(t *testing.T) {
 	require(t, got.Virtual.CPU == 2 && got.Virtual.Memory == "4GiB" && got.Virtual.Root == "50GiB")
 	require(t, got.DriveSize("d1") == "4GiB")
 	require(t, got.Timezone == "UTC")
+
+	empty, err := topology.Parse([]byte("name: one\nrelease: \"\"\nnodes: [{name: a, drives: [{name: d1}]}]\n"))
+	require(t, err == nil && got.Release == "" && reflect.DeepEqual(empty, got))
 }
 
 func TestRoundTrip(t *testing.T) {

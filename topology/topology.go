@@ -45,7 +45,7 @@ var reservedDrives = map[string]bool{"root": true, "vtpm": true, "eth0": true, "
 // Topology is the one description of a cluster.
 type Topology struct {
 	Name     string         `json:"name" yaml:"name"`
-	Release  string         `json:"release" yaml:"release"`
+	Release  string         `json:"release" yaml:"release,omitempty"`
 	Domain   string         `json:"domain" yaml:"domain"`
 	Timezone string         `json:"timezone" yaml:"timezone"`
 	Nodes    []Node         `json:"nodes" yaml:"nodes"`
