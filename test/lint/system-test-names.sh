@@ -8,7 +8,7 @@ if [ -z "${AREAS}" ]; then
     exit 1
 fi
 
-OUT=$(git grep --untracked -e '^func Test' -- 'test/system/*_test.go' | awk -v areas="${AREAS}" '
+OUT=$(git grep --untracked -e '^func Test' -- ':(glob)test/system/*_test.go' | awk -v areas="${AREAS}" '
     BEGIN { n = split(areas, area, " ") }
     {
         file = substr($0, 1, index($0, ":") - 1)

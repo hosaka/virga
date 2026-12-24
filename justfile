@@ -52,11 +52,18 @@ system *args: (onpath 'go')
     run=()
     if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
       case " {{ system_areas }} " in
-        *" $1 "*) run=(-run "^Test(?i:$1)[A-Z]") ;;
+        *" ${1// /,} "*) run=(-run "^Test(?i:$1)[A-Z]") ;;
         *) echo "no area $1, only: {{ system_areas }}" >&2; exit 2 ;;
       esac
       shift
     fi
+    prev=
+    for arg; do
+      if [[ ! $prev =~ ^-(run|skip|list)$ && " {{ system_areas }} " == *" ${arg// /,} "* ]]; then
+        echo "the area comes first: just system <area> [go test's arguments]" >&2; exit 2
+      fi
+      prev=$arg
+    done
     CGO_ENABLED=0 go test -tags system -count=1 -p 1 -timeout 150m -v "${run[@]}" "$@" ./test/system/...
 
 # Its timeout is over the 120 minutes virga test gives a scenario, so the driver outlives one that hangs.
