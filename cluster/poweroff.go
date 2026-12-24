@@ -143,14 +143,14 @@ func (a asks) off(member string) model.Check {
 	}
 }
 
-// silent holds when member is Off, or when this run asked it and its name no longer resolves, as when the power-off took the name server down.
+// silent holds when nothing answers at member's address. A name that no longer resolves counts as silence only when this run asked member, as when the power-off took the name server down.
 func (a asks) silent(member string) model.Check {
 	return func(c *model.Cluster) error {
 		return offIn(c, member, a.sent[member])
 	}
 }
 
-// offNow asks what off does with one dial of member's address in c, and dials nothing for one that wasn't asked.
+// offNow asks what off does with one dial of member's address in c, and dials nothing for one that wasn't asked or has no address.
 func (a asks) offNow(c *model.Cluster, member string) plan.Probe {
 	return func(ctx context.Context, _ *plan.Action) error {
 		err := a.wasAsked(member)
@@ -159,6 +159,9 @@ func (a asks) offNow(c *model.Cluster, member string) plan.Probe {
 		}
 
 		address := c.Nodes[member].Address
+		if address == "" {
+			return fmt.Errorf("%s isn't in the model", member)
+		}
 
 		return offNode(member, address, probeNode(ctx, address), a.sent[member])
 	}

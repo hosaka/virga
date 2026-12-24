@@ -93,13 +93,6 @@ func PoolCreated(pool, member string) model.Check {
 	}
 }
 
-// Off holds when nothing answers at node's address. It fails when the address's name didn't resolve, since nothing was asked there.
-func Off(node string) model.Check {
-	return func(c *model.Cluster) error {
-		return offIn(c, node, false)
-	}
-}
-
 // offIn is why node isn't off as c has it, nil when it is. asked says that this run sent it the request.
 func offIn(c *model.Cluster, node string, asked bool) error {
 	n, ok := From(c).Nodes[node]
