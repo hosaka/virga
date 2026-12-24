@@ -51,10 +51,11 @@ var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Summary: "Start the apps once every member is back on",
 	Description: `Start the apps once every member is back on, after the machines were powered on. It
 waits for every member to be online and for each pool to be read on every member, so the
-cluster answers for each. Meanwhile it restarts Incus on a member that isn't online and
-whose journal shows it lost the cluster's leader, and on no other. Then it waits for every
-infrastructure instance to run, and starts the apps the last virga cluster poweroff
-stopped, one boot.autostart.priority at a time from the highest, and removes that list.
+cluster answers for each. Meanwhile it restarts Incus on a member that isn't online or
+whose pools can't be read, when its journal shows it lost the cluster's leader, and on no
+other. Then it waits for every infrastructure instance to run, and starts the apps the
+last virga cluster poweroff stopped, one boot.autostart.priority at a time from the
+highest, and removes that list.
 Other stopped apps, and those started since the power-off, are named and left alone.
 --all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
@@ -188,7 +189,7 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members its check last saw Online.
+// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members that answered at its last check.
 func membersOnline(c *model.Cluster) plan.Wait {
 	var last *model.Cluster
 
@@ -200,48 +201,55 @@ func membersOnline(c *model.Cluster) plan.Wait {
 			return everyMemberAnswers(now)
 		},
 		Deadline: membersDeadline,
-		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && last.Members[member].Status == Online }),
+		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && memberAnswers(last, member) == nil }),
 		Stall:    leaderStall,
 	}
 }
 
-// everyMemberAnswers holds when the cluster is formed, every member is Online and each pool was read on it, so the cluster answers for every member. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so the report stays the same while nothing changes.
+// everyMemberAnswers holds when the cluster is formed, its pools were read and each member answers.
 func everyMemberAnswers(c *model.Cluster) error {
 	if c.Server == nil {
 		return module.ErrNoCluster
 	}
 
-	s := From(c)
-	if s.PoolsUnread != "" {
+	if From(c).PoolsUnread != "" {
 		return errors.New("the cluster's pools weren't read")
 	}
 
 	var errs []error
-
 	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-		status := c.Members[name].Status
-		if status != Online {
-			errs = append(errs, fmt.Errorf("%s is %s", name, status))
+		errs = append(errs, memberAnswers(c, name))
+	}
 
-			continue
-		}
+	return join(errs)
+}
 
-		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
-			p, read := s.Pools[pool][name]
-			if !read || p.Unread != "" {
-				errs = append(errs, fmt.Errorf("pool %s on %s wasn't read", pool, name))
-			}
+// memberAnswers holds when member is Online and each pool of c was read on it, so the cluster answers for it. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so a wait's report stays the same while nothing changes.
+func memberAnswers(c *model.Cluster, member string) error {
+	status := c.Members[member].Status
+	if status != Online {
+		return fmt.Errorf("%s is %s", member, status)
+	}
+
+	pools := From(c).Pools
+
+	var errs []error
+
+	for _, pool := range slices.Sorted(maps.Keys(pools)) {
+		p, read := pools[pool][member]
+		if !read || p.Unread != "" {
+			errs = append(errs, fmt.Errorf("pool %s on %s wasn't read", pool, member))
 		}
 	}
 
 	return join(errs)
 }
 
-// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless seenOnline says it is Online. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
-func restartRemedy(c *model.Cluster, seenOnline func(member string) bool) *plan.Remedy {
+// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless answers says it is Online and answers for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
+func restartRemedy(c *model.Cluster, answers func(member string) bool) *plan.Remedy {
 	return &plan.Remedy{
 		Name: "restart Incus where it lost the leader",
-		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online and whose journal has %s", leaderLost),
+		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online or doesn't answer for its pools, and whose journal has %s", leaderLost),
 		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
 			var (
 				fixed bool
@@ -249,7 +257,7 @@ func restartRemedy(c *model.Cluster, seenOnline func(member string) bool) *plan.
 			)
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-				if seenOnline(member) {
+				if answers(member) {
 					continue
 				}
 

@@ -268,35 +268,46 @@ func TestPowerOnWaitsForEveryMemberToAnswer(t *testing.T) {
 }
 
 func TestRestartWhereTheLeaderIsLost(t *testing.T) {
-	fakes := fake.NewCluster(t, 3)
-	c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
-
-	for _, n := range fakes {
-		n.Handle("/os/1.0", map[string]any{})
-		n.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) { return http.StatusOK, nil })
+	cases := []struct {
+		node2 model.MemberStatus
+		data  cluster.Pool // on node-2
+	}{
+		{cluster.Offline, cluster.Pool{}},
+		{cluster.Online, cluster.Pool{Unread: "Target cluster member is unavailable"}},
 	}
 
-	// node-1 lost the leader too, and is Online since.
-	journal(fakes[0], "Failed to get leader cluster member address: context deadline exceeded", "Started Incus")
-	journal(fakes[1], "Starting Incus", "Failed to get leader cluster member address: context deadline exceeded")
-	fakes[2].Stop()
+	for _, tc := range cases {
+		fakes := fake.NewCluster(t, 3)
+		c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
 
-	memberAs(c, "node-3", cluster.Offline, false)
+		for _, n := range fakes {
+			n.Handle("/os/1.0", map[string]any{})
+			n.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) { return http.StatusOK, nil })
+		}
 
-	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
-	last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", cluster.Offline, true), "node-3", cluster.Offline, false)
-	requireFails(t, w.Check(last), "node-2", "node-3")
+		// node-1 lost the leader too, and is Online with its pools read since.
+		journal(fakes[0], "Failed to get leader cluster member address: context deadline exceeded", "Started Incus")
+		journal(fakes[1], "Starting Incus", "Failed to get leader cluster member address: context deadline exceeded")
+		fakes[2].Stop()
 
-	a, got := action(envTarget(t, fakes))
-	fixed, err := w.Remedy.Do(t.Context(), a)
+		memberAs(c, "node-3", cluster.Offline, false)
 
-	restart := []string{"POST /os/1.0/applications/incus/:restart"}
-	if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
-		t.Fatalf("Do = %v, %v, node-1 saw the POSTs %v and node-2 %v, want true, nil and %v on node-2 alone", fixed, err, posts(fakes[0]), posts(fakes[1]), restart)
-	}
+		w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
+		last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", tc.node2, true), "node-3", cluster.Offline, false)
+		cluster.From(last).Pools["data"]["node-2"] = tc.data
+		requireFails(t, w.Check(last), "node-2", "node-3")
 
-	if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
-		t.Fatalf("the remedy said %q, want one line that names node-2", got.said)
+		a, got := action(envTarget(t, fakes))
+		fixed, err := w.Remedy.Do(t.Context(), a)
+
+		restart := []string{"POST /os/1.0/applications/incus/:restart"}
+		if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
+			t.Fatalf("with node-2 %s Do = %v, %v, node-1 saw the POSTs %v and node-2 %v, want true, nil and %v on node-2 alone", tc.node2, fixed, err, posts(fakes[0]), posts(fakes[1]), restart)
+		}
+
+		if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
+			t.Fatalf("with node-2 %s the remedy said %q, want one line that names node-2", tc.node2, got.said)
+		}
 	}
 }
 
