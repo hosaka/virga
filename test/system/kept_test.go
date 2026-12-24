@@ -312,3 +312,13 @@ func (c onEnv) requireLost(t *testing.T, nodes ...string) {
 		t.Fatalf("env show lists %q as lost, want %q", doc.Lost, nodes)
 	}
 }
+
+// requireKeys checks that the layers are empty, installed and clustered, each current with its key in keys.
+func (c onEnv) requireKeys(t *testing.T, keys map[string]string, when string) {
+	t.Helper()
+
+	states := c.layers(t)
+	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool { return !s.Current || s.Key != keys[s.Layer] }) {
+		t.Fatalf("%s the layers are %+v, want create's keys %v, each current", when, states, keys)
+	}
+}
