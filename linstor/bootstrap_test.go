@@ -210,15 +210,52 @@ func TestBootstrapPlan(t *testing.T) {
 }
 
 func TestWipesADriveOfTheNode(t *testing.T) {
-	wipe := []string{"node-1:linstor", "node-2:linstor"}
+	founding := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{Wipe: []string{"node-1:linstor", "node-2:linstor"}})
+	joining := planOf(t, founded(installed(t, remote), atVersion("1.35.3")), cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:linstor"}}))
 
-	founding, joining := plan.New(nil), plan.New(nil)
-	linstor.Module{}.ClusterFormed(founding, installed(t, remote), cluster.BootstrapArgs{Founder: "node-1", Wipe: wipe})
-	linstor.Module{}.BeforeJoin(joining, installed(t, remote), cluster.JoinArgs{Node: "node-2", Wipe: wipe})
+	for _, tc := range []struct {
+		p     *plan.Plan
+		nodes []string
+	}{{founding, []string{"node-1", "node-2"}}, {joining, []string{"node-3"}}} {
+		names := entryNames(tc.p)
 
-	for node, p := range map[string]*plan.Plan{"node-1": founding, "node-2": joining} {
-		names := entryNames(p)
-		requireNames(t, "first entries", names[:min(2, len(names))], []string{"wipe " + node + ":linstor", "create pool linstor on " + node})
+		var wipes, want []string
+
+		for i, name := range names {
+			if strings.HasPrefix(name, "wipe ") {
+				wipes = append(wipes, name, names[i+1])
+			}
+		}
+
+		for _, node := range tc.nodes {
+			want = append(want, "wipe "+node+":linstor", "create pool linstor on "+node)
+		}
+
+		requireNames(t, "wipes, each with the entry after it,", wipes, want)
+	}
+}
+
+func TestWipeOfADriveLINSTORIsNotOn(t *testing.T) {
+	for _, tc := range []struct {
+		section linstor.Settings
+		wipe    string
+		want    string
+	}{
+		{remote, "node-3:spare", "--wipe node-3:spare names drive spare, which no pool of topology %s has on node-3"},
+		{withoutStorage("node-3"), "node-3:linstor", "--wipe node-3:linstor names drive linstor, which no pool of topology %s has on node-3"},
+		{withoutStorage("node-9"), "node-3:linstor", "topology %s: the section of module linstor: diskless names node-9, which is no node"},
+		{linstor.Settings{Pool: "remote", Drives: []string{"data"}}, "node-3:data", "topology %s: the section of module linstor: drive data is in pool data of module cluster"},
+	} {
+		c := founded(installed(t, tc.section), atVersion("1.35.3"))
+		wipe := []string{tc.wipe}
+
+		for _, intent := range []op.Intent{cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: wipe}), cluster.Bootstrap.With(cluster.BootstrapArgs{Wipe: wipe})} {
+			p := planOf(t, c, intent)
+
+			requireNames(t, "gates", checkNames(p.Gates()), []string{"topology"})
+			requireNames(t, "entries", entryNames(p), nil)
+			requireError(t, p.Gates()[0].Check(c), fmt.Sprintf(tc.want, c.Topology.Name))
+		}
 	}
 }
 

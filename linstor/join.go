@@ -13,6 +13,7 @@ import (
 var (
 	_ cluster.Joiner           = Module{}
 	_ cluster.MemberConfigurer = Module{}
+	_ cluster.DriveOwner       = Module{}
 )
 
 // BeforeJoin brings the node's satellite up as one the controller places volumes on, since Incus creates its pool on LINSTOR as the node joins.
@@ -40,6 +41,16 @@ func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMe
 	}
 
 	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: s.Pool}}
+}
+
+// OwnDrives are the section's drives, none on a diskless node.
+func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
+	s, err := SettingsOf(c.Topology)
+	if s == nil || s.isDiskless(node) {
+		return nil, err
+	}
+
+	return s.Drives, nil
 }
 
 // matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
