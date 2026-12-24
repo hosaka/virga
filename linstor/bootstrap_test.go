@@ -334,6 +334,11 @@ func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 	// As before a first bootstrap has brought the controller.
 	linstor.From(c).Controller = linstor.Controller{}
 	requireHold(t, gates, c)
+
+	// As a bootstrap resumed after it created the pool finds a controller that doesn't answer yet.
+	resumed := bootstrapped(t)
+	linstor.From(resumed).Unread = "no route"
+	requireHold(t, gates, resumed)
 }
 
 func TestVersion(t *testing.T) {

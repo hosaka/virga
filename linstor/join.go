@@ -78,16 +78,13 @@ func matchesControllerIfAny(node string) model.Check {
 	}
 }
 
-// noOldStoragePool holds when LINSTOR lists no storage pool on node or node has the IncusOS pool it is on, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
+// noOldStoragePool holds when node has the IncusOS pool for LINSTOR or LINSTOR lists no storage pool on it, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
 func noOldStoragePool(settings *Settings, node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
 
-		switch {
-		case s.Controller.Connection == "":
+		if s.Controller.Connection == "" {
 			return nil
-		case s.Unread != "":
-			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
 		}
 
 		// A node that isn't ready may still have to import its pools.
@@ -96,8 +93,12 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 			return fmt.Errorf("whether %s has the IncusOS pool %s isn't known, %w", node, osPool, err)
 		}
 
-		has := slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == osPool })
-		if has || !slices.Contains(s.Satellites[node].StoragePools, storagePool) {
+		switch {
+		case slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == osPool }):
+			return nil
+		case s.Unread != "":
+			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
+		case !slices.Contains(s.Satellites[node].StoragePools, storagePool):
 			return nil
 		}
 

@@ -190,6 +190,10 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 		"a join resumed after its own pool step": {func(c *model.Cluster) {
 			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
 		}, ""},
+		"a join resumed after its own pool step, with unread lists": {func(c *model.Cluster) {
+			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
+			linstor.From(c).Unread = "no route"
+		}, ""},
 		"no controller": {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, ""},
 		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "whether LINSTOR still lists an old storage pool on node-3 isn't known, the controller's lists weren't read: no route"},
 		"an unread node": {func(c *model.Cluster) {
