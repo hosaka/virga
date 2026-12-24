@@ -32,6 +32,6 @@ variable "linstor_controller" {
 }
 
 variable "linstor_controller_member" {
-  description = "Placement: the member the LINSTOR controller runs on. At bootstrap it is the founder."
+  description = "A cluster member the LINSTOR controller runs on. At bootstrap it is the founder."
   type        = string
 }
