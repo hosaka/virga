@@ -874,7 +874,7 @@ func TestApplyRefusesAProviderTheManifestDoesNotName(t *testing.T) {
 		t.Fatalf("the apply = %v, want %q", err, secondProvider)
 	}
 
-	b.requireNothingRan()
+	b.requireNothingApplied()
 
 	b.providers = []string{"lxc/incus", "random", "acme/unneeded"}
 	b.requireApplied()
@@ -884,20 +884,35 @@ func TestApplyRefusesAProviderTheManifestDoesNotName(t *testing.T) {
 	}
 }
 
-func TestApplyRefusesAnAnswerThatNamesNoProvider(t *testing.T) {
+func TestApplyStopsWhenTofuNamesNoProviders(t *testing.T) {
 	b := newBench(t)
 	b.set("FAKE_TOFU_PROVIDERS", " ")
 
 	requireParts(t, b.apply(t.Context()), "tofu providers names none, though tofu init looked for one, so nothing was applied")
-	b.requireNothingRan()
+
+	b.set("FAKE_TOFU_FAIL", "providers")
+
+	// The init before it fails for every root that needs a provider, so either may have the cause.
+	requireParts(t, b.apply(t.Context()), "tofu init: exit status 1", "Failed to query available provider packages", "tofu providers: exit status 1", "the fake's providers fails")
+	b.requireNothingApplied()
 }
 
-// requireNothingRan fails the test if tofu ran or the step kept anything.
-func (b *bench) requireNothingRan() {
+// requireNothingApplied fails the test if tofu ran for more than to ask for the root's providers, or the step kept anything.
+func (b *bench) requireNothingApplied() {
 	b.t.Helper()
 
 	if len(b.calls()) != 0 || len(b.kept) != 0 {
-		b.t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept)
+		b.t.Fatalf("tofu ran as %+v and the step kept %+v, want neither", b.calls(), b.kept)
+	}
+}
+
+// requireNothingRan fails the test if tofu ran at all or the step kept anything.
+func (b *bench) requireNothingRan() {
+	b.t.Helper()
+	b.requireNothingApplied()
+
+	if len(b.runs()) != 0 {
+		b.t.Fatalf("tofu ran as %+v, want no run", b.runs())
 	}
 }
 

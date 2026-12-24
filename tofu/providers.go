@@ -1,7 +1,6 @@
 package tofu
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -100,8 +99,8 @@ func neededProviders(ctx context.Context, a *plan.Action, w *seam.Workspace, sta
 
 	lines, err := run(ctx, a, w.Root, env, "providers", "-no-color")
 	if err != nil {
-		// An init that stopped earlier says why tofu can't answer.
-		return nil, cmp.Or(initErr, err)
+		// Either may have the cause, since the init fails for every root that needs a provider.
+		return nil, errors.Join(initErr, err)
 	}
 
 	sources = sourcesIn(lines)

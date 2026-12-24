@@ -83,7 +83,7 @@ func TestAProviderOfALocalModuleIsRefusedUnfetched(t *testing.T) {
 		t.Fatalf("the apply = %v, want %q", err, secondProvider)
 	}
 
-	b.requireNothingRan()
+	b.requireNothingApplied()
 
 	fetched, err := os.ReadDir(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "virga", "tofu", "plugins"))
 	if err != nil || len(fetched) != 0 {
