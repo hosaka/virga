@@ -59,6 +59,10 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		return errors.New("the pool has no name")
 	}
 
+	if s.PlaceCount < 0 {
+		return fmt.Errorf("place_count is %d, and a volume has at least one replica", s.PlaceCount)
+	}
+
 	for _, p := range local {
 		switch p.Name {
 		case s.Pool:

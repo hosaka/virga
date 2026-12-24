@@ -138,7 +138,7 @@ func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node
 
 	var service osapi.ServiceLinstor
 
-	err = client.Get(ctx, "/1.0/services/linstor", &service)
+	err = client.Get(ctx, servicePath, &service)
 	if err != nil {
 		m.Unread = module.WhyUnread(ctx, "the LINSTOR service's read", err)
 	}

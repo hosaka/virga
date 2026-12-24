@@ -6,7 +6,7 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty and nothing is unread.
+// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty, Unread and IncusUnread too.
 type State struct {
 	Settings    *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
 	Controller  Controller           `json:"controller"`

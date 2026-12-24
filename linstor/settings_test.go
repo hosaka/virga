@@ -57,6 +57,7 @@ func TestSettingsOf(t *testing.T) {
 		want    []string // what the error contains, nil for none
 	}{
 		{"data", "{drives: [linstor]}", []string{"module linstor", "no name"}},
+		{"data", "{pool: remote, drives: [linstor], place_count: -1}", []string{"place_count", "-1"}},
 		{"data", "{pool: data, drives: [linstor]}", []string{"pool data", "cluster"}},
 		{"data", "{pool: remote, diskless: [node-1, node-3]}", []string{"no drives", "node-2"}},
 		{"data", "{pool: remote, diskless: [node-1, node-2, node-3]}", nil},
