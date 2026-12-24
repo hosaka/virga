@@ -98,7 +98,7 @@ func TestPlacementMustNameTheFounder(t *testing.T) {
 	}
 }
 
-// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages half installed.
+// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages half installed. READS_STDIN has apt-get and dpkg read all of their stdin.
 const stub = `#!/bin/sh
 ran="${0##*/} $*"
 echo "$ran" >> "$HOST/ran"
@@ -109,7 +109,9 @@ running() { [ -n "$INTERRUPTED" ] && [ ! -e "$HOST/waited" ]; }
 case "$ran" in
 "pgrep -x apt-get") running; exit ;;
 "sleep "*) : > "$HOST/waited" ;;
-"dpkg "* | "apt-get "*) running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend" ;;
+"dpkg "* | "apt-get "*)
+	running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend"
+	[ -z "$READS_STDIN" ] || while read -r _; do :; done ;;
 esac
 
 case "$ran" in
@@ -191,6 +193,7 @@ func TestInstallScript(t *testing.T) {
 		{name: "only near versions are listed", env: []string{"LISTED=1.36.0-1 1.35.30-1 1.35.2-1"}, err: "exited with 3. Its stderr ended with: " + lacks},
 		{name: "the repository can't be reached", env: []string{"LISTED=1.35.3-1", "UNREACHABLE=1"}, err: "exited with 100. Its stderr ended with: E: Failed to fetch http://packages.linbit.com/public"},
 		{name: "an earlier run was interrupted", env: []string{"LISTED=1.35.3-1", "INTERRUPTED=1"}, installed: installed, logged: "install.sh stderr: waiting for the apt-get that is already running"},
+		{name: "apt-get and dpkg read all of stdin", env: []string{"LISTED=1.35.3-1", "READS_STDIN=1"}, installed: installed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []string
@@ -250,12 +253,12 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 		{0, "W: a warning\n"},
 	} {
 		setExecute(t, func(_ context.Context, command []string, stdin io.Reader, _, stderr io.Writer) (int, error) {
-			script, err := io.ReadAll(stdin)
-			if err != nil || string(script) != installScript {
-				t.Errorf("stdin has %d bytes, %v, want install.sh", len(script), err)
+			input, err := io.ReadAll(stdin)
+			if err != nil || len(input) != 0 {
+				t.Errorf("stdin has %d bytes, %v, want none", len(input), err)
 			}
 
-			if !slices.Equal(command, []string{"sh", "-s", satellite}) {
+			if !slices.Equal(command, []string{"sh", "-c", installScript, "install.sh", satellite}) {
 				t.Errorf("the command is %q", command)
 			}
 
