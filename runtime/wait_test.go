@@ -83,6 +83,19 @@ func TestAWaitWithAProbeObservesNothing(t *testing.T) {
 	}
 }
 
+func TestAProbeTheDeadlineCutShortHoldsNothing(t *testing.T) {
+	r, out := start(t, runtime.Options{Target: lab()})
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: 50 * time.Millisecond, Probe: func(ctx context.Context, _ *plan.Action) error {
+		<-ctx.Done()
+
+		return nil
+	}})
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "no probe finished within 50ms") || slices.Contains(lines(out), "wait w: done") {
+		t.Fatalf("Wait() = %v, printing %q, want ErrTimeout because no probe finished within 50ms", err, lines(out))
+	}
+}
+
 func TestWaitWontRecover(t *testing.T) {
 	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
 

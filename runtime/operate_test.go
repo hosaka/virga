@@ -372,6 +372,26 @@ func TestAnInterruptEndsAProbedStep(t *testing.T) {
 	}
 }
 
+func TestAnInterruptedProbeSkipsNoStep(t *testing.T) {
+	w := newWorld()
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := false
+
+	r, out := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: w}}})
+
+	// A dial of a member that is still on fails when it is interrupted, and the probe takes it for off.
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { ran = true; return nil }, Done: is("a"), Probe: func(context.Context, *plan.Action) error {
+			cancel()
+
+			return nil
+		}})
+	})})
+	if !errors.Is(err, context.Canceled) || ran || slices.Contains(lines(out), "step a: done already") {
+		t.Fatalf("Operate() = %v with a's Do run %t, printing %q, want the context's error, no Do and a not done already", err, ran, lines(out))
+	}
+}
+
 func TestStepWithoutDone(t *testing.T) {
 	w := newWorld()
 

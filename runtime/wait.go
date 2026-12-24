@@ -140,11 +140,11 @@ func (r *Run) observations(ctx context.Context, check model.Check, deadline time
 	})
 }
 
-// probes polls probe with a every probeInterval, yielding no model. A probe that ctx cut short reports that none finished within deadline.
+// probes polls probe with a every probeInterval, yielding no model. A probe that ctx cut short reports that none finished within deadline, even one that is nil, since a dial cut short fails as one to a member that is off does.
 func probes(ctx context.Context, probe plan.Probe, a *plan.Action, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
 	return poll(ctx, probeInterval, func(ctx context.Context) (*model.Cluster, error) {
 		err := probe(ctx, a)
-		if err != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, fmt.Errorf("no probe finished within %s", deadline)
 		}
 

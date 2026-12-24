@@ -611,15 +611,15 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 	}
 }
 
-// inEffect asks whether s took effect before it runs: its probe, or without one its Done on the latest model. An error is that of the context or the observation.
+// inEffect asks whether s took effect before it runs: its probe, or without one its Done on the latest model. An error is the observation's, or the context's when it ended during the probe, whose answer then says nothing.
 func (o *operation) inEffect(ctx context.Context, s *plan.Step) (bool, error) {
 	if s.Probe != nil {
 		err := s.Probe(ctx, o.r.action(ctx, "step", s.Name))
-		if err != nil {
+		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 
-		return true, nil
+		return err == nil, nil
 	}
 
 	c, err := o.latest(ctx)
