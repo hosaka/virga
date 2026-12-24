@@ -20,7 +20,6 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/fault"
@@ -31,7 +30,6 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/topology"
 )
 
 // personDeadline is how long the person by hand waits for the test to wait on them.
@@ -40,13 +38,13 @@ const personDeadline = 10 * time.Minute
 // removeNode1 is the removal of node-1 the scenario asks for.
 var removeNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
 
-// loseTest is the environment TestLoseANode's parts share, each working on what the ones before it left.
-type loseTest struct {
+// removeTest is the kept environment, and what TestClusterRemoveAndRejoin's steps share, each working on what the ones before it left.
+type removeTest struct {
 	onEnv
 
-	c     *harness.Cluster // the plan's, which its steps share
-	probe *probe.Probe     // on node-2, which survives
-	own   *probe.Probe     // on node-1, which is lost
+	c     *harness.Cluster
+	probe *probe.Probe // on node-2, which survives
+	own   *probe.Probe // on node-1, which is lost
 }
 
 // step is a part of a scenario, a subtest.
@@ -55,25 +53,11 @@ type step struct {
 	run  func(t *testing.T)
 }
 
-func TestLoseANode(t *testing.T) {
-	n := name(t)
-	top := topology.Reference()
-	top.Name = n
+// TestClusterRemoveAndRejoin loses node-1, removes it, rebuilds it and joins it again, then keeps the cluster as a named layer.
+func TestClusterRemoveAndRejoin(t *testing.T) {
+	keptAt(t, cluster.Clustered)
 
-	t.Setenv("VIRGA_ENV", n)
-
-	l := &loseTest{onEnv: onEnv{name: n, setup: virga.Setup{Modules: modules(), Layers: []layer.Layer{cluster.Clustered}, Topology: top}}}
-
-	runSteps(t, []step{
-		{"plan", l.plan},
-		{"command", l.command},
-		{"by hand", l.byHand},
-		{"env start", l.envStart},
-	})
-}
-
-// plan loses node-1, removes it, rebuilds it and joins it again, with the cluster harness.Start gives, then keeps the cluster as a named layer.
-func (l *loseTest) plan(t *testing.T) {
+	l := &removeTest{onEnv: kept()}
 	l.c = harness.Start(t, l.setup, cluster.Clustered, nil)
 
 	runSteps(t, []step{
@@ -89,7 +73,7 @@ func (l *loseTest) plan(t *testing.T) {
 	})
 }
 
-func (l *loseTest) startProbes(t *testing.T) {
+func (l *removeTest) startProbes(t *testing.T) {
 	l.probe = l.c.Probe(t, "node-2")
 	l.own = l.c.Probe(t, "node-1")
 
@@ -97,7 +81,7 @@ func (l *loseTest) startProbes(t *testing.T) {
 	l.own.Check(t, probe.MarkerIntact)
 }
 
-func (l *loseTest) kill(t *testing.T) {
+func (l *removeTest) kill(t *testing.T) {
 	l.c.Kill(t, "node-1")
 	killed := time.Now()
 
@@ -108,7 +92,7 @@ func (l *loseTest) kill(t *testing.T) {
 	l.requireLost(t, "node-1")
 }
 
-func (l *loseTest) answers(t *testing.T) {
+func (l *removeTest) answers(t *testing.T) {
 	l.c.Start(t, "node-1")
 	l.c.Eventually(t, cluster.MemberIs("node-1", cluster.Online))
 
@@ -123,12 +107,12 @@ func (l *loseTest) answers(t *testing.T) {
 	}
 }
 
-func (l *loseTest) fails(t *testing.T) {
+func (l *removeTest) fails(t *testing.T) {
 	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.c.Check(tb, cluster.MemberIs("node-1", cluster.Offline)) }), "node-1")
 }
 
 // requireDiagnosed checks that the call r recorded failed naming what and the run's log, after a diagnosis and the command that opens a shell.
-func (l *loseTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
+func (l *removeTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
 	t.Helper()
 
 	_, log, named := strings.Cut(r.failed, "\nlog: ")
@@ -149,7 +133,7 @@ func (l *loseTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
 	}
 }
 
-func (l *loseTest) remove(t *testing.T) {
+func (l *removeTest) remove(t *testing.T) {
 	lose(t, l.c)
 	recordModel(t, l.config(), "lost.json")
 
@@ -175,7 +159,7 @@ func (l *loseTest) remove(t *testing.T) {
 	recordModel(t, l.config(), "removed.json")
 }
 
-func (l *loseTest) reinstall(t *testing.T) {
+func (l *removeTest) reinstall(t *testing.T) {
 	begun := time.Now()
 	l.c.Reinstall(t, "node-1")
 	took := time.Since(begun)
@@ -191,7 +175,7 @@ func (l *loseTest) reinstall(t *testing.T) {
 	t.Logf("SETTLED: the reinstall of node-1 took %s", took.Round(time.Second))
 }
 
-func (l *loseTest) rejoin(t *testing.T) {
+func (l *removeTest) rejoin(t *testing.T) {
 	u := l.c.Fails(t, cluster.Join.With(cluster.JoinArgs{Node: "node-1"}))
 
 	for _, want := range []string{"--wipe node-1:data", ":import-pool"} {
@@ -204,7 +188,7 @@ func (l *loseTest) rejoin(t *testing.T) {
 	l.c.Eventually(t, cluster.Healthy)
 }
 
-func (l *loseTest) marker(t *testing.T) {
+func (l *removeTest) marker(t *testing.T) {
 	if l.probe.Node != "node-2" {
 		t.Fatalf("the probe that survives is on %s, want node-2", l.probe.Node)
 	}
@@ -218,7 +202,7 @@ func (l *loseTest) marker(t *testing.T) {
 }
 
 // named takes the rejoined cluster as a named layer and starts from it, keyed by this binary's code both times.
-func (l *loseTest) named(t *testing.T) {
+func (l *removeTest) named(t *testing.T) {
 	l.c.Snapshot(t, "rejoined")
 
 	c := harness.Start(t, l.setup, layer.Named("rejoined", cluster.Clustered), nil)
@@ -231,8 +215,11 @@ func (l *loseTest) named(t *testing.T) {
 	c.Check(t, cluster.Healthy)
 }
 
-// command removes node-1 again with the removal bound to the test script.
-func (l *loseTest) command(t *testing.T) {
+// TestClusterRemoveByCommand removes node-1 with the removal bound to the test script.
+func TestClusterRemoveByCommand(t *testing.T) {
+	keptAt(t, cluster.Clustered)
+
+	l := kept()
 	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
 
 	if !strings.Contains(newestLog(t), "layer clustered: restored") {
@@ -255,14 +242,12 @@ func (l *loseTest) command(t *testing.T) {
 	l.requireLost(t, "node-1")
 }
 
-// byHand removes node-1 again with the removal bound to a person, whom a goroutine plays.
-func (l *loseTest) byHand(t *testing.T) {
-	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.ByHand})
+// TestClusterRemoveByHand removes node-1 with the removal bound to a person, whom a goroutine plays.
+func TestClusterRemoveByHand(t *testing.T) {
+	keptAt(t, cluster.Clustered)
 
-	value, ok := projectConfig(t, l.name)["user.virga.lost"]
-	if ok {
-		t.Fatalf("after the restore user.virga.lost is %q, want it gone", value)
-	}
+	l := &removeTest{onEnv: kept()}
+	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.ByHand})
 
 	code, stdout, stderr := l.virga(t, "env", "continue", l.name)
 	if code != 2 || !strings.Contains(stderr, "no test waits") {
@@ -309,7 +294,7 @@ func (l *loseTest) byHand(t *testing.T) {
 		}
 	}
 
-	value, ok = projectConfig(t, l.name)["user.virga.continue"]
+	value, ok := projectConfig(t, l.name)["user.virga.continue"]
 	if ok {
 		t.Fatalf("after the removal by hand user.virga.continue is %q, want it gone", value)
 	}
@@ -319,7 +304,7 @@ func (l *loseTest) byHand(t *testing.T) {
 }
 
 // person waits until the test waits on them, removes node-1 with incus in virga env shell and runs virga env continue, after a removal that failed too. It gives up once ended is closed or after personDeadline.
-func (l *loseTest) person(t *testing.T, server incus.InstanceServer, ended <-chan struct{}) (err error) {
+func (l *removeTest) person(t *testing.T, server incus.InstanceServer, ended <-chan struct{}) (err error) {
 	// Logged at once, since the removal may still wait.
 	defer func() {
 		if err != nil {
@@ -347,7 +332,7 @@ func (l *loseTest) person(t *testing.T, server incus.InstanceServer, ended <-cha
 }
 
 // awaitPause waits until user.virga.continue is waiting. It gives up once ended is closed or after personDeadline.
-func (l *loseTest) awaitPause(server incus.InstanceServer, ended <-chan struct{}) error {
+func (l *removeTest) awaitPause(server incus.InstanceServer, ended <-chan struct{}) error {
 	deadline := time.After(personDeadline)
 	tick := time.NewTicker(time.Second)
 
@@ -373,8 +358,25 @@ func (l *loseTest) awaitPause(server incus.InstanceServer, ended <-chan struct{}
 	}
 }
 
-// envStart stops and starts the environment by hand left with node-1 lost.
-func (l *loseTest) envStart(t *testing.T) {
+// TestClusterStartLeavesALostNodeDown stops and starts a cluster that lost node-1 and removed it.
+func TestClusterStartLeavesALostNodeDown(t *testing.T) {
+	keptAt(t, cluster.Clustered)
+
+	l := kept()
+
+	// A subtest, so the environment's lock is released before env stop.
+	lost := t.Run("lost", func(t *testing.T) {
+		c := harness.Start(t, l.setup, cluster.Clustered, nil)
+
+		lose(t, c)
+		c.Do(t, removeNode1)
+		c.Eventually(t, cluster.Healthy)
+		l.requireLost(t, "node-1")
+	})
+	if !lost {
+		t.FailNow()
+	}
+
 	requireUnlocked(t, l.name)
 
 	code, stdout, stderr := l.virga(t, "env", "stop", l.name)
@@ -404,7 +406,7 @@ func (l *loseTest) envStart(t *testing.T) {
 }
 
 // trusted reports whether the cluster's trust store, read through node-2, has a certificate named name.
-func (l *loseTest) trusted(t *testing.T, name string) bool {
+func (l *removeTest) trusted(t *testing.T, name string) bool {
 	t.Helper()
 
 	certificates, err := nodeClient(t, l.c.Env(), "node-2").GetCertificates()
