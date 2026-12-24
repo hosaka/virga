@@ -59,8 +59,11 @@ system *args: (onpath 'go')
     fi
     prev=
     for arg; do
-      if [[ ! $prev =~ ^-(run|skip|list)$ && " {{ system_areas }} " == *" ${arg// /,} "* ]]; then
-        echo "the area comes first: just system <area> [go test's arguments]" >&2; exit 2
+      if [[ " {{ system_areas }} " == *" ${arg// /,} "* ]]; then
+        echo "$arg is an area, and a run takes one, as its first word: just system <area> [go test's arguments]. For the tests of two: -run 'TestCluster|TestLayer'" >&2; exit 2
+      fi
+      if [[ $arg != -* && ! $prev =~ ^--?(test\.)?(run|skip|list|count|timeout)$ ]]; then
+        echo "go test would take $arg for a package. Write a flag's value as -flag=value, -shuffle=on for one" >&2; exit 2
       fi
       prev=$arg
     done
