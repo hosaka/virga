@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -132,8 +133,8 @@ func TestTakesPart(t *testing.T) {
 	}
 
 	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join} {
-		if !d.TakesPart(configurer{}) {
-			t.Fatalf("%s takes no part with a module that only answers for a joining member's config, want it to", d.Name())
+		if !d.TakesPart(configurer{}) || !d.TakesPart(owner{}) {
+			t.Fatalf("%s takes part: a module that only answers for a joining member's config %t, one that only names its drives %t, want both", d.Name(), d.TakesPart(configurer{}), d.TakesPart(owner{}))
 		}
 	}
 }
@@ -150,4 +151,17 @@ func (configurer) Name() string { return "configurer" }
 
 func (configurer) MemberConfig(_ *model.Cluster, a cluster.JoinArgs) []api.ClusterMemberConfigKey {
 	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/" + a.Node}}
+}
+
+// owner only names its drives, spare on every node but node-2, whose it can't tell.
+type owner struct{ incusos.Module }
+
+func (owner) Name() string { return "owner" }
+
+func (owner) OwnDrives(_ *model.Cluster, node string) ([]string, error) {
+	if node == "node-2" {
+		return nil, errors.New("the section of module owner is wrong")
+	}
+
+	return []string{"spare"}, nil
 }

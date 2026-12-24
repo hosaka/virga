@@ -48,12 +48,19 @@ type MemberConfigurer interface {
 	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
 }
 
+// DriveOwner is a module with IncusOS pools of its own on a node's drives. It wipes the ones --wipe names itself, before it creates their pool.
+type DriveOwner interface {
+	// OwnDrives are the drives of node that the module's pools are on, by the topology's names, or why they can't be told.
+	OwnDrives(c *model.Cluster, node string) ([]string, error)
+}
+
 // takesPartInJoin reports whether m implements one of a join's hooks.
 func takesPartInJoin(m module.Module) bool {
 	_, joins := m.(Joiner)
 	_, configures := m.(MemberConfigurer)
+	_, owns := m.(DriveOwner)
 
-	return joins || configures
+	return joins || configures || owns
 }
 
 // Join joins an installed node to the cluster.
@@ -361,21 +368,37 @@ type scope struct {
 	wipe     map[string][]string
 }
 
-// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c.
+// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c. only is the one node the operation changes, "" for all of them.
 func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
+	read := func(c *model.Cluster) (scope, error) {
+		s, err := scopeOf(c.Topology, operation, named)
+		if err != nil {
+			return scope{}, err
+		}
+
+		for _, value := range wipe {
+			err = s.addWipe(p, c, operation, value, only)
+			if err != nil {
+				return scope{}, err
+			}
+		}
+
+		return s, nil
+	}
+
 	p.Gate("topology", func(c *model.Cluster) error {
-		_, err := scopeOf(c.Topology, operation, named, wipe, only)
+		_, err := read(c)
 
 		return err
 	})
 
-	s, err := scopeOf(c.Topology, operation, named, wipe, only)
+	s, err := read(c)
 
 	return s, err == nil
 }
 
-// scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
-func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
+// scopeOf is what t gives an operation on the nodes named, before any --wipe. It refuses a missing topology and a node t lacks.
+func scopeOf(t *topology.Topology, operation string, named []string) (scope, error) {
 	if t == nil {
 		return scope{}, fmt.Errorf("%s needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses", operation)
 	}
@@ -400,25 +423,53 @@ func scopeOf(t *topology.Topology, operation string, named, wipe []string, only 
 		}
 	}
 
-	for _, value := range wipe {
-		node, drive, ok := strings.Cut(value, ":")
-		pooled := slices.ContainsFunc(settings.Pools, func(p PoolSettings) bool { return slices.Contains(p.Drives, drive) })
+	return s, nil
+}
 
-		switch {
-		case !ok:
-			return scope{}, fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
-		case !slices.Contains(s.nodes, node):
-			return scope{}, fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, t.Name)
-		case only != "" && node != only:
-			return scope{}, fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
-		case !pooled:
-			return scope{}, fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s is on", value, drive, t.Name)
-		}
+// addWipe adds the drive that value of --wipe names. It refuses a value that isn't <node>:<drive> of a node of the scope and a drive of a pool there, and one of another node than only unless only is "".
+func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only string) error {
+	node, drive, ok := strings.Cut(value, ":")
 
-		s.wipe[node] = append(s.wipe[node], drive)
+	switch {
+	case !ok:
+		return fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
+	case !slices.Contains(s.nodes, node):
+		return fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, c.Topology.Name)
+	case only != "" && node != only:
+		return fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
 	}
 
-	return s, nil
+	drives, err := s.pooledDrives(p, c, node)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(drives, drive) {
+		return fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s has on %s", value, drive, c.Topology.Name, node)
+	}
+
+	s.wipe[node] = append(s.wipe[node], drive)
+
+	return nil
+}
+
+// pooledDrives are node's drives that a pool is on, one of the scope's or of another module's of p.
+func (s scope) pooledDrives(p *plan.Plan, c *model.Cluster, node string) ([]string, error) {
+	var drives []string
+	for _, pool := range s.settings.Pools {
+		drives = append(drives, pool.Drives...)
+	}
+
+	for _, h := range plan.Hooks[DriveOwner](p) {
+		own, err := h.OwnDrives(c, node)
+		if err != nil {
+			return nil, err
+		}
+
+		drives = append(drives, own...)
+	}
+
+	return drives, nil
 }
 
 // pools are the IncusOS pools node has for the scope's pools.

@@ -97,6 +97,34 @@ func TestJoinGates(t *testing.T) {
 	requireOnlyTopology(t, p)
 }
 
+func TestWipeNamesADriveOfAnyModulesPool(t *testing.T) {
+	const noPool = "names drive spare, which no pool of topology reference has on "
+
+	for _, tc := range []struct {
+		node   string
+		others []module.Module
+		want   string // "" when the gate holds
+	}{
+		{"node-3", []module.Module{owner{}}, ""},
+		{"node-2", []module.Module{owner{}}, "the section of module owner is wrong"},
+		{"node-3", nil, "--wipe node-3:spare " + noPool + "node-3"},
+	} {
+		c := formed(nodes(3), "node-1")
+		p := joinPlan(c, cluster.JoinArgs{Node: tc.node, Wipe: []string{tc.node + ":spare"}}, tc.others...)
+
+		err := gateOf(t, p, "topology")(c)
+		if tc.want == "" && err == nil {
+			continue
+		}
+
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("the gate topology with --wipe %s:spare: %v, want %q", tc.node, err, tc.want)
+		}
+
+		requireOnlyTopology(t, p)
+	}
+}
+
 // offline is c with node an Offline member that its own Incus doesn't know of.
 func offline(c *model.Cluster, node string) *model.Cluster {
 	c.Members[node] = model.Member{Address: c.Nodes[node].Address, Status: cluster.Offline, Message: "No heartbeat for 30s"}
