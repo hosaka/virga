@@ -980,7 +980,7 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
 - **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
-- An operation with more than one moment has one method per moment. The OS update has one before a member's check and one before the first reboot, the reboot one before a member's reboot and one after, which the update's roll calls for each member, and the join one before the join, one after, and one for what the join answers about the member, section 6.3.
+- An operation with more than one moment has one method per moment. The OS update has one before a member's check and one before the first reboot, the reboot one before a member's reboot and one after, which the update's roll calls for each member, and the join one before the join, one after, and one for what the join answers about the member, section 6.3. Bootstrap and join have one more, for the drives a module's pools are on, section 6.3 too.
 - Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
 
 The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain ZFS loads incusos and cluster only, and its remove is the cluster module's entries alone.
@@ -1235,7 +1235,7 @@ Storage comes before the joins. Incus asks a joining member for its own value of
 
 | Gate | Refuses when |
 |---|---|
-| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive a pool of the section is on |
+| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive one of the node's pools is on, below |
 | `<founder> founds the cluster` | a cluster is formed already and the founder isn't a member, so it would form a second one. The refusal names the members, one of which `--founder` can name. |
 | `node <node> can cluster`, for every node | it isn't ready, its Incus doesn't answer, or one of the two refusals of join's gate below |
 | `one release` | two nodes run different releases, so the members would start on different Incus versions |
@@ -1257,7 +1257,19 @@ On a real cluster `--cluster <name>` names the remote that step 6 adds, since no
 
 The founder is the topology's first node unless `--founder <node>` names another. A configuration that only works with one particular founder is a bug this argument exists to find. Once a cluster is formed, the founder has to be one of its members, so a resume or a second run that names a founder outside it is refused rather than forming a second cluster.
 
-`--wipe` names drives of the cluster module's pools alone. The gate `topology` refuses one of linstor's section, `--wipe node-1:linstor names drive linstor, which no pool of topology cluster-linstor is on`, in a join as in a bootstrap. The two ways out of the drive rule below are the same text for linstor's pool and name that flag all the same.
+**`--wipe` names a drive of any module's pool,** in a join as in a bootstrap. The gate `topology` takes a drive that one of the cluster module's pools is on, or a pool of a module that implements `cluster.DriveOwner`, on the node the value names:
+
+```go
+// package cluster
+type DriveOwner interface {
+	OwnDrives(c *model.Cluster, node string) ([]string, error)
+}
+```
+
+- **linstor answers with its section's drives,** and with none for a diskless node.
+- **A drive no pool is on** is refused: `--wipe node-3:spare names drive spare, which no pool of topology cluster-linstor has on node-3`.
+- **A module that can't tell** has the gate refuse with the module's words, as linstor does while its section is one it refuses, section 6.4.
+- **The module whose pool the drive is on wipes it,** once, as a step before that pool is created. No two of them are on one drive: the cluster module refuses it within its section, and linstor refuses a drive one of the cluster module's pools is on.
 
 Postconditions: every node of the topology is a member and `Online`, and every pool is `Created` on every member.
 
@@ -1574,7 +1586,7 @@ With the section in the topology, every node's seeds name the application `incus
 4. A wait, `the controller answers`, for `ControllerAnswers` within 5 minutes.
 5. `register <founder> in LINSTOR`: `POST /v1/nodes` on the controller, a node of type `SATELLITE` under the member's name with one interface `default`, at the first of the node's IP addresses, port 3366, unencrypted. Done once LINSTOR lists a node of that name at one of the node's IP addresses.
 6. A wait, `<founder>'s satellite is online`, for `SatelliteOnline` within 2 minutes.
-7. `create LINSTOR's storage pool on <founder>`: the storage pool `linstor` of the kind `ZFS_THIN` on the dataset `linstor/linstor`. Done once LINSTOR lists a storage pool of that name on the node, whatever its kind or its dataset. So a node rebuilt under its old name at its old address is taken as registered, with the storage pool LINSTOR listed for it before, and until linstor has its part in remove, below, its entry in LINSTOR is removed by hand before it joins, `linstor node lost <node>`.
+7. `create LINSTOR's storage pool on <founder>`: the storage pool `linstor` of the kind `ZFS_THIN` on the dataset `linstor/linstor`. Done once LINSTOR lists a storage pool of that name on the node, whatever its kind or its dataset. So a node rebuilt under its old name at its old address would be taken as registered, with the storage pool LINSTOR listed for it before, and its join is refused until LINSTOR's entry is gone, below.
 8. `create the Incus pool <pool>`: a pool of the driver `linstor` on the storage pool `linstor`, `linstor.resource_group.storage_pool`, with the section's `place_count` as `linstor.resource_group.place_count`. Done once the pool is `Created` on the founder.
 
 Bootstrap gets one more postcondition, `every member's satellite is online`.
@@ -1585,6 +1597,7 @@ Bootstrap gets one more postcondition, `every member's satellite is online`.
 |---|---|
 | `the linstor section, for <node>` | as bootstrap's |
 | `<node>'s satellite is the controller's version` | the node has another version staged than the controller's, or none, or either of the two wasn't read, `the controller wasn't read: <reason>`. It holds while `storage.linstor.controller_connection` is unset, as it is before a bootstrap brings a controller. The refusal of another version has both versions and both ways out: `node-3 has satellite 1.35.3 staged, the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite`. |
+| `LINSTOR lists no old storage pool on <node>` | LINSTOR lists the storage pool `linstor` on the node, and the node's IncusOS has no pool `linstor`. The refusal names the way out, below. It refuses too when it can't tell, with the reason: the controller's lists weren't read, or the node wasn't read or isn't ready yet. It holds while `storage.linstor.controller_connection` is unset, as the gate above does. |
 | the drive rule, for each of the node's drives of the section | as bootstrap's |
 
 Then steps 1, 2, 5, 6 and 7 above, for the node. For the join itself the module answers the Incus pool's `source` on the member, the pool's own name, which is the name Incus gives its resource group in LINSTOR. Incus takes a join that doesn't answer it too, and the member then has no `source` for the pool.
@@ -1595,6 +1608,9 @@ Then steps 1, 2, 5, 6 and 7 above, for the node. For the join itself the module 
 - **`ZFS_THIN` and not `ZFS`,** which reserves a volume's whole size. On a 4 GiB drive it refused a volume of Incus's default size, 10 GiB, with `Not enough available nodes`.
 - **A diskless node** has no drive gate, no storage steps and no storage pool. It is switched on, registered and waited for like the others, and has the pool's `source`.
 - **A node that LINSTOR lists already** is registered when its address there is one of the node's own. At any other address the step fails, and a resume fails with it until the entry is gone: `LINSTOR lists node-3 at 10.0.0.13, not at 10.0.0.23. If that is a node that is gone, remove it with linstor node lost node-3 and resume the operation`. LINSTOR takes a node by its IP address, so a node whose address in the topology is a name is registered at the first address the name has where Virga runs.
+- **A rebuilt node** gets a new, empty dataset where LINSTOR still lists the storage pool and the replicas it had. What LINSTOR does with those isn't verified, and the bad case is a replica that looks healthy and isn't. So the join is refused: `LINSTOR still lists the storage pool linstor on node-3 from before node-3 was rebuilt, and node-3 has no IncusOS pool linstor. Remove LINSTOR's entry with linstor node lost node-3 on the controller and run this again, with --wipe node-3:<drive> for a drive that still holds the old pool`. A new node and a diskless one pass, since LINSTOR lists no storage pool on them, and so does a join resumed after it created the node's pool.
+- **A rebuilt node joins by hand** with `virga cluster remove <node>` while the lost one is down, the reinstall, and `linstor node lost <node>` on the controller.
+  Then comes `virga cluster join <node>`, with `--wipe <node>:<drive>` for each drive that still holds an old pool, the cluster module's and linstor's alike, section 6.3.
 - **A join while `storage.linstor.controller_connection` is unset** passes its gates and fails at `register <node> in LINSTOR`, at once and with the words of bootstrap's wait below: set the key to the address of a controller of the version the node has staged, and resume the operation. By then the node has its IncusOS pool and volume for LINSTOR, unless it is diskless, and its service is switched on, which the resume finds done.
 - **A join that is given up after the registration** leaves the node in LINSTOR, and no operation takes it out. `linstor node lost <node>` does, by hand.
 - **The Incus pool is made while the founder is the only member,** and each join brings it to one more. A section added to the topology of a cluster that has its members already doesn't get there: a second bootstrap fails at `create the Incus pool <pool>`, since Incus wants the pool defined on every member first.
