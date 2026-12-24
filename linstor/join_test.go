@@ -10,6 +10,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
@@ -30,7 +31,7 @@ func joinPlan(t *testing.T, c *model.Cluster) *plan.Plan {
 
 // joinGates are the gates of the module's part in the join of node.
 func joinGates(node string) []string {
-	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "drive " + node + ":linstor"}
+	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "LINSTOR lists no old storage pool on " + node, "drive " + node + ":linstor"}
 }
 
 // joinEntries are the entries of the module's part in the join of node.
@@ -64,10 +65,11 @@ func requirePart(t *testing.T, c *model.Cluster, gates, entries []string) *plan.
 	return p
 }
 
-func TestJoinPlan(t *testing.T) {
-	c := founded(installed(t, remote), atVersion("1.35.3"))
+// requireHold fails the test unless every one of gates holds on c.
+func requireHold(t *testing.T, gates []model.NamedCheck, c *model.Cluster) {
+	t.Helper()
 
-	for _, gate := range requirePart(t, c, joinGates("node-3"), joinEntries("node-3")).Gates() {
+	for _, gate := range gates {
 		err := gate.Check(c)
 		if err != nil {
 			t.Errorf("the gate %s: %v, want it to hold", gate.Name, err)
@@ -75,10 +77,16 @@ func TestJoinPlan(t *testing.T) {
 	}
 }
 
+func TestJoinPlan(t *testing.T) {
+	c := founded(installed(t, remote), atVersion("1.35.3"))
+
+	requireHold(t, requirePart(t, c, joinGates("node-3"), joinEntries("node-3")).Gates(), c)
+}
+
 func TestJoinOfADisklessNode(t *testing.T) {
 	c := founded(installed(t, withoutStorage("node-3")), atVersion("1.35.3"))
 
-	requirePart(t, c, joinGates("node-3")[:2], []string{"enable node-3's satellite", "register node-3 in LINSTOR", "node-3's satellite is online"})
+	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "register node-3 in LINSTOR", "node-3's satellite is online"})
 }
 
 func TestJoinGateRefusesAWrongSection(t *testing.T) {
@@ -119,6 +127,76 @@ func TestJoinGateHoldsWithTheKeyUnset(t *testing.T) {
 	target.Earlier = c
 
 	requireNotDone(t, entryOf(t, p, "register node-3 in LINSTOR").Step, &plan.Action{Target: target}, true, "storage.linstor.controller_connection is unset", "1.35.3")
+}
+
+// rebuilt is bootstrapped with node-3 removed from the cluster and installed again, its data drives in no pool.
+func rebuilt(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := bootstrapped(t)
+	delete(c.Members, "node-3")
+	cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true}
+
+	changeNode3(c, func(n *incusos.Node) {
+		n.Pools = slices.DeleteFunc(n.Pools, func(p incusos.Pool) bool { return p.Name != "local" })
+
+		for i, d := range n.Drives {
+			if !d.Boot {
+				n.Drives[i].MemberPool = ""
+			}
+		}
+	})
+
+	return c
+}
+
+// changeNode3 changes node-3 as its IncusOS has it in c.
+func changeNode3(c *model.Cluster, change func(n *incusos.Node)) {
+	node := incusos.From(c).Nodes["node-3"]
+	change(&node)
+	incusos.From(c).Nodes["node-3"] = node
+}
+
+func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
+	const gate = "LINSTOR lists no old storage pool on node-3"
+
+	for name, tc := range map[string]struct {
+		change func(c *model.Cluster)
+		want   string // "" when every gate of the join holds
+	}{
+		"a rebuilt node": {func(*model.Cluster) {}, "LINSTOR still lists the storage pool linstor on node-3 from before node-3 was rebuilt, and node-3 has no IncusOS pool linstor. Remove LINSTOR's entry with linstor node lost node-3 on the controller and run this again, with --wipe node-3:<drive> for a drive that still holds the old pool"},
+		"a fresh node":   {func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-3") }, ""},
+		"a diskless node": {func(c *model.Cluster) {
+			linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "OFFLINE", StoragePools: []string{}}
+		}, ""},
+		"a join resumed after its own pool step": {func(c *model.Cluster) {
+			changeNode3(c, func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
+		}, ""},
+		"no controller": {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, ""},
+		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "whether LINSTOR still lists an old storage pool on node-3 isn't known, the controller's lists weren't read: no route"},
+		"an unread node": {func(c *model.Cluster) {
+			changeNode3(c, func(n *incusos.Node) { n.Unread = "no route" })
+		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 doesn't answer: no route"},
+		"a node that boots": {func(c *model.Cluster) {
+			changeNode3(c, func(n *incusos.Node) { n.Ready = false })
+		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 isn't ready yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rebuilt(t)
+			tc.change(c)
+
+			gates := joinPlan(t, c).Gates()
+			check := checkOf(t, gates, gate)
+
+			if tc.want == "" {
+				requireHold(t, gates, c)
+
+				return
+			}
+
+			requireError(t, check(c), tc.want)
+		})
+	}
 }
 
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {

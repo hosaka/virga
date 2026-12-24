@@ -2,10 +2,12 @@ package linstor
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
 )
@@ -24,6 +26,7 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	}
 
 	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
+	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(a.Node))
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
 	p.Step(enableStep(c, a.Node))
@@ -72,5 +75,33 @@ func matchesControllerIfAny(node string) model.Check {
 		}
 
 		return fmt.Errorf("%w. The join needs %s to have %s staged, or a controller of version %s, which takes no member with another satellite", err, node, s.Controller.Version, version)
+	}
+}
+
+// noOldStoragePool holds when LINSTOR lists no storage pool on node or node has the IncusOS pool it is on, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
+func noOldStoragePool(node string) model.Check {
+	return func(c *model.Cluster) error {
+		s := From(c)
+
+		switch {
+		case s.Controller.Connection == "":
+			return nil
+		case s.Unread != "":
+			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
+		}
+
+		// A node that isn't ready may still have to import its pools.
+		err := incusos.NodeReady(node)(c)
+		if err != nil {
+			return fmt.Errorf("whether %s has the IncusOS pool %s isn't known, %w", node, osPool, err)
+		}
+
+		has := slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == osPool })
+		if has || !slices.Contains(s.Satellites[node].StoragePools, storagePool) {
+			return nil
+		}
+
+		return fmt.Errorf("LINSTOR still lists the storage pool %s on %s from before %s was rebuilt, and %s has no IncusOS pool %s. Remove LINSTOR's entry with linstor node lost %s on the controller and run this again, with --wipe %s:<drive> for a drive that still holds the old pool",
+			storagePool, node, node, node, osPool, node, node)
 	}
 }
