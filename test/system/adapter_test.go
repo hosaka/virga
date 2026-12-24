@@ -28,7 +28,7 @@ import (
 type Module struct{ hooked.Module }
 `
 
-// adapterTest is the repository TestAdapter's steps share, each working on what the ones before it left.
+// adapterTest is the repository TestAdapterInitAndTest's steps share, each working on what the ones before it left.
 type adapterTest struct {
 	name     string // the topology's and the environment's
 	checkout string // the Virga that virga/ is built with
@@ -37,7 +37,7 @@ type adapterTest struct {
 	builds   string // where the launcher builds the repository's virga/, "" until init
 }
 
-func TestAdapter(t *testing.T) {
+func TestAdapterInitAndTest(t *testing.T) {
 	// The scenario's environment is the topology's.
 	t.Setenv("VIRGA_ENV", "")
 

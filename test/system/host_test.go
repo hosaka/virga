@@ -13,7 +13,7 @@ import (
 	"hosaka.cc/virga/substrate"
 )
 
-func TestPoolIsBtrfs(t *testing.T) {
+func TestHostPoolIsBtrfs(t *testing.T) {
 	h := host(t)
 
 	name, _, err := h.EnsurePool(os.Getenv("VIRGA_POOL"))
@@ -27,7 +27,7 @@ func TestPoolIsBtrfs(t *testing.T) {
 	}
 }
 
-func TestProjectAndBridge(t *testing.T) {
+func TestHostProjectAndBridge(t *testing.T) {
 	h := host(t)
 	n := name(t)
 	project := "virga-" + n
@@ -79,7 +79,7 @@ func TestProjectAndBridge(t *testing.T) {
 	}
 }
 
-func TestUnmarkedProjectIsNotTouched(t *testing.T) {
+func TestHostUnmarkedProjectIsNotTouched(t *testing.T) {
 	h := host(t)
 	r := raw(t)
 	project := "virga-" + name(t)
@@ -107,7 +107,7 @@ func TestUnmarkedProjectIsNotTouched(t *testing.T) {
 	}
 }
 
-func TestDeleteProjectLeavesOtherProjects(t *testing.T) {
+func TestHostDeleteProjectLeavesOtherProjects(t *testing.T) {
 	h := host(t)
 	r := raw(t)
 	n := name(t)

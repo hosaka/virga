@@ -39,13 +39,13 @@ import (
 	"hosaka.cc/virga/runtime"
 )
 
-// cliTest is the environment TestCLI's steps share, each working on what the ones before it left.
+// cliTest is the environment TestEnvCLI's steps share, each working on what the ones before it left.
 type cliTest struct {
 	name string
 	env  *env.Env // set by create
 }
 
-func TestCLI(t *testing.T) {
+func TestEnvCLI(t *testing.T) {
 	c := &cliTest{name: name(t)}
 
 	steps := []struct {

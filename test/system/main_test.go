@@ -21,7 +21,7 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdate's setup.
+// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdateFromThePreviousStable's setup.
 func TestMain(m *testing.M) {
 	err := os.Setenv("XDG_STATE_HOME", filepath.Join(os.TempDir(), "virga-system", "state"))
 	if err != nil {

@@ -37,7 +37,7 @@ import (
 // watchInterval is how often the stage's watcher observes the cluster.
 const watchInterval = 5 * time.Second
 
-// updateTest is the environment TestUpdate's steps share, each working on what the ones before it left.
+// updateTest is the environment TestUpdateFromThePreviousStable's steps share, each working on what the ones before it left.
 type updateTest struct {
 	name  string
 	setup virga.Setup
@@ -77,7 +77,7 @@ func leaderFirst(c *model.Cluster) []plan.Before {
 	return order
 }
 
-func TestUpdate(t *testing.T) {
+func TestUpdateFromThePreviousStable(t *testing.T) {
 	older, newer := takenPair(t)
 
 	n := name(t)
