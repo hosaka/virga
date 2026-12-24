@@ -49,6 +49,7 @@ type bench struct {
 	log       string   // the fake's
 	settings  string   // the fake's
 	providers []string // the manifest names
+	conf      string   // the client configuration made for the step
 	action    *plan.Action
 	open      int // workspaces no one closed
 
@@ -74,7 +75,7 @@ func newBench(t *testing.T) *bench {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 
-	b := &bench{t: t, repo: t.TempDir(), scratch: t.TempDir(), log: filepath.Join(t.TempDir(), "log"), providers: []string{"lxc/incus"}}
+	b := &bench{t: t, repo: t.TempDir(), scratch: t.TempDir(), log: filepath.Join(t.TempDir(), "log"), providers: []string{"lxc/incus"}, conf: "/conf"}
 	b.write("infra/main.tf", "")
 	b.action = &plan.Action{Say: b.say, Keep: b.keep, Workspace: b.workspace, Kept: b.keeps, Log: b.logLines}
 
@@ -196,7 +197,7 @@ func (b *bench) workspace(ctx context.Context) (*seam.Workspace, error) {
 
 	b.open++
 
-	w := seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, runtime.ClientEnv("/conf"), seam.Facts{}, func() error {
+	w := seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, runtime.ClientEnv(b.conf), seam.Facts{}, func() error {
 		b.open--
 
 		return nil

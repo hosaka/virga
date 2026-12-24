@@ -8,10 +8,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/cliconfig"
+
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/tofu"
 )
 
@@ -126,6 +132,80 @@ func TestAPlantedProviderIsNeverStarted(t *testing.T) {
 
 			requireParts(t, err, "tofu init: exit status 1", "Could not resolve provider lxc/incus", "127.0.0.1:1")
 		})
+	}
+}
+
+// TestALocalExecReachesTheEnvironment runs the real tofu on a root whose local-exec prints its environment, and holds an incus command it might run, with no remote named, to the environment's cluster.
+func TestALocalExecReachesTheEnvironment(t *testing.T) {
+	b := newBench(t)
+	b.takes("testdata/local-exec")
+	b.providers = nil
+
+	// The operator's own configuration, which the shell points at too.
+	home := t.TempDir()
+	own := filepath.Join(home, ".config", "incus")
+
+	err := errors.Join(os.MkdirAll(own, 0o700), os.WriteFile(filepath.Join(own, "config.yml"), []byte("default-remote: production\nremotes:\n  production:\n    addr: https://production.invalid:8443\n    protocol: incus\n"), 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	absent := map[string]string{"INCUS_REMOTE": "production", "INCUS_PROJECT": "production", "AWS_SECRET_ACCESS_KEY": "production"}
+	for name, value := range absent {
+		t.Setenv(name, value)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("INCUS_CONF", own)
+
+	const address = "https://10.71.3.11:8443"
+
+	b.conf, _, err = runtime.ClientConfig(t.Context(), &module.Target{Name: "lab", Entries: []string{address}}, model.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(b.conf) })
+
+	offline(t)
+	tofu.SetCommand(t, realTofu(t))
+	b.requireApplied()
+
+	child := map[string]string{}
+
+	for _, line := range b.logged {
+		_, printed, _ := strings.Cut(line, "terraform_data.app (local-exec): ")
+
+		name, value, found := strings.Cut(printed, "=")
+		if found {
+			child[name] = value
+		}
+	}
+
+	if child["INCUS_CONF"] != b.conf || child["PATH"] != os.Getenv("PATH") {
+		t.Fatalf("the child got INCUS_CONF=%s and a PATH of %d bytes, want %s and the test's PATH", child["INCUS_CONF"], len(child["PATH"]), b.conf)
+	}
+
+	for name := range absent {
+		_, set := child[name]
+		if set {
+			t.Errorf("the child got %s", name)
+		}
+
+		// LoadConfig reads INCUS_REMOTE as the child's incus would.
+		t.Setenv(name, child[name])
+	}
+
+	t.Setenv("INCUS_GLOBAL_CONF", child["INCUS_GLOBAL_CONF"])
+
+	conf, err := cliconfig.LoadConfig(filepath.Join(child["INCUS_CONF"], "config.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remote, _, err := conf.ParseRemote("app")
+	if err != nil || remote != "lab" || !slices.Equal(conf.Remotes[remote].Addrs, []string{address}) {
+		t.Fatalf("an instance with no remote named is on %s at %v, %v, want lab at %s", remote, conf.Remotes[remote].Addrs, err, address)
 	}
 }
 
