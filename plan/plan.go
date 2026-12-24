@@ -203,6 +203,9 @@ func (e Entry) validate() error {
 	return e.Wait.validate()
 }
 
+// Probe asks the cluster one thing directly, and is nil when it holds.
+type Probe func(ctx context.Context, a *Action) error
+
 // Step is one change: what it says, how to do it, and how to tell it's done.
 type Step struct {
 	Name     string // unique among the plan's steps: "join node-2"
@@ -210,12 +213,16 @@ type Step struct {
 	Do       func(ctx context.Context, a *Action) error
 	Done     model.Check   // nil: the operation's record decides whether it ran
 	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
+	Probe    Probe         // asked in place of Done, before the step and after Do at once and then every 2 seconds, with no observation
 }
 
-// validate refuses a step without Do.
+// validate refuses a step without Do and a probe without Done.
 func (s *Step) validate() error {
-	if s.Do == nil {
+	switch {
+	case s.Do == nil:
 		return fmt.Errorf("step %s has no Do", s.Name)
+	case s.Probe != nil && s.Done == nil:
+		return fmt.Errorf("step %s has a probe and no Done", s.Name)
 	}
 
 	return nil
@@ -259,6 +266,7 @@ type Wait struct {
 	Deadline time.Duration
 	Remedy   *Remedy // run when the report hasn't changed for Stall, until it fixes something. nil: none.
 	Stall    time.Duration
+	Probe    Probe // in place of Check, asked every 2 seconds
 }
 
 // Remedy is what a wait runs to fix what keeps its check from holding.
@@ -271,8 +279,10 @@ type Remedy struct {
 // validate refuses a wait without a check or a deadline, and a remedy that can't run.
 func (w *Wait) validate() error {
 	switch {
-	case w.Check == nil:
+	case w.Check == nil && w.Probe == nil:
 		return fmt.Errorf("wait %s has no check", w.Name)
+	case w.Check != nil && w.Probe != nil:
+		return fmt.Errorf("wait %s has a check and a probe", w.Name)
 	case w.Deadline <= 0:
 		return fmt.Errorf("wait %s has no deadline", w.Name)
 	case w.Remedy == nil:
