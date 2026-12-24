@@ -9,9 +9,10 @@ import (
 // controllerHost is the controller's host number in the subnet. A virtual cluster leaves .101 to .128 to its repository.
 const controllerHost = 101
 
-// seamManifest names the files of the root that aren't structure.
+// seamManifest names the files of the root that aren't structure, and the provider it needs.
 var seamManifest = seam.Manifest{
 	Placement: "placement.auto.tfvars",
+	Providers: []string{"lxc/incus"},
 	Environment: []seam.File{
 		{Path: "environment.auto.tfvars", Write: environment},
 		{Path: "secrets.auto.tfvars", Write: secrets},

@@ -4,9 +4,10 @@ import (
 	"hosaka.cc/virga/seam"
 )
 
-// seamManifest names the files of the root that aren't structure.
+// seamManifest names the files of the root that aren't structure, and the provider it needs.
 var seamManifest = seam.Manifest{
 	Placement: "placement.auto.tfvars",
+	Providers: []string{"lxc/incus"},
 	Environment: []seam.File{
 		{Path: "environment.auto.tfvars", Write: environment},
 		{Path: "secrets.auto.tfvars", Write: secrets},
