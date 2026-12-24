@@ -268,15 +268,21 @@ func TestPowerOnWaitsForEveryMemberToAnswer(t *testing.T) {
 }
 
 func TestRestartWhereTheLeaderIsLost(t *testing.T) {
+	lost := "Failed to get leader cluster member address: context deadline exceeded"
+
 	cases := []struct {
-		node2 model.MemberStatus
-		data  cluster.Pool // on node-2
+		node1  string // in its journal
+		node2  model.MemberStatus
+		unread func(*cluster.State)
 	}{
-		{cluster.Offline, cluster.Pool{}},
-		{cluster.Online, cluster.Pool{Unread: "Target cluster member is unavailable"}},
+		{lost, cluster.Offline, func(*cluster.State) {}},
+		{lost, cluster.Online, func(s *cluster.State) {
+			s.Pools["data"]["node-2"] = cluster.Pool{Unread: "Target cluster member is unavailable"}
+		}},
+		{"Starting Incus", cluster.Online, func(s *cluster.State) { s.Pools, s.PoolsUnread = nil, "boom" }},
 	}
 
-	for _, tc := range cases {
+	for n, tc := range cases {
 		fakes := fake.NewCluster(t, 3)
 		c := formed(nodesAt(t, fakes), "node-1", "node-2", "node-3")
 
@@ -285,16 +291,16 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 			n.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) { return http.StatusOK, nil })
 		}
 
-		// node-1 lost the leader too, and is Online with its pools read since.
-		journal(fakes[0], "Failed to get leader cluster member address: context deadline exceeded", "Started Incus")
-		journal(fakes[1], "Starting Incus", "Failed to get leader cluster member address: context deadline exceeded")
+		// A node-1 that lost the leader too is Online with its pools read since.
+		journal(fakes[0], tc.node1, "Started Incus")
+		journal(fakes[1], "Starting Incus", lost)
 		fakes[2].Stop()
 
 		memberAs(c, "node-3", cluster.Offline, false)
 
 		w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
 		last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", tc.node2, true), "node-3", cluster.Offline, false)
-		cluster.From(last).Pools["data"]["node-2"] = tc.data
+		tc.unread(cluster.From(last))
 		requireFails(t, w.Check(last), "node-2", "node-3")
 
 		a, got := action(envTarget(t, fakes))
@@ -302,11 +308,11 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 
 		restart := []string{"POST /os/1.0/applications/incus/:restart"}
 		if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
-			t.Fatalf("with node-2 %s Do = %v, %v, node-1 saw the POSTs %v and node-2 %v, want true, nil and %v on node-2 alone", tc.node2, fixed, err, posts(fakes[0]), posts(fakes[1]), restart)
+			t.Fatalf("case %d: Do = %v, %v, node-1 saw the POSTs %v and node-2 %v, want true, nil and %v on node-2 alone", n, fixed, err, posts(fakes[0]), posts(fakes[1]), restart)
 		}
 
 		if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
-			t.Fatalf("with node-2 %s the remedy said %q, want one line that names node-2", tc.node2, got.said)
+			t.Fatalf("case %d: the remedy said %q, want one line that names node-2", n, got.said)
 		}
 	}
 }

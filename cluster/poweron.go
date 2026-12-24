@@ -206,14 +206,10 @@ func membersOnline(c *model.Cluster) plan.Wait {
 	}
 }
 
-// everyMemberAnswers holds when the cluster is formed, its pools were read and each member answers.
+// everyMemberAnswers holds when the cluster is formed and memberAnswers holds for each member.
 func everyMemberAnswers(c *model.Cluster) error {
 	if c.Server == nil {
 		return module.ErrNoCluster
-	}
-
-	if From(c).PoolsUnread != "" {
-		return errors.New("the cluster's pools weren't read")
 	}
 
 	var errs []error
@@ -224,19 +220,22 @@ func everyMemberAnswers(c *model.Cluster) error {
 	return join(errs)
 }
 
-// memberAnswers holds when member is Online and each pool of c was read on it, so the cluster answers for it. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so a wait's report stays the same while nothing changes.
+// memberAnswers holds when member is Online and each pool of c was read on it, so the cluster answers for it. Pools that couldn't be listed were read on no member. It leaves out what Incus says, a member's message with its last heartbeat's age and why a read failed, so a wait's report stays the same while nothing changes.
 func memberAnswers(c *model.Cluster, member string) error {
 	status := c.Members[member].Status
 	if status != Online {
 		return fmt.Errorf("%s is %s", member, status)
 	}
 
-	pools := From(c).Pools
+	s := From(c)
+	if s.PoolsUnread != "" {
+		return fmt.Errorf("the pools on %s weren't read", member)
+	}
 
 	var errs []error
 
-	for _, pool := range slices.Sorted(maps.Keys(pools)) {
-		p, read := pools[pool][member]
+	for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
+		p, read := s.Pools[pool][member]
 		if !read || p.Unread != "" {
 			errs = append(errs, fmt.Errorf("pool %s on %s wasn't read", pool, member))
 		}
