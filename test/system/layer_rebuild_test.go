@@ -12,6 +12,7 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
@@ -27,7 +28,7 @@ type rebuildTest struct {
 	keys     map[string]string // each layer's key after create
 }
 
-// TestLayerCreateAndRebuild creates an environment at a layer on the older release, moves it to the release under test and deletes it.
+// TestLayerCreateAndRebuild creates an environment at a layer on the older release, starts it with no release named, moves it to the release under test and deletes it.
 func TestLayerCreateAndRebuild(t *testing.T) {
 	copySource(t)
 
@@ -41,6 +42,7 @@ func TestLayerCreateAndRebuild(t *testing.T) {
 	runSteps(t, []step{
 		{"create", c.create},
 		{"unknown layers", c.unknownLayers},
+		{"harness", c.fromHarness},
 		{"release", c.release},
 		{"delete", c.delete},
 	})
@@ -105,6 +107,21 @@ func (c *rebuildTest) unknownLayers(t *testing.T) {
 
 	if !maps.Equal(projectConfig(t, c.name), before) {
 		t.Fatalf("the refused rebuild changed the environment's keys")
+	}
+}
+
+// fromHarness starts the environment, which is on the older release, with VIRGA_RELEASE unset.
+func (c *rebuildTest) fromHarness(t *testing.T) {
+	t.Setenv("VIRGA_ENV", c.name)
+	t.Setenv("VIRGA_RELEASE", "")
+	t.Setenv("VIRGA_REUSE_STALE", "")
+
+	before := runDirs(t)
+	harness.Start(t, c.setup, cluster.Clustered, nil)
+
+	log := newLog(t, before)
+	if !strings.Contains(log, "layer clustered: restored") || strings.Contains(log, ": building") {
+		t.Fatalf("with VIRGA_RELEASE unset on an environment at %s, the log of harness.Start has no line that clustered is restored, or one that a layer is building. An unset release means the environment's own", c.previous)
 	}
 }
 
