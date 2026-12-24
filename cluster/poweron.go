@@ -113,7 +113,7 @@ func formedAndRead(c *model.Cluster) error {
 	return instancesRead(c)
 }
 
-// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed, and every other on a member of c that isn't Online, with none.
+// listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed, and every other that isn't read yet, with none.
 func listOf(c *model.Cluster, all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
 	if !a.AllStopped {
 		if kept == nil {
@@ -129,7 +129,7 @@ func listOf(c *model.Cluster, all []Instance, kept *Kept, a PowerOnArgs) []Stopp
 		switch {
 		case i.stopped():
 			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
-		case onMemberNotOnline(c, i):
+		case notReadYet(c, i):
 			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, AutostartPriority: i.AutostartPriority})
 		}
 	}
@@ -144,18 +144,18 @@ func starting(c *model.Cluster, all []Instance, list []StoppedApp) []StoppedApp 
 	})
 }
 
-// pending reports whether e's app in all is on a member of c that isn't Online.
+// pending reports whether e's app in all isn't read yet.
 func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
 	i := instanceOf(all, e.Project, e.Name)
 
-	return i != nil && onMemberNotOnline(c, *i)
+	return i != nil && notReadYet(c, *i)
 }
 
-// onMemberNotOnline reports whether i is on a member of c that isn't Online, which Incus lists in Error without its config or last_used_at. An instance whose location names no member isn't.
-func onMemberNotOnline(c *model.Cluster, i Instance) bool {
+// notReadYet reports whether Incus lists i in Error, as it does without its config or last_used_at when it can't reach its member, or i is on a member of c that isn't Online.
+func notReadYet(c *model.Cluster, i Instance) bool {
 	m, member := c.Members[i.Member]
 
-	return member && m.Status != Online
+	return i.Status == api.Error.String() || member && m.Status != Online
 }
 
 // counting are the entries of list that still count on the apps all.
