@@ -295,6 +295,25 @@ func TestOfferOfARealCluster(t *testing.T) {
 	requireFails(t, err, "signature")
 }
 
+func TestOfferOfAnOutsider(t *testing.T) {
+	signed, root := signedOffer(t)
+	incusos.SetRoot(t, root)
+
+	// A node that isn't held to a certificate of its own is one of a cluster that isn't formed, or of a virtual one.
+	for certificate, requests := range map[string]int32{"own": 0, "": 1} {
+		members, named := serveSigned(t, signed), serveSigned(t, signed)
+		target := newTarget(t, false)
+		c := withOutsider(following(t, target, members.serverURL()), certificate, func(n *incusos.Node) {
+			n.Provider.Config = map[string]string{"server_url": named.serverURL()}
+		})
+
+		offers := offersRead(t, target, c)
+		if named.requests.Load() != requests || members.requests.Load() != 1 || len(offers) != 1+int(requests) {
+			t.Fatalf("with node-4's own certificate %q the server it names saw %d requests, the members' %d, and the offers are %+v, want %d, 1 and one for each", certificate, named.requests.Load(), members.requests.Load(), offers, requests)
+		}
+	}
+}
+
 // roundTrip is a transport that is a function.
 type roundTrip func(r *http.Request) (*http.Response, error)
 
@@ -791,6 +810,14 @@ func TestUpdateGates(t *testing.T) {
 	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
 		requireFails(t, gateOf(t, updatePlan(linstor, a, nil), "no node runs incus-linstor")(linstor), "node-1 runs incus-linstor")
 	}
+
+	runsLinstor := func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} }
+	outsider := withOutsider(updatable(t), "own", runsLinstor)
+	requireHolds(t, "with node-4 an outsider that runs it, no node runs incus-linstor", gateOf(t, updatePlan(outsider, incusos.UpdateArgs{}, nil), "no node runs incus-linstor")(outsider))
+	requireHolds(t, "in a reboot, no node runs incus-linstor", gateOf(t, rebootPlan(outsider, "node-2"), "no node runs incus-linstor")(outsider))
+
+	unjoined := withOutsider(updatable(t), "", runsLinstor)
+	requireFails(t, gateOf(t, updatePlan(unjoined, incusos.UpdateArgs{}, nil), "no node runs incus-linstor")(unjoined), "node-4 runs incus-linstor")
 
 	rebooting := updatable(t)
 	for _, node := range []string{"node-1", "node-3"} {

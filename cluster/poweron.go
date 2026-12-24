@@ -330,7 +330,7 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 		Name: fmt.Sprintf("start the apps of priority %d", priority),
 		Say:  fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, members)
+			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}

@@ -13,7 +13,15 @@ import (
 	"strings"
 	"testing"
 
+	incustls "github.com/lxc/incus/v7/shared/tls"
 	"go.yaml.in/yaml/v4"
+
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
 )
 
 // status runs status --cluster lab with args, and returns its stdout once it exits 0.
@@ -185,6 +193,53 @@ func TestStatusFormats(t *testing.T) {
 	// The two formats come from two observations, a second apart at most, and booted is each read's time less the uptime.
 	if err != nil || !reflect.DeepEqual(withoutBooted(t, again), withoutBooted(t, []byte(jsonOut))) {
 		t.Fatalf("status --format yaml decodes to %s, %v, want the JSON document\n%s", again, err, jsonOut)
+	}
+}
+
+func TestStatusMarksANodeOnItsOwnCertificate(t *testing.T) {
+	nodes := lab(t)
+	outsider := fake.NewNode(t)
+
+	fingerprint, err := incustls.CertFingerprintStr(outsider.Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
+	}
+
+	top := &topology.Topology{Name: "lab"}
+	for i, n := range append(slices.Clone(nodes), outsider) {
+		top.Nodes = append(top.Nodes, topology.Node{Name: fmt.Sprintf("node-%d", i+1), Address: n.Addr()})
+	}
+
+	config := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: top}
+
+	code, stdout, stderr := runWith(t, config, "status", "--cluster", "lab", "--format", "csv")
+	if code != 0 {
+		t.Fatalf("status = %d, %s", code, stderr)
+	}
+
+	rows, err := csv.NewReader(strings.NewReader(stdout)).ReadAll()
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("status printed %q, %v, want four rows", stdout, err)
+	}
+
+	var last []string
+	for _, row := range rows {
+		last = append(last, row[len(row)-1])
+	}
+
+	want := []string{"-", "-", "-", fingerprint + " unverified"}
+	if !slices.Equal(last, want) {
+		t.Fatalf("the rows end with %q, want %q", last, want)
+	}
+
+	_, table, _ := runWith(t, config, "status", "--cluster", "lab")
+	if !strings.Contains(table, "OWN CERTIFICATE") || !strings.Contains(table, want[3]) {
+		t.Fatalf("the table is\n%s\nwant a column OWN CERTIFICATE with %q", table, want[3])
+	}
+
+	members := status(t)
+	if strings.Contains(members, "OWN CERTIFICATE") {
+		t.Fatalf("with every node a member status printed\n%s\nwant no column for a certificate", members)
 	}
 }
 

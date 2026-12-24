@@ -114,7 +114,7 @@ func checkRemoteName(name string) error {
 func ForRemote(conf *cliconfig.Config, remote string, t *topology.Topology) (*module.Target, error) {
 	r, ok := conf.Remotes[remote]
 	if !ok {
-		return nil, fmt.Errorf("the Incus client has no remote %s. incus remote list shows the ones it has", remote)
+		return nil, noRemote(remote)
 	}
 
 	if r.Protocol != "incus" {
@@ -159,6 +159,35 @@ func ForRemote(conf *cliconfig.Config, remote string, t *topology.Topology) (*mo
 	}, nil
 }
 
+// ClientCertificate is the PEM certificate the client presents to the remote, its own one for "". It reads no key, and is "" when the certificate or its key is missing.
+func ClientCertificate(conf *cliconfig.Config, remote string) (string, error) {
+	_, known := conf.Remotes[remote]
+	if remote != "" && !known {
+		return "", fmt.Errorf("%w: %w", ErrRefused, noRemote(remote))
+	}
+
+	certFile, keyFile := clientFiles(conf, remote)
+
+	cert, err := os.ReadFile(certFile)
+	if err == nil {
+		_, err = os.Stat(keyFile)
+	}
+
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return string(cert), nil
+}
+
+func noRemote(remote string) error {
+	return fmt.Errorf("the Incus client has no remote %s. incus remote list shows the ones it has", remote)
+}
+
 // clientCertificate is the certificate and key the client presents to the remote, "" for those it lacks, and the file that holds the key as it is, "" when none does.
 func clientCertificate(conf *cliconfig.Config, remote string) (cert, key, keyFile string, err error) {
 	// Before GetClientCertificate, which caches the key in the remote's TLS.
@@ -183,12 +212,18 @@ func clientKeyFile(conf *cliconfig.Config, remote string) string {
 		return ""
 	}
 
-	path := conf.ConfigPath("client.key")
+	_, key := clientFiles(conf, remote)
+
+	return key
+}
+
+// clientFiles are the files cliconfig reads the client's certificate and key for the remote from: the remote's own when it has both.
+func clientFiles(conf *cliconfig.Config, remote string) (cert, key string) {
 	if conf.HasRemoteClientCertificate(remote) {
-		path = conf.ConfigPath("clientcerts", remote+".key")
+		return conf.ConfigPath("clientcerts", remote+".crt"), conf.ConfigPath("clientcerts", remote+".key")
 	}
 
-	return path
+	return conf.ConfigPath("client.crt"), conf.ConfigPath("client.key")
 }
 
 // holdsKey is whether file's bytes are key, false when it can't be read.

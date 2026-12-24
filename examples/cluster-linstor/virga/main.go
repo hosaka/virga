@@ -1,0 +1,28 @@
+// Command virga is Virga with this repository's modules, topology and seam.
+package main
+
+import (
+	_ "embed"
+
+	"cluster-linstor/virga/controller"
+
+	"hosaka.cc/virga"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/linstor"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/tofu"
+)
+
+//go:embed topology.yaml
+var topologyYAML []byte
+
+var setup = virga.Setup{
+	Modules:  []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tofu.Module{}, controller.Module{}},
+	Topology: virga.Topology("topology.yaml", topologyYAML),
+	Layers:   []layer.Layer{cluster.Clustered},
+	Seam:     &seamManifest,
+}
+
+func main() { virga.Run(setup) }

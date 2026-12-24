@@ -227,6 +227,42 @@ func OwnerOf(modules []module.Module, d Definition) (owner module.Module, name s
 	return nil, "", false
 }
 
+// Through is a module whose part in an operation has hooks of its own.
+type Through interface {
+	// TakesPartThrough reports whether m answers a hook this module's part in d has.
+	TakesPartThrough(d Definition, m module.Module) bool
+}
+
+// TakingPart are the modules that take part in d, directly or through one that does, in module order.
+func TakingPart(modules []module.Module, d Definition) []module.Module {
+	taking := map[string]bool{}
+
+	var take func(m module.Module)
+
+	take = func(m module.Module) {
+		taking[m.Name()] = true
+
+		through, ok := m.(Through)
+		if !ok {
+			return
+		}
+
+		for _, each := range modules {
+			if !taking[each.Name()] && through.TakesPartThrough(d, each) {
+				take(each)
+			}
+		}
+	}
+
+	for _, m := range modules {
+		if !taking[m.Name()] && d.TakesPart(m) {
+			take(m)
+		}
+	}
+
+	return slices.DeleteFunc(slices.Clone(modules), func(m module.Module) bool { return !taking[m.Name()] })
+}
+
 // ErrRefused marks a local command's refusal, exit code 2.
 var ErrRefused = errors.New("refused")
 
@@ -244,7 +280,10 @@ type Local struct {
 type LocalInput struct {
 	Topology *topology.Topology // as the setup gave it, with its hardware
 	Store    *release.Store
-	Out      io.Writer
+	Seeds    func(node string) module.Seeds // the loaded modules' part in a node's seeds
+	// ClientCertificate is the PEM certificate the remote is reached with, the client's own for "", and "" when the client lacks it or its key.
+	ClientCertificate func(remote string) (string, error)
+	Out               io.Writer
 }
 
 // LocalOwner is a module with local commands.

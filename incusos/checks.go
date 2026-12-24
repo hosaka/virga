@@ -41,13 +41,19 @@ var Trusted model.Check = func(c *model.Cluster) error {
 	return eachNode(c, trusted)
 }
 
-// eachNode joins what check says of each node on one line, by name.
+// eachNode joins what check says of each node on one line, by name. One that answered on a certificate of its own fails whatever it said.
 func eachNode(c *model.Cluster, check func(s *State, name string, n Node) error) error {
 	s := From(c)
 
 	var errs []error
 
 	for _, name := range slices.Sorted(maps.Keys(s.Nodes)) {
+		if s.Nodes[name].Unread == "" && c.Nodes[name].OwnCertificate != "" {
+			errs = append(errs, fmt.Errorf("%s isn't a member, and nothing has verified the certificate it answers with", name))
+
+			continue
+		}
+
 		errs = append(errs, check(s, name, s.Nodes[name]))
 	}
 

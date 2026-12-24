@@ -74,15 +74,15 @@ func PoolsCreatedOn(member string) model.Check {
 
 		var errs []error
 		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
-			errs = append(errs, poolCreated(pool, member)(c))
+			errs = append(errs, PoolCreated(pool, member)(c))
 		}
 
 		return join(errs)
 	}
 }
 
-// poolCreated holds when pool is Created on member.
-func poolCreated(pool, member string) model.Check {
+// PoolCreated holds when pool is Created on member.
+func PoolCreated(pool, member string) model.Check {
 	return func(c *model.Cluster) error {
 		p, ok := From(c).Pools[pool][member]
 		if !ok {

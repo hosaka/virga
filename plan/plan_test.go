@@ -191,3 +191,23 @@ func TestFinal(t *testing.T) {
 		}
 	}
 }
+
+func TestActionTo(t *testing.T) {
+	planned, joined := model.New(), model.New()
+	planned.Nodes["node-3"] = model.Node{OwnCertificate: "own"}
+	joined.Nodes["node-3"] = model.Node{}
+
+	a := plan.Action{Target: &module.Target{ServerCertificate: "cluster"}}
+
+	got := a.To(planned, "node-3").ServerCertificate
+	if got != "own" {
+		t.Fatalf("before any observation To() holds node-3 to %q, want what the plan's model has", got)
+	}
+
+	a.Target.Earlier = joined
+
+	got = a.To(planned, "node-3").ServerCertificate
+	if got != "cluster" {
+		t.Fatalf("once an observation has node-3 as a member To() holds it to %q, want the cluster's", got)
+	}
+}

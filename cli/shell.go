@@ -283,7 +283,7 @@ func (a *app) envReinstall(cmd *cobra.Command, node, name string) error {
 		return usage{fmt.Errorf("environment %s has no node %s", name, node)}
 	}
 
-	o := install.Options{Store: runStore(r), Log: r.Lines("install"), Wrap: r.Transport}
+	o := install.Options{Store: runStore(r), Log: r.Lines("install"), Wrap: r.Transport, Modules: a.modules}
 
 	err = a.locked(cmd, e, func() error { return fault.Reinstall(cmd.Context(), e, node, o) })
 	if err != nil {

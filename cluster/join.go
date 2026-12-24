@@ -11,6 +11,7 @@ import (
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	incustls "github.com/lxc/incus/v7/shared/tls"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -41,6 +42,27 @@ type Joiner interface {
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
+// MemberConfigurer is a module that answers for a joining member's own config.
+type MemberConfigurer interface {
+	// MemberConfig are the keys Incus takes from a.Node as it joins, beside its source of each of the topology's pools.
+	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
+}
+
+// DriveOwner is a module with IncusOS pools of its own on a node's drives. It wipes the ones --wipe names itself, before it creates their pool.
+type DriveOwner interface {
+	// OwnDrives are the drives of node that the module's pools are on, by the topology's names, or why they can't be told.
+	OwnDrives(c *model.Cluster, node string) ([]string, error)
+}
+
+// takesPartInJoin reports whether m implements one of a join's hooks.
+func takesPartInJoin(m module.Module) bool {
+	_, joins := m.(Joiner)
+	_, configures := m.(MemberConfigurer)
+	_, owns := m.(DriveOwner)
+
+	return joins || configures || owns
+}
+
 // Join joins an installed node to the cluster.
 var Join = op.New(op.Spec[JoinArgs]{
 	Name:    "join",
@@ -49,13 +71,9 @@ var Join = op.New(op.Spec[JoinArgs]{
 rebuilt after a loss once its old member is removed. A server certificate an earlier join
 left under its name is deleted, the node gets its storage, then it joins with its own
 source for each pool. A drive is wiped only when --wipe names it.`,
-	Examples: []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
-	Plan:     planJoin,
-	TakesPart: func(m module.Module) bool {
-		_, ok := m.(Joiner)
-
-		return ok
-	},
+	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
+	Plan:      planJoin,
+	TakesPart: takesPartInJoin,
 })
 
 // planJoin joins a.Node to the cluster, reached at its members that are online.
@@ -78,6 +96,10 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 // joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers.
 func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string) {
+	if c.Nodes[a.Node].OwnCertificate != "" {
+		p.Note(presents(a.Node, c.Nodes[a.Node]))
+	}
+
 	p.Step(clearStep(a.Node, members))
 
 	for _, h := range plan.Hooks[Joiner](p) {
@@ -85,7 +107,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, s, a.Node, members))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
@@ -97,13 +119,23 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 }
 
+// presents says which certificate of its own node is held to, n what the model has of it.
+func presents(node string, n model.Node) string {
+	fingerprint, err := incustls.CertFingerprintStr(n.OwnCertificate)
+	if err != nil {
+		fingerprint = fmt.Sprintf("that can't be read, %v", err)
+	}
+
+	return fmt.Sprintf("%s at %s presents the certificate %s, which nothing has verified", node, n.Address, fingerprint)
+}
+
 // clearStep deletes the server certificates named node that an earlier join left in the trust store, unless node is a member.
 func clearStep(node string, members []string) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("clear %s's certificate", node),
 		Say:  fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>", node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, _, err := reach(ctx, a, members)
+			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}
@@ -172,16 +204,15 @@ func noLeftover(node string) model.Check {
 	}
 }
 
-// joinStep asks the cluster for a join token for node and joins node with it. The token lives in Do alone.
-func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Step {
+// joinStep asks the cluster for a join token for node and joins node with it and its own config. The token lives in Do alone.
+func joinStep(c *model.Cluster, node string, members []string, config []api.ClusterMemberConfigKey) plan.Step {
 	address := c.Nodes[node].Address
-	config := memberConfig(s.settings)
 
 	return plan.Step{
 		Name: "join " + node,
 		Say:  fmt.Sprintf("ask the cluster for a join token for %s with POST /1.0/cluster/members, then join the node at %s with it, as member %s, with PUT /1.0/cluster", node, address, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			srv, at, err := reach(ctx, a, members)
+			srv, at, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}
@@ -191,7 +222,7 @@ func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Ste
 				return answered(nil, err)
 			}
 
-			joining, _, err := reach(ctx, a, []string{address})
+			joining, _, err := reach(ctx, a.To(c, node), []string{address})
 			if err != nil {
 				return err
 			}
@@ -226,11 +257,15 @@ func joinStep(c *model.Cluster, s scope, node string, members []string) plan.Ste
 	}
 }
 
-// memberConfig is a joining member's own source for each pool of s.
-func memberConfig(s Settings) []api.ClusterMemberConfigKey {
+// memberConfig is a joining member's own source for each pool of s, then what each module of p answers for it.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) []api.ClusterMemberConfigKey {
 	config := make([]api.ClusterMemberConfigKey, len(s.Pools))
-	for i, p := range s.Pools {
-		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: p.Name, Key: "source", Value: source(p.Name)}
+	for i, pool := range s.Pools {
+		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool.Name, Key: "source", Value: source(pool.Name)}
+	}
+
+	for _, h := range plan.Hooks[MemberConfigurer](p) {
+		config = append(config, h.MemberConfig(c, a)...)
 	}
 
 	return config
@@ -333,21 +368,37 @@ type scope struct {
 	wipe     map[string][]string
 }
 
-// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c.
+// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c. only is the one node the operation changes, "" for all of them.
 func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
+	read := func(c *model.Cluster) (scope, error) {
+		s, err := scopeOf(c.Topology, operation, named)
+		if err != nil {
+			return scope{}, err
+		}
+
+		for _, value := range wipe {
+			err = s.addWipe(p, c, operation, value, only)
+			if err != nil {
+				return scope{}, err
+			}
+		}
+
+		return s, nil
+	}
+
 	p.Gate("topology", func(c *model.Cluster) error {
-		_, err := scopeOf(c.Topology, operation, named, wipe, only)
+		_, err := read(c)
 
 		return err
 	})
 
-	s, err := scopeOf(c.Topology, operation, named, wipe, only)
+	s, err := read(c)
 
 	return s, err == nil
 }
 
-// scopeOf is what t gives an operation on the nodes named, with the --wipe values wipe. It refuses a missing topology, a node t lacks, a value that isn't <node>:<drive> of a node of t and a drive of its pools, and one of another node than only unless only is "".
-func scopeOf(t *topology.Topology, operation string, named, wipe []string, only string) (scope, error) {
+// scopeOf is what t gives an operation on the nodes named, before any --wipe. It refuses a missing topology and a node t lacks.
+func scopeOf(t *topology.Topology, operation string, named []string) (scope, error) {
 	if t == nil {
 		return scope{}, fmt.Errorf("%s needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses", operation)
 	}
@@ -372,25 +423,53 @@ func scopeOf(t *topology.Topology, operation string, named, wipe []string, only 
 		}
 	}
 
-	for _, value := range wipe {
-		node, drive, ok := strings.Cut(value, ":")
-		pooled := slices.ContainsFunc(settings.Pools, func(p PoolSettings) bool { return slices.Contains(p.Drives, drive) })
+	return s, nil
+}
 
-		switch {
-		case !ok:
-			return scope{}, fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
-		case !slices.Contains(s.nodes, node):
-			return scope{}, fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, t.Name)
-		case only != "" && node != only:
-			return scope{}, fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
-		case !pooled:
-			return scope{}, fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s is on", value, drive, t.Name)
-		}
+// addWipe adds the drive that value of --wipe names. It refuses a value that isn't <node>:<drive> of a node of the scope and a drive of a pool there, and one of another node than only unless only is "".
+func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only string) error {
+	node, drive, ok := strings.Cut(value, ":")
 
-		s.wipe[node] = append(s.wipe[node], drive)
+	switch {
+	case !ok:
+		return fmt.Errorf("--wipe %s isn't <node>:<drive>", value)
+	case !slices.Contains(s.nodes, node):
+		return fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, c.Topology.Name)
+	case only != "" && node != only:
+		return fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
 	}
 
-	return s, nil
+	drives, err := s.pooledDrives(p, c, node)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(drives, drive) {
+		return fmt.Errorf("--wipe %s names drive %s, which no pool of topology %s has on %s", value, drive, c.Topology.Name, node)
+	}
+
+	s.wipe[node] = append(s.wipe[node], drive)
+
+	return nil
+}
+
+// pooledDrives are node's drives that a pool is on, one of the scope's or of another module's of p.
+func (s scope) pooledDrives(p *plan.Plan, c *model.Cluster, node string) ([]string, error) {
+	var drives []string
+	for _, pool := range s.settings.Pools {
+		drives = append(drives, pool.Drives...)
+	}
+
+	for _, h := range plan.Hooks[DriveOwner](p) {
+		own, err := h.OwnDrives(c, node)
+		if err != nil {
+			return nil, err
+		}
+
+		drives = append(drives, own...)
+	}
+
+	return drives, nil
 }
 
 // pools are the IncusOS pools node has for the scope's pools.
@@ -398,8 +477,8 @@ func (s scope) pools(c *model.Cluster, node string) []incusos.PoolSpec {
 	return s.settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
 }
 
-// reach connects to the own Incus of the first of addresses that answers, and is its address.
-func reach(ctx context.Context, a *plan.Action, addresses []string) (incus.InstanceServer, string, error) {
+// reach connects through t to the own Incus of the first of addresses that answers, and is its address.
+func reach(ctx context.Context, t *module.Target, addresses []string) (incus.InstanceServer, string, error) {
 	if len(addresses) == 0 {
 		return nil, "", errors.New("no member is online")
 	}
@@ -407,7 +486,7 @@ func reach(ctx context.Context, a *plan.Action, addresses []string) (incus.Insta
 	var errs []error
 
 	for _, address := range addresses {
-		srv, err := a.Target.Incus(ctx, "https://"+address)
+		srv, err := t.Incus(ctx, "https://"+address)
 		if err == nil {
 			return srv, address, nil
 		}

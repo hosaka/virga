@@ -23,7 +23,7 @@ var indexRoot = release.Root
 // observeOffers sets the offers of the module's part of c to what the images providers of its nodes offer. It fails only once ctx has ended, since an index that can't be read is an offer with the reason.
 func observeOffers(ctx context.Context, t *module.Target, c *model.Cluster) error {
 	s := From(c)
-	s.Offers = readOffers(ctx, t, s.Nodes)
+	s.Offers = readOffers(ctx, t, withSay(c, s.Nodes))
 
 	return ctx.Err()
 }

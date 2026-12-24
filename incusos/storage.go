@@ -1,6 +1,7 @@
 package incusos
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 // IncusVolume is the volume a pool gets for Incus.
 const IncusVolume = "incus"
 
+// incusUse is the use of a volume for Incus.
+const incusUse = "incus"
+
 // driveIDs is the directory of drives by the id hardware gives them.
 const driveIDs = "/dev/disk/by-id/"
 
@@ -28,11 +32,13 @@ const importPool = "Import it with its key, POST /1.0/system/storage/:import-poo
 // wipeTimeout bounds the request that wipes a drive, which IncusOS stops with the request.
 var wipeTimeout = 5 * time.Minute
 
-// PoolSpec is a local pool of one node: an IncusOS pool on drives, with a volume for Incus.
+// PoolSpec is a local pool of one node: an IncusOS pool on drives, with a volume for one application.
 type PoolSpec struct {
 	Name   string
 	Type   string // an IncusOS pool type, "zfs-raid0"
 	Drives []DriveSpec
+	Volume string // the volume's name, IncusVolume when ""
+	Use    string // the application the volume is for, as IncusOS names it, "incus" when ""
 }
 
 // DriveSpec is a drive by the topology's name and by its id on the node.
@@ -77,7 +83,7 @@ func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec)
 	}
 }
 
-// StorageSteps adds, for each pool: a wipe of each of its drives that wipe names, the pool and its volume for Incus.
+// StorageSteps adds, for each pool: a wipe of each of its drives that wipe names, the pool and its volume.
 func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec, wipe []string) {
 	for _, pool := range pools {
 		for _, d := range pool.Drives {
@@ -87,7 +93,7 @@ func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec,
 		}
 
 		p.Step(poolStep(c, node, pool))
-		p.Step(volumeStep(c, node, pool.Name))
+		p.Step(volumeStep(c, node, pool))
 	}
 }
 
@@ -176,27 +182,29 @@ func poolStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 	}
 }
 
-// volumeStep creates the volume for Incus in node's pool.
-func volumeStep(c *model.Cluster, node, pool string) plan.Step {
+// volumeStep creates the volume in node's pool.
+func volumeStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
+	name, use := cmp.Or(pool.Volume, IncusVolume), cmp.Or(pool.Use, incusUse)
+
 	return plan.Step{
-		Name: fmt.Sprintf("create volume %s/%s on %s", pool, IncusVolume, node),
-		Say:  fmt.Sprintf("create the volume %s for Incus in %s's pool %s, with POST /1.0/system/storage/:create-volume", IncusVolume, node, pool),
+		Name: fmt.Sprintf("create volume %s/%s on %s", pool.Name, name, node),
+		Say:  fmt.Sprintf("create the volume %s for the use %s in %s's pool %s, with POST /1.0/system/storage/:create-volume", name, use, node, pool.Name),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			client, err := clientOf(a, c, node)
 			if err != nil {
 				return err
 			}
 
-			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", volume{Pool: pool, Name: IncusVolume, Use: "incus"}, nil)
+			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", volume{Pool: pool.Name, Name: name, Use: use}, nil)
 		},
 		Done: func(c *model.Cluster) error {
-			p, err := poolOf(c, node, pool)
+			p, err := poolOf(c, node, pool.Name)
 			if err != nil {
 				return err
 			}
 
-			if !slices.Contains(p.Volumes, IncusVolume) {
-				return fmt.Errorf("%s's pool %s has no volume %s", node, pool, IncusVolume)
+			if !slices.Contains(p.Volumes, name) {
+				return fmt.Errorf("%s's pool %s has no volume %s", node, pool.Name, name)
 			}
 
 			return nil

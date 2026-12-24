@@ -310,7 +310,7 @@ func stopStep(p *plan.Plan, c *model.Cluster, priority int, group []Instance) pl
 				return nil
 			}
 
-			srv, _, err := reach(ctx, a, members)
+			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}

@@ -83,6 +83,9 @@ formatters:
         - standard
         - default
         - prefix(hosaka.cc/virga)
+    gofumpt:
+      # Without it gofumpt takes the package of a module without a dot in its name for one of the standard library's.
+      module-path: cluster-linstor/virga
     goimports:
       local-prefixes:
         - hosaka.cc/virga

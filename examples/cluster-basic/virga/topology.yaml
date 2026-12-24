@@ -1,5 +1,4 @@
 name: cluster-basic
-release: ""
 domain: virga.test
 timezone: UTC
 nodes:

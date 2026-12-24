@@ -5,6 +5,7 @@ package example
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
@@ -40,11 +41,40 @@ const (
 	listedName   = "listed-by-git.txt"
 )
 
+// shape is what the steps expect of one example.
+type shape struct {
+	layers  []string // the lowest first
+	test    string   // the name of its scenario
+	applied string   // in tofu's state as the last layer's manifest keeps it
+	module  string   // a file of the example's own module, "" for none
+	hashed  string   // what an edit of it changes in the last layer
+	model   string   // the file its cluster's model is recorded in, "" for none
+}
+
+// shapes are the examples by name.
+var shapes = map[string]shape{
+	"cluster-basic": {
+		layers:  []string{"empty", "installed", "clustered", "platform"},
+		test:    "TestPlacementMovesTheApp",
+		applied: writtenToken,
+	},
+	"cluster-linstor": {
+		layers:  []string{"empty", "installed", "clustered"},
+		test:    "TestAppRunsOnLINSTOR",
+		applied: "storage.linstor.controller_connection",
+		module:  "virga/controller/module.go",
+		hashed:  "package cluster-linstor/virga/controller changed",
+		model:   "linstor.json",
+	},
+}
+
 // packed is the start of whatever is gzip then base64, and the rest of it.
 var packed = regexp.MustCompile(`H4sI[A-Za-z0-9+/]+=*`)
 
 // exampleTest is what the steps of one example share, each working on what the ones before it left.
 type exampleTest struct {
+	shape
+
 	name     string // the example's, its topology's and its environment's
 	checkout string // the Virga that the copy's virga/ is built with
 	launcher string // the path of the built cmd/virga
@@ -83,7 +113,12 @@ func TestExample(t *testing.T) {
 	}
 
 	for _, name := range chosen(t, checkout) {
-		e := &exampleTest{name: name, checkout: checkout, state: state}
+		expected, ok := shapes[name]
+		if !ok {
+			t.Fatalf("shapes doesn't say what to expect of the example %s", name)
+		}
+
+		e := &exampleTest{shape: expected, name: name, checkout: checkout, state: state}
 
 		// A failed example leaves its machines running, so the next one isn't started beside them.
 		if !t.Run(name, e.run) {
@@ -148,6 +183,7 @@ func (e *exampleTest) run(t *testing.T) {
 		{"no checkout", e.noCheckout},
 		{"marker", e.marker},
 		{"scenario", e.scenario},
+		{"record", e.record},
 		{"nowhere", e.nowhere},
 		{"stale", e.stale},
 		{"delete", e.delete},
@@ -195,7 +231,7 @@ func (e *exampleTest) noCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	args := []string{"env", "create", "--layer", "platform", "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	args := []string{"env", "create", "--layer", e.last(), "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 	if s.Pool != "" {
 		args = append(args, "--pool", s.Pool)
 	}
@@ -234,8 +270,27 @@ func (e *exampleTest) marker(t *testing.T) {
 
 func (e *exampleTest) scenario(t *testing.T) {
 	code, stdout, _ := e.virga(t, "test")
-	if code != 0 || !strings.Contains(stdout, "--- PASS: ") {
-		t.Fatalf("virga test = %d, want 0 with a scenario passed", code)
+	if code != 0 || !strings.Contains(stdout, e.passed()) {
+		t.Fatalf("virga test = %d, want 0 with %q printed", code, e.passed())
+	}
+}
+
+// record writes the model of the example's cluster into $VIRGA_RECORD, or into the test's own directory when VIRGA_RECORD is unset.
+func (e *exampleTest) record(t *testing.T) {
+	if e.model == "" {
+		return
+	}
+
+	path := filepath.Join(cmp.Or(os.Getenv("VIRGA_RECORD"), t.TempDir()), e.model)
+
+	code, _, stderr := e.virga(t, "model", "record", "--env", e.name, path)
+	if code != 0 {
+		t.Fatalf("model record = %d, %q, want 0", code, stderr)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(data, []byte("PRIVATE KEY")) || bytes.Contains(data, []byte(writtenToken)) {
+		t.Fatalf("the recorded model %s holds a secret or can't be read: %v", path, err)
 	}
 }
 
@@ -250,16 +305,17 @@ func (e *exampleTest) nowhere(t *testing.T) {
 	}
 
 	run := strings.TrimSuffix(left[at].name, staged+listedName)
+	manifest := "user.virga.manifest." + e.last() + ".*"
 
 	for _, known := range []struct{ what, text, in string }{
 		{"the written token", writtenToken, run + staged + ignoredName},
 		{"the written token", writtenToken, "user.virga.kept.tofu"},
-		{"the written token", writtenToken, "user.virga.manifest.platform.*"},
-		{"the listed file's hash", e.listed.inKey, "user.virga.manifest.platform.*"},
-		{"the listed file's name", listedName, "user.virga.manifest.platform.*"},
+		{"tofu's state", e.applied, manifest},
+		{"the listed file's hash", e.listed.inKey, manifest},
+		{"the listed file's name", listedName, manifest},
 		{"tofu's record of its backend", `"backend"`, run + "/workspace/scratch/data/*"},
 		{"tofu's summary", "Apply complete!", run + "/log"},
-		{"the scenario's result", "--- PASS: ", "virga's output"},
+		{"the scenario's result", e.passed(), "virga's output"},
 	} {
 		if !slices.ContainsFunc(left, func(p place) bool { return p.named(known.in) && p.has(known.text) }) {
 			t.Errorf("the search doesn't find %s in %s, so what it doesn't find proves nothing", known.what, known.in)
@@ -281,28 +337,41 @@ func (e *exampleTest) nowhere(t *testing.T) {
 	t.Logf("searched %d files, keys and outputs", len(left))
 }
 
-// stale edits a file of the root, which platform is built from, then a scenario, which nothing is.
+// stale edits a file of the root and one of the example's own module, which the last layer is built from, then a scenario, which nothing is.
 func (e *exampleTest) stale(t *testing.T) {
-	for _, s := range e.layers(t) {
-		if !s.Current {
-			t.Fatalf("%s is stale before any edit: %v", s.Layer, s.Changed)
-		}
-	}
+	e.changed(t)
 
 	appendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
 
-	edited := e.layers(t)
-	for _, s := range edited {
-		if s.Current != (s.Layer != "platform") || s.Layer == "platform" && !slices.Equal(s.Changed, []string{"file main.tf changed"}) {
-			t.Fatalf("after an edit of main.tf the layers are %+v, want platform alone stale, with file main.tf changed", edited)
-		}
+	want := []string{"file main.tf changed"}
+	e.changed(t, want...)
+
+	if e.module != "" {
+		appendLine(t, filepath.Join(e.repo, e.module), "// an edit")
+
+		want = append(want, e.hashed)
+		e.changed(t, want...)
 	}
 
 	appendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
+	e.changed(t, want...)
+}
 
-	after := e.layers(t)
-	if !slices.EqualFunc(after, edited, sameState) {
-		t.Fatalf("after an edit of a scenario the layers are %+v, want them as they were, %+v", after, edited)
+// changed holds the environment to its last layer being stale for the reasons in want, or current without any, and every layer below being current.
+func (e *exampleTest) changed(t *testing.T, want ...string) {
+	t.Helper()
+
+	states := e.states(t)
+
+	for _, s := range states {
+		var reasons []string
+		if s.Layer == e.last() {
+			reasons = want
+		}
+
+		if s.Current != (len(reasons) == 0) || !slices.Equal(slices.Sorted(slices.Values(s.Changed)), slices.Sorted(slices.Values(reasons))) {
+			t.Fatalf("the layers are %+v, want %s changed by %q and every other current", states, e.last(), want)
+		}
 	}
 }
 
@@ -363,8 +432,14 @@ func (e *exampleTest) project(t *testing.T) (map[string]string, bool) {
 	return nil, false
 }
 
-// layers are the environment's layers as the launcher lists them.
-func (e *exampleTest) layers(t *testing.T) []runtime.LayerState {
+// passed is what go test prints of the example's scenario when it passes.
+func (e *exampleTest) passed() string { return "--- PASS: " + e.test + " (" }
+
+// last is the example's last layer.
+func (e *exampleTest) last() string { return e.layers[len(e.layers)-1] }
+
+// states are the environment's layers as the launcher lists them, which have to be the example's.
+func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
 	t.Helper()
 
 	code, stdout, stderr := e.virga(t, "env", "snapshot", "list", e.name, "--format", "json")
@@ -379,8 +454,8 @@ func (e *exampleTest) layers(t *testing.T) []runtime.LayerState {
 		t.Fatalf("env snapshot list --format json: %v", err)
 	}
 
-	if len(states) != 4 || states[3].Layer != "platform" {
-		t.Fatalf("the layers are %+v, want four with platform last", states)
+	if !slices.EqualFunc(states, e.layers, func(s runtime.LayerState, name string) bool { return s.Layer == name }) {
+		t.Fatalf("the layers are %+v, want %q", states, e.layers)
 	}
 
 	return states
@@ -474,10 +549,6 @@ func unpacked(content []byte) []byte {
 	}
 
 	return out
-}
-
-func sameState(a, b runtime.LayerState) bool {
-	return a.Layer == b.Layer && a.Key == b.Key && a.Current == b.Current && slices.Equal(a.Changed, b.Changed)
 }
 
 // command runs a command in dir, "" for the test's own directory, and is what it prints on stdout.

@@ -184,7 +184,9 @@ func (a *app) localCommand(l op.Local) *cobra.Command {
 				}
 			}
 
-			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Out: a.stdout}, given)
+			seeds := func(node string) module.Seeds { return module.SeedsOf(a.modules, a.given, node) }
+
+			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Seeds: seeds, ClientCertificate: a.clientCertificate, Out: a.stdout}, given)
 		}),
 	}
 
@@ -327,8 +329,8 @@ func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 
 	var taking []string
 
-	for _, m := range a.modules {
-		if m.Name() != owner.Name() && d.TakesPart(m) {
+	for _, m := range op.TakingPart(a.modules, d) {
+		if m.Name() != owner.Name() {
 			taking = append(taking, m.Name())
 		}
 	}

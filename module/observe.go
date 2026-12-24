@@ -3,12 +3,16 @@ package module
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/lxc/incus/v7/shared/api"
 	incustls "github.com/lxc/incus/v7/shared/tls"
@@ -27,6 +31,8 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 	if err != nil {
 		return nil, err
 	}
+
+	t.holdOutsiders(ctx, c)
 
 	var kept map[string]json.RawMessage
 
@@ -177,6 +183,17 @@ func answered(err error) bool {
 	return !ok
 }
 
+// WhyUnread is why a read within RequestTimeout failed, on one line, naming the read and that limit when ctx's deadline passed.
+func WhyUnread(ctx context.Context, read string, err error) string {
+	text := strings.ReplaceAll(err.Error(), "\n", ", ")
+
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Sprintf("%s took over %s: %s", read, RequestTimeout, text)
+	}
+
+	return text
+}
+
 // Unresolved is the name whose failed lookup err is from. ok is false for any other error.
 func Unresolved(err error) (name string, ok bool) {
 	lookup, ok := errors.AsType[*net.DNSError](err)
@@ -259,6 +276,104 @@ func (t *Target) setCluster(c *model.Cluster, candidate string, server *api.Serv
 			c.Nodes[m.ServerName] = model.Node{Address: address}
 		}
 	}
+}
+
+// holdOutsiders holds each node of c that is no member of its formed real cluster to a certificate of its own: its pin, or without Pins the one it presents now. A node without either is held to the cluster's.
+func (t *Target) holdOutsiders(ctx context.Context, c *model.Cluster) {
+	if t.Insecure || c.Server == nil {
+		return
+	}
+
+	names := outsiders(c)
+
+	certificates := t.Pins
+	if certificates == nil {
+		certificates = t.readPresented(ctx, c, names)
+	}
+
+	for _, name := range names {
+		node := c.Nodes[name]
+		node.OwnCertificate = certificates[name]
+		c.Nodes[name] = node
+	}
+}
+
+// outsiders are the nodes of c that aren't members, by name. One at a member's address isn't among them, whatever its name.
+func outsiders(c *model.Cluster) []string {
+	members := map[string]bool{}
+	for _, m := range c.Members {
+		members[m.Address] = true
+	}
+
+	var names []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Nodes)) {
+		_, member := c.Members[name]
+		if !member && !members[c.Nodes[name].Address] {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+// readPresented is the certificate each of the nodes names of c presents, all asked at once. One that presents none is left out.
+func (t *Target) readPresented(ctx context.Context, c *model.Cluster, names []string) map[string]string {
+	var (
+		mu        sync.Mutex
+		wg        sync.WaitGroup
+		presented = map[string]string{}
+	)
+
+	for _, name := range names {
+		wg.Go(func() {
+			certificate, err := t.presentedAt(ctx, c.Nodes[name].Address)
+			if err != nil {
+				return // the modules' own reads say why it doesn't answer
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			presented[name] = certificate
+		})
+	}
+
+	wg.Wait()
+
+	return presented
+}
+
+// presentedAt is the PEM certificate the server at address presents, read without verifying it.
+func (t *Target) presentedAt(ctx context.Context, address string) (string, error) {
+	unverified := *t
+	unverified.ServerCertificate, unverified.Insecure = "", true
+
+	client, err := unverified.HTTPClient()
+	if err != nil {
+		return "", err
+	}
+
+	// The certificate is this address's, not that of a server it redirects to.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/1.0", nil)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+
+	defer resp.Body.Close()
+
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		return "", errors.New("it presents no certificate")
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resp.TLS.PeerCertificates[0].Raw})), nil
 }
 
 // hostPort is the host and port of a URL, "" when it doesn't parse.

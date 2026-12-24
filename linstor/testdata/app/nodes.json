@@ -1,0 +1,164 @@
+[
+  {
+    "name": "node-1",
+    "type": "SATELLITE",
+    "props": {
+      "CurStltConnName": "default",
+      "NodeUname": "node-1.virga.test"
+    },
+    "net_interfaces": [
+      {
+        "name": "default",
+        "address": "10.171.0.11",
+        "satellite_port": 3366,
+        "satellite_encryption_type": "PLAIN",
+        "is_active": true,
+        "uuid": "5f46648b-3f88-44e1-8cff-521e2cbef818"
+      }
+    ],
+    "connection_status": "ONLINE",
+    "uuid": "8f5e80c1-8603-4edd-946e-0a6b1028acba",
+    "storage_providers": [
+      "DISKLESS",
+      "LVM",
+      "LVM_THIN",
+      "ZFS",
+      "ZFS_THIN",
+      "FILE",
+      "FILE_THIN",
+      "REMOTE_SPDK",
+      "EBS_INIT",
+      "EBS_TARGET"
+    ],
+    "resource_layers": [
+      "DRBD",
+      "LUKS",
+      "NVME",
+      "WRITECACHE",
+      "CACHE",
+      "BCACHE",
+      "STORAGE"
+    ],
+    "unsupported_providers": {
+      "SPDK": [
+        "IO exception occurred when running 'rpc.py spdk_get_version': Cannot run program \"rpc.py\": Exec failed, error: 2 (No such file or directory) "
+      ],
+      "STORAGE_SPACES": [
+        "This tool does not exist on the Linux platform."
+      ],
+      "STORAGE_SPACES_THIN": [
+        "This tool does not exist on the Linux platform."
+      ]
+    },
+    "platform": "LINUX",
+    "os_variant": "IncusOS 202612151427"
+  },
+  {
+    "name": "node-2",
+    "type": "SATELLITE",
+    "props": {
+      "CurStltConnName": "default",
+      "NodeUname": "node-2.virga.test"
+    },
+    "net_interfaces": [
+      {
+        "name": "default",
+        "address": "10.171.0.12",
+        "satellite_port": 3366,
+        "satellite_encryption_type": "PLAIN",
+        "is_active": true,
+        "uuid": "d377dfd4-851c-4ec4-b99c-ceb972bf0559"
+      }
+    ],
+    "connection_status": "ONLINE",
+    "uuid": "70386d20-384d-4722-826c-e9a2173df5fd",
+    "storage_providers": [
+      "DISKLESS",
+      "LVM",
+      "LVM_THIN",
+      "ZFS",
+      "ZFS_THIN",
+      "FILE",
+      "FILE_THIN",
+      "REMOTE_SPDK",
+      "EBS_INIT",
+      "EBS_TARGET"
+    ],
+    "resource_layers": [
+      "DRBD",
+      "LUKS",
+      "NVME",
+      "WRITECACHE",
+      "CACHE",
+      "BCACHE",
+      "STORAGE"
+    ],
+    "unsupported_providers": {
+      "SPDK": [
+        "IO exception occurred when running 'rpc.py spdk_get_version': Cannot run program \"rpc.py\": Exec failed, error: 2 (No such file or directory) "
+      ],
+      "STORAGE_SPACES": [
+        "This tool does not exist on the Linux platform."
+      ],
+      "STORAGE_SPACES_THIN": [
+        "This tool does not exist on the Linux platform."
+      ]
+    },
+    "platform": "LINUX",
+    "os_variant": "IncusOS 202612151427"
+  },
+  {
+    "name": "node-3",
+    "type": "SATELLITE",
+    "props": {
+      "CurStltConnName": "default",
+      "NodeUname": "node-3.virga.test"
+    },
+    "net_interfaces": [
+      {
+        "name": "default",
+        "address": "10.171.0.13",
+        "satellite_port": 3366,
+        "satellite_encryption_type": "PLAIN",
+        "is_active": true,
+        "uuid": "255c2ecd-7281-4194-8530-0e48a3af9954"
+      }
+    ],
+    "connection_status": "ONLINE",
+    "uuid": "7408267f-81f5-4e19-8a54-388fcb66f15a",
+    "storage_providers": [
+      "DISKLESS",
+      "LVM",
+      "LVM_THIN",
+      "ZFS",
+      "ZFS_THIN",
+      "FILE",
+      "FILE_THIN",
+      "REMOTE_SPDK",
+      "EBS_INIT",
+      "EBS_TARGET"
+    ],
+    "resource_layers": [
+      "DRBD",
+      "LUKS",
+      "NVME",
+      "WRITECACHE",
+      "CACHE",
+      "BCACHE",
+      "STORAGE"
+    ],
+    "unsupported_providers": {
+      "SPDK": [
+        "IO exception occurred when running 'rpc.py spdk_get_version': Cannot run program \"rpc.py\": Exec failed, error: 2 (No such file or directory) "
+      ],
+      "STORAGE_SPACES": [
+        "This tool does not exist on the Linux platform."
+      ],
+      "STORAGE_SPACES_THIN": [
+        "This tool does not exist on the Linux platform."
+      ]
+    },
+    "platform": "LINUX",
+    "os_variant": "IncusOS 202612151427"
+  }
+]

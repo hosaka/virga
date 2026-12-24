@@ -1,0 +1,24 @@
+name: cluster-linstor
+domain: virga.test
+timezone: UTC
+
+nodes:
+  - name: node-1
+    drives: [{name: data}, {name: linstor}]
+  - name: node-2
+    drives: [{name: data}, {name: linstor}]
+  - name: node-3
+    drives: [{name: data}, {name: linstor}]
+
+virtual:
+  drives: {data: 4GiB, linstor: 4GiB}
+
+modules:
+  cluster:
+    pools:
+      - name: data
+        driver: zfs
+        drives: [data]
+  linstor:
+    pool: remote
+    drives: [linstor]

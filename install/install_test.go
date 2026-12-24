@@ -3,10 +3,19 @@ package install
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
+	"go.yaml.in/yaml/v4"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
 )
 
 // fakeMachine stands in for a machine during steps 3 and 4.
@@ -178,6 +187,29 @@ func TestReadyNamesNoNode(t *testing.T) {
 	err := waitReady(context.Background(), m, a)
 	if err == nil || strings.Contains(err.Error(), "node-1") || !strings.Contains(err.Error(), "incus-osd is starting") {
 		t.Fatalf("waitReady = %v, want a timeout with the journal that doesn't name node-1", err)
+	}
+}
+
+// linstor is a module that seeds incus-linstor on every node.
+type linstor struct{ module.Module }
+
+func (linstor) Seeds(*topology.Topology, string) module.Seeds {
+	return module.Seeds{Applications: []string{"incus-linstor"}}
+}
+
+func TestSeedsTakeTheModulesApplications(t *testing.T) {
+	e := &env.Env{Name: "lab", Topology: topology.Reference(), Subnet: netip.MustParsePrefix("10.0.0.0/24")}
+
+	files, err := seeds(e, "node-1", "http://10.0.0.1/os", []module.Module{linstor{}})
+	if err != nil {
+		t.Fatalf("seeds: %v", err)
+	}
+
+	var got osseed.Applications
+
+	err = yaml.Unmarshal(files["applications.yaml"], &got)
+	if err != nil || !slices.Equal(got.Applications, []osseed.Application{{Name: "incus"}, {Name: "incus-linstor"}}) {
+		t.Fatalf("applications.yaml lists %v, %v, want incus and then incus-linstor", got.Applications, err)
 	}
 }
 

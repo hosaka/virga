@@ -10,8 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/lxc/incus/v7/shared/cliconfig"
-
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/seed"
@@ -29,20 +28,26 @@ var media = op.Local{
 in its seed partition, for a USB stick. Whoever boots the stick installs IncusOS on
 the disk the node's hardware.install picks.
 
-The seeds come from the node's hardware in the topology. Unless hardware.network sets
-them, its hostname is the node's name and its domain and timezone are the topology's.
-The node trusts the Incus client's own certificate, client.crt, and not one that a
-remote has for itself. The release's index has to be signed by upstream.
+The seeds come from the node's hardware in the topology, and the modules add the
+applications they need. Unless hardware.network sets them, its hostname is the node's
+name and its domain and timezone are the topology's. The release's index has to be
+signed by upstream.
+
+The node trusts the Incus client's own certificate, client.crt. A remote may have a
+certificate of its own, and Virga then reaches its cluster with that one, so name the
+remote with --remote for the node to trust it.
 
 Only you can read the image, since the seeds may hold a key or a password. An output
 that exists is refused, and a failure leaves none.`,
 	Examples: []string{
 		"virga incusos media node-1",
+		"virga incusos media node-1 --remote home",
 		"virga incusos media node-1 --release 202612151427 --output /tmp/node-1.img",
 		"virga incusos media node-1 --architecture aarch64",
 	},
 	Args: []op.Arg{
 		{Name: "node", Help: "the topology's node to build the image for", Positional: true},
+		{Name: "remote", Help: "the cluster's Incus remote, for the node to trust its client certificate, client.crt without it"},
 		{Name: "release", Help: "the IncusOS release to install, the newest on stable without it"},
 		{Name: "architecture", Help: "the node's architecture, x86_64 or aarch64, this machine's without it"},
 		{Name: "output", Help: "the image's path, <node>-<release>.img in the working directory without it"},
@@ -56,17 +61,17 @@ func (Module) Locals() []op.Local {
 }
 
 func runMedia(ctx context.Context, in op.LocalInput, values map[string][]string) error {
-	certificate, err := clientCertificate()
-	if err != nil {
-		return err
-	}
-
 	value := func(name string) string {
 		if len(values[name]) == 0 {
 			return ""
 		}
 
 		return values[name][0]
+	}
+
+	certificate, err := in.ClientCertificate(value("remote"))
+	if err != nil {
+		return err
 	}
 
 	o := MediaOptions{
@@ -76,6 +81,7 @@ func runMedia(ctx context.Context, in op.LocalInput, values map[string][]string)
 		Architecture:      value("architecture"),
 		Output:            value("output"),
 		Store:             in.Store,
+		Seeds:             in.Seeds(value("node")),
 		ClientCertificate: certificate,
 	}
 
@@ -89,22 +95,6 @@ func runMedia(ctx context.Context, in op.LocalInput, values map[string][]string)
 	return nil
 }
 
-// clientCertificate is the Incus client's own certificate, PEM, empty unless the client has the certificate and its key.
-func clientCertificate() (string, error) {
-	conf, err := cliconfig.LoadConfig("")
-	if err != nil {
-		return "", err
-	}
-
-	if !conf.HasClientCertificate() {
-		return "", nil
-	}
-
-	data, err := os.ReadFile(conf.ConfigPath("client.crt"))
-
-	return string(data), err
-}
-
 // MediaOptions are what an install image is built from.
 type MediaOptions struct {
 	Topology          *topology.Topology
@@ -113,7 +103,8 @@ type MediaOptions struct {
 	Architecture      string // "" is the workstation's
 	Output            string // "" is <node>-<release>.img in the working directory
 	Store             *release.Store
-	ClientCertificate string // PEM
+	Seeds             module.Seeds // the modules' part in the node's seeds
+	ClientCertificate string       // PEM
 }
 
 // Media writes the node's install image and returns its path.
@@ -136,7 +127,7 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 		}
 	}
 
-	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate)
+	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate, o.Seeds)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", op.ErrRefused, err)
 	}

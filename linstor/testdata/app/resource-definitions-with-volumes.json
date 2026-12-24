@@ -1,0 +1,126 @@
+[
+  {
+    "name": "incus-volume-12f0cc1e084842178c0d78c4c6713782",
+    "props": {
+      "Aux/Incus/content-type": "filesystem",
+      "Aux/Incus/name": "incus-volume-app",
+      "Aux/Incus/snapshot-name/s1": "incus-volume-1357c207557e40c2985eca2ec1071c14",
+      "Aux/Incus/type": "containers",
+      "DrbdOptions/ExactSize": "true",
+      "DrbdOptions/Net/allow-two-primaries": "yes",
+      "DrbdOptions/Resource/quorum": "majority",
+      "DrbdOptions/auto-verify-alg": "sha512",
+      "cloned-from": "incus-volume-876f3ed9e6a749c9b07e36d507d357fd"
+    },
+    "layer_data": [
+      {
+        "type": "DRBD",
+        "data": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        }
+      },
+      {
+        "type": "STORAGE"
+      }
+    ],
+    "uuid": "26449516-bdff-44b9-a064-fe1da2805c70",
+    "resource_group_name": "remote",
+    "volume_definitions": [
+      {
+        "volume_number": 0,
+        "size_kib": 10485760,
+        "props": {
+          "DrbdOptions/Disk/block-size": "4096",
+          "DrbdOptions/Disk/discard-granularity": "16384",
+          "DrbdOptions/Disk/discard-zeroes-if-aligned": "yes",
+          "Linstor/Drbd/InitialUptoDateOn": "NODE-1",
+          "Linstor/Drbd/freeze-block-size": "True",
+          "StorDriver/internal/AllocationGranularity": "16"
+        },
+        "flags": [
+          "DRBD_INITIALIZED"
+        ],
+        "layer_data": [
+          {
+            "type": "DRBD",
+            "data": {
+              "volume_number": 0,
+              "minor_number": 1001
+            }
+          },
+          {
+            "type": "STORAGE"
+          }
+        ],
+        "uuid": "7c6de7a5-de64-473e-ad32-b08c21d243f4"
+      }
+    ]
+  },
+  {
+    "name": "incus-volume-876f3ed9e6a749c9b07e36d507d357fd",
+    "props": {
+      "Aux/Incus/content-type": "filesystem",
+      "Aux/Incus/name": "incus-volume-6f136659e6498a62c5dac0c21d1075aef4129ce45d78faa2c9a8c0ccd59e527b",
+      "Aux/Incus/type": "images",
+      "DrbdOptions/ExactSize": "true",
+      "DrbdOptions/Net/allow-two-primaries": "yes",
+      "DrbdOptions/Resource/quorum": "majority",
+      "DrbdOptions/auto-verify-alg": "sha512"
+    },
+    "layer_data": [
+      {
+        "type": "DRBD",
+        "data": {
+          "peer_slots": 7,
+          "al_stripes": 1,
+          "al_stripe_size_kib": 32,
+          "port": -1,
+          "transport_type": "IP",
+          "secret": "<redacted>",
+          "down": false
+        }
+      },
+      {
+        "type": "STORAGE"
+      }
+    ],
+    "uuid": "a8bfd770-7720-45da-9fc5-011a6399fe49",
+    "resource_group_name": "remote",
+    "volume_definitions": [
+      {
+        "volume_number": 0,
+        "size_kib": 10485760,
+        "props": {
+          "DrbdOptions/Disk/block-size": "4096",
+          "DrbdOptions/Disk/discard-granularity": "16384",
+          "DrbdOptions/Disk/discard-zeroes-if-aligned": "yes",
+          "Linstor/Drbd/InitialUptoDateOn": "NODE-1",
+          "Linstor/Drbd/freeze-block-size": "True",
+          "StorDriver/internal/AllocationGranularity": "16"
+        },
+        "flags": [
+          "DRBD_INITIALIZED"
+        ],
+        "layer_data": [
+          {
+            "type": "DRBD",
+            "data": {
+              "volume_number": 0,
+              "minor_number": 1000
+            }
+          },
+          {
+            "type": "STORAGE"
+          }
+        ],
+        "uuid": "45a3f5c6-5c0c-4ff6-b918-59624f3d1310"
+      }
+    ]
+  }
+]

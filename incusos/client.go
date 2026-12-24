@@ -19,6 +19,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 )
@@ -101,6 +102,11 @@ func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	}
 
 	return &Client{endpoint: e, http: client}, nil
+}
+
+// NodeClient is a client for node's IncusOS API by every route c and t's earlier model give it. t is the target for node's own address, from Target.To or Action.To.
+func NodeClient(t *module.Target, c *model.Cluster, node string) (*Client, error) {
+	return NewClient(t, endpoint(t, c, node))
 }
 
 // Within is a copy of the client that gives each request d, and starts at the route that answered last.

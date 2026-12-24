@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	incustls "github.com/lxc/incus/v7/shared/tls"
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/model"
@@ -23,6 +24,10 @@ status observes the cluster once, with GET requests alone, and prints a row per 
 its address, its member status and roles, then each module's columns. table and
 compact then print a line per check, ok or fail with the reason. csv prints the rows
 alone, json and yaml the whole model and every check's result.
+
+A node of a real cluster's topology that isn't a member presents a certificate of its
+own, which nothing has verified. A last column gives its SHA-256, and the checks that
+judge every node fail on it.
 
 Exit codes:
   0  the cluster was observed, whatever its checks say
@@ -125,7 +130,7 @@ var coreColumns = []module.Column{
 	{Header: "ROLES", Value: roles},
 }
 
-// nodeTable is the header and a row per node by name: the core's columns, then each module's in module order.
+// nodeTable is the header and a row per node by name: the core's columns, then each module's in module order, then a node's own certificate when one was read on it.
 func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string) {
 	columns := slices.Clone(coreColumns)
 
@@ -134,6 +139,10 @@ func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string)
 		if ok {
 			columns = append(columns, s.StatusColumns()...)
 		}
+	}
+
+	if slices.ContainsFunc(slices.Collect(maps.Values(c.Nodes)), func(n model.Node) bool { return n.OwnCertificate != "" }) {
+		columns = append(columns, module.Column{Header: "OWN CERTIFICATE", Value: ownCertificate})
 	}
 
 	header := make([]string, 0, len(columns))
@@ -153,6 +162,21 @@ func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string)
 	}
 
 	return header, rows
+}
+
+// ownCertificate is the SHA-256 of the certificate node was read on in place of the cluster's, "-" for a node held to the cluster's.
+func ownCertificate(c *model.Cluster, node string) string {
+	own := c.Nodes[node].OwnCertificate
+	if own == "" {
+		return "-"
+	}
+
+	fingerprint, err := incustls.CertFingerprintStr(own)
+	if err != nil {
+		fingerprint = err.Error()
+	}
+
+	return fingerprint + " unverified"
 }
 
 // memberStatus is "-" for a node that isn't a member.

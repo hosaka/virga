@@ -2,6 +2,7 @@
 package plan
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -296,4 +297,9 @@ type Action struct {
 	Workspace func(ctx context.Context) (*seam.Workspace, error)                // stages the repository anew for the run's environment, for the step to Close
 	Kept      func(ctx context.Context, module string) (json.RawMessage, error) // what the module keeps now, nil when nothing
 	Log       func(lines ...string)                                             // lines for the run's log alone
+}
+
+// To is the target for a step's requests to node's own address, held to the certificate the newest model has it held to: the target's Earlier, or before any the plan's model c.
+func (a *Action) To(c *model.Cluster, node string) *module.Target {
+	return a.Target.To(cmp.Or(a.Target.Earlier, c), node)
 }

@@ -17,9 +17,13 @@ const (
 	dnsClassIN = 1
 )
 
-// Names makes every host name resolve to 127.0.0.1 for the test, until forget is called, after which none resolves.
-func Names(t testing.TB) (forget func()) {
+// Names makes every host name resolve to addresses, IPv4 ones and 127.0.0.1 without any, for the test, until forget is called, after which none resolves.
+func Names(t testing.TB, addresses ...string) (forget func()) {
 	t.Helper()
+
+	if len(addresses) == 0 {
+		addresses = []string{"127.0.0.1"}
+	}
 
 	var forgotten atomic.Bool
 
@@ -30,7 +34,7 @@ func Names(t testing.TB) (forget func()) {
 		}
 
 		client, server := net.Pipe()
-		go answerLookup(server)
+		go answerLookup(server, addresses)
 
 		return client, nil
 	}}
@@ -40,8 +44,8 @@ func Names(t testing.TB) (forget func()) {
 	return func() { forgotten.Store(true) }
 }
 
-// answerLookup answers the one question conn carries, each message after its length as over TCP: 127.0.0.1 for an A record, and no record of any other type.
-func answerLookup(conn net.Conn) {
+// answerLookup answers the one question conn carries, each message after its length as over TCP: a record for each of addresses to an A question, and none to any other.
+func answerLookup(conn net.Conn, addresses []string) {
 	defer func() { _ = conn.Close() }()
 
 	var length uint16
@@ -71,9 +75,12 @@ func answerLookup(conn net.Conn) {
 	answer = append(answer, question...)
 
 	if isA {
-		answer[7] = 1                                                                          // one record
-		answer = append(answer, 0xc0, dnsHeader, 0, dnsTypeA, 0, dnsClassIN, 0, 0, 0, 0, 0, 4) // of the question's name, for no time at all
-		answer = append(answer, 127, 0, 0, 1)
+		answer[7] = byte(len(addresses))
+
+		for _, address := range addresses {
+			answer = append(answer, 0xc0, dnsHeader, 0, dnsTypeA, 0, dnsClassIN, 0, 0, 0, 0, 0, 4) // of the question's name, for no time at all
+			answer = append(answer, net.ParseIP(address).To4()...)
+		}
 	}
 
 	_, _ = conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...))

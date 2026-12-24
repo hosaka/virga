@@ -11,6 +11,7 @@ import (
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
 )
 
 // testModule is a module whose observer is a function of the model and what it kept, and whose part decodes to its name and the data.
@@ -42,6 +43,20 @@ func (m testModule) Checks() []model.NamedCheck {
 
 func mod(name string, reads ...string) module.Module {
 	return testModule{name: name, reads: reads}
+}
+
+// seeder is a module that seeds applications on node-1.
+type seeder struct {
+	testModule
+	applications []string
+}
+
+func (s seeder) Seeds(_ *topology.Topology, node string) module.Seeds {
+	if node != "node-1" {
+		return module.Seeds{}
+	}
+
+	return module.Seeds{Applications: s.applications}
 }
 
 func names(modules []module.Module) []string {
@@ -107,6 +122,21 @@ func TestCodec(t *testing.T) {
 		part, err := codec[name]([]byte("1"))
 		if err != nil || fmt.Sprint(part) != name+":1" {
 			t.Fatalf("codec[%s](1) = %v, %v, want %s:1", name, part, err, name)
+		}
+	}
+}
+
+func TestSeedsOf(t *testing.T) {
+	modules := []module.Module{
+		seeder{testModule{name: "a"}, []string{"incus-linstor"}},
+		mod("b"),
+		seeder{testModule{name: "c"}, []string{"incus-linstor", "incus-ceph"}},
+	}
+
+	for node, want := range map[string][]string{"node-1": {"incus-linstor", "incus-ceph"}, "node-2": nil} {
+		got := module.SeedsOf(modules, topology.Reference(), node).Applications
+		if !slices.Equal(got, want) {
+			t.Fatalf("SeedsOf(%s) has the applications %v, want %v", node, got, want)
 		}
 	}
 }

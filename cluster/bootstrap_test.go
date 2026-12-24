@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -302,6 +303,28 @@ func TestBootstrapFounder(t *testing.T) {
 	p = bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-9"})
 	requireFails(t, gateOf(t, p, "topology")(c), "node-9")
 	requireOnlyTopology(t, p)
+
+	for _, named := range []string{"", "node-2"} {
+		var told string
+
+		p := plan.New([]module.Module{founderHook{told: &told}})
+		cluster.Bootstrap.With(cluster.BootstrapArgs{Founder: named}).Plan(p, nodes(3))
+
+		want := cmp.Or(named, "node-1")
+		if told != want {
+			t.Fatalf("with --founder %q the hooks get the founder %q, want %s", named, told, want)
+		}
+	}
+}
+
+// founderHook takes the founder a bootstrap hands its hooks.
+type founderHook struct {
+	incusos.Module
+	told *string
+}
+
+func (h founderHook) ClusterFormed(_ *plan.Plan, _ *model.Cluster, a cluster.BootstrapArgs) {
+	*h.told = a.Founder
 }
 
 func TestBootstrapGates(t *testing.T) {
@@ -474,6 +497,30 @@ func TestCreatePool(t *testing.T) {
 		if !reflect.DeepEqual(bodies, tc.bodies) {
 			t.Fatalf("with the pool %+v the POSTs carry %+v, want %+v", tc.pool, bodies, tc.bodies)
 		}
+	}
+}
+
+func TestCreatePoolAgainAfterAFailure(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+	node.Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor", Status: api.StoragePoolStatusErrored})
+
+	post := api.StoragePoolsPost{Name: "remote", Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"linstor.resource_group.place_count": "2"}}}
+
+	err := cluster.CreatePool(t.Context(), envTarget(t, []*fake.Node{node}), at(nodes(3), "node-1", node), "node-1", post, nil)
+	if err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+
+	requireNames(t, "POSTs", posts(node), []string{"POST /1.0/storage-pools"})
+
+	var body api.StoragePoolsPost
+
+	decodeOne(t, node.Bodies("/1.0/storage-pools"), &body)
+
+	if body.Name != "remote" || body.Driver != "linstor" || len(body.Config) != 0 {
+		t.Fatalf("the POST carries %+v, want the pool remote without the config Incus has already", body)
 	}
 }
 

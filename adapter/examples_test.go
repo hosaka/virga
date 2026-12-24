@@ -27,7 +27,7 @@ func TestExamplesKeepWhatInitWrites(t *testing.T) {
 	}
 }
 
-// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line and the running toolchain's go line, every line of init's main.go but those an example changes, and for cluster-basic init's topology.yaml.
+// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line, the running toolchain's go line, requirements that Virga's own go.mod has at the same version, and which of them are direct, every line of init's main.go but those an example changes, cluster-basic's copy of the files all examples share, and for cluster-basic init's topology.yaml.
 func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	t.Helper()
 
@@ -42,7 +42,11 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 
 	written := filepath.Join(in, "virga")
 
-	want, got := linesBut(t, filepath.Join(written, "go.mod"), "go ", "replace "), linesBut(t, filepath.Join(dir, "go.mod"), "go ", "replace ")
+	want, got := requirements(t, filepath.Join(written, "go.mod")), requirements(t, filepath.Join(dir, "go.mod"))
+	virgas := requirements(t, filepath.Join(source, "go.mod"))
+
+	got = slices.DeleteFunc(got, func(line string) bool { return !slices.Contains(want, line) && slices.Contains(virgas, line) })
+
 	if !slices.Equal(got, want) {
 		t.Errorf("go.mod has the lines\n%s\nwant init's\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -54,6 +58,13 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 		}
 	}
 
+	// An example is a complete repository, so each has its own copy of these.
+	for _, file := range []string{"versions.tf", ".gitignore", ".terraform.lock.hcl"} {
+		if !slices.Equal(linesBut(t, filepath.Join(dir, "..", file)), linesBut(t, filepath.Join(source, "examples", "cluster-basic", file))) {
+			t.Errorf("%s isn't cluster-basic's", file)
+		}
+	}
+
 	if name != "cluster-basic" {
 		return
 	}
@@ -61,6 +72,24 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	if !slices.Equal(linesBut(t, filepath.Join(dir, "topology.yaml")), linesBut(t, filepath.Join(written, "topology.yaml"))) {
 		t.Error("topology.yaml isn't init's")
 	}
+}
+
+// requirements are the go.mod's module line and what it requires, direct or not, as "<module> <version>" in order.
+func requirements(t *testing.T, path string) []string {
+	t.Helper()
+
+	var required []string
+
+	for _, line := range linesBut(t, path, "go ", "replace ") {
+		line = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "require "), " // indirect")
+		if line != "" && line != "(" && line != ")" {
+			required = append(required, line)
+		}
+	}
+
+	slices.Sort(required)
+
+	return required
 }
 
 // linesBut are the lines of the file at path that start with none of the prefixes.

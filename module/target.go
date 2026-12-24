@@ -52,6 +52,7 @@ type Target struct {
 	ClientKey         string             // PEM
 	ClientKeyFile     string             // the file that holds ClientKey as it is, "" when none does
 	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
+	Pins              map[string]string  // node to the PEM it is held to while it is no member of a real cluster. nil reads what such a node presents.
 	Insecure          bool               // skips verification: an environment, and a real cluster before its remote exists
 	ID                string             // an environment's "env:<name>:<id>", RemoteID for a real cluster before its remote exists, "" for a remote
 	Keeper            Keeper             // nil keeps nothing
@@ -112,6 +113,30 @@ func (t *Target) Rehome(ctx context.Context, certificate string) error {
 	}
 
 	return nil
+}
+
+// Pin holds each node of c with an own certificate to that one from now on. No other node's is read unverified after it.
+func (t *Target) Pin(c *model.Cluster) {
+	t.Pins = map[string]string{}
+
+	for name, node := range c.Nodes {
+		if node.OwnCertificate != "" {
+			t.Pins[name] = node.OwnCertificate
+		}
+	}
+}
+
+// To is t for the requests to node's own address: held to the certificate c has as node's own, else t itself.
+func (t *Target) To(c *model.Cluster, node string) *Target {
+	own := c.Nodes[node].OwnCertificate
+	if own == "" {
+		return t
+	}
+
+	to := *t
+	to.ServerCertificate = own
+
+	return &to
 }
 
 // Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout. ctx bounds every request after.

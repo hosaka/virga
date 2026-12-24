@@ -46,7 +46,7 @@ type operation struct {
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
+// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
 
@@ -65,6 +65,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	if recorded != nil {
 		r.target.Earlier = recorded
+		r.target.Pin(recorded)
 	}
 
 	c := q.Observed
@@ -77,6 +78,10 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+
+	if recorded == nil {
+		r.target.Pin(c)
 	}
 
 	err = o.checkCluster(c)

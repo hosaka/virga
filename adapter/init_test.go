@@ -73,6 +73,11 @@ func TestInit(t *testing.T) {
 		t.Fatalf("Load(topology.yaml) = %+v, %v, want the name lab-2", top, err)
 	}
 
+	written, err := os.ReadFile(filepath.Join(dir, "topology.yaml"))
+	if err != nil || bytes.Contains(written, []byte("release:")) {
+		t.Fatalf("topology.yaml = %q, %v, want no release", written, err)
+	}
+
 	vet := exec.CommandContext(t.Context(), goTool, "vet", "-tags", "virga", ".")
 	vet.Dir = dir
 

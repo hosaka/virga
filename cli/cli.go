@@ -354,6 +354,16 @@ func (a *app) clientConfig() (*cliconfig.Config, error) {
 	return conf, nil
 }
 
+// clientCertificate is the certificate the Incus client presents to the remote, as runtime.ClientCertificate.
+func (a *app) clientCertificate(remote string) (string, error) {
+	conf, err := a.clientConfig()
+	if err != nil {
+		return "", err
+	}
+
+	return runtime.ClientCertificate(conf, remote)
+}
+
 // startReal starts a run on a real cluster's target, and refuses the command when making the target failed with err.
 func (a *app) startReal(target *module.Target, err error) (*runtime.Run, *module.Target, *env.Env, error) {
 	if err != nil {

@@ -720,7 +720,7 @@ func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store
 		}
 	}
 
-	err := install.Nodes(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport})
+	err := install.Nodes(ctx, e, install.Options{Store: store, Log: r.Lines("install"), Wrap: r.Transport, Modules: r.modules})
 	if err != nil {
 		return err
 	}

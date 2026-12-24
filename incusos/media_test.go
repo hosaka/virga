@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,12 +21,16 @@ import (
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"github.com/lxc/incus-os/incus-osd/api/images"
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
+	"github.com/lxc/incus/v7/shared/cliconfig"
 	"go.yaml.in/yaml/v4"
 
+	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	releases "hosaka.cc/virga/release"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -324,7 +329,17 @@ func TestMediaCommand(t *testing.T) {
 
 	var out bytes.Buffer
 
-	in := op.LocalInput{Topology: o.Topology, Store: o.Store, Out: &out}
+	seeds := func(node string) module.Seeds { return module.Seeds{Applications: []string{"app-of-" + node}} }
+	certificate := func(remote string) (string, error) {
+		conf, err := cliconfig.LoadConfig("")
+		if err != nil {
+			return "", err
+		}
+
+		return runtime.ClientCertificate(conf, remote)
+	}
+
+	in := op.LocalInput{Topology: o.Topology, Store: o.Store, Seeds: seeds, ClientCertificate: certificate, Out: &out}
 
 	// Without its key, the certificate is replaced by the pair incus remote generate-certificate makes.
 	for _, file := range []string{"client.crt", "client.key"} {
@@ -361,5 +376,108 @@ func TestMediaCommand(t *testing.T) {
 
 	if !bytes.Contains(seedOf(t, path, "incus.yaml"), []byte("PEM of client.crt")) {
 		t.Fatal("incus.yaml doesn't hold the certificate in client.crt")
+	}
+
+	if !bytes.Contains(seedOf(t, path, "applications.yaml"), []byte("app-of-node-1")) {
+		t.Fatal("applications.yaml doesn't list the modules' application for node-1")
+	}
+
+	o.Topology.Nodes[0].Hardware.Applications = &osseed.Applications{Version: "1", Applications: []osseed.Application{{Name: "operations-center"}}}
+	values["output"] = []string{"second.img"}
+
+	err = media.Run(t.Context(), in, values)
+	if !errors.Is(err, op.ErrRefused) || !strings.Contains(err.Error(), "operations-center") {
+		t.Fatalf("media with a second primary application = %v, want ErrRefused naming it", err)
+	}
+
+	_, err = os.Lstat("second.img")
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("media with a second primary application left second.img, %v, want no file", err)
+	}
+}
+
+// throughTheCLI runs virga incusos media node-1 with args to image and returns the image's incus seed, o's upstream standing in for the real one.
+func throughTheCLI(t *testing.T, o incusos.MediaOptions, image string, args ...string) []byte {
+	t.Helper()
+
+	upstream, err := url.Parse(o.Store.Upstream)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	saved := http.DefaultTransport
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host, r.URL.Path = upstream.Scheme, upstream.Host, strings.TrimPrefix(r.URL.Path, "/os")
+
+		return saved.RoundTrip(r)
+	})
+
+	defer func() { http.DefaultTransport = saved }()
+
+	var stdout, stderr bytes.Buffer
+
+	c := cli.Config{Modules: []module.Module{incusos.Module{}}, Topology: o.Topology}
+	line := append([]string{"incusos", "media", "node-1", "--architecture", "x86_64", "--output", image}, args...)
+
+	code := cli.Run(t.Context(), c, line, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("%v = %d, %s", line, code, stderr.String())
+	}
+
+	return seedOf(t, image, "incus.yaml")
+}
+
+func TestMediaTakesTheRemotesCertificate(t *testing.T) {
+	o := mediaOptions(t, "esp", "seed-data")
+	conf := t.TempDir()
+
+	t.Setenv("INCUS_CONF", conf)
+	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	err := os.Mkdir(filepath.Join(conf, "clientcerts"), 0o700)
+	if err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+
+	files := map[string]string{
+		"config.yml":           "remotes:\n  home:\n    addr: https://home.invalid:8443\n  lab:\n    addr: https://lab.invalid:8443\n",
+		"client.crt":           "PEM of the client",
+		"client.key":           "KEY of the client",
+		"clientcerts/home.crt": "PEM of home",
+		"clientcerts/home.key": "KEY of home",
+	}
+
+	for name, content := range files {
+		err = os.WriteFile(filepath.Join(conf, name), []byte(content), 0o600)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+
+	runs := []struct {
+		image string
+		args  []string
+		want  string // the certificate the node trusts
+	}{
+		{"home.img", []string{"--remote", "home"}, "PEM of home"},
+		{"lab.img", []string{"--remote", "lab"}, "PEM of the client"},
+		{"own.img", nil, "PEM of the client"},
+	}
+
+	for _, r := range runs {
+		var seeded osseed.Incus
+
+		data := throughTheCLI(t, o, r.image, r.args...)
+
+		err = yaml.Unmarshal(data, &seeded)
+		if err != nil || seeded.Preseed == nil || len(seeded.Preseed.Certificates) != 1 || seeded.Preseed.Certificates[0].Certificate != r.want {
+			t.Fatalf("%s: incus.yaml is %s, %v, want it to trust %q alone", r.image, data, err, r.want)
+		}
+
+		if bytes.Contains(data, []byte("KEY of")) {
+			t.Fatalf("%s: incus.yaml is %s, want no key in it", r.image, data)
+		}
 	}
 }
