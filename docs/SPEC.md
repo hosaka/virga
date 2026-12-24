@@ -619,6 +619,7 @@ A wait polls its check every 10 seconds until it holds or its deadline passes.
 - **A remedy that found nothing to fix** leaves the wait running to its deadline and says so, `remedy <name> found nothing to fix`. It runs again after the next stall period without a change, since what the wait waits for may still be on its way.
 - **A remedy that fails on an error the cluster answered,** as a step does below, fails the wait at once. Any other error goes to the run's log.
 - **On a timeout it prints a diagnosis:** what each member sees on its own, as section 7.4 describes.
+- **A wait can carry a probe in place of its check,** asked every 2 seconds. Its timeout prints the diagnosis of the run's earlier model, section 5.5, since the wait observed none.
 
 #### Order among members
 
@@ -633,6 +634,8 @@ A step says how to tell it's done with its `Done`, a check of the model like any
 - **An error the cluster answered fails the step at once,** an error status or an operation that ended in failure, and `Done` isn't asked. `Do` marks such an error with `plan.Final`, as it marks any failure that waiting can't change, a document it couldn't keep for one. An answer that waiting changes isn't final: the `Do` asks again for as long as it sees fit, as the reboot's evacuate and restore do while Incus answers that it can't reach the member yet, section 6.2. Any other error, a connection that broke or a timeout, may have lost the answer, so it goes to the run's log and `Done` decides until the deadline: a join whose request loses its connection while Incus restarts is done once the member shows up. An error that isn't marked counts as a lost answer.
 
 A step with nothing observable, restarting a service for one, leaves `Done` out. It fails when `Do` does, and the operation's record decides whether it ran.
+
+A step can carry a probe, a question its `Do`'s module asks the cluster directly, a dial of one address for one. The runtime then asks the probe where it would ask `Done`, before the step and after `Do` at once and then every 2 seconds, and observes nothing for the step. `Done` still says how the step stands on the model a plan is listed from. A probe is for a step whose `Done` reads one thing that the rest of an observation would wait long for, as a member that is off makes every other read of it run into a timeout.
 
 #### The operation record
 
@@ -1408,8 +1411,8 @@ A note names each member that boots another release at its next power-on. Anothe
 1. Keep the list of the apps that run, section 5.5, in a step of its own before the first stop, so a kill between the stops loses nothing. An entry holds the app's `last_used_at` and its `boot.autostart.priority`. A list kept before, which no power-on cleared, adds its entries that still count, so a power-off that is run again keeps the apps its first run stopped. An entry counts while its instance is an app, is stopped and has the entry's `last_used_at`, which Incus sets only when it starts an instance, and one kept from before takes the app's current `boot.autostart.priority`. The others, started since or gone, are dropped. The step is planned only when the cluster is formed, so a resume that reads no server leaves the list as it was.
 2. Stop the apps, one `boot.stop.priority` at a time from the highest, all of a priority at once. Each instance gets a clean stop within its own `boot.host_shutdown_timeout`, 30 seconds without one, then a forced one. A step's deadline is its longest timeout and a minute. An app on a member whose power-off began is passed over, since it went down with its member. So is one deleted since the plan or while its stop runs, with the line `passed over <project>/<name>, Incus no longer has it`.
 3. The hooks' entries after the apps have stopped.
-4. Power off each member through its own IncusOS API, `POST /1.0/system/:poweroff`, one after the other by name with the database leader last. Each is a step whose `Done` is that the member is off, within 15 minutes, so a resume skips the members that are off.
-5. A wait until every member is off, 15 minutes.
+4. Power off each member through its own IncusOS API, `POST /1.0/system/:poweroff`, one after the other by name with the database leader last. Each is a step whose `Done` is that the member is off, within 15 minutes, so a resume skips the members that are off. The step's probe, section 5.6, dials the member's own address.
+5. A wait until every member is off, 15 minutes. The wait's probe dials every member's address at once.
 
 Infrastructure instances aren't stopped by a step. They go down with their member and come back with it.
 
@@ -1421,7 +1424,9 @@ The steps and the last wait go by one rule. A member is off when it was asked to
 - **A request that never left asks nothing, and neither does one that was refused.** When it fails on the name's lookup or on the connection, or is answered with an error, a 502 or 503 included, the step fails at once with that error. One that went out and lost its answer counts as asked.
 - **A name that doesn't resolve isn't silence.** In the run that asked the member it counts as off, since the name server may have gone down with the cluster. When only an earlier run asked it, or a command or a person did, the check fails with `the name <name> doesn't resolve, so whether <member> is off can't be told`.
 
-The members go one at a time, so the last one always shuts down without the database's quorum, and is asked without one. Its Incus still serves `/os` then, section 6.2. The 15 minutes come from the real cluster, where one member's API closed 2.5 minutes after it was asked and another's after 5.5, and the slow ones went last. A virtual member goes off within about a minute, section 14.
+Neither observes the cluster. A member that is off makes an observation wait out a timeout for each read of it, on its main listener, on its fallback listener and through the other members, and once two of three are off the last member's Incus answers the cluster's lists with a 503 after 10 and 20 seconds. The postcondition is the one observation of the whole cluster.
+
+The members go one at a time, so the last one always shuts down without the database's quorum, and is asked without one. Its Incus still serves `/os` then, section 6.2. The 15 minutes come from the real cluster, where one member's API closed 2.5 minutes after it was asked and another's after 5.5, and the slow ones went last. A virtual member goes off within about a minute, section 14. The last one stops answering about 35 seconds after its request, likely because Incus retries its role handover for 30 seconds at shutdown while it finds no leader, `handoverMemberRole` in `cmd/incusd/api_cluster.go` at 7.8.0. That is read in the source and not in a node's journal, so it is unconfirmed.
 
 #### `virga cluster poweron`
 
@@ -2453,8 +2458,27 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **Installing a build of an arbitrary IncusOS commit,** so a fix can be checked before any channel carries it. Upstream's index has the daily builds, section 10.2, and nothing between them. The lead is the route of upstream's own `make test`: an image built with test certificates, an index that `image-publisher sync` signs with them, and the ordinary `images` provider. The mirror would serve that index as it serves upstream's.
 - **ZFS and thin LVM host pools, and aarch64 hosts,** each once a run has proven it.
 - **Exporting and importing layers,** which a runner that starts empty would use to start from a built cluster.
-- **Layers shared between the tests of one run.** A test starts from a layer that another environment on the same daemon built for the same release and topology, as a clone on the pool, with no export or import. In one run of `just system`, `installed` was built 8 times and `clustered` 5 times. The first thing its plan has to answer is why the keys differ between tests for the same release and topology, and the key says why, section 5.7: each test names its topology after its own environment, the topology with its name is hashed into `empty`'s key, and every key above takes that one in. A cluster's layer can be cloned into another environment only where the two have the same node addresses, and as built they don't, which is the plan's second question. A layer lives in its environment and goes with it, section 5.8, so the environment a test clones from still exists and holds its /24, and the test's own environment gets another, section 8.1. Such a layer also holds what the environment that built it gave its nodes, section 5.4: their MAC addresses, by which each node's network configuration finds its interface, and its client certificate, the only one the nodes trust. The plan has to answer for both as well.
-- **Two environments at once,** so two tests of a run go side by side. The memory figures of the runner of section 3.3 leave room for it: three nodes are 12 GiB configured, the runner has 31 GiB, and a bootstrap's peak was 6 GiB in use. Two environments at once are on a /24 each, section 8.1, as the environment a layer is cloned from and the one that clones it are, above. A /24 each ends shared layers, so each environment would have to keep the same addresses inside. The runner's CPU use was sampled over one run, section 14: of its 6 CPUs' time 63% was idle, 11 of 224 samples of 30 seconds were busy at or above 80%, and I/O wait was 0.6% on average and 5% at most. One environment leaves most of the CPUs idle, and what two would do to a run's duration isn't measured.
+- **Layers shared between the tests of one run.** A test would start from a layer that another test built for the same release and topology, with no export or import: as a clone on the pool in another environment, or by using one environment one test after another, each restoring the layer it starts from. In one run of `just system`, `installed` was built 8 times and `clustered` 5 times. The keys differ between tests for the same release and topology because each test names its topology after its own environment, the topology with its name is hashed into `empty`'s key, and every key above takes that one in, section 5.7. Both ways need two tests whose layers have the same keys, and one of them must not assert that the layer was built. Of the 13 builds of a run, 2 qualify:
+
+  | Build | Test | Why another test's layer can't stand in |
+  |---|---|---|
+  | `installed`, `clustered` | `TestAdapter` | its scenario runs in the adapter's own binary, whose module is in `clustered`'s key, and its `delete` step deletes the environment |
+  | `installed` | `TestBootstrap` | its `create` step asserts that the three installs ran at once, from `virga env create`'s output |
+  | `installed`, one node | `TestCLI`, `TestEnvCreateRace` | another topology, and each tests the create |
+  | `installed`, `clustered`, older release | `TestLayers` | its `create` step asserts `built` for both |
+  | `installed`, `clustered`, release under test | `TestLayers` | its `release` step asserts `building` for both |
+  | `installed`, `clustered`, release under test | `TestLoseANode` | **nothing.** `harness.Start` takes them as it finds them. |
+  | `installed`, `clustered`, older release | `TestUpdate` | `TestLayers` prunes the older release's snapshots, a check of its own, before `TestUpdate` starts. Its `clustered` has another key too: `test/hooked` takes part in bootstrap and in both power operations. |
+
+  So 11 builds stay, and the ceiling is the same for a clone and for a shared environment: one `installed` and one `clustered`, about 3 minutes once the power-off asks by probe. That is 124 seconds for `installed` and about 120 for `clustered`, less a restore's 43. The two ways cost differently:
+
+  - **A clone** needs the environment it clones from to exist, and each test deletes its own, three of them as a check. A fixture environment built only to be cloned from adds the builds it saves. A cluster's layer can be cloned into another environment only where the two have the same node addresses, and each environment has its own /24, section 8.1, so a clone has to answer for two, with other node addresses in a formed cluster. Such a layer also holds what the environment that built it gave its nodes, section 5.4: their MAC addresses, by which each node's network configuration finds its interface, and its client certificate, the only one the nodes trust. A clone has to answer for both as well.
+  - **One environment, one test after another,** is how a repository's own scenarios run already, section 10.1. A failed test's environment is no longer there to inspect once the next test starts. Between `TestLayers` and `TestLoseANode` it would couple two tests through their order, move `TestLayers`' check of `virga env delete` into the other test, and save 3 minutes that nothing asserts.
+
+  Neither is built. Sharing pays once a test takes a layer it doesn't check.
+- **Two environments at once,** so two tests of a run go side by side. The memory figures of the runner of section 3.3 leave room for it: three nodes are 12 GiB configured, the runner has 31 GiB, and a bootstrap's peak was 6 GiB in use. Two environments at once are on a /24 each, section 8.1, as the environment a layer is cloned from and the one that clones it are, above. A /24 each ends shared layers, so each environment would have to keep the same addresses inside. The runner's CPU use was sampled over one run, section 14: of its 6 CPUs' time 63% was idle, 11 of 224 samples of 30 seconds were busy at or above 80%, and I/O wait was 0.6% on average and 5% at most. One environment leaves most of the CPUs idle, and what two would do to a run's duration isn't measured. When it is built it is a flag that is off by default, since not every machine has the memory for it.
+- **A first re-ask of `Done` after 2 seconds,** section 5.6. In the operation records of two complete runs of `just system`, bootstrap, join and update ran 187 steps a run. 184 of them took under 2 seconds from their start to done, 59 seconds together, so their `Done` held when it was first asked. The other 3 are the update's reboots, 21 to 30 seconds each, whose `Done` held at the second or third re-ask because a reboot takes that long. No step's `Done` held at the first 10 second re-ask, so a first re-ask after 2 seconds saves 0 seconds a run. One wait held at its first re-ask, `node-3 is ready and back in the cluster` after 10.3 seconds.
+- **Observations while a member is down.** An observation tries every route to a node whose own dial just failed. In a traced power-off that observed its members, node-2's read cost 5 seconds for the dial of its address, 10 for `?target=node-2` through node-1, and 5 for its fallback listener on 8445, one after the other, and the cluster module's `?target=` reads of its pools came on top. Those that pay are the tests with a node down: `TestLoseANode`, whose node-1 is killed for most of its steps, `TestUpdate` in its reboots and in its `reinstall` step, and every power-off's one observation at the end, 19 seconds. In the second of those two runs, requests to a fallback listener or with `?target=` that failed after 2.5 seconds or more were 74 with 320 seconds in `TestLoseANode` and 25 with 158 seconds in `TestUpdate`. These sums count requests that ran side by side each in full, and include the tests' power-offs, which phase 9c shortens.
 - **A nightly on the tests that face the build alone,** with the full suite left to Test release. A choice left open. The nightly runs the full suite for now, section 10.2.
 - **A wrong `true` for Secure Boot detected** from the console's `Access Denied -- rejected probably by Secure Boot`, as a wrong `false` is from its line, section 5.2.
 - **Typed OVN database access** through generated libovsdb bindings.
@@ -2785,6 +2809,33 @@ An apply runs a repository's code on the machine that runs Virga, and this narro
 - **What golinstor leaves out:** the replication states of a replica's peers, which LINSTOR's REST API gives. The module reads `GET /v1/view/resources` itself for them.
 - **Whether the joins of one bootstrap meet `Target cluster member is unavailable`:** none did, 19 to 44 seconds apart in `cluster-linstor` and 3 in `cluster-basic`.
 
+### Phase 9c: faster system tests
+
+A stage between two phases that changes how long Virga's own tests take, proven by `just system` on the reference topology.
+
+**Delivers:** a probe on a step and on a wait, section 5.6. The power-off asks a member it has turned off at its own address alone and observes the cluster once, section 6.3. What the stage found and didn't build is in section 13.
+
+The reason is in the logs of two complete runs on the workstation, 88 minutes each, on 2026-12-23 and 2026-12-24:
+
+- `installed` is built 8 times a run, 110 to 137 seconds each. `clustered` is built 5 times, 205 to 237 seconds each.
+- 10 power-offs took 26 minutes in the first run, 152 to 186 seconds each.
+- A test that starts from a restored `clustered` runs after 43 seconds.
+- No power-on ran its remedy in either run.
+
+One power-off traced took 173 seconds:
+
+| Part | Took | The member stopped answering after |
+|---|---|---|
+| `power off node-2` | 35 s | under 10 s |
+| `power off node-3` | 45 s | 2 s |
+| `power off node-1`, the leader | 49 s | 38 s |
+| the wait `nothing answers at any member's address` | 25 s | all were off |
+| the postconditions | 19 s | all were off |
+
+With a probe every 2 seconds the three steps take about 12, 5 and 40 seconds, the last wait one round of dials, and the postconditions their 19. That is about 80 seconds, 90 less, and 15 minutes over 10 power-offs. Expected: a run of 88 less 15, about 73 minutes.
+
+**Proven by:** one `just system` on the workstation.
+
 ### Phase 10: LINSTOR's update and power parts
 
 **Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and the controller's upgrade as a step of the update, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
@@ -2817,10 +2868,6 @@ A resumed power-off goes by which members' steps an earlier run began, section 6
 
 - **A request that never left, or that the member refused, still counts as begun for a resume.** So a resume that finds nothing answering at that member's address, from a machine that can't reach it for one, takes it for off. The fix is a log that tells a member that accepted the request from one that didn't. A test resumes after a request that never left and after a refused one, with nothing answering either time.
 - **`TestClientLosesNoAnswerToAChangeItCouldNotWrite` holds every time.** It is about the same line, a change that went out against one that never left, and it failed in 3 of 1200 runs. The test closes the connection's writing side from a trace hook, and what `net/http` makes of that depends on timing.
-
-A power-off of three virtual members takes about 160 seconds, and most of that is Virga observing members it has turned off, as phase 8 measured:
-
-- **A member the power-off has turned off is checked at its own address alone,** and the whole cluster is observed once, at the end. Today a member's step is asked its `Done` as any step is, section 5.6, of a whole observation at once and then every 10 seconds, and the last wait is asked the same way. `Done` reads one thing from it, whether anything answers at the member's address. The rest of the observation probes the members that are off already, on the main listener, on the fallback listener and through the other members with `?target=`, and each probe waits out a dial timeout of 3 to 5 seconds or a 503 after 10. Once two of three are off, the last member's Incus answers the cluster-wide lists with a 503 after 10 and 20 seconds. Two things lean on these observations today, and the fix keeps both. The model a step's `Done` held on is the one the next member's step is asked on before it acts, which is how a member that is off already is skipped. And each whole observation becomes the run's earlier model, section 5.5, from which a later one takes a real cluster's nodes once nothing answers, and a real node's fallback listener, section 6.2. A resume has its own first observation for the first and its recorded model for the second. The last member's own wait is another matter. It stops answering about 35 seconds after its request, likely because Incus retries its role handover for 30 seconds at shutdown while it finds no leader, `handoverMemberRole` in `cmd/incusd/api_cluster.go` at 7.8.0. That is read in the source and not in a node's journal, so it is unconfirmed.
 
 A start of a member can end before every member reaches the others, as phase 9a found, section 15.2:
 
