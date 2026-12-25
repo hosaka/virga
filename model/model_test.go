@@ -85,8 +85,37 @@ func TestEmptyModel(t *testing.T) {
 	}
 
 	s := string(data)
-	if !strings.Contains(s, `"nodes":{}`) || !strings.Contains(s, `"members":{}`) || strings.Contains(s, `"server"`) || strings.Contains(s, `"topology"`) {
-		t.Fatalf("the empty model is %s, want empty nodes and members and neither server nor topology", s)
+	if !strings.Contains(s, `"nodes":{}`) || !strings.Contains(s, `"members":{}`) || strings.Contains(s, `"server"`) || strings.Contains(s, `"topology"`) || strings.Contains(s, `"members_unread"`) {
+		t.Fatalf("the empty model is %s, want empty nodes and members and neither server, topology nor members_unread", s)
+	}
+}
+
+func TestMemberNames(t *testing.T) {
+	read := model.New()
+	read.Server = &model.Server{Version: "7.8"}
+	read.Members["node-2"], read.Members["node-1"] = model.Member{}, model.Member{}
+
+	names, err := read.MemberNames()
+	if err != nil || !slices.Equal(names, []string{"node-1", "node-2"}) {
+		t.Errorf("MemberNames() of a cluster of two = %q, %v, want both in order", names, err)
+	}
+
+	names, err = model.New().MemberNames()
+	if len(names) != 0 || !errors.Is(err, model.ErrNoCluster) {
+		t.Errorf("MemberNames() without a cluster = %q, %v, want ErrNoCluster", names, err)
+	}
+
+	unread := model.New()
+	unread.MembersUnread = "RAFT cluster is unavailable"
+
+	empty := model.New()
+	empty.Server = &model.Server{Version: "7.8"}
+
+	for want, c := range map[string]*model.Cluster{"RAFT cluster is unavailable": unread, "the list is empty": empty} {
+		names, err = c.MemberNames()
+		if err == nil || len(names) != 0 || errors.Is(err, model.ErrNoCluster) || !errors.Is(err, model.ErrMembersUnread) || !strings.HasSuffix(err.Error(), ": "+want) {
+			t.Errorf("MemberNames() of a cluster whose list wasn't read = %q, %v, want ErrMembersUnread with %q and not ErrNoCluster", names, err, want)
+		}
 	}
 }
 
