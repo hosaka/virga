@@ -74,6 +74,9 @@ func RouteTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) Route {
 	return Route{Recreate: r.recreate, Restore: r.restore, Stale: r.stale, Build: r.build}
 }
 
+// FindSecureBoot is findSecureBoot.
+var FindSecureBoot = findSecureBoot
+
 // RouteToNamed is the stored manifest of want's named layer to restore, and what changed when it is stale.
 func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
 	return routeToNamed(want, stored, reuseStale, envName)
