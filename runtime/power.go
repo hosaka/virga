@@ -131,7 +131,7 @@ func (r *Run) powerOff(ctx context.Context, e *env.Env, nodes []string) error {
 
 // whyNoPowerOff is why no poweroff runs on nodes whose observation has no server, "" when every one answers that it isn't clustered. It asks each of them once, all at the same time.
 func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
-	const ending = ", so no app is noted or stopped cleanly and the next power-on has no list of them to start"
+	const ending = ", so Virga stops no app itself and keeps no list of them for the next power-on"
 
 	a := r.ask(ctx, nodes)
 
@@ -325,7 +325,7 @@ func eachNode(nodes []string, do func(node string) error) error {
 	return errors.Join(errs...)
 }
 
-// Formed waits until the nodes say whether they are a cluster. It is true once one of nodes answers clustered, which it does only when the database has a quorum, and false once every one has answered that it isn't. An error says that neither came to pass within deadline, ErrTimeout with the last report, or that ctx ended, and false then says nothing about the nodes.
+// Formed waits until the nodes say whether they are a cluster. It is true once one of nodes answers clustered, which one that starts does only once its database has a quorum, and false once every one has answered that it isn't. An error says that neither came to pass within deadline, ErrTimeout with the last report, or that ctx ended, and false then says nothing about the nodes.
 func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
 	var a answers
 
