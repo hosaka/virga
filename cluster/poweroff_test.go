@@ -3,6 +3,7 @@ package cluster_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -739,10 +740,10 @@ func TestPowerOffEndsWhenTheNamesStopResolving(t *testing.T) {
 
 func TestResumePowerOffWithoutTheNames(t *testing.T) {
 	h := newNamed(t, 1)
-	h.poweredOff["node-1"] = boom
+	cluster.SetOffDeadline(t, 200*time.Millisecond)
 
 	_, id, err := h.powerOff(t, "")
-	requireFails(t, err, "step power off node-1", "boom")
+	requireFails(t, err, "step power off node-1", "node-1 still answers at")
 
 	h.forget()
 
@@ -765,6 +766,42 @@ func TestResumePowerOffAsksAMemberThatDoesNotAnswer(t *testing.T) {
 
 	requireNames(t, "lines that say off", saidOff(out), []string{"step power off node-1: done"})
 	requireFails(t, err, "step power off node-2", "no route to node-2 answers", "connection refused")
+}
+
+// requireRefusedUnasked fails unless err refuses a resume by the gate that wants every member to answer, and names node-2 alone.
+func requireRefusedUnasked(t *testing.T, err error) {
+	t.Helper()
+
+	requireFails(t, err, "gate every member answers at its address: nothing answers at node-2's address")
+
+	if !errors.Is(err, runtime.ErrRefused) || strings.Contains(err.Error(), "node-1's address") {
+		t.Fatalf("the resume's Operate() = %v, want it refused for node-2 alone", err)
+	}
+}
+
+func TestResumePowerOffAfterARequestThatNeverLeft(t *testing.T) {
+	h := newNamed(t, 2)
+	h.poweredOff["node-1"] = stops(h.nodes[1], h.nodes[0])
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-2", "no route to node-2 answers")
+
+	_, _, err = h.powerOff(t, id)
+	requireRefusedUnasked(t, err)
+}
+
+func TestResumePowerOffAfterARefusedRequest(t *testing.T) {
+	h := newNamed(t, 2)
+	h.poweredOff["node-1"] = stops(h.nodes[0])
+	h.poweredOff["node-2"] = boom
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-2", "boom")
+
+	h.nodes[1].Stop()
+
+	_, _, err = h.powerOff(t, id)
+	requireRefusedUnasked(t, err)
 }
 
 func TestResumePowerOffSkipsAMemberThatWentOff(t *testing.T) {

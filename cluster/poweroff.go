@@ -494,7 +494,7 @@ func powerOffStep(c *model.Cluster, member string, asked asks) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			err := incusos.PowerOff(ctx, a, c, member)
 			if err != nil && !incusos.AnswerLost(err) {
-				return plan.Final(notAsked(member, err))
+				return plan.Unsent(notAsked(member, err))
 			}
 
 			asked.sent[member] = true
