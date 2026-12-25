@@ -4,7 +4,20 @@ One tool that runs the routine operations on Incus/IncusOS and tests your cluste
 
 ## Install
 
-Download the binary for your system from the [releases page](https://code.hosaka.cc/hosaka/virga/releases):
+```bash
+go install hosaka.cc/virga/cmd/virga@latest
+```
+
+Virga needs the Go toolchain anyway, to build a repository's `virga/` directory, and `go install` puts the binary in `$GOBIN`, or in `$(go env GOPATH)/bin` when that isn't set.
+
+On a machine without Go, download the newest release's binary. On Linux and x86_64:
+
+```bash
+curl -fL --create-dirs -o ~/.local/bin/virga https://code.hosaka.cc/hosaka/virga/releases/download/latest/bin.linux.virga.x86_64
+chmod +x ~/.local/bin/virga
+```
+
+The other systems have a file of their own under the same link:
 
 | System | Binary |
 |---|---|
@@ -13,32 +26,23 @@ Download the binary for your system from the [releases page](https://code.hosaka
 | macOS, x86_64 | `bin.macos.virga.x86_64` |
 | macOS, aarch64 | `bin.macos.virga.aarch64` |
 
-On Linux and x86_64, for `v0.1.0`:
+To check the download against the release's checksums, which is optional:
 
 ```bash
-curl -fLO https://code.hosaka.cc/hosaka/virga/releases/download/v0.1.0/bin.linux.virga.x86_64
-curl -fLO https://code.hosaka.cc/hosaka/virga/releases/download/v0.1.0/checksums.txt
-sha256sum --check --ignore-missing checksums.txt
-mkdir -p ~/.local/bin
-install -m 755 bin.linux.virga.x86_64 ~/.local/bin/virga
+curl -fsSL https://code.hosaka.cc/hosaka/virga/releases/download/latest/checksums.txt |
+    sed -n "s|bin.linux.virga.x86_64|$HOME/.local/bin/virga|p" | sha256sum --check
 ```
 
-On macOS check it with `shasum -a 256 --check --ignore-missing checksums.txt`. The macOS binaries are built and haven't been run yet.
-
-Or build it with Go:
-
-```bash
-go install hosaka.cc/virga/cmd/virga@latest
-```
+On macOS the last command is `shasum -a 256 --check`. The macOS binaries are built and haven't been run yet.
 
 ## Versions
 
-`virga --version` prints the version of Virga that runs. In a repository with a `virga/` directory that is the one `virga/go.mod` pins, whichever `virga` is installed. To move it to another:
+`virga --version` prints the version of Virga that runs. In a repository with a `virga/` directory that is the one `virga/go.mod` pins, whichever `virga` is installed. To move it to the newest:
 
 ```bash
 cd virga
-go get hosaka.cc/virga@v0.1.0
+go get hosaka.cc/virga@latest
 go mod tidy
 ```
 
-While the version starts with `v0`, each `v0.<n>.0` may change the interface your own modules are written against. A `v0.<n>.<p>` after it only fixes.
+Until the first major version, a new minor version may change the interface your own modules are written against. A new patch version only fixes.
