@@ -110,10 +110,11 @@ system *args: (onpath 'go')
     } | go run ./test/ci log --events "${TMPDIR:-/tmp}/virga-system/events/$(date +%Y%m%d-%H%M%S)-$$.json"
 
 # Its timeout is over the 120 minutes virga test gives a scenario, so the driver outlives one that hangs.
+# exec has go test take the shell's place, so it gets the SIGTERM that just passes on.
 [arg('name', help='A directory under examples/, or all')]
 [doc('run an example on a virtual cluster (needs what `just system` needs, and tofu)')]
 example name: (onpath 'go') (onpath 'git') (onpath 'tofu')
-    VIRGA_EXAMPLE={{ quote(name) }} go test -tags example -count=1 -timeout 150m -v ./test/example/...
+    exec env VIRGA_EXAMPLE={{ quote(name) }} go test -tags example -count=1 -timeout 150m -v -run '^TestExample$' ./test/example/...
 
 [private]
 @onpath tool:
