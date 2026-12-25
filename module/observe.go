@@ -87,8 +87,18 @@ func (t *Target) given() *model.Cluster {
 	return c
 }
 
-// observeCore reads every candidate at once and takes the core from the first that answers as a cluster member, cancelling the others. Without one it decides once every read has ended, as unclustered has it.
+// observeCore is the core of the first candidate that answers as a cluster member. Without one it decides from every read, as unclustered has it.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
+	c, reads := t.readCore(ctx)
+	if c.Server != nil {
+		return c, nil
+	}
+
+	return t.unclustered(c, reads)
+}
+
+// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, cancelling the others. Without one it is what the target was given, with every candidate's read once all have ended.
+func (t *Target) readCore(ctx context.Context) (*model.Cluster, []read) {
 	c := t.given()
 	candidates := t.candidates()
 
@@ -100,7 +110,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	for i, candidate := range candidates {
 		go func() {
 			server, members, err := readCandidate(ctx, t, candidate)
-			ended <- read{i: i, server: server, members: members, err: err}
+			ended <- read{i: i, candidate: candidate, server: server, members: members, err: err}
 		}()
 	}
 
@@ -109,7 +119,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	for range candidates {
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
-			t.setCluster(c, candidates[r.i], r.server, r.members)
+			t.setCluster(c, r.candidate, r.server, r.members)
 
 			return c, nil
 		}
@@ -117,19 +127,20 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 		reads[r.i] = r
 	}
 
-	return t.unclustered(c, candidates, reads)
+	return c, reads
 }
 
 // read is what the candidate at i answered.
 type read struct {
-	i       int
-	server  *api.Server
-	members []api.ClusterMember
-	err     error
+	i         int
+	candidate string
+	server    *api.Server
+	members   []api.ClusterMember
+	err       error
 }
 
-// unclustered decides the core from the reads of candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
-func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read) (*model.Cluster, error) {
+// unclustered decides the core from the reads of the candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
 		if reads[i].err == nil {
@@ -145,9 +156,9 @@ func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read
 
 	var reasons []error
 
-	for i, r := range reads {
+	for _, r := range reads {
 		if r.err != nil {
-			reasons = append(reasons, fmt.Errorf("%s: %w", candidates[i], r.err))
+			reasons = append(reasons, fmt.Errorf("%s: %w", r.candidate, r.err))
 		}
 	}
 
@@ -204,6 +215,13 @@ func Unresolved(err error) (name string, ok bool) {
 	return lookup.Name, true
 }
 
+// undialed reports whether err, of a connection, is from its dial or from the lookup of its name.
+func undialed(err error) bool {
+	_, unresolved := Unresolved(err)
+
+	return unresolved || incustls.IsConnectionError(err)
+}
+
 // candidates are the entries, then the nodes of Addresses by name.
 func (t *Target) candidates() []string {
 	urls := slices.Clone(t.Entries)
@@ -221,9 +239,7 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	defer cancel()
 
 	srv, server, err := t.connect(probe, candidate)
-	_, unresolved := Unresolved(err)
-
-	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved || errors.Is(err, context.DeadlineExceeded)) {
+	if err != nil && ctx.Err() == nil && (undialed(err) || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil, unanswered{err}
 	}
 
