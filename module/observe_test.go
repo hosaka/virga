@@ -891,6 +891,49 @@ func TestObserveAClusterThatGivesNoList(t *testing.T) {
 	})
 }
 
+func TestObserveAnotherClusterThatGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+
+	earlier, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes...)
+
+	unformed := model.New()
+	unformed.Nodes["node-1"] = model.Node{Address: nodes[0].Addr()}
+
+	other := func(i int) {
+		s := server(fmt.Sprintf("node-%d", i+1), true, nodes[i].Addr())
+		s.Environment.CertificateFingerprint = "f2"
+		nodes[i].Handle("/1.0", s)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		others  []int // the nodes that answer as members of the cluster f2 from here on
+		earlier *model.Cluster
+		want    string
+	}{
+		{"without a cluster before it", nil, unformed, "the remote home gives no list of its members: "},
+		{"at one of its addresses", []int{2}, earlier, nodes[2].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
+		{"at every address", []int{0, 1}, earlier, nodes[0].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
+	} {
+		for _, i := range tc.others {
+			other(i)
+		}
+
+		target := realTarget(t, nodes...)
+		target.Earlier = tc.earlier
+
+		_, err := module.Observe(t.Context(), target, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Observe() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 func TestObserveAnEmptyMemberList(t *testing.T) {
 	nodes := formed(t, 1)
 	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{})

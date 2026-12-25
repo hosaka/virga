@@ -154,7 +154,7 @@ func membersUnread(reads []read) string {
 	return ""
 }
 
-// unclustered decides the core from the reads of the candidates when none gave its cluster's list of members. Without entries it is what the target was given. With them the first that isn't clustered is a node beside those. A real cluster from none of whose entries an answer came back, or one that gave no list, is FromEarlier, with the earlier model's nodes, and fails before there is one.
+// unclustered decides the core from the reads of the candidates when none gave its cluster's list of members. Without entries it is what the target was given. With them the first that isn't clustered is a node beside those. A real cluster from none of whose entries an answer came back is FromEarlier, with the earlier model's nodes, and so is one that gave no list when the earlier model is of the same cluster. Both fail before there is such a model.
 func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
@@ -177,7 +177,18 @@ func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, er
 		}
 	}
 
-	if t.Earlier != nil && (c.MembersUnread != "" || !slices.ContainsFunc(reasons, answered)) {
+	known := t.Earlier != nil && !slices.ContainsFunc(reasons, answered)
+
+	if t.Earlier != nil && t.Earlier.Server != nil && c.MembersUnread != "" {
+		err := t.sameCluster(reads, t.Earlier.Server.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+
+		known = true
+	}
+
+	if known {
 		maps.Copy(c.Nodes, t.Earlier.Nodes)
 		t.fromEarlier = c
 
@@ -190,6 +201,22 @@ func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, er
 	}
 
 	return nil, fmt.Errorf("the remote %s %s: %w", t.Name, what, errors.Join(reasons...))
+}
+
+// sameCluster fails when one of reads answered as a member of another cluster than the one whose certificate has fingerprint.
+func (t *Target) sameCluster(reads []read, fingerprint string) error {
+	for _, r := range reads {
+		if r.server == nil || !r.server.Environment.ServerClustered {
+			continue
+		}
+
+		other := r.server.Environment.CertificateFingerprint
+		if other != fingerprint {
+			return fmt.Errorf("the remote %s: %s answers as the cluster %s and not as %s, which it was before", t.Name, r.candidate, other, fingerprint)
+		}
+	}
+
+	return nil
 }
 
 // unanswered is a candidate's error when no answer came back from it: its name didn't resolve, its dial failed, or it timed out first.
