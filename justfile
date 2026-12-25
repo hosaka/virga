@@ -20,7 +20,7 @@ init: (onpath 'prek')
     prek install
 
 [doc('static analysis (formatting, linters and the style checks)')]
-check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'shellcheck') (onpath 'tofu')
+check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (onpath 'go-licenses') (onpath 'govulncheck') (onpath 'goreleaser') (onpath 'shellcheck') (onpath 'tofu')
     #!/usr/bin/env bash
     set -euo pipefail
     failed=()
@@ -38,6 +38,10 @@ check: (onpath 'git') (onpath 'go') (onpath 'golangci-lint') (onpath 'typos') (o
 fmt: (onpath 'golangci-lint') (onpath 'tofu')
     golangci-lint fmt
     tofu fmt -recursive examples
+
+[doc("build the host's virga into dist/")]
+build: (onpath 'go')
+    CGO_ENABLED=0 go build -o dist/ ./cmd/virga
 
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [doc('run the Go tests')]
