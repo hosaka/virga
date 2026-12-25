@@ -26,7 +26,7 @@ Separate commits should be used for:
 
 The prefix is the package path, and a change that spans packages is split into a commit per package where it can be. Generated files never go in the commit that changes the code.
 
-Every commit passes `just check` and `just test` on its own, so the history stays bisectable.
+Every commit passes `just check` and `just test` on its own, so the history stays bisectable. `just check` needs a git clone, since its scripts list the files through git. A source archive can be built and not linted.
 
 ## Releases
 
@@ -34,11 +34,12 @@ A pushed tag `v*` starts the Release workflow, which builds the binaries and pub
 
 Tag a commit on `main` that the Tests and the Full run workflows passed on. A commit that changed only docs started no Full run, so there the last one before it counts, or a Test release run of `main`. The Release workflow starts no system test, so nothing else checks this.
 
-Name that commit when you tag, since `main` may have moved on:
+Name that commit when you tag, since `main` may have moved on, and run `just check` on it right before. A finding that is new that day, such as one of govulncheck's, stops the workflow after the tag is spent:
 
 ```bash
 git fetch origin
-git tag -s v0.2.0 -m v0.2.0 <commit>
+git switch --detach <commit>
+just check && git tag -s v0.2.0 -m v0.2.0 <commit>
 git push origin v0.2.0
 ```
 
