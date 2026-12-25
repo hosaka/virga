@@ -4,17 +4,21 @@ package power
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
@@ -27,7 +31,7 @@ type powerTest struct {
 	probe *probe.Probe // on node-2, the cluster's only app
 }
 
-// TestClusterPowerOffAndOn powers a running cluster off and on, once with a deadline no start can meet, and stops it without a quorum.
+// TestClusterPowerOffAndOn powers a running cluster off and on, once with a deadline no start can meet, asks a member through an evacuated one, and stops the cluster without a quorum.
 func TestClusterPowerOffAndOn(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
@@ -39,6 +43,7 @@ func TestClusterPowerOffAndOn(t *testing.T) {
 		{Name: "stop", Run: c.stop},
 		{Name: "timeout", Run: c.timeout},
 		{Name: "start", Run: c.start},
+		{Name: "evacuated", Run: c.evacuated},
 		{Name: "no quorum", Run: c.noQuorum},
 	})
 }
@@ -147,6 +152,64 @@ func (c *powerTest) start(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "no list of apps a power-off stopped is kept") {
 		t.Fatalf("env start on a running environment = %d, %q, %q, want 0 with a note that no list of apps is kept", code, stdout, stderr)
 	}
+}
+
+// evacuated asks node-3's IncusOS through node-2 while node-2 is Evacuated, as a machine that dials node-2 alone does while its reboot waits for the others.
+func (c *powerTest) evacuated(t *testing.T) {
+	target := runtime.ForEnv(suite.Open(t, c.Name))
+
+	changeState(t, suite.NodeClient(t, suite.Open(t, c.Name), "node-1"), "evacuate", cluster.Evacuated)
+
+	through, throughErr := bootOf(t, target, incusos.Endpoint{Name: "node-3", Via: []string{target.Addresses["node-2"]}})
+	own, ownErr := bootOf(t, target, incusos.Endpoint{Name: "node-3", Address: target.Addresses["node-3"]})
+
+	changeState(t, suite.NodeClient(t, suite.Open(t, c.Name), "node-1"), "restore", cluster.Online)
+
+	if throughErr != nil || ownErr != nil || through != own {
+		t.Fatalf("node-3 is in boot %q, %v through the evacuated node-2 and in boot %q, %v at its own address, want one boot", through, throughErr, own, ownErr)
+	}
+
+	t.Logf("SETTLED: node-2 passed GET /os/1.0?target=node-3 on while it was Evacuated")
+
+	c.RequireCode(t, 0, "cluster", "healthy")
+}
+
+// changeState has the cluster behind srv do action to node-2, which leaves it with status.
+func changeState(t *testing.T, srv incus.InstanceServer, action string, status model.MemberStatus) {
+	t.Helper()
+
+	o, err := srv.UpdateClusterMemberState("node-2", api.ClusterMemberStatePost{Action: action})
+	if err == nil {
+		err = o.Wait()
+	}
+
+	if err != nil {
+		t.Fatalf("%s node-2: %v", action, err)
+	}
+
+	m, _, err := srv.GetClusterMember("node-2")
+	if err != nil || m.Status != string(status) {
+		t.Fatalf("node-2 after its %s is %+v, %v, want it %s", action, m, err, status)
+	}
+}
+
+// bootOf is the boot of the node at e, once its GET /1.0 answered there.
+func bootOf(t *testing.T, target *module.Target, e incusos.Endpoint) (string, error) {
+	t.Helper()
+
+	client, err := incusos.NewClient(target, e)
+	if err != nil {
+		return "", err
+	}
+
+	var root json.RawMessage
+
+	err = client.Get(t.Context(), "/1.0", &root)
+	if err != nil {
+		return "", err
+	}
+
+	return client.BootID(t.Context())
 }
 
 // noQuorum stops the environment while the database leader alone runs, which has no quorum, and starts it again.
