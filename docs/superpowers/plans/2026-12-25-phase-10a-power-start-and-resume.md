@@ -297,7 +297,7 @@ func Written(conn net.Conn) int64
 
 **Files:**
 - Create: `test/example/interrupt.go`, `test/example/interrupt_test.go`, both without a build tag, so `just test` runs them
-- Modify: `test/example/example_test.go` (`TestExample`, `virga`, `command`)
+- Modify: `test/example/example_test.go` (`TestExample`, `virga`, `command`), `justfile` (`example`)
 
 **Interfaces:**
 - Produces:
@@ -313,7 +313,7 @@ func endable(cmd *exec.Cmd)
 - [ ] **Step 1: Write the failing test** `TestAnInterruptEndsWhatRuns`. The test starts itself again as a helper that runs `sleep 60` through both functions and prints its process id. Three cases, side by side: SIGTERM to the helper, SIGINT to the helper, and a kill of the shell that started the helper. Each time the helper and the `sleep` are gone within 5 seconds.
 - [ ] **Step 2:** `go test ./test/example`. Expected: FAIL, undefined.
 - [ ] **Step 3: Implement.** The parent is asked for every second with `os.Getppid`. The group of its own is what keeps a terminal's Ctrl-C from reaching `virga` twice, whose second interrupt kills it, `virga.go`. The 15 seconds are more than the 10 that `virga test` gives what it runs.
-- [ ] **Step 4: Use them.** `TestExample` makes the context, and `virga` and `command` run on it. After an interrupt the step fails with `interrupted`, `run`'s cleanup removes the launcher's build, and `t.TempDir` the copy. The environment is left as it is, with the hint that `run` prints today.
+- [ ] **Step 4: Use them.** `TestExample` makes the context, and `virga` and `command` run on it. After an interrupt the step fails with `interrupted`, `run`'s cleanup removes the launcher's build, and `t.TempDir` the copy. The environment is left as it is, with the hint that `run` prints today. The recipe `example` runs `TestExample` alone, and puts `go test` in the place of its shell, so that a SIGTERM to `just` reaches it.
 - [ ] **Step 5: See it once.** Start `just example cluster-basic` in the background, send SIGTERM to its `go test` while `installed` is being built, and check within 20 seconds that no `virga` of it runs and that `~/.cache/virga/builds` has no new directory. Then `virga env delete cluster-basic`.
 - [ ] **Step 6: SPEC.md 10.2,** the driver's bullets: what an interrupt ends, removes and leaves. **Commit** `tests: End what the example driver started at an interrupt`, then `docs: ...`.
 
