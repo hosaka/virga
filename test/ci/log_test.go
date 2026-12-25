@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,7 @@ func logged(t *testing.T, input string) string {
 
 	var raw, out bytes.Buffer
 
-	err := logEvents(strings.NewReader(input), &raw, &out)
+	err := logEvents(strings.NewReader(input), &raw, &out, func(string, string) {})
 	if err != nil {
 		t.Fatalf("logEvents: %v", err)
 	}
@@ -148,7 +149,9 @@ func TestLogGoesOnWhenItCantKeepTheEvents(t *testing.T) {
 		out bytes.Buffer
 	)
 
-	err := logEvents(strings.NewReader(stream(t, output(hostPackage, "one\n"), output(hostPackage, "two\n"))), &raw, &out)
+	input := stream(t, output(hostPackage, "one\n"), output(hostPackage, "two\n"))
+
+	err := logEvents(strings.NewReader(input), &raw, &out, func(string, string) {})
 	if err == nil || !strings.Contains(err.Error(), "no space left on device") {
 		t.Fatalf("logEvents = %v, want the write's error", err)
 	}
@@ -167,6 +170,53 @@ func TestKeepEventsMakesTheDirectory(t *testing.T) {
 	err := keepEvents(file, strings.NewReader(input), &out)
 	if err != nil || out.String() != "[host] one\nevents: "+file+"\n" {
 		t.Fatalf("keepEvents = %v and printed %q, want the line and then the file", err, out.String())
+	}
+
+	kept, err := os.ReadFile(file)
+	if err != nil || string(kept) != input {
+		t.Fatalf("the file holds %q, %v, want %q", kept, err, input)
+	}
+}
+
+func TestKeepEventsKeepsEachPackagesLinesInAFile(t *testing.T) {
+	dir := t.TempDir()
+	input := stream(t,
+		output(removePackage, "one\n"),
+		output(hostPackage, "two\n"),
+		output(removePackage, "last "),
+		output(hostPackage, "four\n"),
+		output(removePackage, "one\n"),
+	)
+
+	err := keepEvents(filepath.Join(dir, "events.json"), strings.NewReader(input), io.Discard)
+	if err != nil {
+		t.Fatalf("keepEvents: %v", err)
+	}
+
+	for name, want := range map[string]string{"cluster-remove.log": "one\nlast one\n", "host.log": "two\nfour\n"} {
+		got, err := os.ReadFile(filepath.Join(dir, "events", name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s holds %q, %v, want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestKeepEventsPrintsTheLogWithoutThePackagesFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	err := os.WriteFile(filepath.Join(dir, "events"), nil, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+
+	file := filepath.Join(dir, "events.json")
+	input := stream(t, output(hostPackage, "one\n"), output(hostPackage, "two\n"))
+
+	err = keepEvents(file, strings.NewReader(input), &out)
+	if err == nil || out.String() != "[host] one\n[host] two\nevents: "+file+"\n" {
+		t.Fatalf("keepEvents = %v and printed %q, want an error, both lines and then the file", err, out.String())
 	}
 
 	kept, err := os.ReadFile(file)

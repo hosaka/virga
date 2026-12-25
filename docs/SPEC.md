@@ -2364,7 +2364,7 @@ Around `just system`, the action's steps are the commands of `test/ci`, run as `
 | `clean` | deletes every environment on the `virga` remote, whoever holds its lock, the system tests' directory with their events and their run logs, `$TMPDIR/virga-system`, and the images a media test left beside the release store |
 | `taken` | prints what the run takes, for the steps after it: the channel, the release under test, the stable release before it, and with `--skip-passed` whether the release has passed |
 | `passed` | after the tests have passed, deletes from the release store what the tests no longer take and records the release as the one that passed |
-| `log` | prints the events of `go test -json` as lines, each behind its package, and keeps them in the file `--events` names. `just system` pipes the tests through it, so it runs on every machine and not in a step of its own. |
+| `log` | prints the events of `go test -json` as lines, each behind its package, and keeps them in the file `--events` names, and each package's lines in a file of its own beside it. `just system` pipes the tests through it, so it runs on every machine and not in a step of its own. |
 | `summary` | prints a run's summary, with what its tests did from the events file it is given |
 
 - **A run is started by hand from the repository's Actions page.** The forge lists only the default branch's workflows there and shows their inputs from it, and a run started for a branch checks out that branch, with its action, its `test/ci` and its tests. A workflow file has to be on the default branch before a branch can be run with it. Full run needs no earlier push: the merge that brings its file starts it.
