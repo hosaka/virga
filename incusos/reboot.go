@@ -2,6 +2,7 @@ package incusos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -63,7 +64,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 
 	p.Gate(member+" is a member and answers", answers(p, member))
 	p.Gate(member+" is online or evacuated", ownStatus(p, member))
-	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, itself, othersUp(member))))
+	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, c, itself, othersUp(member))))
 	p.Gate("no node runs "+linstorApplication, noLinstor)
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
@@ -80,12 +81,15 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	// Once member has booted again, nothing left of its reboot takes it down.
-	others := orRebooted(c, member, othersUp(member))
-	wayOut := func(error) string { return stillEvacuated(member, true) }
+	others := markEvacuated(member, orRebooted(c, member, othersUp(member)))
+	wayOut := func(report error) string {
+		_, listed := errors.AsType[evacuatedError](report)
+
+		return waysOn(member, listed, true)
+	}
 
 	first := plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline}
-	// A reboot that an earlier run asked for and that never came leaves member Evacuated.
-	if p.Began(rebootName(member)) {
+	if evacuatedBefore(p, c, member) {
 		first.OnTimeout = wayOut
 	}
 
@@ -267,28 +271,67 @@ func inReboot(p *plan.Plan, members []string) bool {
 		!slices.ContainsFunc(members, func(m string) bool { return p.Began(evacuateName(m)) && !p.Began(rebootName(m)) })
 }
 
-// orWayOut is check, and says how to go on when it fails with one of members still Evacuated.
-func orWayOut(p *plan.Plan, members []string, check model.Check) model.Check {
+// evacuatedError is a check's failure on a model that lists the member as Evacuated.
+type evacuatedError struct {
+	error
+}
+
+// Unwrap gives the check's failure.
+func (e evacuatedError) Unwrap() error {
+	return e.error
+}
+
+// markEvacuated is check, whose failure is an evacuatedError when the model lists member as Evacuated.
+func markEvacuated(member string, check model.Check) model.Check {
 	return func(c *model.Cluster) error {
 		err := check(c)
-
-		i := slices.IndexFunc(members, func(m string) bool { return c.Members[m].Status == model.Evacuated })
-		if err == nil || i < 0 {
-			return err
+		if err != nil && c.Members[member].Status == model.Evacuated {
+			return evacuatedError{err}
 		}
 
-		return fmt.Errorf("%w. %s", err, stillEvacuated(members[i], p.Began(evacuateName(members[i]))))
+		return err
 	}
 }
 
-// stillEvacuated says that member is still Evacuated and both ways on: once the other members are back, and without one that is lost. unfinished says that an operation has to be resumed or abandoned for them.
-func stillEvacuated(member string, unfinished bool) string {
-	resume, abandon := "start this again", ""
+// evacuatedBefore reports whether member was Evacuated in the plan's model or an earlier run of p's operation began its evacuation or its reboot, so it can be Evacuated still.
+func evacuatedBefore(p *plan.Plan, planned *model.Cluster, member string) bool {
+	return planned.Members[member].Status == model.Evacuated || p.Began(evacuateName(member)) || p.Began(rebootName(member))
+}
+
+// orWayOut is check, and says how to go on when it fails with one of members Evacuated, or on a resume that can't tell since the list of the members wasn't read.
+func orWayOut(p *plan.Plan, planned *model.Cluster, members []string, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if err == nil {
+			return nil
+		}
+
+		_, unread := c.MemberNames()
+
+		// A roll evacuates one member after the other, so the last is the one that can be left.
+		for _, member := range slices.Backward(members) {
+			listed := c.Members[member].Status == model.Evacuated
+			if listed || unread != nil && evacuatedBefore(p, planned, member) {
+				return fmt.Errorf("%w. %s", err, waysOn(member, listed, p.Resumed()))
+			}
+		}
+
+		return err
+	}
+}
+
+// waysOn says that member is Evacuated, as listed, or may be, and both ways on: once the other members are back, and without one that is lost. unfinished says that an operation has to be resumed or abandoned for them.
+func waysOn(member string, listed, unfinished bool) string {
+	status, resume, abandon := "may still be", "start this again", ""
+	if listed {
+		status = "is still"
+	}
+
 	if unfinished {
 		resume, abandon = "go on with virga operation resume", "virga operation abandon, then "
 	}
 
-	return fmt.Sprintf("%s is still Evacuated. Once the other members are back, %s. When one of them is lost for good, run %sincus cluster restore <remote>:%s, then virga cluster remove <lost member>", member, resume, abandon, member)
+	return fmt.Sprintf("%s %s Evacuated. Once the other members are back, %s. When one of them is lost for good, run %sincus cluster restore <remote>:%s, then virga cluster remove <lost member>", member, status, resume, abandon, member)
 }
 
 // othersUp holds when every member but member is Online and ready by its own API, since Incus can list one Online that is gone or still booting.

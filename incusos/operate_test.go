@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,7 +23,7 @@ import (
 	"hosaka.cc/virga/runtime"
 )
 
-// lab is a cluster of three fakes that do what an evacuation, a restore, a reboot and a removal ask of them. A field is set before a run, or by listed and evacuated, which the fakes call one at a time.
+// lab is a cluster of three fakes that do what an evacuation, a restore, a reboot and a removal ask of them. A field is set before a run, or by listed, evacuated and printed, which are called one at a time.
 type lab struct {
 	nodes     []*fake.Node
 	target    func() *module.Target
@@ -32,6 +33,17 @@ type lab struct {
 	booted    map[string]time.Time
 	listed    func() bool // whether the member that is asked gives the list of the members
 	evacuated func()      // as node-2's evacuation ends
+	printed   func(line string)
+}
+
+// Write gives printed what a run prints, a line at a time.
+func (l *lab) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.printed(strings.TrimSuffix(string(line), "\n"))
+
+	return len(line), nil
 }
 
 // newLab is a lab whose target is an environment's or, with remote, the real cluster's behind the remote home.
@@ -45,6 +57,7 @@ func newLab(t *testing.T, remote bool) *lab {
 		booted:    map[string]time.Time{},
 		listed:    func() bool { return true },
 		evacuated: func() {},
+		printed:   func(string) {},
 	}
 
 	cert, key := fake.ClientCertificate(t)
@@ -209,7 +222,7 @@ func (l *lab) lose(i int) {
 func (l *lab) operate(t *testing.T, name string, intent op.Intent, resume string) (*runtime.Run, error) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: t.Output(), Target: l.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: io.MultiWriter(t.Output(), l), Target: l.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -264,14 +277,14 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 				t.Fatalf("the fakes saw %q, want no reboot", l.rebootsAsked())
 			}
 
-			const goesOn = "node-2 is still Evacuated. Once the other members are back, go on with virga operation resume. When one of them is lost for good, run virga operation abandon, then incus cluster restore <remote>:node-2, then virga cluster remove <lost member>. Operation "
+			const goesOn = "node-2 may still be Evacuated. Once the other members are back, go on with virga operation resume. When one of them is lost for good, run virga operation abandon, then incus cluster restore <remote>:node-2, then virga cluster remove <lost member>. Operation "
 			if !strings.Contains(err.Error(), goesOn+r.ID+" is unfinished.") {
 				t.Errorf("the stop says %q, want %q in it", err, goesOn)
 			}
 
 			_, err = l.reboot(t, r.ID)
-			if !errors.Is(err, runtime.ErrRefused) || len(l.rebootsAsked()) > 0 {
-				t.Fatalf("its resume while the list is unread = %v after %q, want it refused and no reboot", err, l.rebootsAsked())
+			if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), strings.TrimSuffix(goesOn, ". Operation ")) || len(l.rebootsAsked()) > 0 {
+				t.Fatalf("its resume while the list is unread = %v after %q, want it refused with %q and no reboot", err, l.rebootsAsked(), goesOn)
 			}
 
 			l.listed = func() bool { return true }
@@ -285,14 +298,35 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 }
 
 func TestTheWayOutOfAStoppedRebootWorks(t *testing.T) {
+	t.Run("of a member it evacuated", func(t *testing.T) {
+		l := newLab(t, false)
+		l.evacuated = func() { l.lose(2) }
+
+		requireTheWayOut(t, l)
+	})
+
+	t.Run("of a member that was Evacuated before", func(t *testing.T) {
+		l := newLab(t, false)
+		l.status["node-2"] = "Evacuated"
+		l.printed = func(line string) {
+			if line == "step evacuate node-2: done already" {
+				l.lose(2)
+			}
+		}
+
+		requireTheWayOut(t, l)
+	})
+}
+
+// requireTheWayOut reboots node-2, which loses node-3 once node-2 is Evacuated, and takes the way out that the stop names, up to the removal of node-3.
+func requireTheWayOut(t *testing.T, l *lab) {
+	t.Helper()
+
 	incusos.ShortenReboot(t, time.Second)
 
-	l := newLab(t, false)
-	l.evacuated = func() { l.lose(2) }
-
 	r, err := l.reboot(t, "")
-	if !errors.Is(err, runtime.ErrTimeout) || len(l.rebootsAsked()) > 0 {
-		t.Fatalf("a reboot of node-2 that lost node-3 once node-2 was Evacuated = %v after %q, want it run out before the reboot", err, l.rebootsAsked())
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 is still Evacuated. Once") || len(l.rebootsAsked()) > 0 {
+		t.Fatalf("a reboot of node-2 that lost node-3 once node-2 was Evacuated = %v after %q, want it run out before the reboot with the ways on", err, l.rebootsAsked())
 	}
 
 	const ways = "node-2 is still Evacuated. Once the other members are back, %s. When one of them is lost for good, run %sincus cluster restore <remote>:node-2, then virga cluster remove <lost member>"
@@ -365,7 +399,7 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	}
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 is still Evacuated. Once") || len(l.rebootsAsked()) != 1 {
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume before node-2 has rebooted = %v after %q, want its first wait run out with the ways on and no other reboot", err, l.rebootsAsked())
 	}
 

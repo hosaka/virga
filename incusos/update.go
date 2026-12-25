@@ -103,7 +103,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	order, orderErr := rollOrder(p, c)
 	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !p.Began(evacuateName(name)) })
 
-	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, evacuated, membersReady(p))))
+	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, c, evacuated, membersReady(p))))
 	p.Gate("the members agree on provider and channel", agree)
 	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })

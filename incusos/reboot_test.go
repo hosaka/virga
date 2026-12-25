@@ -27,6 +27,7 @@ var booted = time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
 // rebootPlan is the plan of member's reboot built from c, with the modules incusos and cluster, after an earlier run began the steps began.
 func rebootPlan(c *model.Cluster, member string, began ...string) *plan.Plan {
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetResumed(len(began) > 0)
 	p.SetBegan(began)
 	incusos.Reboot.With(incusos.RebootArgs{Member: member}).Plan(p, c)
 

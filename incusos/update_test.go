@@ -71,6 +71,7 @@ func updatable(t *testing.T) *model.Cluster {
 // updatePlan is the plan of an update built from c, with the modules incusos, cluster and extra, after an earlier run began the steps began.
 func updatePlan(c *model.Cluster, a incusos.UpdateArgs, began []string, extra ...module.Module) *plan.Plan {
 	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, extra...))
+	p.SetResumed(len(began) > 0)
 	p.SetBegan(began)
 	incusos.Update.With(a).Plan(p, c)
 
@@ -945,6 +946,23 @@ func TestAnUpdateSaysHowAnEvacuatedMemberGoesOn(t *testing.T) {
 
 	requireFails(t, err, "node-3 is Offline")
 	requireFails(t, err, "node-2 is still Evacuated. Once the other members are back, go on with virga operation resume. When one of them is lost for good, run virga operation abandon, then incus cluster restore <remote>:node-2, then virga cluster remove <lost member>")
+
+	p := updatePlan(updatable(t), incusos.UpdateArgs{}, []string{"evacuate node-2", "reboot node-2", "evacuate node-1"})
+	requireFails(t, gateOf(t, p, "every member is online, answers on its IncusOS API and is ready")(listless(updatable(t))), "node-1 may still be Evacuated. Once")
+}
+
+func TestARebootNamesNoWayOnBeforeAnEvacuation(t *testing.T) {
+	const others = "every member but node-2 is online"
+
+	for name, p := range map[string]*plan.Plan{
+		"a first run":                 rebootPlan(updatable(t), "node-2"),
+		"a resume of an earlier wait": rebootPlan(updatable(t), "node-2", "a hook's step"),
+	} {
+		err := gateOf(t, p, others)(listless(updatable(t)))
+		if err == nil || strings.Contains(err.Error(), "Evacuated") || waitOf(t, p, others).OnTimeout != nil {
+			t.Errorf("%s: the gate %s = %v, want it and the wait of that name without a word on an evacuation", name, others, err)
+		}
+	}
 }
 
 // postOf is the check of p's postcondition name.
