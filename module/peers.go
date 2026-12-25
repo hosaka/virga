@@ -1,6 +1,7 @@
 package module
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"sync"
 
 	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/model"
 )
 
-// AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it.
+// AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them.
 func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	c, reads := t.readCore(ctx)
 	if c.Server == nil {
@@ -24,21 +27,12 @@ func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 		return nil
 	}
 
-	asked := make([][]peerRequest, len(members))
-
-	var wg sync.WaitGroup
-
-	for i, member := range members {
-		others := slices.Delete(slices.Clone(members), i, i+1)
-
-		wg.Go(func() {
-			asked[i] = t.askOthers(ctx, member, c.Nodes[member].Address, others)
-		})
+	requests := t.askEach(ctx, c, members)
+	if !slices.ContainsFunc(requests, func(r peerRequest) bool { return !r.undialed() }) {
+		requests = t.askOthers(ctx, "", c.Server.Address, members)
 	}
 
-	wg.Wait()
-
-	failed := failures(slices.Concat(asked...))
+	failed := failures(requests)
 	if len(failed) == 0 {
 		return nil
 	}
@@ -61,14 +55,33 @@ func noMember(reads []read) error {
 	return errors.Join(reasons...)
 }
 
-// askOthers has member, at address, pass GET /1.0 to each of others at once, all within RequestTimeout. It is the connection to member alone when that failed.
+// askEach has each of members, at its own address in c, pass GET /1.0 to every other at once.
+func (t *Target) askEach(ctx context.Context, c *model.Cluster, members []string) []peerRequest {
+	asked := make([][]peerRequest, len(members))
+
+	var wg sync.WaitGroup
+
+	for i, member := range members {
+		others := slices.Delete(slices.Clone(members), i, i+1)
+
+		wg.Go(func() {
+			asked[i] = t.askOthers(ctx, member, c.Nodes[member].Address, others)
+		})
+	}
+
+	wg.Wait()
+
+	return slices.Concat(asked...)
+}
+
+// askOthers has member, or with "" whichever answers, at address pass GET /1.0 to each of others at once, all within RequestTimeout. It is the connection to address alone when that failed.
 func (t *Target) askOthers(ctx context.Context, member, address string, others []string) []peerRequest {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	srv, err := t.Incus(ctx, "https://"+address)
 	if err != nil {
-		return []peerRequest{{member: member, err: err}}
+		return []peerRequest{{member: member, address: address, err: err}}
 	}
 
 	requests := make([]peerRequest, len(others))
@@ -78,7 +91,7 @@ func (t *Target) askOthers(ctx context.Context, member, address string, others [
 	for i, other := range others {
 		wg.Go(func() {
 			_, _, err := srv.UseTarget(other).GetServer()
-			requests[i] = peerRequest{member: member, other: other, err: err}
+			requests[i] = peerRequest{member: member, address: address, other: other, err: err}
 		})
 	}
 
@@ -87,14 +100,15 @@ func (t *Target) askOthers(ctx context.Context, member, address string, others [
 	return requests
 }
 
-// peerRequest is member's request to other and how it ended, or with other "" the failed connection to member itself.
+// peerRequest is a request passed on to a member and how it ended, or the failed connection to the one that was to pass it on.
 type peerRequest struct {
-	member string
-	other  string
-	err    error
+	member  string // that was asked, "" for an address that isn't known as one member's
+	address string // that was asked
+	other   string // the member the request was for, "" for the connection
+	err     error
 }
 
-// undialed reports whether r, a failure, is that this machine can't dial the member, and not what the member answered.
+// undialed reports whether r is a connection this machine couldn't dial, and not one that was answered.
 func (r peerRequest) undialed() bool {
 	return r.other == "" && !api.StatusErrorCheck(r.err) && undialed(r.err)
 }
@@ -128,10 +142,12 @@ func (f peerFailures) Error() string {
 	lines := make([]string, len(f))
 
 	for i, r := range f {
+		asked := cmp.Or(r.member, r.address)
+
 		if r.other == "" {
-			lines[i] = fmt.Sprintf("%s: %v", r.member, r.err)
+			lines[i] = fmt.Sprintf("%s: %v", asked, r.err)
 		} else {
-			lines[i] = fmt.Sprintf("%s to %s: %v", r.member, r.other, r.err)
+			lines[i] = fmt.Sprintf("%s to %s: %v", asked, r.other, r.err)
 		}
 	}
 
@@ -155,11 +171,10 @@ func Unreached(err error) []string {
 
 	for _, r := range failed {
 		in[r.member]++
-
-		if r.other != "" {
-			in[r.other]++
-		}
+		in[r.other]++
 	}
+
+	delete(in, "") // an address or a connection names one member or none
 
 	named := slices.Sorted(maps.Keys(in))
 	inEvery := slices.DeleteFunc(slices.Clone(named), func(member string) bool { return in[member] < len(failed) })

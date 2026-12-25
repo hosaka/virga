@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
@@ -130,6 +133,97 @@ func TestAskPeersOfARealClusterWithOneAddressReachable(t *testing.T) {
 	err := realTarget(t, nodes[0]).AskPeers(t.Context())
 	if err != nil {
 		t.Errorf("AskPeers() with node-1's address alone reachable and node-1 passing to both others = %v, want nil", err)
+	}
+}
+
+// forwarded is a real cluster's target whose one entry isn't an address of its three members, none of which can be dialed.
+func forwarded(t *testing.T) (target *module.Target, entry *fake.Node, members []*fake.Node) {
+	t.Helper()
+
+	nodes := fake.NewCluster(t, 4)
+	members, entry = nodes[:3], nodes[3]
+
+	var listed []api.ClusterMember
+
+	for i, n := range members {
+		listed = append(listed, member(fmt.Sprintf("node-%d", i+1), n, "Online", "Fully operational"))
+		n.Stop()
+	}
+
+	entry.Handle("/1.0/cluster/members", listed)
+	refuses(entry)
+
+	return realTarget(t, entry), entry, members
+}
+
+func TestAskPeersThroughAnEntryThatIsNoMember(t *testing.T) {
+	target, entry, _ := forwarded(t)
+
+	err := target.AskPeers(t.Context())
+	got := slices.Sorted(slices.Values(passedOn(entry)))
+	want := []string{"GET /1.0?target=node-1", "GET /1.0?target=node-2", "GET /1.0?target=node-3"}
+
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("AskPeers() with the entry passing to every member = %v after %q, want nil after %q", err, got, want)
+	}
+
+	refuses(entry, "node-2")
+
+	err = target.AskPeers(t.Context())
+	if err == nil || err.Error() != entry.Addr()+" to node-2: Target cluster member is unavailable" || !slices.Equal(module.Unreached(err), []string{"node-2"}) {
+		t.Errorf("AskPeers() with the entry refusing node-2 = %v, which has %q unreached, want that refusal alone and node-2", err, module.Unreached(err))
+	}
+
+	seen := len(passedOn(entry))
+
+	err = target.AskPeers(t.Context(), "node-2")
+	if err != nil || slices.Contains(passedOn(entry)[seen:], "GET /1.0?target=node-2") {
+		t.Errorf("AskPeers(node-2 left out) with the entry refusing node-2 = %v after %q, want nil and nothing asked for node-2", err, passedOn(entry)[seen:])
+	}
+
+	seen = len(passedOn(entry))
+
+	err = target.AskPeers(t.Context(), "node-1", "node-3")
+	if err != nil || len(passedOn(entry)) != seen {
+		t.Errorf("AskPeers(all but node-2 left out) = %v after %q, want nil and nothing asked", err, passedOn(entry)[seen:])
+	}
+}
+
+func TestAskPeersThroughAnEntryThatStopsAnswering(t *testing.T) {
+	target, entry, _ := forwarded(t)
+
+	var asked atomic.Int32
+
+	entry.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		if asked.Add(1) == 1 {
+			return http.StatusOK, server("", true, "")
+		}
+
+		return http.StatusServiceUnavailable, "shutting down"
+	})
+
+	err := target.AskPeers(t.Context())
+	if err == nil || err.Error() != entry.Addr()+": shutting down" || len(module.Unreached(err)) != 0 {
+		t.Errorf("AskPeers() with an entry that answers once = %v, which has %q unreached, want the entry's failure and no member", err, module.Unreached(err))
+	}
+}
+
+func TestAskPeersAsksNoEntryOnceAMemberIsDialed(t *testing.T) {
+	up := fake.NewNode(t)
+	target, entry, members := forwarded(t)
+
+	up.Present(entry)
+	refuses(up, "node-3")
+
+	entry.Handle("/1.0/cluster/members", []api.ClusterMember{
+		member("node-1", up, "Online", "Fully operational"),
+		member("node-2", members[1], "Online", "Fully operational"),
+		member("node-3", members[2], "Online", "Fully operational"),
+	})
+
+	err := target.AskPeers(t.Context())
+	if err == nil || !slices.Equal(module.Unreached(err), []string{"node-3"}) || len(passedOn(entry)) != 0 {
+		t.Errorf("AskPeers() with node-1 dialed and refusing node-3 = %v after the entry got %q, want node-3 unreached and nothing asked of the entry", err, passedOn(entry))
 	}
 }
 
