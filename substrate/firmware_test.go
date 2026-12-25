@@ -3,6 +3,7 @@ package substrate
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -93,10 +94,8 @@ func TestAwaitSettingGivesUp(t *testing.T) {
 		t.Fatal("awaitSetting succeeded, want its deadline")
 	}
 
-	for _, want := range []string{"Unexpected data", "VIRGA_SECUREBOOT=true", "--secureboot=false"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("awaitSetting = %v, want %q in it", err, want)
-		}
+	if !strings.Contains(err.Error(), "Unexpected data") {
+		t.Errorf("awaitSetting = %v, want what the last read said", err)
 	}
 }
 
@@ -123,5 +122,27 @@ func TestSecureBootWithoutTheExtension(t *testing.T) {
 
 	if slices.ContainsFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "GET ") }) {
 		t.Fatalf("the host was asked for %v, want nothing created", node.Requests())
+	}
+}
+
+func TestSecureBootFailureSaysHowToGoOn(t *testing.T) {
+	node := fake.NewNode(t)
+	node.AsRemote(t, "projects", "instance_nvram")
+	node.HandleFunc("/1.0/projects", func(*http.Request) (int, any) { return http.StatusBadRequest, "no projects today" })
+
+	h, err := Connect()
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	_, err = h.SecureBoot(t.Context(), DefaultPool)
+	if err == nil {
+		t.Fatal("SecureBoot succeeded, want the host's refusal")
+	}
+
+	for _, want := range []string{"Secure Boot", "no projects today", "VIRGA_SECUREBOOT=true", "--secureboot=false"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("SecureBoot = %v, want %q in it", err, want)
+		}
 	}
 }

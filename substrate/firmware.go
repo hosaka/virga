@@ -28,13 +28,23 @@ var (
 type variables = map[string]map[string]*api.InstanceNVRAMVariable
 
 // SecureBoot finds the security.secureboot that gives the host's machines firmware with Secure Boot, from what the generic firmware writes when an empty machine on the pool starts. The machine is gone when it returns, interrupted or not. It is false on a server without the API extension instance_nvram, which can't tell.
-func (h *Host) SecureBoot(ctx context.Context, pool string) (secureBoot bool, err error) {
+func (h *Host) SecureBoot(ctx context.Context, pool string) (bool, error) {
 	if !h.server.HasExtension("instance_nvram") {
 		return false, nil
 	}
 
 	h.deleteLeftFirmware()
 
+	secureBoot, err := h.tryFirmware(ctx, pool)
+	if err != nil && ctx.Err() == nil {
+		return false, fmt.Errorf("finding out whether this host's UEFI firmware has Secure Boot: %w. Say it with VIRGA_SECUREBOOT=true or false for virga test, or with --secureboot or --secureboot=false for virga env create", err)
+	}
+
+	return secureBoot, err
+}
+
+// tryFirmware starts an empty machine on the generic firmware in a project of its own, reads the setting and deletes the project.
+func (h *Host) tryFirmware(ctx context.Context, pool string) (secureBoot bool, err error) {
 	name := fmt.Sprintf("vg-firmware-%08x", rand.Uint32())
 
 	p, err := h.CreateProject(name, map[string]string{firmwareKey: time.Now().UTC().Format(time.RFC3339)})
@@ -128,7 +138,7 @@ func awaitSetting(ctx context.Context, read func() (variables, error)) (bool, er
 		}
 	}
 
-	return false, fmt.Errorf("can't tell within %s whether this host's UEFI firmware has Secure Boot: %w. Say it with VIRGA_SECUREBOOT=true or false for virga test, or with --secureboot or --secureboot=false for virga env create", firmwareDeadline, last)
+	return false, fmt.Errorf("the firmware didn't tell within %s: %w", firmwareDeadline, last)
 }
 
 // settingOf reads the setting from the variables the generic firmware wrote, known once it wrote enough to tell. A firmware built with Secure Boot writes CustomMode, and before BootOrder.
