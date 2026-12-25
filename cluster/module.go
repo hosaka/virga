@@ -385,24 +385,30 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 
 	instances := make([]Instance, 0, len(all))
 	for _, i := range all {
-		instances = append(instances, Instance{
-			Project:             i.Project,
-			Name:                i.Name,
-			Type:                i.Type,
-			Member:              i.Location,
-			Status:              i.Status,
-			Evacuate:            i.ExpandedConfig["cluster.evacuate"],
-			StopPriority:        i.ExpandedConfig["boot.stop.priority"],
-			AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
-			Autostart:           i.ExpandedConfig["boot.autostart"],
-			HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
-			LastUsed:            i.LastUsedAt,
-			Pools:               instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}]),
-			FixedBy:             fixedBy(i, drivers, custom, volumeProjects),
-		})
+		instance := instanceFrom(i)
+		instance.Pools = instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}])
+		instance.FixedBy = fixedBy(i, drivers, custom, volumeProjects)
+		instances = append(instances, instance)
 	}
 
 	return State{Instances: instances, Volumes: volumes, VolumesUnread: strings.Join(unread, ", "), Certificates: certificates}, nil
+}
+
+// instanceFrom is i as the model has it, without the pools and the devices, which need the cluster's lists.
+func instanceFrom(i api.Instance) Instance {
+	return Instance{
+		Project:             i.Project,
+		Name:                i.Name,
+		Type:                i.Type,
+		Member:              i.Location,
+		Status:              i.Status,
+		Evacuate:            i.ExpandedConfig["cluster.evacuate"],
+		StopPriority:        i.ExpandedConfig["boot.stop.priority"],
+		AutostartPriority:   i.ExpandedConfig["boot.autostart.priority"],
+		Autostart:           i.ExpandedConfig["boot.autostart"],
+		HostShutdownTimeout: i.ExpandedConfig["boot.host_shutdown_timeout"],
+		LastUsed:            i.LastUsedAt,
+	}
 }
 
 // instancePools are the pools of an instance's disk devices and the pools its own volumes are on, by name and none twice. Incus lists an instance on a member it can't reach without its devices.

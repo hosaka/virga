@@ -55,9 +55,10 @@ cluster answers for each. Meanwhile it restarts Incus on a member that isn't onl
 whose pools can't be read, when its journal shows it lost the cluster's leader, and on no
 other. Then it waits until every member passes a request to the others and for every
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
-stopped, one boot.autostart.priority at a time from the highest, and removes that list.
-Other stopped apps, and those started since the power-off, are named and left alone.
---all-stopped starts every stopped app.`,
+stopped, one boot.autostart.priority at a time from the highest, and removes that list,
+but for the apps in Error, which the next poweron finds there. Other stopped apps, and
+those started since the power-off, are named and left alone. --all-stopped starts every
+stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -100,7 +101,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	}
 
 	if kept != nil {
-		p.Step(clearListStep())
+		p.Step(clearListStep(c, *kept))
 	}
 
 	p.Post("no app of its list is left to start", nothingLeftToStart(p, toStart))
@@ -157,7 +158,7 @@ func pending(c *model.Cluster, all []Instance, e StoppedApp) bool {
 func notReadYet(c *model.Cluster, i Instance) bool {
 	m, member := c.Members[i.Member]
 
-	return i.Status == api.Error.String() || member && m.Status != Online
+	return i.inError() || member && m.Status != Online
 }
 
 // counting are the entries of list that still count on the apps all.
@@ -451,15 +452,77 @@ func runs(srv incus.InstanceServer, name string) bool {
 	return err == nil && now.Status == api.Running.String()
 }
 
-// clearListStep removes the list of the apps a power-off stopped, once they run.
-func clearListStep() plan.Step {
+// clearListStep removes the list kept of the apps a power-off stopped, but for the entries of those in Error, reached at c's members.
+func clearListStep(c *model.Cluster, kept Kept) plan.Step {
+	members := memberAddresses(c)
+
 	return plan.Step{
 		Name: "clear the list of stopped apps",
-		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them",
-		Do: func(_ context.Context, a *plan.Action) error {
-			return a.Keep(moduleName, nil)
+		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them, but keep the entry of each app that is in Error",
+		Do: func(ctx context.Context, a *plan.Action) error {
+			left, err := stillInError(ctx, a, members, kept.Stopped)
+
+			switch {
+			case err != nil:
+				return err
+			case len(left) == 0:
+				return a.Keep(moduleName, nil)
+			}
+
+			err = a.Keep(moduleName, Kept{Stopped: left})
+			if err != nil {
+				return err
+			}
+
+			for _, e := range left {
+				a.Say(fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), api.Error))
+			}
+
+			return nil
 		},
 	}
+}
+
+// stillInError are the entries of list whose instance is in Error, each read at once through the first of members that answers. It fails when one can't be read, but for an instance that is gone.
+func stillInError(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+
+	srv, _, err := reach(ctx, a.Target, members)
+	if err != nil {
+		return nil, err
+	}
+
+	inError := make([]bool, len(list))
+	errs := make([]error, len(list))
+
+	var wg sync.WaitGroup
+	for n, e := range list {
+		wg.Go(func() {
+			now, _, err := srv.UseProject(e.Project).GetInstance(e.Name)
+
+			switch {
+			case api.StatusErrorCheck(err, http.StatusNotFound):
+			case err != nil:
+				errs[n] = fmt.Errorf("%s: %w", e.ref(), answered(nil, err))
+			default:
+				inError[n] = instanceFrom(*now).inError()
+			}
+		})
+	}
+
+	wg.Wait()
+
+	var left []StoppedApp
+
+	for n, e := range list {
+		if inError[n] {
+			left = append(left, e)
+		}
+	}
+
+	return left, errors.Join(errs...)
 }
 
 // nothingLeftToStart holds when no entry of toStart still counts on c, and when toStart is empty.

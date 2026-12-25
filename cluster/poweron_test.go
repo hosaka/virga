@@ -3,6 +3,7 @@ package cluster_test
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -163,13 +164,82 @@ func TestPowerOnAllStopped(t *testing.T) {
 }
 
 func TestClearTheList(t *testing.T) {
-	a, got := action(nil)
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
 
-	err := stepOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
+	for _, name := range []string{"a", "b", "e", "y"} {
+		served(node, name, "Running", t0.Add(time.Minute))
+	}
+
+	a, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, powerOnPlan(at(poweredOff(), "node-1", node), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
 
 	doc, kept := got.kept["cluster"]
-	if err != nil || !kept || doc != nil {
-		t.Fatalf("Do = %v and kept %#v for cluster, want nil and a nil document", err, got.kept)
+	if err != nil || !kept || doc != nil || len(got.said) != 0 {
+		t.Fatalf("Do = %v, said %q and kept %#v for cluster, want nil, nothing and a nil document", err, got.said, got.kept)
+	}
+}
+
+func TestClearKeepsAnAppInError(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "a", "Running", t0.Add(time.Minute))
+	served(node, "x", "Error", time.Time{})
+
+	c := listed(node, "a", "x", "y")
+	x := withPriority(entry("x", t0), "3")
+	cluster.From(c).Kept.Stopped[1] = x
+
+	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
+	act, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := step.Do(t.Context(), act)
+	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{x}}) {
+		t.Fatalf("Do = %v and kept %#v for cluster, want nil and x's entry alone", err, got.kept)
+	}
+
+	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error"})
+
+	// A read that fails for another reason than a gone app leaves the whole list.
+	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+
+	act, got = action(envTarget(t, []*fake.Node{node}))
+	requireFails(t, step.Do(t.Context(), act), "default/a", "boom")
+
+	if len(got.kept) != 0 {
+		t.Fatalf("with a's read failing the step kept %#v, want it to keep nothing", got.kept)
+	}
+}
+
+func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "x", "Error", time.Time{})
+
+	list := []cluster.StoppedApp{entry("x", t0)}
+
+	for run := range 2 {
+		c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("x", "Error", "")), "node-1", node)
+		cluster.From(c).Kept = &cluster.Kept{Stopped: list}
+
+		p := powerOnPlan(c, cluster.PowerOnArgs{})
+		act, got := action(envTarget(t, []*fake.Node{node}))
+
+		for _, name := range []string{"start the apps of priority 0", "clear the list of stopped apps"} {
+			err := stepOf(t, p, name).Do(t.Context(), act)
+			if err != nil {
+				t.Fatalf("run %d: %s: %v", run+1, name, err)
+			}
+		}
+
+		err := p.Posts()[0].Check(c)
+		k, ok := got.kept["cluster"].(cluster.Kept)
+		if err != nil || !ok || !reflect.DeepEqual(k.Stopped, list) || len(startsOf(node, "x")) != 0 {
+			t.Fatalf("run %d: the postcondition is %v, the step kept %#v and the node saw %v, want it to hold, x's entry and no start", run+1, err, got.kept, node.Requests())
+		}
+
+		list = k.Stopped
 	}
 }
 

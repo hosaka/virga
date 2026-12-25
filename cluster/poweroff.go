@@ -263,13 +263,22 @@ func instancesRead(c *model.Cluster) error {
 	return fmt.Errorf("the cluster's instances weren't read: %s", s.Unread)
 }
 
-// noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count.
+// noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count, after it read each app in Error again.
 func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
+	members := onlineMembers(c)
+
 	return plan.Step{
 		Name: "note the running apps",
 		Say:  "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
-		Do: func(_ context.Context, a *plan.Action) error {
-			list, said := noted(p, c)
+		Do: func(ctx context.Context, a *plan.Action) error {
+			all := readInError(ctx, a.Target, members, apps(p, c))
+
+			// An interrupted read leaves an app in Error that may well run.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			list, said := noted(all, From(c).Kept)
 
 			err := a.Keep(moduleName, Kept{Stopped: list})
 			if err != nil {
@@ -283,20 +292,69 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 }
 
-// noted is the list a power-off keeps, by project and name: c's apps that run, and the entries of the list c's part has that still count, each with its app's boot.autostart.priority. It also says how many of each, and how many of that list it dropped.
-func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
-	all := apps(p, c)
+// readInError is all with each app in Error as Incus has it now, read at once through the first of members that answers, within RequestTimeout. An app that is gone is left out, and one that can't be read stays in Error.
+func readInError(ctx context.Context, t *module.Target, members []string, all []Instance) []Instance {
+	if !slices.ContainsFunc(all, Instance.inError) {
+		return all
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	srv, _, err := reach(ctx, t, members)
+	if err != nil {
+		return all
+	}
+
+	read := slices.Clone(all)
+	isGone := make([]bool, len(all))
+
+	var wg sync.WaitGroup
+	for n, i := range all {
+		if !i.inError() {
+			continue
+		}
+
+		wg.Go(func() {
+			now, _, err := srv.UseProject(i.Project).GetInstance(i.Name)
+
+			switch {
+			case api.StatusErrorCheck(err, http.StatusNotFound):
+				isGone[n] = true
+			case err == nil:
+				read[n] = instanceFrom(*now)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	var left []Instance
+
+	for n, i := range read {
+		if !isGone[n] {
+			left = append(left, i)
+		}
+	}
+
+	return left
+}
+
+// noted is the list a power-off keeps, by project and name: the apps of all that run, and the entries of the earlier list that still count or whose app is in Error, each that counts with its app's boot.autostart.priority. It also says how many of each, how many of that list it dropped and which apps in Error the list lacks.
+func noted(all []Instance, kept *Kept) ([]StoppedApp, string) {
 	list := []StoppedApp{}
 
 	for _, i := range running(all) {
-		list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+		if !i.inError() {
+			list = append(list, StoppedApp{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed, AutostartPriority: i.AutostartPriority})
+		}
 	}
 
 	runs := len(list)
 
 	var earlier []StoppedApp
-	if From(c).Kept != nil {
-		earlier = From(c).Kept.Stopped
+	if kept != nil {
+		earlier = kept.Stopped
 	}
 
 	dropped := 0
@@ -307,6 +365,8 @@ func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
 		switch {
 		case e.counts(i):
 			e.AutostartPriority = i.AutostartPriority
+			list = append(list, e)
+		case i != nil && i.inError():
 			list = append(list, e)
 		case i != nil && !i.stopped():
 			// The app runs, and the list has it as such.
@@ -319,7 +379,21 @@ func noted(p *plan.Plan, c *model.Cluster) ([]StoppedApp, string) {
 		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.Name, b.Name))
 	})
 
-	return list, fmt.Sprintf("apps running: %d, kept from an earlier power-off's list: %d, dropped from that list as started since or gone: %d", runs, len(list)-runs, dropped)
+	said := fmt.Sprintf("apps running: %d, kept from an earlier power-off's list: %d, dropped from that list as started since or gone: %d", runs, len(list)-runs, dropped)
+
+	var unknown []string
+
+	for _, i := range all {
+		if i.inError() && !named(list, i) {
+			unknown = append(unknown, i.ref())
+		}
+	}
+
+	if len(unknown) > 0 {
+		said += ", not known whether they run: " + strings.Join(unknown, ", ")
+	}
+
+	return list, said
 }
 
 // running are the apps whose status isn't Stopped.

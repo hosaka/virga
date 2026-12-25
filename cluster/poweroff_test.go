@@ -302,6 +302,86 @@ func TestNoteTakesTheAppsPriorityNow(t *testing.T) {
 	}
 }
 
+// inError is three formed nodes with the app a Running and x in Error, node-1 the fake.
+func inError(node *fake.Node) *model.Cluster {
+	return at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("a", "Running", ""), app("x", "Error", "")), "node-1", node)
+}
+
+// notedThrough is the list the step note the running apps keeps for a plan built from c, reading through node, and what it says.
+func notedThrough(t *testing.T, node *fake.Node, c *model.Cluster) ([]cluster.StoppedApp, []string) {
+	t.Helper()
+
+	a, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, powerOffPlan(c), "note the running apps").Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	k, ok := got.kept["cluster"].(cluster.Kept)
+	if !ok {
+		t.Fatalf("the step kept %+v, want a cluster.Kept", got.kept)
+	}
+
+	return k.Stopped, got.said
+}
+
+func TestNoteAnAppInError(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "x", "Error", time.Time{})
+
+	list, said := notedThrough(t, node, inError(node))
+
+	if !reflect.DeepEqual(list, []cluster.StoppedApp{entry("a", t0)}) || len(said) != 1 || !strings.HasSuffix(said[0], ", not known whether they run: default/x") {
+		t.Fatalf("the step kept %+v and said %q, want a alone and x named as not known", list, said)
+	}
+
+	// An entry's LastUsed may or may not be the one Incus lists x with, which is none.
+	for _, lastUsed := range []time.Time{t0.Add(time.Hour), {}} {
+		c := inError(node)
+		earlier := withPriority(entry("x", lastUsed), "3")
+		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{earlier}}
+
+		list, said = notedThrough(t, node, c)
+
+		if !reflect.DeepEqual(list, []cluster.StoppedApp{entry("a", t0), earlier}) || len(said) != 1 || strings.Contains(said[0], "default/x") {
+			t.Fatalf("with x's entry last used %s the step kept %+v and said %q, want a and x's entry unchanged", lastUsed, list, said)
+		}
+	}
+}
+
+func TestNoteReadsAnAppInErrorAgain(t *testing.T) {
+	t1 := t0.Add(time.Hour)
+
+	cases := []struct {
+		status string // x's now, "" when Incus no longer has it
+		want   []cluster.StoppedApp
+	}{
+		{"Running", []cluster.StoppedApp{entry("a", t0), withPriority(entry("x", t1), "4")}},
+		{"Stopped", []cluster.StoppedApp{entry("a", t0)}},
+		{"", []cluster.StoppedApp{entry("a", t0)}},
+	}
+
+	for _, tc := range cases {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+
+		if tc.status != "" {
+			node.Handle("/1.0/instances/x", api.Instance{
+				Name: "x", Project: "default", Status: tc.status, LastUsedAt: t1,
+				ExpandedConfig: map[string]string{"boot.autostart.priority": "4"},
+			})
+		}
+
+		list, said := notedThrough(t, node, inError(node))
+
+		if !reflect.DeepEqual(list, tc.want) || len(said) != 1 || strings.Contains(said[0], "default/x") {
+			t.Fatalf("with x %q now the step kept %+v and said %q, want %+v and x not named", tc.status, list, said, tc.want)
+		}
+	}
+}
+
 // stopsOf are the bodies of the PUTs of a's state node saw.
 func stopsOf(t *testing.T, node *fake.Node) []api.InstanceStatePut {
 	t.Helper()

@@ -84,6 +84,11 @@ func (i Instance) stopped() bool {
 	return i.Status == api.Stopped.String()
 }
 
+// inError reports whether Incus lists the instance in Error, as it does while it can't reach its member.
+func (i Instance) inError() bool {
+	return i.Status == api.Error.String()
+}
+
 // counts reports whether the entry still stands for an app a power-off stopped. i is the app of its project and name, nil when there is none, and the entry counts while i is Stopped and has its LastUsed, by time.Time.Equal, or any when the entry has none.
 func (e StoppedApp) counts(i *Instance) bool {
 	return i != nil && i.stopped() && (e.LastUsed.IsZero() || i.LastUsed.Equal(e.LastUsed))
