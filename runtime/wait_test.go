@@ -443,3 +443,29 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 		t.Fatalf("with the node answering the diagnosis is\n%s\nand read the console %d times and ran %v, want only the module's lines", out, m.consoleReads, m.commands)
 	}
 }
+
+func TestATimeoutSaysHowToGoOn(t *testing.T) {
+	var asked error
+
+	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Wait(plan.Wait{
+			Name:     "w",
+			Probe:    func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
+			Deadline: 50 * time.Millisecond,
+			OnTimeout: func(report error) string {
+				asked = report
+
+				return "node-3 is a member already"
+			},
+		})
+	})
+
+	want := fmt.Sprintf("wait w: the wait's deadline passed, the last report: node-2 is off. node-3 is a member already. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", r.ID, r.ID, r.ID)
+	if !errors.Is(err, runtime.ErrTimeout) || err.Error() != want {
+		t.Fatalf("Operate() = %v, want ErrTimeout as\n%s", err, want)
+	}
+
+	if asked == nil || asked.Error() != "node-2 is off" {
+		t.Fatalf("OnTimeout got the report %v, want node-2 is off", asked)
+	}
+}
