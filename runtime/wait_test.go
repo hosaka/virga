@@ -328,22 +328,27 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 }
 
 func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
+	var fixedAt time.Time
+
 	// wait runs check with a stall of 50ms and a remedy that fixes something and has settle to work.
 	wait := func(check model.Check, deadline, settle time.Duration) (runs int, out fmt.Stringer, err error) {
 		r, out := start(t, runtime.Options{})
 		runtime.SetInterval(t, 10*time.Millisecond)
 
-		fix := remedy(&runs, true, nil)
-		fix.Settle = settle
+		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action) (bool, error) {
+			runs++
+			fixedAt = time.Now()
+
+			return true, nil
+		}}
 
 		err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: deadline, Remedy: fix, Stall: 50 * time.Millisecond})
 
 		return runs, out, err
 	}
 
-	begin := time.Now()
 	later := func(*model.Cluster) error {
-		if time.Since(begin) < 200*time.Millisecond {
+		if fixedAt.IsZero() || time.Since(fixedAt) < 200*time.Millisecond {
 			return errors.New("starting")
 		}
 
@@ -361,9 +366,9 @@ func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
 	}
 
 	// The deadline ends the wait before the remedy's time is up.
-	_, _, err = wait(never, 200*time.Millisecond, time.Minute)
-	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) {
-		t.Fatalf("Wait() past its deadline = %v, want ErrTimeout", err)
+	runs, _, err = wait(never, time.Second, time.Minute)
+	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs != 1 {
+		t.Fatalf("Wait() past its deadline = %v with the remedy run %d times, want ErrTimeout after one run", err, runs)
 	}
 }
 
