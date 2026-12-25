@@ -1256,6 +1256,47 @@ func TestResumePowerOffWithoutAQuorum(t *testing.T) {
 	}
 }
 
+func TestResumePowerOffOnAnotherClusterWithoutAQuorum(t *testing.T) {
+	h := newNamed(t, 3)
+	whole := h.target
+
+	h.poweredOff["node-1"] = stops(h.nodes[0])
+	h.poweredOff["node-2"] = stops(h.nodes[1])
+	h.poweredOff["node-3"] = boom
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-3", "boom")
+
+	// The machines are of the cluster f2 now, and so is the remote.
+	other := fake.NewNode(t)
+	answer := server("node-3", true)
+	answer.Environment.CertificateFingerprint = "f2"
+
+	h.loseList()
+	h.nodes[2].Present(other)
+	h.nodes[2].Handle("/1.0", answer)
+	h.target = func() *module.Target {
+		target := whole()
+		target.ServerCertificate = other.Certificate()
+
+		return target
+	}
+
+	asked := len(powerOffsAsked(h.nodes[2]))
+
+	_, _, err = h.powerOff(t, id)
+	requireFails(t, err, "answers as the cluster f2 and not as f1")
+
+	if len(powerOffsAsked(h.nodes[2])) != asked {
+		t.Errorf("node-3 of the cluster f2 was asked to power off by a resume of f1's power-off")
+	}
+}
+
+// powerOffsAsked are the requests to power off that node saw.
+func powerOffsAsked(node *fake.Node) []string {
+	return slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasSuffix(r, "/system/:poweroff") })
+}
+
 // losingKeeper is a Keeper that calls lose once it saved a document.
 type losingKeeper struct {
 	module.Keeper

@@ -210,7 +210,7 @@ func membersOnline(c *model.Cluster) plan.Wait {
 	}
 }
 
-// everyMemberAnswers holds when the members were read and memberAnswers holds for each. It leaves out why they weren't read, as memberAnswers does, so a wait's report stays the same.
+// everyMemberAnswers holds when the members were read and memberAnswers holds for each. It leaves out why an environment's weren't read, as memberAnswers does, so a wait's report stays the same. A real cluster's observation fails then, with the reason.
 func everyMemberAnswers(c *model.Cluster) error {
 	members, err := c.MemberNames()
 
