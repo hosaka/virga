@@ -475,7 +475,7 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 			}
 
 			for n, e := range left {
-				a.Say(fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), statuses[n]))
+				a.Say(keptLine(e, statuses[n]))
 			}
 
 			return nil
@@ -483,48 +483,44 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	}
 }
 
-// unstarted are the entries of list whose instance is in Error or that still count on it, with each one's status, all read at once through the first of members that answers. It fails when one can't be read, but for an instance that is gone.
-func unstarted(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, []string, error) {
-	if len(list) == 0 {
-		return nil, nil, nil
+// keptLine says that e stays listed with its app in status, and for a stopped one how to start it, as a resume passes over the start steps.
+func keptLine(e StoppedApp, status string) string {
+	line := fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), status)
+	if status == api.Stopped.String() {
+		line += ". Abandon this operation and run poweron again to start it"
 	}
 
-	srv, _, err := reach(ctx, a.Target, members)
+	return line
+}
+
+// unstarted are the entries of list whose instance is in Error or that still count on it, with each one's status, read through members. It fails when one can't be read, but for an instance that is gone.
+func unstarted(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, []string, error) {
+	refs := make([]instanceRef, len(list))
+	for n, e := range list {
+		refs[n] = instanceRef{e.Project, e.Name}
+	}
+
+	read, err := readEach(ctx, a.Target, members, refs)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	read := make([]*Instance, len(list))
-	errs := make([]error, len(list))
-
-	var wg sync.WaitGroup
-	for n, e := range list {
-		wg.Go(func() {
-			now, _, err := srv.UseProject(e.Project).GetInstance(e.Name)
-
-			switch {
-			case api.StatusErrorCheck(err, http.StatusNotFound):
-			case err != nil:
-				errs[n] = fmt.Errorf("%s: %w", e.ref(), answered(nil, err))
-			default:
-				i := instanceFrom(*now)
-				read[n] = &i
-			}
-		})
-	}
-
-	wg.Wait()
-
 	var (
 		left     []StoppedApp
 		statuses []string
+		errs     []error
 	)
 
 	for n, e := range list {
-		i := read[n]
-		if i != nil && (i.inError() || e.counts(i)) {
+		now := read[refs[n]]
+
+		switch {
+		case api.StatusErrorCheck(now.err, http.StatusNotFound):
+		case now.err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", e.ref(), answered(nil, now.err)))
+		case now.instance.inError() || e.counts(&now.instance):
 			left = append(left, e)
-			statuses = append(statuses, i.Status)
+			statuses = append(statuses, now.instance.Status)
 		}
 	}
 

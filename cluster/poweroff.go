@@ -292,55 +292,41 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 }
 
-// readInError is all with each app in Error as Incus has it now, read at once through the first of members that answers, within RequestTimeout. An app that is gone is left out, and one that can't be read stays in Error.
+// readInError is all with each app in Error as Incus has it now, read through members. An app that is gone is left out, and one that can't be read stays in Error.
 func readInError(ctx context.Context, t *module.Target, members []string, all []Instance) []Instance {
-	if !slices.ContainsFunc(all, Instance.inError) {
-		return all
+	var refs []instanceRef
+
+	for _, i := range all {
+		if i.inError() {
+			refs = append(refs, instanceRef{i.Project, i.Name})
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
-	defer cancel()
-
-	srv, _, err := reach(ctx, t, members)
+	read, err := readEach(ctx, t, members, refs)
 	if err != nil {
 		return all
 	}
 
-	read := slices.Clone(all)
-	isGone := make([]bool, len(all))
-
-	var wg sync.WaitGroup
-	for n, i := range all {
-		if !i.inError() {
-			continue
-		}
-
-		wg.Go(func() {
-			now, _, err := srv.UseProject(i.Project).GetInstance(i.Name)
-
-			switch {
-			case api.StatusErrorCheck(err, http.StatusNotFound):
-				isGone[n] = true
-			case err == nil:
-				read[n] = instanceFrom(*now)
-			}
-		})
-	}
-
-	wg.Wait()
-
 	var left []Instance
 
-	for n, i := range read {
-		if !isGone[n] {
+	for _, i := range all {
+		now := read[instanceRef{i.Project, i.Name}]
+
+		switch {
+		case !i.inError():
 			left = append(left, i)
+		case api.StatusErrorCheck(now.err, http.StatusNotFound):
+		case now.err != nil:
+			left = append(left, i)
+		default:
+			left = append(left, now.instance)
 		}
 	}
 
 	return left
 }
 
-// noted is the list a power-off keeps, by project and name: the apps of all that run, and the entries of the earlier list that still count or whose app is in Error, each that counts with its app's boot.autostart.priority. It also says how many of each, how many of that list it dropped and which apps in Error the list lacks.
+// noted is the list a power-off keeps, by project and name: the apps of all that run, and the entries of the earlier list that still count or whose app is in Error, each that counts with its app's boot.autostart.priority. It also says how many of each, how many of that list it dropped and which apps in Error may have run unlisted.
 func noted(all []Instance, kept *Kept) ([]StoppedApp, string) {
 	list := []StoppedApp{}
 
@@ -384,7 +370,7 @@ func noted(all []Instance, kept *Kept) ([]StoppedApp, string) {
 	var unknown []string
 
 	for _, i := range all {
-		if i.inError() && !named(list, i) {
+		if i.inError() && !listedAsRead(list, i) {
 			unknown = append(unknown, i.ref())
 		}
 	}
@@ -394,6 +380,13 @@ func noted(all []Instance, kept *Kept) ([]StoppedApp, string) {
 	}
 
 	return list, said
+}
+
+// listedAsRead reports whether list has an entry of i with the LastUsed i was read with, so i hasn't run since that entry.
+func listedAsRead(list []StoppedApp, i Instance) bool {
+	return !i.LastUsed.IsZero() && slices.ContainsFunc(list, func(e StoppedApp) bool {
+		return e.Project == i.Project && e.Name == i.Name && e.LastUsed.Equal(i.LastUsed)
+	})
 }
 
 // running are the apps whose status isn't Stopped.
@@ -486,7 +479,7 @@ func appsStopped(p *plan.Plan, group []Instance, broken *sync.Map) model.Check {
 	}
 }
 
-// stopApp stops i unless it is stopped or gone: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline. One that is in Error after both failed is left as it is and added to broken.
+// stopApp stops i unless it is stopped or gone: cleanly within the shutdown timeout it has now, then by force. Each waits within deadline, or longer for a longer timeout. One in Error whose forced stop Incus answered with an error is added to broken.
 func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration, broken *sync.Map) error {
 	now, _, err := srv.GetInstance(i.Name)
 
@@ -501,7 +494,9 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 		return nil
 	}
 
-	put := api.InstanceStatePut{Action: "stop", Timeout: i.shutdownTimeout()}
+	timeout := instanceFrom(*now).shutdownTimeout()
+	deadline = max(deadline, time.Duration(timeout)*time.Second+time.Minute)
+	put := api.InstanceStatePut{Action: "stop", Timeout: timeout}
 
 	err = changeState(ctx, srv, i.Name, put, deadline)
 	if err == nil || ctx.Err() != nil {
@@ -524,12 +519,12 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 	}
 
 	// A GET of one instance is answered by its own member, so Error there is the app's state and not a member out of reach.
-	now, _, readErr := srv.GetInstance(i.Name)
+	after, _, readErr := srv.GetInstance(i.Name)
 
 	switch {
 	case api.StatusErrorCheck(readErr, http.StatusNotFound):
 		passedOver(a, i)
-	case ctx.Err() == nil && readErr == nil && now.Status == api.Error.String():
+	case plan.IsFinal(err) && readErr == nil && after.Status == api.Error.String():
 		broken.Store(i.ref(), true)
 		a.Say(i.ref() + " is in Error and can't be stopped, left as it is")
 	default:

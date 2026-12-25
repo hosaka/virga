@@ -338,17 +338,47 @@ func TestNoteAnAppInError(t *testing.T) {
 		t.Fatalf("the step kept %+v and said %q, want a alone and x named as not known", list, said)
 	}
 
-	// An entry's LastUsed may or may not be the one Incus lists x with, which is none.
-	for _, lastUsed := range []time.Time{t0.Add(time.Hour), {}} {
+	cases := []struct {
+		read, entry time.Time // x's last_used_at as its GET answers, and its earlier entry's
+		named       bool
+	}{
+		{time.Time{}, t0, true},
+		{time.Time{}, time.Time{}, true},
+		{t0.Add(time.Hour), t0, true},
+		{t0, t0, false},
+	}
+
+	for _, tc := range cases {
+		served(node, "x", "Error", tc.read)
+
 		c := inError(node)
-		earlier := withPriority(entry("x", lastUsed), "3")
+		earlier := withPriority(entry("x", tc.entry), "3")
 		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{earlier}}
 
 		list, said = notedThrough(t, node, c)
 
-		if !reflect.DeepEqual(list, []cluster.StoppedApp{entry("a", t0), earlier}) || len(said) != 1 || strings.Contains(said[0], "default/x") {
-			t.Fatalf("with x's entry last used %s the step kept %+v and said %q, want a and x's entry unchanged", lastUsed, list, said)
+		if !reflect.DeepEqual(list, []cluster.StoppedApp{entry("a", t0), earlier}) || len(said) != 1 || strings.Contains(said[0], "default/x") != tc.named {
+			t.Fatalf("with x read as used %s and its entry %s the step kept %+v and said %q, want a, x's entry unchanged and x named: %t", tc.read, tc.entry, list, said, tc.named)
 		}
+	}
+}
+
+func TestAnInterruptedReadKeepsNoList(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.HandleFunc("/1.0/instances/x", func(r *http.Request) (int, any) {
+		cancel()
+		<-r.Context().Done()
+
+		return http.StatusInternalServerError, "gone"
+	})
+
+	act, got := action(envTarget(t, []*fake.Node{node}))
+	err := stepOf(t, powerOffPlan(inError(node)), "note the running apps").Do(ctx, act)
+
+	if !errors.Is(err, context.Canceled) || len(got.kept) != 0 || len(got.said) != 0 {
+		t.Fatalf("Do = %v, said %q and kept %#v, want the interrupt and nothing said or kept", err, got.said, got.kept)
 	}
 }
 
@@ -482,6 +512,85 @@ func TestAPowerOffPassesOverAnAppThatIsBroken(t *testing.T) {
 	}
 }
 
+func TestAStopWithoutAnAnswerPassesOverNothing(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "x", "Error", time.Time{})
+	node.HandleFunc("/1.0/instances/x/state", func(r *http.Request) (int, any) {
+		var put api.InstanceStatePut
+		if json.NewDecoder(r.Body).Decode(&put) == nil && put.Force {
+			panic(http.ErrAbortHandler) // the answer is lost
+		}
+
+		return http.StatusBadRequest, "The instance is already stopped"
+	})
+
+	c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("x", "Error", "")), "node-1", node)
+	step := stepOf(t, powerOffPlan(c), "stop the apps of priority 0")
+	act, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := step.Do(t.Context(), act)
+
+	requireFails(t, err, "default/x")
+
+	if plan.IsFinal(err) || strings.Contains(strings.Join(got.said, "\n"), "left as it is") {
+		t.Fatalf("Do = %v, final %t, and said %q, want an error that isn't final and no app left as it is", err, plan.IsFinal(err), got.said)
+	}
+
+	requireFails(t, step.Done(c), "default/x is Error")
+}
+
+func TestAResumeTriesTheStopOfAnAppPassedOverAgain(t *testing.T) {
+	h := newNamed(t, 3)
+	for i, node := range h.nodes {
+		h.poweredOff[fmt.Sprintf("node-%d", i+1)] = stops(node)
+	}
+
+	h.poweredOff["node-1"] = boom
+
+	refused := func() (int, any) { return http.StatusBadRequest, "The instance is already stopped" }
+	withBrokenApp(h, refused, func() (int, any) {
+		return http.StatusOK, api.Instance{Name: "x", Project: "default", Status: api.Error.String()}
+	})
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-1", "boom")
+
+	tries := len(h.nodes[0].Bodies("/1.0/instances/x/state"))
+	h.poweredOff["node-1"] = stops(h.nodes[0])
+
+	out, _, err := h.powerOff(t, id)
+
+	after := len(h.nodes[0].Bodies("/1.0/instances/x/state"))
+	if err != nil || !strings.Contains(out, "operation "+id+": done") || tries != 2 || after != 4 {
+		t.Fatalf("the resume = %v after %d stops of x, then %d, want done after 2, then 4:\n%s", err, tries, after, out)
+	}
+}
+
+func TestAStopGoesByTheTimeoutReadBeforeIt(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.Handle("/1.0/instances/x", api.Instance{
+		Name: "x", Project: "default", Status: "Running",
+		ExpandedConfig: map[string]string{"boot.host_shutdown_timeout": "600"},
+	})
+	node.Operation("/1.0/instances/x/state", nil)
+
+	// The list has no config for an app in Error.
+	c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), app("x", "Error", "")), "node-1", node)
+
+	act, _ := action(envTarget(t, []*fake.Node{node}))
+	err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
+
+	var put api.InstanceStatePut
+
+	decodeOne(t, node.Bodies("/1.0/instances/x/state"), &put)
+
+	if err != nil || put.Timeout != 600 {
+		t.Fatalf("Do = %v and the stop carries the timeout %d, want nil and 600", err, put.Timeout)
+	}
+}
+
 // stopsOf are the bodies of the PUTs of a's state node saw.
 func stopsOf(t *testing.T, node *fake.Node) []api.InstanceStatePut {
 	t.Helper()
@@ -517,7 +626,10 @@ func TestStopTheApps(t *testing.T) {
 	for _, tc := range cases {
 		node := fake.NewNode(t)
 		node.Handle("/1.0", server("node-1", true))
-		node.Handle("/1.0/instances/a", api.Instance{Name: "a", Project: "default", Status: tc.status})
+		node.Handle("/1.0/instances/a", api.Instance{
+			Name: "a", Project: "default", Status: tc.status,
+			ExpandedConfig: map[string]string{"boot.host_shutdown_timeout": "5"},
+		})
 
 		if tc.fails {
 			node.FailedOperation("/1.0/instances/a/state", "it didn't stop in time")
