@@ -42,7 +42,7 @@ func TestUpdateHooks(t *testing.T) {
 		"step a before check node-3", "step check node-3", "wait node-3 staged B",
 		"wait every member is online",
 		"step a before first reboot",
-	}, hookedUpdated("node-2"), hookedUpdated("node-3"), hookedUpdated("node-1")))
+	}, hookedUpdated("node-2"), hookedUpdated("node-3"), hookedUpdated("node-1"), []string{"wait every member reaches the others"}))
 	requireHolds(t, "Validate", p.Validate())
 
 	p = updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil, a)
@@ -53,7 +53,7 @@ func TestRebootHooks(t *testing.T) {
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "a", Log: &hooked.Log{}}})
 	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, recorded(t, "clustered.json"))
 
-	requireNames(t, "entries", entryKinds(p), hookedRolled("node-2"))
+	requireNames(t, "entries", entryKinds(p), append(hookedRolled("node-2"), "wait every member reaches the others"))
 }
 
 // leaderFirst puts the member with the role database-leader before each other.

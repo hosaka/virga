@@ -418,7 +418,7 @@ func TestUpdatePlan(t *testing.T) {
 		"step check node-2", "wait node-2 staged B",
 		"step check node-3", "wait node-3 staged B",
 		"wait every member is online",
-	}, rolled("node-2"), rolled("node-3"), rolled("node-1")))
+	}, rolled("node-2"), rolled("node-3"), rolled("node-1"), []string{"wait every member reaches the others"}))
 
 	posts := checkNames(p.Posts())
 	for _, want := range []string{"every member runs B", "every member is online", "what ran on node-1 runs again", "what ran on node-2 runs again", "what ran on node-3 runs again"} {
@@ -584,13 +584,17 @@ func toDo(p *plan.Plan, c *model.Cluster) []string {
 	return names
 }
 
-// resumed carries p out on live as the runtime does, each wait holding at once and each step run unless its Done holds, and returns the steps that ran.
+// resumed carries p out on live as the runtime does, each wait's check holding at once and each step run unless its Done holds, and returns the steps that ran. No probe is asked, since live is no cluster that answers.
 func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	t.Helper()
 
 	var ran []string
 
 	for _, e := range p.Entries() {
+		if e.Wait != nil && e.Wait.Probe != nil {
+			continue
+		}
+
 		if e.Wait != nil {
 			err := e.Wait.Check(live)
 			if err != nil {

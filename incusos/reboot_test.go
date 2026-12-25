@@ -105,6 +105,7 @@ func TestRebootPlan(t *testing.T) {
 		"step reboot node-2",
 		"wait node-2 is ready and back in the cluster",
 		"step restore node-2",
+		"wait every member reaches the others",
 	})
 	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"node-2 is online", "what ran on node-2 runs again"})
 	requireGatesHold(t, p, c)
@@ -117,8 +118,13 @@ func TestRebootPlan(t *testing.T) {
 			deadline = e.Wait.Deadline
 		}
 
-		if deadline != 15*time.Minute {
-			t.Fatalf("the %s %s has the deadline %s, want 15m", e.Kind(), e.Name(), deadline)
+		want := 15 * time.Minute
+		if e.Name() == "every member reaches the others" {
+			want = plan.PeersDeadline
+		}
+
+		if deadline != want {
+			t.Fatalf("the %s %s has the deadline %s, want %s", e.Kind(), e.Name(), deadline, want)
 		}
 	}
 

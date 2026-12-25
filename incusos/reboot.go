@@ -54,7 +54,7 @@ is then Online, and every instance that ran on it runs again, on it or elsewhere
 	},
 })
 
-// planReboot reboots a.Member once it answers and is online or evacuated, every other member is online and no node runs LINSTOR.
+// planReboot reboots a.Member once it answers and is online or evacuated, every other member is online and no node runs LINSTOR, then waits until every member reaches the others.
 func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -65,6 +65,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
+	p.Wait(plan.PeersWait())
 }
 
 // rebootEntries adds one member's reboot: the hooks, the wait, evacuate, reboot, the wait, the hooks, restore.

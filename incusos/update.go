@@ -145,6 +145,10 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
 	}
 
+	if len(behind) > 0 {
+		p.Wait(plan.PeersWait())
+	}
+
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
 }
