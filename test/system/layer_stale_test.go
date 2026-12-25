@@ -33,7 +33,7 @@ func TestLayerStaleAndReused(t *testing.T) {
 	source := suite.CopySource(t)
 	suite.KeptAt(t, cluster.Clustered)
 
-	c := &staleTest{OnEnv: suite.Kept(), source: source, keys: map[string]string{}}
+	c := &staleTest{OnEnv: suite.Kept(t), source: source, keys: map[string]string{}}
 	c.RequireCode(t, 0, "env", "start")
 
 	for _, s := range c.Layers(t) {
@@ -106,7 +106,7 @@ func (c *staleTest) tests(t *testing.T) {
 func TestLayerOutsideItsSource(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
-	c := suite.Kept()
+	c := suite.Kept(t)
 
 	t.Chdir(t.TempDir())
 

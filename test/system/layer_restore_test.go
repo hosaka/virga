@@ -32,7 +32,7 @@ func TestLayerRestore(t *testing.T) {
 	suite.CopySource(t)
 	suite.KeptAt(t, cluster.Clustered)
 
-	c := &restoreTest{OnEnv: suite.Kept()}
+	c := &restoreTest{OnEnv: suite.Kept(t)}
 	c.RequireCode(t, 0, "env", "start")
 
 	suite.RunSteps(t, []suite.Step{

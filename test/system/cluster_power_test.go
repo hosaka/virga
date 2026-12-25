@@ -27,7 +27,7 @@ type powerTest struct {
 func TestClusterPowerOffAndOn(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
-	c := &powerTest{OnEnv: suite.Kept()}
+	c := &powerTest{OnEnv: suite.Kept(t)}
 	c.RequireCode(t, 0, "env", "start")
 
 	suite.RunSteps(t, []suite.Step{

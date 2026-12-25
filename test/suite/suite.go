@@ -56,7 +56,7 @@ func run(m *testing.M, detached *virga.Setup) int {
 	}
 
 	// For a test that needs no environment. Taking a place sets the place's own.
-	err := os.Setenv("XDG_STATE_HOME", stateDir(0))
+	err := useState(0)
 	if err != nil {
 		panic(err)
 	}
@@ -66,11 +66,9 @@ func run(m *testing.M, detached *virga.Setup) int {
 	code := m.Run()
 
 	if code == 0 && keptUsed {
-		name := keptIn(own.number)
-
-		err = stopKept(name)
+		err = stopOwn()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "stopping environment %s: %v\n", name, err)
+			fmt.Fprintf(os.Stderr, "stopping environment %s: %v\n", keptIn(own.number), err)
 		}
 	}
 
@@ -82,7 +80,7 @@ func Alone(t *testing.T) {
 	t.Helper()
 
 	if own != nil {
-		err := own.release()
+		err := errors.Join(own.release(), useState(0))
 		own = nil
 
 		if err != nil {
@@ -128,9 +126,10 @@ func takePlace(t *testing.T, alone bool) {
 		t.Fatal(err)
 	}
 
-	err = os.Setenv("XDG_STATE_HOME", stateDir(p.number))
+	// The stops log a run each, which a test that looks for its own mustn't find, so the place's state comes after them.
+	err = stopLeft(c, p.number)
 	if err == nil {
-		err = stopLeft(c, p.number)
+		err = useState(p.number)
 	}
 
 	if err != nil {
@@ -157,9 +156,9 @@ func suiteDir() string {
 	return filepath.Join(os.TempDir(), "virga-system")
 }
 
-// stateDir is the XDG_STATE_HOME of a process in the place number, 0 for one that has no place.
-func stateDir(number int) string {
-	return filepath.Join(suiteDir(), "state", strconv.Itoa(number))
+// useState gives this process the state directory of the place number, 0 for a process in no place.
+func useState(number int) error {
+	return os.Setenv("XDG_STATE_HOME", filepath.Join(suiteDir(), "state", strconv.Itoa(number)))
 }
 
 // Host connects to the virga remote.

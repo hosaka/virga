@@ -21,7 +21,7 @@ func TestLayerNamed(t *testing.T) {
 	suite.CopySource(t)
 	suite.KeptAt(t, cluster.Clustered)
 
-	c := suite.Kept()
+	c := suite.Kept(t)
 	c.RequireCode(t, 0, "env", "start")
 
 	named(t, c)

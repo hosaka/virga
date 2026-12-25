@@ -188,9 +188,9 @@ func stopLeft(c claim, mine int) error {
 		case !kept:
 			continue
 		case number == mine:
-			err = stopKept(name)
+			err = stopKept(h, name)
 		default:
-			err = stopIdle(c, number)
+			err = stopIdle(h, c, number)
 		}
 
 		if err != nil {
@@ -202,24 +202,34 @@ func stopLeft(c claim, mine int) error {
 }
 
 // stopIdle stops the machines of the kept environment of the place number, unless somebody holds the place.
-func stopIdle(c claim, number int) error {
+func stopIdle(h *substrate.Host, c claim, number int) error {
 	p, err := c.idle(number)
 	if err != nil || p == nil {
 		return err
 	}
 
-	return errors.Join(stopKept(keptIn(number)), p.release())
+	return errors.Join(stopKept(h, keptIn(number)), p.release())
 }
 
-// stopKept stops the machines of the kept environment of the name by force, unless the host has none, it has another schema or another process holds its lock.
-func stopKept(name string) error {
+// stopOwn stops the machines of the kept environment of this process's place, logged where the place's next process doesn't look for its runs.
+func stopOwn() error {
+	err := useState(0)
+	if err != nil {
+		return err
+	}
+
 	h, err := substrate.Connect()
 	if err != nil {
 		return err
 	}
 
+	return stopKept(h, keptIn(own.number))
+}
+
+// stopKept stops the machines of the kept environment of the name by force, unless the host has none or another process holds its lock.
+func stopKept(h *substrate.Host, name string) error {
 	e, err := env.Open(h, name)
-	if errors.Is(err, env.ErrNotFound) || errors.Is(err, env.ErrSchema) {
+	if errors.Is(err, env.ErrNotFound) {
 		return nil
 	}
 
@@ -236,8 +246,7 @@ func stopKept(name string) error {
 		return err
 	}
 
-	// Logged apart from the place's runs, since a test finds its own by an id whose time is to the second.
-	r, err := runtime.Start(runtime.Options{StateDir: filepath.Join(stateDir(0), "virga"), Out: io.Discard, Modules: Modules()})
+	r, err := runtime.Start(runtime.Options{Out: io.Discard, Modules: Modules()})
 	if err != nil {
 		return errors.Join(err, e.Unlock())
 	}
@@ -252,7 +261,13 @@ type OnEnv struct {
 }
 
 // Kept is the kept environment of the process's place, which KeptAt has to have made.
-func Kept() OnEnv {
+func Kept(t *testing.T) OnEnv {
+	t.Helper()
+
+	if !keptUsed {
+		t.Fatal("this process has no kept environment, call suite.KeptAt before suite.Kept")
+	}
+
 	name := keptIn(own.number)
 
 	return OnEnv{Name: name, Setup: keptSetup(name)}

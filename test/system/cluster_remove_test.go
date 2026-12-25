@@ -47,7 +47,7 @@ func TestClusterRemoveAndRejoin(t *testing.T) {
 	suite.CopySource(t)
 	suite.KeptAt(t, cluster.Clustered)
 
-	l := &removeTest{OnEnv: suite.Kept()}
+	l := &removeTest{OnEnv: suite.Kept(t)}
 	l.c = harness.Start(t, l.Setup, cluster.Clustered, nil)
 
 	suite.RunSteps(t, []suite.Step{
@@ -210,7 +210,7 @@ func (l *removeTest) named(t *testing.T) {
 func TestClusterRemoveByCommand(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
-	l := suite.Kept()
+	l := suite.Kept(t)
 	before := suite.RunDirs(t)
 	c := harness.Start(t, l.Setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
 
@@ -238,7 +238,7 @@ func TestClusterRemoveByCommand(t *testing.T) {
 func TestClusterRemoveByHand(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
-	l := &removeTest{OnEnv: suite.Kept()}
+	l := &removeTest{OnEnv: suite.Kept(t)}
 	c := harness.Start(t, l.Setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.ByHand})
 
 	code, stdout, stderr := l.Virga(t, "env", "continue", l.Name)
@@ -354,7 +354,7 @@ func (l *removeTest) awaitPause(server incus.InstanceServer, ended <-chan struct
 func TestClusterStartLeavesALostNodeDown(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
-	l := suite.Kept()
+	l := suite.Kept(t)
 
 	// A subtest, so the environment's lock is released before env stop.
 	lost := t.Run("lost", func(t *testing.T) {
