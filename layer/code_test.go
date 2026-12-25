@@ -532,21 +532,24 @@ func TestHasherGivesUpOnAGoToolThatHangs(t *testing.T) {
 }
 
 func TestCodeOfAReleasedBinary(t *testing.T) {
-	info := &debug.BuildInfo{
-		Main: debug.Module{Path: "example.test/m", Version: "v1.2.3"},
-		Deps: []*debug.Module{{Path: "x", Version: "v1.0.0", Sum: "h1:x"}},
-	}
+	// Go gives a clean build of a commit without a tag the second one.
+	for _, version := range []string{"v1.2.3", "v0.0.0-20261225135655-b624e8c99e6f"} {
+		info := &debug.BuildInfo{
+			Main: debug.Module{Path: "example.test/m", Version: version},
+			Deps: []*debug.Module{{Path: "x", Version: "v1.0.0", Sum: "h1:x"}},
+		}
 
-	got := code(t, newHasher(t.TempDir(), info, goTool(t)), "anything")
+		got := code(t, newHasher(t.TempDir(), info, goTool(t)), "anything")
 
-	want := map[string]string{
-		"module example.test/m@v1.2.3": "v1.2.3",
-		"module x@v1.0.0":              "h1:x",
-		"the Go version":               runtime.Version(),
-	}
+		want := map[string]string{
+			"module example.test/m@" + version: version,
+			"module x@v1.0.0":                  "h1:x",
+			"the Go version":                   runtime.Version(),
+		}
 
-	if !maps.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+		if !maps.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
 	}
 }
 
