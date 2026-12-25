@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestEnsureKeepsAnEnvironmentsSecureBoot(t *testing.T) {
 		t.Errorf("the environment has %+v, want the stored %+v", e.Settings, stored)
 	}
 
-	if slices.Contains(h.Requests(), "POST /1.0/projects") {
+	if slices.ContainsFunc(h.Requests(), func(r string) bool { return strings.HasPrefix(r, "POST /1.0/projects") }) {
 		t.Errorf("Ensure looked for the setting of an environment that has one: %v", h.Requests())
 	}
 }
