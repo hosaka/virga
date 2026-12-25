@@ -47,6 +47,11 @@ func SettingsFromEnv() (Settings, error) {
 	return s, nil
 }
 
+// SecureBootGiven is whether VIRGA_SECUREBOOT says a test run's Secure Boot setting, which is found from the host's firmware otherwise.
+func SecureBootGiven() bool {
+	return os.Getenv("VIRGA_SECUREBOOT") != ""
+}
+
 // CheckName refuses the names local and images, remotes that every client configuration Virga writes has beside the environment's.
 func CheckName(name string) error {
 	switch name {

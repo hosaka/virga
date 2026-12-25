@@ -78,6 +78,16 @@ func TestSettingsFromEnv(t *testing.T) {
 	}
 }
 
+func TestSecureBootGiven(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "true": true, "false": true} {
+		t.Setenv("VIRGA_SECUREBOOT", value)
+
+		if env.SecureBootGiven() != want {
+			t.Errorf("VIRGA_SECUREBOOT=%q: SecureBootGiven = %v, want %v", value, !want, want)
+		}
+	}
+}
+
 func TestTooManyNodes(t *testing.T) {
 	top := topology.Reference()
 	top.Nodes = nil
