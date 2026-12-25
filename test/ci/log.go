@@ -46,9 +46,14 @@ func (e event) name() string {
 	return strings.TrimPrefix(path, systemTests)
 }
 
+// isResult tells whether the event is how a test or a package ended.
+func (e event) isResult() bool {
+	return e.Action == "pass" || e.Action == "fail" || e.Action == "skip"
+}
+
 // ends tells whether the event is the one a package ends with.
 func (e event) ends() bool {
-	return e.Test == "" && (e.Action == "pass" || e.Action == "fail" || e.Action == "skip")
+	return e.Test == "" && e.isResult()
 }
 
 // eachLine calls f for each line of r, however long, with its newline where it has one.

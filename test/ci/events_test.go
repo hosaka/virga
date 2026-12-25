@@ -33,6 +33,14 @@ func TestReadRun(t *testing.T) {
 		at(0, "start", updatePackage, "", 0),
 		at(1, "start", hostPackage, "", 0),
 		at(2, "start", envPackage, "", 0),
+		at(2, "run", updatePackage, "TestUpdate", 0),
+		at(2, "run", hostPackage, "TestHost", 0),
+		at(2, "run", hostPackage, "TestHost/subtest", 0),
+		at(2, "run", hostPackage, "TestSkipped", 0),
+		// Two packages at once have a test of one name, and one of them finishes.
+		at(2, "run", envPackage, "TestSame", 0),
+		at(2, "run", hostPackage, "TestSame", 0),
+		at(3, "pass", hostPackage, "TestSame", 1),
 		at(3, "pass", updatePackage, "TestUpdate", 1),
 		at(4, "fail", hostPackage, "TestHost/subtest", 1),
 		at(5, "pass", hostPackage, "TestHost/another", 1),
@@ -57,9 +65,10 @@ func TestReadRun(t *testing.T) {
 			{name: "host", result: "fail", took: 7 * time.Second},
 			{name: "env", result: "unfinished"},
 		},
-		passed:  1,
-		failed:  []string{"host TestHost"},
-		skipped: []string{"host TestSkipped"},
+		passed:     2,
+		failed:     []string{"host TestHost"},
+		skipped:    []string{"host TestSkipped"},
+		unfinished: []string{"env TestSame"},
 	}
 
 	if !got.from.Equal(want.from) || !got.to.Equal(want.to) {
@@ -145,6 +154,45 @@ func TestSummaryNamesWhatFailed(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the run's summary lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestSummaryNamesWhatDidNotFinish(t *testing.T) {
+	t.Setenv("VIRGA_SYSTEM_ENVS", "")
+
+	// A test that times out or exits ends its package alone.
+	got, _ := appended(t, eventsFile(t,
+		at(0, "start", hostPackage, "", 0),
+		at(1, "run", hostPackage, "TestHost", 0),
+		at(2, "pass", hostPackage, "TestHost", 1),
+		at(3, "run", hostPackage, "TestHangs", 0),
+		at(4, "fail", hostPackage, "", 4),
+		at(5, "start", envPackage, "", 0),
+	))
+
+	want := `- Environments at once: 1
+- Ran: 2026-12-25T03:00:00Z to 2026-12-25T03:00:05Z, 5 s
+- Tests: 1 passed, 0 failed, 0 skipped, 1 unfinished
+- Unfinished: host TestHangs
+
+| Package | Result | Seconds |
+|---|---|---|
+| host | fail | 4 |
+| env | unfinished | - |
+`
+	if got != want {
+		t.Errorf("the run's summary is:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSummaryOfNoTest(t *testing.T) {
+	t.Setenv("VIRGA_SYSTEM_ENVS", "")
+
+	got, _ := appended(t, eventsFile(t, map[string]any{"Action": "build-output", "ImportPath": envPackage, "Output": "# env\n"}))
+
+	want := "- Environments at once: 1\n- Ran: nothing, the events hold no test\n"
+	if got != want {
+		t.Errorf("the run's summary is:\n%s\nwant:\n%s", got, want)
 	}
 }
 

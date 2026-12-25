@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -153,5 +155,38 @@ func TestLogGoesOnWhenItCantKeepTheEvents(t *testing.T) {
 
 	if out.String() != "[host] one\n[host] two\n" || raw.writes != 1 {
 		t.Fatalf("logEvents printed %q and wrote %d times, want both lines and one write", out.String(), raw.writes)
+	}
+}
+
+func TestKeepEventsMakesTheDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not", "there", "events.json")
+	input := stream(t, output(hostPackage, "one\n"))
+
+	var out bytes.Buffer
+
+	err := keepEvents(file, strings.NewReader(input), &out)
+	if err != nil || out.String() != "[host] one\nevents: "+file+"\n" {
+		t.Fatalf("keepEvents = %v and printed %q, want the line and then the file", err, out.String())
+	}
+
+	kept, err := os.ReadFile(file)
+	if err != nil || string(kept) != input {
+		t.Fatalf("the file holds %q, %v, want %q", kept, err, input)
+	}
+}
+
+func TestKeepEventsPrintsTheLogWithoutAFile(t *testing.T) {
+	inTheWay := filepath.Join(t.TempDir(), "file")
+
+	err := os.WriteFile(inTheWay, nil, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+
+	err = keepEvents(filepath.Join(inTheWay, "events.json"), strings.NewReader(stream(t, output(hostPackage, "one\n"))), &out)
+	if err == nil || out.String() != "[host] one\n" {
+		t.Fatalf("keepEvents = %v and printed %q, want an error and the line alone", err, out.String())
 	}
 }
