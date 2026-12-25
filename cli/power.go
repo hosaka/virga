@@ -21,13 +21,13 @@ ready.
 start starts every machine that is stopped, then asks each node's own Incus whether it
 is a cluster, for 15 minutes at most, since a clustered node answers only once its
 database has a quorum. Once one node answers that it is, start runs virga cluster
-poweron, which starts the apps the last power-off stopped, and waits until every member
-passes a request to the others. Nodes that aren't clustered need neither. start does
-what is left to do, so on an environment that runs it only runs the power-on again. A
-node a fault destroyed is lost: start leaves its machine down and doesn't wait for it,
-until virga env reinstall rebuilds it or virga env snapshot restore brings every node
-back. The power-on still waits for a lost node that is a member, so until virga cluster
-remove takes it out of the cluster a start times out.
+poweron, which waits until every member is online and passes a request to the others,
+then starts the apps the last power-off stopped. Nodes that aren't clustered need no
+power-on. start does what is left to do, so on an environment that runs it only runs the
+power-on again. A node a fault destroyed is lost: start leaves its machine down and
+doesn't wait for it, until virga env reinstall rebuilds it or virga env snapshot restore
+brings every node back. The power-on still waits for a lost node that is a member, so
+until virga cluster remove takes it out of the cluster a start times out.
 
 The environment is locked while start runs.
 
