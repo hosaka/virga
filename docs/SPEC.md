@@ -3076,15 +3076,15 @@ The others:
 
 **Lifts:** none. Update and reboot keep refusing a cluster whose nodes run `incus-linstor`.
 
-**Proven by:** two runs on the workstation, on release 202612240411.
+**Proven by:** two runs on the workstation, on release 202612240411, both at `68b966c`.
 
-- `VIRGA_SYSTEM_ENVS=2 just system` at `20c5dfc` passed all 36 tests in 48 minutes, where phase 9e's took 43. `cluster/power` takes 307 seconds now, 137 of them in the step `no quorum`.
-- `just example all` at `f09c424`, which changes only the example driver and its text here, passed both examples in 17 minutes 35 seconds, where phase 9b's run took 20 minutes 13. The wait `every member reaches the others` ran 5 times there and reported a member that didn't reach another 3 times.
+- `VIRGA_SYSTEM_ENVS=2 just system` passed all 36 tests in 43 minutes 34 seconds, as phase 9e's did in 43. `cluster/power` took 313 seconds, 121 of them in the step `no quorum`. The suite passed twice before, at `20c5dfc` in 48 minutes and at `c823116` in 46.
+- `just example all` passed both examples in 14 minutes 34 seconds, where phase 9b's run took 20 minutes 13 and the one at `f09c424` 17 minutes 35. The wait `every member reaches the others` ran 5 times there and reported a member that didn't reach another once.
 
 **Settles:**
 - **What a member without a quorum answers.** `GET /1.0` as before, clustered, within milliseconds, and `RAFT cluster is unavailable` for the list of the members. For a moment after the loss it still gives the list, section 15.2.
 - **Incus itself starts the apps again that ran** when their member went down, whether the host shut the machine down or stopped it by force. So a stop without a power-off loses the list and not the apps.
-- **How often the wait met a member that didn't reach another.** The full run had it 38 times. It reported one 8 times, all in `layer/rebuild`, `cluster/remove` and `cluster/rejoin`, and held each time.
+- **How often the wait met a member that didn't reach another.** A full run has it 38 times. It reported one 8 times at `20c5dfc` and 12 times at `68b966c`, in `layer/rebuild`, `layer/restore`, `cluster/remove` and `cluster/rejoin`, and held each time.
 - **An app in `Error` keeps its entry in the list** through a power-on that can't start it.
 - **How long an observation waits for a node that takes a connection and never answers.** 10 seconds at most for its certificate. The modules' own reads of it still take up to 30 seconds each, which phase 10d changes.
 
@@ -3112,6 +3112,7 @@ The reviews of phase 10a found these in the power-off, the power-on, the removal
 - **A resume whose last member restarted its Incus without a quorum** has a way out in its refusal. Such an Incus isn't expected to finish its start, so `every member answers at its address` refuses for as long as the others are off, and says only that the member's Incus doesn't answer. Read in the code, not tried. `TestPowerOffGatesOnResume` gets the refusal's text.
 - **A power-on that left a stopped app names one way on.** The step that clears the list says `Abandon this operation and run poweron again to start it`, since a resume passes over the starts that are done. The postcondition `no app of its list is left to start` then fails, and its error offers the resume first, which waits for the same again. A test of the whole error on fakes.
 - **A reboot and an update whose members don't reach each other say that their work is done.** Their last wait, `every member reaches the others`, runs out without a word on how to go on, where a join's says it. A decide test of both plans' text.
+- **The first wait of a resumed reboot says `may still be Evacuated` only when the member list wasn't read.** It says so today of a member that the list has as `Online`, when its evacuation was refused before and another member goes off after the resume's gates. The way it names does no harm then, since Incus answers the restore with `Cluster member is already restored`. The text is left out unless the report is of an `Evacuated` member or of an unread list, and `runtime/wait.go` takes an empty text. A test of a resume after a refused evacuation, on fakes.
 - **`virga env start` names the stop by force when its power-on stalls.** `stuckPowerOn` in `runtime/power.go` adds `virga env stop --force <name>` to a wait that ran out and not to one whose remedy changed nothing, `ErrStalled`. A test of that error.
 - **A person reads one word for the power-on.** Virga's lines have `poweron` where they mean the operation and not the command, as in `kept for the next poweron`, and `power-on` elsewhere. The texts that change are in tests already.
 - **Whether a removal right after a loss can count a voter that is down.** Incus gives the member list for a moment longer, section 15.2, and the gate `the database keeps a majority without <member>` goes by it.
