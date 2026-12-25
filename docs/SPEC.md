@@ -1991,7 +1991,7 @@ Everything else goes to the run's log: every request Virga sends, every command 
 
 #### Errors name the next step
 
-An error says what happened, why, and the command or flag that gets past it. A refusal says what would make the gate pass. Nothing ends with a bare "failed".
+An error says what happened, why, and the command or flag that gets past it. A refusal says what would make the gate pass. Nothing ends with a bare "failed". Nothing Virga prints names a file of its documentation, such as this one, which a user of the binary doesn't have. `just check` fails on one.
 
 #### A diagnosis on every timeout
 
@@ -2142,7 +2142,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 
 `virga env shell [name] [-- <command>...]` opens a local shell whose `INCUS_CONF` points at the environment's cluster, the same way an external command gets its target, section 7.1. It is not a shell inside a node.
 
-- **It prints the remote** the configuration names, `INCUS_CONF names environment <env>'s cluster as remote <env>`, and runs `$SHELL`, `/bin/sh` when that is unset. A command after `--` runs in its place, which is how a script or an agent uses it. Without one, a stdin that isn't a terminal is refused with exit code 2, since a shell would wait on it.
+- **It says what the shell is for,** `incus in this shell reaches the virtual cluster in this environment. Try incus list, and exit to leave`, and runs `$SHELL`, `/bin/sh` when that is unset. A command after `--` runs in its place, which is how a script or an agent uses it. Without one, a stdin that isn't a terminal is refused with exit code 2, since a shell would wait on it.
 - **Its exit code is the shell's or the command's own.** It is 128 and the signal's number for one a signal ended. SIGINT and SIGQUIT go from the terminal to the child, and Virga relays SIGTERM and SIGHUP to it, then removes the configuration once the child ends. A signal that comes before the child has started ends the command with exit code 2, and none ends it before the configuration is gone.
 - **It takes no lock,** so it opens on an environment a test holds, one whose test waits on a person for one.
 
@@ -2184,7 +2184,7 @@ A module is a noun and its operations, checks and local commands are its verbs. 
 | `--key <prefix>` | `virga env snapshot delete` | deletes only the snapshots whose key starts with it |
 | `--reuse-stale` | `virga env snapshot restore`, `virga test` | restores a stale layer, section 5.7. `virga test` sets `VIRGA_REUSE_STALE` for the scenarios. |
 | `--name <name>`, `--virga <checkout>` | `virga init` | the topology's name, and the Virga checkout to build with, above |
-| `--version` | `virga` alone | prints the version of Virga that runs, section 7.1, and nothing else |
+| `--version` | `virga` alone | prints the version of Virga that runs, section 7.1, without the `v` of its tag, and nothing else |
 
 #### Help
 
