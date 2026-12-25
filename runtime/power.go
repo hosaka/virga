@@ -24,7 +24,7 @@ var stopGrace = 2 * time.Minute
 // FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster and for poweron's gates. Tests shorten it.
 var FormedDeadline = 15 * time.Minute
 
-// formedWait is the wait of virga env start that asks the nodes' own Incus.
+// formedWait is the wait of Formed, which asks the nodes' own Incus.
 const formedWait = "the nodes say whether they are a cluster"
 
 // envKind is the kind of the lines that stop and start an environment.
@@ -140,7 +140,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		return err
 	}
 
-	clustered, err := r.formed(ctx, nodes, left(end))
+	clustered, err := r.Formed(ctx, nodes, left(end))
 	if err != nil {
 		return stuck(e, err)
 	}
@@ -294,8 +294,8 @@ func eachNode(nodes []string, do func(node string) error) error {
 	return errors.Join(errs...)
 }
 
-// formed waits until one of nodes answers clustered, true, or every one answers unclustered, false.
-func (r *Run) formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
+// Formed waits until the nodes say whether they are a cluster. It is true once one of nodes answers clustered, which it does only when the database has a quorum, and false once every one has answered that it isn't. An error says that neither came to pass within deadline, ErrTimeout with the last report, or that ctx ended, and false then says nothing about the nodes.
+func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
 	var a answers
 
 	err := r.rounds(ctx, formedWait, deadline, func(ctx context.Context) (bool, error) {
@@ -356,7 +356,7 @@ func (r *Run) rounds(ctx context.Context, name string, deadline time.Duration, r
 	}
 }
 
-// answers are what the nodes of one round of formed answered.
+// answers are what the nodes of one round of Formed answered.
 type answers struct {
 	clustered bool  // a node answered clustered
 	failed    bool  // the ask of a node failed

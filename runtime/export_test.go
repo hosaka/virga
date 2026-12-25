@@ -29,11 +29,6 @@ func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)
 }
 
-// Formed waits until nodes say whether they are a cluster, within deadline.
-func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
-	return r.formed(ctx, nodes, deadline)
-}
-
 // GatesHold holds when every gate of intent's plan on the model holds.
 func GatesHold(modules []module.Module, intent op.Intent) model.Check {
 	return gatesHold(modules, intent)
