@@ -36,7 +36,7 @@ The facts were tried in a scratch clone with the pinned tools, without publishin
 2. **`virga --version`, on `virga` alone, and no `virga version`.** Every Incus binary has `--version`, which prints the bare number. `incus version` exists to print a server's version beside the client's, and Virga has no server. Incus takes the flag on every subcommand and ignores it there, so `incus list --version` lists. Here `virga cluster poweroff --version` would then power off, so any subcommand refuses the flag with exit code 2. Cobra would add `-v` by itself, and Incus has none, so the flag is declared by hand.
 3. **It prints the version of Virga that runs.** In a repository with `virga/` that is what `virga/go.mod` pins, since the launcher has built it. Outside one it is the installed binary's. A Virga replaced by a checkout is `(devel)`.
 4. **A clean build of a commit without a tag counts as released.** `v0.0.0-20261225135655-b624e8c99e6f` names its code exactly, so its layer keys are right, and `released` in `layer/code.go` stays as it is. `virga init` from one worked against the forge. With a commit that wasn't pushed, `go mod tidy` fails with `invalid version: unknown revision 001ab3579eb9`, `virga/` is removed and the exit code is 1, which is enough for the few who build Virga themselves.
-5. **`ldflags` are `-s -w`.** goreleaser's default also records `main.version` and the time of the build in the build info, where `go version -m` shows a second version. Without the time, two builds of one commit are identical.
+5. **`ldflags` are `-s -w`.** goreleaser's default also records `main.version` and the time of the build in the build info, where `go version -m` shows a second version. Without the time, and with `-trimpath`, two builds of one commit are identical whatever the directory.
 6. **The job's own token publishes the release,** `secrets.FORGEJO_TOKEN`, which goreleaser gets as `GITEA_TOKEN`. The forge makes one for every job, for this repository alone, with write permission unless the job is of a pull request from a fork. Read in the docs and the source of Forgejo 17.0.1: `RepoAccess` in `routers/api/v1/permissions/repo_access.go` gives it write access to every unit, releases among them, and the push permission that goreleaser asks for before it builds. The candidate is the first run that shows it.
    - **`force_token: gitea` goes with it.** The same token is in every step's environment as `GITHUB_TOKEN`, and goreleaser fails with `multiple tokens found, but only one is allowed` when it has `GITEA_TOKEN` too.
 7. **`prerelease: auto`.** Without it the forge would show `v0.1.0-rc.1` as a full release.
@@ -152,6 +152,9 @@ git:
 
 builds:
   - id: virga
+    # The same bytes whatever the directory
+    flags:
+      - -trimpath
     # Without goreleaser's own version and date, since the build info has the version
     ldflags:
       - -s -w
@@ -165,7 +168,7 @@ changelog:
       - "^Merge pull request "
 ```
 
-- [ ] **Step 4: `test/lint/goreleaser.sh`** in the style of `golangci.sh`: an `echo "Checking the goreleaser configuration..."`, then `goreleaser check`. `check` in the `justfile` asks for `(onpath 'goreleaser')` too. Run it, then once with `prerelease: auto` misspelled as `prereleas`. Expected: exit 0, then a failure that names the field.
+- [ ] **Step 4: `test/lint/goreleaser.sh`** in the style of `golangci.sh`: an `echo "Checking the goreleaser configuration..."`, then `goreleaser check`. Where `git remote` prints nothing it says that it skips the check for that reason and exits 0, since goreleaser fails there with any configuration. `check` in the `justfile` asks for `(onpath 'goreleaser')` too. Run it, then once with `prerelease: auto` misspelled as `prereleas`. Expected: exit 0, then a failure that names the field.
 - [ ] **Step 5: The secret.** In `workflow-inputs.sh` the pattern `(inputs|vars)` becomes `(inputs|vars|secrets|(github|forgejo)\.token)`, since the job's token has both names, and its first `echo` says `no workflow input, variable or secret`. Try it on a temporary `.forgejo/workflows/bad.yml` with `run: GITEA_TOKEN=${{ secrets.FORGEJO_TOKEN }} goreleaser release`. Expected: an `ERROR:` line that names the file, and none once the file is gone.
 - [ ] **Step 6: Commit** `tools: Add just build and check the goreleaser configuration`, then `tools: Refuse a secret in a workflow's run line`.
 - [ ] **Step 7: The snapshot,** on the clean commit: `goreleaser release --snapshot --clean`. Expected: `dist/` has `virga_linux_amd64_v1`, `virga_linux_arm64_v8.0`, `virga_darwin_amd64_v1` and `virga_darwin_arm64_v8.0`, and `checksums.txt` has four lines, `bin.linux.virga.x86_64`, `bin.linux.virga.aarch64`, `bin.macos.virga.x86_64` and `bin.macos.virga.aarch64`. Then:
@@ -273,18 +276,19 @@ jobs:
 
     ```bash
     git fetch origin
-    git tag -s v0.2.0 -m v0.2.0 <commit>
+    git switch --detach <commit>
+    just check && git tag -s v0.2.0 -m v0.2.0 <commit>
     git push origin v0.2.0
     ```
   - The scheme, SPEC.md section 14 "Phase 9f": the next `v0.<n>.0` for a merged phase, `v0.<n>.<p>` for a fix between two.
   - In one line: a release is a plain tag with no candidate before it, and only a change to the Release workflow itself gets one first, `v0.<n>.0-rc.1`.
   - A tag is never moved, deleted or used again, because Go's proxy and checksum database keep what they have seen. Anything wrong with the commit, its workflow file included, gets a new version. A version nobody should use is named by a `retract` line in the next one's `go.mod`.
   - A job that failed for a reason outside the commit, such as the network, is run again from the Actions page. When it had created the release already, delete the release on the forge first and leave the tag.
-- [ ] **Step 2: README.md.** A section "Install":
-  - The binary from `https://code.hosaka.cc/hosaka/virga/releases`: a table of the four names by system, then for Linux on x86_64 the download of it and of `checksums.txt` with `curl -fLO`, `sha256sum --check --ignore-missing checksums.txt`, and `install -m 755 bin.linux.virga.x86_64 ~/.local/bin/virga`. On macOS the check is `shasum -a 256`.
-  - Or with Go, `go install hosaka.cc/virga/cmd/virga@latest`.
-  - `virga --version` says what runs. In a repository with a `virga/` directory that is the version its `go.mod` pins, and `go get hosaka.cc/virga@<version> && go mod tidy` in `virga/` moves it.
-  - Any `v0.<n>.0` may change the module interface.
+- [ ] **Step 2: README.md,** with no version number anywhere. A section "Install" and one "Versions":
+  - `go install hosaka.cc/virga/cmd/virga@latest` first, with a line that Virga needs the Go toolchain anyway and where go puts the binary.
+  - For a machine without Go the newest release's file, from `https://code.hosaka.cc/hosaka/virga/releases/download/latest/<file>` to `~/.local/bin/virga`, and the `chmod`. A table of the four names by system. The checksum check after them, optional, with the `latest` link of `checksums.txt`.
+  - `virga --version` says what runs. In a repository with a `virga/` directory that is the version its `go.mod` pins, and `go get hosaka.cc/virga@latest && go mod tidy` in `virga/` moves it.
+  - Until the first major version a new minor version may change the module interface.
 - [ ] **Step 3: AGENTS.md.** A section "Releases" of three lines: only the user tags, and an agent creates, moves or pushes no tag. A version comes from the tag through the build info and is written in no file. CONTRIBUTING.md has how a release is made, the README how one is installed.
 - [ ] **Step 4: SPEC.md 4.2,** the bullet "Releases" in full: the Release workflow builds them on a `v*` tag for Linux and macOS on x86_64 and aarch64, statically linked, as raw binaries with `checksums.txt`. The version is Go's stamp from git, a tag's own, a commit's pseudo-version, or either with `+dirty`. The scheme and that a tag is final. `just build` builds the host's into `dist/`. In the bullet on the tools, `goreleaser check`, and `an input, a variable or a secret` where it says `an input or a variable`.
 - [ ] **Step 5: SPEC.md 11.2,** a bullet: **The macOS binaries.** Every release has them, `just check` builds and vets the code, and none has been run.
@@ -293,7 +297,7 @@ jobs:
 ### Task 5: The pull request
 
 - [ ] **Step 1:** `just check` and `just test` on the branch's last commit, side by side, then Task 2's Step 7 again.
-- [ ] **Step 2:** superpowers:finishing-a-development-branch. The title is for a user, for one `Release Virga's binaries from a version tag`. The description says that no area of `just system` ran, and why:
+- [ ] **Step 2:** superpowers:finishing-a-development-branch. The title is for a user, for one `Release Virga's binaries from a version tag`. The description says that no area of `just system` ran, and why, which proofs passed, which wait for the tags, and that the README's `latest` link answers 404 until `v0.1.0`:
 
 > No area of `just system` ran. By docs/TESTING.md a change to `cli` touches every area and one to `.forgejo/` touches `ci`, but printing the version changes no operation, no test reads the Release workflow, and the Full run after the merge runs the whole suite.
 
@@ -333,13 +337,21 @@ E
 
 Expected both times: `v0.1.0-rc.1`, `created virga/ with the topology lab`, `require hosaka.cc/virga v0.1.0-rc.1`, and the same sum of `go.sum`. `GOSUMDB` is `sum.golang.org` in both. Google's proxy has fetched an untagged commit from the forge already. The checksum database hasn't, and if it can't reach the forge, both runs fail on the checksum database's lookup, since `GOPROXY=direct` asks it too. Then stop and tell the user.
 
+- [ ] **Step 4: `go install`,** in a third container, whose module cache is empty too:
+
+```bash
+podman run --rm docker.io/library/golang:1.27.5-trixie bash -euc 'go install hosaka.cc/virga/cmd/virga@v0.1.0-rc.1 && "$(go env GOPATH)/bin/virga" --version'
+```
+
+Expected: `v0.1.0-rc.1`.
+
 ### Task 7: The released binary on a cluster
 
 Each proof takes one environment of three nodes, 12 GiB. While it exists, `TestCIClean` in another branch's run skips, so that run doesn't start from nothing, and a `clean` that is already going would delete it. Say so when asking. Both run in directories outside any checkout, with the shell's `VIRGA_POOL` and `VIRGA_SECUREBOOT`.
 
 - [ ] **Step 1: Ask the user,** then wait: `virga test` with the candidate, about 7 minutes.
 - [ ] **Step 2:** In a new directory with `GOMODCACHE` at another new one, with the candidate from Task 6 as `virga`: `git init -q`, `virga init --name release-proof`, `virga test`. Expected: `TestClusterForms` passes and the exit code is 0. Then `virga env delete release-proof`.
-- [ ] **Step 3: Tell the user** that the candidate has passed and that `v0.1.0` can be tagged on its commit, `git tag -s v0.1.0 -m v0.1.0 'v0.1.0-rc.1^{}'`. Wait for the tag, then do Task 6's Step 2 for `v0.1.0`. Expected: `prerelease` false, and `--version` says `v0.1.0`.
+- [ ] **Step 3: Tell the user** that the candidate has passed and that `v0.1.0` can be tagged on its commit, `git tag -s v0.1.0 -m v0.1.0 'v0.1.0-rc.1^{}'`. Wait for the tag, then do Task 6's Step 2 for `v0.1.0`. Expected: `prerelease` false, and `--version` says `v0.1.0`. Then the README's download and its checksum check as they are written, in a new `HOME`. Expected: `OK`, and `v0.1.0` where the candidate's binary says `v0.1.0-rc.1`.
 - [ ] **Step 4: Ask the user,** then wait: the layer keys, about 6 minutes. `$rc` and `$new` are the two binaries, and the directory has no `virga/` above it.
 
 | Command | Expected |
