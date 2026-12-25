@@ -656,17 +656,20 @@ func (o *operation) latest(ctx context.Context) (*model.Cluster, error) {
 	return c, nil
 }
 
-// took polls the step's probe, or without one its Done on fresh observations, until it holds or the deadline passes, and is its last report.
+// took polls the step's probe, or without one its Done on fresh observations, until it holds or the deadline passes, and is its last report. A probe's report goes to the run's log when it changes.
 func (o *operation) took(ctx context.Context, s *plan.Step, deadline time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+	tookCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 
-	reports := o.r.observations(ctx, s.Done, deadline)
+	reports := o.r.observations(tookCtx, s.Done, deadline)
 	if s.Probe != nil {
-		reports = probes(ctx, s.Probe, o.r.action(ctx, "step", s.Name), deadline)
+		reports = probes(tookCtx, s.Probe, o.r.action(tookCtx, "step", s.Name), deadline)
 	}
 
-	var report error
+	var (
+		report error
+		logged string
+	)
 
 	for c, err := range reports {
 		report = err
@@ -674,6 +677,12 @@ func (o *operation) took(ctx context.Context, s *plan.Step, deadline time.Durati
 			o.newest = c
 
 			break
+		}
+
+		// An interrupted probe's report says nothing of the step.
+		if s.Probe != nil && ctx.Err() == nil && err.Error() != logged {
+			logged = err.Error()
+			o.r.Log(fmt.Sprintf("step %s: waiting, %s", s.Name, oneLine(logged)))
 		}
 	}
 

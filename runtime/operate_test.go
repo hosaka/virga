@@ -346,6 +346,35 @@ func TestAProbeThatNeverHolds(t *testing.T) {
 	}
 }
 
+func TestAProbedStepLogsItsReport(t *testing.T) {
+	reports := []error{errors.New("before"), errors.New("one"), errors.New("one"), errors.New("two\nlines"), nil} // the first is asked before Do
+
+	out, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }, Done: holds, Probe: func(context.Context, *plan.Action) error {
+			report := reports[0]
+			reports = reports[1:]
+
+			return report
+		}})
+	})
+	if err != nil || !slices.Equal(lines(out), []string{"step a: done", done(r)}) {
+		t.Fatalf("Operate() = %v, printing %q, want nil and a done alone", err, lines(out))
+	}
+
+	var waiting []string
+
+	for line := range strings.Lines(runLog(t, r)) {
+		_, text, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.Contains(text, "waiting") {
+			waiting = append(waiting, text)
+		}
+	}
+
+	if !slices.Equal(waiting, []string{"step a: waiting, one", "step a: waiting, two, lines"}) {
+		t.Fatalf("the run's log has %q, want each report once", waiting)
+	}
+}
+
 func TestAnInterruptEndsAProbedStep(t *testing.T) {
 	w := newWorld()
 	ctx, cancel := context.WithCancel(t.Context())
