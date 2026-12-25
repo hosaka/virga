@@ -64,7 +64,8 @@ type Outcome struct {
 	Name    string    `json:"name"`
 	Outcome string    `json:"outcome"` // "ok", "skipped", "started", "done", "failed"
 	Message string    `json:"message,omitempty"`
-	Unsent  bool      `json:"unsent,omitempty"` // of a failed step whose request never left or was refused
+	Unsent  bool      `json:"unsent,omitempty"` // of a failed step whose Do marked its error with plan.Unsent or plan.Refused
+	Answer  string    `json:"answer,omitempty"` // the error answer plan.Refused kept, "" when the request never left
 }
 
 // The files of a record's directory.

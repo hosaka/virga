@@ -37,14 +37,15 @@ type Request struct {
 
 // operation is one Operate: the request, its record, its plan and the newest model.
 type operation struct {
-	r      *Run
-	q      Request
-	by     Carrier         // nil when the plan's gates and steps carry it out
-	rec    *Record         // a resume's from the start, a first run's once it begins, nil for a carrier's
-	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
-	began  []string        // the steps the record's log has started in an earlier run, without those that ended Unsent each time
-	p      *plan.Plan
-	newest *model.Cluster // nil once a Do or a wait ran after the last observation
+	r       *Run
+	q       Request
+	by      Carrier           // nil when the plan's gates and steps carry it out
+	rec     *Record           // a resume's from the start, a first run's once it begins, nil for a carrier's
+	ran     map[string]bool   // the steps the record's log has done in an earlier run, by name
+	began   []string          // the steps the record's log has started in an earlier run, without those that ended Unsent each time
+	answers map[string]string // the error answer each step got last in an earlier run, by name
+	p       *plan.Plan
+	newest  *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
 // Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
@@ -96,6 +97,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	}
 
 	o.p.SetBegan(o.began)
+	o.p.SetAnswered(o.answers)
 	q.Intent.Plan(o.p, cmp.Or(recorded, c))
 
 	err = o.p.Validate()
@@ -198,7 +200,7 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 
-	o.rec, o.ran, o.began = &rec, doneSteps(log), startedSteps(log)
+	o.rec, o.ran, o.began, o.answers = &rec, doneSteps(log), startedSteps(log), errorAnswers(log)
 
 	return recorded, nil
 }
@@ -252,6 +254,19 @@ func endedUnsent(start Outcome, after []Outcome) bool {
 	})
 
 	return i >= 0 && after[i].Unsent
+}
+
+// errorAnswers are the error answers log has of the steps' requests, the last of each by the step's name.
+func errorAnswers(log []Outcome) map[string]string {
+	answers := map[string]string{}
+
+	for _, out := range log {
+		if out.Kind == "step" && out.Answer != "" {
+			answers[out.Name] = out.Answer
+		}
+	}
+
+	return answers
 }
 
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
@@ -702,7 +717,7 @@ func (o *operation) ended(s *plan.Step, err error) error {
 		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()})
 
 		out := outcome("step", s.Name, err)
-		out.Unsent = plan.IsUnsent(err)
+		out.Unsent, out.Answer = plan.IsUnsent(err), plan.Answer(err)
 
 		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), out)
 	}

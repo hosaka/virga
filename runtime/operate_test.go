@@ -1249,6 +1249,60 @@ func TestAStepAnEarlierRunAskedStaysBegun(t *testing.T) {
 	}
 }
 
+func TestAResumeKnowsWhatAStepWasAnswered(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	id := ""
+
+	var fails error
+
+	answered := map[string]string{}
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		answered["a"], answered["b"] = p.Answered("a"), p.Answered("b")
+
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error { return fails }, Done: is("b")})
+	}
+
+	runs := []struct {
+		fails  error
+		before string // the answer of b the run plans with
+	}{
+		{plan.Unsent(errors.New("no route")), ""},
+		{plan.Refused(errors.New("POST: 502 Bad Gateway"), "502 Bad Gateway"), ""},
+		{plan.Unsent(errors.New("no route")), "502 Bad Gateway"},
+		{plan.Refused(errors.New("POST: 500 boom"), "500 boom"), "502 Bad Gateway"},
+		{plan.Final(errors.New("boom")), "500 boom"},
+		{plan.Final(errors.New("boom")), "500 boom"},
+	}
+
+	for i, run := range runs {
+		fails = run.fails
+
+		_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+		if err == nil || answered["a"] != "" || answered["b"] != run.before {
+			t.Fatalf("run %d: Operate() = %v and while it planned a was answered %q and b %q, want an error, nothing and %q", i+1, err, answered["a"], answered["b"], run.before)
+		}
+
+		id = cmp.Or(id, r.ID)
+	}
+
+	log, err := runtime.OpenRecords(state).Log(id)
+
+	var answers []string
+
+	for _, out := range log {
+		if out.Name == "b" && out.Outcome == "failed" {
+			answers = append(answers, out.Answer)
+		}
+	}
+
+	if err != nil || !slices.Equal(answers, []string{"", "502 Bad Gateway", "", "500 boom", "", ""}) {
+		t.Fatalf("Log() = %+v, %v with the answers %q of b's failures, want each refusal's alone", log, err, answers)
+	}
+}
+
 // cutLastOutcome removes the last line of operation id's log under state, as a process killed before it wrote the line leaves the log.
 func cutLastOutcome(t *testing.T, state, id string) {
 	t.Helper()
