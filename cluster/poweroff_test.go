@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -571,6 +574,28 @@ func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q runt
 	return r.ID, err
 }
 
+// cutAnswers removes the answers from operation id's log, which one written before they were kept hasn't.
+func (h *named) cutAnswers(t *testing.T, id string) {
+	t.Helper()
+
+	path := filepath.Join(h.state, "operations", id, "log.jsonl")
+
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the operation's log: %v", err)
+	}
+
+	cut := regexp.MustCompile(`,"answer":"[^"]*"`).ReplaceAll(log, nil)
+	if bytes.Equal(cut, log) {
+		t.Fatalf("the operation's log has no answer to cut:\n%s", log)
+	}
+
+	err = os.WriteFile(path, cut, 0o600)
+	if err != nil {
+		t.Fatalf("cutting the operation's log: %v", err)
+	}
+}
+
 // person carries a power-off out by hand, all of it while Virga first reads whether they continued.
 type person func()
 
@@ -768,11 +793,11 @@ func TestResumePowerOffAsksAMemberThatDoesNotAnswer(t *testing.T) {
 	requireFails(t, err, "step power off node-2", "no route to node-2 answers", "connection refused")
 }
 
-// requireRefusedUnasked fails unless err refuses a resume by the gate that wants every member to answer, and names node-2 alone.
-func requireRefusedUnasked(t *testing.T, err error) {
+// requireRefusedOver fails unless err refuses a resume by the gate that wants every member to answer, with text and nothing of node-1.
+func requireRefusedOver(t *testing.T, err error, text string) {
 	t.Helper()
 
-	requireFails(t, err, "gate every member answers at its address: nothing answers at node-2's address")
+	requireFails(t, err, "gate every member answers at its address: "+text)
 
 	if !errors.Is(err, runtime.ErrRefused) || strings.Contains(err.Error(), "node-1's address") {
 		t.Fatalf("the resume's Operate() = %v, want it refused for node-2 alone", err)
@@ -787,7 +812,7 @@ func TestResumePowerOffAfterARequestThatNeverLeft(t *testing.T) {
 	requireFails(t, err, "step power off node-2", "no route to node-2 answers")
 
 	_, _, err = h.powerOff(t, id)
-	requireRefusedUnasked(t, err)
+	requireRefusedOver(t, err, "nothing answers at node-2's address")
 }
 
 func TestResumePowerOffAfterARefusedRequest(t *testing.T) {
@@ -801,7 +826,73 @@ func TestResumePowerOffAfterARefusedRequest(t *testing.T) {
 	h.nodes[1].Stop()
 
 	_, _, err = h.powerOff(t, id)
-	requireRefusedUnasked(t, err)
+	requireRefusedOver(t, err, "node-2 answered")
+}
+
+func TestAResumeSaysWhatARefusedPowerOffAnswered(t *testing.T) {
+	const (
+		goOn   = " to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it"
+		silent = "nothing answers at node-2's address"
+	)
+
+	badGateway := func() (int, any) { return http.StatusBadGateway, "" }
+
+	// neverLeaves makes node-2 answer no GET /os/1.0, by which the client finds its route, so the next run doesn't ask it.
+	neverLeaves := func(t *testing.T, h *named, id string) {
+		t.Helper()
+
+		h.nodes[1].HandleFunc("/os/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })
+
+		_, _, err := h.powerOff(t, id)
+		requireFails(t, err, "step power off node-2", "no route to node-2 answers")
+	}
+
+	cases := []struct {
+		name   string
+		answer func() (int, any)
+		before func(t *testing.T, h *named, id string) // what happens before node-2 goes off and the operation is resumed
+		want   string
+	}{
+		{"a 502", badGateway, nil, "node-2 answered 502 Bad Gateway" + goOn},
+		{"a 500 with a text", boom, nil, "node-2 answered 500 Internal Server Error boom" + goOn},
+		{"a 502 and then a request that never left", badGateway, neverLeaves, "node-2 answered 502 Bad Gateway" + goOn},
+		{"a log without the answer", badGateway, func(t *testing.T, h *named, id string) { t.Helper(); h.cutAnswers(t, id) }, silent},
+		{"a name that doesn't resolve", badGateway, func(_ *testing.T, h *named, _ string) { h.forget() }, silent},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNamed(t, 2)
+			h.poweredOff["node-1"] = stops(h.nodes[0])
+			h.poweredOff["node-2"] = tc.answer
+
+			_, id, err := h.powerOff(t, "")
+			requireFails(t, err, "step power off node-2")
+
+			if tc.before != nil {
+				tc.before(t, h, id)
+			}
+
+			h.nodes[1].Stop()
+
+			_, _, err = h.powerOff(t, id)
+			requireRefusedOver(t, err, tc.want)
+		})
+	}
+
+	// The request alone that never left, though its GET was answered with an error.
+	h := newNamed(t, 2)
+	h.poweredOff["node-1"] = stops(h.nodes[0])
+
+	h.nodes[1].HandleFunc("/os/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })
+
+	_, id, err := h.powerOff(t, "")
+	requireFails(t, err, "step power off node-2", "no route to node-2 answers")
+
+	h.nodes[1].Stop()
+
+	_, _, err = h.powerOff(t, id)
+	requireRefusedOver(t, err, silent)
 }
 
 func TestResumePowerOffSkipsAMemberThatWentOff(t *testing.T) {

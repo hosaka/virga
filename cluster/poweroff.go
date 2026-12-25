@@ -225,19 +225,32 @@ func onlineOrPoweredOff(p *plan.Plan) model.Check {
 	}
 }
 
-// answeringOrPoweredOff holds when something answers at the address of each of members whose power-off no earlier run of p's operation began.
+// answeringOrPoweredOff holds when something answers at the address of each of members whose power-off no earlier run of p's operation began. It says what a silent one answered to its power-off, when an earlier run got an error.
 func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
 	return func(c *model.Cluster) error {
 		var errs []error
 
 		for _, member := range members {
 			if !p.Began(powerOffName(member)) {
-				errs = append(errs, answersAtAddress(c, member))
+				errs = append(errs, answersOrRefused(p, c, member))
 			}
 		}
 
 		return join(errs)
 	}
+}
+
+// answersOrRefused is answersAtAddress of member, and for one that is silent after it refused its power-off in an earlier run, what it answered and how to go on.
+func answersOrRefused(p *plan.Plan, c *model.Cluster, member string) error {
+	err := answersAtAddress(c, member)
+	answer := p.Answered(powerOffName(member))
+
+	// Whether a member is off can't be told when its name doesn't resolve.
+	if err == nil || answer == "" || From(c).Nodes[member].Unresolved != "" {
+		return err
+	}
+
+	return fmt.Errorf("%s answered %s to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it", member, answer)
 }
 
 // instancesRead holds when the cluster's instances were read, or no cluster is formed to read them from.
@@ -493,7 +506,12 @@ func powerOffStep(c *model.Cluster, member string, asked asks) plan.Step {
 		Say:  fmt.Sprintf("power %s off with POST /1.0/system/:poweroff on its IncusOS API, done once nothing answers at %s", member, c.Nodes[member].Address),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			err := incusos.PowerOff(ctx, a, c, member)
-			if err != nil && !incusos.AnswerLost(err) {
+			answer := incusos.ErrorAnswer(err)
+
+			switch {
+			case answer != "":
+				return plan.Refused(err, answer)
+			case err != nil && !incusos.AnswerLost(err):
 				return plan.Unsent(notAsked(member, err))
 			}
 
