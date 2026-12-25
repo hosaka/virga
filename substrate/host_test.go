@@ -3,8 +3,10 @@ package substrate
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,32 +46,7 @@ func TestConnectRefusesWithoutTheVirgaRemote(t *testing.T) {
 func hostOf(t *testing.T, node *fake.Node) *Host {
 	t.Helper()
 
-	node.Handle("/1.0", api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"storage"}, Auth: "trusted"}})
-
-	dir := t.TempDir()
-	cert, key := fake.ClientCertificate(t)
-
-	for name, content := range map[string]string{
-		"config.yml":            "remotes:\n  virga:\n    addr: " + node.URL() + "\n",
-		"client.crt":            cert,
-		"client.key":            key,
-		"servercerts/virga.crt": node.Certificate(),
-	} {
-		path := filepath.Join(dir, name)
-
-		err := os.MkdirAll(filepath.Dir(path), 0o700)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		err = os.WriteFile(path, []byte(content), 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	t.Setenv("INCUS_CONF", dir)
-	t.Setenv("INCUS_GLOBAL_CONF", t.TempDir())
+	node.AsRemote(t, "storage", "network", "network_state")
 
 	h, err := Connect()
 	if err != nil {
@@ -77,6 +54,89 @@ func hostOf(t *testing.T, node *fake.Node) *Host {
 	}
 
 	return h
+}
+
+// networks serves the node's networks from a map of name to address, an empty address for one whose interface is gone.
+func networks(node *fake.Node) *sync.Map {
+	addresses := &sync.Map{}
+
+	node.HandleFunc("/1.0/networks", func(*http.Request) (int, any) {
+		urls := []string{}
+
+		addresses.Range(func(name, address any) bool {
+			path := "/1.0/networks/" + name.(string)
+			urls = append(urls, path)
+
+			node.HandleFunc(path+"/state", func(*http.Request) (int, any) {
+				if address == "" {
+					return http.StatusNotFound, "Network interface not found"
+				}
+
+				return http.StatusOK, api.NetworkState{Addresses: []api.NetworkStateAddress{{Address: address.(string), Netmask: "24"}}}
+			})
+
+			return true
+		})
+
+		return http.StatusOK, urls
+	})
+
+	return addresses
+}
+
+func TestFreeSubnetPassesOverANetworkThatIsGone(t *testing.T) {
+	node := fake.NewNode(t)
+	found := networks(node)
+	found.Store("a", "10.171.0.1")
+	found.Store("tap1", "")
+
+	subnet, err := hostOf(t, node).FreeSubnet()
+	if err != nil || subnet.String() != "10.171.1.0/24" {
+		t.Fatalf("FreeSubnet = %s, %v, want 10.171.1.0/24", subnet, err)
+	}
+}
+
+func TestClaimSubnetTakesTheNextOne(t *testing.T) {
+	node := fake.NewNode(t)
+	found := networks(node)
+
+	var called []string
+
+	err := hostOf(t, node).ClaimSubnet(func(subnet netip.Prefix) error {
+		called = append(called, subnet.String())
+		if len(called) > 1 {
+			return nil
+		}
+
+		found.Store("other", "10.171.0.1")
+
+		return errors.New("the address is taken")
+	})
+
+	want := []string{"10.171.0.0/24", "10.171.1.0/24"}
+	if err != nil || !slices.Equal(called, want) {
+		t.Fatalf("ClaimSubnet = %v after create with %v, want nil after %v", err, called, want)
+	}
+}
+
+func TestClaimSubnetReturnsAnotherFailure(t *testing.T) {
+	node := fake.NewNode(t)
+	networks(node)
+
+	failure := errors.New("no bridge for you")
+	calls := 0
+
+	err := hostOf(t, node).ClaimSubnet(func(netip.Prefix) error {
+		calls++
+		if calls > 1 {
+			return nil
+		}
+
+		return failure
+	})
+	if !errors.Is(err, failure) || calls != 1 {
+		t.Fatalf("ClaimSubnet = %v after %d creates, want %v after 1", err, calls, failure)
+	}
 }
 
 // poolHost is a host whose Virga's own pool is missing until a create, Pending at the two reads after it, then Created.

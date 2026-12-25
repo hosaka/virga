@@ -215,6 +215,10 @@ func (h *Host) FreeSubnet() (netip.Prefix, error) {
 
 	for _, name := range names {
 		state, err := h.server.GetNetworkState(name)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+
 		if err != nil {
 			return netip.Prefix{}, fmt.Errorf("network %s: %w", name, err)
 		}
@@ -235,6 +239,32 @@ func (h *Host) FreeSubnet() (netip.Prefix, error) {
 	}
 
 	return netip.Prefix{}, errors.New("every subnet in 10.171.0.0/16 is in use on the host")
+}
+
+// ClaimSubnet calls create with a free subnet, and again with the next one when a network took the first meanwhile.
+func (h *Host) ClaimSubnet(create func(subnet netip.Prefix) error) error {
+	subnet, err := h.FreeSubnet()
+	if err != nil {
+		return err
+	}
+
+	for {
+		err = create(subnet)
+		if err == nil {
+			return nil
+		}
+
+		next, freeErr := h.FreeSubnet()
+		if freeErr != nil {
+			return errors.Join(err, freeErr)
+		}
+
+		if next == subnet {
+			return err
+		}
+
+		subnet = next
+	}
 }
 
 func overlapsAny(p netip.Prefix, used []netip.Prefix) bool {
