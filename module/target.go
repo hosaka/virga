@@ -32,6 +32,9 @@ var (
 	RequestTimeout = 30 * time.Second
 )
 
+// nodeProxy picks the proxy an HTTPClient's request goes through, which tests replace.
+var nodeProxy = proxy.FromEnvironment
+
 // ErrNoCluster means the model has no cluster to connect to.
 var ErrNoCluster = errors.New("no cluster is formed")
 
@@ -233,7 +236,7 @@ func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer,
 	return protocol.WithContext(ctx), server, nil
 }
 
-// wrapped is a wrapped transport in the shape the Incus client takes it.
+// wrapped is a wrapped transport in the shape the Incus client takes it, which still closes what the transport holds.
 type wrapped struct {
 	http.RoundTripper
 	transport *http.Transport
@@ -244,6 +247,11 @@ func (w wrapped) Transport() *http.Transport {
 	return w.transport
 }
 
+// CloseIdleConnections closes the idle connections of the transport that was wrapped, and ends the dials no request waits for.
+func (w wrapped) CloseIdleConnections() {
+	w.transport.CloseIdleConnections()
+}
+
 // HTTPClient is a client for raw requests to the target's servers, pinned as Incus pins them.
 func (t *Target) HTTPClient() (*http.Client, error) {
 	config, err := incustls.GetTLSConfigMem(t.ClientCertificate, t.ClientKey, "", t.ServerCertificate, t.Insecure)
@@ -251,16 +259,17 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("the TLS configuration of %s: %w", t.Name, err)
 	}
 
-	var transport http.RoundTripper = &http.Transport{
+	base := &http.Transport{
 		TLSClientConfig:     config,
-		Proxy:               proxy.FromEnvironment,
+		Proxy:               nodeProxy,
 		DialContext:         counting(&net.Dialer{Timeout: DialTimeout}),
 		TLSHandshakeTimeout: DialTimeout,
 		DisableKeepAlives:   true, // as in the Incus client, so a client per observation leaves no connection open
 	}
 
+	var transport http.RoundTripper = base
 	if t.Wrap != nil {
-		transport = t.Wrap(transport)
+		transport = wrapped{RoundTripper: t.Wrap(base), transport: base}
 	}
 
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil

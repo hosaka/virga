@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -817,6 +819,150 @@ func TestCoreObserverMixed(t *testing.T) {
 	_, ok := c.Members["node-1"]
 	if ok || len(c.Members) != 2 || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) {
 		t.Fatalf("the core is nodes %v, members %v, want three nodes and the members node-2 and node-3", nodeNames(c), c.Members)
+	}
+}
+
+// shortenDial sets DialTimeout to d for the rest of the test.
+func shortenDial(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	saved := module.DialTimeout
+	module.DialTimeout = d
+
+	t.Cleanup(func() { module.DialTimeout = saved })
+}
+
+// strangers is a formed cluster of one member, and a target whose topology has a node at each of addresses that is no member of it.
+func strangers(t *testing.T, addresses ...string) *module.Target {
+	t.Helper()
+
+	members := formed(t, 1)
+	target := realTarget(t, members[0])
+	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-1", Address: members[0].Addr()}}}
+
+	for i, address := range addresses {
+		target.Topology.Nodes = append(target.Topology.Nodes, topology.Node{Name: fmt.Sprintf("node-%d", i+2), Address: address})
+	}
+
+	return target
+}
+
+// observedWithin observes target, and fails the test when that takes longer than limit.
+func observedWithin(t *testing.T, target *module.Target, limit time.Duration) *model.Cluster {
+	t.Helper()
+
+	begin := time.Now()
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	took := time.Since(begin)
+	if took > limit {
+		t.Fatalf("Observe took %s, want under %s", took, limit)
+	}
+
+	return c
+}
+
+func TestObserveTakesTheCertificateOfANodeThatNeverAnswers(t *testing.T) {
+	mute := fake.NewNode(t)
+	mute.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		<-r.Context().Done()
+
+		return http.StatusServiceUnavailable, "gone"
+	})
+
+	saved := module.RequestTimeout
+	module.RequestTimeout = 5 * time.Second
+	t.Cleanup(func() { module.RequestTimeout = saved })
+
+	c := observedWithin(t, strangers(t, mute.Addr()), 2*time.Second)
+
+	if c.Nodes["node-2"].OwnCertificate != mute.Certificate() || len(mute.Requests()) != 0 {
+		t.Fatalf("node-2 presented\n%s\nand was asked %q, want its certificate and no request", c.Nodes["node-2"].OwnCertificate, mute.Requests())
+	}
+
+	shortenDial(t, 200*time.Millisecond)
+
+	c = observedWithin(t, strangers(t, fake.Stalled(t)), time.Second)
+
+	if c.Nodes["node-2"].OwnCertificate != "" {
+		t.Fatalf("a node that never finishes the handshake presented\n%s", c.Nodes["node-2"].OwnCertificate)
+	}
+}
+
+// tlsProxy is the URL of a proxy reached over TLS, with a certificate of its own, that answers a CONNECT only when answers. closed gets a value as a client's connection ends.
+func tlsProxy(t *testing.T, answers bool) (address string, closed <-chan struct{}) {
+	t.Helper()
+
+	ended := make(chan struct{}, 8)
+
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = client.Close() }()
+
+		if answers {
+			node, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", r.Host)
+			if err != nil {
+				return
+			}
+
+			defer func() { _ = node.Close() }()
+
+			_, _ = io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n")
+
+			go func() { _, _ = io.Copy(client, node) }()
+
+			_, _ = io.Copy(node, client)
+		} else {
+			_, _ = io.Copy(io.Discard, client)
+		}
+
+		ended <- struct{}{}
+	}))
+	t.Cleanup(proxy.Close)
+
+	return proxy.URL, ended
+}
+
+func TestObserveTakesTheCertificateOfTheNodeBehindAProxy(t *testing.T) {
+	node := fake.NewNode(t)
+	cases := []struct {
+		name    string
+		answers bool
+		want    string
+	}{
+		{"a tunnel to the node", true, node.Certificate()},
+		{"a CONNECT that is never answered", false, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy, closed := tlsProxy(t, tc.answers)
+			module.SetNodeProxy(t, proxy)
+			shortenDial(t, 500*time.Millisecond)
+
+			target := strangers(t, node.Addr())
+			target.Wrap = func(next http.RoundTripper) http.RoundTripper { return roundTripFunc(next.RoundTrip) }
+
+			c := observedWithin(t, target, 3*time.Second)
+
+			if c.Nodes["node-2"].OwnCertificate != tc.want {
+				t.Fatalf("node-2 is held to\n%s\nwant\n%s", c.Nodes["node-2"].OwnCertificate, tc.want)
+			}
+
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("the connection through the proxy stayed open after the observation")
+			}
+		})
 	}
 }
 

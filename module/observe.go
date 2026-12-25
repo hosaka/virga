@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
@@ -360,7 +362,10 @@ func (t *Target) readPresented(ctx context.Context, c *model.Cluster, names []st
 	return presented
 }
 
-// presentedAt is the PEM certificate the server at address presents, read without verifying it.
+// errCertificateRead ends the request presentedAt makes once it has what it was made for.
+var errCertificateRead = errors.New("its certificate was read at the handshake")
+
+// presentedAt is the PEM certificate the server at address presents, taken at the TLS handshake without verifying it, within DialTimeout twice. The server is asked nothing.
 func (t *Target) presentedAt(ctx context.Context, address string) (string, error) {
 	unverified := *t
 	unverified.ServerCertificate, unverified.Insecure = "", true
@@ -370,26 +375,55 @@ func (t *Target) presentedAt(ctx context.Context, address string) (string, error
 		return "", err
 	}
 
-	// The certificate is this address's, not that of a server it redirects to.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	defer client.CloseIdleConnections() // it ends a dial that outlived its request
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/1.0", nil)
+	bounded, stop := context.WithTimeout(ctx, 2*DialTimeout)
+	defer stop()
+
+	cancellable, cancel := context.WithCancelCause(bounded)
+	defer cancel(nil)
+
+	req, err := http.NewRequestWithContext(cancellable, http.MethodGet, "https://"+address+"/1.0", nil)
 	if err != nil {
 		return "", err
 	}
 
-	resp, err := client.Do(req)
+	via, err := nodeProxy(req)
 	if err != nil {
 		return "", err
 	}
 
-	defer resp.Body.Close()
-
-	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
-		return "", errors.New("it presents no certificate")
+	// A proxy reached over TLS has its handshake first.
+	proxies := 0
+	if via != nil && via.Scheme == "https" {
+		proxies = 1
 	}
 
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resp.TLS.PeerCertificates[0].Raw})), nil
+	presented := make(chan []byte, 1)
+	trace := &httptrace.ClientTrace{TLSHandshakeDone: func(state tls.ConnectionState, err error) {
+		switch {
+		case err != nil:
+		case proxies > 0:
+			proxies--
+		default:
+			presented <- state.PeerCertificates[0].Raw
+
+			cancel(errCertificateRead)
+		}
+	}}
+
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(cancellable, trace)))
+	if err == nil {
+		_ = resp.Body.Close()
+		err = errors.New("it presents no certificate")
+	}
+
+	select {
+	case raw := <-presented:
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})), nil
+	default:
+		return "", err
+	}
 }
 
 // hostPort is the host and port of a URL, "" when it doesn't parse.
