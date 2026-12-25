@@ -362,6 +362,10 @@ func List(h *substrate.Host) ([]Summary, error) {
 		}
 
 		keys, err := p.Keys()
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+
 		if err != nil {
 			return nil, err
 		}
