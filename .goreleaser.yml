@@ -29,6 +29,9 @@ builds:
     main: ./cmd/virga
     env:
       - CGO_ENABLED=0
+    # The same bytes whatever the directory
+    flags:
+      - -trimpath
     # Without goreleaser's own version and date, since the build info has the version
     ldflags:
       - -s -w
