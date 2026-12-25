@@ -7,7 +7,7 @@ OUT=$(git grep -l --untracked -I -e '' -- '.forgejo/*.yml' '.forgejo/*.yaml' | w
     awk '
         key && match($0, /[^ ]/) && RSTART <= key { key = 0 }
         !key && match($0, /^[ -]*run:/) { key = RLENGTH - 3 }
-        key && /\$[{][{](([^}]|[}][^}])*[^A-Za-z0-9_-])?(inputs|vars|secrets)[^A-Za-z0-9_-]/ { print "ERROR: " FILENAME ":" FNR ": " $0 }
+        key && /\$[{][{](([^}]|[}][^}])*[^A-Za-z0-9_-])?(inputs|vars|secrets|(github|forgejo)\.token)[^A-Za-z0-9_-]/ { print "ERROR: " FILENAME ":" FNR ": " $0 }
     ' "${FILE}"
 done)
 
