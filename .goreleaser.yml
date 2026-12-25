@@ -50,9 +50,11 @@ gitea_urls:
   download: https://code.hosaka.cc
 
 changelog:
+  format: "{{ .Message }}"
   filters:
+    # The title .forgejo/default_merge_message gives a merge
     include:
-      - "^Merge pull request "
+      - ' \(#[0-9]+\)$'
 
 release:
   prerelease: auto
