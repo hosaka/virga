@@ -41,8 +41,8 @@ The facts were tried in a scratch clone with the pinned tools, without publishin
    - **`force_token: gitea` goes with it.** The same token is in every step's environment as `GITHUB_TOKEN`, and goreleaser fails with `multiple tokens found, but only one is allowed` when it has `GITEA_TOKEN` too.
 7. **`prerelease: auto`.** Without it the forge would show `v0.1.0-rc.1` as a full release.
 8. **`GORELEASER_CURRENT_TAG` is the tag that was pushed.** With a candidate and its release on one commit goreleaser takes the candidate and Go stamps the release, so the default would have published binaries of `v0.1.0` as `v0.1.0-rc.1` again.
-9. **The job compares the build's version with the tag before goreleaser runs.** It catches a checkout without tags, a tree the tests left dirty, and a candidate's job run again after its release was tagged on the same commit. All three would publish a binary that says something else, and a published version can't be taken back.
-10. **The notes are the titles of the merged pull requests,** goreleaser's own list with a filter on `^Merge pull request `. Unfiltered, the first release lists all 712 commits, filtered 14 pull requests. The other choice is `changelog: disable: true`, no notes at all.
+9. **The job compares the build's version with the tag before goreleaser runs.** It catches a candidate's job run again after its release was tagged on the same commit, which would publish the release's binaries as the candidate's, and a published version can't be taken back. goreleaser itself refuses a tree with changes and a commit without the tag. The step says so earlier and more plainly.
+10. **The notes are the titles of the merged pull requests,** goreleaser's own list with a filter on `^Merge pull request `. Unfiltered, the first release lists all 712 commits, filtered 14 pull requests. `git.ignore_tags` passes over the candidates, since after a failed `rc.1` the notes of `v0.1.0` would otherwise start at it. The other choice is `changelog: disable: true`, no notes at all.
 11. **One candidate, for the first release only.** `v0.1.0-rc.1` proves the pipeline, then comes `v0.1.0`, on the same commit, so the code is what was proven and the notes cover everything before it. After that releases are plain tags. A candidate comes back only when the Release workflow itself changes.
 12. **`just check` fails on a secret in a `run:` line,** one word more in `workflow-inputs.sh`, which today passes over it, as arbitre does.
 13. **A published file is never replaced.** `replace_existing_artifacts` stays off, so a job that is run again after some files were uploaded fails until the user has deleted the release on the forge. The tag stays.
@@ -145,6 +145,11 @@ build: (onpath 'go')
 # A job has GITHUB_TOKEN too, and goreleaser takes only one
 force_token: gitea
 
+git:
+  # The notes go back to the last release, not to a candidate
+  ignore_tags:
+    - "*-rc.*"
+
 builds:
   - id: virga
     # Without goreleaser's own version and date, since the build info has the version
@@ -161,7 +166,7 @@ changelog:
 ```
 
 - [ ] **Step 4: `test/lint/goreleaser.sh`** in the style of `golangci.sh`: an `echo "Checking the goreleaser configuration..."`, then `goreleaser check`. `check` in the `justfile` asks for `(onpath 'goreleaser')` too. Run it, then once with `prerelease: auto` misspelled as `prereleas`. Expected: exit 0, then a failure that names the field.
-- [ ] **Step 5: The secret.** In `workflow-inputs.sh` the pattern `(inputs|vars)` becomes `(inputs|vars|secrets)`, and its first `echo` says `no workflow input, variable or secret`. Try it on a temporary `.forgejo/workflows/bad.yml` with `run: GITEA_TOKEN=${{ secrets.FORGEJO_TOKEN }} goreleaser release`. Expected: an `ERROR:` line that names the file, and none once the file is gone.
+- [ ] **Step 5: The secret.** In `workflow-inputs.sh` the pattern `(inputs|vars)` becomes `(inputs|vars|secrets|(github|forgejo)\.token)`, since the job's token has both names, and its first `echo` says `no workflow input, variable or secret`. Try it on a temporary `.forgejo/workflows/bad.yml` with `run: GITEA_TOKEN=${{ secrets.FORGEJO_TOKEN }} goreleaser release`. Expected: an `ERROR:` line that names the file, and none once the file is gone.
 - [ ] **Step 6: Commit** `tools: Add just build and check the goreleaser configuration`, then `tools: Refuse a secret in a workflow's run line`.
 - [ ] **Step 7: The snapshot,** on the clean commit: `goreleaser release --snapshot --clean`. Expected: `dist/` has `virga_linux_amd64_v1`, `virga_linux_arm64_v8.0`, `virga_darwin_amd64_v1` and `virga_darwin_arm64_v8.0`, and `checksums.txt` has four lines, `bin.linux.virga.x86_64`, `bin.linux.virga.aarch64`, `bin.macos.virga.x86_64` and `bin.macos.virga.aarch64`. Then:
 
@@ -267,8 +272,8 @@ jobs:
   - The commands, with the tag signed:
 
     ```bash
-    git switch main && git pull --ff-only
-    git tag -s v0.2.0 -m v0.2.0
+    git fetch origin
+    git tag -s v0.2.0 -m v0.2.0 <commit>
     git push origin v0.2.0
     ```
   - The scheme, SPEC.md section 14 "Phase 9f": the next `v0.<n>.0` for a merged phase, `v0.<n>.<p>` for a fix between two.

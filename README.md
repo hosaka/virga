@@ -19,6 +19,7 @@ On Linux and x86_64, for `v0.1.0`:
 curl -fLO https://code.hosaka.cc/hosaka/virga/releases/download/v0.1.0/bin.linux.virga.x86_64
 curl -fLO https://code.hosaka.cc/hosaka/virga/releases/download/v0.1.0/checksums.txt
 sha256sum --check --ignore-missing checksums.txt
+mkdir -p ~/.local/bin
 install -m 755 bin.linux.virga.x86_64 ~/.local/bin/virga
 ```
 

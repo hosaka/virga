@@ -32,15 +32,17 @@ Every commit passes `just check` and `just test` on its own, so the history stay
 
 A pushed tag `v*` starts the Release workflow, which builds the binaries and publishes them on the forge. Only the maintainer tags.
 
-Tag a commit on `main` whose Full run passed. A commit that changed only docs started none, so there the last Full run before it counts, or a Test release run of `main`. The Release workflow starts no system test, so nothing else checks this.
+Tag a commit on `main` that the Tests and the Full run workflows passed on. A commit that changed only docs started no Full run, so there the last one before it counts, or a Test release run of `main`. The Release workflow starts no system test, so nothing else checks this.
+
+Name that commit when you tag, since `main` may have moved on:
 
 ```bash
-git switch main && git pull --ff-only
-git tag -s v0.2.0 -m v0.2.0
+git fetch origin
+git tag -s v0.2.0 -m v0.2.0 <commit>
 git push origin v0.2.0
 ```
 
 - **The version** is the next `v0.<n>.0` for a merged phase and `v0.<n>.<p>` for a fix between two.
-- **A release is a plain tag with no candidate before it.** Only a change to the Release workflow itself gets one first, `v0.<n>.0-rc.1`.
+- **A release is a plain tag with no candidate before it.** Only a change to the Release workflow itself gets one first, `v0.<n>.0-rc.1`. The release is then tagged on the same commit as the candidate that passed.
 - **A tag is never moved, deleted or used again,** because Go's proxy and checksum database keep what they have seen. When something is wrong with the commit, its workflow file included, the fix gets a new version. A version nobody should use is named by a `retract` line in the next one's `go.mod`.
 - **A run that failed for a reason outside the commit,** such as the network, is run again from the Actions page. When it had already created the release, delete the release on the forge first and leave the tag.
