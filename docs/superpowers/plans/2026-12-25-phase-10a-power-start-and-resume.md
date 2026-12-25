@@ -268,14 +268,14 @@ func Written(conn net.Conn) int64
 ### Task 8: A reboot asks the other members themselves
 
 **Files:**
-- Modify: `incusos/reboot.go` (`othersOnline`, `rebootEntries`), `incusos/module.go` (`endpoint`)
+- Modify: `incusos/reboot.go` (`othersOnline`, `rebootEntries`), `incusos/module.go` (`endpoint`), `incusos/client.go` (`Endpoint`, `hops`)
 - Test: `incusos/reboot_test.go`, `incusos/hooks_test.go`, `incusos/update_test.go`
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestRebootGates`: with node-3 `Online` and its node `Unread: "no route"`, `every member but node-2 is online` fails and has `node-3` and `no route`. With node-3 `Online`, read and not ready, it fails too.
   - `TestRebootPlan` and the update's lists: between `evacuate <member>` and `reboot <member>` there is the wait `every member but <member> is still up`.
   - That wait's check holds on a model where the member has booted again since the plan, whatever the others say, and fails on the first model above.
-  - `TestAnEvacuatedMemberIsARoute`: a node is reached through every other member that isn't `Offline`, those that are `Online` or `Blocked` first, then those `Evacuated`, `Evacuating` or `Restoring`. A reboot of the one member this machine can dial finds the others through it once it is `Evacuated`. Incus passes a request with `?target=` on whatever the state of the member that got it.
+  - `TestAnEvacuatedMemberIsARoute`: a node is reached at its own address, through the members that are `Online` or `Blocked`, at its fallback listener, and only then through those `Evacuated`, `Evacuating` or `Restoring`. One of these that takes a request and never answers doesn't keep Virga from the fallback listener, which the gate `<member> is lost` of `virga cluster remove` relies on. A reboot of the one member this machine can dial finds the others through it once it is `Evacuated`. Incus passes a request with `?target=` on whatever the state of the member that got it.
 - [ ] **Step 2:** `go test ./incusos`. Expected: FAIL.
 - [ ] **Step 3: Implement.** A member other than the one to reboot has to be `Online` and to hold `NodeReady`. The gate and both waits use that one check, the waits through `orRebooted`, with `rebootDeadline`. `noLinstor` and its gate stay as they are.
 - [ ] **Step 4:** Run again. Expected: PASS.
