@@ -101,34 +101,45 @@ func provider(name, url string) osapi.SystemProvider {
 	}}
 }
 
-// installedNode answers every endpoint as a node phase 1 installed, its provider an images server of its own and its fallback listener trusting target's certificate.
+// installedAPI is what GET answers at each path of the IncusOS API of a node phase 1 installed, its provider an images server of its own and its fallback listener trusting target's certificate.
+func installedAPI(t *testing.T, target *module.Target) map[string]any {
+	t.Helper()
+
+	return map[string]any{
+		"/os/1.0":                    installedRoot,
+		"/os/1.0/system/update":      osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}},
+		"/os/1.0/system/provider":    provider("images", serveIndex(t, releaseOn(release, "stable")).serverURL()),
+		"/os/1.0/applications":       []string{"/1.0/applications/incus"},
+		"/os/1.0/applications/incus": osapi.Application{State: osapi.ApplicationState{Version: release}},
+		"/os/1.0/system/storage": osapi.SystemStorage{
+			Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0", Devices: []string{localPart}}}},
+			State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}}},
+		},
+		"/os/1.0/system/security": osapi.SystemSecurity{
+			Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"RECOVERY-CONFIG"}},
+			State: osapi.SystemSecurityState{
+				SecureBootEnabled: true,
+				TPMStatus:         osapi.TPMStatusSWTPM,
+				SystemStateStatus: "using swtpm, incus-agent is/was fully enabled",
+				PoolRecoveryKeys:  map[string]string{"local": "RECOVERY-POOL"},
+				DriveRecoveryKeys: map[string]string{"root": "RECOVERY-DRIVE"},
+			},
+		},
+		"/os/1.0/system/fallback-listener": osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
+			ListenAddress:             ":8445",
+			TrustedClientCertificates: []string{target.ClientCertificate},
+		}},
+	}
+}
+
+// installedNode answers every endpoint as a node phase 1 installed.
 func installedNode(t *testing.T, target *module.Target) *fake.Node {
 	t.Helper()
 
 	n := fake.NewNode(t)
-	n.Handle("/os/1.0", installedRoot)
-	n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}})
-	n.Handle("/os/1.0/system/provider", provider("images", serveIndex(t, releaseOn(release, "stable")).serverURL()))
-	n.Handle("/os/1.0/applications", []string{"/1.0/applications/incus"})
-	n.Handle("/os/1.0/applications/incus", osapi.Application{State: osapi.ApplicationState{Version: release}})
-	n.Handle("/os/1.0/system/storage", osapi.SystemStorage{
-		Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0", Devices: []string{localPart}}}},
-		State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}}},
-	})
-	n.Handle("/os/1.0/system/security", osapi.SystemSecurity{
-		Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"RECOVERY-CONFIG"}},
-		State: osapi.SystemSecurityState{
-			SecureBootEnabled: true,
-			TPMStatus:         osapi.TPMStatusSWTPM,
-			SystemStateStatus: "using swtpm, incus-agent is/was fully enabled",
-			PoolRecoveryKeys:  map[string]string{"local": "RECOVERY-POOL"},
-			DriveRecoveryKeys: map[string]string{"root": "RECOVERY-DRIVE"},
-		},
-	})
-	n.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
-		ListenAddress:             ":8445",
-		TrustedClientCertificates: []string{target.ClientCertificate},
-	}})
+	for path, metadata := range installedAPI(t, target) {
+		n.Handle(path, metadata)
+	}
 
 	return n
 }

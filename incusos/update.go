@@ -101,10 +101,11 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	}
 
 	order, orderErr := rollOrder(p, c)
+	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !p.Began(evacuateName(name)) })
 
-	p.Gate("every member is online, answers on its IncusOS API and is ready", membersReady(p))
+	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, evacuated, membersReady(p))))
 	p.Gate("the members agree on provider and channel", agree)
-	p.Gate("no member is evacuated", noneEvacuated(p))
+	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
 	p.Gate("no node runs "+linstorApplication, noLinstor)
@@ -481,7 +482,10 @@ func finished(status string) bool {
 // membersReady holds when each member was read and is ready, unless an earlier run began its reboot, and is Online, Evacuated, which another gate judges, Blocked once a stage began, or under a change an earlier run asked for.
 func membersReady(p *plan.Plan) model.Check {
 	return func(c *model.Cluster) error {
-		staging := stageBegan(p, c)
+		staging, err := stageBegan(p, c)
+		if err != nil {
+			return err
+		}
 
 		return eachMember(func(c *model.Cluster, name string) error {
 			err := NodeReady(name)(c)
@@ -500,15 +504,14 @@ func membersReady(p *plan.Plan) model.Check {
 }
 
 // stageBegan reports whether an earlier run of p's operation began a member's check, or a member of c has staged a release it doesn't run.
-func stageBegan(p *plan.Plan, c *model.Cluster) bool {
-	for name := range c.Members {
-		_, staged := BootsAnother(c, name)
-		if staged || p.Began(checkName(name)) {
-			return true
-		}
-	}
+func stageBegan(p *plan.Plan, c *model.Cluster) (bool, error) {
+	members, err := c.MemberNames()
 
-	return false
+	return slices.ContainsFunc(members, func(name string) bool {
+		_, staged := BootsAnother(c, name)
+
+		return staged || p.Began(checkName(name))
+	}), err
 }
 
 // noneEvacuated holds when no member is Evacuated but one an earlier run of p's operation evacuated.
@@ -559,9 +562,14 @@ func noAutoReboot(c *model.Cluster) error {
 
 // oneStaged holds when every member was read and they staged one release.
 func oneStaged(c *model.Cluster) error {
+	members, err := c.MemberNames()
+	if err != nil {
+		return err
+	}
+
 	var said, releases []string
 
-	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, name := range members {
 		_, err := readOf(c, name)
 		if err != nil {
 			return err
@@ -623,13 +631,17 @@ func online(c *model.Cluster, member string) error {
 	return nil
 }
 
-// eachMember holds when check holds of each member, and joins what it says of those it doesn't on one line, by name.
+// eachMember holds when the members were read and check holds of each, and joins what it says of those it doesn't on one line, by name.
 func eachMember(check func(c *model.Cluster, member string) error) model.Check {
 	return func(c *model.Cluster) error {
-		var errs []error
+		members, err := c.MemberNames()
+		if err != nil {
+			return err
+		}
 
-		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-			errs = append(errs, check(c, name))
+		errs := make([]error, len(members))
+		for i, name := range members {
+			errs[i] = check(c, name)
 		}
 
 		return join(errs...)

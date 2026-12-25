@@ -4,11 +4,15 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -283,6 +287,44 @@ func postTraced(t *testing.T, trace *httptrace.ClientTrace) error {
 	}
 
 	return err
+}
+
+// minRequest holds for HTTP/1.1 on a connection of its own. HTTP/2 compresses a request's header, and a connection that was used has written its bytes before.
+func TestNoConnectionIsUsedTwice(t *testing.T) {
+	var (
+		connections atomic.Int32
+		mu          sync.Mutex
+		protocols   []string
+	)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		protocols = append(protocols, r.Proto)
+		_, _ = io.WriteString(w, `{"type": "sync", "status_code": 200, "metadata": {}}`)
+	}))
+	srv.EnableHTTP2 = true // beside HTTP/1.1, whose connections it keeps
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: srv.Listener.Addr().String()})
+
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPost} {
+		err := c.Do(t.Context(), method, "/1.0/system/update/:check", nil, nil)
+		if err != nil {
+			t.Fatalf("Do(%s): %v", method, err)
+		}
+	}
+
+	if !slices.Equal(protocols, []string{"HTTP/1.1", "HTTP/1.1", "HTTP/1.1"}) || connections.Load() != 3 {
+		t.Fatalf("three requests went as %q over %d connections, want HTTP/1.1 and a connection each", protocols, connections.Load())
+	}
 }
 
 func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {

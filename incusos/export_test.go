@@ -23,6 +23,9 @@ func ShortenReboot(t *testing.T, deadline time.Duration) {
 // Target is target, the release the update brings every member to.
 var Target = target
 
+// UpToDate is upToDate, whether an update has nothing to do.
+var UpToDate = upToDate
+
 // ShortenMemberRetry sets how long a change of a member's state waits before it asks the cluster again, for the test.
 func ShortenMemberRetry(t *testing.T, retry time.Duration) {
 	t.Helper()
@@ -75,6 +78,9 @@ func SetRoot(t *testing.T, root *x509.Certificate) {
 		indexRoot = saved
 	})
 }
+
+// EachMember is eachMember, which holds when the members were read and its check holds of each.
+var EachMember = eachMember
 
 // EndpointOf is where a node's IncusOS API is reached.
 var EndpointOf = endpoint
