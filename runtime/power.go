@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -25,14 +24,8 @@ var stopGrace = 2 * time.Minute
 // FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster and for poweron's gates. Tests shorten it.
 var FormedDeadline = 15 * time.Minute
 
-// reachDeadline bounds how long virga env start waits for the members to reach each other, which takes Incus a heartbeat, 10 seconds.
-const reachDeadline = 2 * time.Minute
-
-// The waits of virga env start that ask the nodes' own Incus.
-const (
-	formedWait = "the nodes say whether they are a cluster"
-	reachWait  = "every member reaches the others"
-)
+// formedWait is the wait of virga env start that asks the nodes' own Incus.
+const formedWait = "the nodes say whether they are a cluster"
 
 // envKind is the kind of the lines that stop and start an environment.
 const envKind = "env"
@@ -121,7 +114,7 @@ func (r *Run) powerOff(ctx context.Context) error {
 	return err
 }
 
-// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, powers the cluster on and waits until every member reaches the others. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
+// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, then powers the cluster on. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	end := time.Now().Add(FormedDeadline)
 
@@ -161,11 +154,6 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 		if err != nil {
 			return err
 		}
-
-		err = r.reached(ctx, reachDeadline)
-		if err != nil {
-			return stuck(e, err)
-		}
 	}
 
 	err = eachNode(nodes, func(node string) error {
@@ -190,13 +178,27 @@ func left(end time.Time) time.Duration {
 	return time.Until(end).Round(time.Millisecond)
 }
 
-// stuck is err of a wait of virga env start on e, naming the way out when it timed out.
+// stuck is err of a wait of virga env start on e before its power-on, naming the ways out when it timed out, the one that stops nothing first.
 func stuck(e *env.Env, err error) error {
 	if errors.Is(err, ErrTimeout) {
-		return fmt.Errorf("env %s: %w. virga env stop --force %s stops its machines, as a power cut does", e.Name, err, e.Name)
+		return fmt.Errorf("env %s: %w. virga env start %s run again waits on and stops nothing. %s", e.Name, err, e.Name, byForce(e))
 	}
 
 	return err
+}
+
+// stuckPowerOn is err of the power-on of e, naming the stop by force after the ways out Operate names when a wait timed out. virga env start is none of them, since the unfinished power-on refuses it.
+func stuckPowerOn(e *env.Env, err error) error {
+	if errors.Is(err, ErrTimeout) {
+		return fmt.Errorf("env %s: %w. %s", e.Name, err, byForce(e))
+	}
+
+	return err
+}
+
+// byForce says what stops the machines of e whatever its cluster does.
+func byForce(e *env.Env) string {
+	return fmt.Sprintf("virga env stop --force %s stops its machines, as a power cut does", e.Name)
 }
 
 // powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them within deadline.
@@ -211,19 +213,19 @@ func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) e
 		return err
 	}
 
-	return stuck(e, r.operateOnceGatesHold(ctx, q, deadline))
+	return r.operateOnceGatesHold(ctx, e, q, deadline)
 }
 
-// operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q planned from the model they held on.
-func (r *Run) operateOnceGatesHold(ctx context.Context, q Request, deadline time.Duration) error {
+// operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on e planned from the model they held on.
+func (r *Run) operateOnceGatesHold(ctx context.Context, e *env.Env, q Request, deadline time.Duration) error {
 	c, err := r.held(ctx, plan.Wait{Name: "the gates of " + q.Name + " hold", Check: gatesHold(r.modules, q.Intent), Deadline: deadline})
 	if err != nil {
-		return err
+		return stuck(e, err)
 	}
 
 	q.Observed = c
 
-	return r.Operate(ctx, q)
+	return stuckPowerOn(e, r.Operate(ctx, q))
 }
 
 // gatesHold holds when every gate of intent's plan on the model holds, and is their failures.
@@ -303,15 +305,6 @@ func (r *Run) formed(ctx context.Context, nodes []string, deadline time.Duration
 	})
 
 	return err == nil && a.clustered, err
-}
-
-// reached waits until every member the cluster lists passes a request to every other. Incus on a member that saw another down refuses to until its next heartbeat, though both are Online by then.
-func (r *Run) reached(ctx context.Context, deadline time.Duration) error {
-	return r.rounds(ctx, reachWait, deadline, func(ctx context.Context) (bool, error) {
-		report := r.askPeers(ctx)
-
-		return report == nil, report
-	})
 }
 
 // rounds asks in rounds until one is done, printing a round's report whenever it changes. On a timeout it prints the diagnosis and is the last whole round's report, or a cut one's when no round was whole.
@@ -396,46 +389,4 @@ func (r *Run) ask(ctx context.Context, nodes []string) answers {
 	})
 
 	return answers{clustered: clustered.Load(), failed: failed.Load(), report: report}
-}
-
-// askPeers has every member the cluster lists pass a request to every other at once, and is every failure, named by its nodes.
-func (r *Run) askPeers(ctx context.Context) error {
-	c, err := module.Observe(ctx, r.target, nil)
-	if err != nil {
-		return err
-	}
-
-	if c.Server == nil {
-		return module.ErrNoCluster
-	}
-
-	members := slices.Sorted(maps.Keys(c.Members))
-
-	return eachNode(members, func(node string) error {
-		others := slices.DeleteFunc(slices.Clone(members), func(name string) bool { return name == node })
-
-		return eachNode(others, func(other string) error {
-			err := r.askPeer(ctx, c.Nodes[node].Address, other)
-			if err != nil {
-				return fmt.Errorf("%s to %s: %w", node, other, err)
-			}
-
-			return nil
-		})
-	})
-}
-
-// askPeer has the member at address pass GET /1.0 to the member other, within RequestTimeout.
-func (r *Run) askPeer(ctx context.Context, address, other string) error {
-	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
-	defer cancel()
-
-	srv, err := r.target.Incus(ctx, "https://"+address)
-	if err != nil {
-		return err
-	}
-
-	_, _, err = srv.UseTarget(other).GetServer()
-
-	return err
 }
