@@ -60,7 +60,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	asked := asks{p: p, sent: map[string]bool{}}
 
 	p.Gate("a cluster to power off", clusterToPowerOff(p, members))
-	p.Gate("every member is online", onlineOrPoweredOff(p))
+	p.Gate("every member is online", onlineOrPoweredOff(p, members))
 	p.Gate("every member answers at its address", answeringOrPoweredOff(p, members))
 	p.Gate("the cluster's instances were read", instancesRead)
 
@@ -192,17 +192,27 @@ func (a asks) wasAsked(member string) error {
 	return nil
 }
 
-// clusterToPowerOff holds when the cluster is formed, or when an earlier run of p's operation began the power-off of one of members.
+// powerOffBegan reports whether an earlier run of p's operation began the power-off of one of members.
+func powerOffBegan(p *plan.Plan, members []string) bool {
+	return slices.ContainsFunc(members, func(m string) bool { return p.Began(powerOffName(m)) })
+}
+
+// clusterToPowerOff holds when the cluster is formed and its members were read, or when an earlier run of p's operation began the power-off of one of members.
 func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
 	return func(c *model.Cluster) error {
-		// Once members go off, the last ones lose the quorum, and no Server is read while they still answer.
-		if c.Server != nil || slices.ContainsFunc(members, func(m string) bool { return p.Began(powerOffName(m)) }) {
+		err := formed(c)
+
+		switch {
+		// Once members go off, the last ones lose the quorum, and give no list of the members while they still answer.
+		case err == nil, powerOffBegan(p, members):
 			return nil
+		case errors.Is(err, model.ErrMembersUnread):
+			return err
 		}
 
 		for _, n := range From(c).Nodes {
 			if n.Answers {
-				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", module.ErrNoCluster)
+				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", err)
 			}
 		}
 
@@ -210,14 +220,29 @@ func clusterToPowerOff(p *plan.Plan, members []string) model.Check {
 	}
 }
 
-// onlineOrPoweredOff holds when every member is Online or an earlier run of p's operation began its power-off.
-func onlineOrPoweredOff(p *plan.Plan) model.Check {
+// onlineOrPoweredOff holds when each of members, the plan's, is Online or an earlier run of p's operation began its power-off. Once that began one, the others can have lost the quorum, so it passes a list that wasn't read and leaves them to answeringOrPoweredOff.
+func onlineOrPoweredOff(p *plan.Plan, members []string) model.Check {
 	return func(c *model.Cluster) error {
+		err := formed(c)
+		if err != nil && powerOffBegan(p, members) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
 		var errs []error
 
-		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-			if !p.Began(powerOffName(name)) {
-				errs = append(errs, online(name, c.Members[name]))
+		for _, name := range members {
+			m, ok := c.Members[name]
+
+			switch {
+			case p.Began(powerOffName(name)):
+			case !ok:
+				errs = append(errs, fmt.Errorf("%s isn't a member", name))
+			default:
+				errs = append(errs, online(name, m))
 			}
 		}
 
@@ -253,7 +278,7 @@ func answersOrRefused(p *plan.Plan, c *model.Cluster, member string) error {
 	return fmt.Errorf("%s answered %s to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it", member, answer)
 }
 
-// instancesRead holds when the cluster's instances were read, or no cluster is formed to read them from.
+// instancesRead holds when the cluster's instances were read, or its server wasn't, which other gates judge.
 func instancesRead(c *model.Cluster) error {
 	s := From(c)
 	if c.Server == nil || s.Unread == "" {

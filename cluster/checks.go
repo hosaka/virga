@@ -10,13 +10,13 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/model"
-	"hosaka.cc/virga/module"
 )
 
 // Healthy holds when the cluster is formed, its lists and pools were read, every member is Online and every pool is Created on every member.
 var Healthy model.Check = func(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
+	members, err := c.MemberNames()
+	if err != nil {
+		return err
 	}
 
 	s := From(c)
@@ -31,7 +31,7 @@ var Healthy model.Check = func(c *model.Cluster) error {
 		errs = append(errs, fmt.Errorf("the cluster's pools weren't read: %s", s.PoolsUnread))
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, name := range members {
 		errs = append(errs, online(name, c.Members[name]))
 	}
 
@@ -63,8 +63,9 @@ func MemberIs(member string, status model.MemberStatus) model.Check {
 // PoolsCreatedOn holds when every pool of the cluster's part is Created on member.
 func PoolsCreatedOn(member string) model.Check {
 	return func(c *model.Cluster) error {
-		if c.Server == nil {
-			return module.ErrNoCluster
+		err := formed(c)
+		if err != nil {
+			return err
 		}
 
 		s := From(c)

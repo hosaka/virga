@@ -110,8 +110,9 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 // formedAndRead holds when the cluster is formed and its instances were read.
 func formedAndRead(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
+	err := formed(c)
+	if err != nil {
+		return err
 	}
 
 	return instancesRead(c)
@@ -209,14 +210,19 @@ func membersOnline(c *model.Cluster) plan.Wait {
 	}
 }
 
-// everyMemberAnswers holds when the cluster is formed and memberAnswers holds for each member.
+// everyMemberAnswers holds when the members were read and memberAnswers holds for each. It leaves out why they weren't read, as memberAnswers does, so a wait's report stays the same.
 func everyMemberAnswers(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
+	members, err := c.MemberNames()
+
+	switch {
+	case errors.Is(err, model.ErrMembersUnread):
+		return model.ErrMembersUnread
+	case err != nil:
+		return err
 	}
 
 	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, name := range members {
 		errs = append(errs, memberAnswers(c, name))
 	}
 

@@ -79,6 +79,14 @@ func startingUp(c *model.Cluster, member string) *model.Cluster {
 	return c
 }
 
+// listless is c when its cluster answers without the list of its members, as without a quorum.
+func listless(c *model.Cluster) *model.Cluster {
+	c.Server, c.Members = nil, map[string]model.Member{}
+	c.MembersUnread = "https://10.171.0.12:8443: no quorum"
+
+	return c
+}
+
 // dark is c with nothing answering at any node's address.
 func dark(c *model.Cluster) *model.Cluster {
 	for name := range cluster.From(c).Nodes {
@@ -162,7 +170,7 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	requireFails(t, gateOf(t, p, "every member answers at its address")(starting), "node-3's Incus doesn't answer: starting up")
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-3").Gates(), starting)
 
-	// A Dark model has no members, and node-2 is the one no earlier run asked.
+	// Once no member answers none is listed, and node-2 is the one no earlier run asked.
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3")
 	off := dark(nodes(3))
 	requireFails(t, gateOf(t, p, "every member answers at its address")(off), "nothing answers at node-2's address")
@@ -179,15 +187,24 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Probe(t.Context(), nil), "the name node-3 doesn't resolve, so whether node-3 is off can't be told")
 	requireFails(t, p.Posts()[0].Check(off), "node-3.home")
 
-	// node-1 and node-3 are off, and node-2 answers alone without a quorum, so no Server is read.
-	alone := nodes(3)
+	// node-1 and node-3 are off, and node-2 answers alone without a quorum, so it gives no list of the members.
+	alone := listless(poweredOn())
 	cluster.From(alone).Nodes["node-1"] = cluster.Node{}
 	cluster.From(alone).Nodes["node-3"] = cluster.Node{}
 	cluster.From(alone).Nodes["node-2"] = cluster.Node{Answers: true, Clustered: true}
 
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-1", "power off node-3").Gates(), alone)
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-1", "power off node-3", "power off node-2").Gates(), alone)
-	requireFails(t, gateOf(t, powerOffPlan(poweredOn()), "a cluster to power off")(alone), "virga env stop")
+
+	// Without a power-off begun every member may still be up, and nothing says so.
+	for _, gate := range []string{"a cluster to power off", "every member is online"} {
+		for what, p := range map[string]*plan.Plan{"a first run": powerOffPlan(alone), "a resume before any power-off": powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10")} {
+			err := gateOf(t, p, gate)(alone)
+			if !errors.Is(err, model.ErrMembersUnread) || strings.Contains(err.Error(), "virga env stop") {
+				t.Errorf("%s of %s = %v, want ErrMembersUnread", gate, what, err)
+			}
+		}
+	}
 
 	// node-3 is a member without an address.
 	requireFails(t, stepOf(t, powerOffPlan(formed(nodes(2), "node-1", "node-2", "node-3"), "power off node-3"), "power off node-3").Probe(t.Context(), nil), "node-3 isn't in the model")
@@ -207,6 +224,7 @@ func TestPowerOffGatesAfterARefusedPowerOff(t *testing.T) {
 	delete(removed.Members, "node-2")
 	delete(removed.Nodes, "node-2")
 	delete(cluster.From(removed).Nodes, "node-2")
+	requireFails(t, gateOf(t, p, "every member is online")(removed), "node-2 isn't a member")
 
 	cases := []struct {
 		name string
@@ -1168,6 +1186,110 @@ func TestResumePowerOffAfterARefusedRequest(t *testing.T) {
 
 	_, _, err = h.powerOff(t, id)
 	requireRefusedOver(t, err, "node-2 answered")
+}
+
+// loseList makes every member answer the list of the members with a 503, as one without a quorum does.
+func (h *named) loseList() {
+	for _, node := range h.nodes {
+		node.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "RAFT cluster is unavailable" })
+	}
+}
+
+func TestResumePowerOffWithoutAQuorum(t *testing.T) {
+	// at is the target with the addresses of the members at alone.
+	at := func(target *module.Target, members ...int) *module.Target {
+		entries := target.Entries
+		target.Entries = nil
+
+		for _, i := range members {
+			target.Entries = append(target.Entries, entries[i])
+		}
+
+		return target
+	}
+
+	for name, change := range map[string]func(target *module.Target) *module.Target{
+		"a remote with every address": func(target *module.Target) *module.Target { return target },
+		"a remote with node-3's":      func(target *module.Target) *module.Target { return at(target, 2) },
+		"a remote with node-1's":      func(target *module.Target) *module.Target { return at(target, 0) },
+		"an environment": func(target *module.Target) *module.Target {
+			env := &module.Target{Name: "test", Virtual: true, Insecure: true, ID: "env:test:1", Addresses: map[string]string{}, Keeper: target.Keeper}
+			env.ClientCertificate, env.ClientKey = target.ClientCertificate, target.ClientKey
+
+			for i, entry := range target.Entries {
+				env.Addresses[fmt.Sprintf("node-%d", i+1)] = strings.TrimPrefix(entry, "https://")
+			}
+
+			return env
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newNamed(t, 3)
+			whole := h.target
+			h.target = func() *module.Target { return change(whole()) }
+
+			h.poweredOff["node-1"] = stops(h.nodes[0])
+			h.poweredOff["node-2"] = stops(h.nodes[1])
+			h.poweredOff["node-3"] = boom
+
+			_, id, err := h.powerOff(t, "")
+			requireFails(t, err, "step power off node-3", "boom")
+
+			h.loseList() // the last of three has no quorum
+			h.poweredOff["node-3"] = stops(h.nodes[2])
+
+			out, _, err := h.powerOff(t, id)
+			if err != nil {
+				t.Fatalf("the resume with node-3 left alone = %v, want it done:\n%s", err, out)
+			}
+
+			requireNames(t, "lines that say off", saidOff(out), []string{
+				"step power off node-1: done already", "step power off node-2: done already", // as listed
+				"step power off node-1: done already", "step power off node-2: done already", "step power off node-3: done",
+				"wait nothing answers at any member's address: done", "post no member answers: ok", "operation " + id + ": done",
+			})
+
+			if stopsOf(t, h.nodes[0]) == nil || len(h.nodes[2].Bodies("/1.0/instances/a/state")) > 0 {
+				t.Errorf("the app was asked to stop %d times through node-1 and %d through node-3, want the first run's stop alone", len(stopsOf(t, h.nodes[0])), len(h.nodes[2].Bodies("/1.0/instances/a/state")))
+			}
+		})
+	}
+}
+
+// losingKeeper is a Keeper that calls lose once it saved a document.
+type losingKeeper struct {
+	module.Keeper
+	lose func()
+}
+
+func (k losingKeeper) Save(ctx context.Context, id, name string, doc json.RawMessage) error {
+	defer k.lose()
+
+	return k.Keeper.Save(ctx, id, name, doc)
+}
+
+func TestPowerOffOfARealClusterThatLosesItsList(t *testing.T) {
+	h := newNamed(t, 3)
+	whole := h.target
+	h.target = func() *module.Target {
+		target := whole()
+		target.Keeper = losingKeeper{target.Keeper, h.loseList}
+
+		return target
+	}
+
+	for _, member := range []string{"node-1", "node-2", "node-3"} {
+		h.poweredOff[member] = boom
+	}
+
+	_, _, err := h.powerOff(t, "")
+	requireFails(t, err, "step stop the apps of priority 0", "the cluster gives no list of its members")
+
+	for _, node := range h.nodes {
+		if slices.Contains(node.Requests(), "POST /os/1.0/system/:poweroff") {
+			t.Errorf("a member was powered off with the app running, want none")
+		}
+	}
 }
 
 func TestAResumeSaysWhatARefusedPowerOffAnswered(t *testing.T) {

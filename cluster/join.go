@@ -242,12 +242,13 @@ func noLeftover(node string) model.Check {
 	return func(c *model.Cluster) error {
 		_, member := c.Members[node]
 		s := From(c)
+		err := formed(c)
 
 		switch {
 		case member:
 			return nil
-		case c.Server == nil:
-			return module.ErrNoCluster
+		case err != nil:
+			return err
 		case s.Unread != "":
 			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
 		}
@@ -340,13 +341,11 @@ func source(pool string) string {
 	return pool + "/" + incusos.IncusVolume
 }
 
-// formed holds when the cluster is formed.
+// formed holds when the cluster is formed and its members were read.
 var formed model.Check = func(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
-	}
+	_, err := c.MemberNames()
 
-	return nil
+	return err
 }
 
 // joinable holds when node is ready and its Incus answers, clustered exactly when it is a member of c's cluster.
@@ -359,8 +358,11 @@ func joinable(node string) model.Check {
 
 		_, member := c.Members[node]
 		clustered := From(c).Nodes[node].Clustered
+		err = formed(c)
 
 		switch {
+		case errors.Is(err, model.ErrMembersUnread):
+			return err
 		case member && !clustered:
 			return fmt.Errorf("member %s is still in the cluster and node %s isn't part of it. Remove the old member first, virga cluster remove %s", node, node, node)
 		case clustered && !member:
@@ -396,7 +398,7 @@ func incusAnswers(c *model.Cluster, node string) error {
 	return nil
 }
 
-// releaseOf holds when node runs the release of every member whose IncusOS was read.
+// releaseOf holds when the members were read and node runs the release of each whose IncusOS was read.
 func releaseOf(node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := incusos.From(c)
@@ -406,7 +408,12 @@ func releaseOf(node string) model.Check {
 			return fmt.Errorf("%s's release wasn't read", node)
 		}
 
-		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		members, err := c.MemberNames()
+		if err != nil {
+			return err
+		}
+
+		for _, name := range members {
 			m, ok := s.Nodes[name]
 			if ok && m.Unread == "" && m.Release != n.Release {
 				return fmt.Errorf("%s runs %s and member %s runs %s", node, n.Release, name, m.Release)
