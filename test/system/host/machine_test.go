@@ -199,3 +199,92 @@ func hasDevice(t *testing.T, r incus.InstanceServer, instance, device string) bo
 
 	return ok
 }
+
+// requireNoFirmware fails the test when a project SecureBoot makes stays on the host. One that another process works in goes within seconds.
+func requireNoFirmware(t *testing.T, h *substrate.Host) {
+	t.Helper()
+
+	var names []string
+
+	for range 20 {
+		projects, err := h.Projects()
+		if err != nil {
+			t.Fatalf("Projects: %v", err)
+		}
+
+		names = nil
+
+		for _, p := range projects {
+			if strings.HasPrefix(p.Name(), "vg-firmware-") {
+				names = append(names, p.Name())
+			}
+		}
+
+		if len(names) == 0 {
+			return
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	t.Errorf("SecureBoot left %v", names)
+}
+
+func TestHostFindsSecureBoot(t *testing.T) {
+	h := suite.Host(t)
+
+	pool, _, err := h.EnsurePool(os.Getenv("VIRGA_POOL"))
+	if err != nil {
+		t.Fatalf("EnsurePool: %v", err)
+	}
+
+	// What a killed process left behind.
+	const left = "vg-firmware-left"
+
+	_, err = h.CreateProject(left, map[string]string{"user.virga.firmware": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	t.Cleanup(func() { _ = h.DeleteProject(left) })
+
+	start := time.Now()
+
+	secureBoot, err := h.SecureBoot(t.Context(), pool)
+	if err != nil {
+		t.Fatalf("SecureBoot: %v", err)
+	}
+
+	took := time.Since(start)
+	t.Logf("found %v in %s", secureBoot, took)
+
+	want := suite.Settings(t).SecureBoot
+	if secureBoot != want {
+		t.Errorf("SecureBoot = %v, want %v, which VIRGA_SECUREBOOT says", secureBoot, want)
+	}
+
+	if took > 20*time.Second {
+		t.Errorf("SecureBoot took %s, want seconds", took)
+	}
+
+	requireNoFirmware(t, h)
+}
+
+func TestHostSecureBootInterrupted(t *testing.T) {
+	h := suite.Host(t)
+
+	pool, _, err := h.EnsurePool(os.Getenv("VIRGA_POOL"))
+	if err != nil {
+		t.Fatalf("EnsurePool: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	_, err = h.SecureBoot(ctx, pool)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("SecureBoot = %v, want it interrupted", err)
+	}
+
+	requireNoFirmware(t, h)
+}
