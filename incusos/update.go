@@ -73,8 +73,9 @@ so the stage ends with a wait until every member is Online again. --stage-only s
 
 The roll then reboots each member that doesn't run the target, one at a time, as
 virga incusos reboot does: the members that don't vote first, then the voters, the database
-leader last, in an order the modules that take part can constrain. It ends at a member that
-boots another release than the target.
+leader last, in an order the modules that take part can constrain. It stops at a member that
+boots another release than the target. After the last member it waits until every member
+passes a request to the others.
 
 When what the provider offers isn't known, with a provider other than images, with members
 that name no channel or with an index that can't be read or verified, the update is refused

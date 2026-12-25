@@ -44,7 +44,8 @@ cluster.evacuate says, for as long as that takes, then rebooted through its own 
 API, POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
 cluster, the modules that take part do what they do after a reboot, and only then is the
 member restored, since an instance can't start while its storage isn't ready. The member
-is then Online, and every instance that ran on it runs again, on it or elsewhere.`,
+is then Online, and every instance that ran on it runs again, on it or elsewhere. The
+reboot ends once every member passes a request to the others.`,
 	Examples: []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
 	Plan:     planReboot,
 	TakesPart: func(m module.Module) bool {
