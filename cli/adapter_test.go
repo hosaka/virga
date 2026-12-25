@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"os"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -36,6 +37,42 @@ func TestInitNeedsAVersion(t *testing.T) {
 	for _, version := range []string{"(devel)", "v0.3.1+dirty"} {
 		cli.SetVersion(t, version)
 		refusesInit(t, cli.Config{}, "--virga")
+	}
+}
+
+func TestVersionOfABuild(t *testing.T) {
+	adapter := debug.Module{Path: "lab/virga", Version: "(devel)"}
+
+	for name, tt := range map[string]struct {
+		info debug.BuildInfo
+		want string
+	}{
+		"Virga's own build":                  {debug.BuildInfo{Main: debug.Module{Path: "hosaka.cc/virga", Version: "v0.1.0"}}, "v0.1.0"},
+		"an adapter that pins a release":     {debug.BuildInfo{Main: adapter, Deps: []*debug.Module{{Path: "hosaka.cc/virga", Version: "v0.1.0"}}}, "v0.1.0"},
+		"an adapter that uses a checkout":    {debug.BuildInfo{Main: adapter, Deps: []*debug.Module{{Path: "hosaka.cc/virga", Version: "v0.0.0", Replace: &debug.Module{Path: "../..", Version: "(devel)"}}}}, "(devel)"},
+		"a build with no version":            {debug.BuildInfo{Main: debug.Module{Path: "hosaka.cc/virga"}}, "(devel)"},
+		"a build without module information": {debug.BuildInfo{}, "(devel)"},
+	} {
+		got := cli.VersionOf(&tt.info)
+		if got != tt.want {
+			t.Errorf("%s: got %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+func TestVersionFlag(t *testing.T) {
+	cli.SetVersion(t, "v0.1.0-rc.1")
+
+	code, stdout, stderr := virga(t, "--version")
+	if code != 0 || stdout != "v0.1.0-rc.1\n" || stderr != "" {
+		t.Errorf("--version = %d, %q, %q, want 0 and the version alone", code, stdout, stderr)
+	}
+
+	for _, args := range [][]string{{"-v"}, {"version"}, {"cluster", "poweroff", "--version"}} {
+		code, stdout, stderr = virga(t, args...)
+		if code != 2 || stdout != "" {
+			t.Errorf("%v = %d, %q, %q, want a usage error", args, code, stdout, stderr)
+		}
 	}
 }
 

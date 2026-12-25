@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -13,14 +15,34 @@ import (
 	"hosaka.cc/virga/adapter"
 )
 
-// version is the version of the module the binary was built from, "" when the build has none.
+// develVersion is Go's version of a module built from a directory.
+const develVersion = "(devel)"
+
+// version is the version of Virga in this binary.
 var version = func() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return ""
+		return develVersion
 	}
 
-	return info.Main.Version
+	return versionOf(info)
+}
+
+// versionOf is the version of Virga in the build info, its replacement's when it is replaced, "(devel)" when it has none.
+func versionOf(info *debug.BuildInfo) string {
+	modules := append([]*debug.Module{&info.Main}, info.Deps...)
+
+	i := slices.IndexFunc(modules, func(m *debug.Module) bool { return m.Path == adapter.Own })
+	if i < 0 {
+		return develVersion
+	}
+
+	m := modules[i]
+	if m.Replace != nil {
+		m = m.Replace
+	}
+
+	return cmp.Or(m.Version, develVersion)
 }
 
 func (a *app) initCommand() *cobra.Command {
@@ -152,7 +174,7 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 	o := adapter.InitOptions{In: in, Name: name, Replace: checkout, Stderr: cmd.ErrOrStderr()}
 	if checkout == "" {
 		o.Version = version()
-		if o.Version == "" || o.Version == "(devel)" || strings.Contains(o.Version, "+dirty") {
+		if o.Version == develVersion || strings.Contains(o.Version, "+dirty") {
 			return refusal{errors.New("this virga is a build with no released version for virga/ to require. Give --virga a Virga checkout")}
 		}
 	}

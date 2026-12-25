@@ -57,6 +57,9 @@ func SetRemoveConfig(remove func(dir string) error) {
 	removeConfig = remove
 }
 
+// VersionOf is versionOf.
+var VersionOf = versionOf
+
 // SetVersion has virga init take v for its build's version until the test ends.
 func SetVersion(t testing.TB, v string) {
 	old := version
