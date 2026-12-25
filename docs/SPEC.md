@@ -2493,7 +2493,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 
 ## 14. Roadmap
 
-Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10a to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests. Phase 10a is proven by the system tests too.
+Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10a to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests. Phase 10a is proven by the system tests too. Stage 9f releases Virga and is proven on the forge and with the released binary.
 
 ### Phase 1: one machine
 
@@ -2942,6 +2942,36 @@ The packages, with what their tests took on the workstation at `135ca39`, in pha
 `docs/TESTING.md` has what a full run takes on the runner in 1 to 4 environments, with the memory and the CPUs it uses, and how to choose the number.
 
 **Proven by:** full runs on the workstation and on the runner. On the workstation, `VIRGA_SYSTEM_ENVS=2 just system` at `1dd2289` passed all 36 tests in 43 minutes, where the full run at `135ca39`, with the tests in one package and one environment, took 74. On the runner, Test release at `d152285` passed with `envs` at 3 and at 4, 35 tests each and `TestInstallDetectsSecureBoot` skipped.
+
+### Phase 9f: releases
+
+A stage between two phases that changes no operation. It is built beside phase 10a, and neither needs the other.
+
+**Delivers:** a tag on `main` becomes a release on the forge with the `virga` binaries, and a repository with a `virga/` directory pins that version.
+
+- **`just build`,** which builds the host's `virga` into `dist/`.
+- **`goreleaser check`** as one of the scripts of `just check`.
+- **The Release workflow,** section 10.2, which a pushed `v*` tag starts, in a container on `linux-amd64`, since it needs no KVM. It runs `just check` and `just test`, fails unless a build of the tag prints the tag as its version, and then runs goreleaser. It starts no system test. goreleaser publishes with the token the forge makes for each job, which it gets as `GITEA_TOKEN` through `env:`, so the repository keeps no secret for it. `just check` fails on a secret in a `run:` line.
+- **`virga --version`,** section 9, which prints the version of Virga that runs, from its build info and nothing else.
+- **How a release is made,** in CONTRIBUTING.md: the maintainer tags, signed, a commit on `main` whose Full run passed.
+- **How a release is installed and what a version means,** in sections 4.2, 5.7, 7.1 and 9, the README and AGENTS.md.
+
+**Proven by:**
+- `goreleaser release --snapshot --clean` builds the four binaries on the workstation, and `go version -m` on one shows the main module's version and a sum for every dependency.
+- The first tag is a release candidate, `v0.1.0-rc.1`. The forge shows it as a pre-release with the four binaries and their checksums, which match.
+- On a machine with no checkout the downloaded binary prints the tag as its version. `virga init` in an empty repository writes a `go.mod` that asks for that tag, `go mod tidy` fetches it, and `virga test` passes `TestClusterForms`.
+- The same fetch works with Go's default proxy and checksum database and with `GOPROXY=direct`, each from an empty module cache.
+- A released binary's layer keys, section 5.7, on their first real run: a layer it built is restored by the same binary on a second run, and built anew by the next release.
+- The macOS binaries are built and not run, section 11.2.
+
+It runs no area of `just system`. The change to `cli` prints a version and changes no operation, no test reads the Release workflow, and the Full run after the merge runs the whole suite.
+
+**Settles:**
+- **A clean build of a commit without a tag counts as released,** section 5.7. Go gives it a version that names the commit, which says what its code is as exactly as a tag does. `virga init` from such a build works once the commit is on the forge.
+- **The versions are `v0.<n>.<p>`** for as long as the module interface may change, section 7.1. Each merged phase gets the next `n` and a fix between two phases the next `p`.
+- **Releases are plain tags.** `v0.1.0-rc.1` is the one candidate and proves the workflow for `v0.1.0`. Another comes only when the Release workflow itself changes.
+- **A tag is never moved or used again,** since Go's proxy and checksum database keep what they have seen. A release that went wrong gets a new version.
+- **A release's notes are the titles of the pull requests merged since the tag before it.**
 
 ### Phase 10a: power, start and resume hold up
 
