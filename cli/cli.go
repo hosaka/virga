@@ -225,7 +225,7 @@ Exit codes:
 		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
 	}
 
-	root.Version = version()
+	root.Version = strings.TrimPrefix(version(), "v")
 	root.SetVersionTemplate("{{.Version}}\n")
 
 	// The root's alone, since a persistent one would be ignored by an operation, which then runs.

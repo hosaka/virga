@@ -45,7 +45,7 @@ jobs:
       - name: Compare the version with the tag
         run: |
           just build
-          built=$(dist/virga --version)
+          built=v$(dist/virga --version)
           if [ "$built" != "$GORELEASER_CURRENT_TAG" ]; then
             echo "the build says $built and the tag is $GORELEASER_CURRENT_TAG" >&2
             exit 1
