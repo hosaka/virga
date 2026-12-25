@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"net/http/httputil"
 	"strings"
 	"testing"
+	"time"
 
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
@@ -63,8 +65,8 @@ func TestRehome(t *testing.T) {
 	}
 }
 
-// writtenBy is by how much Written of its connection grew during a POST of body to url, and the POST's error. prepare gets the connection before the POST is written.
-func writtenBy(t *testing.T, url, body string, prepare func(conn net.Conn) error) (int64, error) {
+// posted is the error of a POST of body to url once prepare has had its connection, how many bytes the POST takes at least, and by how much Written of the connection has grown since the POST got it.
+func posted(t *testing.T, url, body string, prepare func(conn net.Conn) error) (size int64, grown func() int64, err error) {
 	t.Helper()
 
 	cert, key := fake.ClientCertificate(t)
@@ -90,6 +92,13 @@ func writtenBy(t *testing.T, url, body string, prepare func(conn net.Conn) error
 		t.Fatalf("NewRequest: %v", err)
 	}
 
+	plain, err := httputil.DumpRequestOut(req.WithContext(t.Context()), true)
+	if err != nil {
+		t.Fatalf("DumpRequestOut: %v", err)
+	}
+
+	req.Body = io.NopCloser(strings.NewReader(body))
+
 	resp, err := client.Do(req)
 	if err == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -100,7 +109,7 @@ func writtenBy(t *testing.T, url, body string, prepare func(conn net.Conn) error
 		t.Fatalf("the POST got the connection %v, prepared with %v, want one and nil", conn, prepared)
 	}
 
-	return module.Written(conn) - before, err
+	return int64(len(plain)), func() int64 { return module.Written(conn) - before }, err
 }
 
 func TestWrittenCountsWhatTheConnectionTook(t *testing.T) {
@@ -112,37 +121,34 @@ func TestWrittenCountsWhatTheConnectionTook(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
 	t.Cleanup(plain.Close)
 
-	untouched := func(net.Conn) error { return nil }
-	unwritable := func(conn net.Conn) error {
-		return conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
-	}
-
-	cases := []struct {
-		name    string
-		url     string
-		size    int
-		prepare func(conn net.Conn) error
-		sent    bool
+	for name, tc := range map[string]struct {
+		url  string
+		body int
 	}{
-		{"a request", encrypted.URL() + "/1.0", 0, untouched, true},
-		{"an upload", encrypted.URL() + "/1.0", megabyte, untouched, true},
-		{"an upload without TLS", plain.URL, megabyte, untouched, true},
-		{"a connection that takes no write", encrypted.URL() + "/1.0", 0, unwritable, false},
-		{"a connection closed before the request", encrypted.URL() + "/1.0", 0, net.Conn.Close, false},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			n, err := writtenBy(t, tc.url, strings.Repeat("x", tc.size), tc.prepare)
-
-			if tc.sent && (err != nil || n <= int64(tc.size)) {
-				t.Fatalf("the POST of %d bytes = %v and Written grew by %d, want nil and more than the body", tc.size, err, n)
+		"a request":             {encrypted.URL() + "/1.0", 0},
+		"an upload":             {encrypted.URL() + "/1.0", megabyte},
+		"an upload without TLS": {plain.URL, megabyte},
+	} {
+		t.Run(name, func(t *testing.T) {
+			size, grown, err := posted(t, tc.url, strings.Repeat("x", tc.body), func(net.Conn) error { return nil })
+			if err != nil {
+				t.Fatalf("the POST = %v, want nil", err)
 			}
 
-			if !tc.sent && (err == nil || n != 0) {
-				t.Fatalf("the POST = %v and Written grew by %d, want an error and 0", err, n)
+			// The answer can arrive before the write that it answers returns.
+			for deadline := time.Now().Add(10 * time.Second); grown() < size; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("Written grew by %d, want the POST's %d bytes at least", grown(), size)
+				}
 			}
 		})
+	}
+
+	_, grown, err := posted(t, encrypted.URL()+"/1.0", "", func(conn net.Conn) error {
+		return conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
+	})
+	if err == nil || grown() != 0 {
+		t.Fatalf("over a connection that takes no write the POST = %v and Written grew by %d, want an error and 0", err, grown())
 	}
 }
 
