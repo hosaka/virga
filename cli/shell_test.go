@@ -69,7 +69,7 @@ func runShell(ctx context.Context, stop func(), addr string, command []string) i
 
 	target := &module.Target{Name: "lab", Addresses: map[string]string{"node-1": addr}, ClientCertificate: string(cert), ClientKey: string(key), Insecure: true}
 
-	code, err := cli.ShellOn(ctx, "lab", target, model.New(), command)
+	code, err := cli.ShellOn(ctx, os.Stdout, "lab", target, model.New(), command)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 	}
@@ -158,7 +158,7 @@ func TestShellNeverStartsOnceItsRunIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	code, err := cli.ShellOn(ctx, "lab", target, model.New(), []string{"touch", marker})
+	code, err := cli.ShellOn(ctx, os.Stdout, "lab", target, model.New(), []string{"touch", marker})
 
 	_, missing := os.Stat(marker)
 	if code != 2 || err == nil || !os.IsNotExist(missing) || len(configurations(t, tmp)) != 0 {
@@ -178,5 +178,27 @@ func TestShellHoldsItsSignalsUntilTheConfigurationIsGone(t *testing.T) {
 
 	if child.ProcessState.ExitCode() != 7 || len(configurations(t, tmp)) != 0 {
 		t.Fatalf("the shell interrupted while it removes its configuration ended with %v, %q and %v are left, want the command's exit code 7 and nothing left", child.ProcessState, out, configurations(t, tmp))
+	}
+}
+
+func TestShellSaysWhatIncusReaches(t *testing.T) {
+	t.Setenv("SHELL", "true")
+	t.Setenv("TMPDIR", t.TempDir())
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", shellServer(node))
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "lab", Addresses: map[string]string{"node-1": node.Addr()}, ClientCertificate: cert, ClientKey: key, Insecure: true}
+
+	const line = "incus in this shell reaches the virtual cluster in this environment. Try incus list, and exit to leave\n"
+
+	for want, command := range map[string][]string{line: nil, "": {"true"}} {
+		out := &bytes.Buffer{}
+
+		code, err := cli.ShellOn(t.Context(), out, "lab", target, model.New(), command)
+		if err != nil || code != 0 || out.String() != want {
+			t.Errorf("the shell of %q = %d, %v, %q, want 0 and %q", command, code, err, out, want)
+		}
 	}
 }

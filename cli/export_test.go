@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -33,12 +34,12 @@ func WaitForChildren() {
 	children.Wait()
 }
 
-// ShellOn runs command as env shell does once it has the target and the model of the environment name, and returns its exit code, and its error unless command ran.
-func ShellOn(ctx context.Context, name string, t *module.Target, c *model.Cluster, command []string) (int, error) {
+// ShellOn runs command as env shell does once it has the target and the model of the environment name, with stdout for its own line, and returns its exit code, and its error unless command ran.
+func ShellOn(ctx context.Context, stdout io.Writer, name string, t *module.Target, c *model.Cluster, command []string) (int, error) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
 
-	err := (&app{}).shellOn(cmd, name, t, c, command)
+	err := (&app{stdout: stdout}).shellOn(cmd, name, t, c, command)
 
 	var child childExit
 
