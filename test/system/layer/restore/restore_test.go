@@ -1,6 +1,6 @@
 //go:build system
 
-package system
+package restore
 
 import (
 	"maps"

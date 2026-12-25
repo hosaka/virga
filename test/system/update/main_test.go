@@ -1,7 +1,6 @@
 //go:build system
 
-// Package system holds the system tests, which need KVM, swtpm and the virga Incus remote.
-package system
+package update
 
 import (
 	"testing"

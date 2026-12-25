@@ -1,6 +1,6 @@
 //go:build system
 
-package system
+package restore
 
 import (
 	"maps"
@@ -97,7 +97,7 @@ func (c *staleTest) tests(t *testing.T) {
 	c.RequireKeys(t, c.keys, "with cluster/state.go put back")
 
 	suite.AppendLine(t, filepath.Join(c.source, "cluster", "bootstrap_test.go"), "// a comment")
-	suite.AppendLine(t, filepath.Join(c.source, "test", "system", "layer_stale_test.go"), "// a comment")
+	suite.AppendLine(t, filepath.Join(c.source, "test", "system", "layer", "restore", "stale_test.go"), "// a comment")
 
 	c.RequireKeys(t, c.keys, "with a comment in two test files")
 }
