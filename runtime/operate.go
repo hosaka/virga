@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ type operation struct {
 	by     Carrier         // nil when the plan's gates and steps carry it out
 	rec    *Record         // a resume's from the start, a first run's once it begins, nil for a carrier's
 	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
-	began  []string        // the steps the record's log has started in an earlier run
+	began  []string        // the steps the record's log has started in an earlier run, without those that ended Unsent each time
 	p      *plan.Plan
 	newest *model.Cluster // nil once a Do or a wait ran after the last observation
 }
@@ -231,17 +232,26 @@ func doneSteps(log []Outcome) map[string]bool {
 	return done
 }
 
-// startedSteps are the names of the steps log has as started, in the order they started.
+// startedSteps are the names of the steps log has as started, in the order they started, without the starts whose request changed nothing.
 func startedSteps(log []Outcome) []string {
 	var started []string
 
-	for _, out := range log {
-		if out.Kind == "step" && out.Outcome == "started" {
+	for i, out := range log {
+		if out.Kind == "step" && out.Outcome == "started" && !endedUnsent(out, log[i+1:]) {
 			started = append(started, out.Name)
 		}
 	}
 
 	return started
+}
+
+// endedUnsent reports whether the start of a step ended Unsent in its own run, by the log after it. A start without an outcome didn't, since its process was killed.
+func endedUnsent(start Outcome, after []Outcome) bool {
+	i := slices.IndexFunc(after, func(out Outcome) bool {
+		return out.Kind == "step" && out.Name == start.Name && out.Run == start.Run
+	})
+
+	return i >= 0 && after[i].Unsent
 }
 
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
@@ -682,7 +692,10 @@ func (o *operation) ended(s *plan.Step, err error) error {
 	if err != nil {
 		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()})
 
-		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), outcome("step", s.Name, err))
+		out := outcome("step", s.Name, err)
+		out.Unsent = plan.IsUnsent(err)
+
+		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), out)
 	}
 
 	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done"})
