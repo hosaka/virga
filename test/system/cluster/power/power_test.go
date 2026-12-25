@@ -4,6 +4,7 @@ package power
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
@@ -163,7 +165,7 @@ func (c *powerTest) noQuorum(t *testing.T) {
 		}
 	}
 
-	waitForNoList(t, e, leader)
+	eventually(t, func() error { return givesNoList(t, e, leader) })
 
 	code, stdout, stderr := c.Virga(t, "env", "stop")
 	printed := strings.Split(stdout, "\n")
@@ -180,46 +182,66 @@ func (c *powerTest) noQuorum(t *testing.T) {
 	c.RequireCode(t, 0, "env", "start")
 	c.RequireCode(t, 0, "cluster", "healthy")
 
-	probed, _, err := suite.NodeClient(t, e, c.probe.Node).GetInstance(c.probe.Instance)
-	if err != nil {
-		t.Fatalf("the probe's container after the start: %v", err)
-	}
-
-	t.Logf("SETTLED: the probe's container is %s after a start that no power-off came before", probed.Status)
-}
-
-// waitForNoList waits until node, the database leader and the only one that runs, gives no list of the members, which it may still do right after the others went down.
-func waitForNoList(t *testing.T, e *env.Env, node string) {
-	t.Helper()
-
-	target := runtime.ForEnv(e)
-
-	lists := func() error {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-
-		srv, err := target.Incus(ctx, "https://"+target.Addresses[node])
+	// Incus itself starts an app that ran when its member went down.
+	eventually(t, func() error {
+		probed, _, err := suite.NodeClient(t, e, c.probe.Node).GetInstance(c.probe.Instance)
 		if err != nil {
 			return err
 		}
 
-		_, err = srv.GetClusterMembers()
+		if probed.StatusCode != api.Running {
+			return fmt.Errorf("the probe's container is %s after a start that no power-off came before", probed.Status)
+		}
 
+		return nil
+	})
+}
+
+// givesNoList holds when the Incus of node answers the list of the members with an error. The database leader still gives the list right after the others went down.
+func givesNoList(t *testing.T, e *env.Env, node string) error {
+	t.Helper()
+
+	// As long as an observation gives the list.
+	ctx, cancel := context.WithTimeout(t.Context(), module.RequestTimeout)
+	defer cancel()
+
+	target := runtime.ForEnv(e)
+
+	srv, err := target.Incus(ctx, "https://"+target.Addresses[node])
+	if err == nil {
+		_, err = srv.GetClusterMembers()
+	}
+
+	_, answered := api.StatusErrorMatch(err)
+
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s still lists the members", node)
+	case !answered:
 		return err
 	}
 
-	begun := time.Now()
+	t.Logf("SETTLED: %s gives no list of the members: %v", node, err)
 
-	for time.Since(begun) < 2*time.Minute {
-		err := lists()
-		if err != nil {
-			t.Logf("SETTLED: %s gave no list of the members %s after the others went down: %v", node, time.Since(begun).Round(time.Second), err)
+	return nil
+}
 
+// eventually asks check every second until it holds, for 2 minutes.
+func eventually(t *testing.T, check func() error) {
+	t.Helper()
+
+	end := time.Now().Add(2 * time.Minute)
+
+	for {
+		err := check()
+		if err == nil {
 			return
+		}
+
+		if time.Now().After(end) {
+			t.Fatalf("not within 2 minutes: %v", err)
 		}
 
 		time.Sleep(time.Second)
 	}
-
-	t.Fatalf("%s still lists the members 2 minutes after the others went down", node)
 }
