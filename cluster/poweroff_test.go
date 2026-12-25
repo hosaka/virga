@@ -183,8 +183,9 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	alone := nodes(3)
 	cluster.From(alone).Nodes["node-1"] = cluster.Node{}
 	cluster.From(alone).Nodes["node-3"] = cluster.Node{}
-	cluster.From(alone).Nodes["node-2"] = cluster.Node{Answers: true, Unread: "no quorum"}
+	cluster.From(alone).Nodes["node-2"] = cluster.Node{Answers: true, Clustered: true}
 
+	requireHold(t, powerOffPlan(poweredOn(), "power off node-1", "power off node-3").Gates(), alone)
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-1", "power off node-3", "power off node-2").Gates(), alone)
 	requireFails(t, gateOf(t, powerOffPlan(poweredOn()), "a cluster to power off")(alone), "virga env stop")
 
