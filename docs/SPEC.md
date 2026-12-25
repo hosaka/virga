@@ -1070,7 +1070,7 @@ The module's client tries three routes to a node, in order:
 | Route | When it works |
 |---|---|
 | the node's own address, port 8443, `/os` | Incus on the node is up. The normal case, and the only route to a node that isn't a member. |
-| another member that is `Online` or `Blocked`, with `?target=` | the node is a member whose Incus is starting. While a stage runs every member behind is `Blocked`, so those are tried too. |
+| another member that isn't `Offline`, with `?target=`: those `Online` or `Blocked` first, then those `Evacuated`, `Evacuating` or `Restoring`, by name within each group | the node is a member, and this machine can't reach it at its own address or its Incus is starting. While a stage runs every member behind is `Blocked`, so those are tried too. Incus passes the request on whatever the state of the member that got it, `apiOSProxy` in `cmd/incusd/api_os.go`, read at 7.8.0, so an evacuated member serves, and it can be the only one this machine reaches. That group comes last because Incus never says `Offline` of a member that was evacuated before it went down, so one of them can be off, and trying it costs a timeout. |
 | the node's fallback listener | it is active, and Virga knows where it listens: on a virtual node the port the install fixed, on a real one the port found in an earlier model, else in the model at hand, else a port the other nodes report for theirs, below |
 
 - **A route didn't answer** when the request failed before a response, or the response was 502 or 503. An Incus that is starting answers 503, and Incus's proxy answers 502 when incus-osd is down.
