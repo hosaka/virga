@@ -22,8 +22,10 @@ const envKind = "env"
 
 func (a *app) envCommand() *cobra.Command {
 	group := &cobra.Command{
-		Use:   "env",
-		Short: "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
+		Use: "env",
+		// What a first user types without env.
+		SuggestFor: []string{"list", "create", "shell"},
+		Short:      "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
 		Long: `Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on.
 
 An environment is the Incus project virga-<name> on the Incus server of the virga

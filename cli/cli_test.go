@@ -598,3 +598,26 @@ func TestTheModelHasNoHardware(t *testing.T) {
 		t.Fatal("Run took the hardware from the caller's topology")
 	}
 }
+
+func TestAMistypedCommandIsSuggested(t *testing.T) {
+	const want = "Error: unknown command \"ini\" for \"virga\"\n\nDid you mean this?\n\tenv\n\tinit\n\nvirga --help shows its usage\n"
+
+	for _, args := range [][]string{{"ini"}, {"ini", "--help"}} {
+		code, stdout, stderr := virga(t, args...)
+		if code != 2 || stdout != "" || stderr != want {
+			t.Errorf("%v = %d, %q, %q, want 2 and %q", args, code, stdout, stderr, want)
+		}
+	}
+
+	code, _, stderr := virga(t, "list")
+	if code != 2 || !strings.Contains(stderr, "\n\tenv\n") {
+		t.Errorf("list = %d, %q, want 2 and env suggested", code, stderr)
+	}
+}
+
+func TestAUsageErrorIsOneLine(t *testing.T) {
+	code, _, stderr := virga(t, "status", "--bogus")
+	if code != 2 || stderr != "Error: unknown flag: --bogus. virga status --help shows its usage\n" {
+		t.Errorf("status --bogus = %d, %q, want 2 and one line", code, stderr)
+	}
+}
