@@ -2078,7 +2078,7 @@ The provisional defaults are settled by measurement in the roadmap phase that fi
 
 #### Addresses in a virtual cluster
 
-The engine assigns a virtual cluster's addresses. Each environment gets a free /24 on the host and its nodes get addresses in topology order, so two environments from one topology run side by side. The bridge is `.1`, nodes are static from `.11` up, and the bridge's `ipv4.dhcp.ranges` is `.129` to `.254`, so no lease can land on a node's address. Up to 90 nodes leave `.101` to `.128` free for what your code gives an address, as `examples/cluster-linstor` gives its LINSTOR controller `.101`. Two creates in the same instant can find the same /24 free. Incus then refuses the second bridge, and that create takes the next free /24. The subnet is stored on the project with the rest of the environment's state.
+The engine assigns a virtual cluster's addresses. Each environment gets a free /24 on the host and its nodes get addresses in topology order, so two environments from one topology run side by side. The bridge is `.1`, nodes are static from `.11` up, and the bridge's `ipv4.dhcp.ranges` is `.129` to `.254`, so no lease can land on a node's address. Up to 90 nodes leave `.101` to `.128` free for what your code gives an address, as `examples/cluster-linstor` gives its LINSTOR controller `.101`. Two creates in the same instant can find the same /24 free. Incus then refuses the second bridge, and that create takes the next free /24. A bridge that is being deleted leaves its /24 free shortly before its `dnsmasq` gives up the address. A create in between finds the address in use, waits and tries the same /24 again, for a few seconds. The subnet is stored on the project with the rest of the environment's state.
 
 #### What stays out
 

@@ -139,6 +139,60 @@ func TestClaimSubnetReturnsAnotherFailure(t *testing.T) {
 	}
 }
 
+// errInUse is Incus's answer to a bridge whose address another dnsmasq has.
+var errInUse = errors.New(`The DNS and DHCP service exited prematurely: Process exited with non-zero value 2 ("dnsmasq: failed to create listening socket for 10.171.0.1: Address already in use")`)
+
+// claimSoon makes a claim wait only shortly between two tries, for the test.
+func claimSoon(t *testing.T) {
+	t.Helper()
+
+	poll := claimPoll
+	claimPoll = time.Millisecond
+
+	t.Cleanup(func() { claimPoll = poll })
+}
+
+func TestClaimSubnetWaitsForAnAddressToComeFree(t *testing.T) {
+	claimSoon(t)
+
+	node := fake.NewNode(t)
+	networks(node)
+
+	var called []string
+
+	err := hostOf(t, node).ClaimSubnet(func(subnet netip.Prefix) error {
+		called = append(called, subnet.String())
+		if len(called) > 2 {
+			return nil
+		}
+
+		return errInUse
+	})
+
+	want := []string{"10.171.0.0/24", "10.171.0.0/24", "10.171.0.0/24"}
+	if err != nil || !slices.Equal(called, want) {
+		t.Fatalf("ClaimSubnet = %v after create with %v, want nil after %v", err, called, want)
+	}
+}
+
+func TestClaimSubnetGivesUpOnAnAddressInUse(t *testing.T) {
+	claimSoon(t)
+
+	node := fake.NewNode(t)
+	networks(node)
+
+	calls := 0
+
+	err := hostOf(t, node).ClaimSubnet(func(netip.Prefix) error {
+		calls++
+
+		return errInUse
+	})
+	if !errors.Is(err, errInUse) || calls != claimWaits+1 {
+		t.Fatalf("ClaimSubnet = %v after %d creates, want %v after %d", err, calls, errInUse, claimWaits+1)
+	}
+}
+
 // poolHost is a host whose Virga's own pool is missing until a create, Pending at the two reads after it, then Created.
 type poolHost struct {
 	*Host
