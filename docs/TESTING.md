@@ -110,7 +110,7 @@ just system                                                    # the whole suite
   - The places are the host's, whatever started the tests, so a second run beside the first is safe. It waits wherever it needs a place that the first one has. A run at 1 only ever takes place 1.
   - A place is a lock on a file in `$TMPDIR/virga-system`. Two runs with different `TMPDIR`s don't see each other's.
 - **The recipe stops a package at 60 minutes,** with `-timeout`, and the wait for a place counts. A process that has waited for half of the time it had left gives up, and its test fails with who has the places. A `-timeout` of your own replaces the recipe's.
-- **The whole suite takes about 76 minutes in one environment and 43 in two** on the development workstation. The runner's times are above.
+- **The whole suite takes about 76 minutes in one environment and 48 in two** on the development workstation. The runner's times are above.
 - **Without `just`,** give `go test` what the recipe does: `CGO_ENABLED=0 go test -v -tags system -count=1 -p 1 -timeout 60m ./test/system/cluster/...`. `-p` is how many packages it starts at once, so it goes with `VIRGA_SYSTEM_ENVS`. With a higher `-p` the packages over the number only wait, and with `-p` over 1 `go test -v` prints a package's output when the package ends, so you don't see it wait. Without `-timeout` `go test` stops a package at 10 minutes, less than `update` takes. Run `./test/system/ci/` in a command of its own, since it waits for every other package.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 

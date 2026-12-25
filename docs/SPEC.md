@@ -1442,7 +1442,7 @@ A resume meets a cluster that is going down, so the gates pass on what the opera
 A note names each member that boots another release at its next power-on. Another names the apps it stops and the infrastructure it leaves running, or says that no module names any.
 
 1. Keep the list of the apps that run, section 5.5, in a step of its own before the first stop, so a kill between the stops loses nothing. An entry holds the app's `last_used_at` and its `boot.autostart.priority`. A list kept before, which no power-on cleared, adds its entries that still count, so a power-off that is run again keeps the apps its first run stopped. An entry counts while its instance is an app, is stopped and has the entry's `last_used_at`, which Incus sets only when it starts an instance, and one kept from before takes the app's current `boot.autostart.priority`. The others, started since or gone, are dropped. Incus lists an instance in `Error` while it can't reach its member, although it may be running. So the step first reads each app in `Error` again, through an online member, and takes what it answers, one it no longer has being gone. An app still in `Error`, or whose read fails, keeps an earlier entry unchanged. Without one it isn't listed. The step's line names each such app, `not known whether they run: <project>/<name>`, unless its `last_used_at` was read and is its entry's, since it may have run since that entry was made. The step is planned only when the cluster is formed, so a resume that reads no server leaves the list as it was.
-2. Stop the apps, one `boot.stop.priority` at a time from the highest, all of a priority at once. Each instance gets a clean stop within its own `boot.host_shutdown_timeout`, 30 seconds without one, then a forced one. The timeout is the one read right before the stop, which waits longer than the step's deadline for a longer one. A step's deadline is its longest timeout and a minute. An app on a member whose power-off began is passed over, since it went down with its member. So is one deleted since the plan or while its stop runs, with the line `passed over <project>/<name>, Incus no longer has it`. Incus refuses to stop a container in `Error`, and stops a virtual machine in `Error` by force, so an app in `Error` is stopped like any other. The list has no config for it, so its `boot.stop.priority` counts as 0. When Incus answers the forced stop with an error, the step reads that one app again. A stop that got no answer isn't one that failed, and fails the step. A `GET` of one instance is answered by the app's own member, so `Error` there is the app's state, where in the list it can mean that the member couldn't be reached. An app still in `Error` is left as it is, `<project>/<name> is in Error and can't be stopped, left as it is`, and any other, or one that can't be read, fails the step. The step's `Done` takes an app in `Error` for stopped only once this run passed over it, so a resume tries its stop again.
+2. Stop the apps, one `boot.stop.priority` at a time from the highest, all of a priority at once. Each instance gets a clean stop within its own `boot.host_shutdown_timeout`, 30 seconds without one, then a forced one. The timeout is the one read right before the stop, which waits longer than the step's deadline for a longer one. A step's deadline is its longest timeout and a minute. An app on a member whose power-off began is passed over, since it went down with its member. So is one deleted since the plan or while its stop runs, with the line `passed over <project>/<name>, Incus no longer has it`. Incus refuses to stop a container in `Error`, and stops a virtual machine in `Error` by force, so an app in `Error` is stopped like any other. The list has no config for it, so its `boot.stop.priority` counts as 0. When Incus answers the forced stop with an error, the step reads that one app again. A stop that got no answer isn't one that failed. The step then waits for the app to be `Stopped`, and fails when it isn't within the step's deadline. A `GET` of one instance is answered by the app's own member, so `Error` there is the app's state, where in the list it can mean that the member couldn't be reached. An app still in `Error` is left as it is, `<project>/<name> is in Error and can't be stopped, left as it is`, and any other, or one that can't be read, fails the step. The step's `Done` takes an app in `Error` for stopped only once this run passed over it, so a resume tries its stop again.
 3. The hooks' entries after the apps have stopped.
 4. Power off each member through its own IncusOS API, `POST /1.0/system/:poweroff`, one after the other by name with the database leader last. Each is a step whose `Done` is that the member is off, within 15 minutes, so a resume skips the members that are off. The step's probe, section 5.6, dials the member's own address.
 5. A wait until every member is off, 15 minutes. The wait's probe dials every member's address at once.
@@ -3022,45 +3022,47 @@ It runs no area of `just system`. The change to `cli` prints a version and chang
 
 **Delivers:** fixes to a resumed power-off, to the power-on after a power-off, to a member's start and its reboot, to the core's observation and to the driver of `just example`.
 
-A resumed power-off goes by which members' steps an earlier run began, section 6.3, and the record's log doesn't say how the member answered:
+A resumed power-off knows how each member answered, section 6.3:
 
-- **A request that never left, or that the member refused, still counts as begun for a resume.** So a resume that finds nothing answering at that member's address, from a machine that can't reach it for one, takes it for off. The fix is a log that tells a member that accepted the request from one that didn't. A test resumes after a request that never left and after a refused one, with nothing answering either time.
-- **`TestClientLosesNoAnswerToAChangeItCouldNotWrite` holds every time.** It is about the same line, a change that went out against one that never left, and it failed in 3 of 1200 runs. The test closes the connection's writing side from a trace hook, and what `net/http` makes of that depends on timing.
-- **A step with a probe logs its probe's report when the report changes,** as a wait prints its own, so the run's log says why the step is still waiting. Today a probed step leaves nothing in the log between its request and its outcome. A test of a step whose probe's report changes.
+- **A power-off request that never left, or that the member answered with an error, doesn't count as begun on a resume,** and the record says which it was. A refusal over such a member gives its answer and both ways out. `TestResumePowerOffAfterARequestThatNeverLeft`, `TestResumePowerOffAfterARefusedRequest` and `TestAResumeSaysWhatARefusedPowerOffAnswered`.
+- **The client tells a change that went out from one that never left by the bytes its connection took.** `TestClientLosesNoAnswerToAChangeItCouldNotWrite` failed in 3 of 1200 runs before that and in none of 3600 since.
+- **A step with a probe logs its probe's report when the report changes.** `TestAProbedStepLogsItsReport`.
 
-A power-off and the power-on after it can lose track of an app, section 6.3:
+A power-off and the power-on after it lose track of no app, section 6.3:
 
-- **The power-off's first step doesn't take an app in `Error` as running.** Today it does. Read while its member couldn't be reached, the kept entry has no `last_used_at` and no priority, and an app in `Error` that was stopped on purpose gets into the list. A decide test on a model with such an app.
-- **Whether a kept app that is still in `Error` when its start step runs keeps its entry.** The power-on names it and leaves it alone, then clears the list and ends as done, so nothing remembers the app. The phase decides whether the entry stays.
-- **`virga env stop` says so when it skips the power-off of a cluster without a quorum,** section 5.8. The observation of one has no server, as that of nodes that never formed a cluster, so `powerOff` in `runtime/power.go` returns without a word. The machines are stopped through the host, no app is noted, and the next power-on has no list of them. Read in the code, not tried. A test of a formed cluster whose member list can't be read.
-- **The power-off's gate `every member answers at its address` refuses a member whose Incus is still starting.** Today an accepted connection is an answer to it. The model has the better one, the node's `Unread`, which join's `answering` in `cluster/join.go` asks. A decide test on a model with such a member.
+- **The power-off reads an app in `Error` again before it saves the list.** One that runs is listed, an earlier entry stays, and one it can't tell is named. `TestNoteAnAppInError` and `TestNoteReadsAnAppInErrorAgain`.
+- **It stops an app in `Error` like any other,** within the timeout read right before the stop, and passes over one that Incus can't stop. `TestAPowerOffPassesOverAnAppThatIsBroken` and `TestAStopGoesByTheTimeoutReadBeforeIt`.
+- **The power-on keeps the entry of an app that is in `Error` or still to start.** `TestClearKeepsAnAppInError` and `TestAnAppBrokenForGoodBlocksNothing`.
+- **`virga env stop` says so when it runs no power-off,** section 5.8. `TestStopSaysThatItSkipsThePowerOff` and the step `no quorum` of `TestClusterPowerOffAndOn`.
+- **The gate `every member answers at its address` refuses a member whose Incus is still starting.** `TestPowerOffGates`.
 
-A start of a member can end before every member reaches the others, as phase 9a found, section 15.2:
+A start of a member ends once every member reaches the others, sections 5.8 and 15.2:
 
-- **The wait `every member reaches the others` comes after each such start,** and not in `virga env start` alone, section 5.8. A `virga cluster poweron` on its own, the harness's `c.Start` and the last reboot of `virga incusos update` end without it, so an operation right after one that goes from member to member, an apply that creates an instance for one, can meet `Target cluster member is unavailable`. A test of each.
-- **A layer that bootstraps and applies in one build waits for it too.** `virga env start` finds no cluster there and skips the wait, and the controller's instance comes into being in the middle of the bootstrap. No join of phase 9b's runs met `Target cluster member is unavailable`.
-- **The wait says why no member gave its list.** It reports `no cluster is formed` alone and drops what each node answered. Its 2 minutes don't bound the read of what the modules kept either, which every round makes without using it. A test of a round that no member answers.
-- **A timeout of the wait names the gentler way out first.** It names `virga env stop --force` alone, section 5.8, while a second `virga env start` runs the wait again and stops nothing. A test of the message.
+- **The wait `every member reaches the others` ends every operation that starts a member,** and asks each member itself. Section 5.8 has whom it leaves out. `TestAskPeers`, `TestPeersWait`, `TestJoinBesideAMemberThatIsOffline`, `TestStartOfANodeWaitsForTheMembers` and the step `answers` of `TestClusterRemoveAndRejoin`.
+- **It says what each node answered,** and reads nothing the modules kept. `TestAskPeersSaysWhatEachNodeAnswered` and `TestAskPeersReadsNothingKept`.
+- **Its timeout says how to go on.** `virga env start` names itself before `virga env stop --force`, and a join says that its work is done. `TestStuckNamesTheGentlerWayFirst`, `TestJoinSaysHowToGoOnWhenAMemberIsNotReached` and the step `timeout` of `TestClusterPowerOffAndOn`.
 
-One fix is to the remedy of the power-on's first wait, section 6.3:
+The others:
 
-- **The wait gives a member that its remedy restarted the time to start.** Once the remedy restarted Incus on a member, the wait fails when its report hasn't changed 2 minutes later, section 5.6. A restarted member that stays `Online` and needs longer than that to serve its API gives the same report throughout, so the power-on fails where waiting on would have succeeded. A second power-on picks up where it was, since the kept list isn't cleared. A test of a member that takes longer than that to answer.
-
-One fix is to what a reboot asks of the other members, section 6.2:
-
-- **A reboot doesn't take a member for up because Incus lists it `Online`.** Its gate and its wait `every member but <member> is online` read the member list alone, which can be out of date, section 15.2. Asking each other member's readiness too, and asking again between the evacuation and the reboot, would close it. A decide test on a model with a member that is `Online` and wasn't read.
-
-One fix is to the core's observation of a real cluster:
-
-- **How long an observation waits for a node that takes a connection and never answers.** The certificate of a node that isn't a member is read before any module observes, `readPresented` in `module/observe.go`, within 30 seconds. A node that completes the TLS handshake and answers nothing holds up `virga status`, and the observation a plan is made from, for that long. A run's own observations don't ask, since they have the certificate from the plan. The phase settles how long the others wait.
-
-One fix is to the driver of `just example`, `test/example/example_test.go`, section 10.2:
-
-- **An interrupt of `just example` ends what it started.** A SIGTERM to its `go test` leaves the driver and the `virga` it runs going. They hold the environment and its lock for the rest of the scenario, so the next run is refused until they end. The launcher's build of the copy stays in the cache too, about 37 MB for each interrupted run. With the fix an interrupt ends both and removes the build. A test interrupts the driver while a command runs.
+- **A remedy has its own time to work,** section 5.6, and an Incus that the power-on restarted has 10 minutes, section 6.3. `TestWaitGivesItsRemedyTimeToSettle`.
+- **A reboot asks the other members themselves,** before the evacuation and again before the reboot, section 6.2. `TestRebootGates` and `TestRebootWaitsForTheOtherMembers`.
+- **A node is reached through an evacuated member too,** as the last route, section 6.2. `TestAnEvacuatedMemberIsARoute` and `TestAHangingEvacuatedMemberKeepsNoFallbackListenerFromANode`.
+- **The certificate of a node that is no member is taken at the TLS handshake,** sections 5.5 and 7.2. `TestObserveTakesTheCertificateOfANodeThatNeverAnswers`.
+- **An interrupt of `just example` ends what it started,** section 10.2. `TestAnInterruptEndsWhatRuns`, and once on machines with a SIGTERM while `installed` was being built.
 
 **Lifts:** none. Update and reboot keep refusing a cluster whose nodes run `incus-linstor`.
 
-**Proven by:** the system tests, all areas, and `just example all`.
+**Proven by:** two runs on the workstation, on release 202612240411.
+
+- `VIRGA_SYSTEM_ENVS=2 just system` at `20c5dfc` passed all 36 tests in 48 minutes, where phase 9e's took 43. `cluster/power` takes 307 seconds now, 137 of them in the step `no quorum`.
+- `just example all` at `f09c424`, which changes only the example driver and its text here, passed both examples in 17 minutes 35 seconds, where phase 9b's run took 20 minutes 13. The wait `every member reaches the others` ran 5 times there and reported a member that didn't reach another 3 times.
+
+**Settles:**
+- **What a member without a quorum answers.** `GET /1.0` as before, clustered, within milliseconds, and `RAFT cluster is unavailable` for the list of the members. For a moment after the loss it still gives the list, section 15.2.
+- **Incus itself starts the apps again that ran** when their member went down, whether the host shut the machine down or stopped it by force. So a stop without a power-off loses the list and not the apps.
+- **How often the wait met a member that didn't reach another.** The full run had it 38 times. It reported one 8 times, all in `layer/rebuild`, `cluster/remove` and `cluster/rejoin`, and held each time.
+- **An app in `Error` keeps its entry in the list** through a power-on that can't start it.
+- **How long an observation waits for a node that takes a connection and never answers.** 10 seconds at most for its certificate. The modules' own reads of it still take up to 30 seconds each, which phase 10d changes.
 
 ### Phase 10b: LINSTOR through a power-off
 
@@ -3078,6 +3080,14 @@ These parts rest on linstor's checks and on what it observes, section 6.4, and t
 - **Looking for the controller's instance costs an observation little.** `findInstance` in `linstor/observe.go` takes it from the run's last observation only when that one found it. While the connection names an IP address, a controller that isn't an instance of the project `default` is looked for and never found, so every observation asks each instance of that project that isn't stopped for its state, for as long as the cluster has that controller. It asks one after another within one limit of 30 seconds, and Incus can take 10 of them over an instance on a lost member. The phase decides how the search gets cheap.
 - **What Incus has in its LINSTOR pool is read in time on a large cluster.** `readVolumes` in `linstor/incus.go` asks for the snapshots of one volume after another, all within 30 seconds. A cluster with many volumes runs into that limit, `incus_unread` is set and `Agrees` fails.
 - **A connection that names several controllers keeps to the observation's limit.** When a request to the first one fails on the network, golinstor looks for one that answers, `findRespondingController` in `client/client.go` at v0.66.0. It dials outside the module's transport for up to 10 seconds, which neither the limit nor an interrupt cuts short.
+
+The reviews of phase 10a found these in the power-off and the removal, section 6.3, and left them:
+
+- **A power-off doesn't take its apps for stopped when their list wasn't read.** `appsStopped` in `cluster/poweroff.go` holds on an observation without a server. When the member list can't be read right after `note the running apps`, `stop the apps of priority <n>` is `done already` without a stop, and the members are switched off with their apps running. The kept list has them, so the power-on starts them. The check holds there on purpose for a resume without a quorum, so the fix goes by whether a member's power-off began, as the gate `a cluster to power off` does. A test of a power-off whose observation after that step has no server.
+- **A connection that breaks under an app's clean stop isn't followed by the forced stop at once,** as today, whatever the app's `boot.host_shutdown_timeout`. A test with a cut connection.
+- **A resume whose last member restarted its Incus without a quorum** has a way out in its refusal. Such an Incus isn't expected to finish its start, so `every member answers at its address` refuses for as long as the others are off. Read in the code, not tried.
+- **`virga cluster poweroff` without a quorum says what is wrong.** It refuses with `virga env stop stops nodes that aren't clustered`, though the nodes are. A decide test.
+- **Whether a removal right after a loss can count a voter that is down.** Incus gives the member list for a moment longer, section 15.2, and the gate `the database keeps a majority without <member>` goes by it.
 
 One fix is to a test of `linstor` and is the phase's first commit:
 
@@ -3120,7 +3130,7 @@ linstor's parts in the update meet three things the update does, section 6.2:
 
 ### Phase 10d: commands, applies and staging
 
-**Delivers:** fixes to a layer's build, to external commands, to applies, to the staging of a repository, to the unit tests and to the driver of `just example`.
+**Delivers:** fixes to a layer's build, to external commands, to applies, to the staging of a repository, to how a node is read, to the unit tests and to the driver of `just example`.
 
 A layer's build goes through the scenario's bindings, so a repository whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7. A build whose poweron a command carries out runs none of its plan, so the build waits for `every member reaches the others` itself.
 
@@ -3145,6 +3155,11 @@ Phases 10b and 10c apply a repository's code in more places, the `platform` laye
 - **A staging in `runtime` fails with the right words and leaves nothing behind.** In `workspace.go` an environment without facts is refused as a real cluster, the listing for a key has no timeout and no interrupt, and a panic in an environment file's `Write` leaves the client configuration behind. `layer/key.go` and `workspace.go` each look for the modules that stage among those that take part. When a layer's build fails on a file that changed since its key was taken, the error doesn't say what to run, `virga test` again or `virga env rebuild <layer>`, section 5.7. A module that calls `a.Workspace` without implementing `seam.User` is to be refused by name before anything is staged. In a layer's build it fails with every file new since the layer's key was taken, which misleads.
 - **The gaps in the unit tests close.** `TestFormedPrintsItsReportWhenItChanges` has a window of 100 ms, which failed once and will fail again on the runner. None in `seam/stage_test.go` swaps a file while it is staged. Those that nothing looks at an ignored file or directory, `TestListNeverOpensAnIgnoredFile` for one, prove less as root, as in CI. Without a cluster none sees that `c.Placement` hands its edits to the run, which holds the list a second time. `TestCheckSeam` repeats two of `cli`'s tests.
 - **The driver of `just example` cleans up and looks everywhere,** `test/example/example_test.go`. It repeats helpers of the system tests. The `nowhere` step doesn't search the copy itself for a file Virga wrote there. Its state directory, `$TMPDIR/virga-example/state`, is never emptied, so each run's search walks every earlier run's copies. The recipe's 150 minutes are for all examples together, and `virga test` stops an example that hangs at 120, so under `all` such an example outlasts the recipe once what ran before it took more than 30 minutes.
+
+Two fixes are to how a node is read, sections 5.5 and 6.2:
+
+- **A node that takes a connection and never answers costs `virga status` little.** Each module that reads it waits up to 30 seconds, one after another. A test of an observation with such a node and two modules.
+- **One member that hangs doesn't keep Virga from a node's fallback listener.** A read of a node has 30 seconds over all its routes, and an `Online` member that takes the request and never answers uses them up. A test with such a member and a listener that answers.
 
 **Lifts:** the refusal of a plan with two applies of the same targets.
 
