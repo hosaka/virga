@@ -93,9 +93,19 @@ runs:
         VIRGA_SYSTEM_ENVS: ${{ inputs.envs }}
       run: go run ./test/ci summary artifact/events/*.json | tee artifact/summary.md
 
+    - name: Name the run's output
+      id: output
+      if: always() && steps.taken.outputs.skip != 'true'
+      shell: bash
+      env:
+        RESULT: ${{ job.status == 'success' && 'pass' || 'fail' }}
+      run: |
+        workflow=$(echo "$GITHUB_WORKFLOW" | tr 'A-Z ' 'a-z-')
+        echo "name=$(date -u +%Y%m%d-%H%M%S)-$workflow-$RESULT" >> "$GITHUB_OUTPUT"
+
     - name: Keep the run's output
       if: always() && steps.taken.outputs.skip != 'true'
       uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
       with:
-        name: system-tests
+        name: ${{ steps.output.outputs.name }}
         path: artifact
