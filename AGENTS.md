@@ -26,6 +26,12 @@
  - Do not write comments in code that explain what it "used to do" when changing functionality, comments are not a history log. Only describe the current situation.
  - Commit messages should similarly be kept as short and to the point as possible, no need to summarize the whole issue.
 
+# Releases
+
+ - Only the user makes a release. Never create, move, delete or push a tag.
+ - A build takes its version from the tag through Go's build info. Never write a version into a file or a linker flag.
+ - `CONTRIBUTING.md` says how a release is made and `README.md` how one is installed.
+
 # Testing / validation
 
  - `docs/TESTING.md` says how tests are run and written. Read it before running or writing one.
