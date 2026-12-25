@@ -2,7 +2,7 @@
 
 system_areas := "host env install layer cluster update adapter ci"
 
-# The packages by the time they take, longest first. One that isn't here runs after them.
+# The packages by the time they take, longest first. ci runs before them, any other that isn't here after them.
 system_order := "update layer/rebuild cluster/remove cluster/rejoin layer/restore install/node cluster/bootstrap adapter env/cli cluster/power install/media env/create"
 
 [doc('list recipes (default)')]
@@ -60,16 +60,25 @@ system *args: (onpath 'go')
       esac
       shift
     done
-    prev=
+    # wants is a flag whose value has to be the next word.
+    wants=
     for arg; do
       if [[ " {{ system_areas }} " == *" ${arg// /,} "* ]]; then
         echo "$arg is an area, and areas come first: just system <area>... [go test's arguments]" >&2; exit 2
       fi
-      if [[ $arg != -* && ! $prev =~ ^--?(test\.)?(run|skip|list|count|timeout)$ ]]; then
-        echo "go test would take $arg for a package. Write a flag's value as -flag=value, -shuffle=on for one" >&2; exit 2
+      if [[ $wants && $arg == -* ]]; then break; fi
+      if [[ $arg =~ ^(--|--?args)$ ]]; then
+        echo "$arg hands what follows it to the tests themselves, which take no arguments. Leave it out" >&2; exit 2
       fi
-      prev=$arg
+      if [[ $arg != -* && ! $wants ]]; then
+        echo "$arg is neither a flag nor a flag's value. Write a flag's value as -flag=value, -shuffle=on for one" >&2; exit 2
+      fi
+      wants=
+      if [[ $arg =~ ^--?(test\.)?(run|skip|list|count|timeout)$ ]]; then wants=$arg; fi
     done
+    if [[ $wants ]]; then
+      echo "$wants has no value, give it one as the next word or as $wants=<value>" >&2; exit 2
+    fi
     envs=${VIRGA_SYSTEM_ENVS:-1}
     if ! [[ $envs =~ ^[1-9][0-9]*$ ]]; then
       echo "VIRGA_SYSTEM_ENVS is $envs, want how many environments the tests use at once, 1 or more" >&2; exit 2
@@ -84,10 +93,11 @@ system *args: (onpath 'go')
       if [ "$area" = ci ]; then ci=(./test/system/ci/...); else packages+=("./test/system/$area/..."); fi
     done
     tests() { CGO_ENABLED=0 go test -json -tags system -count=1 -p "$envs" -timeout 60m "$@"; }
+    # The packages go first, since behind a flag go test doesn't know it takes none, and passes.
     {
       failed=0
-      if [ ${#ci[@]} -gt 0 ]; then tests "$@" "${ci[@]}" || failed=1; fi
-      if [ ${#packages[@]} -gt 0 ]; then tests "$@" "${packages[@]}" || failed=1; fi
+      if [ ${#ci[@]} -gt 0 ]; then tests "${ci[@]}" "$@" || failed=1; fi
+      if [ ${#packages[@]} -gt 0 ]; then tests "${packages[@]}" "$@" || failed=1; fi
       exit $failed
     } | go run ./test/ci log --events "${TMPDIR:-/tmp}/virga-system/events/$(date +%Y%m%d-%H%M%S)-$$.json"
 
