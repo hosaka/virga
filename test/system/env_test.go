@@ -157,6 +157,42 @@ func requireSameEnv(t *testing.T, a, b *env.Env) {
 	}
 }
 
+// TestEnvCreateAtOnceTakesTwoSubnets creates two environments in the same instant, which find the same subnet free.
+func TestEnvCreateAtOnceTakesTwoSubnets(t *testing.T) {
+	h := host(t)
+	s := settings(t)
+	names := []string{name(t), name(t)}
+	made := make([]*env.Env, 2)
+	errs := make([]error, 2)
+
+	var wg sync.WaitGroup
+
+	for i, n := range names {
+		wg.Go(func() {
+			made[i], errs[i] = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+		})
+	}
+
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("Create %s beside another: %v", names[i], err)
+		}
+	}
+
+	if made[0].Subnet == made[1].Subnet {
+		t.Fatalf("both environments are on %s", made[0].Subnet)
+	}
+
+	for i, n := range names {
+		recorded := projectConfig(t, n)["user.virga.subnet"]
+		if recorded != made[i].Subnet.String() {
+			t.Fatalf("the project of %s records the subnet %s, its bridge is on %s", n, recorded, made[i].Subnet)
+		}
+	}
+}
+
 func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
 	h := host(t)
 	r := raw(t)

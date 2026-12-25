@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -30,17 +31,14 @@ func TestHostMachineLifecycle(t *testing.T) {
 		t.Fatalf("EnsurePool: %v", err)
 	}
 
-	subnet, err := h.FreeSubnet()
-	if err != nil {
-		t.Fatalf("FreeSubnet: %v", err)
-	}
-
 	p, err := h.CreateProject(project, nil)
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
 
-	err = p.CreateBridge(bridgeIn(bridge, subnet))
+	err = h.ClaimSubnet(func(subnet netip.Prefix) error {
+		return p.CreateBridge(bridgeIn(bridge, subnet))
+	})
 	if err != nil {
 		t.Fatalf("CreateBridge: %v", err)
 	}

@@ -4,6 +4,7 @@ package system
 
 import (
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -33,11 +34,6 @@ func TestHostProjectAndBridge(t *testing.T) {
 	project := "virga-" + n
 	bridge := "vg-" + strings.TrimPrefix(n, "sys-")
 
-	subnet, err := h.FreeSubnet()
-	if err != nil {
-		t.Fatalf("FreeSubnet: %v", err)
-	}
-
 	p, err := h.CreateProject(project, map[string]string{"user.virga.id": "abc"})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -48,7 +44,13 @@ func TestHostProjectAndBridge(t *testing.T) {
 		t.Fatalf("Keys() = %v, %v", keys, err)
 	}
 
-	err = p.CreateBridge(bridgeIn(bridge, subnet))
+	var subnet netip.Prefix
+
+	err = h.ClaimSubnet(func(free netip.Prefix) error {
+		subnet = free
+
+		return p.CreateBridge(bridgeIn(bridge, subnet))
+	})
 	if err != nil {
 		t.Fatalf("CreateBridge: %v", err)
 	}

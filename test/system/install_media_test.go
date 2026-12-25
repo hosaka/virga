@@ -117,19 +117,16 @@ func (m *mediaTest) machine(t *testing.T) {
 		t.Fatalf("EnsurePool: %v", err)
 	}
 
-	subnet, err := h.FreeSubnet()
-	if err != nil {
-		t.Fatalf("FreeSubnet: %v", err)
-	}
-
 	m.project, err = h.CreateProject("virga-"+m.name, nil)
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
 
-	m.bridge = bridgeIn("vg-"+strings.TrimPrefix(m.name, "sys-"), subnet)
+	err = h.ClaimSubnet(func(subnet netip.Prefix) error {
+		m.bridge = bridgeIn("vg-"+strings.TrimPrefix(m.name, "sys-"), subnet)
 
-	err = m.project.CreateBridge(m.bridge)
+		return m.project.CreateBridge(m.bridge)
+	})
 	if err != nil {
 		t.Fatalf("CreateBridge: %v", err)
 	}
