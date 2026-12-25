@@ -26,7 +26,21 @@ Two more workflows run the whole suite:
 - **Nightly** starts by itself, on the newest build of the daily channel.
 - **Test release** is started by hand for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 
-A full run takes the runner for more than an hour, so nobody starts one per commit. Start Test release when a phase needs it. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start Test release when a phase needs it. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+
+### How many environments to give the runner
+
+The repository's Actions variable `VIRGA_SYSTEM_ENVS` says how many environments a run uses at once, 1 when it is unset. This is what a full run took on a runner with 12 CPUs, a virtual machine:
+
+| Environments | Time | Time saved | RAM used at most | CPUs used on average | CPUs used at most |
+|---|---|---|---|---|---|
+| 1 | 96 min | | 7 GiB | 1.6 | 4.4 |
+| 2 | 61 min | 36% | 13 GiB | 3.7 | 8.2 |
+| 3 | 47 min | 51% | 17 GiB | 5.8 | 11.5 |
+| 4 | 43 min | 55% | 22 GiB | 7.7 | 12 |
+
+- **Count 4 CPUs and 12 GiB of memory for each environment.** A run used less memory than that, but 12 GiB is what its three nodes may take.
+- **More environments help less and less.** On this runner 3 is the best choice: with 4 all the CPUs were busy at times, and the run was only 4 minutes shorter.
 
 ## The areas
 
@@ -90,13 +104,13 @@ just system                                                    # the whole suite
 - **`-run` and `-skip` pick among the tests of the areas named.** With no area named, every package is built and started, also those in which they pick nothing. So name the areas too.
 - **`just system` alone is a full run.** `ci` runs first and by itself, in any run that has it, and the other packages start longest first. `TestCIClean` deletes the kept environments, so a full run starts from nothing. Where that test skips they stay, and its SKIP line names the environments it skipped for.
 - **`-failfast` stops a package at its first failed test and starts no further package.** Those that run already go on, and after a failed `ci` none of the others start. The failed test's environment is left for a look when it is a kept one, since no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
-- **`VIRGA_SYSTEM_ENVS` is how many environments the tests use at once.** It is 1 when unset, since an environment takes 12 GiB of memory.
+- **`VIRGA_SYSTEM_ENVS` is how many environments the tests use at once.** It is 1 when unset, since an environment takes 12 GiB of memory. "How many environments to give the runner" above has what more of them save.
   - The host has as many places as the number says, numbered from 1. A package's process takes the lowest free one when a test first asks for an environment, and holds it until the process ends. A process whose tests ask for none takes none.
   - A process that finds every place taken waits for one and says who has them, `waiting for an environment, 1 of 1 in use: cluster/remove (pid 4711)` for one.
   - The places are the host's, whatever started the tests, so a second run beside the first is safe. It waits wherever it needs a place that the first one has. A run at 1 only ever takes place 1.
   - A place is a lock on a file in `$TMPDIR/virga-system`. Two runs with different `TMPDIR`s don't see each other's.
 - **The recipe stops a package at 60 minutes,** with `-timeout`, and the wait for a place counts. A process that has waited for half of the time it had left gives up, and its test fails with who has the places. A `-timeout` of your own replaces the recipe's.
-- **The whole suite takes 74 minutes in one environment and 43 in two** on the development workstation, measured at 135ca39 and at 1dd2289. An earlier run of the suite took 1.3 times as long on the runner as on the workstation. SPEC.md section 14 has the runs that were measured.
+- **The whole suite takes 74 minutes in one environment and 43 in two** on the development workstation, measured at 135ca39 and at 1dd2289. The runner's times are above.
 - **Without `just`,** give `go test` what the recipe does: `CGO_ENABLED=0 go test -v -tags system -count=1 -p 1 -timeout 60m ./test/system/cluster/...`. `-p` is how many packages it starts at once, so it goes with `VIRGA_SYSTEM_ENVS`. With a higher `-p` the packages over the number only wait, and with `-p` over 1 `go test -v` prints a package's output when the package ends, so you don't see it wait. Without `-timeout` `go test` stops a package at 10 minutes, less than `update` takes. Run `./test/system/ci/` in a command of its own, since it waits for every other package.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 
@@ -121,12 +135,12 @@ The variables a run reads:
 
 `VIRGA_RECORD=$PWD/test/models` records the committed models again, all but `linstor.json`, which an example records. The path has to be absolute, since each package's tests run in its own directory.
 
-A new environment takes the lowest free 10.171.N.0/24, and the committed models are all on 10.171.0.0/24. To record them there again, start with no environment on the host, leave `VIRGA_SYSTEM_ENVS` unset, and run the tests that make their own environment before the one that builds the kept one:
+A new environment takes the lowest free 10.171.N.0/24, and the committed models are all on 10.171.0.0/24. To record them there again, start with no environment on the host, use one environment at a time, and run the tests that make their own environment before the one that builds the kept one:
 
 ```bash
 just system ci     # deletes the kept environments
-VIRGA_RECORD=$PWD/test/models just system env cluster update -run 'TestEnvCLI|TestClusterBootstrap|TestUpdateFromThePreviousStable'
-VIRGA_RECORD=$PWD/test/models just system cluster -run TestClusterRemoveAndRejoin
+VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just system env cluster update -run 'TestEnvCLI|TestClusterBootstrap|TestUpdateFromThePreviousStable'
+VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just system cluster -run TestClusterRemoveAndRejoin
 ```
 
 What a run leaves is under `$TMPDIR/virga-system`, `/tmp/virga-system` when `TMPDIR` is unset:

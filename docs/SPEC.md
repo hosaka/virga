@@ -98,7 +98,7 @@ A runner that runs `just system` for the workflows of section 10.2 is the host o
 The setup Virga expects is a runner of its own for the repository, whose job runs on the host.
 
 - **On the host, not in a container.** The mirror binds the address of the environment's bridge and the tests reach the nodes over it, sections 5.2 and 5.3, so the tests have to run in the network namespace the daemon makes its bridges in. A job on the host does. A job in a container has a namespace of its own, and Forgejo's runner sets the network for all of its jobs at once: it ignores `--network` in a job's container options, checked on runner 13.2.
-- **Of its own.** A run holds the machine for more than an hour, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
+- **Of its own.** A run holds the machine for 40 to 100 minutes, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
 
 | Needs | Why |
 |---|---|
@@ -107,7 +107,7 @@ The setup Virga expects is a runner of its own for the repository, whose job run
 | that user's cache directory kept between jobs, with about 33 GB | The release store, section 8.2, and beside it the files that name the release that last passed on each channel. A release is about 4.3 GB, and the one under test 3.9 GB more with the raw image `TestInstallFromMedia` downloads, section 5.3, about 8.2 GB. In a store that held nothing else, a nightly that passes leaves three releases, about 17 GB: the daily build it tested, the stable release it took as the older one and the stored stable release before that. A Test release of a stable release that passes leaves two there. A Full run between two nightlies, section 10.2, tests the newest stable release, which is there already, and adds its raw image, 3.9 GB, about 21 GB. The 33 GB cover that and the next night's run while no build has failed: the new build under test, 8.2 GB, and the image `TestInstallFromMedia` makes beside the store while it runs, about the raw image's 3.4 GB, about 32 GB in all. They don't cover more. A new stable release to take as the older one adds 4.3 GB until the run passes, and a run that fails deletes nothing, so each build that failed stays, up to 8.2 GB each, until a later run passes, section 10.2. |
 | room for the pool: 200 GiB where Incus keeps its loop files, or an existing btrfs pool that `VIRGA_POOL` names | Each place of section 10.2 can have two environments on the pool, its kept one and the one a test makes, with a ceiling of 162 GiB each. The disks are thin, so they use less, section 8.1. Virga's loop file is sparse and 200 GiB is its ceiling, section 5.2. On a file system of its own it can't fill the one the runner works on, and neither can an existing pool that has a disk to itself. Section 10.2 says which of the two the runs use. |
 | memory that is the runner's for the whole run: the reference topology's 12 GiB for each environment at once, and room for the daemon, the build and the page cache | sections 3.1 and 10.2. A node that loses its memory mid-test fails the run in a way that reads as Virga's. |
-| as many CPUs as the reference topology's nodes have, 6, for each environment at once | sections 10.2 and 15.1 |
+| 4 CPUs for each environment at once | `docs/TESTING.md` has what a run used |
 | one job at a time | section 10.2. A run begins by deleting every environment on the daemon, another run's too. |
 | a time limit for a job that a whole run fits in | `just system` stops a package of the tests at 60 minutes and has no limit for the whole run. The workflows give the job 170. |
 | git, curl and Node on the host | The workflow's actions run on the host. Go and `just` come from mise, section 4.1. |
@@ -123,7 +123,7 @@ The setup Virga expects is a runner of its own for the repository, whose job run
 - **The runner's memory is fixed,** with no ballooning. A hypervisor that takes memory back from the runner takes it from under running nodes, and with no swap the runner's kernel kills one.
 - **The firmware the nodes boot is the one the runner's Incus ships,** whatever the hypervisor's own. `VIRGA_SECUREBOOT` follows the package the runner's Incus comes from, section 5.2: one that brings its own QEMU and firmware decides it, whatever the distribution under it.
 - **The pool's file system is a disk of its own from the hypervisor,** which can be sized, wiped and replaced without the runner's system disk.
-- **A run takes longer than on hardware.** On the runner below `just system` took about 112 minutes, 1.32 times the 84 the development workstation took then, section 14. Neither the runner's disk nor its number of CPUs bounded the run.
+- **A run takes longer than on hardware,** 61 minutes in two environments on the runner below, where the development workstation takes 43. `docs/TESTING.md` has the times for other numbers of environments.
 
 Checked on: Debian 13, kernel 6.12, in a virtual machine, with Incus 7.8 from Zabbly's package, which brings its own QEMU, 11.2, and UEFI firmware, and swtpm in its `incus-base`. `VIRGA_SECUREBOOT` is `false` there, and the pool is an existing btrfs pool on a disk of its own.
 
@@ -2348,7 +2348,7 @@ Every roadmap phase is proven on the workstation, by the system tests of the are
 
 #### In CI
 
-Three workflow files, Full run, Test release and Nightly, run the same recipe, `just system`, on a runner, through one composite action, `.forgejo/actions/system`. A run takes the runner for more than an hour, so none runs on a pull request, and only Full run runs on a push, to `main`. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
+Three workflow files, Full run, Test release and Nightly, run the same recipe, `just system`, on a runner, through one composite action, `.forgejo/actions/system`. A run takes the runner for 40 to 100 minutes, so none runs on a pull request, and only Full run runs on a push, to `main`. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
 
 | Workflow | Started | Runs the tests on |
 |---|---|---|
@@ -2908,10 +2908,11 @@ Each area is a directory of Go packages, which `go test` runs side by side, and 
 
 A full run no longer deletes the kept environments itself. On the runner `test/ci clean` deletes them before every run. On a workstation `TestCIClean` does. It takes the whole host, and `just system` runs it first and by itself, so a full run still starts from nothing. It skips when the remote holds an environment that isn't a kept one, and the kept environments then stay.
 
-Two changes to the engine come with it, both needed once another environment on the host changes while a command runs:
+Three changes to the engine come with it. The first two are needed once another environment on the host changes while a command runs:
 
 - **A create claims its subnet.** Two `env.Create` in the same instant picked the same subnet, 3 times out of 3, and the second failed when `dnsmasq` couldn't listen on the address the first had. Now the second takes the next one. `FreeSubnet`, which looks at the host's interfaces one by one, passes over one that is gone by the time it is read, as when another environment stops a machine.
 - **`env.List` passes over an environment that is deleted meanwhile,** between the read of the projects and the read of its keys.
+- **The release store trusts a file only when it is whole,** section 5.3.
 
 The Test release workflow gets an input `envs`, which overrides the runner's `VIRGA_SYSTEM_ENVS` for one run when it is given.
 
@@ -2934,37 +2935,11 @@ The packages, with what their tests took on the workstation at `135ca39`, in pha
 | `host` | the 5 `TestHost…` | 6 | its own |
 | `ci` | `TestCIClean` | 2 | the whole host |
 
-`env/create`'s time is without the new test. A simulation with these times, and 241 seconds to build each place's kept environment, predicts a full run of:
+`env/create`'s time is without the new test. However the tests are split, a full run takes at least as long as the update test.
 
-| `VIRGA_SYSTEM_ENVS` | Predicted full run |
-|---|---|
-| 1 | 75 minutes |
-| 2 | 40 minutes |
-| 3 | 29 minutes |
-| 4 | 22 minutes |
+`docs/TESTING.md` has what a full run takes on the runner in 1 to 4 environments, with the memory and the CPUs it uses, and how to choose the number.
 
-The 40 minutes at 2 are measured now, 43 in the run below. The others are predictions and none is measured. The 74 minutes of the full run at `135ca39` fit the first. However the tests are split, a full run takes at least the 738 seconds of the update test.
-
-**Proven by:** one `VIRGA_SYSTEM_ENVS=2 just system` on the workstation, at `1dd2289`, starting without a kept environment. The release under test was 202612240411 and the older one 202612192303. Its 36 tests passed and none was skipped, in 2558 seconds, 42 min 38 s, where the full run at `135ca39`, with the tests in one package and one environment, took 74 minutes.
-
-| Package | Seconds |
-|---|---|
-| `ci` | 2 |
-| `update` | 775 |
-| `layer/rebuild` | 653 |
-| `cluster/remove` | 793 |
-| `cluster/rejoin` | 754 |
-| `layer/restore` | 437 |
-| `install/node` | 298 |
-| `cluster/bootstrap` | 322 |
-| `adapter` | 325 |
-| `env/cli` | 257 |
-| `cluster/power` | 170 |
-| `install/media` | 117 |
-| `env/create` | 147 |
-| `host` | 6 |
-
-`clustered` was built 6 times, 4 for tests that build their own and once for the kept environment of each place. `cluster/remove` and `cluster/rejoin` each built one of the kept ones, which is in their times. Over the run the CPUs were idle 46% of the time and waited for I/O 31% of it on average, 44% at most. At most 20.8 GiB of memory was in use on the machine, its desktop included.
+**Proven by:** full runs on the workstation and on the runner. On the workstation, `VIRGA_SYSTEM_ENVS=2 just system` at `1dd2289` passed all 36 tests in 43 minutes, where the full run at `135ca39`, with the tests in one package and one environment, took 74. On the runner, Test release at `d152285` passed with `envs` at 3 and at 4, 35 tests each and `TestInstallDetectsSecureBoot` skipped.
 
 ### Phase 10: LINSTOR's update and power parts
 
