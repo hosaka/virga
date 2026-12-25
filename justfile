@@ -61,7 +61,7 @@ system *args: (onpath 'go')
       shift
     done
     # wants is a flag whose value has to be the next word.
-    wants=
+    wants= failfast=
     for arg; do
       if [[ " {{ system_areas }} " == *" ${arg// /,} "* ]]; then
         echo "$arg is an area, and areas come first: just system <area>... [go test's arguments]" >&2; exit 2
@@ -75,6 +75,7 @@ system *args: (onpath 'go')
       fi
       wants=
       if [[ $arg =~ ^--?(test\.)?(run|skip|list|count|timeout)$ ]]; then wants=$arg; fi
+      if [[ $arg =~ ^--?(test\.)?failfast(=(1|[tT]|true|TRUE|True))?$ ]]; then failfast=1; fi
     done
     if [[ $wants ]]; then
       echo "$wants has no value, give it one as the next word or as $wants=<value>" >&2; exit 2
@@ -95,8 +96,11 @@ system *args: (onpath 'go')
     tests() { CGO_ENABLED=0 go test -json -tags system -count=1 -p "$envs" -timeout 60m "$@"; }
     # The packages go first, since behind a flag go test doesn't know it takes none, and passes.
     {
+      # go test catches an interrupt and exits 1, so bash alone would go on to the packages.
+      trap 'exit 130' INT
       failed=0
       if [ ${#ci[@]} -gt 0 ]; then tests "${ci[@]}" "$@" || failed=1; fi
+      if [[ $failed = 1 && $failfast ]]; then exit 1; fi
       if [ ${#packages[@]} -gt 0 ]; then tests "${packages[@]}" "$@" || failed=1; fi
       exit $failed
     } | go run ./test/ci log --events "${TMPDIR:-/tmp}/virga-system/events/$(date +%Y%m%d-%H%M%S)-$$.json"
