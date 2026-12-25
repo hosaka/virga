@@ -4,6 +4,7 @@ go 1.26.12
 
 require (
 	github.com/LINBIT/golinstor v0.66.0
+	github.com/fatih/color v1.19.0
 	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/kdomanski/iso9660 v0.4.0
 	github.com/klauspost/pgzip v1.3.1
@@ -38,7 +39,6 @@ require (
 	github.com/cyphar/filepath-securejoin v0.7.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/donovanhide/eventsource v0.0.0-20210830082556-c59027999da0 // indirect
-	github.com/fatih/color v1.19.0 // indirect
 	github.com/flosch/pongo2/v6 v6.1.0 // indirect
 	github.com/fvbommel/sortorder v1.2.1 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
