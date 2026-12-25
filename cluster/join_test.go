@@ -66,25 +66,39 @@ func TestJoinPlan(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 
-	besides := map[string][]string{
-		"node-2":        {"node-2 is Offline, so the join doesn't wait until it and the others reach each other"},
-		"node-2 node-4": {"node-2 and node-4 are Offline, so the join doesn't wait until they and the others reach each other"},
-		"node-3":        nil, // the node that joins, a member already
+	besides := []struct {
+		name  string
+		down  map[string]model.MemberStatus // the members beside node-3 that aren't Online, or node-3 as a member already
+		alive bool                          // whether something answers at their addresses
+		notes []string
+	}{
+		{name: "node-2 Offline", down: map[string]model.MemberStatus{"node-2": cluster.Offline}, notes: []string{"node-2 is Offline, so the join doesn't wait until it and the others reach each other"}},
+		{name: "node-2 Evacuated and dead", down: map[string]model.MemberStatus{"node-2": cluster.Evacuated}, notes: []string{"node-2 is Evacuated and doesn't answer, so the join doesn't wait until it and the others reach each other"}},
+		{name: "node-2 Evacuated and alive", down: map[string]model.MemberStatus{"node-2": cluster.Evacuated}, alive: true},
+		{name: "node-2 and node-4 dead under maintenance", down: map[string]model.MemberStatus{"node-2": model.Evacuating, "node-4": model.Restoring}, notes: []string{
+			"node-2 is Evacuating and doesn't answer, so the join doesn't wait until it and the others reach each other",
+			"node-4 is Restoring and doesn't answer, so the join doesn't wait until it and the others reach each other",
+		}},
+		{name: "node-3 Offline, a member already", down: map[string]model.MemberStatus{"node-3": cluster.Offline}},
+		{name: "node-3 Evacuated and dead, a member already", down: map[string]model.MemberStatus{"node-3": cluster.Evacuated}},
 	}
 
-	for down, notes := range besides {
-		c := formed(nodes(4), "node-1", "node-2", "node-4")
-		if down == "node-3" {
-			c = formed(nodes(4), "node-1", "node-2", "node-3", "node-4")
+	for _, tc := range besides {
+		members := []string{"node-1", "node-2", "node-4"}
+
+		_, again := tc.down["node-3"]
+		if again {
+			members = append(members, "node-3")
 		}
 
-		for _, node := range strings.Fields(down) {
-			memberAs(c, node, cluster.Offline, false)
+		c := formed(nodes(4), members...)
+		for node, status := range tc.down {
+			memberAs(c, node, status, tc.alive)
 		}
 
 		p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
-		requireNames(t, "entries with "+down+" Offline", entryNames(p), append(joining("node-3"), "every member reaches the others"))
-		requireNames(t, "notes with "+down+" Offline", p.Notes(), notes)
+		requireNames(t, "entries with "+tc.name, entryNames(p), append(joining("node-3"), "every member reaches the others"))
+		requireNames(t, "notes with "+tc.name, p.Notes(), tc.notes)
 	}
 }
 
@@ -433,8 +447,8 @@ func unavailable(node *fake.Node, s api.Server, peers ...string) {
 	})
 }
 
-// answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on. The member off is Offline and none passes a request to it, "" for none.
-func answerJoining(t *testing.T, joining *fake.Node, off string, members ...*fake.Node) {
+// answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on. Its node-2 is listed as status, and none passes a request to it unless that is Online.
+func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, members ...*fake.Node) {
 	t.Helper()
 
 	var (
@@ -509,7 +523,12 @@ func answerJoining(t *testing.T, joining *fake.Node, off string, members ...*fak
 		s := server(fmt.Sprintf("node-%d", i+1), true)
 		s.Environment.Certificate, s.Environment.CertificateFingerprint = n.Certificate(), "f1"
 
-		unavailable(n, s, off)
+		if status == cluster.Online {
+			n.Handle("/1.0", s)
+		} else {
+			unavailable(n, s, "node-2")
+		}
+
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
 		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})
@@ -525,12 +544,12 @@ func answerJoining(t *testing.T, joining *fake.Node, off string, members ...*fak
 
 			listed := []api.ClusterMember{}
 			for j, m := range members {
-				name, status, message := fmt.Sprintf("node-%d", j+1), "Online", "Fully operational"
-				if name == off {
-					status, message = "Offline", "No heartbeat for 1h0m0s"
+				name, listedAs := fmt.Sprintf("node-%d", j+1), cluster.Online
+				if name == "node-2" {
+					listedAs = status
 				}
 
-				listed = append(listed, member(name, m, status, message))
+				listed = append(listed, member(name, m, string(listedAs), "as listed"))
 			}
 
 			if joined {
@@ -587,7 +606,7 @@ func joinHome(t *testing.T, joining *fake.Node, members ...*fake.Node) joinRun {
 
 func TestJoinOfARealNode(t *testing.T) {
 	members, node := fake.NewCluster(t, 2), fake.NewNode(t)
-	answerJoining(t, node, "", members...)
+	answerJoining(t, node, cluster.Online, members...)
 
 	fingerprint, err := incustls.CertFingerprintStr(node.Certificate())
 	if err != nil {
@@ -613,23 +632,23 @@ func TestJoinOfARealNode(t *testing.T) {
 	}
 }
 
-// besideOffline is a join of node-3 to a cluster whose node-2 is Offline and refuses connections, and the fakes of node-1 and node-3.
-func besideOffline(t *testing.T) (join joinRun, member, joining *fake.Node) {
+// besideOff is a join of node-3 to a cluster whose node-2 is listed as status and refuses connections, and the fakes of node-1 and node-3.
+func besideOff(t *testing.T, status model.MemberStatus) (join joinRun, member, joining *fake.Node) {
 	t.Helper()
 
 	members, node := fake.NewCluster(t, 2), fake.NewNode(t)
-	answerJoining(t, node, "node-2", members...)
+	answerJoining(t, node, status, members...)
 	members[1].Stop()
 
 	return joinHome(t, node, members...), members[0], node
 }
 
-// requireJoinedBesideOffline fails the test unless a join of besideOffline ended as done and left node-2 out of its last wait.
-func requireJoinedBesideOffline(t *testing.T, err error, printed string, asked []string) {
+// requireJoinedBesideOff fails the test unless a join of besideOff ended as done and left node-2 out of its last wait.
+func requireJoinedBesideOff(t *testing.T, err error, printed string, asked []string) {
 	t.Helper()
 
 	if err != nil || !strings.Contains(printed, "wait every member reaches the others: done\n") || !strings.HasSuffix(printed, ": done\n") {
-		t.Fatalf("the join beside node-2 that is Offline = %v, having printed\n%s\nwant it done", err, printed)
+		t.Fatalf("the join beside node-2 that is off = %v, having printed\n%s\nwant it done", err, printed)
 	}
 
 	if !slices.Contains(asked, "GET /1.0?target=node-3") || slices.Contains(asked, "GET /1.0?target=node-2") {
@@ -638,11 +657,15 @@ func requireJoinedBesideOffline(t *testing.T, err error, printed string, asked [
 }
 
 func TestJoinBesideAMemberThatIsOffline(t *testing.T) {
-	join, member, _ := besideOffline(t)
-	printed, _, err := join("", func(string) {})
-	requireJoinedBesideOffline(t, err, printed, member.Requests())
+	for _, status := range []model.MemberStatus{cluster.Offline, cluster.Evacuated} {
+		t.Run(string(status), func(t *testing.T) {
+			join, member, _ := besideOff(t, status)
+			printed, _, err := join("", func(string) {})
+			requireJoinedBesideOff(t, err, printed, member.Requests())
+		})
+	}
 
-	join, member, node := besideOffline(t)
+	join, member, node := besideOff(t, cluster.Offline)
 
 	var tries atomic.Int32
 
@@ -660,7 +683,7 @@ func TestJoinBesideAMemberThatIsOffline(t *testing.T) {
 	}
 
 	printed, _, err = join(id, func(string) {})
-	requireJoinedBesideOffline(t, err, printed, member.Requests())
+	requireJoinedBesideOff(t, err, printed, member.Requests())
 }
 
 func TestJoinSaysHowToGoOnWhenAMemberIsNotReached(t *testing.T) {

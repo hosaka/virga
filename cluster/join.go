@@ -70,13 +70,15 @@ var Join = op.New(op.Spec[JoinArgs]{
 	Description: `Join an installed node to the cluster under its name in the topology, a new node or one
 rebuilt after a loss once its old member is removed. A server certificate an earlier join
 left under its name is deleted, the node gets its storage, then it joins with its own
-source for each pool. A drive is wiped only when --wipe names it.`,
+source for each pool. The join ends once every member passes a request to the others, but
+waits for no member that was down already as it was planned. A drive is wiped only when
+--wipe names it.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
 })
 
-// planJoin joins a.Node to the cluster, reached at its members that are online, then waits until every member that isn't Offline reaches the others.
+// planJoin joins a.Node to the cluster, reached at its members that are online, then waits until every member that isn't off reaches the others.
 func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe, a.Node)
 	if !ok {
@@ -90,9 +92,9 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 	joinEntries(p, c, s, a, onlineMembers(c))
 
-	off := offlineBeside(c, a.Node)
-	if len(off) > 0 {
-		p.Note(leftOut(off))
+	off := offBeside(c, a.Node)
+	for _, member := range off {
+		p.Note(leftOut(member, c.Members[member].Status))
 	}
 
 	p.Wait(joinedWait(a.Node, off))
@@ -126,12 +128,15 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 }
 
-// offlineBeside are the members of c beside node that are Offline, by name.
-func offlineBeside(c *model.Cluster, node string) []string {
+// offBeside are the members of c beside node that are off, by name: Offline, or under maintenance with nothing answering at their address.
+func offBeside(c *model.Cluster, node string) []string {
 	var off []string
 
 	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
-		if name != node && c.Members[name].Status == Offline {
+		status := c.Members[name].Status
+		dead := slices.Contains(maintenance, status) && !From(c).Nodes[name].Answers
+
+		if name != node && (status == Offline || dead) {
 			off = append(off, name)
 		}
 	}
@@ -139,13 +144,14 @@ func offlineBeside(c *model.Cluster, node string) []string {
 	return off
 }
 
-// leftOut says that a join's last wait leaves out the members off, one or more, which are Offline.
-func leftOut(off []string) string {
-	if len(off) == 1 {
-		return off[0] + " is Offline, so the join doesn't wait until it and the others reach each other"
+// leftOut says that a join's last wait leaves out member, which is off with status.
+func leftOut(member string, status model.MemberStatus) string {
+	why := string(status)
+	if status != Offline {
+		why += " and doesn't answer"
 	}
 
-	return enumerated(off) + " are Offline, so the join doesn't wait until they and the others reach each other"
+	return fmt.Sprintf("%s is %s, so the join doesn't wait until it and the others reach each other", member, why)
 }
 
 // joinedWait is the wait that ends node's join: every member but those of off reaches the others. Its timeout says how to go on with the join's work done.
