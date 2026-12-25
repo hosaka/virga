@@ -47,7 +47,8 @@ var Bootstrap = op.New(op.Spec[BootstrapArgs]{
 	Description: `Form the cluster the topology describes from its installed nodes. The founder gets its
 storage and forms the cluster under its name in the topology, and the cluster's pools are
 created on it. Then every other node joins in topology order, each with its storage, as
-virga cluster join joins it. A drive is wiped only when --wipe names it.
+virga cluster join joins it, and the bootstrap waits until every member passes a request to
+the others. A drive is wiped only when --wipe names it.
 
 On real hardware --cluster gives the new cluster's name, one the Incus client has no remote
 of yet, and the last step adds that remote.`,

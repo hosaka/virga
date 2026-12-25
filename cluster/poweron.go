@@ -53,9 +53,9 @@ var PowerOn = op.New(op.Spec[PowerOnArgs]{
 waits for every member to be online and for each pool to be read on every member, so the
 cluster answers for each. Meanwhile it restarts Incus on a member that isn't online or
 whose pools can't be read, when its journal shows it lost the cluster's leader, and on no
-other. Then it waits for every infrastructure instance to run, and starts the apps the
-last virga cluster poweroff stopped, one boot.autostart.priority at a time from the
-highest, and removes that list.
+other. Then it waits until every member passes a request to the others and for every
+infrastructure instance to run, and starts the apps the last virga cluster poweroff
+stopped, one boot.autostart.priority at a time from the highest, and removes that list.
 Other stopped apps, and those started since the power-off, are named and left alone.
 --all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
