@@ -334,7 +334,7 @@ func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {
 
 	for app, v := range apps {
 		if v != version {
-			return fmt.Errorf("%s: %w: %s is at %s, the node is pinned to %s. Upstream may have changed the fallback the pin rests on, see SPEC.md 5.3", node, ErrPin, app, v, version)
+			return fmt.Errorf("%s: %w: %s is at %s, the node is pinned to %s. Upstream may have changed how a node picks an application's version, so try a newer Virga", node, ErrPin, app, v, version)
 		}
 	}
 
