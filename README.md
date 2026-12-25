@@ -1,5 +1,7 @@
 # Virga
 
+[![AI:W WRITE](https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
+
 One tool that runs the routine operations on Incus/IncusOS and tests your cluster on a virtual copy.
 
 ## Install
@@ -8,16 +10,14 @@ One tool that runs the routine operations on Incus/IncusOS and tests your cluste
 go install hosaka.cc/virga/cmd/virga@latest
 ```
 
-Virga needs the Go toolchain anyway, to build a repository's `virga/` directory, and `go install` puts the binary in `$GOBIN`, or in `$(go env GOPATH)/bin` when that isn't set.
-
-On a machine without Go, download the newest release's binary. On Linux and x86_64:
+Virga needs the Go toolchain to build a `virga/` directory in your repo for running tests on a virtual cluster but basic Incus operations can also work without it. On a machine without Go, download the newest binary from the [Releases](https://code.hosaka.cc/hosaka/virga/releases):
 
 ```bash
 curl -fL --create-dirs -o ~/.local/bin/virga https://code.hosaka.cc/hosaka/virga/releases/download/latest/bin.linux.virga.x86_64
 chmod +x ~/.local/bin/virga
 ```
 
-The other systems have a file of their own under the same link:
+For other supported systems a binary is also provided under the same link:
 
 | System | Binary |
 |---|---|
@@ -26,14 +26,36 @@ The other systems have a file of their own under the same link:
 | macOS, x86_64 | `bin.macos.virga.x86_64` |
 | macOS, aarch64 | `bin.macos.virga.aarch64` |
 
-To check the download against the release's checksums, which is optional:
+Please note that macOS binaries are built but are not actively tested on real hardware.
+
+## Getting Started
+
+Virga tests on virtual machines, so this needs Linux on x86_64 with KVM and an Incus server under the remote `virga`:
 
 ```bash
-curl -fsSL https://code.hosaka.cc/hosaka/virga/releases/download/latest/checksums.txt |
-    sed -n "s|bin.linux.virga.x86_64|$HOME/.local/bin/virga|p" | sha256sum --check
+incus remote add virga unix://
 ```
 
-On macOS the last command is `shasum -a 256 --check`. The macOS binaries are built and haven't been run yet.
+In your infrastructure repository, or in an empty one:
+
+```bash
+mkdir my-cluster && cd my-cluster && git init
+virga init
+virga test
+```
+
+`virga init` creates `virga/` with a topology of three nodes and one scenario. `virga test` builds that cluster and checks that it is healthy. It takes about 7 minutes and 12 GiB of memory, and the first run downloads an IncusOS release too.
+
+> [!WARNING]
+> Where Incus's generic firmware has no Secure Boot, set `VIRGA_SECUREBOOT=true` first. `virga test` fails with an error that mentions this.
+
+The cluster stays up for you to poke around, until you decide to delete it:
+
+```bash
+virga status
+virga env shell -- incus cluster list
+virga env delete my-cluster
+```
 
 ## Versions
 
@@ -45,4 +67,16 @@ go get hosaka.cc/virga@latest
 go mod tidy
 ```
 
-Until the first major version, a new minor version may change the interface your own modules are written against. A new patch version only fixes.
+Until the first major version, a new minor version may change the interface your own modules are written against, so expect breaking changes until v1. Where breaking changes are inevitable the release notes will mention the details and provide a migration path.
+
+## AI Use
+
+> | How | Why |
+> | :--- | :--- |
+> | ![AI:W](https://github.com/jdonszelmann/0rwx.com/blob/main/static/50x50/AI-W-50x50.png?raw=true) | [AI:W](http://0rwx.com) **Virga is written with LLM assistance using [superpowers](https://github.com/obra/superpowers). I read the code when necessary, never merge changes I didn't test, make sure the documentation is well written, and steer the agent.** |
+
+## Mirrors
+This repository is hosted on [Forgejo](https://code.hosaka.cc/hosaka/virga) which mirrors to the following git forges:
+- [<img src="https://raw.githubusercontent.com/humanetech-community/awesome-humane-tech/main/logo/codeberg.svg?sanitize=true" width="16"/>](https://codeberg.org/hosaka/virga) - https://codeberg.org/hosaka/virga
+- [<img src="https://raw.githubusercontent.com/humanetech-community/awesome-humane-tech/main/logo/github.svg?sanitize=true" width="16"/>](https://github.com/hosaka/virga) - https://github.com/hosaka/virga
+
