@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/test/suite"
 )
 
 // noteSource is a module of the repository's own, whose package is a part of the key of clustered.
@@ -41,7 +42,7 @@ func TestAdapterInitAndTest(t *testing.T) {
 	// The scenario's environment is the topology's.
 	t.Setenv("VIRGA_ENV", "")
 
-	a := &adapterTest{name: name(t), checkout: checkout(t)}
+	a := &adapterTest{name: suite.Name(t), checkout: suite.Checkout(t)}
 
 	tmp := t.TempDir()
 	a.launcher, a.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, "repo")
@@ -62,12 +63,12 @@ func TestAdapterInitAndTest(t *testing.T) {
 		}
 	})
 
-	runSteps(t, []step{
-		{"build", a.build},
-		{"init", a.initRepo},
-		{"scenario", a.scenario},
-		{"stale", a.stale},
-		{"delete", a.delete},
+	suite.RunSteps(t, []suite.Step{
+		{Name: "build", Run: a.build},
+		{Name: "init", Run: a.initRepo},
+		{Name: "scenario", Run: a.scenario},
+		{Name: "stale", Run: a.stale},
+		{Name: "delete", Run: a.delete},
 	})
 }
 
@@ -123,12 +124,12 @@ func (a *adapterTest) stale(t *testing.T) {
 		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
 	}
 
-	states := layerStates(t, stdout)
+	states := suite.LayerStates(t, stdout)
 	if len(states) != 3 || states[2].Layer != "clustered" || !states[2].Current {
 		t.Fatalf("the layers are %+v, want three with clustered last and current", states)
 	}
 
-	appendLine(t, a.note(), "// an edit")
+	suite.AppendLine(t, a.note(), "// an edit")
 
 	code, stdout, stderr = a.virga(t, list...)
 	if code != 0 {
@@ -137,21 +138,21 @@ func (a *adapterTest) stale(t *testing.T) {
 
 	changed := "package " + a.name + "/virga/note changed"
 
-	states = layerStates(t, stdout)
+	states = suite.LayerStates(t, stdout)
 	if len(states) != 3 || !states[0].Current || !states[1].Current || states[2].Current || !slices.Contains(states[2].Changed, changed) {
 		t.Fatalf("the layers are %+v, want empty and installed current, and clustered stale with the %s", states, changed)
 	}
 }
 
 func (a *adapterTest) delete(t *testing.T) {
-	pool := open(t, a.name).Settings.Pool
+	pool := suite.Open(t, a.name).Settings.Pool
 
 	code, stdout, stderr := a.virga(t, "env", "delete", a.name)
 	if code != 0 {
 		t.Fatalf("env delete = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	requireGone(t, a.name, pool)
+	suite.RequireGone(t, a.name, pool)
 }
 
 // note is the path of the module note's source.

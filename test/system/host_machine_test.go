@@ -19,11 +19,12 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/suite"
 )
 
 func TestHostMachineLifecycle(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 	project := "virga-" + n
 	bridge := "vg-" + strings.TrimPrefix(n, "sys-")
 
@@ -38,7 +39,7 @@ func TestHostMachineLifecycle(t *testing.T) {
 	}
 
 	err = h.ClaimSubnet(func(subnet netip.Prefix) error {
-		return p.CreateBridge(bridgeIn(bridge, subnet))
+		return p.CreateBridge(suite.BridgeIn(bridge, subnet))
 	})
 	if err != nil {
 		t.Fatalf("CreateBridge: %v", err)
@@ -61,7 +62,7 @@ func TestHostMachineLifecycle(t *testing.T) {
 		t.Fatalf("CreateMachine: %v", err)
 	}
 
-	r := raw(t).UseProject(project)
+	r := suite.Raw(t).UseProject(project)
 
 	inst, _, err := r.GetInstance("node-1")
 	if err != nil {
@@ -140,12 +141,12 @@ func TestHostMachineLifecycle(t *testing.T) {
 		t.Fatalf("DeleteProject: %v", err)
 	}
 
-	left, err := raw(t).GetStoragePoolVolumeNamesAllProjects(pool)
+	left, err := suite.Raw(t).GetStoragePoolVolumeNamesAllProjects(pool)
 	if err != nil || len(left[project]) != 0 {
 		t.Fatalf("volumes left in %s: %v, %v", project, left[project], err)
 	}
 
-	_, _, err = raw(t).GetNetwork(bridge)
+	_, _, err = suite.Raw(t).GetNetwork(bridge)
 	if !api.StatusErrorCheck(err, http.StatusNotFound) {
 		t.Fatalf("the bridge %s is still there: %v", bridge, err)
 	}

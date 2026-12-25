@@ -13,6 +13,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/test/suite"
 )
 
 // testLog writes the install's progress lines to the test's log.
@@ -28,9 +29,9 @@ func (l testLog) Write(p []byte) (int, error) {
 func oneNode(t *testing.T, version string, s env.Settings) *env.Env {
 	t.Helper()
 
-	n := name(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(host(t), env.Spec{Topology: oneNodeTopology(n), Release: version, Settings: s})
+	e, err := env.Create(suite.Host(t), env.Spec{Topology: suite.OneNodeTopology(n), Release: version, Settings: s})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -52,18 +53,18 @@ func TestInstallUpstreamIndexVerifies(t *testing.T) {
 
 func TestInstallOneNode(t *testing.T) {
 	ctx := context.Background()
-	s := settings(t)
+	s := suite.Settings(t)
 
-	pool, _, err := host(t).EnsurePool(s.Pool)
+	pool, _, err := suite.Host(t).EnsurePool(s.Pool)
 	if err != nil {
 		t.Fatalf("EnsurePool: %v", err)
 	}
 
-	before := poolConfig(t, pool)
+	before := suite.PoolConfig(t, pool)
 
-	e := oneNode(t, testRelease(t), s)
+	e := oneNode(t, suite.Release(t), s)
 
-	err = install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
+	err = install.Nodes(ctx, e, install.Options{Store: suite.Store(), Log: testLog{t}})
 	if err != nil {
 		t.Fatalf("Nodes: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestInstallOneNode(t *testing.T) {
 		t.Fatalf("NodeStatus: %v", err)
 	}
 
-	requireAtRelease(t, st, e.Release)
+	suite.RequireAtRelease(t, st, e.Release)
 
 	if st.FallbackAddress != ":8445" || st.FallbackActive {
 		t.Fatalf("fallback listener at %q, active %v", st.FallbackAddress, st.FallbackActive)
@@ -98,29 +99,29 @@ func TestInstallOneNode(t *testing.T) {
 		}
 	}
 
-	_, err = env.Delete(host(t), e.Name)
+	_, err = env.Delete(suite.Host(t), e.Name)
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
-	requireGone(t, e.Name, pool)
+	suite.RequireGone(t, e.Name, pool)
 
-	if !maps.Equal(poolConfig(t, pool), before) {
+	if !maps.Equal(suite.PoolConfig(t, pool), before) {
 		t.Fatalf("the pool's config changed")
 	}
 }
 
 func TestInstallDetectsSecureBoot(t *testing.T) {
-	s := settings(t)
+	s := suite.Settings(t)
 	if !s.SecureBoot {
 		t.Skip("only a host that needs VIRGA_SECUREBOOT=true can show a wrong false")
 	}
 
 	s.SecureBoot = false
-	e := oneNode(t, testRelease(t), s)
+	e := oneNode(t, suite.Release(t), s)
 	start := time.Now()
 
-	err := install.Nodes(context.Background(), e, install.Options{Store: store(), Log: testLog{t}})
+	err := install.Nodes(context.Background(), e, install.Options{Store: suite.Store(), Log: testLog{t}})
 	if !errors.Is(err, install.ErrSecureBoot) {
 		t.Fatalf("Nodes = %v, want ErrSecureBoot", err)
 	}
@@ -133,10 +134,10 @@ func TestInstallDetectsSecureBoot(t *testing.T) {
 func TestInstallPinHoldsThePreviousStable(t *testing.T) {
 	ctx := context.Background()
 
-	previous, newer := takenPair(t)
-	e := oneNode(t, previous, settings(t))
+	previous, newer := suite.Pair(t)
+	e := oneNode(t, previous, suite.Settings(t))
 
-	err := install.Nodes(ctx, e, install.Options{Store: store(), Log: testLog{t}})
+	err := install.Nodes(ctx, e, install.Options{Store: suite.Store(), Log: testLog{t}})
 	if err != nil {
 		t.Fatalf("Nodes: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestInstallPinHoldsThePreviousStable(t *testing.T) {
 		t.Fatalf("NodeStatus: %v", err)
 	}
 
-	requireAtRelease(t, st, previous)
+	suite.RequireAtRelease(t, st, previous)
 
 	for app, v := range st.Applications {
 		if v == newer {

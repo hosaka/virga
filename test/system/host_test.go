@@ -12,10 +12,11 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/suite"
 )
 
 func TestHostPoolIsBtrfs(t *testing.T) {
-	h := host(t)
+	h := suite.Host(t)
 
 	name, _, err := h.EnsurePool(os.Getenv("VIRGA_POOL"))
 	if err != nil {
@@ -29,8 +30,8 @@ func TestHostPoolIsBtrfs(t *testing.T) {
 }
 
 func TestHostProjectAndBridge(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 	project := "virga-" + n
 	bridge := "vg-" + strings.TrimPrefix(n, "sys-")
 
@@ -49,7 +50,7 @@ func TestHostProjectAndBridge(t *testing.T) {
 	err = h.ClaimSubnet(func(free netip.Prefix) error {
 		subnet = free
 
-		return p.CreateBridge(bridgeIn(bridge, subnet))
+		return p.CreateBridge(suite.BridgeIn(bridge, subnet))
 	})
 	if err != nil {
 		t.Fatalf("CreateBridge: %v", err)
@@ -70,7 +71,7 @@ func TestHostProjectAndBridge(t *testing.T) {
 		t.Fatalf("OpenProject succeeded on a deleted project")
 	}
 
-	_, _, err = raw(t).GetNetwork(bridge)
+	_, _, err = suite.Raw(t).GetNetwork(bridge)
 	if !api.StatusErrorCheck(err, http.StatusNotFound) {
 		t.Fatalf("the bridge %s is still there: %v", bridge, err)
 	}
@@ -82,9 +83,9 @@ func TestHostProjectAndBridge(t *testing.T) {
 }
 
 func TestHostUnmarkedProjectIsNotTouched(t *testing.T) {
-	h := host(t)
-	r := raw(t)
-	project := "virga-" + name(t)
+	h := suite.Host(t)
+	r := suite.Raw(t)
+	project := "virga-" + suite.Name(t)
 
 	err := r.CreateProject(api.ProjectsPost{Name: project})
 	if err != nil {
@@ -110,9 +111,9 @@ func TestHostUnmarkedProjectIsNotTouched(t *testing.T) {
 }
 
 func TestHostDeleteProjectLeavesOtherProjects(t *testing.T) {
-	h := host(t)
-	r := raw(t)
-	n := name(t)
+	h := suite.Host(t)
+	r := suite.Raw(t)
+	n := suite.Name(t)
 	project := "virga-" + n
 	keep := n + "-keep"
 

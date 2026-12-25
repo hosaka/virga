@@ -1,6 +1,4 @@
-//go:build system
-
-package system
+package suite
 
 import (
 	"bytes"
@@ -18,8 +16,8 @@ import (
 	"hosaka.cc/virga/runtime"
 )
 
-// runVirga runs a command line in the test's process, built with config, and returns the exit code, stdout and stderr.
-func runVirga(ctx context.Context, t *testing.T, config cli.Config, args ...string) (int, string, string) {
+// RunVirga runs a command line in the test's process, built with config, and returns the exit code, stdout and stderr.
+func RunVirga(ctx context.Context, t *testing.T, config cli.Config, args ...string) (int, string, string) {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
@@ -30,13 +28,13 @@ func runVirga(ctx context.Context, t *testing.T, config cli.Config, args ...stri
 	return code, stdout.String(), stderr.String()
 }
 
-// recordModel runs model record, built with config, into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
-func recordModel(t *testing.T, config cli.Config, file string) {
+// RecordModel runs model record, built with config, into $VIRGA_RECORD/<file>, or into the test's own directory when VIRGA_RECORD is unset.
+func RecordModel(t *testing.T, config cli.Config, file string) {
 	t.Helper()
 
 	path := filepath.Join(cmp.Or(os.Getenv("VIRGA_RECORD"), t.TempDir()), file)
 
-	code, stdout, stderr := runVirga(t.Context(), t, config, "model", "record", path)
+	code, stdout, stderr := RunVirga(t.Context(), t, config, "model", "record", path)
 	if code != 0 {
 		t.Fatalf("model record = %d, %q, %q", code, stdout, stderr)
 	}
@@ -47,8 +45,8 @@ func recordModel(t *testing.T, config cli.Config, file string) {
 	}
 }
 
-// runDirs are the directories of the runs under $XDG_STATE_HOME/virga/runs.
-func runDirs(t *testing.T) []string {
+// RunDirs are the directories of the runs under $XDG_STATE_HOME/virga/runs.
+func RunDirs(t *testing.T) []string {
 	t.Helper()
 
 	runs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", "*"))
@@ -59,20 +57,20 @@ func runDirs(t *testing.T) []string {
 	return runs
 }
 
-// newLog is the log of the one run that isn't in before, what runDirs gave earlier. Two runs begun in the same second have ids in no order, so newestLog can't tell them apart.
-func newLog(t *testing.T, before []string) string {
+// NewLog is the log of the one run that isn't in before, what RunDirs gave earlier. Two runs begun in the same second have ids in no order, so the newest id may be the other one.
+func NewLog(t *testing.T, before []string) string {
 	t.Helper()
 
-	added := slices.DeleteFunc(runDirs(t), func(dir string) bool { return slices.Contains(before, dir) })
+	added := slices.DeleteFunc(RunDirs(t), func(dir string) bool { return slices.Contains(before, dir) })
 	if len(added) != 1 {
 		t.Fatalf("there are %d new runs, want one", len(added))
 	}
 
-	return runLog(t, filepath.Base(added[0]))
+	return RunLog(t, filepath.Base(added[0]))
 }
 
-// runLog is the log of run id under $XDG_STATE_HOME/virga/runs.
-func runLog(t *testing.T, id string) string {
+// RunLog is the log of run id under $XDG_STATE_HOME/virga/runs.
+func RunLog(t *testing.T, id string) string {
 	t.Helper()
 
 	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "runs", id, "log"))
@@ -83,8 +81,8 @@ func runLog(t *testing.T, id string) string {
 	return string(data)
 }
 
-// outcomeAt is when the operation's log has the step's outcome.
-func outcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.Time {
+// OutcomeAt is when the operation's log has the step's outcome.
+func OutcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.Time {
 	t.Helper()
 
 	i := slices.IndexFunc(log, func(o runtime.Outcome) bool { return o.Kind == "step" && o.Name == step && o.Outcome == outcome })
@@ -95,8 +93,8 @@ func outcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.T
 	return log[i].Time
 }
 
-// doneOperation is the id in the line operation <id>: done of what a run printed, "" when it has none.
-func doneOperation(stdout string) string {
+// DoneOperation is the id in the line operation <id>: done of what a run printed, "" when it has none.
+func DoneOperation(stdout string) string {
 	for line := range strings.Lines(stdout) {
 		rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "operation ")
 		id, done := strings.CutSuffix(rest, ": done")
@@ -109,7 +107,8 @@ func doneOperation(stdout string) string {
 	return ""
 }
 
-func records(t *testing.T, text string) [][]string {
+// Records are the records of text, which is CSV.
+func Records(t *testing.T, text string) [][]string {
 	t.Helper()
 
 	r, err := csv.NewReader(strings.NewReader(text)).ReadAll()
@@ -120,13 +119,13 @@ func records(t *testing.T, text string) [][]string {
 	return r
 }
 
-// hasLine reports whether text has line as one of its lines.
-func hasLine(text, line string) bool {
+// HasLine reports whether text has line as one of its lines.
+func HasLine(text, line string) bool {
 	return slices.Contains(strings.Split(text, "\n"), line)
 }
 
-// tableCell is the cell under header in node's row of a table that status printed, "" when it has none.
-func tableCell(table, node, header string) string {
+// TableCell is the cell under header in node's row of a table that status printed, "" when it has none.
+func TableCell(table, node, header string) string {
 	var headers []string
 
 	for line := range strings.Lines(table) {

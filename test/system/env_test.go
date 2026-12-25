@@ -20,23 +20,24 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
 
 func TestEnvCreateOpenDelete(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 
-	s := settings(t)
+	s := suite.Settings(t)
 
 	pool, _, err := h.EnsurePool(s.Pool)
 	if err != nil {
 		t.Fatalf("EnsurePool: %v", err)
 	}
 
-	before := poolConfig(t, pool)
+	before := suite.PoolConfig(t, pool)
 
-	created, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+	created, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: s})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestEnvCreateOpenDelete(t *testing.T) {
 		t.Fatalf("node-1 Running() = %v, %v", running, err)
 	}
 
-	snaps, err := raw(t).UseProject(env.ProjectName(n)).GetInstanceSnapshotNames("node-1")
+	snaps, err := suite.Raw(t).UseProject(env.ProjectName(n)).GetInstanceSnapshotNames("node-1")
 	if err != nil || !slices.Contains(snaps, env.EmptySnapshot) {
 		t.Fatalf("node-1 snapshots %v, %v", snaps, err)
 	}
@@ -74,9 +75,9 @@ func TestEnvCreateOpenDelete(t *testing.T) {
 		t.Fatalf("Delete: %v", err)
 	}
 
-	requireGone(t, n, created.Settings.Pool)
+	suite.RequireGone(t, n, created.Settings.Pool)
 
-	if !maps.Equal(poolConfig(t, created.Settings.Pool), before) {
+	if !maps.Equal(suite.PoolConfig(t, created.Settings.Pool), before) {
 		t.Fatalf("the pool's config changed")
 	}
 }
@@ -99,9 +100,9 @@ func requireSameEnv(t *testing.T, a, b *env.Env) {
 
 // TestEnvCreateAtOnceTakesTwoSubnets creates two environments in the same instant, which find the same subnet free.
 func TestEnvCreateAtOnceTakesTwoSubnets(t *testing.T) {
-	h := host(t)
-	s := settings(t)
-	names := []string{name(t), name(t)}
+	h := suite.Host(t)
+	s := suite.Settings(t)
+	names := []string{suite.Name(t), suite.Name(t)}
 	made := make([]*env.Env, 2)
 	errs := make([]error, 2)
 
@@ -109,7 +110,7 @@ func TestEnvCreateAtOnceTakesTwoSubnets(t *testing.T) {
 
 	for i, n := range names {
 		wg.Go(func() {
-			made[i], errs[i] = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+			made[i], errs[i] = env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: s})
 		})
 	}
 
@@ -126,7 +127,7 @@ func TestEnvCreateAtOnceTakesTwoSubnets(t *testing.T) {
 	}
 
 	for i, n := range names {
-		recorded := projectConfig(t, n)["user.virga.subnet"]
+		recorded := suite.ProjectConfig(t, n)["user.virga.subnet"]
 		if recorded != made[i].Subnet.String() {
 			t.Fatalf("the project of %s records the subnet %s, its bridge is on %s", n, recorded, made[i].Subnet)
 		}
@@ -134,10 +135,10 @@ func TestEnvCreateAtOnceTakesTwoSubnets(t *testing.T) {
 }
 
 func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
-	h := host(t)
-	r := raw(t)
-	n := name(t)
-	s := settings(t)
+	h := suite.Host(t)
+	r := suite.Raw(t)
+	n := suite.Name(t)
+	s := suite.Settings(t)
 	bridge := env.BridgeName(n)
 
 	err := r.CreateNetwork(api.NetworksPost{
@@ -151,7 +152,7 @@ func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
 
 	t.Cleanup(func() { _ = r.DeleteNetwork(bridge) })
 
-	_, err = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+	_, err = env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: s})
 	if err == nil {
 		t.Fatalf("Create succeeded over a foreign bridge of the same name")
 	}
@@ -173,16 +174,16 @@ func TestEnvCreateCleansUpAfterAFailure(t *testing.T) {
 }
 
 func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
-	h := host(t)
-	n := name(t)
-	s := settings(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
+	s := suite.Settings(t)
 
-	_, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+	_, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: s})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, err = env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: s})
+	_, err = env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: s})
 	if !errors.Is(err, env.ErrExists) || !strings.Contains(err.Error(), "virga env delete "+n) {
 		t.Fatalf("a second Create of %s = %v, want ErrExists naming virga env delete", n, err)
 	}
@@ -194,11 +195,11 @@ func TestEnvCreateLeavesAnExistingEnvironment(t *testing.T) {
 }
 
 func TestEnvCreateRace(t *testing.T) {
-	n := name(t)
-	s := settings(t)
-	config := cli.Config{Modules: modules(), Topology: oneNodeTopology(n)}
+	n := suite.Name(t)
+	s := suite.Settings(t)
+	config := cli.Config{Modules: suite.Modules(), Topology: suite.OneNodeTopology(n)}
 
-	args := []string{"env", "create", n, "--release", testRelease(t), "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	args := []string{"env", "create", n, "--release", suite.Release(t), "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 
 	type exit struct {
 		code           int
@@ -210,7 +211,9 @@ func TestEnvCreateRace(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for i := range exits {
-		wg.Go(func() { exits[i].code, exits[i].stdout, exits[i].stderr = runVirga(t.Context(), t, config, args...) })
+		wg.Go(func() {
+			exits[i].code, exits[i].stdout, exits[i].stderr = suite.RunVirga(t.Context(), t, config, args...)
+		})
 	}
 
 	wg.Wait()
@@ -225,9 +228,9 @@ func TestEnvCreateRace(t *testing.T) {
 		t.Fatalf("the other env create = %d, %q, want 2 saying %s already exists, not that it is left as the failure left it", lost.code, lost.stderr, n)
 	}
 
-	e := open(t, n)
+	e := suite.Open(t, n)
 
-	code, stdout, stderr := runVirga(t.Context(), t, config, "env", "show", n)
+	code, stdout, stderr := suite.RunVirga(t.Context(), t, config, "env", "show", n)
 	if code != 0 {
 		t.Fatalf("env show = %d, %q", code, stderr)
 	}
@@ -241,9 +244,9 @@ func TestEnvCreateRace(t *testing.T) {
 }
 
 func TestEnvSnapshotRefusesARunningMachine(t *testing.T) {
-	n := name(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(host(t), env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	e, err := env.Create(suite.Host(t), env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -278,9 +281,9 @@ func TestEnvSnapshotRefusesARunningMachine(t *testing.T) {
 
 func TestEnvKeeps(t *testing.T) {
 	ctx := t.Context()
-	n := name(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(host(t), env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	e, err := env.Create(suite.Host(t), env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -309,7 +312,7 @@ func TestEnvKeeps(t *testing.T) {
 		t.Fatalf("Load after Save = %s, %v, want incusos's %s", docs, err, doc)
 	}
 
-	if projectConfig(t, n)["user.virga.kept.incusos"] != doc {
+	if suite.ProjectConfig(t, n)["user.virga.kept.incusos"] != doc {
 		t.Fatalf("the project's user.virga.kept.incusos isn't %s", doc)
 	}
 
@@ -323,7 +326,7 @@ func TestEnvKeeps(t *testing.T) {
 		t.Fatalf("Load after saving no document = %s, %v, want nothing kept", docs, err)
 	}
 
-	_, found := projectConfig(t, n)["user.virga.kept.incusos"]
+	_, found := suite.ProjectConfig(t, n)["user.virga.kept.incusos"]
 	if found {
 		t.Fatalf("the project still has user.virga.kept.incusos after saving no document")
 	}
@@ -331,19 +334,19 @@ func TestEnvKeeps(t *testing.T) {
 
 func TestEnvLayers(t *testing.T) {
 	ctx := t.Context()
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 
 	top := topology.Reference()
 	top.Name = n
 	top.Nodes = top.Nodes[:2]
 
-	e, err := env.Create(h, env.Spec{Topology: top, Release: "test", Settings: settings(t)})
+	e, err := env.Create(h, env.Spec{Topology: top, Release: "test", Settings: suite.Settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	r := raw(t).UseProject(env.ProjectName(n))
+	r := suite.Raw(t).UseProject(env.ProjectName(n))
 	pool := e.Settings.Pool
 
 	const snap = "a-0123456789ab"
@@ -451,7 +454,7 @@ func TestEnvLayers(t *testing.T) {
 		t.Fatalf("SetLayer of the zero ref: %v", err)
 	}
 
-	_, set := projectConfig(t, n)["user.virga.layer"]
+	_, set := suite.ProjectConfig(t, n)["user.virga.layer"]
 	if set {
 		t.Fatalf("the project has user.virga.layer after SetLayer of the zero ref")
 	}

@@ -16,23 +16,27 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/suite"
 )
 
-// TestCIClean runs test/ci clean, which deletes every environment on the virga remote, the kept one too, so it deletes that one itself and skips where the remote holds any other it didn't make.
+// TestCIClean runs test/ci clean, which deletes every environment on the virga remote, the kept ones too, so it deletes those itself and skips where the remote holds any other it didn't make.
 func TestCIClean(t *testing.T) {
-	h := host(t)
-	r := raw(t)
+	suite.Alone(t)
 
-	skipOverOthers(t, h, keptName)
+	h := suite.Host(t)
+	r := suite.Raw(t)
 
-	err := claimKept()
-	if err != nil {
-		t.Fatal(err)
-	}
+	kept := skipOverOthers(t, h, func(name string) bool {
+		_, ok := suite.KeptPlace(name)
 
-	_, err = env.Delete(h, keptName)
-	if err != nil {
-		t.Fatalf("Delete %s: %v", keptName, err)
+		return ok
+	})
+
+	for _, name := range kept {
+		_, err := env.Delete(h, name)
+		if err != nil {
+			t.Fatalf("Delete %s: %v", name, err)
+		}
 	}
 
 	tmp := t.TempDir()
@@ -40,7 +44,7 @@ func TestCIClean(t *testing.T) {
 
 	// Built here, so no compile sits between the second look at the remote and clean.
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", ci, "./test/ci")
-	build.Dir = checkout(t)
+	build.Dir = suite.Checkout(t)
 
 	output, err := build.CombinedOutput()
 	if err != nil {
@@ -64,15 +68,15 @@ func TestCIClean(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n := name(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t), Command: "test"})
+	e, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t), Command: "test"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
 	// A holder on another host, whose lock only an unlock removes.
-	setHolder(t, n, `{"host":"elsewhere","pid":1}`)
+	suite.SetHolder(t, n, `{"host":"elsewhere","pid":1}`)
 
 	other := n + "-other"
 
@@ -84,7 +88,7 @@ func TestCIClean(t *testing.T) {
 	t.Cleanup(func() { _ = r.DeleteProject(other) })
 
 	// Again, since clean deletes whatever the remote holds by now.
-	skipOverOthers(t, h, n)
+	skipOverOthers(t, h, func(name string) bool { return name == n })
 
 	clean := func(allowed string) (string, error) {
 		cmd := exec.CommandContext(t.Context(), ci, "clean")
@@ -112,7 +116,7 @@ func TestCIClean(t *testing.T) {
 		t.Fatalf("test/ci clean = %q, %v, want a line for %s and one for %s", out, err, n, image)
 	}
 
-	requireGone(t, n, e.Settings.Pool)
+	suite.RequireGone(t, n, e.Settings.Pool)
 
 	_, _, err = r.GetProject(other)
 	if err != nil {
@@ -137,8 +141,8 @@ func TestCIClean(t *testing.T) {
 	}
 }
 
-// skipOverOthers skips the test when the virga remote holds an environment other than mine.
-func skipOverOthers(t *testing.T, h *substrate.Host, mine string) {
+// skipOverOthers skips the test when the virga remote holds an environment that isn't mine, and returns the names of those that are.
+func skipOverOthers(t *testing.T, h *substrate.Host, mine func(name string) bool) []string {
 	t.Helper()
 
 	list, err := env.List(h)
@@ -146,10 +150,12 @@ func skipOverOthers(t *testing.T, h *substrate.Host, mine string) {
 		t.Fatalf("List: %v", err)
 	}
 
-	var others []string
+	var own, others []string
 
 	for _, e := range list {
-		if e.Name != mine {
+		if mine(e.Name) {
+			own = append(own, e.Name)
+		} else {
 			others = append(others, e.Name)
 		}
 	}
@@ -157,4 +163,6 @@ func skipOverOthers(t *testing.T, h *substrate.Host, mine string) {
 	if len(others) != 0 {
 		t.Skipf("the virga remote holds environments this test didn't make (%s), and test/ci clean would delete them", strings.Join(others, ", "))
 	}
+
+	return own
 }

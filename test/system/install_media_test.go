@@ -18,6 +18,7 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
 
@@ -70,13 +71,13 @@ type mediaTest struct {
 }
 
 func TestInstallFromMedia(t *testing.T) {
-	m := &mediaTest{name: name(t), settings: settings(t), dir: besideStore(t)}
+	m := &mediaTest{name: suite.Name(t), settings: suite.Settings(t), dir: besideStore(t)}
 
-	runSteps(t, []step{
-		{"machine", m.machine},
-		{"media", m.media},
-		{"install", m.install},
-		{"ready", m.ready},
+	suite.RunSteps(t, []suite.Step{
+		{Name: "machine", Run: m.machine},
+		{Name: "media", Run: m.media},
+		{Name: "install", Run: m.install},
+		{Name: "ready", Run: m.ready},
 	})
 }
 
@@ -108,7 +109,7 @@ func besideStore(t *testing.T) string {
 
 // machine creates node-1, stopped and empty, on a bridge of its own.
 func (m *mediaTest) machine(t *testing.T) {
-	h := host(t)
+	h := suite.Host(t)
 
 	var err error
 
@@ -123,7 +124,7 @@ func (m *mediaTest) machine(t *testing.T) {
 	}
 
 	err = h.ClaimSubnet(func(subnet netip.Prefix) error {
-		m.bridge = bridgeIn("vg-"+strings.TrimPrefix(m.name, "sys-"), subnet)
+		m.bridge = suite.BridgeIn("vg-"+strings.TrimPrefix(m.name, "sys-"), subnet)
 
 		return m.project.CreateBridge(m.bridge)
 	})
@@ -156,7 +157,7 @@ func (m *mediaTest) media(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	m.release = testRelease(t)
+	m.release = suite.Release(t)
 
 	m.cert, m.key = fake.ClientCertificate(t)
 
@@ -165,7 +166,7 @@ func (m *mediaTest) media(t *testing.T) {
 		Node:              "node-1",
 		Release:           m.release,
 		Output:            filepath.Join(m.dir, "node-1.img"),
-		Store:             store(),
+		Store:             suite.Store(),
 		ClientCertificate: m.cert,
 	})
 	if err != nil {

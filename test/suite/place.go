@@ -1,4 +1,4 @@
-// Package suite has what the system tests' processes share on one host.
+// Package suite has what the system tests share: their places on the host and the helpers of more than one area.
 package suite
 
 import (

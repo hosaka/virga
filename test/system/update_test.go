@@ -31,6 +31,7 @@ import (
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
+	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
 
@@ -78,27 +79,27 @@ func leaderFirst(c *model.Cluster) []plan.Before {
 }
 
 func TestUpdateFromThePreviousStable(t *testing.T) {
-	older, newer := takenPair(t)
+	older, newer := suite.Pair(t)
 
-	n := name(t)
+	n := suite.Name(t)
 	top := topology.Reference()
 	top.Name = n
 
 	u := &updateTest{name: n, log: &hooked.Log{}, older: older, newer: newer}
 	u.setup = updateSetup(top, u.log)
 
-	runSteps(t, []step{
-		{"staged", u.staged},
-		{"probe", func(t *testing.T) { u.probe = startProbe(t, u.name, "node-2") }},
-		{"refused", u.refused},
-		{"dryrun", u.dryRun},
-		{"detach", u.detach},
-		{"pieces", u.pieces},
-		{"hooks", u.hooks},
-		{"updated", u.updated},
-		{"reinstall", u.reinstall},
-		{"reboot", u.reboot},
-		{"delete", u.delete},
+	suite.RunSteps(t, []suite.Step{
+		{Name: "staged", Run: u.staged},
+		{Name: "probe", Run: func(t *testing.T) { u.probe = suite.StartProbe(t, u.name, "node-2") }},
+		{Name: "refused", Run: u.refused},
+		{Name: "dryrun", Run: u.dryRun},
+		{Name: "detach", Run: u.detach},
+		{Name: "pieces", Run: u.pieces},
+		{Name: "hooks", Run: u.hooks},
+		{Name: "updated", Run: u.updated},
+		{Name: "reinstall", Run: u.reinstall},
+		{Name: "reboot", Run: u.reboot},
+		{Name: "delete", Run: u.delete},
 	})
 }
 
@@ -116,11 +117,11 @@ func (u *updateTest) staged(t *testing.T) {
 		return nil
 	}))
 
-	runSteps(t, []step{
-		{"pinned", func(t *testing.T) { u.pinned(t, c) }},
-		{"stage", func(t *testing.T) { u.stage(t, c) }},
-		{"record", func(t *testing.T) {
-			recordModel(t, cli.Config{Modules: modules(), Topology: u.setup.Topology}, "three-staged.json")
+	suite.RunSteps(t, []suite.Step{
+		{Name: "pinned", Run: func(t *testing.T) { u.pinned(t, c) }},
+		{Name: "stage", Run: func(t *testing.T) { u.stage(t, c) }},
+		{Name: "record", Run: func(t *testing.T) {
+			suite.RecordModel(t, cli.Config{Modules: suite.Modules(), Topology: u.setup.Topology}, "three-staged.json")
 		}},
 	})
 }
@@ -211,13 +212,13 @@ func (u *updateTest) dryRun(t *testing.T) {
 		}
 	}
 
-	leader := databaseLeader(t, nodeClient(t, open(t, u.name), "node-1"))
+	leader := suite.DatabaseLeader(t, suite.NodeClient(t, suite.Open(t, u.name), "node-1"))
 	if len(u.order) != 3 || u.order[0] != leader {
 		t.Fatalf("the dry run reboots %q, want the three members with the database leader %s first", u.order, leader)
 	}
 
 	note := "note evacuating node-2 stops default/" + u.probe.Instance + " (device data), which a device keeps on node-2, and the restore starts them"
-	if !hasLine(stdout, note) {
+	if !suite.HasLine(stdout, note) {
 		t.Fatalf("the dry run has no line %q", note)
 	}
 }
@@ -247,7 +248,7 @@ func (u *updateTest) pieces(t *testing.T) {
 
 		switch code {
 		case 0:
-			if !hasLine(stdout, "operation "+u.id+": done") {
+			if !suite.HasLine(stdout, "operation "+u.id+": done") {
 				t.Fatalf("operation wait = 0, %q, want operation %s: done", stdout, u.id)
 			}
 
@@ -317,7 +318,7 @@ func (u *updateTest) updated(t *testing.T) {
 
 // reinstall loses node-3 after the update, removes it, installs it again and joins it. The reinstall takes the release the others run, which the environment is recorded at from then on.
 func (u *updateTest) reinstall(t *testing.T) {
-	e := open(t, u.name)
+	e := suite.Open(t, u.name)
 	if e.Release != u.older {
 		t.Fatalf("after the update the environment is recorded at %s, want %s, the release it was installed on", e.Release, u.older)
 	}
@@ -342,7 +343,7 @@ func (u *updateTest) reinstall(t *testing.T) {
 		t.Fatalf("env reinstall node-3 = %d, %q, %q, want 0 and node-3 installed at %s", code, stdout, stderr, u.newer)
 	}
 
-	e = open(t, u.name)
+	e = suite.Open(t, u.name)
 	if e.Release != u.newer {
 		t.Fatalf("after the reinstall the environment is recorded at %s, want %s, the release the others run", e.Release, u.newer)
 	}
@@ -352,7 +353,7 @@ func (u *updateTest) reinstall(t *testing.T) {
 		t.Fatalf("node-3 after its reinstall: %v", err)
 	}
 
-	requireAtRelease(t, st, u.newer)
+	suite.RequireAtRelease(t, st, u.newer)
 
 	code, stdout, stderr = u.virga(t, "cluster", "join", "node-3", "--wipe", "node-3:data", "--env", u.name)
 	if code != 0 {
@@ -372,7 +373,7 @@ func (u *updateTest) eventually(t *testing.T, e *env.Env, check model.Check) {
 	r, err := runtime.Start(runtime.Options{
 		Out:     t.Output(),
 		Target:  runtime.ForEnv(e),
-		Modules: modules(),
+		Modules: suite.Modules(),
 		Machine: func(node string) runtime.Machine { return e.Machine(node) },
 	})
 	if err != nil {
@@ -391,21 +392,21 @@ func (u *updateTest) reboot(t *testing.T) {
 		t.Fatalf("incusos reboot node-2 = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	log, err := runtime.OpenRecords("").Log(doneOperation(stdout))
+	log, err := runtime.OpenRecords("").Log(suite.DoneOperation(stdout))
 	if err != nil {
 		t.Fatalf("the log of the reboot: %v", err)
 	}
 
 	for _, s := range []string{"evacuate node-2", "reboot node-2", "restore node-2"} {
-		outcomeAt(t, log, s, "done")
+		suite.OutcomeAt(t, log, s, "done")
 	}
 
 	note := "note evacuating node-2 stops default/" + u.probe.Instance + " (device data), which a device keeps on node-2, and the restore starts them"
-	if !hasLine(stdout, note) {
+	if !suite.HasLine(stdout, note) {
 		t.Fatalf("the reboot has no line %q", note)
 	}
 
-	inst, _, err := nodeClient(t, open(t, u.name), "node-2").GetInstance(u.probe.Instance)
+	inst, _, err := suite.NodeClient(t, suite.Open(t, u.name), "node-2").GetInstance(u.probe.Instance)
 	if err != nil {
 		t.Fatalf("the probe's container after the reboot: %v", err)
 	}
@@ -418,14 +419,14 @@ func (u *updateTest) reboot(t *testing.T) {
 }
 
 func (u *updateTest) delete(t *testing.T) {
-	pool := open(t, u.name).Settings.Pool
+	pool := suite.Open(t, u.name).Settings.Pool
 
 	code, stdout, stderr := u.virga(t, "env", "delete", u.name)
 	if code != 0 {
 		t.Fatalf("env delete = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	requireGone(t, u.name, pool)
+	suite.RequireGone(t, u.name, pool)
 }
 
 // records are the ids of the operations virga operation list lists.
@@ -482,7 +483,7 @@ func (u *updateTest) status(t *testing.T) *model.Cluster {
 func (u *updateTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
-	return runVirga(t.Context(), t, cli.Config{Modules: u.setup.Modules, Topology: u.setup.Topology, Layers: u.setup.Layers}, args...)
+	return suite.RunVirga(t.Context(), t, cli.Config{Modules: u.setup.Modules, Topology: u.setup.Topology, Layers: u.setup.Layers}, args...)
 }
 
 // everyMember holds when the cluster has three members and want holds of each, with its node as incusos read it.
@@ -516,7 +517,7 @@ func watchMembers(t *testing.T, e *env.Env) (stop func() ([]string, *model.Clust
 
 	r, err := runtime.Start(runtime.Options{
 		Target:  runtime.ForEnv(e),
-		Modules: modules(),
+		Modules: suite.Modules(),
 		Machine: func(node string) runtime.Machine { return e.Machine(node) },
 	})
 	if err != nil {

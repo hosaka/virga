@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
 
@@ -23,32 +24,32 @@ const restoreBound = time.Minute
 
 // restoreTest is the kept environment, which TestLayerRestore's steps share, each working on what the ones before it left.
 type restoreTest struct {
-	onEnv
+	suite.OnEnv
 }
 
 // TestLayerRestore restores clustered by its key: over another topology, from the harness and with a node lost.
 func TestLayerRestore(t *testing.T) {
-	copySource(t)
-	keptAt(t, cluster.Clustered)
+	suite.CopySource(t)
+	suite.KeptAt(t, cluster.Clustered)
 
-	c := &restoreTest{onEnv: kept()}
-	c.requireCode(t, 0, "env", "start")
+	c := &restoreTest{OnEnv: suite.Kept()}
+	c.RequireCode(t, 0, "env", "start")
 
-	runSteps(t, []step{
-		{"restore", c.restore},
-		{"harness", c.fromHarness},
-		{"lost", c.lost},
+	suite.RunSteps(t, []suite.Step{
+		{Name: "restore", Run: c.restore},
+		{Name: "harness", Run: c.fromHarness},
+		{Name: "lost", Run: c.lost},
 	})
 }
 
 func (c *restoreTest) restore(t *testing.T) {
 	// The environment keeps other sections than the ones clustered's key was judged by.
-	other := *c.setup.Topology
+	other := *c.Setup.Topology
 	other.Modules = map[string]any{"cluster": map[string]any{"pools": []any{}}}
-	setProjectKeys(t, c.name, map[string]string{"user.virga.topology": topologyYAML(t, &other)})
+	setProjectKeys(t, c.Name, map[string]string{"user.virga.topology": topologyYAML(t, &other)})
 
 	begun := time.Now()
-	code, stdout, stderr := c.virga(t, "env", "snapshot", "restore", "clustered")
+	code, stdout, stderr := c.Virga(t, "env", "snapshot", "restore", "clustered")
 	took := time.Since(begun)
 
 	t.Logf("SETTLED: restoring clustered took %s", took)
@@ -57,24 +58,24 @@ func (c *restoreTest) restore(t *testing.T) {
 		t.Fatalf("env snapshot restore clustered = %d, %q, %q in %s, want 0 and clustered restored within %s", code, stdout, stderr, took, restoreBound)
 	}
 
-	c.requireMachines(t, api.Stopped)
+	c.RequireMachines(t, api.Stopped)
 
-	if projectConfig(t, c.name)["user.virga.topology"] != topologyYAML(t, c.setup.Topology) {
+	if suite.ProjectConfig(t, c.Name)["user.virga.topology"] != topologyYAML(t, c.Setup.Topology) {
 		t.Fatalf("after the restore by key the environment keeps another topology than the setup's")
 	}
 }
 
 func (c *restoreTest) fromHarness(t *testing.T) {
-	t.Setenv("VIRGA_ENV", c.name)
+	t.Setenv("VIRGA_ENV", c.Name)
 	t.Setenv("VIRGA_RELEASE", "")
 	t.Setenv("VIRGA_REUSE_STALE", "")
 
-	before := runDirs(t)
-	h := harness.Start(t, c.setup, cluster.Clustered, nil)
+	before := suite.RunDirs(t)
+	h := harness.Start(t, c.Setup, cluster.Clustered, nil)
 
-	log := newLog(t, before)
+	log := suite.NewLog(t, before)
 	if !strings.Contains(log, "layer clustered: restored") || strings.Contains(log, ": building") {
-		t.Fatalf("the log of harness.Start has no line that clustered is restored, or one that a layer is building. keptAt and harness.Start may have given it different keys")
+		t.Fatalf("the log of harness.Start has no line that clustered is restored, or one that a layer is building. suite.KeptAt and harness.Start may have given it different keys")
 	}
 
 	h.Check(t, cluster.Healthy)
@@ -82,15 +83,15 @@ func (c *restoreTest) fromHarness(t *testing.T) {
 }
 
 func (c *restoreTest) lost(t *testing.T) {
-	err := fault.Kill(t.Context(), open(t, c.name), "node-1")
+	err := fault.Kill(t.Context(), suite.Open(t, c.Name), "node-1")
 	if err != nil {
 		t.Fatalf("fault.Kill of node-1: %v", err)
 	}
 
-	c.requireLost(t, "node-1")
-	c.requireCode(t, 0, "env", "snapshot", "restore", "clustered")
+	c.RequireLost(t, "node-1")
+	c.RequireCode(t, 0, "env", "snapshot", "restore", "clustered")
 
-	value, ok := projectConfig(t, c.name)["user.virga.lost"]
+	value, ok := suite.ProjectConfig(t, c.Name)["user.virga.lost"]
 	if ok {
 		t.Fatalf("after the restore user.virga.lost is %q, want it gone", value)
 	}
@@ -100,7 +101,7 @@ func (c *restoreTest) lost(t *testing.T) {
 func setProjectKeys(t *testing.T, name string, keys map[string]string) {
 	t.Helper()
 
-	r := raw(t)
+	r := suite.Raw(t)
 
 	p, etag, err := r.GetProject(env.ProjectName(name))
 	if err != nil {

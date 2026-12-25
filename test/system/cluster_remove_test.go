@@ -27,6 +27,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/test/suite"
 )
 
 // personDeadline is how long the person by hand waits for the test to wait on them.
@@ -34,7 +35,7 @@ const personDeadline = 10 * time.Minute
 
 // removeTest is the kept environment, and what TestClusterRemoveAndRejoin's steps share, each working on what the ones before it left.
 type removeTest struct {
-	onEnv
+	suite.OnEnv
 
 	c     *harness.Cluster
 	probe *probe.Probe // on node-2, which survives
@@ -43,22 +44,22 @@ type removeTest struct {
 
 // TestClusterRemoveAndRejoin loses node-1, removes it, rebuilds it and joins it again, then keeps the cluster as a named layer.
 func TestClusterRemoveAndRejoin(t *testing.T) {
-	copySource(t)
-	keptAt(t, cluster.Clustered)
+	suite.CopySource(t)
+	suite.KeptAt(t, cluster.Clustered)
 
-	l := &removeTest{onEnv: kept()}
-	l.c = harness.Start(t, l.setup, cluster.Clustered, nil)
+	l := &removeTest{OnEnv: suite.Kept()}
+	l.c = harness.Start(t, l.Setup, cluster.Clustered, nil)
 
-	runSteps(t, []step{
-		{"probe", l.startProbes},
-		{"kill", l.kill},
-		{"answers", l.answers},
-		{"fails", l.fails},
-		{"remove", l.remove},
-		{"reinstall", l.reinstall},
-		{"rejoin", l.rejoin},
-		{"marker", l.marker},
-		{"named", l.named},
+	suite.RunSteps(t, []suite.Step{
+		{Name: "probe", Run: l.startProbes},
+		{Name: "kill", Run: l.kill},
+		{Name: "answers", Run: l.answers},
+		{Name: "fails", Run: l.fails},
+		{Name: "remove", Run: l.remove},
+		{Name: "reinstall", Run: l.reinstall},
+		{Name: "rejoin", Run: l.rejoin},
+		{Name: "marker", Run: l.marker},
+		{Name: "named", Run: l.named},
 	})
 }
 
@@ -78,14 +79,14 @@ func (l *removeTest) kill(t *testing.T) {
 
 	t.Logf("SETTLED: node-1 was Offline %s after its kill", time.Since(killed).Round(time.Second))
 
-	l.requireLost(t, "node-1")
+	l.RequireLost(t, "node-1")
 }
 
 func (l *removeTest) answers(t *testing.T) {
 	l.c.Start(t, "node-1")
 	l.c.Eventually(t, cluster.MemberIs("node-1", cluster.Online))
 
-	err := l.c.Refused(t, removeNode1)
+	err := l.c.Refused(t, suite.RemoveNode1)
 	if !strings.Contains(err.Error(), "Online") {
 		t.Fatalf("the removal of node-1 that answers is refused with %v, want a refusal that says it is Online", err)
 	}
@@ -97,16 +98,16 @@ func (l *removeTest) answers(t *testing.T) {
 }
 
 func (l *removeTest) fails(t *testing.T) {
-	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.c.Check(tb, cluster.MemberIs("node-1", cluster.Offline)) }), "node-1")
+	l.requireDiagnosed(t, suite.Recording(t, func(tb testing.TB) { l.c.Check(tb, cluster.MemberIs("node-1", cluster.Offline)) }), "node-1")
 }
 
 // requireDiagnosed checks that the call r recorded failed naming what and the run's log, after a diagnosis and the command that opens a shell.
-func (l *removeTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
+func (l *removeTest) requireDiagnosed(t *testing.T, r *suite.Recorder, what string) {
 	t.Helper()
 
-	_, log, named := strings.Cut(r.failed, "\nlog: ")
-	if !named || !strings.Contains(r.failed, what) {
-		t.Fatalf("the call failed with %q, want it to name %s and the run's log", r.failed, what)
+	_, log, named := strings.Cut(r.Failure, "\nlog: ")
+	if !named || !strings.Contains(r.Failure, what) {
+		t.Fatalf("the call failed with %q, want it to name %s and the run's log", r.Failure, what)
 	}
 
 	_, err := os.Stat(log)
@@ -114,21 +115,21 @@ func (l *removeTest) requireDiagnosed(t *testing.T, r *recorder, what string) {
 		t.Fatalf("the run's log the failure names: %v", err)
 	}
 
-	out := r.out.String()
+	out := r.Out.String()
 	diagnosed := slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis of ") })
 
-	if !diagnosed || !hasLine(out, "virga env shell "+l.name+" opens a shell on its cluster") {
+	if !diagnosed || !suite.HasLine(out, "virga env shell "+l.Name+" opens a shell on its cluster") {
 		t.Fatalf("the failed call printed %q, want a diagnosis and the command that opens a shell", out)
 	}
 }
 
 func (l *removeTest) remove(t *testing.T) {
-	lose(t, l.c)
-	recordModel(t, l.config(), "lost.json")
+	suite.Lose(t, l.c)
+	suite.RecordModel(t, l.Config(), "lost.json")
 
 	t.Logf("SETTLED: the trust store, read through node-2, has a certificate named node-1 before its removal: %t", l.trusted(t, "node-1"))
 
-	out := printed(t, func(tb testing.TB) { l.c.Do(tb, removeNode1) })
+	out := suite.Printed(t, func(tb testing.TB) { l.c.Do(tb, suite.RemoveNode1) })
 
 	lines := strings.Split(out, "\n")
 	first := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "step ") })
@@ -145,7 +146,7 @@ func (l *removeTest) remove(t *testing.T) {
 	}
 
 	l.c.Eventually(t, cluster.Healthy)
-	recordModel(t, l.config(), "removed.json")
+	suite.RecordModel(t, l.Config(), "removed.json")
 }
 
 func (l *removeTest) reinstall(t *testing.T) {
@@ -158,7 +159,7 @@ func (l *removeTest) reinstall(t *testing.T) {
 		t.Fatalf("node-1 after its reinstall: %v", err)
 	}
 
-	l.requireLost(t)
+	l.RequireLost(t)
 	l.c.Check(t, notMember("node-1"))
 
 	t.Logf("SETTLED: the reinstall of node-1 took %s", took.Round(time.Second))
@@ -187,17 +188,17 @@ func (l *removeTest) marker(t *testing.T) {
 	// On plain ZFS node-1's own data went with the wipe.
 	l.own.Check(t, probe.Gone)
 
-	l.requireDiagnosed(t, recording(t, func(tb testing.TB) { l.own.Check(tb, probe.MarkerIntact) }), l.own.Instance)
+	l.requireDiagnosed(t, suite.Recording(t, func(tb testing.TB) { l.own.Check(tb, probe.MarkerIntact) }), l.own.Instance)
 }
 
 // named takes the rejoined cluster as a named layer and starts from it, keyed by this binary's code both times.
 func (l *removeTest) named(t *testing.T) {
 	l.c.Snapshot(t, "rejoined")
 
-	before := runDirs(t)
-	c := harness.Start(t, l.setup, layer.Named("rejoined", cluster.Clustered), nil)
+	before := suite.RunDirs(t)
+	c := harness.Start(t, l.Setup, layer.Named("rejoined", cluster.Clustered), nil)
 
-	log := newLog(t, before)
+	log := suite.NewLog(t, before)
 	if !strings.Contains(log, "layer rejoined: restored") || strings.Contains(log, ": building") {
 		t.Fatal("the log of harness.Start has no line that rejoined is restored, or one that a layer is building")
 	}
@@ -207,49 +208,49 @@ func (l *removeTest) named(t *testing.T) {
 
 // TestClusterRemoveByCommand removes node-1 with the removal bound to the test script.
 func TestClusterRemoveByCommand(t *testing.T) {
-	keptAt(t, cluster.Clustered)
+	suite.KeptAt(t, cluster.Clustered)
 
-	l := kept()
-	before := runDirs(t)
-	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
+	l := suite.Kept()
+	before := suite.RunDirs(t)
+	c := harness.Start(t, l.Setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.Command("testdata/remove.sh")})
 
-	if !strings.Contains(newLog(t, before), "layer clustered: restored") {
-		t.Fatal("the log of harness.Start has no line that clustered is restored. keptAt and harness.Start may have given it different keys")
+	if !strings.Contains(suite.NewLog(t, before), "layer clustered: restored") {
+		t.Fatal("the log of harness.Start has no line that clustered is restored. suite.KeptAt and harness.Start may have given it different keys")
 	}
 
-	lose(t, c)
-	out := printed(t, func(tb testing.TB) { c.Do(tb, removeNode1) })
+	suite.Lose(t, c)
+	out := suite.Printed(t, func(tb testing.TB) { c.Do(tb, suite.RemoveNode1) })
 
 	for _, want := range []string{
-		"command testdata/remove.sh: removing node-1 from " + l.name + " for cluster.remove on a virtual cluster",
+		"command testdata/remove.sh: removing node-1 from " + l.Name + " for cluster.remove on a virtual cluster",
 		"post node-1 isn't a member: ok",
 	} {
-		if !hasLine(out, want) {
+		if !suite.HasLine(out, want) {
 			t.Fatalf("the removal by the script printed %q, want the line %q", out, want)
 		}
 	}
 
 	c.Eventually(t, cluster.Healthy)
-	l.requireLost(t, "node-1")
+	l.RequireLost(t, "node-1")
 }
 
 // TestClusterRemoveByHand removes node-1 with the removal bound to a person, whom a goroutine plays.
 func TestClusterRemoveByHand(t *testing.T) {
-	keptAt(t, cluster.Clustered)
+	suite.KeptAt(t, cluster.Clustered)
 
-	l := &removeTest{onEnv: kept()}
-	c := harness.Start(t, l.setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.ByHand})
+	l := &removeTest{OnEnv: suite.Kept()}
+	c := harness.Start(t, l.Setup, cluster.Clustered, harness.Bindings{cluster.Remove: harness.ByHand})
 
-	code, stdout, stderr := l.virga(t, "env", "continue", l.name)
+	code, stdout, stderr := l.Virga(t, "env", "continue", l.Name)
 	if code != 2 || !strings.Contains(stderr, "no test waits") {
 		t.Fatalf("env continue with no test waiting = %d, %q, %q, want 2 and no test waits", code, stdout, stderr)
 	}
 
-	code, stdout, stderr = l.virga(t, "env", "shell", l.name, "--", "sh", "-c", `echo "$INCUS_CONF"; incus remote get-default; exit 3`)
+	code, stdout, stderr = l.Virga(t, "env", "shell", l.Name, "--", "sh", "-c", `echo "$INCUS_CONF"; incus remote get-default; exit 3`)
 
 	lines := strings.Split(stdout, "\n")
-	if code != 3 || len(lines) < 2 || lines[0] == "" || lines[1] != l.name {
-		t.Fatalf("env shell -- sh = %d, %q, %q, want 3, INCUS_CONF and remote %s", code, stdout, stderr, l.name)
+	if code != 3 || len(lines) < 2 || lines[0] == "" || lines[1] != l.Name {
+		t.Fatalf("env shell -- sh = %d, %q, %q, want 3, INCUS_CONF and remote %s", code, stdout, stderr, l.Name)
 	}
 
 	_, err := os.Stat(lines[0])
@@ -257,27 +258,27 @@ func TestClusterRemoveByHand(t *testing.T) {
 		t.Fatalf("the shell's INCUS_CONF %s after it exited 3: %v, want it gone", lines[0], err)
 	}
 
-	lose(t, c)
+	suite.Lose(t, c)
 
-	server := raw(t)
+	server := suite.Raw(t)
 	ended := make(chan struct{})
 	person := make(chan error, 1)
 
 	go func() { person <- l.person(t, server, ended) }()
 
-	r := recording(t, func(tb testing.TB) { c.Do(tb, removeNode1) })
+	r := suite.Recording(t, func(tb testing.TB) { c.Do(tb, suite.RemoveNode1) })
 	close(ended)
 
 	err = <-person
 	if err != nil {
-		t.Fatalf("the person: %v. The removal: %s", err, cmp.Or(r.failed, "done"))
+		t.Fatalf("the person: %v. The removal: %s", err, cmp.Or(r.Failure, "done"))
 	}
 
-	if r.failed != "" {
-		t.Fatal(r.failed)
+	if r.Failure != "" {
+		t.Fatal(r.Failure)
 	}
 
-	out := r.out.String()
+	out := r.Out.String()
 
 	for _, want := range []string{"check first: node-1 is lost", "1. remove node-1", "then Virga checks:", "by hand: done"} {
 		if !strings.Contains(out, want) {
@@ -285,13 +286,13 @@ func TestClusterRemoveByHand(t *testing.T) {
 		}
 	}
 
-	value, ok := projectConfig(t, l.name)["user.virga.continue"]
+	value, ok := suite.ProjectConfig(t, l.Name)["user.virga.continue"]
 	if ok {
 		t.Fatalf("after the removal by hand user.virga.continue is %q, want it gone", value)
 	}
 
 	c.Eventually(t, cluster.Healthy)
-	l.requireLost(t, "node-1")
+	l.RequireLost(t, "node-1")
 }
 
 // person waits until the test waits on them, removes node-1 with incus in virga env shell and runs virga env continue, after a removal that failed too. It gives up once ended is closed or after personDeadline.
@@ -308,13 +309,13 @@ func (l *removeTest) person(t *testing.T, server incus.InstanceServer, ended <-c
 		return err
 	}
 
-	code, stdout, stderr := l.virga(t, "env", "shell", l.name, "--", "incus", "cluster", "remove", "--force", "--yes", l.name+":node-1")
+	code, stdout, stderr := l.Virga(t, "env", "shell", l.Name, "--", "incus", "cluster", "remove", "--force", "--yes", l.Name+":node-1")
 	if code != 0 {
 		err = fmt.Errorf("env shell -- incus cluster remove = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
 	// So the removal fails on its postconditions rather than waiting.
-	code, stdout, stderr = l.virga(t, "env", "continue", l.name)
+	code, stdout, stderr = l.Virga(t, "env", "continue", l.Name)
 	if code != 0 {
 		err = errors.Join(err, fmt.Errorf("env continue = %d, %q, %q, want 0", code, stdout, stderr))
 	}
@@ -330,7 +331,7 @@ func (l *removeTest) awaitPause(server incus.InstanceServer, ended <-chan struct
 	defer tick.Stop()
 
 	for {
-		p, _, err := server.GetProject(env.ProjectName(l.name))
+		p, _, err := server.GetProject(env.ProjectName(l.Name))
 		if err != nil {
 			return err
 		}
@@ -351,41 +352,41 @@ func (l *removeTest) awaitPause(server incus.InstanceServer, ended <-chan struct
 
 // TestClusterStartLeavesALostNodeDown stops and starts a cluster that lost node-1 and removed it.
 func TestClusterStartLeavesALostNodeDown(t *testing.T) {
-	keptAt(t, cluster.Clustered)
+	suite.KeptAt(t, cluster.Clustered)
 
-	l := kept()
+	l := suite.Kept()
 
 	// A subtest, so the environment's lock is released before env stop.
 	lost := t.Run("lost", func(t *testing.T) {
-		c := harness.Start(t, l.setup, cluster.Clustered, nil)
+		c := harness.Start(t, l.Setup, cluster.Clustered, nil)
 
-		lose(t, c)
-		c.Do(t, removeNode1)
+		suite.Lose(t, c)
+		c.Do(t, suite.RemoveNode1)
 		c.Eventually(t, cluster.Healthy)
-		l.requireLost(t, "node-1")
+		l.RequireLost(t, "node-1")
 	})
 	if !lost {
 		t.FailNow()
 	}
 
-	requireUnlocked(t, l.name)
+	suite.RequireUnlocked(t, l.Name)
 
-	code, stdout, stderr := l.virga(t, "env", "stop", l.name)
+	code, stdout, stderr := l.Virga(t, "env", "stop", l.Name)
 	if code != 0 {
 		t.Fatalf("env stop = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	code, stdout, stderr = l.virga(t, "env", "start", l.name)
+	code, stdout, stderr = l.Virga(t, "env", "start", l.Name)
 	if code != 0 || !strings.Contains(stdout, "left down, lost: node-1") {
 		t.Fatalf("env start = %d, %q, %q, want 0 and node-1 left down", code, stdout, stderr)
 	}
 
-	machine, _, err := raw(t).UseProject(env.ProjectName(l.name)).GetInstance("node-1")
+	machine, _, err := suite.Raw(t).UseProject(env.ProjectName(l.Name)).GetInstance("node-1")
 	if err != nil || machine.StatusCode == api.Running {
 		t.Fatalf("node-1's machine after env start: %v, %v, want it not running", machine, err)
 	}
 
-	m, err := module.Observe(t.Context(), runtime.ForEnv(open(t, l.name)), l.setup.Modules)
+	m, err := module.Observe(t.Context(), runtime.ForEnv(suite.Open(t, l.Name)), l.Setup.Modules)
 	if err != nil {
 		t.Fatalf("observing the cluster: %v", err)
 	}
@@ -400,7 +401,7 @@ func TestClusterStartLeavesALostNodeDown(t *testing.T) {
 func (l *removeTest) trusted(t *testing.T, name string) bool {
 	t.Helper()
 
-	certificates, err := nodeClient(t, l.c.Env(), "node-2").GetCertificates()
+	certificates, err := suite.NodeClient(t, l.c.Env(), "node-2").GetCertificates()
 	if err != nil {
 		t.Fatalf("the trust store through node-2: %v", err)
 	}

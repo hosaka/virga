@@ -1,6 +1,4 @@
-//go:build system
-
-package system
+package suite
 
 import (
 	"bytes"
@@ -22,8 +20,8 @@ import (
 	"hosaka.cc/virga/runtime"
 )
 
-// nodeClient is a plain Incus client of node's own API with the environment's certificate.
-func nodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
+// NodeClient is a plain Incus client of node's own API with the environment's certificate.
+func NodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
 	t.Helper()
 
 	srv, err := incus.ConnectIncus("https://"+runtime.ForEnv(e).Addresses[node], &incus.ConnectionArgs{
@@ -38,8 +36,8 @@ func nodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
 	return srv
 }
 
-// databaseLeader is the member with the role database-leader, as the plain client srv reads it.
-func databaseLeader(t *testing.T, srv incus.InstanceServer) string {
+// DatabaseLeader is the member with the role database-leader, as the plain client srv reads it.
+func DatabaseLeader(t *testing.T, srv incus.InstanceServer) string {
 	t.Helper()
 
 	members, err := srv.GetClusterMembers()
@@ -58,16 +56,16 @@ func databaseLeader(t *testing.T, srv incus.InstanceServer) string {
 	return ""
 }
 
-// startProbe starts a probe on node of environment name, checks its marker and says how long its image took to upload.
-func startProbe(t *testing.T, name, node string) *probe.Probe {
+// StartProbe starts a probe on node of environment name, checks its marker and says how long its image took to upload.
+func StartProbe(t *testing.T, name, node string) *probe.Probe {
 	t.Helper()
 
 	var upload uploadTimer
 
-	target := runtime.ForEnv(open(t, name))
+	target := runtime.ForEnv(Open(t, name))
 	target.Wrap = upload.wrap
 
-	m, err := module.Observe(t.Context(), target, modules())
+	m, err := module.Observe(t.Context(), target, Modules())
 	if err != nil {
 		t.Fatalf("observing the cluster: %v", err)
 	}
@@ -112,46 +110,46 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-// removeNode1 is the removal of node-1, which every test of this file asks for.
-var removeNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
+// RemoveNode1 is the removal of node-1.
+var RemoveNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
 
-// lose kills node-1 and waits until the cluster has it Offline.
-func lose(t *testing.T, c *harness.Cluster) {
+// Lose kills node-1 and waits until the cluster has it Offline.
+func Lose(t *testing.T, c *harness.Cluster) {
 	t.Helper()
 
 	c.Kill(t, "node-1")
 	c.Eventually(t, cluster.MemberIs("node-1", cluster.Offline))
 }
 
-// recorder is a testing.TB that keeps its lines and its failure, for a call that has to fail.
-type recorder struct {
+// Recorder is a testing.TB that keeps its lines and its failure, for a call that has to fail.
+type Recorder struct {
 	testing.TB
 
-	out    bytes.Buffer
-	failed string
+	Out     bytes.Buffer
+	Failure string
 }
 
 // Output is where the call's lines go.
-func (r *recorder) Output() io.Writer {
-	return &r.out
+func (r *Recorder) Output() io.Writer {
+	return &r.Out
 }
 
 // Fatalf keeps the text, then ends the call's goroutine as testing.T's does.
-func (r *recorder) Fatalf(format string, args ...any) {
-	r.failed = fmt.Sprintf(format, args...)
+func (r *Recorder) Fatalf(format string, args ...any) {
+	r.Failure = fmt.Sprintf(format, args...)
 	goruntime.Goexit()
 }
 
 // Fatal keeps the text, then ends the call's goroutine.
-func (r *recorder) Fatal(args ...any) {
+func (r *Recorder) Fatal(args ...any) {
 	r.Fatalf("%s", fmt.Sprint(args...))
 }
 
-// recording runs call with a recorder in a goroutine of its own and is the recorder once call ends. The call's lines go to t's output too.
-func recording(t *testing.T, call func(tb testing.TB)) *recorder {
+// Recording runs call with a Recorder in a goroutine of its own and is the recorder once call ends. The call's lines go to t's output too.
+func Recording(t *testing.T, call func(tb testing.TB)) *Recorder {
 	t.Helper()
 
-	r := &recorder{TB: t}
+	r := &Recorder{TB: t}
 	done := make(chan struct{})
 
 	go func() {
@@ -162,23 +160,23 @@ func recording(t *testing.T, call func(tb testing.TB)) *recorder {
 
 	<-done
 
-	_, _ = t.Output().Write(r.out.Bytes())
+	_, _ = t.Output().Write(r.Out.Bytes())
 
-	if r.failed != "" {
-		t.Logf("the call failed: %s", r.failed)
+	if r.Failure != "" {
+		t.Logf("the call failed: %s", r.Failure)
 	}
 
 	return r
 }
 
-// printed is what call printed, and fails the test when call failed.
-func printed(t *testing.T, call func(tb testing.TB)) string {
+// Printed is what call printed, and fails the test when call failed.
+func Printed(t *testing.T, call func(tb testing.TB)) string {
 	t.Helper()
 
-	r := recording(t, call)
-	if r.failed != "" {
-		t.Fatal(r.failed)
+	r := Recording(t, call)
+	if r.Failure != "" {
+		t.Fatal(r.Failure)
 	}
 
-	return r.out.String()
+	return r.Out.String()
 }

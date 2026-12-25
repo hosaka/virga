@@ -17,18 +17,19 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/test/suite"
 )
 
 func TestEnvLock(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 
 	here, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t), Command: "test"})
+	e, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t), Command: "test"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Lock of a lock this process holds = %+v, %v", takenFrom, err)
 	}
 
-	setHolder(t, n, `{"host":"elsewhere","pid":1}`)
+	suite.SetHolder(t, n, `{"host":"elsewhere","pid":1}`)
 
 	_, err = e.Lock("test")
 	if !errors.Is(err, env.ErrLocked) || !strings.Contains(err.Error(), "elsewhere") || !strings.Contains(err.Error(), "virga env unlock") {
@@ -61,7 +62,7 @@ func TestEnvLock(t *testing.T) {
 	}
 
 	dead := deadPID(t)
-	setHolder(t, n, fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead))
+	suite.SetHolder(t, n, fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead))
 
 	takenFrom, err = e.Lock("test")
 	if err != nil || takenFrom == nil || takenFrom.PID != dead {
@@ -73,7 +74,7 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("the lock after a takeover names %+v", held)
 	}
 
-	setHolder(t, n, "garbage")
+	suite.SetHolder(t, n, "garbage")
 
 	_, err = e.Lock("test")
 	if !errors.Is(err, env.ErrLocked) || !strings.Contains(err.Error(), "virga env unlock") {
@@ -85,7 +86,7 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Delete of an environment someone else holds = %v", err)
 	}
 
-	_, _, err = raw(t).GetProject(env.ProjectName(n))
+	_, _, err = suite.Raw(t).GetProject(env.ProjectName(n))
 	if err != nil {
 		t.Fatalf("the project is gone after a refused Delete: %v", err)
 	}
@@ -95,14 +96,14 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("ForceUnlock = %+v, %v", removed, err)
 	}
 
-	requireUnlocked(t, n)
+	suite.RequireUnlocked(t, n)
 
 	err = e.Unlock()
 	if err != nil {
 		t.Fatalf("Unlock of an unlocked environment: %v", err)
 	}
 
-	requireUnlocked(t, n)
+	suite.RequireUnlocked(t, n)
 
 	removed, err = env.ForceUnlock(h, n)
 	if err != nil || removed != nil {
@@ -119,14 +120,14 @@ func TestEnvLock(t *testing.T) {
 		t.Fatalf("Delete while this process holds the lock: %v", err)
 	}
 
-	requireGone(t, n, e.Settings.Pool)
+	suite.RequireGone(t, n, e.Settings.Pool)
 }
 
 func TestEnvLockRace(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	e, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestEnvLockRace(t *testing.T) {
 
 		for i := range created {
 			wg.Go(func() {
-				created[i], errs[i] = e.Project.CreateProfile(lockProfile, map[string]string{holderKey: strconv.Itoa(i)})
+				created[i], errs[i] = e.Project.CreateProfile(suite.LockProfile, map[string]string{suite.HolderKey: strconv.Itoa(i)})
 			})
 		}
 
@@ -162,7 +163,7 @@ func TestEnvLockRace(t *testing.T) {
 			t.Fatalf("round %d: %d of 8 created the profile, want 1", round, count)
 		}
 
-		err = e.Project.DeleteProfile(lockProfile)
+		err = e.Project.DeleteProfile(suite.LockProfile)
 		if err != nil {
 			t.Fatalf("round %d: DeleteProfile: %v", round, err)
 		}
@@ -170,15 +171,15 @@ func TestEnvLockRace(t *testing.T) {
 }
 
 func TestEnvSchema(t *testing.T) {
-	h := host(t)
-	n := name(t)
+	h := suite.Host(t)
+	n := suite.Name(t)
 
-	e, err := env.Create(h, env.Spec{Topology: oneNodeTopology(n), Release: "test", Settings: settings(t)})
+	e, err := env.Create(h, env.Spec{Topology: suite.OneNodeTopology(n), Release: "test", Settings: suite.Settings(t)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	r := raw(t)
+	r := suite.Raw(t)
 
 	project, etag, err := r.GetProject(env.ProjectName(n))
 	if err != nil {
@@ -221,11 +222,11 @@ func TestEnvSchema(t *testing.T) {
 	dead := deadPID(t)
 
 	err = r.UseProject(env.ProjectName(n)).CreateProfile(api.ProfilesPost{
-		Name:       lockProfile,
-		ProfilePut: api.ProfilePut{Config: map[string]string{holderKey: fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead)}},
+		Name:       suite.LockProfile,
+		ProfilePut: api.ProfilePut{Config: map[string]string{suite.HolderKey: fmt.Sprintf(`{"host":%q,"pid":%d,"command":"gone"}`, here, dead)}},
 	})
 	if err != nil {
-		t.Fatalf("raw CreateProfile %s: %v", lockProfile, err)
+		t.Fatalf("raw CreateProfile %s: %v", suite.LockProfile, err)
 	}
 
 	takenFrom, err := env.Delete(h, n)
@@ -233,23 +234,23 @@ func TestEnvSchema(t *testing.T) {
 		t.Fatalf("Delete over the lock of dead pid %d = %+v, %v", dead, takenFrom, err)
 	}
 
-	requireGone(t, n, e.Settings.Pool)
+	suite.RequireGone(t, n, e.Settings.Pool)
 }
 
 // lockHolder reads the lock's holder behind env's back.
 func lockHolder(t *testing.T, name string) env.Holder {
 	t.Helper()
 
-	profile, _, err := raw(t).UseProject(env.ProjectName(name)).GetProfile(lockProfile)
+	profile, _, err := suite.Raw(t).UseProject(env.ProjectName(name)).GetProfile(suite.LockProfile)
 	if err != nil {
-		t.Fatalf("raw GetProfile %s: %v", lockProfile, err)
+		t.Fatalf("raw GetProfile %s: %v", suite.LockProfile, err)
 	}
 
 	var holder env.Holder
 
-	err = json.Unmarshal([]byte(profile.Config[holderKey]), &holder)
+	err = json.Unmarshal([]byte(profile.Config[suite.HolderKey]), &holder)
 	if err != nil {
-		t.Fatalf("%s is %q: %v", holderKey, profile.Config[holderKey], err)
+		t.Fatalf("%s is %q: %v", suite.HolderKey, profile.Config[suite.HolderKey], err)
 	}
 
 	return holder

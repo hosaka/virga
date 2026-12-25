@@ -25,6 +25,7 @@ import (
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
+	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
 
@@ -43,7 +44,7 @@ type bootstrapTest struct {
 }
 
 func TestClusterBootstrap(t *testing.T) {
-	n := name(t)
+	n := suite.Name(t)
 	top := topology.Reference()
 	top.Name = n
 
@@ -75,8 +76,8 @@ func TestClusterBootstrap(t *testing.T) {
 }
 
 func (b *bootstrapTest) create(t *testing.T) {
-	s := settings(t)
-	version := testRelease(t)
+	s := suite.Settings(t)
+	version := suite.Release(t)
 
 	code, stdout, stderr := b.virga(t, "env", "create", b.name, "--release", version, "--pool", s.Pool, "--secureboot="+strconv.FormatBool(s.SecureBoot))
 	if code != 0 {
@@ -106,17 +107,17 @@ func (b *bootstrapTest) create(t *testing.T) {
 		t.Fatalf("a node's step 8 line comes before another node's step 2 line, the installs didn't run at once")
 	}
 
-	b.env = open(t, b.name)
+	b.env = suite.Open(t, b.name)
 	if b.env.Release != version {
 		t.Fatalf("the environment is at %s, the release under test is %s", b.env.Release, version)
 	}
 }
 
 func (b *bootstrapTest) dryRun(t *testing.T) {
-	before := projectConfig(t, b.name)
+	before := suite.ProjectConfig(t, b.name)
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap", "--dry-run")
-	if code != 0 || !hasLine(stdout, "step form the cluster on node-1: to do") {
+	if code != 0 || !suite.HasLine(stdout, "step form the cluster on node-1: to do") {
 		t.Fatalf("cluster bootstrap --dry-run = %d, %q, %q, want 0 and the form step to do", code, stdout, stderr)
 	}
 
@@ -129,7 +130,7 @@ func (b *bootstrapTest) dryRun(t *testing.T) {
 		t.Fatalf("the dry run left a record")
 	}
 
-	if !maps.Equal(projectConfig(t, b.name), before) {
+	if !maps.Equal(suite.ProjectConfig(t, b.name), before) {
 		t.Fatalf("the dry run changed the environment's keys")
 	}
 
@@ -144,7 +145,7 @@ func (b *bootstrapTest) killedRun(t *testing.T) {
 	b.killed = b.bootstrapKilled(t, "formed")
 
 	code, stdout, stderr := b.virga(t, "operation", "list", "--format", "csv")
-	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == b.killed && r[3] == string(runtime.Unfinished) }) {
+	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == b.killed && r[3] == string(runtime.Unfinished) }) {
 		t.Fatalf("operation list = %d, %q, %q, want %s unfinished", code, stdout, stderr, b.killed)
 	}
 
@@ -169,7 +170,7 @@ func (b *bootstrapTest) killedRun(t *testing.T) {
 		t.Fatalf("cluster bootstrap with %s unfinished = %d, %q, want 2 naming its resume and abandon", b.killed, code, stderr)
 	}
 
-	requireUnlocked(t, b.name)
+	suite.RequireUnlocked(t, b.name)
 	b.record(t, "founded.json")
 }
 
@@ -180,7 +181,7 @@ func (b *bootstrapTest) resume(t *testing.T) {
 	}
 
 	for _, line := range []string{"step form the cluster on node-1: done already", "step join node-2: done", "step join node-3: done", "post every node is an online member: ok"} {
-		if !hasLine(stdout, line) {
+		if !suite.HasLine(stdout, line) {
 			t.Fatalf("operation resume printed no line %q", line)
 		}
 	}
@@ -205,7 +206,7 @@ func (b *bootstrapTest) formed(t *testing.T) {
 	}
 
 	for _, node := range b.nodes() {
-		member, clustered := tableCell(stdout, node, "MEMBER"), tableCell(stdout, node, "CLUSTERED")
+		member, clustered := suite.TableCell(stdout, node, "MEMBER"), suite.TableCell(stdout, node, "CLUSTERED")
 		if member != string(cluster.Online) || clustered != "yes" {
 			t.Fatalf("%s is member %q and clustered %q, want Online and yes", node, member, clustered)
 		}
@@ -215,7 +216,7 @@ func (b *bootstrapTest) formed(t *testing.T) {
 
 	var kept incusos.Kept
 
-	err := json.Unmarshal([]byte(projectConfig(t, b.name)["user.virga.kept.incusos"]), &kept)
+	err := json.Unmarshal([]byte(suite.ProjectConfig(t, b.name)["user.virga.kept.incusos"]), &kept)
 	if err != nil {
 		t.Fatalf("the project's user.virga.kept.incusos: %v", err)
 	}
@@ -230,15 +231,15 @@ func (b *bootstrapTest) formed(t *testing.T) {
 }
 
 func (b *bootstrapTest) again(t *testing.T) {
-	before := projectConfig(t, b.name)
+	before := suite.ProjectConfig(t, b.name)
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap")
-	if code != 0 || !hasLine(stdout, "step form the cluster on node-1: done already") {
+	if code != 0 || !suite.HasLine(stdout, "step form the cluster on node-1: done already") {
 		t.Fatalf("cluster bootstrap on the cluster = %d, %q, %q, want 0 with the form step done already", code, stdout, stderr)
 	}
 
 	// A first run's record has the run's id.
-	id := doneOperation(stdout)
+	id := suite.DoneOperation(stdout)
 	if id == "" {
 		t.Fatalf("cluster bootstrap on the cluster printed %q, want a line operation <id>: done", stdout)
 	}
@@ -252,12 +253,12 @@ func (b *bootstrapTest) again(t *testing.T) {
 		}
 	}
 
-	changes := b.changes(runLog(t, id))
+	changes := b.changes(suite.RunLog(t, id))
 	if len(changes) > 0 {
 		t.Fatalf("cluster bootstrap on the cluster changed the nodes: %q", changes)
 	}
 
-	if !maps.Equal(projectConfig(t, b.name), before) {
+	if !maps.Equal(suite.ProjectConfig(t, b.name), before) {
 		t.Fatalf("cluster bootstrap on the cluster changed the environment's keys")
 	}
 }
@@ -278,7 +279,7 @@ func (b *bootstrapTest) founder(t *testing.T) {
 	b.restore(t, b.bootstrapKilled(t, "formed"))
 
 	code, stdout, stderr := b.virga(t, "cluster", "bootstrap", "--founder", "node-2")
-	if code != 0 || !hasLine(stdout, "step form the cluster on node-2: done") || !hasLine(stdout, "step join node-1: done") {
+	if code != 0 || !suite.HasLine(stdout, "step form the cluster on node-2: done") || !suite.HasLine(stdout, "step join node-1: done") {
 		t.Fatalf("cluster bootstrap --founder node-2 = %d, %q, %q, want 0 with node-2 forming the cluster and node-1 joining", code, stdout, stderr)
 	}
 
@@ -301,7 +302,7 @@ func (b *bootstrapTest) join(t *testing.T) {
 		t.Fatalf("operation abandon %s = %d, %q, %q, want 0", id, code, stdout, stderr)
 	}
 
-	before := projectConfig(t, b.name)
+	before := suite.ProjectConfig(t, b.name)
 
 	code, stdout, stderr = b.virga(t, "cluster", "join", "node-3", "--wipe", "node-2:data", "--dry-run")
 	if code != 2 || !strings.Contains(stderr, "--wipe node-2:data") {
@@ -313,7 +314,7 @@ func (b *bootstrapTest) join(t *testing.T) {
 		t.Fatalf("after the refused join the environment's unfinished operation is %+v, %v, want none", rec, err)
 	}
 
-	if !maps.Equal(projectConfig(t, b.name), before) {
+	if !maps.Equal(suite.ProjectConfig(t, b.name), before) {
 		t.Fatalf("the refused join changed the environment's keys")
 	}
 
@@ -323,7 +324,7 @@ func (b *bootstrapTest) join(t *testing.T) {
 	}
 
 	for _, line := range []string{"step wipe node-3:data: done", "step create pool data on node-3: done", "step join node-3: done", "post node-3 is an online member: ok"} {
-		if !hasLine(stdout, line) {
+		if !suite.HasLine(stdout, line) {
 			t.Fatalf("cluster join node-3 --wipe node-3:data printed %q, want the line %q", stdout, line)
 		}
 	}
@@ -341,7 +342,7 @@ func (b *bootstrapTest) settles(t *testing.T) {
 	b.restore(t, "")
 
 	id := b.bootstrapKilled(t, "formed")
-	founder := nodeClient(t, b.env, "node-1")
+	founder := suite.NodeClient(t, b.env, "node-1")
 	b.failJoin(t, founder)
 
 	certificates, err := founder.GetCertificates()
@@ -381,7 +382,7 @@ func (b *bootstrapTest) delete(t *testing.T) {
 		t.Fatalf("env delete = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	requireGone(t, b.name, b.env.Settings.Pool)
+	suite.RequireGone(t, b.name, b.env.Settings.Pool)
 }
 
 // bootstrapKilled runs cluster bootstrap with the kill armed at moment, which has to leave the operation unfinished, and is its id.
@@ -393,7 +394,7 @@ func (b *bootstrapTest) bootstrapKilled(t *testing.T, moment string) string {
 
 	b.kill, b.killAt = cancel, moment
 
-	code, _, stderr := runVirga(ctx, t, b.config(), "cluster", "bootstrap")
+	code, _, stderr := suite.RunVirga(ctx, t, b.config(), "cluster", "bootstrap")
 	if b.kill != nil {
 		t.Fatalf("cluster bootstrap = %d, %q, and a's step at the moment %s never ran", code, stderr, moment)
 	}
@@ -407,7 +408,7 @@ func (b *bootstrapTest) bootstrapKilled(t *testing.T, moment string) string {
 		t.Fatalf("the killed cluster bootstrap = %d, %q, want 1 naming virga operation resume %s", code, stderr, rec.ID)
 	}
 
-	requireUnlocked(t, b.name)
+	suite.RequireUnlocked(t, b.name)
 
 	return rec.ID
 }
@@ -447,7 +448,7 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 
 	addresses := runtime.ForEnv(b.env).Addresses
 
-	o, err = nodeClient(t, b.env, "node-3").UpdateCluster(api.ClusterPut{
+	o, err = suite.NodeClient(t, b.env, "node-3").UpdateCluster(api.ClusterPut{
 		Cluster: api.Cluster{
 			ServerName:   "node-3",
 			Enabled:      true,
@@ -477,7 +478,7 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 func (b *bootstrapTest) requireClustered(t *testing.T, node string) {
 	t.Helper()
 
-	srv := nodeClient(t, b.env, node)
+	srv := suite.NodeClient(t, b.env, node)
 
 	members, err := srv.GetClusterMembers()
 	if err != nil {
@@ -524,7 +525,7 @@ func (b *bootstrapTest) restore(t *testing.T, unfinished string) {
 		t.Fatalf("env start = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	for key := range projectConfig(t, b.name) {
+	for key := range suite.ProjectConfig(t, b.name) {
 		if strings.HasPrefix(key, "user.virga.kept.") {
 			t.Fatalf("the project has %s after the restore of installed, which kept nothing", key)
 		}
@@ -568,7 +569,7 @@ func (b *bootstrapTest) changes(log string) []string {
 func (b *bootstrapTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
-	return runVirga(t.Context(), t, b.config(), args...)
+	return suite.RunVirga(t.Context(), t, b.config(), args...)
 }
 
 // config has the modules incusos, cluster, b after a, and a, whose step may kill the run, the two hooked ones sharing the test's log.
@@ -588,7 +589,7 @@ func (b *bootstrapTest) config() cli.Config {
 func (b *bootstrapTest) record(t *testing.T, file string) {
 	t.Helper()
 
-	recordModel(t, cli.Config{Modules: modules(), Topology: b.topology}, file)
+	suite.RecordModel(t, cli.Config{Modules: suite.Modules(), Topology: b.topology}, file)
 }
 
 // nodes are the topology's nodes by name, in its order.

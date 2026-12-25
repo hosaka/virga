@@ -1,6 +1,4 @@
-//go:build system
-
-package system
+package suite
 
 import (
 	"errors"
@@ -12,8 +10,8 @@ import (
 	"testing"
 )
 
-// checkout is the root of the repository the test runs from.
-func checkout(t *testing.T) string {
+// Checkout is the root of the repository the test runs from.
+func Checkout(t *testing.T) string {
 	t.Helper()
 
 	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -24,11 +22,11 @@ func checkout(t *testing.T) string {
 	return strings.TrimSpace(string(top))
 }
 
-// copySource copies the files git lists, but for the deleted ones, and the new ones it doesn't list yet to a temporary directory that becomes the test's working directory. The layers' keys are the checkout's at that time, and an edit in the checkout during the run changes none.
-func copySource(t *testing.T) string {
+// CopySource copies the files git lists, but for the deleted ones, and the new ones it doesn't list yet to a temporary directory that becomes the test's working directory. The layers' keys are the checkout's at that time, and an edit in the checkout during the run changes none.
+func CopySource(t *testing.T) string {
 	t.Helper()
 
-	root := checkout(t)
+	root := Checkout(t)
 
 	listed, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
 	if err != nil {
@@ -69,8 +67,8 @@ func copyFile(from, to string) error {
 	return os.WriteFile(to, data, info.Mode().Perm())
 }
 
-// appendLine appends line to the file at path, which has to exist.
-func appendLine(t *testing.T, path, line string) {
+// AppendLine appends line to the file at path, which has to exist.
+func AppendLine(t *testing.T, path, line string) {
 	t.Helper()
 
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)

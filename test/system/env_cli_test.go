@@ -33,6 +33,7 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/test/suite"
 )
 
 // cliTest is the environment TestEnvCLI's steps share, each working on what the ones before it left.
@@ -42,7 +43,7 @@ type cliTest struct {
 }
 
 func TestEnvCLI(t *testing.T) {
-	c := &cliTest{name: name(t)}
+	c := &cliTest{name: suite.Name(t)}
 
 	steps := []struct {
 		name string
@@ -65,8 +66,8 @@ func TestEnvCLI(t *testing.T) {
 }
 
 func (c *cliTest) create(t *testing.T) {
-	s := settings(t)
-	version := testRelease(t)
+	s := suite.Settings(t)
+	version := suite.Release(t)
 	args := []string{"env", "create", c.name, "--release", version, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
 
 	code, stdout, stderr := c.virga(t, args...)
@@ -81,30 +82,30 @@ func (c *cliTest) create(t *testing.T) {
 		}
 	}
 
-	requireUnlocked(t, c.name)
+	suite.RequireUnlocked(t, c.name)
 
-	c.env = open(t, c.name)
+	c.env = suite.Open(t, c.name)
 	if c.env.Release != version {
 		t.Fatalf("the environment is at %s, the release under test is %s", c.env.Release, version)
 	}
 
-	before := projectConfig(t, c.name)
+	before := suite.ProjectConfig(t, c.name)
 
 	code, _, stderr = c.virga(t, args...)
 	if code != 2 || !strings.Contains(stderr, "virga env delete") {
 		t.Fatalf("a second env create = %d, %q, want 2 naming virga env delete", code, stderr)
 	}
 
-	if !maps.Equal(projectConfig(t, c.name), before) {
+	if !maps.Equal(suite.ProjectConfig(t, c.name), before) {
 		t.Fatalf("a refused env create changed the environment's keys")
 	}
 
-	requireUnlocked(t, c.name)
+	suite.RequireUnlocked(t, c.name)
 }
 
 func (c *cliTest) list(t *testing.T) {
 	code, stdout, stderr := c.virga(t, "env", "list", "--format", "csv")
-	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == c.name && slices.Contains(r, c.env.Release) }) {
+	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == c.name && slices.Contains(r, c.env.Release) }) {
 		t.Fatalf("env list = %d, %q, %q, want a record of %s at %s", code, stdout, stderr, c.name, c.env.Release)
 	}
 
@@ -116,7 +117,7 @@ func (c *cliTest) list(t *testing.T) {
 	}
 
 	code, stdout, stderr = c.virga(t, "release", "list", "--format", "csv")
-	if code != 0 || !slices.ContainsFunc(records(t, stdout), func(r []string) bool { return r[0] == c.env.Release && r[2] == "yes" }) {
+	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == c.env.Release && r[2] == "yes" }) {
 		t.Fatalf("release list = %d, %q, %q, want %s with its ISO", code, stdout, stderr, c.env.Release)
 	}
 }
@@ -173,7 +174,7 @@ func (c *cliTest) status(t *testing.T) {
 }
 
 func (c *cliTest) paused(t *testing.T) {
-	r := raw(t).UseProject(env.ProjectName(c.name))
+	r := suite.Raw(t).UseProject(env.ProjectName(c.name))
 
 	err := setState(r, "freeze")
 	if err != nil {
@@ -298,7 +299,7 @@ func (c *cliTest) delete(t *testing.T) {
 		t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", id, rec, err)
 	}
 
-	requireGone(t, c.name, c.env.Settings.Pool)
+	suite.RequireGone(t, c.name, c.env.Settings.Pool)
 }
 
 // unfinished leaves an unfinished operation on the environment, test.fail, whose one step fails, and returns its id.
@@ -309,7 +310,7 @@ func (c *cliTest) unfinished(t *testing.T) string {
 		p.Step(plan.Step{Name: "fail", Do: func(context.Context, *plan.Action) error { return plan.Final(errors.New("on purpose")) }})
 	}})
 
-	r, err := runtime.Start(runtime.Options{Target: runtime.ForEnv(c.env), Modules: modules()})
+	r, err := runtime.Start(runtime.Options{Target: runtime.ForEnv(c.env), Modules: suite.Modules()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,31 +332,31 @@ func (c *cliTest) unfinished(t *testing.T) string {
 func (c *cliTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
-	return runVirga(t.Context(), t, c.config(), args...)
+	return suite.RunVirga(t.Context(), t, c.config(), args...)
 }
 
 // config has both modules and the one-node topology under the test's name.
 func (c *cliTest) config() cli.Config {
-	return cli.Config{Modules: modules(), Topology: oneNodeTopology(c.name)}
+	return cli.Config{Modules: suite.Modules(), Topology: suite.OneNodeTopology(c.name)}
 }
 
-// record runs model record into file, as recordModel does.
+// record runs model record into file, as suite.RecordModel does.
 func (c *cliTest) record(t *testing.T, file string) {
 	t.Helper()
 
-	recordModel(t, c.config(), file)
+	suite.RecordModel(t, c.config(), file)
 }
 
 // newestLog is the log of the newest run under $XDG_STATE_HOME/virga/runs.
 func newestLog(t *testing.T) string {
 	t.Helper()
 
-	runs := runDirs(t)
+	runs := suite.RunDirs(t)
 	if len(runs) == 0 {
 		t.Fatal("there is no run, want one at least")
 	}
 
-	return runLog(t, filepath.Base(slices.Max(runs)))
+	return suite.RunLog(t, filepath.Base(slices.Max(runs)))
 }
 
 // timeout waits on the environment for w, which has to time out, and returns what the run printed.
@@ -367,7 +368,7 @@ func (c *cliTest) timeout(t *testing.T, w plan.Wait) string {
 	r, err := runtime.Start(runtime.Options{
 		Out:     &out,
 		Target:  runtime.ForEnv(c.env),
-		Modules: modules(),
+		Modules: suite.Modules(),
 		Machine: func(node string) runtime.Machine { return c.env.Machine(node) },
 	})
 	if err != nil {
