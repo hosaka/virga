@@ -5,6 +5,11 @@ version: 2
 # A job has GITHUB_TOKEN too, and goreleaser takes only one
 force_token: gitea
 
+git:
+  # The notes go back to the last release, not to a candidate
+  ignore_tags:
+    - "*-rc.*"
+
 archives:
   - id: virga
     ids:
