@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,5 +468,44 @@ func TestATimeoutSaysHowToGoOn(t *testing.T) {
 
 	if asked == nil || asked.Error() != "node-2 is off" {
 		t.Fatalf("OnTimeout got the report %v, want node-2 is off", asked)
+	}
+}
+
+func TestResumeAfterTheLastWaitTimedOut(t *testing.T) {
+	var ran, asked atomic.Int32
+
+	state, w := t.TempDir(), newWorld()
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "join", Do: func(ctx context.Context, a *plan.Action) error {
+			ran.Add(1)
+
+			return w.set("joined")(ctx, a)
+		}, Done: is("joined")})
+		p.Wait(plan.Wait{Name: "peers", Probe: w.probed("reached", &asked), Deadline: 50 * time.Millisecond})
+	}
+
+	_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build)})
+	if !errors.Is(err, runtime.ErrTimeout) || ran.Load() != 1 {
+		t.Fatalf("Operate() = %v with the step run %d times, want ErrTimeout and 1", err, ran.Load())
+	}
+
+	id := r.ID
+
+	w.put("reached")
+
+	out, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || ran.Load() != 1 {
+		t.Fatalf("the resume's Operate() = %v with the step run %d times in all, want nil and 1", err, ran.Load())
+	}
+
+	want := []string{"plan test.op on lab: 0 nodes", "step join: done already", "wait peers: to do", "step join: done already", "wait peers: done", "operation " + id + ": done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the resume's output is %q, want %q", lines(out), want)
+	}
+
+	rec, err := r.Records().Get(id)
+	if err != nil || rec.Status != runtime.Done {
+		t.Fatalf("Get() = %+v, %v, want it done", rec, err)
 	}
 }
