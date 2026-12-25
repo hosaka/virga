@@ -88,7 +88,8 @@ release store names the release under test as the build that passed.`,
 		Short: "Print the events of go test -json as lines, and keep them",
 		Long: `Print the events of go test -json, read from stdin, as the lines the tests print, each
 behind its package, and keep the events as they came in the file --events names, whose
-directory log makes. The last line names the file.
+directory log makes. After them it names the tests that failed or didn't finish, a line
+each, and on the last line the file.
 
 log reads to the end of its input, through an interrupt too, so it prints what the tests
 still say after Ctrl-C. It exits 0 whatever the tests did, and 1 when it couldn't keep

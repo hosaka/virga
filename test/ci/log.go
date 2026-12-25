@@ -124,7 +124,7 @@ func logEvents(r io.Reader, raw, w io.Writer) error {
 	return errors.Join(err, rawErr)
 }
 
-// keepEvents is logEvents with the events kept in file, whose directory it makes. It prints the log even when it can't keep them.
+// keepEvents is logEvents with the events kept in file, whose directory it makes, and the tests that didn't pass named at the end. It prints the log even when it can't keep them.
 func keepEvents(file string, r io.Reader, w io.Writer) error {
 	raw, err := createFile(file)
 	if err != nil {
@@ -136,9 +136,10 @@ func keepEvents(file string, r io.Reader, w io.Writer) error {
 		return err
 	}
 
-	_, err = fmt.Fprintf(w, "events: %s\n", file)
+	run, err := readRunIn(file)
+	_, printErr := fmt.Fprintf(w, "%sevents: %s\n", run.notPassed(), file)
 
-	return err
+	return errors.Join(err, printErr)
 }
 
 // createFile creates file and the directory it is in.

@@ -97,6 +97,35 @@ func readRun(r io.Reader) (testRun, error) {
 	return run, err
 }
 
+// readRunIn is readRun on the events in file.
+func readRunIn(file string) (testRun, error) {
+	events, err := os.Open(file)
+	if err != nil {
+		return testRun{}, err
+	}
+
+	defer events.Close()
+
+	return readRun(events)
+}
+
+// notPassed is a line for each test that failed or is unfinished, behind its package as in the log.
+func (run testRun) notPassed() string {
+	var b strings.Builder
+
+	for _, test := range run.failed {
+		pkg, name, _ := strings.Cut(test, " ")
+		_, _ = fmt.Fprintf(&b, "[%s] failed: %s\n", pkg, name)
+	}
+
+	for _, test := range run.unfinished {
+		pkg, name, _ := strings.Cut(test, " ")
+		_, _ = fmt.Fprintf(&b, "[%s] unfinished: %s\n", pkg, name)
+	}
+
+	return b.String()
+}
+
 // markdown is the run's part of the summary, with envs environments at once.
 func (run testRun) markdown(envs string) string {
 	var b strings.Builder
@@ -145,20 +174,13 @@ func appendRun(file string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	events, err := os.Open(file)
+	run, err := readRunIn(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		_, err = fmt.Fprintf(stderr, "the run's events: %v\n", err)
 
 		return err
 	}
 
-	if err != nil {
-		return err
-	}
-
-	defer events.Close()
-
-	run, err := readRun(events)
 	if err != nil {
 		return err
 	}

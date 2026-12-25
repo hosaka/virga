@@ -175,6 +175,34 @@ func TestKeepEventsMakesTheDirectory(t *testing.T) {
 	}
 }
 
+func TestKeepEventsNamesWhatDidNotPass(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "events.json")
+
+	test := func(action, pkg, name string) map[string]any {
+		return map[string]any{"Action": action, "Package": pkg, "Test": name}
+	}
+
+	input := stream(t,
+		test("run", removePackage, "TestClusterRemoveByHand"),
+		test("run", hostPackage, "TestHostPool"),
+		test("run", updatePackage, "TestUpdate"),
+		test("fail", removePackage, "TestClusterRemoveByHand/started"),
+		test("fail", removePackage, "TestClusterRemoveByHand"),
+		test("pass", hostPackage, "TestHostPool"),
+	)
+
+	var out bytes.Buffer
+
+	err := keepEvents(file, strings.NewReader(input), &out)
+
+	want := "[cluster/remove] failed: TestClusterRemoveByHand\n" +
+		"[update] unfinished: TestUpdate\n" +
+		"events: " + file + "\n"
+	if err != nil || out.String() != want {
+		t.Fatalf("keepEvents = %v and printed:\n%s\nwant:\n%s", err, out.String(), want)
+	}
+}
+
 func TestKeepEventsPrintsTheLogWithoutAFile(t *testing.T) {
 	inTheWay := filepath.Join(t.TempDir(), "file")
 
