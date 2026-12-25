@@ -19,12 +19,13 @@ const DefaultStepDeadline = time.Minute
 
 // Plan is an operation's gates, its steps and waits in order, its postconditions and its notes.
 type Plan struct {
-	modules []module.Module
-	gates   []model.NamedCheck
-	entries []Entry
-	posts   []model.NamedCheck
-	notes   []string
-	began   map[string]bool // the steps an earlier run of the operation began, by name
+	modules  []module.Module
+	gates    []model.NamedCheck
+	entries  []Entry
+	posts    []model.NamedCheck
+	notes    []string
+	began    map[string]bool   // the steps an earlier run of the operation began, by name
+	answered map[string]string // the error answer each step's request got last in an earlier run, by name
 }
 
 // New is an empty plan whose hooks come from modules, given in module order.
@@ -43,6 +44,16 @@ func (p *Plan) SetBegan(steps []string) {
 	for _, step := range steps {
 		p.began[step] = true
 	}
+}
+
+// Answered is the error answer that a request of the step got last in an earlier run, "" when it got none.
+func (p *Plan) Answered(step string) string {
+	return p.answered[step]
+}
+
+// SetAnswered gives a resume's plan the error answers its record has, by step, before the intent plans.
+func (p *Plan) SetAnswered(answers map[string]string) {
+	p.answered = answers
 }
 
 // Gate adds a condition that must hold before any step.
@@ -266,7 +277,16 @@ func Unsent(err error) error {
 		return nil
 	}
 
-	return Final(unsent{err})
+	return Final(unsent{err: err})
+}
+
+// Refused is Unsent for a request that was answered with an error, and keeps that answer, its status and what it says.
+func Refused(err error, answer string) error {
+	if err == nil {
+		return nil
+	}
+
+	return Final(unsent{err: err, answer: answer})
 }
 
 // IsUnsent reports whether err, or an error it wraps, was marked by Unsent.
@@ -276,9 +296,17 @@ func IsUnsent(err error) bool {
 	return ok
 }
 
+// Answer is the answer a Refused in err keeps, "" for any other error.
+func Answer(err error) string {
+	u, _ := errors.AsType[unsent](err)
+
+	return u.answer
+}
+
 // unsent is an error of a request that changed nothing.
 type unsent struct {
-	err error
+	err    error
+	answer string // the error answer that refused it, "" when it never left
 }
 
 // Error is the text of the marked error.

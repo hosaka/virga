@@ -217,6 +217,39 @@ func TestUnsent(t *testing.T) {
 	}
 }
 
+func TestRefused(t *testing.T) {
+	if plan.Refused(nil, "502 Bad Gateway") != nil {
+		t.Fatal("Refused(nil) isn't nil")
+	}
+
+	cause := errors.New("boom")
+
+	for _, err := range []error{plan.Refused(cause, "502 Bad Gateway"), fmt.Errorf("x: %w", plan.Refused(cause, "502 Bad Gateway"))} {
+		if plan.Answer(err) != "502 Bad Gateway" || !plan.IsUnsent(err) || !plan.IsFinal(err) || !errors.Is(err, cause) {
+			t.Errorf("Refused(boom, 502 Bad Gateway) = %v has the answer %q, IsUnsent %t and IsFinal %t, want the answer, both and boom among its causes", err, plan.Answer(err), plan.IsUnsent(err), plan.IsFinal(err))
+		}
+	}
+
+	for _, err := range []error{cause, plan.Unsent(cause), plan.Final(cause), nil} {
+		if plan.Answer(err) != "" {
+			t.Errorf("Answer(%v) = %q, want none", err, plan.Answer(err))
+		}
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	p := plan.New(nil)
+	if p.Answered("a") != "" {
+		t.Errorf("in a new plan a was answered %q, want nothing", p.Answered("a"))
+	}
+
+	p.SetAnswered(map[string]string{"a": "502 Bad Gateway"})
+
+	if p.Answered("a") != "502 Bad Gateway" || p.Answered("b") != "" {
+		t.Errorf("after SetAnswered(a) Answered(a) = %q and Answered(b) = %q, want 502 Bad Gateway and nothing", p.Answered("a"), p.Answered("b"))
+	}
+}
+
 func TestActionTo(t *testing.T) {
 	planned, joined := model.New(), model.New()
 	planned.Nodes["node-3"] = model.Node{OwnCertificate: "own"}
