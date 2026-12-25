@@ -73,7 +73,11 @@ func (l *removeTest) kill(t *testing.T) {
 }
 
 func (l *removeTest) answers(t *testing.T) {
-	l.c.Start(t, "node-1")
+	out := suite.Printed(t, func(tb testing.TB) { l.c.Start(tb, "node-1") })
+	if !suite.HasLine(out, "wait every member reaches the others: done") {
+		t.Fatalf("the start of node-1 printed %q, want it to wait until every member reaches the others", out)
+	}
+
 	l.c.Eventually(t, cluster.MemberIs("node-1", cluster.Online))
 
 	err := l.c.Refused(t, suite.RemoveNode1)

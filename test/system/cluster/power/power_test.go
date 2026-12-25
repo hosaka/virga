@@ -100,8 +100,10 @@ func (c *powerTest) timeout(t *testing.T) {
 	code, stdout, stderr := c.Virga(t, "env", "start")
 	diagnosed := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis ") })
 
-	if code != 1 || !strings.Contains(stderr, "virga env stop --force") || !diagnosed {
-		t.Fatalf("env start within a second = %d, %q, %q, want 1 with a diagnosis, naming virga env stop --force", code, stdout, stderr)
+	again, force := strings.Index(stderr, "virga env start "+c.Name), strings.Index(stderr, "virga env stop --force "+c.Name)
+
+	if code != 1 || again < 0 || again > force || !diagnosed {
+		t.Fatalf("env start within a second = %d, %q, %q, want 1 with a diagnosis, naming virga env start and then virga env stop --force", code, stdout, stderr)
 	}
 
 	c.RequireMachines(t, api.Running)
