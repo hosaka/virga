@@ -87,6 +87,9 @@ func TestChecksWithoutACluster(t *testing.T) {
 	c := model.New()
 	c.SetPart("linstor", &linstor.State{})
 
+	unread := bootstrapped(t)
+	unread.Server, unread.Members, unread.MembersUnread = nil, map[string]model.Member{}, "no quorum"
+
 	for name, check := range map[string]model.Check{
 		"Synced": linstor.Synced, "Idle": linstor.Idle, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers,
 		"SatelliteOnline": linstor.SatelliteOnline("node-1"), "StagedMatchesController": linstor.StagedMatchesController("node-1"),
@@ -94,6 +97,11 @@ func TestChecksWithoutACluster(t *testing.T) {
 		err := check(c)
 		if !errors.Is(err, module.ErrNoCluster) {
 			t.Errorf("%s with no member answering returned %v, want ErrNoCluster", name, err)
+		}
+
+		err = check(unread)
+		if !errors.Is(err, model.ErrMembersUnread) {
+			t.Errorf("%s with the member list unread returned %v, want ErrMembersUnread", name, err)
 		}
 	}
 }

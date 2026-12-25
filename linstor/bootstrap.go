@@ -156,8 +156,13 @@ var everySatelliteOnline = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
+	members, err := c.MemberNames()
+	if err != nil {
+		return err
+	}
+
 	var errs []error
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, member := range members {
 		errs = append(errs, satelliteOnline(s, member))
 	}
 
