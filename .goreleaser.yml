@@ -2,6 +2,14 @@
 
 version: 2
 
+# A job has GITHUB_TOKEN too, and goreleaser takes only one
+force_token: gitea
+
+git:
+  # The notes go back to the last release, not to a candidate
+  ignore_tags:
+    - "*-rc.*"
+
 archives:
   - id: virga
     ids:
@@ -21,6 +29,12 @@ builds:
     main: ./cmd/virga
     env:
       - CGO_ENABLED=0
+    # The same bytes whatever the directory
+    flags:
+      - -trimpath
+    # Without goreleaser's own version and date, since the build info has the version
+    ldflags:
+      - -s -w
     goos:
       - darwin
       - linux
@@ -35,7 +49,13 @@ gitea_urls:
   api: https://code.hosaka.cc/api/v1
   download: https://code.hosaka.cc
 
+changelog:
+  filters:
+    include:
+      - "^Merge pull request "
+
 release:
+  prerelease: auto
   gitea:
     owner: hosaka
     name: virga

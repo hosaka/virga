@@ -215,6 +215,12 @@ Exit codes:
 		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
 	}
 
+	root.Version = version()
+	root.SetVersionTemplate("{{.Version}}\n")
+
+	// The root's alone, since a persistent one would be ignored by an operation, which then runs.
+	root.Flags().Bool("version", false, "print the version of Virga that runs")
+
 	flags := root.PersistentFlags()
 	flags.StringVar(&a.cluster, "cluster", "", "the Incus remote of the real cluster to work on")
 	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")

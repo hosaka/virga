@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    container:
+      # The actions need Node, mise installs everything else
+      image: docker.io/library/node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f
+    env:
+      # goreleaser would pick one itself when a commit has two tags
+      GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+
+    steps:
+      - name: Checkout
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Go takes the version from the tags and goreleaser the notes from the history
+          fetch-depth: 0
+
+      - name: Install tools
+        uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_TOKEN }}
+
+      - name: Download Go dependencies
+        run: go mod download
+
+      - name: Run static analysis
+        run: just check
+
+      - name: Unit tests
+        run: just test
+
+      - name: Compare the version with the tag
+        run: |
+          just build
+          built=$(dist/virga --version)
+          if [ "$built" != "$GORELEASER_CURRENT_TAG" ]; then
+            echo "the build says $built and the tag is $GORELEASER_CURRENT_TAG" >&2
+            exit 1
+          fi
+
+      - name: Release
+        run: goreleaser release --clean
+        env:
+          GITEA_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
