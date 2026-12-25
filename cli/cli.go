@@ -227,6 +227,7 @@ Exit codes:
 
 	root.Version = strings.TrimPrefix(version(), "v")
 	root.SetVersionTemplate("{{.Version}}\n")
+	root.SetUsageTemplate(usageTemplate())
 
 	// The root's alone, since a persistent one would be ignored by an operation, which then runs.
 	root.Flags().Bool("version", false, "print the version of Virga that runs")
