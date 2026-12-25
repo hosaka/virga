@@ -164,24 +164,42 @@ func (f peerFailures) Unwrap() []error {
 	return errs
 }
 
-// Unreached names, sorted, the members that don't reach the others by err, an error of AskPeers: those in every failure, or all that a failure names when none is in every one. It is empty for an error that names no member.
-func Unreached(err error) []string {
-	failed, _ := errors.AsType[peerFailures](err)
+// named are the members in every one of f, or all that f names when none is in every one.
+func (f peerFailures) named() []string {
 	in := map[string]int{} // how many failures name each member
 
-	for _, r := range failed {
+	for _, r := range f {
 		in[r.member]++
 		in[r.other]++
 	}
 
 	delete(in, "") // an address or a connection names one member or none
 
-	named := slices.Sorted(maps.Keys(in))
-	inEvery := slices.DeleteFunc(slices.Clone(named), func(member string) bool { return in[member] < len(failed) })
+	named := slices.Collect(maps.Keys(in))
+	inEvery := slices.DeleteFunc(slices.Clone(named), func(member string) bool { return in[member] < len(f) })
 
 	if len(inEvery) == 0 {
 		return named
 	}
 
 	return inEvery
+}
+
+// Unreached names, sorted, the members that don't reach the others by err, an error of AskPeers: those that couldn't be asked themselves, and of the failures that name none of these the members in every one, or all they name when none is in every one. It is empty for an error that names no member.
+func Unreached(err error) []string {
+	failed, _ := errors.AsType[peerFailures](err)
+
+	var unasked []string
+
+	for _, r := range failed {
+		if r.other == "" && r.member != "" {
+			unasked = append(unasked, r.member)
+		}
+	}
+
+	rest := slices.DeleteFunc(slices.Clone(failed), func(r peerRequest) bool {
+		return slices.Contains(unasked, r.member) || slices.Contains(unasked, r.other)
+	})
+
+	return slices.Sorted(slices.Values(slices.Concat(unasked, rest.named())))
 }

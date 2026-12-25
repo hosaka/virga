@@ -303,6 +303,14 @@ func TestUnreached(t *testing.T) {
 	refuses(off[0], "node-2")
 	refuses(off[2], "node-2")
 
+	twoOff := formed(t, 5)
+	twoOff[3].Stop()
+	twoOff[4].Stop()
+
+	for _, n := range twoOff[:3] {
+		refuses(n, "node-4", "node-5")
+	}
+
 	pair := formed(t, 3)
 	refuses(pair[0], "node-3")
 	refuses(pair[2], "node-1")
@@ -319,6 +327,7 @@ func TestUnreached(t *testing.T) {
 		want []string
 	}{
 		{"node-2 off", envTarget(t, off).AskPeers(t.Context()), []string{"node-2"}},
+		{"node-4 and node-5 off", envTarget(t, twoOff).AskPeers(t.Context()), []string{"node-4", "node-5"}},
 		{"node-1 and node-3 refusing each other", envTarget(t, pair).AskPeers(t.Context()), []string{"node-1", "node-3"}},
 		{"node-1 refusing node-2 and node-3 refusing node-4", envTarget(t, pairs).AskPeers(t.Context()), []string{"node-1", "node-2", "node-3", "node-4"}},
 		{"no member answering", noMember, nil},
