@@ -14,11 +14,11 @@ import (
 // interruptGrace is how long a command may take to end once interrupted, more than the 10 seconds virga test gives what it runs.
 const interruptGrace = 15 * time.Second
 
-// interruptible is ctx, cancelled at SIGINT, SIGTERM, SIGHUP or SIGPIPE, and once the process that started this one is gone. None of the signals ends this process until the returned function is called, so its cleanups run.
+// interruptible is ctx, cancelled at SIGINT, SIGQUIT, SIGTERM, SIGHUP or SIGPIPE, and once the process that started this one is gone. None of the signals ends this process until the returned function is called, so its cleanups run.
 func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
 	parent := os.Getppid()
 
-	ctx, release := signal.NotifyContext(ctx, append(runtime.Interrupts(), syscall.SIGPIPE)...)
+	ctx, release := signal.NotifyContext(ctx, append(runtime.Interrupts(), syscall.SIGQUIT, syscall.SIGPIPE)...)
 	ctx, cancel := context.WithCancel(ctx)
 
 	go func() {

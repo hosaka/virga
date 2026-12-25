@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +22,12 @@ func TestAnInterruptEndsWhatRuns(t *testing.T) {
 		return
 	}
 
+	// The helper starts with the default effect of a signal this process takes, so nohup around the tests changes nothing.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+
+	t.Cleanup(func() { signal.Stop(hangups) })
+
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("Executable: %v", err)
@@ -33,8 +40,11 @@ func TestAnInterruptEndsWhatRuns(t *testing.T) {
 		args   []string
 		signal syscall.Signal // to the process of args
 	}{
-		{"SIGTERM", helper, syscall.SIGTERM},
 		{"SIGINT", helper, syscall.SIGINT},
+		{"SIGQUIT", helper, syscall.SIGQUIT},
+		{"SIGTERM", helper, syscall.SIGTERM},
+		{"SIGHUP", helper, syscall.SIGHUP},
+		{"SIGPIPE", helper, syscall.SIGPIPE},
 		// The command behind the helper keeps the shell from running it in its own place.
 		{"the shell that started it is killed", append([]string{"sh", "-c", `"$@"; :`, "sh"}, helper...), syscall.SIGKILL},
 	}
