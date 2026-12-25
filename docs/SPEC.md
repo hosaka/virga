@@ -533,7 +533,7 @@ The core reads from every candidate at once, a real cluster's addresses or an en
 
 A real cluster from none of whose addresses an answer comes back, each name failing to resolve or each connection failing or timing out, is observed from the earlier model: the run's last whole observation, or a resume's recorded model. Its core is the earlier model's nodes at their addresses, with no server and no members, so a power-off can see its last member gone. Such a model never becomes the earlier one, and the cluster keeps the name the earlier model gives it, its certificate's fingerprint, section 5.6. An address that answers with an error fails the observation, and so does a first observation, which has no earlier model.
 
-Every read is bounded. The nodes are read in parallel and a node's read gets 30 seconds at most, so a node that accepts a connection and never answers, as a paused machine does, costs its own entry and nothing else. The cluster module reads the pools and then the lists of instances and volumes, 30 seconds each, so its part takes a minute at worst.
+Every read is bounded. The nodes are read in parallel and a node's read gets 30 seconds at most, so a node that accepts a connection and never answers, as a paused machine does, costs its own entry and nothing else. The cluster module reads the pools and then the lists of instances and volumes, 30 seconds each, so its part takes a minute at worst. The certificate of a node of a formed real cluster that is no member is taken at the TLS handshake, and nothing more is asked of the node there. An observation waits for it 10 seconds at most, 5 for the connection and 5 for the handshake, so a node that accepts the connection and never answers holds up no observation.
 
 #### What a module keeps
 
