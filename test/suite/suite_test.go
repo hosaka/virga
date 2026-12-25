@@ -1,7 +1,14 @@
 package suite
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/substrate"
 )
 
 func TestKeptPlace(t *testing.T) {
@@ -17,5 +24,30 @@ func TestKeptPlace(t *testing.T) {
 		if ok {
 			t.Errorf("KeptPlace(%q) = %d, want none", name, number)
 		}
+	}
+}
+
+func TestStopLeftSaysHowToDeleteWhatItCantOpen(t *testing.T) {
+	for what, tc := range map[string]struct{ schema, topology, want string }{
+		"another schema":   {"0", "", "Delete it with virga env delete sys-kept and create it again"},
+		"an unknown field": {env.Schema, "colour: red\n", "Delete it on the branch that created it: go run ./cmd/virga env delete sys-kept"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			project := api.Project{Name: env.ProjectName("sys-kept"), ProjectPut: api.ProjectPut{Config: map[string]string{
+				substrate.OwnedKey:    "true",
+				"user.virga.schema":   tc.schema,
+				"user.virga.topology": tc.topology,
+			}}}
+
+			node := fake.NewNode(t)
+			node.Handle("/1.0/projects", []api.Project{project})
+			node.Handle("/1.0/projects/"+project.Name, project)
+			node.AsRemote(t, "projects")
+
+			err := stopLeft(claimIn(t, t.TempDir(), 1, "x"), 1)
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) || strings.Count(err.Error(), "env delete") != 1 {
+				t.Fatalf("stopLeft = %v, want one env delete, at the end: %s", err, tc.want)
+			}
+		})
 	}
 }

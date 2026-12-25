@@ -151,7 +151,7 @@ Four things delete it:
 - `TestCIClean`, before it runs `clean`, unless the test skips. So `just system` and `just system ci` delete every kept environment.
 - `test/ci clean`, on the runner before every run
 - the engine, when the layer `empty` is stale, which is when the topology changed or the code that creates an environment. It creates it again.
-- you, with the command below. After a change of `env.Schema` you have to, before any system test runs. Until then every test that needs an environment fails, with an error that names the kept environment and says to delete it.
+- you, with the command below. After a change of `env.Schema` you have to, before any system test runs. Until then every test that needs an environment fails, with an error that names the kept environment and says to delete it. The same goes for one whose stored topology has a field the checkout doesn't know, as after a switch to an older branch. `virga env delete` can't read that one either, so delete it on the branch that created it.
 
 ```bash
 go run ./cmd/virga env start sys-kept                # a package that passed left its machines stopped

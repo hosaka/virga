@@ -233,6 +233,11 @@ func stopKept(h *substrate.Host, name string) error {
 		return nil
 	}
 
+	// ErrSchema already says to delete it. For any other error virga env delete can't open it here either.
+	if err != nil && !errors.Is(err, env.ErrSchema) {
+		return fmt.Errorf("%w. Delete it on the branch that created it: go run ./cmd/virga env delete %s", err, name)
+	}
+
 	if err != nil {
 		return err
 	}
