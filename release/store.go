@@ -383,7 +383,7 @@ func readStored(path, version string) (*Index, error) {
 	return idx, nil
 }
 
-// File is the path of a file the release's stored index lists, downloaded and checked the first time.
+// File is the path of a file the release's stored index lists, downloaded and checked when the store holds none of its size.
 func (s *Store) File(ctx context.Context, version, filename string) (string, error) {
 	idx, err := s.Index(version)
 	if err != nil {
@@ -400,8 +400,8 @@ func (s *Store) File(ctx context.Context, version, filename string) (string, err
 		return "", err
 	}
 
-	_, err = os.Stat(path)
-	if err == nil {
+	info, err := os.Stat(path)
+	if err == nil && info.Size() == f.Size {
 		return path, nil
 	}
 
@@ -697,7 +697,8 @@ func writeAtomic(path string, r io.Reader, check func() error) error {
 		return err
 	}
 
-	err = tmp.Close()
+	// Unsynced, a power cut soon after the rename leaves an empty file at path.
+	err = errors.Join(tmp.Sync(), tmp.Close())
 	if err != nil {
 		return err
 	}

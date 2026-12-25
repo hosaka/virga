@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -27,10 +28,19 @@ const (
 	defaultPoolSize = "200GiB"
 
 	poolWait = time.Minute
+
+	// addressInUse is in Incus's error when dnsmasq can't listen on the bridge's address.
+	addressInUse = "Address already in use"
+
+	// claimWaits is how many times a claim waits for an address to come free.
+	claimWaits = 10
 )
 
 // poolPoll is how often a pool that isn't Created yet is read again.
 var poolPoll = time.Second
+
+// claimPoll is how long a claim waits for an address to come free before it tries again.
+var claimPoll = 500 * time.Millisecond
 
 // ErrNoRemote means the Incus client has no remote named virga.
 var ErrNoRemote = errors.New("the Incus client has no remote named virga, the only server Virga builds virtual clusters on. Add it once with:\n\n    incus remote add virga unix://")
@@ -215,6 +225,10 @@ func (h *Host) FreeSubnet() (netip.Prefix, error) {
 
 	for _, name := range names {
 		state, err := h.server.GetNetworkState(name)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+
 		if err != nil {
 			return netip.Prefix{}, fmt.Errorf("network %s: %w", name, err)
 		}
@@ -235,6 +249,38 @@ func (h *Host) FreeSubnet() (netip.Prefix, error) {
 	}
 
 	return netip.Prefix{}, errors.New("every subnet in 10.171.0.0/16 is in use on the host")
+}
+
+// ClaimSubnet calls create with a free subnet, and again with the next one when a network took the first meanwhile. It waits for a subnet whose address a deleted network's dnsmasq still has.
+func (h *Host) ClaimSubnet(create func(subnet netip.Prefix) error) error {
+	subnet, err := h.FreeSubnet()
+	if err != nil {
+		return err
+	}
+
+	for waits := 0; ; {
+		err = create(subnet)
+		if err == nil {
+			return nil
+		}
+
+		next, freeErr := h.FreeSubnet()
+		if freeErr != nil {
+			return errors.Join(err, freeErr)
+		}
+
+		if next == subnet {
+			if waits == claimWaits || !strings.Contains(err.Error(), addressInUse) {
+				return err
+			}
+
+			waits++
+
+			time.Sleep(claimPoll)
+		}
+
+		subnet = next
+	}
 }
 
 func overlapsAny(p netip.Prefix, used []netip.Prefix) bool {

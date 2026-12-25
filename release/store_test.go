@@ -499,6 +499,37 @@ func TestFileDownloadsOnce(t *testing.T) {
 	}
 }
 
+func TestFileDownloadsAnEmptiedFileAgain(t *testing.T) {
+	u := upstream(t, threeReleases(), incusFiles())
+	s := newStore(t, u)
+	ctx := context.Background()
+
+	_, err := s.Ensure(ctx, "200")
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	path, err := s.File(ctx, "200", "x86_64/incus.raw.gz")
+	if err != nil {
+		t.Fatalf("File: %v", err)
+	}
+
+	err = os.Truncate(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = s.File(ctx, "200", "x86_64/incus.raw.gz")
+	if err != nil {
+		t.Fatalf("File of the emptied file: %v", err)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "incus 200" {
+		t.Fatalf("content %q, %v, want it downloaded again", content, err)
+	}
+}
+
 func TestFileRejectsBadHash(t *testing.T) {
 	u := upstream(t, threeReleases(), incusFiles())
 	s := newStore(t, u)

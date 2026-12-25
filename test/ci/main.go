@@ -49,7 +49,10 @@ func exitCode(err error) int {
 }
 
 func root() *cobra.Command {
-	var skipPassed bool
+	var (
+		skipPassed bool
+		events     string
+	)
 
 	cmd := &cobra.Command{
 		Use:   "ci",
@@ -80,7 +83,29 @@ release store names the release under test as the build that passed.`,
 
 	takenCmd.Flags().BoolVar(&skipPassed, "skip-passed", false, "say skip=true for a release that has passed, as a scheduled run asks")
 
+	logCmd := &cobra.Command{
+		Use:   "log --events <file>",
+		Short: "Print the events of go test -json as lines, and keep them",
+		Long: `Print the events of go test -json, read from stdin, as the lines the tests print, each
+behind its package, and keep the events as they came in the file --events names, whose
+directory log makes. Each package's lines are kept in a file of its own too, in the
+directory named like the events file without .json. After them it names the tests that
+failed or didn't finish, a line each, and on the last line the events file.
+
+log reads to the end of its input, through an interrupt too, so it prints what the tests
+still say after Ctrl-C. It exits 0 whatever the tests did, and 1 when it couldn't keep
+the events or a package's lines.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return keepEvents(events, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+
+	logCmd.Flags().StringVar(&events, "events", "", "the file the events are kept in")
+	_ = logCmd.MarkFlagRequired("events")
+
 	cmd.AddCommand(
+		logCmd,
 		&cobra.Command{
 			Use:   "check",
 			Short: "Check that this machine can run the system tests",
@@ -95,8 +120,8 @@ writing, and the Incus server of the virga remote answers.`,
 			Use:   "clean",
 			Short: "Delete every environment on the virga remote, on a runner alone",
 			Long: `Delete every environment on the virga remote, whoever holds its lock, the system
-tests' state directory, virga-system under the temporary directory, and the images a
-media test left beside the release store.
+tests' state directory, virga-system under the temporary directory, with the events of
+earlier runs in it, and the images a media test left beside the release store.
 
 clean is for a runner, where every environment is one an earlier run left. It refuses
 with exit code 2 unless VIRGA_CI_CLEAN is 1, which the CI action sets for it. Never set
@@ -126,17 +151,31 @@ code 2 unless VIRGA_CI_PASSED is 1, which the CI action sets for it.`,
 			},
 		},
 		&cobra.Command{
-			Use:   "summary",
+			Use:   "summary [<file>]",
 			Short: "Print a run's summary in markdown",
 			Long: `Print a run's summary in markdown: the release under test, its channel, the older
 stable release, the commit GITHUB_SHA names, and the host's Incus, QEMU and firmware
 versions.
 
 The firmware's version is what the command in VIRGA_FIRMWARE_COMMAND prints. A version
-that can't be read is unknown.`,
-			Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				return summarize(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+that can't be read is unknown.
+
+With the events log kept of a run, it then says how many environments VIRGA_SYSTEM_ENVS
+let the tests use at once, when the run ran, what its tests did and how long each package
+took. Without a file, or with one that doesn't exist, it says so on stderr.`,
+			Args: cobra.MaximumNArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				err := summarize(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
+
+				var file string
+				if len(args) != 0 {
+					file = args[0]
+				}
+
+				return appendRun(file, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			},
 		},
 	)

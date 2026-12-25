@@ -152,7 +152,7 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		}
 	}
 
-	err = e.build()
+	err = e.build(h)
 	if err != nil {
 		_, deleteErr := Delete(h, e.Name)
 
@@ -162,13 +162,8 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 	return e, nil
 }
 
-func (e *Env) build() error {
-	err := e.Project.CreateBridge(substrate.Bridge{
-		Name:     BridgeName(e.Name),
-		Gateway:  netip.PrefixFrom(e.Gateway(), e.Subnet.Bits()),
-		DHCPFrom: e.host(129),
-		DHCPTo:   e.host(254),
-	})
+func (e *Env) build(h *substrate.Host) error {
+	err := h.ClaimSubnet(e.createBridge)
 	if err != nil {
 		return err
 	}
@@ -201,6 +196,25 @@ func (e *Env) build() error {
 	}
 
 	return nil
+}
+
+// createBridge creates the environment's bridge on subnet, which the project's key then holds.
+func (e *Env) createBridge(subnet netip.Prefix) error {
+	if subnet != e.Subnet {
+		err := e.Project.SetKeys(map[string]string{keySubnet: subnet.String()})
+		if err != nil {
+			return err
+		}
+
+		e.Subnet = subnet
+	}
+
+	return e.Project.CreateBridge(substrate.Bridge{
+		Name:     BridgeName(e.Name),
+		Gateway:  netip.PrefixFrom(e.Gateway(), e.Subnet.Bits()),
+		DHCPFrom: e.host(129),
+		DHCPTo:   e.host(254),
+	})
 }
 
 func (e *Env) keys() (map[string]string, error) {
@@ -348,6 +362,10 @@ func List(h *substrate.Host) ([]Summary, error) {
 		}
 
 		keys, err := p.Keys()
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+
 		if err != nil {
 			return nil, err
 		}

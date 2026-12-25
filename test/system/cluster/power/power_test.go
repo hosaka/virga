@@ -1,0 +1,143 @@
+//go:build system
+
+package power
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/test/suite"
+)
+
+// powerTest is the kept environment, which TestClusterPowerOffAndOn's steps share, each working on what the ones before it left.
+type powerTest struct {
+	suite.OnEnv
+
+	probe *probe.Probe // on node-2, the cluster's only app
+}
+
+// TestClusterPowerOffAndOn powers a running cluster off and on, once with a deadline no start can meet.
+func TestClusterPowerOffAndOn(t *testing.T) {
+	suite.KeptAt(t, cluster.Clustered)
+
+	c := &powerTest{OnEnv: suite.Kept(t)}
+	c.RequireCode(t, 0, "env", "start")
+
+	suite.RunSteps(t, []suite.Step{
+		{Name: "probe", Run: func(t *testing.T) { c.probe = suite.StartProbe(t, c.Name, "node-2") }},
+		{Name: "stop", Run: c.stop},
+		{Name: "timeout", Run: c.timeout},
+		{Name: "start", Run: c.start},
+	})
+}
+
+func (c *powerTest) stop(t *testing.T) {
+	leader := suite.DatabaseLeader(t, suite.NodeClient(t, suite.Open(t, c.Name), "node-1"))
+
+	code, stdout, stderr := c.Virga(t, "env", "stop")
+	if code != 0 || !suite.HasLine(stdout, "post no member answers: ok") {
+		t.Fatalf("env stop = %d, %q, %q, want 0 with no member answering", code, stdout, stderr)
+	}
+
+	ref := "default/" + c.probe.Instance
+	noted := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "note the apps it stops: ") && strings.Contains(line, ref)
+	})
+
+	if !noted || !suite.HasLine(stdout, "step stop the apps of priority 0: done") || strings.Contains(stdout, "stopping it by force") {
+		t.Fatalf("env stop = %q, want a note that names %s among the apps it stops, and it stopped cleanly", stdout, ref)
+	}
+
+	var off []string
+
+	for line := range strings.Lines(stdout) {
+		rest, step := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "step power off ")
+		member, done := strings.CutSuffix(rest, ": done")
+
+		if step && done {
+			off = append(off, member)
+		}
+	}
+
+	if len(off) != 3 || off[2] != leader {
+		t.Fatalf("env stop powered off %q, want the three members with the database leader %s last", off, leader)
+	}
+
+	c.RequireMachines(t, api.Stopped)
+
+	log, err := runtime.OpenRecords("").Log(suite.DoneOperation(stdout))
+	if err != nil {
+		t.Fatalf("the log of the power-off: %v", err)
+	}
+
+	for _, member := range off {
+		asked, gone := suite.OutcomeAt(t, log, "power off "+member, "started"), suite.OutcomeAt(t, log, "power off "+member, "done")
+		t.Logf("SETTLED: %s was off %s after it was asked", member, gone.Sub(asked))
+	}
+
+	code, stdout, stderr = c.Virga(t, "env", "stop")
+	if code != 0 || !strings.Contains(stdout, "already stopped") {
+		t.Fatalf("env stop on a stopped environment = %d, %q, %q, want 0 and already stopped", code, stdout, stderr)
+	}
+
+	c.RequireCode(t, 1, "cluster", "healthy")
+}
+
+// timeout starts the stopped environment with a second for the nodes to say whether they are a cluster.
+func (c *powerTest) timeout(t *testing.T) {
+	deadline := runtime.FormedDeadline
+	runtime.FormedDeadline = time.Second
+
+	t.Cleanup(func() { runtime.FormedDeadline = deadline })
+
+	code, stdout, stderr := c.Virga(t, "env", "start")
+	diagnosed := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis ") })
+
+	if code != 1 || !strings.Contains(stderr, "virga env stop --force") || !diagnosed {
+		t.Fatalf("env start within a second = %d, %q, %q, want 1 with a diagnosis, naming virga env stop --force", code, stdout, stderr)
+	}
+
+	c.RequireMachines(t, api.Running)
+}
+
+func (c *powerTest) start(t *testing.T) {
+	kept := suite.ProjectConfig(t, c.Name)["user.virga.kept.cluster"]
+
+	code, stdout, stderr := c.Virga(t, "env", "start")
+	if code != 0 || !suite.HasLine(stdout, "wait every member is online and answers for its pools: done") || !suite.HasLine(stdout, "step start the apps of priority 0: done") || !suite.HasLine(stdout, "wait every member reaches the others: done") {
+		t.Fatalf("env start = %d, %q, %q, want 0 with every member online, the apps of priority 0 started and every member reaching the others", code, stdout, stderr)
+	}
+
+	probed, _, err := suite.NodeClient(t, suite.Open(t, c.Name), c.probe.Node).GetInstance(c.probe.Instance)
+	if err != nil {
+		t.Fatalf("the probe's container after the power-on: %v", err)
+	}
+
+	if probed.StatusCode != api.Running {
+		t.Fatalf("the probe's container is %s after the power-on, last used at %s, and the kept list was %s", probed.Status, probed.LastUsedAt, kept)
+	}
+
+	c.probe.Check(t, probe.MarkerIntact)
+
+	c.RequireCode(t, 0, "cluster", "healthy")
+	c.RequireCode(t, 0, "incusos", "ready")
+
+	t.Logf("SETTLED: the leader remedy ran: %v", strings.Contains(stdout, "remedy restart Incus"))
+
+	_, ok := suite.ProjectConfig(t, c.Name)["user.virga.kept.cluster"]
+	if ok {
+		t.Fatalf("the project still has user.virga.kept.cluster after the power-on")
+	}
+
+	code, stdout, stderr = c.Virga(t, "env", "start")
+	if code != 0 || !strings.Contains(stdout, "no list of apps a power-off stopped is kept") {
+		t.Fatalf("env start on a running environment = %d, %q, %q, want 0 with a note that no list of apps is kept", code, stdout, stderr)
+	}
+}

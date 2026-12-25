@@ -8,6 +8,10 @@ on:
         description: IncusOS version, stable or daily. Empty for the newest stable.
         type: string
         required: false
+      envs:
+        description: Environments the tests use at once. Empty for the runner's VIRGA_SYSTEM_ENVS.
+        type: string
+        required: false
 
 concurrency:
   # Every workflow that runs the system tests names this group, so one run waits for another
@@ -35,3 +39,4 @@ jobs:
           secureboot: ${{ vars.VIRGA_SECUREBOOT }}
           pool: ${{ vars.VIRGA_POOL }}
           firmware-command: ${{ vars.VIRGA_FIRMWARE_COMMAND }}
+          envs: ${{ inputs.envs || vars.VIRGA_SYSTEM_ENVS }}
