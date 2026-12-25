@@ -1,6 +1,7 @@
 package module_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -189,6 +190,21 @@ func TestAskPeersThroughAnEntryThatIsNoMember(t *testing.T) {
 	}
 }
 
+func TestAskPeersAsksNoEntryOfAMemberLeftOut(t *testing.T) {
+	target, entry, _ := forwarded(t)
+	entry.Handle("/1.0", server("node-2", true, ""))
+
+	err := target.AskPeers(t.Context(), "node-2")
+	if err == nil || len(passedOn(entry)) != 0 {
+		t.Fatalf("AskPeers(node-2 left out) with the entry node-2's = %v after %q, want an error and nothing asked of node-2", err, passedOn(entry))
+	}
+
+	node1, node3, ok := strings.Cut(err.Error(), "\n")
+	if !ok || !strings.HasPrefix(node1, "node-1: ") || !strings.HasPrefix(node3, "node-3: ") || strings.Count(err.Error(), "Unable to connect to") != 2 {
+		t.Errorf("AskPeers(node-2 left out) with the entry node-2's = %v, want the failed dials of node-1 and node-3", err)
+	}
+}
+
 func TestAskPeersThroughAnEntryThatStopsAnswering(t *testing.T) {
 	target, entry, _ := forwarded(t)
 
@@ -259,6 +275,40 @@ func TestAskPeersCountsAMemberThatAnswersWrong(t *testing.T) {
 				t.Errorf("AskPeers() with node-1 passing to node-2 = %v, want node-2's own failure alone, with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAskPeersAsksAStalledMemberAgain(t *testing.T) {
+	shorten(t, time.Second)
+
+	var asked atomic.Int32
+
+	nodes := formed(t, 2)
+	nodes[1].HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("target") == "node-1" && asked.Add(1) == 1 {
+			<-r.Context().Done()
+		}
+
+		return http.StatusOK, server("node-2", true, "")
+	})
+
+	target := envTarget(t, nodes)
+
+	// The caller's own deadline ends an ask that outlasts RequestTimeout.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	err := target.AskPeers(ctx)
+	took := time.Since(start)
+
+	if err == nil || !strings.HasPrefix(err.Error(), "node-2 to node-1: ") || !errors.Is(err, context.DeadlineExceeded) || took > 5*time.Second {
+		t.Errorf("AskPeers() with node-2 stalled on a request for node-1 = %v after %s, want that request's deadline soon after 1s", err, took)
+	}
+
+	err = target.AskPeers(t.Context())
+	if err != nil || asked.Load() != 2 {
+		t.Errorf("AskPeers() again = %v after %d requests for node-1, want nil after 2", err, asked.Load())
 	}
 }
 

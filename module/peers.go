@@ -15,9 +15,9 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them.
+// AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them, but for the address of a member of except.
 func (t *Target) AskPeers(ctx context.Context, except ...string) error {
-	c, reads := t.readCore(ctx)
+	c, answered, reads := t.readCore(ctx)
 	if c.Server == nil {
 		return errors.Join(ErrNoCluster, noMember(reads))
 	}
@@ -28,7 +28,7 @@ func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	}
 
 	requests := t.askEach(ctx, c, members)
-	if !slices.ContainsFunc(requests, func(r peerRequest) bool { return !r.undialed() }) {
+	if noneDialed(requests) && !slices.Contains(except, answered) {
 		requests = t.askOthers(ctx, "", c.Server.Address, members)
 	}
 
@@ -111,6 +111,17 @@ type peerRequest struct {
 // undialed reports whether r is a connection this machine couldn't dial, and not one that was answered.
 func (r peerRequest) undialed() bool {
 	return r.other == "" && !api.StatusErrorCheck(r.err) && undialed(r.err)
+}
+
+// noneDialed reports whether this machine could dial none of the members that requests asked.
+func noneDialed(requests []peerRequest) bool {
+	for _, r := range requests {
+		if !r.undialed() {
+			return false
+		}
+	}
+
+	return true
 }
 
 // failures are the requests that failed, without the connection to a member this machine can't dial and another member reached.

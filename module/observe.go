@@ -89,7 +89,7 @@ func (t *Target) given() *model.Cluster {
 
 // observeCore is the core of the first candidate that answers as a cluster member. Without one it decides from every read, as unclustered has it.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
-	c, reads := t.readCore(ctx)
+	c, _, reads := t.readCore(ctx)
 	if c.Server != nil {
 		return c, nil
 	}
@@ -97,9 +97,9 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	return t.unclustered(c, reads)
 }
 
-// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, cancelling the others. Without one it is what the target was given, with every candidate's read once all have ended.
-func (t *Target) readCore(ctx context.Context) (*model.Cluster, []read) {
-	c := t.given()
+// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, with the name that member gives, cancelling the others. Without one it is what the target was given, with every candidate's read once all have ended.
+func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string, reads []read) {
+	c = t.given()
 	candidates := t.candidates()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -114,20 +114,20 @@ func (t *Target) readCore(ctx context.Context) (*model.Cluster, []read) {
 		}()
 	}
 
-	reads := make([]read, len(candidates))
+	reads = make([]read, len(candidates))
 
 	for range candidates {
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
 			t.setCluster(c, r.candidate, r.server, r.members)
 
-			return c, nil
+			return c, r.server.Environment.ServerName, nil
 		}
 
 		reads[r.i] = r
 	}
 
-	return c, reads
+	return c, "", reads
 }
 
 // read is what the candidate at i answered.
