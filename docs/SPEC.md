@@ -2892,6 +2892,46 @@ The full run's 35 tests passed in 4421 seconds, 188 more than the 4233 of the ru
 
 One run between the areas and the full run failed. It was `TestLayerOutsideItsSource` alone, to build `sys-kept` again after `ci` had deleted it. It built both layers, and then upstream's server reset the connection on which `virga env create` reads the index, ahead of the refusal the test checks, section 13. The same test passed when it was run again.
 
+### Phase 9e: system tests in more than one environment
+
+A stage between two phases that changes how Virga's own tests are run, so that they run in several environments at once and the full run is as short as the hardware allows, with every check still made.
+
+**Delivers:** `VIRGA_SYSTEM_ENVS`, the number of environments the system tests may run in at once. Unset or empty means 1, and at 1 the packages run one after another. The suite enforces the number itself, however the tests were started. A test process takes one of the host's numbered places when a test first asks for an environment, holds it until it exits, and waits where none is free. `TestCIClean` takes the whole host, and `just system` runs it first and by itself. Each place has its own kept environment, `sys-kept` for place 1 and `sys-kept-<n>` for place n, and its own state directory, so two processes share neither. A full run no longer deletes the kept environment itself. On the runner `test/ci clean` does that, and on a workstation `TestCIClean`, which now runs first, where it doesn't skip. A process that takes a place first stops the machines of every kept environment whose place nobody holds. Each area is a directory of Go packages, which `go test` runs side by side, and `just system` starts them longest first. It pipes `go test -json` through `test/ci log`, which streams the log and keeps the events of every run, passed tests too. One new test, `TestEnvCreateAtOnceTakesTwoSubnets`, makes the suite 36.
+
+Two changes to the engine come with it, each for something a second environment on the host does. Two `env.Create` in the same instant picked the same subnet, 3 times out of 3, and the second failed when `dnsmasq` couldn't listen on the address the first had. A create now claims its subnet, so the two get one each. And two reads that go through what exists one by one pass over what is gone by the time they reach it. `FreeSubnet` passes over an interface, which another environment removes when it stops a machine. `env.List` passes over an environment that is deleted between the read of the projects and the read of its keys.
+
+The Test release workflow gets an input `envs`, which overrides the runner's `VIRGA_SYSTEM_ENVS` for one run.
+
+The packages, with what their tests took on the workstation at `135ca39`, in phase 9d's proof:
+
+| Package | Tests | Seconds | Environment |
+|---|---|---|---|
+| `update` | `TestUpdateFromThePreviousStable` | 738 | its own |
+| `layer/rebuild` | `TestLayerCreateAndRebuild` | 563 | its own |
+| `cluster/remove` | `TestClusterRemoveByCommand`, `TestClusterRemoveByHand`, `TestClusterStartLeavesALostNodeDown` | 460 | kept |
+| `cluster/rejoin` | `TestClusterRemoveAndRejoin` | 448 | kept |
+| `layer/restore` | `TestLayerNamed`, `TestLayerStaleAndReused`, `TestLayerRestore`, `TestLayerOutsideItsSource` | 406 | kept |
+| `install/node` | `TestInstallOneNode`, `TestInstallPinHoldsThePreviousStable`, `TestInstallDetectsSecureBoot`, `TestInstallUpstreamIndexVerifies` | 292 | its own |
+| `cluster/bootstrap` | `TestClusterBootstrap` | 289 | its own |
+| `adapter` | `TestAdapterInitAndTest` | 275 | its own |
+| `env/cli` | `TestEnvCLI` | 257 | its own |
+| `cluster/power` | `TestClusterPowerOffAndOn` | 192 | kept |
+| `install/media` | `TestInstallFromMedia` | 167 | its own |
+| `env/create` | `TestEnvCreateRace`, the nine other tests of `env_test.go` and `env_lock_test.go`, and `TestEnvCreateAtOnceTakesTwoSubnets` | 146 | its own |
+| `host` | the 5 `TestHost…` | 6 | its own |
+| `ci` | `TestCIClean` | 2 | the whole host |
+
+`env/create`'s time is without the new test. A simulation with these times, and 241 seconds to build each place's kept environment, predicts a full run of:
+
+| `VIRGA_SYSTEM_ENVS` | Predicted full run |
+|---|---|
+| 1 | 75 minutes |
+| 2 | 40 minutes |
+| 3 | 29 minutes |
+| 4 | 22 minutes |
+
+These are predictions and none is measured. The 74 minutes of the full run at `135ca39` fit the first. No split beats the 738 seconds of the update test.
+
 ### Phase 10: LINSTOR's update and power parts
 
 **Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and the controller's upgrade as a step of the update, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
