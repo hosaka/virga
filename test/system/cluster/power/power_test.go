@@ -3,6 +3,7 @@
 package power
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
@@ -23,7 +25,7 @@ type powerTest struct {
 	probe *probe.Probe // on node-2, the cluster's only app
 }
 
-// TestClusterPowerOffAndOn powers a running cluster off and on, once with a deadline no start can meet.
+// TestClusterPowerOffAndOn powers a running cluster off and on, once with a deadline no start can meet, and stops it without a quorum.
 func TestClusterPowerOffAndOn(t *testing.T) {
 	suite.KeptAt(t, cluster.Clustered)
 
@@ -35,6 +37,7 @@ func TestClusterPowerOffAndOn(t *testing.T) {
 		{Name: "stop", Run: c.stop},
 		{Name: "timeout", Run: c.timeout},
 		{Name: "start", Run: c.start},
+		{Name: "no quorum", Run: c.noQuorum},
 	})
 }
 
@@ -142,4 +145,81 @@ func (c *powerTest) start(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "no list of apps a power-off stopped is kept") {
 		t.Fatalf("env start on a running environment = %d, %q, %q, want 0 with a note that no list of apps is kept", code, stdout, stderr)
 	}
+}
+
+// noQuorum stops the environment while the database leader alone runs, which has no quorum, and starts it again.
+func (c *powerTest) noQuorum(t *testing.T) {
+	e := suite.Open(t, c.Name)
+	leader := suite.DatabaseLeader(t, suite.NodeClient(t, e, "node-1"))
+
+	for _, n := range e.Topology.Nodes {
+		if n.Name == leader {
+			continue
+		}
+
+		err := e.Machine(n.Name).Stop(t.Context(), 0)
+		if err != nil {
+			t.Fatalf("stop %s by force: %v", n.Name, err)
+		}
+	}
+
+	waitForNoList(t, e, leader)
+
+	code, stdout, stderr := c.Virga(t, "env", "stop")
+	printed := strings.Split(stdout, "\n")
+	skipped := slices.IndexFunc(printed, func(line string) bool { return strings.HasPrefix(line, "env "+c.Name+": no poweroff, ") })
+
+	if code != 0 || skipped < 0 {
+		t.Fatalf("env stop without a quorum = %d, %q, %q, want 0 with a line that no poweroff ran", code, stdout, stderr)
+	}
+
+	t.Logf("SETTLED: the stop without a quorum printed %q", printed[skipped])
+
+	c.RequireMachines(t, api.Stopped)
+
+	c.RequireCode(t, 0, "env", "start")
+	c.RequireCode(t, 0, "cluster", "healthy")
+
+	probed, _, err := suite.NodeClient(t, e, c.probe.Node).GetInstance(c.probe.Instance)
+	if err != nil {
+		t.Fatalf("the probe's container after the start: %v", err)
+	}
+
+	t.Logf("SETTLED: the probe's container is %s after a start that no power-off came before", probed.Status)
+}
+
+// waitForNoList waits until node, the database leader and the only one that runs, gives no list of the members, which it may still do right after the others went down.
+func waitForNoList(t *testing.T, e *env.Env, node string) {
+	t.Helper()
+
+	target := runtime.ForEnv(e)
+
+	lists := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		srv, err := target.Incus(ctx, "https://"+target.Addresses[node])
+		if err != nil {
+			return err
+		}
+
+		_, err = srv.GetClusterMembers()
+
+		return err
+	}
+
+	begun := time.Now()
+
+	for time.Since(begun) < 2*time.Minute {
+		err := lists()
+		if err != nil {
+			t.Logf("SETTLED: %s gave no list of the members %s after the others went down: %v", node, time.Since(begun).Round(time.Second), err)
+
+			return
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	t.Fatalf("%s still lists the members 2 minutes after the others went down", node)
 }
