@@ -78,6 +78,29 @@ func AnswerLost(err error) bool {
 	return ok
 }
 
+// refused is the error of a change that was answered with an error.
+type refused struct {
+	err    error
+	answer string
+}
+
+// Error is the text of the change's error.
+func (r refused) Error() string {
+	return r.err.Error()
+}
+
+// Unwrap gives the change's error.
+func (r refused) Unwrap() error {
+	return r.err
+}
+
+// ErrorAnswer is the error answer to the change err is of, its status and what it says, whether the node gave it or a host on the way. "" when the change got none, as one that never left.
+func ErrorAnswer(err error) string {
+	r, _ := errors.AsType[refused](err)
+
+	return r.answer
+}
+
 // unwritten reports whether err is of a write to the connection that failed. net/http traces a request as written before it flushes it.
 func unwritten(err error) bool {
 	op, ok := errors.AsType[*net.OpError](err)
@@ -93,6 +116,18 @@ func noAnswer(method string, err error) error {
 
 	return lost{err}
 }
+
+// refusal is err of a request by method that was answered with the error answer, which it keeps when it was a change.
+func refusal(method string, err error, answer string) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	return refused{err: err, answer: answer}
+}
+
+// minRequest is fewer bytes than any request takes, and more than what TLS writes on its own takes together: an alert, a close and the reply to a key update.
+const minRequest = 100
 
 // NewClient is a client for the node at e, presenting the target's client certificate.
 func NewClient(t *module.Target, e Endpoint) (*Client, error) {
@@ -237,7 +272,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 		}
 
 		// A request traced as written may still wait to be flushed when the connection breaks, and err can be of the read beside it.
-		if wentOut.Load() && module.Written(conn) > before && !unwritten(err) {
+		if wentOut.Load() && module.Written(conn)-before >= minRequest && !unwritten(err) {
 			err = noAnswer(method, err)
 		}
 
@@ -253,10 +288,10 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	if resp.StatusCode >= http.StatusMultipleChoices || envelope.Type == api.ErrorResponse {
 		status := strings.TrimSpace(resp.Status + " " + envelope.Error)
 		if !h.answers(resp.StatusCode) {
-			return false, errors.New(status)
+			return false, refusal(method, errors.New(status), status)
 		}
 
-		return true, plan.Final(fmt.Errorf("%s %s: %s", method, ref, status))
+		return true, plan.Final(refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status))
 	}
 
 	if decodeErr != nil {

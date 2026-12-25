@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -262,8 +263,8 @@ func TestClientMarksWhatANodeAnswered(t *testing.T) {
 	}
 }
 
-// postOver is the error of a POST whose connection is broken by broke once it is up. It fails the test when the node saw the POST.
-func postOver(t *testing.T, broke func(conn *tls.Conn) error) error {
+// postTraced is the error of a POST traced with trace, to a new node whose GET the client had before. It fails the test when the node saw the POST.
+func postTraced(t *testing.T, trace *httptrace.ClientTrace) error {
 	t.Helper()
 
 	node := fake.NewNode(t)
@@ -276,33 +277,67 @@ func postOver(t *testing.T, broke func(conn *tls.Conn) error) error {
 		t.Fatalf("Get: %v", err)
 	}
 
-	var broken error
-
-	// net/http still traces the request as written.
-	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-		broken = broke(i.Conn.(*tls.Conn))
-	}})
-
-	err = c.Do(ctx, http.MethodPost, "/1.0/system/update/:check", nil, nil)
-	if broken != nil || !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
-		t.Fatalf("with a connection broken with %v before the POST the node saw %v, want nil and the GET alone", broken, node.Requests())
+	err = c.Do(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
+		t.Fatalf("the node saw %v, want the GET alone", node.Requests())
 	}
 
 	return err
 }
 
 func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
-	err := postOver(t, func(conn *tls.Conn) error { return conn.NetConn().(interface{ CloseWrite() error }).CloseWrite() })
-	if err == nil || incusos.AnswerLost(err) {
-		t.Fatalf("with a connection that takes no write Do(POST) = %v, want an error, no answer lost", err)
+	var shut error
+
+	// The connection takes no more writes once it is up, and net/http still traces the request as written.
+	err := postTraced(t, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		shut = i.Conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
+	}})
+	if err == nil || incusos.AnswerLost(err) || shut != nil {
+		t.Fatalf("with a connection that takes no write, closed with %v, Do(POST) = %v, want an error, no answer lost", shut, err)
 	}
 }
 
-func TestClientLosesNoAnswerToAChangeWhoseConnectionClosedBefore(t *testing.T) {
-	// The close writes a TLS close_notify, as net/http's does when the node hangs up before the request left.
-	err := postOver(t, (*tls.Conn).Close)
+func TestClientLosesNoAnswerToAChangeWhoseConnectionBroke(t *testing.T) {
+	var conn net.Conn
+
+	// The trace comes before the flush, and the close still writes a record of TLS.
+	err := postTraced(t, &httptrace.ClientTrace{
+		GotConn:      func(i httptrace.GotConnInfo) { conn = i.Conn },
+		WroteRequest: func(httptrace.WroteRequestInfo) { _ = conn.Close() },
+	})
 	if err == nil || incusos.AnswerLost(err) {
-		t.Fatalf("with a connection that closed before the request Do(POST) = %v, want an error, no answer lost", err)
+		t.Fatalf("with a connection that broke before the request left Do(POST) = %v, want an error, no answer lost", err)
+	}
+}
+
+func TestClientKeepsTheErrorAnswerToAChange(t *testing.T) {
+	const change = "/os/1.0/system/:poweroff"
+
+	cases := []struct {
+		name   string
+		answer func(node *fake.Node)
+		want   string
+	}{
+		{"an error of the node", func(node *fake.Node) { answer(node, change, http.StatusInternalServerError, "boom") }, "500 Internal Server Error boom"},
+		{"one that isn't the node's", func(node *fake.Node) { answer(node, change, http.StatusBadGateway, "") }, "502 Bad Gateway"},
+		{"a broken connection", func(node *fake.Node) {
+			node.HandleFunc(change, func(*http.Request) (int, any) { panic(http.ErrAbortHandler) })
+		}, ""},
+		{"an error to the GET before the change", func(node *fake.Node) { answer(node, "/os/1.0", http.StatusInternalServerError, "boom") }, ""},
+		{"no route by the GET before the change", func(node *fake.Node) { answer(node, "/os/1.0", http.StatusServiceUnavailable, "") }, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := fake.NewNode(t)
+			answerRoot(node)
+			tc.answer(node)
+
+			err := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()}).Do(t.Context(), http.MethodPost, "/1.0/system/:poweroff", nil, nil)
+			if err == nil || incusos.ErrorAnswer(err) != tc.want {
+				t.Fatalf("Do(POST) = %v with the answer %q, want an error with %q", err, incusos.ErrorAnswer(err), tc.want)
+			}
+		})
 	}
 }
 
