@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,36 +13,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/test/pick"
 )
-
-func store() *release.Store {
-	return &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Channel: os.Getenv("VIRGA_CHANNEL")}
-}
-
-// taken is what the run takes: the release under test and the stable one before it.
-func taken(t *testing.T) pick.Run {
-	t.Helper()
-
-	r, err := pick.For(t.Context(), store(), os.Getenv("VIRGA_RELEASE"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return r
-}
-
-// takenPair is the stable release before the one under test and the one under test, which the run has to have.
-func takenPair(t *testing.T) (older, newer string) {
-	t.Helper()
-
-	older, newer, err := taken(t).Pair()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return older, newer
-}
 
 // testLog writes the install's progress lines to the test's log.
 type testLog struct{ t *testing.T }
@@ -66,20 +36,6 @@ func oneNode(t *testing.T, version string, s env.Settings) *env.Env {
 	}
 
 	return e
-}
-
-func requireAtRelease(t *testing.T, st install.Status, version string) {
-	t.Helper()
-
-	if st.Version != version || !st.Ready || len(st.Applications) == 0 {
-		t.Fatalf("status %+v, want ready at %s with applications", st, version)
-	}
-
-	for app, v := range st.Applications {
-		if v != version {
-			t.Fatalf("application %s is at %s, the release is %s", app, v, version)
-		}
-	}
 }
 
 func TestInstallUpstreamIndexVerifies(t *testing.T) {

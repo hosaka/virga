@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"slices"
@@ -18,11 +17,6 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/env"
-)
-
-const (
-	lockProfile = "virga-lock"
-	holderKey   = "user.virga.holder"
 )
 
 func TestEnvLock(t *testing.T) {
@@ -259,35 +253,6 @@ func lockHolder(t *testing.T, name string) env.Holder {
 	}
 
 	return holder
-}
-
-// setHolder writes the lock's holder behind env's back.
-func setHolder(t *testing.T, name, value string) {
-	t.Helper()
-
-	r := raw(t).UseProject(env.ProjectName(name))
-
-	profile, etag, err := r.GetProfile(lockProfile)
-	if err != nil {
-		t.Fatalf("raw GetProfile %s: %v", lockProfile, err)
-	}
-
-	put := profile.Writable()
-	put.Config[holderKey] = value
-
-	err = r.UpdateProfile(lockProfile, put, etag)
-	if err != nil {
-		t.Fatalf("raw UpdateProfile %s: %v", lockProfile, err)
-	}
-}
-
-func requireUnlocked(t *testing.T, name string) {
-	t.Helper()
-
-	_, _, err := raw(t).UseProject(env.ProjectName(name)).GetProfile(lockProfile)
-	if !api.StatusErrorCheck(err, http.StatusNotFound) {
-		t.Fatalf("the profile %s is still there: %v", lockProfile, err)
-	}
 }
 
 // deadPID is the PID of a process of this host that has exited.

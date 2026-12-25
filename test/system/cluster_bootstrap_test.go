@@ -564,22 +564,6 @@ func (b *bootstrapTest) changes(log string) []string {
 	return changes
 }
 
-// nodeClient is a plain Incus client of node's own API with the environment's certificate.
-func nodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
-	t.Helper()
-
-	srv, err := incus.ConnectIncus("https://"+runtime.ForEnv(e).Addresses[node], &incus.ConnectionArgs{
-		TLSClientCert:      string(e.ClientCertificate),
-		TLSClientKey:       string(e.ClientKey),
-		InsecureSkipVerify: true,
-	})
-	if err != nil {
-		t.Fatalf("connecting to %s's Incus: %v", node, err)
-	}
-
-	return srv
-}
-
 // virga runs a command line with the test's modules and topology, so --env names the environment.
 func (b *bootstrapTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
@@ -615,51 +599,4 @@ func (b *bootstrapTest) nodes() []string {
 	}
 
 	return names
-}
-
-// doneOperation is the id in the line operation <id>: done of what a run printed, "" when it has none.
-func doneOperation(stdout string) string {
-	for line := range strings.Lines(stdout) {
-		rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "operation ")
-		id, done := strings.CutSuffix(rest, ": done")
-
-		if ok && done {
-			return id
-		}
-	}
-
-	return ""
-}
-
-// hasLine reports whether text has line as one of its lines.
-func hasLine(text, line string) bool {
-	return slices.Contains(strings.Split(text, "\n"), line)
-}
-
-// tableCell is the cell under header in node's row of a table that status printed, "" when it has none.
-func tableCell(table, node, header string) string {
-	var headers []string
-
-	for line := range strings.Lines(table) {
-		cells := strings.Split(line, "│")
-		if len(cells) < 3 {
-			continue
-		}
-
-		cells = cells[1 : len(cells)-1]
-		for i := range cells {
-			cells[i] = strings.TrimSpace(cells[i])
-		}
-
-		i := slices.Index(headers, header)
-
-		switch {
-		case headers == nil:
-			headers = cells
-		case cells[0] == node && i >= 0 && i < len(cells):
-			return cells[i]
-		}
-	}
-
-	return ""
 }

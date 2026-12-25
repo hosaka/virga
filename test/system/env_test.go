@@ -23,66 +23,6 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// oneNodeTopology is the reference topology cut to its first node.
-func oneNodeTopology(name string) *topology.Topology {
-	top := topology.Reference()
-	top.Name = name
-	top.Nodes = top.Nodes[:1]
-
-	return top
-}
-
-func settings(t *testing.T) env.Settings {
-	t.Helper()
-
-	s, err := env.SettingsFromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return s
-}
-
-// testRelease is the release under test: the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL that boots.
-func testRelease(t *testing.T) string {
-	t.Helper()
-
-	return taken(t).Release
-}
-
-func poolConfig(t *testing.T, pool string) map[string]string {
-	t.Helper()
-
-	p, _, err := raw(t).GetStoragePool(pool)
-	if err != nil {
-		t.Fatalf("raw GetStoragePool %s: %v", pool, err)
-	}
-
-	return p.Config
-}
-
-// requireGone checks that nothing of the environment is left on the host.
-func requireGone(t *testing.T, name, pool string) {
-	t.Helper()
-
-	r := raw(t)
-
-	_, _, err := r.GetProject(env.ProjectName(name))
-	if !api.StatusErrorCheck(err, http.StatusNotFound) {
-		t.Fatalf("the project %s is still there: %v", env.ProjectName(name), err)
-	}
-
-	_, _, err = r.GetNetwork(env.BridgeName(name))
-	if !api.StatusErrorCheck(err, http.StatusNotFound) {
-		t.Fatalf("the bridge %s is still there: %v", env.BridgeName(name), err)
-	}
-
-	volumes, err := r.GetStoragePoolVolumeNamesAllProjects(pool)
-	if err != nil || len(volumes[env.ProjectName(name)]) != 0 {
-		t.Fatalf("volumes left: %v, %v", volumes[env.ProjectName(name)], err)
-	}
-}
-
 func TestEnvCreateOpenDelete(t *testing.T) {
 	h := host(t)
 	n := name(t)

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/substrate"
@@ -183,4 +184,17 @@ func requireStopEndsWithItsContext(t *testing.T, m *substrate.Machine) {
 	if err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
+}
+
+func hasDevice(t *testing.T, r incus.InstanceServer, instance, device string) bool {
+	t.Helper()
+
+	inst, _, err := r.GetInstance(instance)
+	if err != nil {
+		t.Fatalf("raw GetInstance %s: %v", instance, err)
+	}
+
+	_, ok := inst.Devices[device]
+
+	return ok
 }

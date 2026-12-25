@@ -3,15 +3,12 @@
 package system
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
-	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -35,9 +32,6 @@ import (
 // personDeadline is how long the person by hand waits for the test to wait on them.
 const personDeadline = 10 * time.Minute
 
-// removeNode1 is the removal of node-1, which every test of this file asks for.
-var removeNode1 = cluster.Remove.With(cluster.RemoveArgs{Member: "node-1"})
-
 // removeTest is the kept environment, and what TestClusterRemoveAndRejoin's steps share, each working on what the ones before it left.
 type removeTest struct {
 	onEnv
@@ -45,12 +39,6 @@ type removeTest struct {
 	c     *harness.Cluster
 	probe *probe.Probe // on node-2, which survives
 	own   *probe.Probe // on node-1, which is lost
-}
-
-// step is a part of a scenario, a subtest.
-type step struct {
-	name string
-	run  func(t *testing.T)
 }
 
 // TestClusterRemoveAndRejoin loses node-1, removes it, rebuilds it and joins it again, then keeps the cluster as a named layer.
@@ -420,25 +408,6 @@ func (l *removeTest) trusted(t *testing.T, name string) bool {
 	return slices.ContainsFunc(certificates, func(c api.Certificate) bool { return c.Name == name })
 }
 
-// runSteps runs each step as a subtest, in order, and stops at the first that fails.
-func runSteps(t *testing.T, steps []step) {
-	t.Helper()
-
-	for _, s := range steps {
-		if !t.Run(s.name, s.run) {
-			t.FailNow()
-		}
-	}
-}
-
-// lose kills node-1 and waits until the cluster has it Offline.
-func lose(t *testing.T, c *harness.Cluster) {
-	t.Helper()
-
-	c.Kill(t, "node-1")
-	c.Eventually(t, cluster.MemberIs("node-1", cluster.Offline))
-}
-
 // notMember holds when the cluster is formed and has no member named member.
 func notMember(member string) model.Check {
 	return func(c *model.Cluster) error {
@@ -453,64 +422,4 @@ func notMember(member string) model.Check {
 
 		return nil
 	}
-}
-
-// recorder is a testing.TB that keeps its lines and its failure, for a call that has to fail.
-type recorder struct {
-	testing.TB
-
-	out    bytes.Buffer
-	failed string
-}
-
-// Output is where the call's lines go.
-func (r *recorder) Output() io.Writer {
-	return &r.out
-}
-
-// Fatalf keeps the text, then ends the call's goroutine as testing.T's does.
-func (r *recorder) Fatalf(format string, args ...any) {
-	r.failed = fmt.Sprintf(format, args...)
-	goruntime.Goexit()
-}
-
-// Fatal keeps the text, then ends the call's goroutine.
-func (r *recorder) Fatal(args ...any) {
-	r.Fatalf("%s", fmt.Sprint(args...))
-}
-
-// recording runs call with a recorder in a goroutine of its own and is the recorder once call ends. The call's lines go to t's output too.
-func recording(t *testing.T, call func(tb testing.TB)) *recorder {
-	t.Helper()
-
-	r := &recorder{TB: t}
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-
-		call(r)
-	}()
-
-	<-done
-
-	_, _ = t.Output().Write(r.out.Bytes())
-
-	if r.failed != "" {
-		t.Logf("the call failed: %s", r.failed)
-	}
-
-	return r
-}
-
-// printed is what call printed, and fails the test when call failed.
-func printed(t *testing.T, call func(tb testing.TB)) string {
-	t.Helper()
-
-	r := recording(t, call)
-	if r.failed != "" {
-		t.Fatal(r.failed)
-	}
-
-	return r.out.String()
 }
