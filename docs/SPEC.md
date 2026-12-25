@@ -32,7 +32,7 @@ Every operation observes the cluster, decides a plan and only then acts, and the
 
 The spec is written at two depths.
 
-- **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks (but for `NoDrift` and the size of a DRBD device, which phase 10 brings, section 14), its part in bootstrap and join, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
+- **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks (but for `NoDrift` and the size of a DRBD device, which phase 10b brings, section 14), its part in bootstrap and join, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
 - **Contract depth** for OVN, and for LINSTOR's part in the OS update, in powering off and on and in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
 
 Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
@@ -654,7 +654,7 @@ A plan is a pure function of the model and the arguments, so the record reproduc
 The record is what resuming works from. A plan rebuilt from the live cluster can't finish a removal: once the member is gone from Incus, nothing says which OVN raft server or chassis was its.
 
 - **The plan's structure comes from the recorded model.** Resuming rebuilds the plan from it and walks the entries in order, asking each step's `Done`, or its probe when it has one, against the live cluster.
-- **Its safety comes from the live cluster.** A gate is a function of the live model, and every gate runs again on resume. Two of the update's judge what the plan itself was decided from instead, the release the provider offered and the order among the members, section 6.2. A gate has to pass when its subject is already gone. If the lost node answers again between the failure and the resume, the gate refuses. It has to pass on what its own operation already did too: a node that is a member of the cluster being formed passes bootstrap's gates, so a bootstrap can be resumed and run twice. Where the live model can't tell, a gate also reads which steps an earlier run of its operation began, `Plan.Began`, from the record's log: poweroff's gate passes a member that isn't `Online` once its power-off began, section 6.3.
+- **Its safety comes from the live cluster.** A gate is a function of the live model, and every gate runs again on resume. Two of the update's judge what the plan itself was decided from instead, the release the provider offered and the order among the members, section 6.2. From phase 10b on the power-off's gate on the volumes' sizes does so too, section 6.4. A gate has to pass when its subject is already gone. If the lost node answers again between the failure and the resume, the gate refuses. It has to pass on what its own operation already did too: a node that is a member of the cluster being formed passes bootstrap's gates, so a bootstrap can be resumed and run twice. Where the live model can't tell, a gate also reads which steps an earlier run of its operation began, `Plan.Began`, from the record's log: poweroff's gate passes a member that isn't `Online` once its power-off began, section 6.3.
 - **The record serves the rest of the runtime too:** `virga operation show`, `virga operation log` and `virga operation wait` read it, and `--detach` hands it to another process, below.
 - **A record holds a recorded model,** so a run that failed is a test case for the decide step that planned it, on the machine that has the record.
 
@@ -769,7 +769,7 @@ The code is what the layer actually depends on, package by package:
 
 Editing an app module or a test leaves the cluster layer alone. Editing bootstrap, or a helper it imports, makes the cluster layer and every layer above it stale. A comment counts as an edit, which is the price of not parsing the code.
 
-One function computes the keys, whoever asks, so the CLI and a test run on the same checkout get the same ones. The exception is an intent whose spec names a command by a relative path. A scenario in a package below `virga/` looks for the file in its own package, section 10.1. When it isn't there the key fails, and `harness.Start` with it. When a file of that path is there, the key has that file's hash and a build runs that file, so the test's key is the CLI's only if both files have the same content. Phase 10 ends the exception, section 14.
+One function computes the keys, whoever asks, so the CLI and a test run on the same checkout get the same ones. The exception is an intent whose spec names a command by a relative path. A scenario in a package below `virga/` looks for the file in its own package, section 10.1. When it isn't there the key fails, and `harness.Start` with it. When a file of that path is there, the key has that file's hash and a build runs that file, so the test's key is the CLI's only if both files have the same content. Phase 10d ends the exception, section 14.
 
 - **In a source tree,** a process inside its main module's source, with a Go toolchain on the path, hashes with `go list`. The process is in the directory `VIRGA_DIR` names, and in its working directory when that isn't set. So a build the launcher made hashes its adapter wherever in the repository `virga` was started, section 7.1. A test ignores `VIRGA_DIR` and uses its working directory, its package's. A test run is in a source tree, and so is a `cmd/virga` built and run from Virga's checkout.
 - **A released binary** hashes nothing. It is one whose build info gives its main module a version that isn't `(devel)` and doesn't end in `+dirty`, and a hash for every dependency. Every layer takes the whole binary as its code: its main module at that version, each dependency with its hash, and the Go version.
@@ -1147,7 +1147,7 @@ An `images` provider with no `server_url` follows upstream's server, `https://im
 | `no member is evacuated` | a member is `Evacuated`, as a reboot that didn't finish leaves it, and names `virga incusos reboot <member>`, which finishes that reboot. It passes a member whose evacuation an earlier run of this update began. |
 | `the provider offers a release` | the target is unknown, unless `--stage-only`, or the offer is one of the two that refuse. It judges the offer the plan was built from, so a resume keeps the first run's. |
 | `the order among members holds` | the hooks' constraints contradict each other, section 5.6 |
-| `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. Until the linstor module has its parts in the update and the reboot, phase 10, nothing waits for `Synced` between two members' reboots, and the refusal names the linstor module as what is missing. |
+| `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. Until the linstor module has its parts in the update and the reboot, phase 10c, nothing waits for `Synced` between two members' reboots, and the refusal names the linstor module as what is missing. |
 | `no member reboots by itself after an update` | a member has `auto_reboot` set, with or without `--stage-only`. IncusOS would reboot it as soon as its check staged the update, unevacuated, and Virga never changes a node's update settings. The refusal names the members. |
 
 **Stage**, one member at a time by name, for each member that hasn't staged the target, every member when the target is unknown:
@@ -1483,7 +1483,7 @@ The root counts as movable on any pool, so an instance whose root is on a local 
 
 ### 6.4 linstor
 
-The linstor module reads the cluster's LINSTOR, judges it, and brings LINSTOR up as a cluster is bootstrapped and as nodes join. `NoDrift` and the size of a volume's DRBD device aren't built until phase 10, section 14. Its parts in the OS update, in powering off and on and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
+The linstor module reads the cluster's LINSTOR, judges it, and brings LINSTOR up as a cluster is bootstrapped and as nodes join. `NoDrift` and the size of a volume's DRBD device aren't built until phase 10b, section 14. Its parts in the OS update, in powering off and on and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
 
 A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and still reads and checks a cluster that has a controller.
 
@@ -1511,7 +1511,7 @@ A section Virga can't create on every node is refused by the gate `the linstor s
 - The controller: its address from `storage.linstor.controller_connection`, its version, and the instance and member it runs on.
 - Every satellite: the address and the connection status LINSTOR has for it, and its storage pools but `DfltDisklessStorPool`, which every one has.
 - Every resource: its replicas, each volume's disk state, its peer connections and replication states, whether it's in use.
-- Every volume definition with an exact size, and the size of its DRBD device on each member. The device's size isn't built until phase 10, section 14.
+- Every volume definition with an exact size, and the size of its DRBD device on each member. The device's size isn't built until phase 10b, section 14.
 - What Incus has in its pools of the driver `linstor`, the volumes and snapshots of every project, by the names LINSTOR has for them.
 - Per node of the model: the satellite version staged for the next boot, whether `incus-linstor` is pinned, whether the node's LINSTOR service is switched on, whether the topology's section lists it as diskless, and the IP addresses of its address in the topology.
 
@@ -1534,7 +1534,7 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 |---|---|
 | `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH`. On the online ones no replica is being deleted, every disk is `UpToDate` or `Diskless`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
 | `SatelliteOnline(member)` | the member's satellite is `ONLINE` |
-| `NoDrift`, not built until phase 10, section 14 | no DRBD device grew past the exact size of its volume |
+| `NoDrift`, not built until phase 10b, section 14 | no DRBD device grew past the exact size of its volume |
 | `Idle` | no resource is in use. A replica whose satellite gives no state may be, so the check fails and names the satellite's status. |
 | `Agrees` | Incus and LINSTOR know the same volumes and snapshots, resources Incus didn't make left out |
 | `StagedMatchesController(member)` | the satellite the member starts at its next boot is the controller's version |
@@ -1552,12 +1552,14 @@ Contract depth. LINSTOR refuses a satellite whose version differs from its contr
 
 | Hook | What linstor adds |
 |---|---|
-| gates | `incus-linstor` is pinned on every member. `Synced`. |
+| gates | `incus-linstor` is pinned on every member. `Synced`. The size of every volume with an exact size was read, but not with `--stage-only`, which takes no member down. |
 | before a member's check | Unpin `incus-linstor`, check that one application, pin it again. The pin goes back on whether the check worked or not. |
 | once before the first reboot | A gate that every member staged the same satellite version. Then the controller's upgrade to that version when it differs, below. |
 | the order among members | Members with LINSTOR storage first, the controller's member last among them, then the diskless ones, which need their peers on the controller's version to attach again. |
 | before a member's reboot | A wait for `Synced`. Clear the exact size of every volume that drifted, so it keeps the size it grew to. A wait for `StagedMatchesController`. |
 | after a member's reboot | A wait for `SatelliteOnline`. A wait for `Synced`, whose remedy re-attaches the replicas that are behind, unused and have two up-to-date peers, after five minutes without change. |
+
+`virga incusos reboot` has the gate on the sizes for the volumes with a replica on its member. The gate refuses per volume, in a power-off too: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`.
 
 The controller's upgrade is a step of the update and no operation of its own, so Virga has no command for it. Only the update needs it, and there the version is the one the members staged, which a version given by hand could miss. linstor waits for `Synced` before and checks the controller's version after. Installing the package where the controller runs is your module's part, through a hook, because where the controller lives is yours to decide. Where no module answers the hook, the update stops before the first reboot and names the controller's version and the staged one. It goes on when it is run again once the controller runs the staged version, which is how a cluster whose controller Virga can't reach is updated.
 
@@ -1567,8 +1569,8 @@ Contract depth.
 
 | Hook | What linstor adds |
 |---|---|
-| poweroff gates | `Synced`, and `StagedMatchesController` for every member, since each boots what it staged. |
-| poweroff, after the apps have stopped | Clear drift, a wait for `Synced`, a wait for `Idle`. |
+| poweroff gates | `Synced`, `StagedMatchesController` for every member, since each boots what it staged, and the size of every volume with an exact size was read. The last judges the model the plan was made from, and a resume that model too. |
+| poweroff, after the apps have stopped | Clear the exact size of each volume that had grown in the model the plan was made from, a wait for `Synced`, a wait for `Idle`. That model was read while the containers ran. By now none is left to read a size through. |
 | poweron, once the infrastructure is running | A wait for `SatelliteOnline` for every member, then for `Synced`. |
 | infrastructure | its controller's instance |
 
@@ -1784,7 +1786,7 @@ Every other line of its stdout and every line of its stderr goes to the run's lo
 - **The directory is removed** when the command ends, however it ends. From the moment an interrupt ends the run until the directory is gone, Virga holds SIGINT, SIGTERM and SIGHUP, so a second Ctrl-C does nothing for up to 10 seconds. A run that is killed or crashes leaves the directory behind, and with it the decrypted copy of a key with a password.
 - **The command runs in the process's working directory.** Its own path, when it is relative, is resolved against `VIRGA_DIR`, and against the working directory when that isn't set, never from `PATH`, since a layer's key hashes the file at that path, section 5.7. Section 10.1 has a scenario's.
 - **It runs in its own process group.** A run that ends on SIGINT, SIGTERM or SIGHUP while the command runs sends SIGTERM to the group, so the command and every process it started end, and kills the command 10 seconds later if it hasn't. Section 9 has an interrupted scenario's.
-- **A process the command leaves behind** that holds its stdout or stderr keeps the run waiting for up to 10 seconds after the command has ended. If it still holds them then, the run fails without checking the postconditions, which phase 10 changes, section 14. Virga sends that process no signal, not on an interrupt either, and leaves it running.
+- **A process the command leaves behind** that holds its stdout or stderr keeps the run waiting for up to 10 seconds after the command has ended. If it still holds them then, the run fails without checking the postconditions, which phase 10d changes, section 14. Virga sends that process no signal, not on an interrupt either, and leaves it running.
 
 #### The API is v0
 
@@ -2149,7 +2151,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 `virga test` runs `go test` in the `virga/` directory, `-tags virga -count=1 -p 1 -timeout 120m -v ./...`, and what follows `--` after that, `virga test -- -run TestClusterForms` for one.
 
 - **The tag** keeps the scenarios out of a plain `go test ./...`. One package runs at a time, since an environment belongs to one process, section 5.8.
-- **An interrupt** goes to `go test` and the test binary, and what is left of them 10 seconds later is killed. The test binary ends without its cleanups, so the environment stays as it was, and the next run takes over its lock, section 5.8. An external command that a scenario runs, and tofu in its apply, goes on until it next writes to stdout or stderr, whose reader is gone, and its client configuration stays, sections 7.1 and 6.6. tofu ends there without saving its state, so the environment may hold resources that the next apply's state lacks. Restoring a layer brings back a cluster and a state that match. Phase 10 has the interrupt end both, section 14.
+- **An interrupt** goes to `go test` and the test binary, and what is left of them 10 seconds later is killed. The test binary ends without its cleanups, so the environment stays as it was, and the next run takes over its lock, section 5.8. An external command that a scenario runs, and tofu in its apply, goes on until it next writes to stdout or stderr, whose reader is gone, and its client configuration stays, sections 7.1 and 6.6. tofu ends there without saving its state, so the environment may hold resources that the next apply's state lacks. Restoring a layer brings back a cluster and a state that match. Phase 10d has the interrupt end both, section 14.
 - **Its exit code is `go test`'s,** 1 for a scenario that failed, a build that failed, a flag `go test` doesn't know and an interrupt, and 2 for a flag's value it refuses. 2 is also Virga's own refusal before any test ran: a usage error, no `virga/` directory, naming `virga init`, or no go tool on the path.
 
 Neither takes `--cluster` or `--env`. A run's settings are the variables of section 10.1.
@@ -2431,7 +2433,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **A password on the `virga` remote's own client key isn't asked for.** Every command on an environment and `harness.Start` fail with the Incus client's `Private key is password protected and no helper was configured`. Virga asks for the password of a real cluster's key alone, section 7.1. The `virga` remote needs a key without one.
 - **An old index may stop verifying.** A node checks the index's signature with the certificates of the time it boots, and `virga incusos media` with those of the time it runs. The certificate that signs upstream's index in December 2026 is valid until 2027-10-20, so a release kept in the store past that may fail to install.
 - **A pinned release outlives upstream only in the release store.** Upstream lists three stable releases at a time. An older one can be installed for as long as its directory is kept.
-- **A LINSTOR controller on `https` isn't read on a real cluster whose certificate is stored.** Virga doesn't use `storage.linstor.ca_cert`, section 6.4. Every check that needs the controller fails then, and with the linstor section in the topology every `virga cluster join` is refused. Phase 10 has the controller read, section 14.
+- **A LINSTOR controller on `https` isn't read on a real cluster whose certificate is stored.** Virga doesn't use `storage.linstor.ca_cert`, section 6.4. Every check that needs the controller fails then, and with the linstor section in the topology every `virga cluster join` is refused. Phase 10b has the controller read, section 14.
 - **A LINSTOR controller on `http` has no authentication.** Anything that reaches its port can change the cluster's storage. `examples/cluster-linstor` has it that way, which is right for a test and wrong for a real cluster.
 - **The binary of `examples/cluster-linstor` can't bootstrap its real cluster.** Its module `virga/controller` applies tofu code in the middle of the bootstrap, and tofu's gate refuses a real cluster, section 6.6. A real cluster is bootstrapped by a binary without that module, with a controller brought by hand, section 6.4.
 
@@ -2491,7 +2493,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 
 ## 14. Roadmap
 
-Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10 to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests.
+Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10a to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests. Phase 10a is proven by the system tests too.
 
 ### Phase 1: one machine
 
@@ -2941,38 +2943,9 @@ The packages, with what their tests took on the workstation at `135ca39`, in pha
 
 **Proven by:** full runs on the workstation and on the runner. On the workstation, `VIRGA_SYSTEM_ENVS=2 just system` at `1dd2289` passed all 36 tests in 43 minutes, where the full run at `135ca39`, with the tests in one package and one environment, took 74. On the runner, Test release at `d152285` passed with `envs` at 3 and at 4, 35 tests each and `TestInstallDetectsSecureBoot` skipped.
 
-### Phase 10: LINSTOR's update and power parts
+### Phase 10a: power, start and resume hold up
 
-**Delivers:** linstor's parts in update, reboot, poweroff and poweron, its controller named as infrastructure among them, and the controller's upgrade as a step of the update, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops. `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor` until then, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
-
-These parts rest on linstor's checks and on what it observes, section 6.4, and these come with them:
-
-- **`NoDrift` and the size of each volume's DRBD device,** which the steps that clear drift go by. LINSTOR's REST API doesn't have the live size: `usable_size_kib` is 8 KiB over the volume's size on a fresh replica and stays there when the device grows. Incus's resources API and metrics have no DRBD sizes. A production cluster reads the live size from `/sys/block/drbd<minor>/size` on each member that holds a resource, in 512-byte sectors, through a file pull from any running container on that member, since IncusOS has no shell. It compares it with the volume definition's `size_kib`, only where `DrbdOptions/ExactSize` is set, and takes the minor from the definition's DRBD layer data. The check is shown on a volume whose device has grown.
-- **A gate on `Synced` rides out a satellite that reconnects.** One that runs another version than the controller's reads `OFFLINE` for up to 10 seconds at a time, and a gate reads once. The update's and the power-off's gates on `Synced` observe again for that long before they refuse. A decide test on a model with such a satellite, and the update scenario on `examples/cluster-linstor`.
-- **`Synced` tells a replica that lost its disk from a diskless one.** Both read `Diskless`, `inSync` in `linstor/checks.go`, so a member whose drive failed passes. The replica's own flag says which it is, and with the fix one without the flag fails. A deletion that waits for a satellite at `VERSION_MISMATCH` passes too, since that satellite's replicas aren't judged, and fails with the fix. A decide test of each.
-- **`Idle` says what to do about a satellite that gives no state.** It can't hold while a satellite with a replica isn't `ONLINE`, so a power-off's wait on it runs out. The gate on `Synced` before it, or the wait's report, names the satellite. A decide test of it. `ControllerAnswers` has the same trait: it needs each member's staged version, so a wait on it goes on for as long as one member can't be read.
-- **A failed check's report can be read when a member is down.** `report` in `linstor/checks.go` joins its parts with commas, and some parts have commas of their own. One member that is offline gives a part for each resource and each peer that lost its connection to it. The phase decides how such a report reads.
-- **A pool on LINSTOR counts as remote,** whatever the member that answers says. The founder's Incus leaves `linstor` out of `storage_supported_drivers` until it has restarted after a bootstrap, and `driversOf` in `cluster/module.go` goes by that list alone. Until then, whenever the founder is the member read, the reboot's notes say that an instance with a custom volume on such a pool stops and that any other's data is copied, and the removal's that its data is lost, section 6.3. A decide test on a model recorded right after a bootstrap.
-- **A controller on `https` is read on a real cluster.** Virga verifies it against the certificate stored for the cluster and doesn't use `storage.linstor.ca_cert`, sections 6.4 and 12, so it is unread and the update's gates couldn't hold there. The client takes the CA, the client certificate and its key from the cluster's config, as Incus does, and the key reaches no model. A test on a fake with a CA of its own.
-- **A join on a real cluster creates the storage pool that the Incus pool places on.** The IncusOS pool and LINSTOR's storage pool are both named `linstor`, section 6.4. On a cluster whose Incus pool has another storage pool as `linstor.resource_group.storage_pool`, a join creates a storage pool that the resource group never places on, and nothing refuses it. Either the two names become settings of the linstor section, or the join refuses when the Incus pool's `linstor.resource_group.storage_pool` isn't the name Virga creates.
-- **Looking for the controller's instance costs an observation little.** `findInstance` in `linstor/observe.go` takes it from the run's last observation only when that one found it. While the connection names an IP address, a controller that isn't an instance of the project `default` is looked for and never found, so every observation asks each instance of that project that isn't stopped for its state, for as long as the cluster has that controller. It asks one after another within one limit of 30 seconds, and Incus can take 10 of them over an instance on a lost member. The phase decides how the search gets cheap.
-- **What Incus has in its LINSTOR pool is read in time on a large cluster.** `readVolumes` in `linstor/incus.go` asks for the snapshots of one volume after another, all within 30 seconds. A cluster with many volumes runs into that limit, `incus_unread` is set and `Agrees` fails.
-- **A connection that names several controllers keeps to the observation's limit.** When a request to the first one fails on the network, golinstor looks for one that answers, `findRespondingController` in `client/client.go` at v0.66.0. It dials outside the module's transport for up to 10 seconds, which neither the limit nor an interrupt cuts short.
-- **A satellite that was switched on and didn't start is told from one of another version.** `enable <node>'s satellite` is done once the service is switched on, so a resume doesn't send the `PUT` again. The wait after it then runs out on `OFFLINE`, which the check explains with a satellite of another version. With the fix the report says that the satellite may not run.
-- **Whether a join can pass with an older satellite running.** The gate `<node>'s satellite is the controller's version` compares the staged one, section 6.4. A node that staged the controller's version and hasn't rebooted since could pass with an older satellite running, and the join would fail at the wait for it. Whether a node whose service was never switched on can be in that state isn't known, and the phase finds out.
-- **The refusal of a join on another satellite version offers what LINSTOR supports.** It names `a controller of version <version>` as one way out, section 6.4, which is a downgrade when the controller is the newer one. The phase checks upstream whether a controller can go back, and the refusal leaves that way out when it can't.
-- **A controller version the package repository lacks** is seen live once: the install of `examples/cluster-linstor` ends with `packages.linbit.com has no linstor-controller <version>`, and the operation resumes once it has it. The update runs into it when IncusOS ships a satellite before the repository has its controller. Until then a test with stubbed commands shows it.
-- **A `place_count` above the number of nodes with LINSTOR storage** passes the gate `the linstor section`, and Incus creates the pool whatever the count, section 15.2. The phase decides whether the gate refuses it or LINSTOR does when a volume is created.
-- **`TestObserveAControllerThatDoesNotAnswer/refused` holds every time.** It closes a test server and expects that server's port to stay refused, then starts the three fake nodes of its own cluster, and one of their listeners can be given the freed port. The case failed in 4 of 2000 runs on its own, with no other package's tests running, each time within 10 ms and with `invalid character 'C' looking for beginning of value`, which is a fake node's TLS listener answering a plain HTTP request. So the reuse of the port explains the failures, and it takes no other test's server, though one of another package can take the port the same way. The 3 second bound never failed. The test runs in `just test` on every pull request, so the next branch that touches `linstor` fixes it at the latest.
-
-The update's own test changes with them:
-
-- **`TestUpdateFromThePreviousStable` starts from the kept environment,** section 10.2. It builds `installed` and `clustered` on the older release for itself, about 4 of its 11 minutes. Two things stand in the way. Its `delete` step checks `virga env delete` on the updated cluster, and from the kept environment that check goes or the environment goes with it. Its `clustered` has another key too, since `test/hooked` takes part. The phase settles both, since it works on the update.
-
-linstor's parts in the update meet two things the update does, section 6.2:
-
-- **The members behind stage on their own** once the first member's Incus is updated, so a `BeforeCheck` hook runs for members whose check is then done already. linstor's unpins `incus-linstor`, checks it and pins it again, and has to work for a member that has staged already. The update scenario on `examples/cluster-linstor`.
-- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, and while the member that is asked still lacks its event connection to it, so an `AfterReboot` step that goes through the cluster meets a 503 and then a 500 `Target cluster member is unavailable`, as the restore does, which asks again on both, section 6.2. Incus's 500 `Missing event connection with target cluster member` is still final there. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on `examples/cluster-linstor`.
+**Delivers:** fixes to a resumed power-off, to the power-on after a power-off, to a member's start and its reboot, to the core's observation and to the driver of `just example`.
 
 A resumed power-off goes by which members' steps an earlier run began, section 6.3, and the record's log doesn't say how the member answered:
 
@@ -2994,7 +2967,87 @@ A start of a member can end before every member reaches the others, as phase 9a 
 - **The wait says why no member gave its list.** It reports `no cluster is formed` alone and drops what each node answered. Its 2 minutes don't bound the read of what the modules kept either, which every round makes without using it. A test of a round that no member answers.
 - **A timeout of the wait names the gentler way out first.** It names `virga env stop --force` alone, section 5.8, while a second `virga env start` runs the wait again and stops nothing. A test of the message.
 
-A layer's build goes through the scenario's bindings, so a repository whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7.
+One fix is to the remedy of the power-on's first wait, section 6.3:
+
+- **The wait gives a member that its remedy restarted the time to start.** Once the remedy restarted Incus on a member, the wait fails when its report hasn't changed 2 minutes later, section 5.6. A restarted member that stays `Online` and needs longer than that to serve its API gives the same report throughout, so the power-on fails where waiting on would have succeeded. A second power-on picks up where it was, since the kept list isn't cleared. A test of a member that takes longer than that to answer.
+
+One fix is to what a reboot asks of the other members, section 6.2:
+
+- **A reboot doesn't take a member for up because Incus lists it `Online`.** Its gate and its wait `every member but <member> is online` read the member list alone, which can be out of date, section 15.2. Asking each other member's readiness too, and asking again between the evacuation and the reboot, would close it. A decide test on a model with a member that is `Online` and wasn't read.
+
+One fix is to the core's observation of a real cluster:
+
+- **How long an observation waits for a node that takes a connection and never answers.** The certificate of a node that isn't a member is read before any module observes, `readPresented` in `module/observe.go`, within 30 seconds. A node that completes the TLS handshake and answers nothing holds up `virga status`, and the observation a plan is made from, for that long. A run's own observations don't ask, since they have the certificate from the plan. The phase settles how long the others wait.
+
+One fix is to the driver of `just example`, `test/example/example_test.go`, section 10.2:
+
+- **An interrupt of `just example` ends what it started.** A SIGTERM to its `go test` leaves the driver and the `virga` it runs going. They hold the environment and its lock for the rest of the scenario, so the next run is refused until they end. The launcher's build of the copy stays in the cache too, about 37 MB for each interrupted run. With the fix an interrupt ends both and removes the build. A test interrupts the driver while a command runs.
+
+**Lifts:** none. Update and reboot keep refusing a cluster whose nodes run `incus-linstor`.
+
+**Proven by:** the system tests, all areas, and `just example all`.
+
+### Phase 10b: LINSTOR through a power-off
+
+**Delivers:** linstor's parts in poweroff and poweron, its controller named as infrastructure among them, section 6.4. Until then a poweroff of a cluster with LINSTOR stops the controller as an app, and its note names it among the apps it stops.
+
+These parts rest on linstor's checks and on what it observes, section 6.4, and these come with them:
+
+- **`NoDrift` and the size of each volume's DRBD device,** which the steps that clear drift go by. LINSTOR's REST API doesn't have the live size: `usable_size_kib` is 8 KiB over the volume's size on a fresh replica and stays there when the device grows. Incus's resources API and metrics have no DRBD sizes. A production cluster reads the live size from `/sys/block/drbd<minor>/size` on each member that holds a resource, in 512-byte sectors, through a file pull from any running container on that member, since IncusOS has no shell. It compares it with the volume definition's `size_kib`, only where `DrbdOptions/ExactSize` is set, and takes the minor from the definition's DRBD layer data. The check is shown on a volume whose device has grown.
+- **A volume whose size can't be read refuses the operations that take a member down,** per volume, section 6.4: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`. That is the power-off, and with phase 10c the update and the reboot, the last for the volumes with a replica on its member alone. `virga incusos update --stage-only`, bootstrap, join and poweron never ask. A decide test of the power-off's gate on a model with such a volume, which wants the volume, its members and the way out in the text. On `examples/cluster-linstor`, a power-off that is refused while no container runs on the volume's members, and goes on once one was started on one of them.
+- **A gate on `Synced` rides out a satellite that reconnects.** One that runs another version than the controller's reads `OFFLINE` for up to 10 seconds at a time, and a gate reads once. The power-off's gate on `Synced` observes again for that long before it refuses. A decide test on a model with such a satellite, and a power-off on `examples/cluster-linstor`.
+- **`Synced` tells a replica that lost its disk from a diskless one.** Both read `Diskless`, `inSync` in `linstor/checks.go`, so a member whose drive failed passes. The replica's own flag says which it is, and with the fix one without the flag fails. A deletion that waits for a satellite at `VERSION_MISMATCH` passes too, since that satellite's replicas aren't judged, and fails with the fix. A decide test of each.
+- **`Idle` says what to do about a satellite that gives no state.** It can't hold while a satellite with a replica isn't `ONLINE`, so a power-off's wait on it runs out. The gate on `Synced` before it, or the wait's report, names the satellite. A decide test of it. `ControllerAnswers` has the same trait: it needs each member's staged version, so a wait on it goes on for as long as one member can't be read.
+- **A failed check's report can be read when a member is down.** `report` in `linstor/checks.go` joins its parts with commas, and some parts have commas of their own. One member that is offline gives a part for each resource and each peer that lost its connection to it. The phase decides how such a report reads.
+- **A controller on `https` is read on a real cluster.** Virga verifies it against the certificate stored for the cluster and doesn't use `storage.linstor.ca_cert`, sections 6.4 and 12, so it is unread and the update's gates couldn't hold there. The client takes the CA, the client certificate and its key from the cluster's config, as Incus does, and the key reaches no model. A test on a fake with a CA of its own.
+- **Looking for the controller's instance costs an observation little.** `findInstance` in `linstor/observe.go` takes it from the run's last observation only when that one found it. While the connection names an IP address, a controller that isn't an instance of the project `default` is looked for and never found, so every observation asks each instance of that project that isn't stopped for its state, for as long as the cluster has that controller. It asks one after another within one limit of 30 seconds, and Incus can take 10 of them over an instance on a lost member. The phase decides how the search gets cheap.
+- **What Incus has in its LINSTOR pool is read in time on a large cluster.** `readVolumes` in `linstor/incus.go` asks for the snapshots of one volume after another, all within 30 seconds. A cluster with many volumes runs into that limit, `incus_unread` is set and `Agrees` fails.
+- **A connection that names several controllers keeps to the observation's limit.** When a request to the first one fails on the network, golinstor looks for one that answers, `findRespondingController` in `client/client.go` at v0.66.0. It dials outside the module's transport for up to 10 seconds, which neither the limit nor an interrupt cuts short.
+
+One fix is to a test of `linstor` and is the phase's first commit:
+
+- **`TestObserveAControllerThatDoesNotAnswer/refused` holds every time.** It closes a test server and expects that server's port to stay refused, then starts the three fake nodes of its own cluster, and one of their listeners can be given the freed port. The case failed in 4 of 2000 runs on its own, with no other package's tests running, each time within 10 ms and with `invalid character 'C' looking for beginning of value`, which is a fake node's TLS listener answering a plain HTTP request. So the reuse of the port explains the failures, and it takes no other test's server, though one of another package can take the port the same way. The 3 second bound never failed. The test runs in `just test` on every pull request, so the next branch that touches `linstor` fixes it at the latest.
+
+The phase's first task sees on a cluster that a container reads `/sys/block/drbd<minor>/size`, that a diskless replica's device has the size too, and how a device is made to grow for the test.
+
+**Lifts:** the refusal of every `virga cluster join` on a real cluster that has the linstor section in its topology and its controller on `https`, by the gate `<node>'s satellite is the controller's version`, section 6.4. A power-off of a cluster with LINSTOR isn't refused before this phase.
+
+**Proven by:** phase 4's scenarios on `examples/cluster-linstor`, which gains its `platform` layer here.
+
+### Phase 10c: LINSTOR through an update
+
+**Delivers:** linstor's parts in update and reboot, and the controller's upgrade as a step of the update, section 6.4. Until then `virga incusos update` and `reboot` refuse a cluster whose nodes run `incus-linstor`, and name the linstor module, since nothing waits for `Synced` between members, section 6.2.
+
+These parts rest on linstor's checks and on what it observes, section 6.4, and these come with them:
+
+- **The update's gate on `Synced` rides out a satellite that reconnects,** as the power-off's does since phase 10b. The update scenario on `examples/cluster-linstor`.
+- **A pool on LINSTOR counts as remote,** whatever the member that answers says. The founder's Incus leaves `linstor` out of `storage_supported_drivers` until it has restarted after a bootstrap, and `driversOf` in `cluster/module.go` goes by that list alone. Until then, whenever the founder is the member read, the reboot's notes say that an instance with a custom volume on such a pool stops and that any other's data is copied, and the removal's that its data is lost, section 6.3. A decide test on a model recorded right after a bootstrap.
+- **A join on a real cluster creates the storage pool that the Incus pool places on.** The IncusOS pool and LINSTOR's storage pool are both named `linstor`, section 6.4. On a cluster whose Incus pool has another storage pool as `linstor.resource_group.storage_pool`, a join creates a storage pool that the resource group never places on, and nothing refuses it. Either the two names become settings of the linstor section, or the join refuses when the Incus pool's `linstor.resource_group.storage_pool` isn't the name Virga creates.
+- **A satellite that was switched on and didn't start is told from one of another version.** `enable <node>'s satellite` is done once the service is switched on, so a resume doesn't send the `PUT` again. The wait after it then runs out on `OFFLINE`, which the check explains with a satellite of another version. With the fix the report says that the satellite may not run.
+- **Whether a join can pass with an older satellite running.** The gate `<node>'s satellite is the controller's version` compares the staged one, section 6.4. A node that staged the controller's version and hasn't rebooted since could pass with an older satellite running, and the join would fail at the wait for it. Whether a node whose service was never switched on can be in that state isn't known, and the phase finds out.
+- **The refusal of a join on another satellite version offers what LINSTOR supports.** It names `a controller of version <version>` as one way out, section 6.4, which is a downgrade when the controller is the newer one. The phase checks upstream whether a controller can go back, and the refusal leaves that way out when it can't.
+- **A controller version the package repository lacks** is seen live once: the install of `examples/cluster-linstor` ends with `packages.linbit.com has no linstor-controller <version>`, and the operation resumes once it has it. The update runs into it when IncusOS ships a satellite before the repository has its controller. Until then a test with stubbed commands shows it.
+- **A `place_count` above the number of nodes with LINSTOR storage** passes the gate `the linstor section`, and Incus creates the pool whatever the count, section 15.2. The phase decides whether the gate refuses it or LINSTOR does when a volume is created.
+
+The update's own test changes with them:
+
+- **`TestUpdateFromThePreviousStable` starts from the kept environment,** section 10.2. It builds `installed` and `clustered` on the older release for itself, about 4 of its 11 minutes. Two things stand in the way. Its `delete` step checks `virga env delete` on the updated cluster, and from the kept environment that check goes or the environment goes with it. Its `clustered` has another key too, since `test/hooked` takes part. The phase settles both, since it works on the update.
+
+linstor's parts in the update meet three things the update does, section 6.2:
+
+- **The members behind stage on their own** once the first member's Incus is updated, so a `BeforeCheck` hook runs for members whose check is then done already. linstor's unpins `incus-linstor`, checks it and pins it again, and has to work for a member that has staged already. The update scenario on `examples/cluster-linstor`.
+- **The wait after a reboot passes while the cluster may still count the member offline** for a heartbeat, and while the member that is asked still lacks its event connection to it, so an `AfterReboot` step that goes through the cluster meets a 503 and then a 500 `Target cluster member is unavailable`, as the restore does, which asks again on both, section 6.2. Incus's 500 `Missing event connection with target cluster member` is still final there. linstor's is the first such step, so there the wait `<member> is ready and back in the cluster` proves that the cluster reaches the member. A decide test of the wait, and the update scenario on `examples/cluster-linstor`.
+- **When a roll reads the sizes of the volumes** isn't settled. A member is evacuated before its reboot, so by the run's newest observation its own containers are gone, and a volume readable only through them would stop the roll with the member `Evacuated`. Every gate runs again on a resume, section 5.6, and a resumed update can find a member `Evacuated`, its containers gone in the same way. The phase decides where in the roll the sizes are read, and what the gate judges on a resume. A test of a drifted volume whose only containers run on the member that is evacuated. The update's and the reboot's gates on the sizes, section 6.4, get a decide test each.
+
+**Lifts:** the gate `no node runs incus-linstor`, of `virga incusos update` and of `virga incusos reboot`.
+
+**Proven by:** phase 6's scenarios on `examples/cluster-linstor`.
+
+### Phase 10d: commands, applies and staging
+
+**Delivers:** fixes to a layer's build, to external commands, to applies, to the staging of a repository, to the unit tests and to the driver of `just example`.
+
+A layer's build goes through the scenario's bindings, so a repository whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7. A build whose poweron a command carries out runs none of its plan, so the build waits for `every member reaches the others` itself.
 
 These fixes to external commands come with this phase, each with its own test:
 
@@ -3009,28 +3062,18 @@ These fixes to external commands come with this phase, each with its own test:
 - **One failed read doesn't end a person's wait.** It reads `user.virga.continue` again until the test's context ends. A test whose read fails once.
 - **A command gets no `INCUS_PROJECT` of the caller's.** The `incus` client takes its project from the variable, and an external command and `virga env shell` pass it on, section 7.1, so a script's plain `incus` commands go to a project of that name on the target. tofu's environment drops it already, section 6.6. A test.
 
-The phase applies a repository's code in more places, the controller's upgrade and the `platform` layer among them, and these come with that:
+Phases 10b and 10c apply a repository's code in more places, the `platform` layer and the controller's upgrade among them, and these come with that:
 
 - **Two applies with the same targets fit in one plan.** `tofu.Entries` names its step by the targets alone, section 6.6, and a plan with two steps of one name is refused.
 - **An apply says which state it starts from, and loses none.** In `tofu/apply.go` a start from a state over the allowance is lost when it can't be put back or Virga is killed while the state file is empty, though the earlier run's file still holds it. An apply that starts from a state left in flight doesn't say so, and its failure doesn't end with the line that a start from an older state has, though that state may lack what the cut-short apply created. A Virga killed during an apply is that case too. The comment on `startingState` that has no caveat for such a start goes with the fix. The reading of tofu's output repeats what `runtime` has for commands.
 - **`seam` holds on three inputs that break it.** A caller's `GIT_TRACE` prints to stderr, so `list.go` refuses every list. `seam.Values` writes a file that doesn't parse for a nested map whose first key is `for`. A `Stage` whose two directories are swapped empties the repository when the earlier copy is inside a checkout, which refusing a directory that holds a `.git` would close.
 - **A staging in `runtime` fails with the right words and leaves nothing behind.** In `workspace.go` an environment without facts is refused as a real cluster, the listing for a key has no timeout and no interrupt, and a panic in an environment file's `Write` leaves the client configuration behind. `layer/key.go` and `workspace.go` each look for the modules that stage among those that take part. When a layer's build fails on a file that changed since its key was taken, the error doesn't say what to run, `virga test` again or `virga env rebuild <layer>`, section 5.7. A module that calls `a.Workspace` without implementing `seam.User` is to be refused by name before anything is staged. In a layer's build it fails with every file new since the layer's key was taken, which misleads.
 - **The gaps in the unit tests close.** `TestFormedPrintsItsReportWhenItChanges` has a window of 100 ms, which failed once and will fail again on the runner. None in `seam/stage_test.go` swaps a file while it is staged. Those that nothing looks at an ignored file or directory, `TestListNeverOpensAnIgnoredFile` for one, prove less as root, as in CI. Without a cluster none sees that `c.Placement` hands its edits to the run, which holds the list a second time. `TestCheckSeam` repeats two of `cli`'s tests.
-- **The driver of `just example` cleans up and looks everywhere,** `test/example/example_test.go`. It repeats helpers of the system tests. An interrupt leaves the launcher's build of the copy in the cache. The `nowhere` step doesn't search the copy itself for a file Virga wrote there. Its state directory, `$TMPDIR/virga-example/state`, is never emptied, so each run's search walks every earlier run's copies. The recipe's 150 minutes are for all examples together, and `virga test` stops an example that hangs at 120, so under `all` such an example outlasts the recipe once what ran before it took more than 30 minutes.
+- **The driver of `just example` cleans up and looks everywhere,** `test/example/example_test.go`. It repeats helpers of the system tests. The `nowhere` step doesn't search the copy itself for a file Virga wrote there. Its state directory, `$TMPDIR/virga-example/state`, is never emptied, so each run's search walks every earlier run's copies. The recipe's 150 minutes are for all examples together, and `virga test` stops an example that hangs at 120, so under `all` such an example outlasts the recipe once what ran before it took more than 30 minutes.
 
-One fix is to the remedy of the power-on's first wait, section 6.3:
+**Lifts:** the refusal of a plan with two applies of the same targets.
 
-- **The wait gives a member that its remedy restarted the time to start.** Once the remedy restarted Incus on a member, the wait fails when its report hasn't changed 2 minutes later, section 5.6. A restarted member that stays `Online` and needs longer than that to serve its API gives the same report throughout, so the power-on fails where waiting on would have succeeded. A second power-on picks up where it was, since the kept list isn't cleared. A test of a member that takes longer than that to answer.
-
-One fix is to what a reboot asks of the other members, section 6.2:
-
-- **A reboot doesn't take a member for up because Incus lists it `Online`.** Its gate and its wait `every member but <member> is online` read the member list alone, which can be out of date, section 15.2. Asking each other member's readiness too, and asking again between the evacuation and the reboot, would close it. A decide test on a model with a member that is `Online` and wasn't read.
-
-One fix is to the core's observation of a real cluster:
-
-- **How long an observation waits for a node that takes a connection and never answers.** The certificate of a node that isn't a member is read before any module observes, `readPresented` in `module/observe.go`, within 30 seconds. A node that completes the TLS handshake and answers nothing holds up `virga status`, and the observation a plan is made from, for that long. A run's own observations don't ask, since they have the certificate from the plan. The phase settles how long the others wait.
-
-**Proven by:** the scenarios of phases 4 and 6 on `examples/cluster-linstor`, which gains its `platform` layer here.
+**Proven by:** the tests these items name. What else proves the phase is decided when it is planned.
 
 ### Phase 11: OVN
 
