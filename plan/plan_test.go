@@ -161,14 +161,15 @@ func TestHooks(t *testing.T) {
 
 func TestBegan(t *testing.T) {
 	p := plan.New(nil)
-	if p.Began("a") {
-		t.Errorf("a new plan began a")
+	if p.Began("a") || p.Resumed() {
+		t.Errorf("a new plan began a or is a resume's")
 	}
 
+	p.SetResumed(true)
 	p.SetBegan([]string{"a"})
 
-	if !p.Began("a") || p.Began("b") {
-		t.Errorf("after SetBegan([a]) Began(a) = %t and Began(b) = %t, want true and false", p.Began("a"), p.Began("b"))
+	if !p.Began("a") || p.Began("b") || !p.Resumed() {
+		t.Errorf("after SetBegan([a]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
 	}
 }
 

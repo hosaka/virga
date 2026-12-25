@@ -24,6 +24,7 @@ type Plan struct {
 	entries  []Entry
 	posts    []model.NamedCheck
 	notes    []string
+	resumed  bool
 	began    map[string]bool   // the steps an earlier run of the operation began, by name
 	answered map[string]string // the error answer each step's request got last in an earlier run, by name
 }
@@ -31,6 +32,16 @@ type Plan struct {
 // New is an empty plan whose hooks come from modules, given in module order.
 func New(modules []module.Module) *Plan {
 	return &Plan{modules: modules}
+}
+
+// Resumed reports whether an earlier run of the operation left it unfinished.
+func (p *Plan) Resumed() bool {
+	return p.resumed
+}
+
+// SetResumed says whether the plan is a resume's, before the intent plans.
+func (p *Plan) SetResumed(resumed bool) {
+	p.resumed = resumed
 }
 
 // Began reports whether an earlier run of the operation began the step of that name. A first run began none, and a step whose request was Unsent each time never began.
