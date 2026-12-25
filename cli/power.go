@@ -19,15 +19,15 @@ func (a *app) envStartCommand() *cobra.Command {
 ready.
 
 start starts every machine that is stopped, then asks each node's own Incus whether it
-is a cluster, for 15 minutes at most, since a clustered node answers only once its
-database has a quorum. Once one node answers that it is, start runs virga cluster
-poweron, which waits until every member is online and passes a request to the others,
-then starts the apps the last power-off stopped. Nodes that aren't clustered need no
-power-on. start does what is left to do, so on an environment that runs it only runs the
-power-on again. A node a fault destroyed is lost: start leaves its machine down and
-doesn't wait for it, until virga env reinstall rebuilds it or virga env snapshot restore
-brings every node back. The power-on still waits for a lost node that is a member, so
-until virga cluster remove takes it out of the cluster a start times out.
+is a cluster, for 15 minutes at most, since a clustered node that starts answers only
+once its database has a quorum. Once one node answers that it is, start runs virga
+cluster poweron, which waits until every member is online and passes a request to the
+others, then starts the apps the last power-off stopped. Nodes that aren't clustered
+need no power-on. start does what is left to do, so on an environment that runs it only
+runs the power-on again. A node a fault destroyed is lost: start leaves its machine down
+and doesn't wait for it, until virga env reinstall rebuilds it or virga env snapshot
+restore brings every node back. The power-on still waits for a lost node that is a
+member, so until virga cluster remove takes it out of the cluster a start times out.
 
 The environment is locked while start runs.
 
@@ -59,9 +59,10 @@ func (a *app) envStopCommand() *cobra.Command {
 
 stop runs virga cluster poweroff when the nodes form a cluster: it keeps the list of
 the apps that run, stops them, and powers the members off one after the other, the
-database leader last. Then it stops every machine that still runs. A poweroff that
-refuses changes nothing, and says why. An environment that is stopped already is left
-as it is.
+database leader last. Then it stops every machine that still runs. When the cluster
+gives no list of its members, as without a quorum, stop runs no poweroff and prints so.
+A poweroff that refuses changes nothing, and says why. An environment that is stopped
+already is left as it is.
 
 --force stops every machine at once and runs no operation, as a power cut does. It is
 the way out of an environment whose poweroff refuses.
