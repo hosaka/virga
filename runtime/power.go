@@ -131,7 +131,7 @@ func (r *Run) powerOff(ctx context.Context, e *env.Env, nodes []string) error {
 
 // whyNoPowerOff is why no poweroff runs on nodes whose observation has no server, "" when every one answers that it isn't clustered. It asks each of them once, all at the same time.
 func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
-	const ending = ", so no app is noted or stopped cleanly and the next start starts none"
+	const ending = ", so no app is noted or stopped cleanly and the next power-on has no list of them to start"
 
 	a := r.ask(ctx, nodes)
 

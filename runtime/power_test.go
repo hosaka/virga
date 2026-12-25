@@ -358,7 +358,7 @@ func labOfTwo(t *testing.T, running ...string) *env.Env {
 }
 
 func TestStopSaysThatItSkipsThePowerOff(t *testing.T) {
-	const ending = ", so no app is noted or stopped cleanly and the next start starts none"
+	const ending = ", so no app is noted or stopped cleanly and the next power-on has no list of them to start"
 
 	unlisted, alone, other, down := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
 	unlisted.Handle("/1.0", server(true))
