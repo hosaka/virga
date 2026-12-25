@@ -447,6 +447,47 @@ func readThroughMember(t *testing.T, status model.MemberStatus) {
 	}
 }
 
+func TestAnEvacuatedMemberIsARoute(t *testing.T) {
+	c := model.New()
+	for name, status := range map[string]model.MemberStatus{
+		"node-1": model.Online,
+		"node-2": model.Evacuated,
+		"node-3": model.Offline,
+		"node-4": model.Online,
+		"node-5": model.Restoring,
+		"node-6": model.Blocked,
+		"node-7": model.Evacuating,
+	} {
+		c.Nodes[name] = model.Node{Address: name + ":8443"}
+		c.Members[name] = model.Member{Address: name + ":8443", Status: status}
+	}
+
+	got := incusos.EndpointOf(newTarget(t, true), c, "node-1").Via
+	requireNames(t, "members tried", got, []string{"node-4:8443", "node-6:8443", "node-2:8443", "node-5:8443", "node-7:8443"})
+
+	// A reboot of the one member this machine can dial, which is what answers for the others.
+	target := newTarget(t, false)
+	dialled, gone := installedNode(t, target), fake.NewNode(t)
+	dialled.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{})
+	gone.Stop()
+
+	// live is the cluster as observed with node-2, the member dialled, in status.
+	live := func(status model.MemberStatus) *model.Cluster {
+		c := recorded(t, "clustered.json")
+		for name, address := range map[string]string{"node-1": gone.Addr(), "node-2": dialled.Addr(), "node-3": gone.Addr()} {
+			c.Nodes[name] = model.Node{Address: address}
+		}
+
+		withStatus(c, "node-2", status)
+		observe(t, target, c)
+
+		return c
+	}
+
+	wait := waitOf(t, rebootPlan(live(model.Online), "node-2"), "every member but node-2 is still up")
+	requireHolds(t, "with node-2 Evacuated, the wait before its reboot", wait.Check(live(model.Evacuated)))
+}
+
 func TestFallbackFromAnEarlierObservation(t *testing.T) {
 	target := newTarget(t, false)
 	node, fallback := fake.NewNode(t), installedNode(t, target)

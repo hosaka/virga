@@ -75,3 +75,6 @@ func SetRoot(t *testing.T, root *x509.Certificate) {
 		indexRoot = saved
 	})
 }
+
+// EndpointOf is where a node's IncusOS API is reached.
+var EndpointOf = endpoint

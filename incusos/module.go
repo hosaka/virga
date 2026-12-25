@@ -330,18 +330,13 @@ func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, 
 	return module.Diagnosis{Lines: lines, Answered: true}
 }
 
-// endpoint is where node's IncusOS API is reached: by the other members online or blocked when it's a member, and by its fallback listener once its port is known.
+// endpoint is where node's IncusOS API is reached: by the other members not offline when it's a member, and by its fallback listener once its port is known.
 func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	e := Endpoint{Name: node, Address: c.Nodes[node].Address}
 
 	_, member := c.Members[node]
 	if member {
-		for _, other := range slices.Sorted(maps.Keys(c.Members)) {
-			status := c.Members[other].Status
-			if other != node && (status == model.Online || status == model.Blocked) {
-				e.Via = append(e.Via, c.Nodes[other].Address)
-			}
-		}
+		e.Via = via(c, node)
 	}
 
 	host, _, err := net.SplitHostPort(e.Address)
@@ -352,6 +347,26 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	}
 
 	return e
+}
+
+// via are the addresses of the members that can pass a request on to node: every other that isn't Offline, those Online or Blocked first.
+func via(c *model.Cluster, node string) []string {
+	var up, maintained []string
+
+	for _, other := range slices.Sorted(maps.Keys(c.Members)) {
+		status := c.Members[other].Status
+
+		switch {
+		case other == node, status == model.Offline:
+		case status == model.Online, status == model.Blocked:
+			up = append(up, c.Nodes[other].Address)
+		default:
+			// Incus never says Offline of a member that was evacuated before it went down, so one of these can be off.
+			maintained = append(maintained, c.Nodes[other].Address)
+		}
+	}
+
+	return slices.Concat(up, maintained)
 }
 
 // fallbackPort is the port of node's fallback listener: the one a virtual node's install fixed, or for a real node the one t's earlier model has, else the one c has. "" when unknown.
