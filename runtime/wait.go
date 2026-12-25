@@ -47,7 +47,7 @@ func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 	return err
 }
 
-// held asks the wait's probe, or without one its check on an observation, at once and then every interval of its kind until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on, nil for a probe. The deadline bounds each ask too: one it cuts short reports only when no whole one did, and one it cut short of an answer reports that none finished. A remedy runs when the report stayed the same for the stall period, and again after each further one until it fixes something. The wait then fails when the report stays the same for as long again. What the wait's OnTimeout says follows the last report at the deadline.
+// held asks the wait's probe, or without one its check on an observation, at once and then every interval of its kind until it holds, it reports that waiting won't help, or the deadline passes, and is the model the check held on, nil for a probe. The deadline bounds each ask too: one it cuts short reports only when no whole one did, and one it cut short of an answer reports that none finished. A remedy runs when the report stayed the same for the stall period, and again after each further one until it fixes something. The wait then fails when the report stays the same for the remedy's Settle, or without one for the stall period again. What the wait's OnTimeout says follows the last report at the deadline.
 func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
@@ -97,12 +97,21 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 			}
 		}
 
-		if w.Remedy == nil || changed || time.Since(since) < w.Stall {
+		if w.Remedy == nil || changed {
+			continue
+		}
+
+		allowed := w.Stall
+		if remedied {
+			allowed = cmp.Or(w.Remedy.Settle, w.Stall)
+		}
+
+		if time.Since(since) < allowed {
 			continue
 		}
 
 		if remedied {
-			r.diagnosed(ctx, w.Name, fmt.Sprintf("remedy %s changed nothing within %s", w.Remedy.Name, w.Stall), last)
+			r.diagnosed(ctx, w.Name, fmt.Sprintf("remedy %s changed nothing within %s", w.Remedy.Name, allowed), last)
 
 			return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
 		}

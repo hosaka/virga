@@ -327,13 +327,56 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 	}
 }
 
+func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
+	// wait runs check with a stall of 50ms and a remedy that fixes something and has settle to work.
+	wait := func(check model.Check, deadline, settle time.Duration) (runs int, out fmt.Stringer, err error) {
+		r, out := start(t, runtime.Options{})
+		runtime.SetInterval(t, 10*time.Millisecond)
+
+		fix := remedy(&runs, true, nil)
+		fix.Settle = settle
+
+		err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: deadline, Remedy: fix, Stall: 50 * time.Millisecond})
+
+		return runs, out, err
+	}
+
+	begin := time.Now()
+	later := func(*model.Cluster) error {
+		if time.Since(begin) < 200*time.Millisecond {
+			return errors.New("starting")
+		}
+
+		return nil
+	}
+
+	runs, _, err := wait(later, time.Minute, time.Second)
+	if err != nil || runs != 1 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and once", err, runs)
+	}
+
+	runs, out, err := wait(never, time.Minute, 100*time.Millisecond)
+	if !errors.Is(err, runtime.ErrStalled) || runs != 1 || !strings.Contains(out.String(), "remedy unstick changed nothing within 100ms") {
+		t.Fatalf("Wait() = %v with the remedy run %d times and the output\n%s\nwant ErrStalled after one run, naming 100ms", err, runs, out)
+	}
+
+	// The deadline ends the wait before the remedy's time is up.
+	_, _, err = wait(never, 200*time.Millisecond, time.Minute)
+	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) {
+		t.Fatalf("Wait() past its deadline = %v, want ErrTimeout", err)
+	}
+}
+
 func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
 	r, out := start(t, runtime.Options{})
 	runtime.SetInterval(t, 10*time.Millisecond)
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: remedy(&runs, false, nil)})
+	nothing := remedy(&runs, false, nil)
+	nothing.Settle = time.Minute // only for a remedy that fixed something
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: nothing})
 	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs < 2 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrTimeout and the remedy run again after each stall", err, runs)
 	}
