@@ -258,7 +258,6 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	top.Nodes = top.Nodes[:1]
 
 	h, connected := hostOf(t, top, "202612151427", nil)
-	h.Handle("/1.0/instances/node-1/state", api.InstanceState{Status: api.Running.String(), StatusCode: api.Running})
 
 	e, err := env.Open(connected, "lab")
 	if err != nil {
@@ -293,20 +292,30 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule{w: newWorld()}, tc.on}}})
+		for _, machine := range []api.StatusCode{api.Running, api.Stopped} {
+			t.Run(tc.name+", its machine "+machine.String(), func(t *testing.T) {
+				h.HandleFunc("/1.0/instances/node-1/state", func(r *http.Request) (int, any) {
+					if r.Method == http.MethodPut {
+						return ended("start")
+					}
 
-			err := r.StartEnv(t.Context(), e)
-			if !errors.Is(err, runtime.ErrTimeout) {
-				t.Fatalf("StartEnv() = %v, want ErrTimeout", err)
-			}
+					return http.StatusOK, api.InstanceState{Status: machine.String(), StatusCode: machine}
+				})
 
-			begins := "env lab: wait " + tc.wait + ": the wait's deadline passed, the last report: "
-			own, ways, _ := strings.Cut(strings.TrimPrefix(err.Error(), begins), ". ")
+				r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule{w: newWorld()}, tc.on}}})
 
-			if !strings.HasPrefix(err.Error(), begins) || own == "" || ways != tc.ways(r.ID) {
-				t.Fatalf("StartEnv() = %v, want %s<report>. %s", err, begins, tc.ways(r.ID))
-			}
-		})
+				err := r.StartEnv(t.Context(), e)
+				if !errors.Is(err, runtime.ErrTimeout) {
+					t.Fatalf("StartEnv() = %v, want ErrTimeout", err)
+				}
+
+				begins := "env lab: wait " + tc.wait + ": the wait's deadline passed, the last report: "
+				own, ways, _ := strings.Cut(strings.TrimPrefix(err.Error(), begins), ". ")
+
+				if !strings.HasPrefix(err.Error(), begins) || own == "" || ways != tc.ways(r.ID) {
+					t.Fatalf("StartEnv() = %v, want %s<report>. %s", err, begins, tc.ways(r.ID))
+				}
+			})
+		}
 	}
 }

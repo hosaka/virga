@@ -785,14 +785,29 @@ func drop(e *env.Env, ref env.LayerRef) error {
 	return e.SetManifest(ref, nil)
 }
 
-// afterChange is err of a step after the environment changed, kept as text so it refuses nothing, with a refusal's text saying it came after the change.
+// changed is an error of a step after the environment changed.
+type changed struct {
+	text string
+	err  error
+}
+
+func (c changed) Error() string {
+	return c.text
+}
+
+// Is matches a wait's timeout or stall alone, which say that the diagnosis was printed.
+func (c changed) Is(target error) bool {
+	return (target == ErrTimeout || target == ErrStalled) && errors.Is(c.err, target)
+}
+
+// afterChange is err of a step after the environment changed, so it refuses nothing, with a refusal's text saying it came after the change.
 func afterChange(err error) error {
 	text := err.Error()
 	if errors.Is(err, ErrRefused) {
 		text = strings.Replace(text, ErrRefused.Error(), "refused after the environment changed", 1)
 	}
 
-	return errors.New(text)
+	return changed{text: text, err: err}
 }
 
 // abandonUnfinished gives up the unfinished operation of cluster, when it has one, and says so. It refuses one a live process of this host holds.
