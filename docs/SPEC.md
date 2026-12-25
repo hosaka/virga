@@ -772,7 +772,7 @@ Editing an app module or a test leaves the cluster layer alone. Editing bootstra
 One function computes the keys, whoever asks, so the CLI and a test run on the same checkout get the same ones. The exception is an intent whose spec names a command by a relative path. A scenario in a package below `virga/` looks for the file in its own package, section 10.1. When it isn't there the key fails, and `harness.Start` with it. When a file of that path is there, the key has that file's hash and a build runs that file, so the test's key is the CLI's only if both files have the same content. Phase 10d ends the exception, section 14.
 
 - **In a source tree,** a process inside its main module's source, with a Go toolchain on the path, hashes with `go list`. The process is in the directory `VIRGA_DIR` names, and in its working directory when that isn't set. So a build the launcher made hashes its adapter wherever in the repository `virga` was started, section 7.1. A test ignores `VIRGA_DIR` and uses its working directory, its package's. A test run is in a source tree, and so is a `cmd/virga` built and run from Virga's checkout.
-- **A released binary** hashes nothing. It is one whose build info gives its main module a version that isn't `(devel)` and doesn't end in `+dirty`, and a hash for every dependency. Every layer takes the whole binary as its code: its main module at that version, each dependency with its hash, and the Go version.
+- **A released binary** hashes nothing. It is one whose build info gives its main module a version that isn't `(devel)` and doesn't end in `+dirty`, and a hash for every dependency. Every layer takes the whole binary as its code: its main module at that version, each dependency with its hash, and the Go version. A clean build of a commit without a tag is one too. Go gives it a version made of the commit, `v0.0.0-20261225135655-b624e8c99e6f` for one, which says what its code is as exactly as a tag does.
 - **Any other binary can't tell what it was built from,** and says why: `go list` fails in its source, with go's error, or gives no answer within 10 seconds, its source is there and no go tool is on the path, it was built in a `go.work` workspace and runs outside it, it was built from a tree with changes that weren't committed, or it is a development build run outside its source.
 
 A binary that can't tell its code keys no layer. Every snapshot is stale and what changed is that reason alone. A restore needs `--reuse-stale`. A build or a prune is refused with exit code 2, and the error says to run it from its source tree. `virga env create` refuses before it makes sure of the pool, so nothing has changed.
@@ -1756,7 +1756,7 @@ The installed `virga` command is a launcher.
 - **It builds the directory on every start,** with `go build` and `CGO_ENABLED=0`, and Go's own build cache decides what is stale: the directory's packages, `go.sum`, the Go version, a local module that `go.mod` replaces a dependency with, such as a Virga checkout under development, and a `go.work` workspace. A build of `cmd/virga` with nothing changed takes 0.09 seconds on the reference machine.
 - **It then runs the build in its own place,** with `VIRGA_DIR` set to the directory. The build is kept in the cache, section 8.2, one per directory, and two starts build one after the other.
 - **A build that fails** prints Go's errors and exits 1, and the earlier build isn't run. An interrupted one leaves the earlier build whole. Without a go tool on the path it exits 2. What the go tool prints goes to stderr, so the command's stdout is its own.
-- **The Virga library inside** is the version `virga/go.mod` asks for, not the launcher's. A checkout from a year ago runs the Virga it was written for.
+- **The Virga library inside** is the version `virga/go.mod` asks for, not the launcher's. A checkout from a year ago runs the Virga it was written for. `virga --version` prints that version too, since the build in `virga/` answers it. Outside such a repository it prints the installed command's own. Where a checkout replaces the library it prints `(devel)`.
 - **Without a `virga/` directory** it runs its own build, with Virga's modules only and without tofu, section 6.6. A released `virga` needs no Go toolchain there. With a `virga/` directory every command builds it first, and `virga init`, which makes one, runs the go tool too.
 
 The launcher runs the code of the `virga/` directory it finds, whoever owns it, as `just` does with a justfile. A module runs with the cluster's admin certificate, the same trust as a tofu provider, and `go.sum` pins exactly what runs.
@@ -2144,7 +2144,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 `virga init` creates `virga/` in the working directory, a Go module `<name>/virga` on Virga's own modules but tofu, sections 6.6 and 7.1: the reference topology under the name, a `main.go` that embeds it, and one scenario, `TestClusterForms`.
 
 - **The name** is `--name`, else the working directory's name in lower case with every character other than a letter, a digit or a hyphen replaced by a hyphen. It starts with a letter or a digit.
-- **`go.mod` asks for the version of the `virga` that runs.** One with no released version, a development build, needs `--virga <checkout>`, which replaces the dependency by that checkout.
+- **`go.mod` asks for the version of the `virga` that runs.** One with no released version, a development build, needs `--virga <checkout>`, which replaces the dependency by that checkout. A clean build of a commit without a tag has a version, section 5.7, and `go mod tidy` can fetch it once the commit is on the forge.
 - **It then runs `go mod tidy`.** When that fails, the directory is removed and the exit code is 1.
 - **It refuses with exit code 2** a repository that has a `virga/` already, a name it can't use, a `--virga` that isn't a checkout, and a machine with no go tool on the path.
 
@@ -2177,6 +2177,7 @@ A module is a noun and its operations, checks and local commands are its verbs. 
 | `--key <prefix>` | `virga env snapshot delete` | deletes only the snapshots whose key starts with it |
 | `--reuse-stale` | `virga env snapshot restore`, `virga test` | restores a stale layer, section 5.7. `virga test` sets `VIRGA_REUSE_STALE` for the scenarios. |
 | `--name <name>`, `--virga <checkout>` | `virga init` | the topology's name, and the Virga checkout to build with, above |
+| `--version` | `virga` alone | prints the version of Virga that runs, section 7.1, and nothing else |
 
 #### Help
 
@@ -2188,6 +2189,7 @@ Every command has a one-line summary, a description, an Examples section and its
 - **A confirmation is the word `yes`.** Anything else, a stdin that ends or can't be read, and an interrupt at the prompt refuse the operation with exit code 2, and it leaves no record.
 - **Exit codes mean something:** 0 done, 1 failed, 2 refused with nothing changed. With `--detach`, 0 means the operation goes on in the background. `virga operation wait` adds 3: the operation still ran when its timeout passed. A script can loop on it, and `wait && next` can't take a timeout for done. A refusal after something changed exits 1 and reads `refused after the environment changed: <reason>`: a gate or the check of your repository inside a layer's build, or a power-on that refuses once `virga env start` has started a machine. External commands follow the same contract, and the help of an operation one carries out says what each code means there. `virga env shell` and `virga test` pass on another program's code, above.
 - **It never uses the Incus client's default remote,** section 7.2.
+- **No subcommand takes `--version`.** Incus accepts the flag on each and ignores it there, so `virga cluster poweroff --version` would power the cluster off. Here it is a usage error. There is no `virga version` either, which in Incus shows a server's version beside the client's.
 - **Long operations detach** and are waited for in pieces that fit a tool's time limit: `virga operation wait <id> --timeout <duration>` again for as long as it exits 3.
 
 ## 10. Testing

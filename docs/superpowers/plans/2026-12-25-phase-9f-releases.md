@@ -326,7 +326,7 @@ sha256sum virga/go.sum
 E
 ```
 
-Expected both times: `v0.1.0-rc.1`, `created virga/ with the topology lab`, `require hosaka.cc/virga v0.1.0-rc.1`, and the same sum of `go.sum`. `GOSUMDB` is `sum.golang.org` in both. This is the first time Google's servers fetch from the forge. If they can't reach it, both runs fail on the checksum database's lookup, since `GOPROXY=direct` asks it too. Then stop and tell the user.
+Expected both times: `v0.1.0-rc.1`, `created virga/ with the topology lab`, `require hosaka.cc/virga v0.1.0-rc.1`, and the same sum of `go.sum`. `GOSUMDB` is `sum.golang.org` in both. Google's proxy has fetched an untagged commit from the forge already. The checksum database hasn't, and if it can't reach the forge, both runs fail on the checksum database's lookup, since `GOPROXY=direct` asks it too. Then stop and tell the user.
 
 ### Task 7: The released binary on a cluster
 
