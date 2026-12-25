@@ -336,6 +336,8 @@ type Remedy struct {
 	Name string
 	Say  string // what it does
 	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
+
+	Settle time.Duration // how long the report may stay the same once the remedy fixed something, the wait's Stall when 0
 }
 
 // validate refuses a wait with neither a check nor a probe or with both, one without a deadline, and a remedy that can't run.
@@ -355,6 +357,8 @@ func (w *Wait) validate() error {
 		return fmt.Errorf("the remedy of wait %s has no Do", w.Name)
 	case w.Stall <= 0:
 		return fmt.Errorf("wait %s has a remedy and no stall period", w.Name)
+	case w.Remedy.Settle < 0:
+		return fmt.Errorf("the remedy of wait %s has a negative settle time", w.Name)
 	}
 
 	return nil

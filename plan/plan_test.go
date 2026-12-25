@@ -100,6 +100,9 @@ func TestValidate(t *testing.T) {
 		{"a wait with a remedy and no stall", func(p *plan.Plan) {
 			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }}})
 		}, "replicas in sync"},
+		{"a wait whose remedy has a negative settle time", func(p *plan.Plan) {
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Stall: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }, Settle: -time.Second}})
+		}, "replicas in sync"},
 		{"a gate without a check", func(p *plan.Plan) {
 			p.Gate("one release", nil)
 		}, "gate one release"},
