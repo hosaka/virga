@@ -54,7 +54,7 @@ nodes:
             roles: [management, cluster, instances]
 `
 
-// mediaTest is the machine TestMedia's steps share, each working on what the ones before it left.
+// mediaTest is the machine TestInstallFromMedia's steps share, each working on what the ones before it left.
 type mediaTest struct {
 	name     string
 	dir      string // holds the image
@@ -69,7 +69,7 @@ type mediaTest struct {
 	key      string
 }
 
-func TestMedia(t *testing.T) {
+func TestInstallFromMedia(t *testing.T) {
 	m := &mediaTest{name: name(t), settings: settings(t), dir: besideStore(t)}
 
 	runSteps(t, []step{

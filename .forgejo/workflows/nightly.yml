@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # One group for both workflows, a run waits for another whichever started it
+  # Every workflow that runs the system tests names this group, so one run waits for another
   group: system-tests
   cancel-in-progress: false
 

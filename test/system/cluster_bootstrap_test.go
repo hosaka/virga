@@ -31,7 +31,7 @@ import (
 // joinWait is how long the failed join behind the engine's back may take to end.
 const joinWait = 2 * time.Minute
 
-// bootstrapTest is the environment TestBootstrap's steps share, each working on what the ones before it left.
+// bootstrapTest is the environment TestClusterBootstrap's steps share, each working on what the ones before it left.
 type bootstrapTest struct {
 	name     string
 	topology *topology.Topology
@@ -42,7 +42,7 @@ type bootstrapTest struct {
 	killed   string             // the operation the kill left unfinished, set by killed
 }
 
-func TestBootstrap(t *testing.T) {
+func TestClusterBootstrap(t *testing.T) {
 	n := name(t)
 	top := topology.Reference()
 	top.Name = n

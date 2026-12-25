@@ -18,12 +18,22 @@ import (
 	"hosaka.cc/virga/substrate"
 )
 
-// TestCIClean runs test/ci clean, which deletes every environment on the virga remote, so it skips where the remote holds one it didn't make.
+// TestCIClean runs test/ci clean, which deletes every environment on the virga remote, the kept one too, so it deletes that one itself and skips where the remote holds any other it didn't make.
 func TestCIClean(t *testing.T) {
 	h := host(t)
 	r := raw(t)
 
-	skipOverOthers(t, h, "")
+	skipOverOthers(t, h, keptName)
+
+	err := claimKept()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = env.Delete(h, keptName)
+	if err != nil {
+		t.Fatalf("Delete %s: %v", keptName, err)
+	}
 
 	tmp := t.TempDir()
 	ci := filepath.Join(tmp, "ci")

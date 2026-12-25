@@ -82,7 +82,7 @@ func requireAtRelease(t *testing.T, st install.Status, version string) {
 	}
 }
 
-func TestUpstreamIndexVerifies(t *testing.T) {
+func TestInstallUpstreamIndexVerifies(t *testing.T) {
 	idx, err := release.ReadVerifiedIndex(t.Context(), nil, release.Upstream, release.Root())
 	if err != nil {
 		t.Fatalf("ReadVerifiedIndex: %v", err)
@@ -94,7 +94,7 @@ func TestUpstreamIndexVerifies(t *testing.T) {
 	}
 }
 
-func TestInstall(t *testing.T) {
+func TestInstallOneNode(t *testing.T) {
 	ctx := context.Background()
 	s := settings(t)
 
@@ -154,7 +154,7 @@ func TestInstall(t *testing.T) {
 	}
 }
 
-func TestSecureBootIsDetected(t *testing.T) {
+func TestInstallDetectsSecureBoot(t *testing.T) {
 	s := settings(t)
 	if !s.SecureBoot {
 		t.Skip("only a host that needs VIRGA_SECUREBOOT=true can show a wrong false")
@@ -174,7 +174,7 @@ func TestSecureBootIsDetected(t *testing.T) {
 	}
 }
 
-func TestPinHoldsThePreviousStable(t *testing.T) {
+func TestInstallPinHoldsThePreviousStable(t *testing.T) {
 	ctx := context.Background()
 
 	previous, newer := takenPair(t)

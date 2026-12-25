@@ -19,7 +19,7 @@ import (
 	"hosaka.cc/virga/substrate"
 )
 
-func TestMachineLifecycle(t *testing.T) {
+func TestHostMachineLifecycle(t *testing.T) {
 	h := host(t)
 	n := name(t)
 	project := "virga-" + n

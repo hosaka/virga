@@ -39,13 +39,13 @@ import (
 	"hosaka.cc/virga/runtime"
 )
 
-// cliTest is the environment TestCLI's steps share, each working on what the ones before it left.
+// cliTest is the environment TestEnvCLI's steps share, each working on what the ones before it left.
 type cliTest struct {
 	name string
 	env  *env.Env // set by create
 }
 
-func TestCLI(t *testing.T) {
+func TestEnvCLI(t *testing.T) {
 	c := &cliTest{name: name(t)}
 
 	steps := []struct {
@@ -389,6 +389,18 @@ func newestLog(t *testing.T) string {
 	}
 
 	return runLog(t, filepath.Base(slices.Max(runs)))
+}
+
+// newLog is the log of the one run that isn't in before, what runDirs gave earlier. Two runs begun in the same second have ids in no order, so newestLog can't tell them apart.
+func newLog(t *testing.T, before []string) string {
+	t.Helper()
+
+	added := slices.DeleteFunc(runDirs(t), func(dir string) bool { return slices.Contains(before, dir) })
+	if len(added) != 1 {
+		t.Fatalf("there are %d new runs, want one", len(added))
+	}
+
+	return runLog(t, filepath.Base(added[0]))
 }
 
 // runDirs are the directories of the runs under $XDG_STATE_HOME/virga/runs.

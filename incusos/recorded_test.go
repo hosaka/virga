@@ -13,7 +13,7 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// recorded is a model a system test recorded of its virtual nodes, TestCLI of one and TestBootstrap of three.
+// recorded is a model a system test recorded of its virtual nodes, TestEnvCLI of one and TestClusterBootstrap of three.
 func recorded(t *testing.T, file string) *model.Cluster {
 	t.Helper()
 
@@ -65,7 +65,7 @@ func TestChecksOnRecordedModels(t *testing.T) {
 	}
 }
 
-// threeNodes are the nodes TestBootstrap recorded.
+// threeNodes are the nodes TestClusterBootstrap recorded.
 var threeNodes = []string{"node-1", "node-2", "node-3"}
 
 // plannedOn is the plan of pool on node, built from c.

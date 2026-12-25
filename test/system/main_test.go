@@ -6,6 +6,8 @@ package system
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"flag"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,18 +23,47 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// TestMain keeps the runs' logs in $TMPDIR/virga-system/state across runs, apart from the developer's own. The release store stays where it is. In a process --detach started it runs that process's command line with TestUpdate's setup.
+// TestMain prepares what the tests of a run share, their state directory and the kept environment, or is Virga itself in a process --detach started.
 func TestMain(m *testing.M) {
-	err := os.Setenv("XDG_STATE_HOME", filepath.Join(os.TempDir(), "virga-system", "state"))
+	err := os.Setenv("XDG_STATE_HOME", filepath.Join(suiteDir(), "state"))
 	if err != nil {
 		panic(err)
 	}
 
+	// Before the flags are read, since this process has none and would pass for a run of the whole suite.
 	if cli.Detached() {
 		virga.Run(updateSetup(topology.Reference(), &hooked.Log{}))
 	}
 
-	m.Run()
+	flag.Parse()
+
+	if wholeSuite() {
+		deleted, err := deleteKept()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "deleting environment %s: %v\n", keptName, err)
+			os.Exit(1)
+		}
+
+		if deleted {
+			fmt.Fprintf(os.Stderr, "deleted the kept environment %s, a full run starts from nothing\n", keptName)
+		}
+	}
+
+	code := m.Run()
+
+	if code == 0 && keptUsed && !given("test.list") {
+		err = stopKept()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stopping environment %s: %v\n", keptName, err)
+		}
+	}
+
+	os.Exit(code)
+}
+
+// suiteDir is the directory of what the runs of the tests leave on the host.
+func suiteDir() string {
+	return filepath.Join(os.TempDir(), "virga-system")
 }
 
 // host connects to the virga remote.
