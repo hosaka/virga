@@ -378,7 +378,12 @@ func answering(c *model.Cluster, node string) error {
 		return err
 	}
 
-	err = answersAtAddress(c, node)
+	return incusAnswers(c, node)
+}
+
+// incusAnswers holds when node's own Incus answers at its address.
+func incusAnswers(c *model.Cluster, node string) error {
+	err := answersAtAddress(c, node)
 	if err != nil {
 		return err
 	}

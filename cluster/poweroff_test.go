@@ -71,6 +71,14 @@ func memberAs(c *model.Cluster, member string, status model.MemberStatus, answer
 	return c
 }
 
+// startingUp is c with member Online and its Incus still starting.
+func startingUp(c *model.Cluster, member string) *model.Cluster {
+	memberAs(c, member, cluster.Online, true)
+	cluster.From(c).Nodes[member] = cluster.Node{Answers: true, Unread: "starting up"}
+
+	return c
+}
+
 // dark is c with nothing answering at any node's address.
 func dark(c *model.Cluster) *model.Cluster {
 	for name := range cluster.From(c).Nodes {
@@ -123,6 +131,7 @@ func TestPowerOffGates(t *testing.T) {
 		{memberAs(poweredOn(), "node-3", cluster.Offline, false), "every member is online", []string{"node-3", "Offline"}},
 		{memberAs(poweredOn(), "node-3", cluster.Evacuated, true), "every member is online", []string{"node-3", "Evacuated"}},
 		{silent, "every member answers at its address", []string{"node-3", "node-3:8443"}},
+		{startingUp(poweredOn(), "node-3"), "every member answers at its address", []string{"node-3's Incus doesn't answer: starting up"}},
 		{dark(nodes(3)), "a cluster to power off", []string{"nothing answers at any node's address"}},
 		{unread, "the cluster's instances were read", []string{"boom"}},
 	}
@@ -148,6 +157,10 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 
 	p = powerOffPlan(poweredOn(), "power off node-2")
 	requireFails(t, gateOf(t, p, "every member is online")(live), "node-1")
+
+	starting := startingUp(poweredOn(), "node-3")
+	requireFails(t, gateOf(t, p, "every member answers at its address")(starting), "node-3's Incus doesn't answer: starting up")
+	requireHold(t, powerOffPlan(poweredOn(), "power off node-3").Gates(), starting)
 
 	// A Dark model has no members, and node-2 is the one no earlier run asked.
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3")
@@ -177,6 +190,41 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 
 	// node-3 is a member without an address.
 	requireFails(t, stepOf(t, powerOffPlan(formed(nodes(2), "node-1", "node-2", "node-3"), "power off node-3"), "power off node-3").Probe(t.Context(), nil), "node-3 isn't in the model")
+}
+
+func TestPowerOffGatesAfterARefusedPowerOff(t *testing.T) {
+	const answers = "every member answers at its address"
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetAnswered(map[string]string{"power off node-2": "502 Bad Gateway"})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
+
+	off := memberAs(poweredOn(), "node-2", cluster.Offline, false)
+	requireFails(t, gateOf(t, p, "every member is online")(off), "node-2 is Offline")
+
+	removed := poweredOn()
+	delete(removed.Members, "node-2")
+	delete(removed.Nodes, "node-2")
+	delete(cluster.From(removed).Nodes, "node-2")
+
+	cases := []struct {
+		name string
+		c    *model.Cluster
+		want string
+	}{
+		{"off", off, "node-2 answered 502 Bad Gateway to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it"},
+		{"starting", startingUp(poweredOn(), "node-2"), "node-2's Incus doesn't answer: starting up"},
+		{"removed", removed, "node-2 isn't in the model"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := gateOf(t, p, answers)(tc.c)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("%s = %v, want %s", answers, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestPowerOffNotes(t *testing.T) {

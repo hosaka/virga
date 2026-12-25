@@ -225,7 +225,7 @@ func onlineOrPoweredOff(p *plan.Plan) model.Check {
 	}
 }
 
-// answeringOrPoweredOff holds when something answers at the address of each of members whose power-off no earlier run of p's operation began. It says what a silent one answered to its power-off, when an earlier run got an error.
+// answeringOrPoweredOff holds when the Incus of each of members whose power-off no earlier run of p's operation began answers at its address. It says what a silent one answered to its power-off, when an earlier run got an error.
 func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
 	return func(c *model.Cluster) error {
 		var errs []error
@@ -240,14 +240,14 @@ func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
 	}
 }
 
-// answersOrRefused is answersAtAddress of member, and for one that is silent after it refused its power-off in an earlier run, what it answered and how to go on.
+// answersOrRefused is incusAnswers of member, and for one that is silent after it refused its power-off in an earlier run, what it answered and how to go on.
 func answersOrRefused(p *plan.Plan, c *model.Cluster, member string) error {
-	err := answersAtAddress(c, member)
+	n, ok := From(c).Nodes[member]
 	answer := p.Answered(powerOffName(member))
 
 	// Whether a member is off can't be told when its name doesn't resolve.
-	if err == nil || answer == "" || From(c).Nodes[member].Unresolved != "" {
-		return err
+	if !ok || n.Answers || n.Unresolved != "" || answer == "" {
+		return incusAnswers(c, member)
 	}
 
 	return fmt.Errorf("%s answered %s to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it", member, answer)
