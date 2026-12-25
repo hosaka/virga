@@ -32,8 +32,11 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// eventuallyDeadline bounds the wait of Eventually.
-const eventuallyDeadline = 5 * time.Minute
+// The deadlines of Eventually's wait and of the one that ends Start, in which the node boots first.
+const (
+	eventuallyDeadline = 5 * time.Minute
+	startDeadline      = 15 * time.Minute
+)
 
 // Binding says who carries an operation out: Command, ByHand, or none for the operation as its spec declares it.
 type Binding interface{ binding() }
@@ -222,10 +225,36 @@ func (c *Cluster) Kill(t testing.TB, node string) {
 	c.inflict(t, "kill", node, fault.Kill)
 }
 
-// Start powers a killed node on again with its disks as they were, and it is no longer lost, SPEC 5.9.
+// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, SPEC 5.9.
 func (c *Cluster) Start(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "start", node, fault.Start)
+	c.waitForPeers(t)
+}
+
+// waitForPeers waits until every member but the nodes that are lost reaches the others. With half of the nodes or more lost the cluster has no quorum, and it doesn't wait.
+func (c *Cluster) waitForPeers(t testing.TB) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	lost, err := c.env.Lost()
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	if 2*len(lost) >= len(c.env.Topology.Nodes) {
+		return
+	}
+
+	w := plan.PeersWait(lost...)
+	w.Deadline = startDeadline
+
+	err = c.run.Wait(t.Context(), w)
+	if err != nil {
+		c.fail(t, err)
+	}
 }
 
 // Reinstall installs the node again from its empty snapshot, its data drives as they were, and it is no longer lost, SPEC 5.9.
