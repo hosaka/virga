@@ -99,7 +99,7 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	return t.unclustered(c, reads)
 }
 
-// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, with the name that member gives, cancelling the others. Without one it is what the target was given, with every candidate's read once all have ended.
+// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, with the name that member gives, cancelling the others. Without one it is what the target was given, with why the list of the members wasn't read, and every candidate's read once all have ended.
 func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string, reads []read) {
 	c = t.given()
 	candidates := t.candidates()
@@ -129,6 +129,8 @@ func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string,
 		reads[r.i] = r
 	}
 
+	c.MembersUnread = membersUnread(reads)
+
 	return c, "", reads
 }
 
@@ -136,16 +138,27 @@ func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string,
 type read struct {
 	i         int
 	candidate string
-	server    *api.Server
+	server    *api.Server // nil when GET /1.0 failed
 	members   []api.ClusterMember
 	err       error
 }
 
-// unclustered decides the core from the reads of the candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
+// membersUnread is why the first of reads that answered as clustered gave no list of the members, "" when none answered so.
+func membersUnread(reads []read) string {
+	for _, r := range reads {
+		if r.err != nil && r.server != nil {
+			return oneLine(fmt.Errorf("%s: %w", r.candidate, r.err))
+		}
+	}
+
+	return ""
+}
+
+// unclustered decides the core from the reads of the candidates when none gave its cluster's list of members. Without entries it is what the target was given. With them the first that isn't clustered is a node beside those. A real cluster from none of whose entries an answer came back, or one that gave no list, is FromEarlier, with the earlier model's nodes, and fails before there is one.
 func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
-		if reads[i].err == nil {
+		if reads[i].err == nil && c.MembersUnread == "" {
 			c.Nodes[reads[i].server.Environment.ServerName] = model.Node{Address: hostPort(entry)}
 
 			return c, nil
@@ -164,14 +177,19 @@ func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, er
 		}
 	}
 
-	if t.Earlier != nil && !slices.ContainsFunc(reasons, answered) {
+	if t.Earlier != nil && (c.MembersUnread != "" || !slices.ContainsFunc(reasons, answered)) {
 		maps.Copy(c.Nodes, t.Earlier.Nodes)
-		t.dark = c
+		t.fromEarlier = c
 
 		return c, nil
 	}
 
-	return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
+	what := "answers at none of its addresses"
+	if c.MembersUnread != "" {
+		what = "gives no list of its members"
+	}
+
+	return nil, fmt.Errorf("the remote %s %s: %w", t.Name, what, errors.Join(reasons...))
 }
 
 // unanswered is a candidate's error when no answer came back from it: its name didn't resolve, its dial failed, or it timed out first.
@@ -198,13 +216,18 @@ func answered(err error) bool {
 
 // WhyUnread is why a read within RequestTimeout failed, on one line, naming the read and that limit when ctx's deadline passed.
 func WhyUnread(ctx context.Context, read string, err error) string {
-	text := strings.ReplaceAll(err.Error(), "\n", ", ")
+	text := oneLine(err)
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Sprintf("%s took over %s: %s", read, RequestTimeout, text)
 	}
 
 	return text
+}
+
+// oneLine is err's text on one line.
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", ", ")
 }
 
 // Unresolved is the name whose failed lookup err is from. ok is false for any other error.
@@ -235,7 +258,7 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed. It has the server beside the error when, while ctx went on, the list of the members failed or was empty.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
 	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -254,6 +277,14 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	}
 
 	members, err := srv.GetClusterMembers()
+	if err == nil && len(members) == 0 {
+		err = errors.New("its list of members is empty")
+	}
+
+	if err != nil && ctx.Err() == nil {
+		return server, nil, err
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}

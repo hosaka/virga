@@ -141,7 +141,7 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 // observations polls check on a fresh observation every interval. An observation that ctx cut short of a model reports that none finished within deadline.
 func (r *Run) observations(ctx context.Context, check model.Check, deadline time.Duration) iter.Seq2[*model.Cluster, error] {
 	return poll(ctx, interval, func(ctx context.Context) (*model.Cluster, error) {
-		c, err := r.Observe(ctx)
+		c, err := r.observeListed(ctx)
 
 		switch {
 		case err == nil:

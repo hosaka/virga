@@ -14,6 +14,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 )
 
@@ -312,12 +313,12 @@ func TestAskPeersAsksAStalledMemberAgain(t *testing.T) {
 	}
 }
 
-// askUnformed is the error of AskPeers when node-1 can't list the members and node-2 isn't clustered, after their addresses.
+// askUnformed is the error of AskPeers when node-1 answers with an error and node-2 isn't clustered, after their addresses.
 func askUnformed(t *testing.T) ([]string, error) {
 	t.Helper()
 
 	nodes := formed(t, 2)
-	nodes[0].HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "boom" })
+	nodes[0].HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "boom" })
 	nodes[1].Handle("/1.0", server("node-2", false, ""))
 
 	return []string{nodes[0].Addr(), nodes[1].Addr()}, envTarget(t, nodes).AskPeers(t.Context())
@@ -332,6 +333,48 @@ func TestAskPeersSaysWhatEachNodeAnswered(t *testing.T) {
 	for _, want := range append(addresses, "boom", "isn't clustered") {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("AskPeers() without a member that answers = %v, want it to have %q", err, want)
+		}
+	}
+}
+
+func TestAskPeersWhenOneMemberGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+	listless(nodes[0])
+
+	target := envTarget(t, nodes)
+	target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != nodes[0].Addr() && r.URL.Path == "/1.0/cluster/members" {
+				time.Sleep(100 * time.Millisecond) // node-1's answer comes first
+			}
+
+			return next.RoundTrip(r)
+		})
+	}
+
+	err := target.AskPeers(t.Context())
+	if err != nil || len(passedOn(nodes...)) != 6 {
+		t.Errorf("AskPeers() with a list from node-2 and node-3 alone = %v after %q, want nil after each was asked for the two others", err, passedOn(nodes...))
+	}
+}
+
+func TestAskPeersOfAClusterThatGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+	listless(nodes[:2]...)
+	nodes[2].Stop()
+
+	remote := realTarget(t, nodes...)
+	remote.Earlier = model.New()
+
+	for name, target := range map[string]*module.Target{"an environment": envTarget(t, nodes), "a remote": remote} {
+		err := target.AskPeers(t.Context())
+		if err == nil || errors.Is(err, module.ErrNoCluster) || len(passedOn(nodes...)) != 0 || module.Unreached(err) != nil {
+			t.Fatalf("%s: AskPeers() without a member list = %v after %q, want an error that isn't ErrNoCluster and names no member, and nothing asked", name, err, passedOn(nodes...))
+		}
+
+		lines := strings.Split(err.Error(), "\n")
+		if len(lines) != 4 || lines[0] != "the cluster gives no list of its members" || strings.Count(err.Error(), "no quorum") != 2 || !strings.Contains(lines[3], nodes[2].Addr()) {
+			t.Errorf("%s: AskPeers() without a member list = %v, want that no list is given, then what each address answered", name, err)
 		}
 	}
 }

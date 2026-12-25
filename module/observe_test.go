@@ -688,12 +688,12 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 		t.Fatalf("with no answer from either Observe() = %v, want the earlier model's nodes", err)
 	}
 
-	if down.Server != nil || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
-		t.Fatalf("with no answer from either the core is server %v, members %v and nodes %v, want no server, no members and the nodes %v", down.Server, down.Members, down.Nodes, c.Nodes)
+	if down.Server != nil || down.MembersUnread != "" || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
+		t.Fatalf("with no answer from either the core is server %v, members %v unread for %q and nodes %v, want no server, no members, no reason and the nodes %v", down.Server, down.Members, down.MembersUnread, down.Nodes, c.Nodes)
 	}
 
-	if !target.Dark(down) || target.Dark(c) || target.Identity(down) != c.Server.Fingerprint {
-		t.Fatalf("Dark() of the core is %t and of the earlier %t, and Identity() is %q, want true, false and the earlier fingerprint %s", target.Dark(down), target.Dark(c), target.Identity(down), c.Server.Fingerprint)
+	if !target.FromEarlier(down) || target.FromEarlier(c) || target.Identity(down) != c.Server.Fingerprint {
+		t.Fatalf("FromEarlier() of the core is %t and of the earlier %t, and Identity() is %q, want true, false and the earlier fingerprint %s", target.FromEarlier(down), target.FromEarlier(c), target.Identity(down), c.Server.Fingerprint)
 	}
 
 	// A deadline of the caller's that cuts the observation short isn't the cluster's silence.
@@ -730,8 +730,8 @@ func TestObserveARealClusterWhoseNamesStopResolving(t *testing.T) {
 			t.Fatalf("Observe() = %v, want the earlier model's nodes", err)
 		}
 
-		if !target.Dark(c) || c.Server != nil || len(c.Nodes) != 3 || target.Identity(c) != earlier.Server.Fingerprint {
-			t.Fatalf("Dark() is %t, the server %+v, the nodes %v and Identity() %q, want true, none, three and %s", target.Dark(c), c.Server, c.Nodes, target.Identity(c), earlier.Server.Fingerprint)
+		if !target.FromEarlier(c) || c.Server != nil || len(c.Nodes) != 3 || target.Identity(c) != earlier.Server.Fingerprint {
+			t.Fatalf("FromEarlier() is %t, the server %+v, the nodes %v and Identity() %q, want true, none, three and %s", target.FromEarlier(c), c.Server, c.Nodes, target.Identity(c), earlier.Server.Fingerprint)
 		}
 	})
 
@@ -761,8 +761,10 @@ func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
 		name   string
 		answer func(target *module.Target)
 	}{
-		{"a members read that fails", func(*module.Target) {
-			nodes[0].HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+		{"a first read that fails", func(target *module.Target) {
+			broken := fake.NewNode(t)
+			broken.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+			target.Entries, target.ServerCertificate = []string{broken.URL()}, broken.Certificate()
 		}},
 		{"another certificate than the pinned one", func(target *module.Target) {
 			target.ServerCertificate = other.Certificate()
@@ -778,6 +780,124 @@ func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "home") {
 			t.Fatalf("%s: Observe() = %v, want an error naming the remote home", tc.name, err)
 		}
+	}
+}
+
+// listless makes each of nodes answer the list of its members with a 503, as one without a quorum does.
+func listless(nodes ...*fake.Node) {
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	}
+}
+
+func TestObserveAClusterThatGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+	joining, taken := fake.NewNode(t), fake.NewNode(t)
+
+	// remote is the target of the remote at the nodes entries, with node-4 of the topology no member.
+	remote := func(entries ...*fake.Node) *module.Target {
+		target := realTarget(t, entries...)
+		target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-4", Address: joining.Addr()}}}
+
+		return target
+	}
+
+	earlier, err := module.Observe(t.Context(), remote(nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes...)
+	nodes[0].Stop()
+
+	joining.Present(taken) // a machine that took node-4's address since
+
+	reason := nodes[1].URL() + ": no quorum"
+
+	t.Run("after an observation", func(t *testing.T) {
+		for name, target := range map[string]*module.Target{"every member's address": remote(nodes...), "the last member's address": remote(nodes[1])} {
+			target.Earlier = earlier
+
+			c, err := module.Observe(t.Context(), target, nil)
+			if err != nil {
+				t.Fatalf("with %s Observe() = %v, want the earlier model's nodes", name, err)
+			}
+
+			if c.Server != nil || c.MembersUnread != reason || len(c.Members) != 0 || !reflect.DeepEqual(c.Nodes, earlier.Nodes) {
+				t.Errorf("with %s the core is server %v, members %v unread for %q and nodes %v, want none, none for %q and the nodes %v, node-4 held to the certificate it had", name, c.Server, c.Members, c.MembersUnread, c.Nodes, reason, earlier.Nodes)
+			}
+
+			if !target.FromEarlier(c) || target.Identity(c) != earlier.Server.Fingerprint {
+				t.Errorf("with %s FromEarlier() is %t and Identity() %q, want true and the earlier fingerprint %s", name, target.FromEarlier(c), target.Identity(c), earlier.Server.Fingerprint)
+			}
+
+			_, err = target.Cluster(t.Context(), c)
+			if err == nil || errors.Is(err, module.ErrNoCluster) || !strings.Contains(err.Error(), reason) {
+				t.Errorf("with %s Cluster() = %v, want the reason %q", name, err, reason)
+			}
+		}
+	})
+
+	t.Run("before any", func(t *testing.T) {
+		_, err := module.Observe(t.Context(), remote(nodes...), nil)
+		if err == nil || !strings.Contains(err.Error(), "the remote home gives no list of its members: ") || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "none of its addresses") {
+			t.Errorf("Observe() = %v, want an error that the remote home gives no list of its members, with %q", err, reason)
+		}
+	})
+
+	t.Run("of an environment", func(t *testing.T) {
+		target := envTarget(t, nodes)
+		target.ID = "env:test:1"
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+
+		if c.Server != nil || c.MembersUnread != reason || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) || target.FromEarlier(c) || target.Identity(c) != target.ID {
+			t.Errorf("the core is server %v, members unread for %q and nodes %v from an earlier model %t, want none, %q and the environment's three nodes", c.Server, c.MembersUnread, nodeNames(c), target.FromEarlier(c), reason)
+		}
+	})
+
+	t.Run("beside a node that is no cluster", func(t *testing.T) {
+		nodes[2].Handle("/1.0", server("node-3", false, ""))
+
+		target := remote(nodes[2], nodes[1])
+		target.Earlier = earlier
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil || c.MembersUnread != reason {
+			t.Errorf("Observe() = %v with the members unread for %q, want %q", err, c.MembersUnread, reason)
+		}
+	})
+
+	t.Run("cut short", func(t *testing.T) {
+		nodes[1].HandleFunc("/1.0/cluster/members", func(r *http.Request) (int, any) {
+			<-r.Context().Done()
+
+			return http.StatusOK, nil
+		})
+
+		target := remote(nodes[1])
+		target.Earlier = earlier
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		_, err := module.Observe(ctx, target, nil)
+		if err == nil {
+			t.Errorf("Observe() cut short by its context = nil, want an error")
+		}
+	})
+}
+
+func TestObserveAnEmptyMemberList(t *testing.T) {
+	nodes := formed(t, 1)
+	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{})
+
+	c, err := module.Observe(t.Context(), envTarget(t, nodes), nil)
+	if err != nil || c.Server != nil || !strings.HasSuffix(c.MembersUnread, ": its list of members is empty") {
+		t.Fatalf("Observe() = %v with the server %v and the members unread for %q, want no server, since a formed cluster has a member", err, c.Server, c.MembersUnread)
 	}
 }
 

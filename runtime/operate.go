@@ -397,11 +397,15 @@ func (o *operation) doneAlready(s *plan.Step, c *model.Cluster) bool {
 	return s.Done(c) == nil
 }
 
-// header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members.
+// header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
 func (o *operation) header(c *model.Cluster) string {
+	_, err := c.MemberNames()
+
 	switch {
 	case o.r.target.Virtual:
 		return fmt.Sprintf("%d nodes", len(c.Nodes))
+	case errors.Is(err, model.ErrMembersUnread):
+		return fmt.Sprintf("cluster %s, %d nodes, %v", o.r.target.Identity(c), len(c.Nodes), err)
 	case c.Server == nil:
 		return fmt.Sprintf("not formed yet, %d nodes", len(c.Nodes))
 	default:
@@ -661,7 +665,7 @@ func (o *operation) latest(ctx context.Context) (*model.Cluster, error) {
 		return o.newest, nil
 	}
 
-	c, err := o.r.Observe(ctx)
+	c, err := o.r.observeListed(ctx)
 	if err != nil {
 		return nil, err
 	}

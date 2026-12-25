@@ -35,8 +35,8 @@ var (
 // nodeProxy picks the proxy an HTTPClient's request goes through, which tests replace.
 var nodeProxy = proxy.FromEnvironment
 
-// ErrNoCluster means the model has no cluster to connect to.
-var ErrNoCluster = errors.New("no cluster is formed")
+// ErrNoCluster is model.ErrNoCluster, for a model that has no cluster to connect to.
+var ErrNoCluster = model.ErrNoCluster
 
 // remoteID starts the identity of a real cluster known by its remote's name alone.
 const remoteID = "remote:"
@@ -62,27 +62,27 @@ type Target struct {
 	Insecure          bool               // skips verification: an environment, and a real cluster before its remote exists
 	ID                string             // an environment's "env:<name>:<id>", RemoteID for a real cluster before its remote exists, "" for a remote
 	Keeper            Keeper             // nil keeps nothing
-	Earlier           *model.Cluster     // the run's last whole observation that isn't Dark, or an operation's recorded model. nil before any.
+	Earlier           *model.Cluster     // the run's last whole observation that isn't FromEarlier, or an operation's recorded model. nil before any.
 
 	// Wrap is the run's request log. nil leaves transports alone.
 	Wrap func(http.RoundTripper) http.RoundTripper
 
-	dark *model.Cluster // the last core made from Earlier as no answer came back from any entry
+	fromEarlier *model.Cluster // the last core that took its nodes from Earlier
 }
 
-// Dark reports whether c is the core of a real cluster from none of whose entries an answer came back, its nodes taken from Earlier.
-func (t *Target) Dark(c *model.Cluster) bool {
-	return c != nil && c == t.dark
+// FromEarlier reports whether c is the core of a real cluster that took its nodes from Earlier, as no entry answered or none gave the list of the members.
+func (t *Target) FromEarlier(c *model.Cluster) bool {
+	return c != nil && c == t.fromEarlier
 }
 
-// Identity names the cluster in records and kept state. A Dark one keeps the name of the earlier model.
+// Identity names the cluster in records and kept state. One FromEarlier keeps the name of the earlier model.
 func (t *Target) Identity(c *model.Cluster) string {
 	switch {
 	case t.ID != "":
 		return t.ID
 	case c.Server != nil:
 		return c.Server.Fingerprint
-	case t.Dark(c) && t.Earlier != nil && t.Earlier.Server != nil:
+	case t.FromEarlier(c) && t.Earlier != nil && t.Earlier.Server != nil:
 		return t.Earlier.Server.Fingerprint
 	default:
 		return RemoteID(t.Name)
@@ -154,8 +154,9 @@ func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, e
 
 // Cluster connects to the cluster's API: the first of Entries that answers, or without any the first member online by name.
 func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceServer, error) {
-	if c.Server == nil {
-		return nil, ErrNoCluster
+	_, err := c.MemberNames()
+	if err != nil {
+		return nil, err
 	}
 
 	urls := t.Entries

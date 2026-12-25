@@ -18,7 +18,11 @@ import (
 // AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them, but for the address of a member of except.
 func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	c, answered, reads := t.readCore(ctx)
-	if c.Server == nil {
+
+	switch {
+	case c.MembersUnread != "":
+		return errors.Join(model.ErrMembersUnread, noMember(reads))
+	case c.Server == nil:
 		return errors.Join(ErrNoCluster, noMember(reads))
 	}
 

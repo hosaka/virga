@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -684,6 +685,68 @@ func TestResumeADarkCluster(t *testing.T) {
 	docs, err := target.Keeper.Load(t.Context(), fingerprint)
 	if err != nil || string(docs["m"]) != `{"N":1}` {
 		t.Fatalf("Load(%s) = %s, %v, want m's document under the cluster's fingerprint", fingerprint, docs, err)
+	}
+}
+
+// listless makes each of nodes answer the list of its members with a 503, as one without a quorum does.
+func listless(nodes []*fake.Node) {
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	}
+}
+
+func TestResumeAClusterThatGivesNoList(t *testing.T) {
+	state := t.TempDir()
+	remote, fingerprint, nodes := home(t)
+	w := newWorld()
+
+	var judged *model.Cluster
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("any cluster", func(c *model.Cluster) error {
+			judged = c
+
+			return nil
+		})
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+			listless(nodes)
+
+			return nil
+		}})
+		// Its Done holds on every model, as one that goes through no members does.
+		p.Step(plan.Step{Name: "b", Do: w.set("b"), Done: holds})
+	}
+
+	_, r, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members: ") || w.has("b") {
+		t.Fatalf("Operate() with the list lost before b = %v with b's Do run %t, want b failed for the list and not run", err, w.has("b"))
+	}
+
+	out, _, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true, Resume: r.ID})
+	if err != nil || judged.MembersUnread == "" || len(judged.Nodes) != len(nodes) {
+		t.Fatalf("the resume's Operate() = %v, its gates on the nodes %v with the members unread for %q, want nil on the record's nodes and why the list wasn't read", err, judged.Nodes, judged.MembersUnread)
+	}
+
+	header := fmt.Sprintf("plan test.op on home: cluster %s, 3 nodes, the cluster gives no list of its members: %s: no quorum", fingerprint, nodes[0].URL())
+	if !slices.Contains(lines(out), header) {
+		t.Errorf("the resume printed %q, want the header %q", lines(out), header)
+	}
+}
+
+func TestAWaitNeedsTheListOfARealCluster(t *testing.T) {
+	remote, _, nodes := home(t)
+	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Target: remote()})
+
+	_, err := r.Observe(t.Context())
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes)
+
+	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 100 * time.Millisecond})
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members") {
+		t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list", err)
 	}
 }
 
