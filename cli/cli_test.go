@@ -621,3 +621,55 @@ func TestAUsageErrorIsOneLine(t *testing.T) {
 		t.Errorf("status --bogus = %d, %q, want 2 and one line", code, stderr)
 	}
 }
+
+func TestEnvCreateFindsOnlyASettingNotGiven(t *testing.T) {
+	storeReleases(t)
+
+	for flag, want := range map[string]struct {
+		project    string
+		secureBoot bool
+	}{
+		"":                   {project: "vg-firmware-"},
+		"--secureboot":       {project: "virga-lab", secureBoot: true},
+		"--secureboot=false": {project: "virga-lab"},
+	} {
+		host := fake.NewNode(t)
+		host.AsRemote(t, "projects", "storage", "network", "instance_nvram")
+		host.Handle("/1.0/storage-pools/fast", api.StoragePool{Name: "fast", Driver: "btrfs", Status: "Created"})
+		host.Handle("/1.0/networks", []string{})
+		host.HandleFunc("/1.0/projects", func(r *http.Request) (int, any) {
+			if r.Method == http.MethodGet {
+				return http.StatusOK, []api.Project{}
+			}
+
+			return http.StatusBadRequest, "no projects today"
+		})
+
+		args := []string{"env", "create", "lab", "--release", "200", "--pool", "fast"}
+		if flag != "" {
+			args = append(args, flag)
+		}
+
+		code, _, stderr := runWith(t, cli.Config{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))}, args...)
+
+		bodies := host.Bodies("/1.0/projects")
+		if code != 1 || len(bodies) != 1 {
+			t.Fatalf("env create %s = %d, %q with %d projects, want 1 once the first is refused", flag, code, stderr, len(bodies))
+		}
+
+		var project api.ProjectsPost
+
+		err := json.Unmarshal([]byte(bodies[0]), &project)
+		if err != nil {
+			t.Fatalf("the project: %v", err)
+		}
+
+		if !strings.HasPrefix(project.Name, want.project) {
+			t.Errorf("env create %s made %s first, want %s", flag, project.Name, want.project)
+		}
+
+		if strings.Contains(project.Config["user.virga.host"], `"secureboot":true`) != want.secureBoot {
+			t.Errorf("env create %s stores %s, want secureboot %t", flag, project.Config["user.virga.host"], want.secureBoot)
+		}
+	}
+}

@@ -33,7 +33,13 @@ func TestHelpSectionsAreHighlighted(t *testing.T) {
 	}
 }
 
-func TestHelpIsPlainWithoutATerminal(t *testing.T) {
+// color sets NoColor itself for a stdout that isn't a terminal and for NO_COLOR.
+func TestHelpIsPlainWithoutColor(t *testing.T) {
+	before := color.NoColor
+	color.NoColor = true
+
+	t.Cleanup(func() { color.NoColor = before })
+
 	for _, args := range [][]string{{"--help"}, {"env", "create", "--help"}, {"cluster", "join", "--help"}} {
 		code, stdout, _ := virga(t, args...)
 		if code != 0 || strings.Contains(stdout, "\x1b") {
