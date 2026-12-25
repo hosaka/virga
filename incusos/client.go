@@ -27,7 +27,7 @@ import (
 // Route is a way to a node's IncusOS API.
 type Route string
 
-// The routes, in the order a client tries them.
+// The routes, in the order a client tries them, but for the members under maintenance, which it tries by RouteMember after RouteFallback.
 const (
 	RouteDirect   Route = "direct"   // the node's own address, /os
 	RouteMember   Route = "member"   // another member, /os with ?target=
@@ -36,10 +36,11 @@ const (
 
 // Endpoint is where a node's IncusOS API can be reached.
 type Endpoint struct {
-	Name     string   // the node's member name, for ?target=
-	Address  string   // host:port of its Incus API, "" when the node is reached by its other routes alone
-	Via      []string // other members' host:port, tried in order. Empty when the node isn't a member.
-	Fallback string   // host:port of its fallback listener, "" when unknown
+	Name           string   // the node's member name, for ?target=
+	Address        string   // host:port of its Incus API, "" when the node is reached by its other routes alone
+	Via            []string // other members' host:port, tried in order. Empty when the node isn't a member.
+	Fallback       string   // host:port of its fallback listener, "" when unknown
+	ViaMaintenance []string // like Via, of the members under maintenance, which can be off or hang, so tried after Fallback
 }
 
 // Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time. Each request gets module.RequestTimeout, unless the client is from Within.
@@ -233,6 +234,10 @@ func (c *Client) hops() []hop {
 
 	if c.endpoint.Fallback != "" {
 		hops = append(hops, hop{route: RouteFallback, host: c.endpoint.Fallback})
+	}
+
+	for _, host := range c.endpoint.ViaMaintenance {
+		hops = append(hops, hop{route: RouteMember, host: host, target: c.endpoint.Name})
 	}
 
 	if c.last == nil {

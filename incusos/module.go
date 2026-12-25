@@ -336,7 +336,7 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 
 	_, member := c.Members[node]
 	if member {
-		e.Via = via(c, node)
+		e.Via, e.ViaMaintenance = via(c, node)
 	}
 
 	host, _, err := net.SplitHostPort(e.Address)
@@ -349,10 +349,8 @@ func endpoint(t *module.Target, c *model.Cluster, node string) Endpoint {
 	return e
 }
 
-// via are the addresses of the members that can pass a request on to node: every other that isn't Offline, those Online or Blocked first.
-func via(c *model.Cluster, node string) []string {
-	var up, maintained []string
-
+// via are the addresses of the members that can pass a request on to node, every other that isn't Offline: those Online or Blocked, and those under maintenance.
+func via(c *model.Cluster, node string) (up, maintenance []string) {
 	for _, other := range slices.Sorted(maps.Keys(c.Members)) {
 		status := c.Members[other].Status
 
@@ -361,12 +359,11 @@ func via(c *model.Cluster, node string) []string {
 		case status == model.Online, status == model.Blocked:
 			up = append(up, c.Nodes[other].Address)
 		default:
-			// Incus never says Offline of a member that was evacuated before it went down, so one of these can be off.
-			maintained = append(maintained, c.Nodes[other].Address)
+			maintenance = append(maintenance, c.Nodes[other].Address)
 		}
 	}
 
-	return slices.Concat(up, maintained)
+	return up, maintenance
 }
 
 // fallbackPort is the port of node's fallback listener: the one a virtual node's install fixed, or for a real node the one t's earlier model has, else the one c has. "" when unknown.

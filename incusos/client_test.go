@@ -341,6 +341,31 @@ func TestClientKeepsTheErrorAnswerToAChange(t *testing.T) {
 	}
 }
 
+func TestRoutesAreTriedInOrder(t *testing.T) {
+	var addresses []string
+
+	for range 4 {
+		n := fake.NewNode(t)
+		n.Stop()
+		addresses = append(addresses, n.Addr())
+	}
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: addresses[0], Via: addresses[1:2], Fallback: addresses[2], ViaMaintenance: addresses[3:]})
+
+	_, err := getRoot(t, c)
+	requireFails(t, err, "no route to node-2 answers")
+
+	rest := err.Error()
+	for i, route := range []string{"direct", "member", "fallback", "member"} {
+		_, after, found := strings.Cut(rest, route+" "+addresses[i]+":")
+		if !found {
+			t.Fatalf("the error is %v, want the %s route through %s named after those before it", err, route, addresses[i])
+		}
+
+		rest = after
+	}
+}
+
 func TestStalledNode(t *testing.T) {
 	dial, request := module.DialTimeout, module.RequestTimeout
 	module.DialTimeout, module.RequestTimeout = 200*time.Millisecond, 200*time.Millisecond

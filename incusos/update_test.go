@@ -564,6 +564,7 @@ func act(t *testing.T, live *model.Cluster, step string) {
 	case "evacuate":
 		withStatus(live, member, model.Evacuated)
 	case "reboot":
+		withNode(live, member, func(n *incusos.Node) { n.Unread = "" })
 		rebootedOnto(live, incusos.Staged(live, member), member)
 	case "restore":
 		withStatus(live, member, model.Online)
@@ -648,6 +649,20 @@ func TestResumeOfTheRoll(t *testing.T) {
 			live:    withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuating),
 			began:   slices.Concat(checks, []string{"evacuate node-2"}),
 			ran:     roll("node-2", "node-3", "node-1"),
+		},
+		{
+			name:    "an update whose first member is Evacuated and not rebooted yet",
+			planned: updatable(t),
+			live:    withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuated),
+			began:   slices.Concat(checks, []string{"evacuate node-2"}),
+			ran:     slices.Concat([]string{"reboot node-2", "restore node-2"}, roll("node-3", "node-1")),
+		},
+		{
+			name:    "a staged update whose first member is rebooting",
+			planned: stagedOnAll(updatable(t), "B"),
+			live:    withStatus(withNode(stagedOnAll(updatable(t), "B"), "node-2", func(n *incusos.Node) { n.Unread = "connection refused" }), "node-2", model.Evacuated),
+			began:   []string{"evacuate node-2", "reboot node-2"},
+			ran:     slices.Concat([]string{"reboot node-2", "restore node-2"}, roll("node-3", "node-1")),
 		},
 		{
 			name:    "a staged update whose second member was left Evacuated",

@@ -462,8 +462,9 @@ func TestAnEvacuatedMemberIsARoute(t *testing.T) {
 		c.Members[name] = model.Member{Address: name + ":8443", Status: status}
 	}
 
-	got := incusos.EndpointOf(newTarget(t, true), c, "node-1").Via
-	requireNames(t, "members tried", got, []string{"node-4:8443", "node-6:8443", "node-2:8443", "node-5:8443", "node-7:8443"})
+	got := incusos.EndpointOf(newTarget(t, true), c, "node-1")
+	requireNames(t, "members tried before the fallback listener", got.Via, []string{"node-4:8443", "node-6:8443"})
+	requireNames(t, "members tried after it", got.ViaMaintenance, []string{"node-2:8443", "node-5:8443", "node-7:8443"})
 
 	// A reboot of the one member this machine can dial, which is what answers for the others.
 	target := newTarget(t, false)
@@ -486,6 +487,34 @@ func TestAnEvacuatedMemberIsARoute(t *testing.T) {
 
 	wait := waitOf(t, rebootPlan(live(model.Online), "node-2"), "every member but node-2 is still up")
 	requireHolds(t, "with node-2 Evacuated, the wait before its reboot", wait.Check(live(model.Evacuated)))
+}
+
+func TestAHangingEvacuatedMemberKeepsNoFallbackListenerFromANode(t *testing.T) {
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target := newTarget(t, false)
+	hanging, fallback, gone := fake.NewNode(t), installedNode(t, target), fake.NewNode(t)
+	hanging.HandleFunc("/os/1.0/system/update", func(r *http.Request) (int, any) {
+		<-r.Context().Done()
+
+		return http.StatusOK, nil
+	})
+	gone.Stop()
+
+	// node-1's Incus is down, its fallback listener answers and node-2 is Evacuated.
+	c := withNode(recorded(t, "clustered.json"), "node-1", func(n *incusos.Node) { n.Fallback.Address = fallback.Addr() })
+	for name, address := range map[string]string{"node-1": gone.Addr(), "node-2": hanging.Addr(), "node-3": gone.Addr()} {
+		c.Nodes[name] = model.Node{Address: address}
+	}
+
+	withStatus(c, "node-1", model.Offline)
+	withStatus(c, "node-2", model.Evacuated)
+	withStatus(c, "node-3", model.Offline)
+
+	n := observe(t, target, c).Nodes["node-1"]
+	if n.Unread != "" || n.Route != incusos.RouteFallback {
+		t.Fatalf("node-1 is unread %q by route %q, want it read by its fallback listener", n.Unread, n.Route)
+	}
 }
 
 func TestFallbackFromAnEarlierObservation(t *testing.T) {
