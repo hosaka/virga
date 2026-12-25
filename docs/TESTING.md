@@ -26,7 +26,7 @@ Two more workflows run the whole suite:
 - **Nightly** starts by itself, on the newest build of the daily channel.
 - **Test release** is started by hand for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 
-A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start Test release when a phase needs it. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start Test release when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
 
 ### How many environments to give the runner
 
@@ -59,7 +59,7 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 | `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 5 | `adapter`, `cmd/virga`, the engine |
 | `ci` | `ci` | `test/ci clean` | `TestCIClean` | nothing. It takes the whole host and deletes the kept environments. | under 1 | `test/ci`, `test/pick`, `.forgejo/`, the engine |
 
-The minutes are measured on the development workstation at 135ca39, each area alone in one environment, with the kept environment's layers current. Those of `install` include the first download of the raw image, and those of `env` are without `TestEnvCreateAtOnceTakesTwoSubnets`. What each package took is in SPEC.md section 14, phase 9e.
+The minutes are from the development workstation, each area alone in one environment, with the kept environment's layers current. Those of `install` include the first download of the raw image.
 
 `linstor`, `ovn` and `tofu` have no area. Their proof is an example.
 
@@ -110,7 +110,7 @@ just system                                                    # the whole suite
   - The places are the host's, whatever started the tests, so a second run beside the first is safe. It waits wherever it needs a place that the first one has. A run at 1 only ever takes place 1.
   - A place is a lock on a file in `$TMPDIR/virga-system`. Two runs with different `TMPDIR`s don't see each other's.
 - **The recipe stops a package at 60 minutes,** with `-timeout`, and the wait for a place counts. A process that has waited for half of the time it had left gives up, and its test fails with who has the places. A `-timeout` of your own replaces the recipe's.
-- **The whole suite takes 74 minutes in one environment and 43 in two** on the development workstation, measured at 135ca39 and at 1dd2289. The runner's times are above.
+- **The whole suite takes 74 minutes in one environment and 43 in two** on the development workstation. The runner's times are above.
 - **Without `just`,** give `go test` what the recipe does: `CGO_ENABLED=0 go test -v -tags system -count=1 -p 1 -timeout 60m ./test/system/cluster/...`. `-p` is how many packages it starts at once, so it goes with `VIRGA_SYSTEM_ENVS`. With a higher `-p` the packages over the number only wait, and with `-p` over 1 `go test -v` prints a package's output when the package ends, so you don't see it wait. Without `-timeout` `go test` stops a package at 10 minutes, less than `update` takes. Run `./test/system/ci/` in a command of its own, since it waits for every other package.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 
