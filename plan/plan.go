@@ -32,7 +32,7 @@ func New(modules []module.Module) *Plan {
 	return &Plan{modules: modules}
 }
 
-// Began reports whether an earlier run of the operation began the step of that name. A first run began none.
+// Began reports whether an earlier run of the operation began the step of that name. A first run began none, and a step whose request was Unsent each time never began.
 func (p *Plan) Began(step string) bool {
 	return p.began[step]
 }
@@ -258,6 +258,37 @@ func (f final) Error() string {
 // Unwrap gives the marked error.
 func (f final) Unwrap() error {
 	return f.err
+}
+
+// Unsent marks err as of a request that changed nothing, since it never left or was refused. Its step fails at once, as with Final, and a resume takes the step for one that never began.
+func Unsent(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return Final(unsent{err})
+}
+
+// IsUnsent reports whether err, or an error it wraps, was marked by Unsent.
+func IsUnsent(err error) bool {
+	_, ok := errors.AsType[unsent](err)
+
+	return ok
+}
+
+// unsent is an error of a request that changed nothing.
+type unsent struct {
+	err error
+}
+
+// Error is the text of the marked error.
+func (u unsent) Error() string {
+	return u.err.Error()
+}
+
+// Unwrap gives the marked error.
+func (u unsent) Unwrap() error {
+	return u.err
 }
 
 // Wait is a check that must hold within a deadline, before the entry after it.

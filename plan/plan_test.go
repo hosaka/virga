@@ -192,6 +192,31 @@ func TestFinal(t *testing.T) {
 	}
 }
 
+func TestUnsent(t *testing.T) {
+	if plan.Unsent(nil) != nil {
+		t.Fatal("Unsent(nil) isn't nil")
+	}
+
+	cause := errors.New("boom")
+
+	unsent := plan.Unsent(cause)
+	if unsent.Error() != "boom" || !errors.Is(unsent, cause) {
+		t.Errorf("Unsent(boom) = %v, want boom's text and boom among its causes", unsent)
+	}
+
+	for _, err := range []error{unsent, fmt.Errorf("x: %w", unsent), plan.Unsent(plan.Final(cause))} {
+		if !plan.IsUnsent(err) || !plan.IsFinal(err) {
+			t.Errorf("IsUnsent(%v) = %t and IsFinal = %t, want both", err, plan.IsUnsent(err), plan.IsFinal(err))
+		}
+	}
+
+	for _, err := range []error{cause, plan.Final(cause), nil} {
+		if plan.IsUnsent(err) {
+			t.Errorf("IsUnsent(%v) is true", err)
+		}
+	}
+}
+
 func TestActionTo(t *testing.T) {
 	planned, joined := model.New(), model.New()
 	planned.Nodes["node-3"] = model.Node{OwnCertificate: "own"}
