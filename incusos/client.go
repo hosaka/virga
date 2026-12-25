@@ -211,9 +211,14 @@ func (c *Client) hops() []hop {
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
 func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
-	var wentOut atomic.Bool
+	var (
+		wentOut atomic.Bool
+		conn    net.Conn // the request's connection, nil before it has one
+		before  int64    // what conn had taken when the request got it
+	)
 
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn:      func(info httptrace.GotConnInfo) { conn, before = info.Conn, module.Written(info.Conn) },
 		WroteRequest: func(info httptrace.WroteRequestInfo) { wentOut.Store(info.Err == nil) },
 	})
 
@@ -231,7 +236,8 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 			err = urlErr.Err // the URL is the hop's, which the caller names
 		}
 
-		if wentOut.Load() && !unwritten(err) {
+		// A request traced as written may still wait to be flushed when the connection breaks, and err can be of the read beside it.
+		if wentOut.Load() && module.Written(conn) > before && !unwritten(err) {
 			err = noAnswer(method, err)
 		}
 

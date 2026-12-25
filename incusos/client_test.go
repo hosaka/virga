@@ -262,7 +262,10 @@ func TestClientMarksWhatANodeAnswered(t *testing.T) {
 	}
 }
 
-func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
+// postOver is the error of a POST whose connection is broken by broke once it is up. It fails the test when the node saw the POST.
+func postOver(t *testing.T, broke func(conn *tls.Conn) error) error {
+	t.Helper()
+
 	node := fake.NewNode(t)
 	answerRoot(node)
 
@@ -273,20 +276,33 @@ func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 
-	var shut error
+	var broken error
 
-	// The connection takes no more writes once it is up, and net/http still traces the request as written.
+	// net/http still traces the request as written.
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-		shut = i.Conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
+		broken = broke(i.Conn.(*tls.Conn))
 	}})
 
 	err = c.Do(ctx, http.MethodPost, "/1.0/system/update/:check", nil, nil)
-	if err == nil || incusos.AnswerLost(err) || shut != nil {
-		t.Fatalf("with a connection that takes no write, closed with %v, Do(POST) = %v, want an error, no answer lost", shut, err)
+	if broken != nil || !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
+		t.Fatalf("with a connection broken with %v before the POST the node saw %v, want nil and the GET alone", broken, node.Requests())
 	}
 
-	if !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
-		t.Fatalf("the node saw %v, want the GET alone", node.Requests())
+	return err
+}
+
+func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
+	err := postOver(t, func(conn *tls.Conn) error { return conn.NetConn().(interface{ CloseWrite() error }).CloseWrite() })
+	if err == nil || incusos.AnswerLost(err) {
+		t.Fatalf("with a connection that takes no write Do(POST) = %v, want an error, no answer lost", err)
+	}
+}
+
+func TestClientLosesNoAnswerToAChangeWhoseConnectionClosedBefore(t *testing.T) {
+	// The close writes a TLS close_notify, as net/http's does when the node hangs up before the request left.
+	err := postOver(t, (*tls.Conn).Close)
+	if err == nil || incusos.AnswerLost(err) {
+		t.Fatalf("with a connection that closed before the request Do(POST) = %v, want an error, no answer lost", err)
 	}
 }
 
