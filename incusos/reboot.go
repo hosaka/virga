@@ -37,11 +37,12 @@ type Rebooter interface {
 var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member and bring back what ran on it",
-	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online,
-so the cluster never loses a second one, and the member itself Online or Evacuated. The
-member is evacuated through Incus, each instance moving or stopping as its
-cluster.evacuate says, for as long as that takes, then rebooted through its own IncusOS
-API, POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
+	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online and
+ready, as its own IncusOS API says, so the cluster never loses a second one, and the
+member itself Online or Evacuated. The member is evacuated through Incus, each instance
+moving or stopping as its cluster.evacuate says, for as long as that takes. Once every
+other member is still up, it is rebooted through its own IncusOS API,
+POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
 cluster, the modules that take part do what they do after a reboot, and only then is the
 member restored, since an instance can't start while its storage isn't ready. The member
 is then Online, and every instance that ran on it runs again, on it or elsewhere. The
@@ -55,13 +56,13 @@ reboot ends once every member passes a request to the others.`,
 	},
 })
 
-// planReboot reboots a.Member once it answers and is online or evacuated, every other member is online and no node runs LINSTOR, then waits until every member reaches the others.
+// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR, then waits until every member reaches the others.
 func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
 	p.Gate(member+" is a member and answers", answers(p, member))
 	p.Gate(member+" is online or evacuated", ownStatus(p, member))
-	p.Gate(othersOnlineName(member), othersOnline(member))
+	p.Gate(othersOnlineName(member), othersUp(member))
 	p.Gate("no node runs "+linstorApplication, noLinstor)
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
@@ -69,7 +70,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Wait(plan.PeersWait())
 }
 
-// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, reboot, the wait, the hooks, restore.
+// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
 func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -78,8 +79,11 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	// Once member has booted again, nothing left of its reboot takes it down.
-	p.Wait(plan.Wait{Name: othersOnlineName(member), Check: orRebooted(c, member, othersOnline(member)), Deadline: rebootDeadline})
+	others := orRebooted(c, member, othersUp(member))
+	p.Wait(plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline})
 	p.Step(evacuateStep(c, member))
+	// An evacuation can take long enough for another member to go down meanwhile.
+	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
 
@@ -221,14 +225,19 @@ func underWay(p *plan.Plan, member string, status model.MemberStatus) bool {
 	}
 }
 
-// othersOnline holds when every member but member is Online.
-func othersOnline(member string) model.Check {
+// othersUp holds when every member but member is Online and ready by its own API, since Incus can list one Online that is gone or still booting.
+func othersUp(member string) model.Check {
 	return eachMember(func(c *model.Cluster, name string) error {
 		if name == member {
 			return nil
 		}
 
-		return online(c, name)
+		err := online(c, name)
+		if err != nil {
+			return err
+		}
+
+		return NodeReady(name)(c)
 	})
 }
 

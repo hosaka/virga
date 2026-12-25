@@ -393,6 +393,7 @@ func rolled(member string) []string {
 	return []string{
 		"wait every member but " + member + " is online",
 		"step evacuate " + member,
+		"wait every member but " + member + " is still up",
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
 		"step restore " + member,
