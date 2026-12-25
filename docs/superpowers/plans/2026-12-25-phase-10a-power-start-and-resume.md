@@ -325,3 +325,37 @@ func endable(cmd *exec.Cmd)
 - [ ] **Step 4: SPEC.md section 14 "Phase 10a",** its **Proven by** and **Settles**: the commits, the releases, the times, each Delivers bullet with its test, and what these runs settled: which text a cluster without a quorum gave, and how often the wait met a member that didn't reach another.
 - [ ] **Step 5:** Each review finding that stays open goes into the Delivers of 10b, 10c or 10d, with its why and its test. None goes into phase 12.
 - [ ] **Step 6: Commit** `docs: Give phase 10a's runs`. Then superpowers:finishing-a-development-branch. The PR's title says what changed for a user, for one `Keep track of every app and member through a power-off, a start and a resume`.
+
+### Task 12: A member list that wasn't read isn't an empty one
+
+From the review of the whole branch and the user's review at `de0cdf3`.
+
+**Files:**
+- Modify: `model/model.go`, `module/observe.go`, `module/target.go`, `module/peers.go`, `cluster/`, `incusos/`, `linstor/checks.go`, `runtime/operate.go`
+- Test: beside each, `incusos/client_test.go`, `test/system/cluster/power/power_test.go`
+
+**Interfaces:**
+
+```go
+// MembersUnread is why a cluster that answered gave no list of its members, as without a quorum. Server is nil then, and "" when the list was read or no cluster answered.
+MembersUnread string `json:"members_unread,omitempty"` // in model.Cluster
+
+// ErrNoCluster means that no cluster is formed. module.ErrNoCluster is this one.
+var ErrNoCluster = errors.New("no cluster is formed")
+
+// MemberNames are the names of c's members in order. It fails when their list wasn't read, with MembersUnread or as ErrNoCluster.
+func (c *Cluster) MemberNames() ([]string, error)
+```
+
+A model with a `Server` has its member list. `MembersUnread` is a state of its own beside it, never a `Server` without members.
+
+- [ ] **Step 1: The list, tests first.** `TestMemberNames` in `model`: a read list, no cluster, a list that wasn't read. `TestEachMemberOfAnUnreadList` in `incusos`: `eachMember` fails on both of the last two. Every check that goes through the members takes them from `MemberNames`: `eachMember` and with it all its callers, `Healthy`, `everyMemberAnswers`, `keepsMajority`, `releaseOf`, `onlineOrPoweredOff`, `oneStaged`, `stageBegan`, `ControllerAnswers`. A `c.Server == nil` test that `MemberNames` makes needless goes. Loops that only build a plan or a list of addresses, `stage`, `rollOrder`, `memberAddresses`, `onlineMembers` and the others `grep 'maps.Keys(c.Members)'` finds, are gone through one by one: they change where an empty result does harm.
+- [ ] **Step 2: Those that pass on purpose say so.** `onlineOrPoweredOff` takes its members from the plan's model. Once an earlier run began a member's power-off, an unread list passes, and the gate `every member answers at its address` judges the members left. Before that it fails. The gate of a reboot, on a resume whose `reboot <member>` began, passes an unread list too, since nothing left takes a member down and the wait after it reads the list. Each has a test for both sides.
+- [ ] **Step 3: The reboot isn't sent.** `TestARebootIsNotSentWhenTheListIsUnread`, through `Operate` on fakes: the list is a 503 from the end of the evacuation on, the wait `every member but <member> is still up` doesn't hold, and no `POST` of a reboot is sent. No case waits for a moment: the fake answers 503 from the request that ends the evacuation on.
+- [ ] **Step 4: The stop says how to go on.** The wait between the evacuation and the reboot gets an `OnTimeout`, and the gate of a resume or a new reboot that finds the member `Evacuated` by an earlier run says the same: the member is still `Evacuated`. Once the other members are back, `virga operation resume` goes on. When one is lost for good, abandon the operation, `incus cluster restore <member>`, then `virga cluster remove <lost member>`. That way is walked once on fakes, gates included, in `TestTheWayOutOfAStoppedRebootWorks`, and the texts name the commands in the order that works. SPEC.md 6.2, and section 12 gets the limitation: with one member lost for good and another evacuated by a reboot that stopped, no Virga command gets the cluster out.
+- [ ] **Step 5: A power-off without a quorum is resumed on a real cluster.** When no candidate gives the list and one answered `GET /1.0` as clustered, the core is `MembersUnread` with that error, and with an `Earlier` model that one's nodes, held to the cluster's certificate as a `Dark` one's are. Without an `Earlier`, as in a first `virga status`, the observation fails as today, and says that the remote gives no list of its members in place of `answers at none of its addresses`. `TestResumePowerOffWithoutAQuorum`: three members, node-3's power-off refused, then resumed with the list unread, for a remote with all three addresses, with node-3's alone, with node-1's alone, and for an environment. Each ends as done. `TestObserveAClusterThatGivesNoList`, and `AskPeers` fails on that state. `header` doesn't call it `not formed yet`, and `a cluster to power off` refuses it on a first run with the reason and not as nodes that aren't clustered. SPEC.md 5.5, 6.3, and 11.2 gets the row: a real power-off resumed once the members left have no quorum.
+- [ ] **Step 6: What the byte count rests on.** `TestNoConnectionIsUsedTwice` in `incusos/client_test.go` fails when the client's transport can speak HTTP/2 or keeps a connection, against a TLS server that offers both. A request can then be under 100 bytes, `minRequest`, and would count as never sent.
+- [ ] **Step 7: On machines.** `TestClusterPowerOffAndOn` gains the step `evacuated`: node-2 is evacuated through Incus's API, asked for `GET /os/1.0?target=node-3`, and restored. SPEC.md 15.2 says what it answered.
+- [ ] **Step 8: The table** for the pull request, in the report: each check above and each loop, what an unread list did there before and does now, whether a gate before it refuses an unread list already, and whether it also runs as a wait or a postcondition.
+- [ ] **Step 9: SPEC.md section 14.** 10a's entry has these fixes and their tests. 10b keeps the apps whose list wasn't read, loses the text of `virga cluster poweroff` without a quorum, and gets the five smaller points of the review that stay. **Commit** per package as `CONTRIBUTING.md` has it.
+- [ ] **Step 10: The proof again.** `VIRGA_SYSTEM_ENVS=2 just system`, all areas, since `model` and `module` are the engine, and `just example all`, on the last commit.
