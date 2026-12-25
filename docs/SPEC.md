@@ -278,7 +278,7 @@ IncusOS needs firmware that reports a Secure Boot state, and which value of `sec
   - The project is deleted before the create goes on, after an interrupt too. One that a killed process left is deleted the next time, once it is a minute old.
 - **A value that is given wins,** and nothing is started: `--secureboot` or `--secureboot=false` at `virga env create`, `VIRGA_SECUREBOOT` for a test run.
 - **An Incus without the API extension `instance_nvram`** can't say what the firmware wrote. The setting is `false` there unless it is given.
-- **A wrong `false` is detected.** IncusOS's initrd then stops at `Unable to determine SecureBoot state` on the console and the agent never comes up. Install step 3 reads the console log, section 5.4, and fails with an error that names the setting.
+- **A wrong `false` is detected.** IncusOS's initrd then stops at `Unable to determine SecureBoot state` on the console and the agent never comes up. Install step 3 reads the console log, section 5.4, and fails with an error that says how to delete the environment and create it again, since it keeps its setting.
 - **A wrong `true` isn't.** On a host that takes `false` the firmware then refuses IncusOS's boot loader, the agent never comes up, and install step 3 fails after its 5 minutes with the console log, section 5.4. Its last lines hold `Access Denied -- rejected probably by Secure Boot`, and no error names the setting.
 
 #### Snapshots
@@ -2091,7 +2091,7 @@ The engine assigns a virtual cluster's addresses. Each environment gets a free /
 
 #### What stays out
 
-Host settings aren't topology. The storage pool an environment uses and its Secure Boot setting are flags of `virga env create`, or `VIRGA_POOL` and `VIRGA_SECUREBOOT` in a test run, and are stored on the project.
+Host settings aren't topology. The storage pool an environment uses and its Secure Boot setting are flags of `virga env create`, or `VIRGA_POOL` and `VIRGA_SECUREBOOT` in a test run, and are stored on the project. Neither has to be given: the pool is then Virga's own, and the Secure Boot setting is found from the host's firmware, section 5.2.
 
 `--env <name>` selects an environment and defaults to the topology's name. It can't be combined with `--cluster`.
 
@@ -2274,7 +2274,7 @@ func TestRemoveLostNode(t *testing.T) {
 | `c.Placement(t, fn)` | sets attributes of the placement file for the test's run, section 7.3. A later edit of an attribute replaces an earlier one. It fails the test at the call when the setup has no seam manifest or the manifest no placement file, when the repository doesn't pass the check of section 7.3, and when an attribute isn't in the file or isn't a plain string. |
 
 - **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
-- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7. An environment named `local` or `images` fails the test, section 5.8.
+- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, and a run finds the second itself when it is unset, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7. An environment named `local` or `images` fails the test, section 5.8.
 - **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7 or its seam manifest that of section 7.3, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code, or for a layer that has no key because the repository can't be staged, names `VIRGA_REUSE_STALE`, which can still restore there.
 - **A run's lines go to the output of the test that made the call,** a subtest's to that subtest, and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log, and so does a failure of the run's cleanup.
 - **A failure prints the diagnosis** of section 7.4, unless a wait's timeout printed it already, and the command that opens a shell on the environment. Every call on the running cluster fails this way, `c.Check` and `c.Eventually` included, and so does a check of a probe.
