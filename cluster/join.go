@@ -76,7 +76,7 @@ source for each pool. A drive is wiped only when --wipe names it.`,
 	TakesPart: takesPartInJoin,
 })
 
-// planJoin joins a.Node to the cluster, reached at its members that are online.
+// planJoin joins a.Node to the cluster, reached at its members that are online, then waits until every member that isn't Offline reaches the others.
 func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe, a.Node)
 	if !ok {
@@ -89,6 +89,13 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
 	joinEntries(p, c, s, a, onlineMembers(c))
+
+	off := offlineBeside(c, a.Node)
+	if len(off) > 0 {
+		p.Note(leftOut(off))
+	}
+
+	p.Wait(joinedWait(a.Node, off))
 
 	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
 	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
@@ -117,6 +124,57 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	for _, h := range plan.Hooks[Joiner](p) {
 		h.AfterJoin(p, c, a)
 	}
+}
+
+// offlineBeside are the members of c beside node that are Offline, by name.
+func offlineBeside(c *model.Cluster, node string) []string {
+	var off []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		if name != node && c.Members[name].Status == Offline {
+			off = append(off, name)
+		}
+	}
+
+	return off
+}
+
+// leftOut says that a join's last wait leaves out the members off, one or more, which are Offline.
+func leftOut(off []string) string {
+	if len(off) == 1 {
+		return off[0] + " is Offline, so the join doesn't wait until it and the others reach each other"
+	}
+
+	return enumerated(off) + " are Offline, so the join doesn't wait until they and the others reach each other"
+}
+
+// joinedWait is the wait that ends node's join: every member but those of off reaches the others. Its timeout says how to go on with the join's work done.
+func joinedWait(node string, off []string) plan.Wait {
+	w := plan.PeersWait(off...)
+	w.OnTimeout = func(report error) string { return joinedAlready(node, module.Unreached(report)) }
+
+	return w
+}
+
+// joinedAlready says that node is a member already, that the members unreached don't reach the others, and the two ways to go on.
+func joinedAlready(node string, unreached []string) string {
+	const ways = "the operation, or abandon it, which loses nothing since the join's work is done"
+
+	switch len(unreached) {
+	case 0:
+		return fmt.Sprintf("%s is a member already. Once every member reaches the others, resume %s", node, ways)
+	case 1:
+		return fmt.Sprintf("%s is a member already, and %s doesn't reach the others. Bring %s back and resume %s", node, unreached[0], unreached[0], ways)
+	default:
+		return fmt.Sprintf("%s is a member already, and %s don't reach every other member. Bring them back and resume %s", node, enumerated(unreached), ways)
+	}
+}
+
+// enumerated are two names or more as text: "node-1, node-2 and node-3".
+func enumerated(names []string) string {
+	last := len(names) - 1
+
+	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 // presents says which certificate of its own node is held to, n what the model has of it.

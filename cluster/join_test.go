@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
@@ -55,13 +56,35 @@ func TestJoinPlan(t *testing.T) {
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
 
 	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "drive node-3:data"})
-	requireNames(t, "entries", entryNames(p), joining("node-3"))
+	requireNames(t, "entries", entryNames(p), append(joining("node-3"), "every member reaches the others"))
+	requireNames(t, "notes", p.Notes(), nil)
 	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3"})
 	requireHold(t, p.Gates(), c)
 
 	err := p.Validate()
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+
+	besides := map[string][]string{
+		"node-2":        {"node-2 is Offline, so the join doesn't wait until it and the others reach each other"},
+		"node-2 node-4": {"node-2 and node-4 are Offline, so the join doesn't wait until they and the others reach each other"},
+		"node-3":        nil, // the node that joins, a member already
+	}
+
+	for down, notes := range besides {
+		c := formed(nodes(4), "node-1", "node-2", "node-4")
+		if down == "node-3" {
+			c = formed(nodes(4), "node-1", "node-2", "node-3", "node-4")
+		}
+
+		for _, node := range strings.Fields(down) {
+			memberAs(c, node, cluster.Offline, false)
+		}
+
+		p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
+		requireNames(t, "entries with "+down+" Offline", entryNames(p), append(joining("node-3"), "every member reaches the others"))
+		requireNames(t, "notes with "+down+" Offline", p.Notes(), notes)
 	}
 }
 
@@ -398,8 +421,20 @@ func TestJoinPinsWhatThePlanSaw(t *testing.T) {
 	}
 }
 
-// answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on.
-func answerJoining(t *testing.T, joining *fake.Node, members ...*fake.Node) {
+// unavailable makes node answer GET /1.0 as s, but refuse to pass it on to any of peers, as a member that doesn't reach them does.
+func unavailable(node *fake.Node, s api.Server, peers ...string) {
+	node.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		peer := r.URL.Query().Get("target")
+		if peer != "" && slices.Contains(peers, peer) {
+			return http.StatusInternalServerError, "Target cluster member is unavailable"
+		}
+
+		return http.StatusOK, s
+	})
+}
+
+// answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on. The member off is Offline and none passes a request to it, "" for none.
+func answerJoining(t *testing.T, joining *fake.Node, off string, members ...*fake.Node) {
 	t.Helper()
 
 	var (
@@ -474,7 +509,7 @@ func answerJoining(t *testing.T, joining *fake.Node, members ...*fake.Node) {
 		s := server(fmt.Sprintf("node-%d", i+1), true)
 		s.Environment.Certificate, s.Environment.CertificateFingerprint = n.Certificate(), "f1"
 
-		n.Handle("/1.0", s)
+		unavailable(n, s, off)
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
 		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})
@@ -490,7 +525,12 @@ func answerJoining(t *testing.T, joining *fake.Node, members ...*fake.Node) {
 
 			listed := []api.ClusterMember{}
 			for j, m := range members {
-				listed = append(listed, member(fmt.Sprintf("node-%d", j+1), m, "Online", "Fully operational"))
+				name, status, message := fmt.Sprintf("node-%d", j+1), "Online", "Fully operational"
+				if name == off {
+					status, message = "Offline", "No heartbeat for 1h0m0s"
+				}
+
+				listed = append(listed, member(name, m, status, message))
 			}
 
 			if joined {
@@ -502,14 +542,12 @@ func answerJoining(t *testing.T, joining *fake.Node, members ...*fake.Node) {
 	}
 }
 
-func TestJoinOfARealNode(t *testing.T) {
-	members, joining := fake.NewCluster(t, 2), fake.NewNode(t)
-	answerJoining(t, joining, members...)
+// joinRun runs a join, or resumes the operation of the id resume unless it is "". It calls confirm on what the run printed so far, and returns all it printed, the run's id and the join's error.
+type joinRun func(resume string, confirm func(printed string)) (printed, id string, err error)
 
-	fingerprint, err := incustls.CertFingerprintStr(joining.Certificate())
-	if err != nil {
-		t.Fatalf("CertFingerprintStr: %v", err)
-	}
+// joinHome is the join of joining, as node-3, to the real cluster home of members, each run with a target of its own under one state.
+func joinHome(t *testing.T, joining *fake.Node, members ...*fake.Node) joinRun {
+	t.Helper()
 
 	top := realNodes(3).Topology
 	for i, n := range append(slices.Clone(members), joining) {
@@ -519,7 +557,7 @@ func TestJoinOfARealNode(t *testing.T) {
 	cert, key := fake.ClientCertificate(t)
 	state := t.TempDir()
 
-	join := func(confirm func(printed string)) string {
+	return func(resume string, confirm func(printed string)) (string, string, error) {
 		target := &module.Target{Name: "home", Topology: top, ClientCertificate: cert, ClientKey: key, ServerCertificate: members[0].Certificate(), Keeper: runtime.FileKeeper(state)}
 		for _, n := range members {
 			target.Entries = append(target.Entries, n.URL())
@@ -532,37 +570,172 @@ func TestJoinOfARealNode(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 
-		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), Confirm: func(string) (bool, error) {
+		joined := r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Resume: resume, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), Confirm: func(string) (bool, error) {
 			confirm(out.String())
 
 			return true, nil
 		}})
-		if err != nil {
-			t.Fatalf("Operate: %v, having printed\n%s", err, out.String())
-		}
 
 		err = r.Close()
 		if err != nil {
 			t.Fatalf("Close: %v", err)
 		}
 
-		return out.String()
+		return out.String(), r.ID, joined
+	}
+}
+
+func TestJoinOfARealNode(t *testing.T) {
+	members, node := fake.NewCluster(t, 2), fake.NewNode(t)
+	answerJoining(t, node, "", members...)
+
+	fingerprint, err := incustls.CertFingerprintStr(node.Certificate())
+	if err != nil {
+		t.Fatalf("CertFingerprintStr: %v", err)
 	}
 
-	note := fmt.Sprintf("note node-3 at %s presents the certificate %s, which nothing has verified\n", joining.Addr(), fingerprint)
+	join := joinHome(t, node, members...)
 
-	printed := join(func(printed string) {
-		if !strings.Contains(printed, note) || len(joining.Bodies("/1.0/cluster")) != 0 {
+	note := fmt.Sprintf("note node-3 at %s presents the certificate %s, which nothing has verified\n", node.Addr(), fingerprint)
+
+	printed, _, err := join("", func(printed string) {
+		if !strings.Contains(printed, note) || len(node.Bodies("/1.0/cluster")) != 0 {
 			t.Errorf("before the confirmation the run printed\n%s\nwant %q and node-3 not changed", printed, note)
 		}
 	})
-	if !strings.Contains(printed, "step join node-3: done\n") || len(joining.Bodies("/1.0/cluster")) != 1 {
-		t.Fatalf("the join printed\n%s\nwant node-3 joined", printed)
+	if err != nil || !strings.Contains(printed, "step join node-3: done\n") || len(node.Bodies("/1.0/cluster")) != 1 {
+		t.Fatalf("the join = %v, having printed\n%s\nwant node-3 joined", err, printed)
 	}
 
-	again := join(func(string) {})
-	if strings.Contains(again, "nothing has verified") || !strings.Contains(again, "step join node-3: done already\n") {
-		t.Fatalf("a second join printed\n%s\nwant node-3 a member like the others, and nothing noted of it", again)
+	again, _, err := join("", func(string) {})
+	if err != nil || strings.Contains(again, "nothing has verified") || !strings.Contains(again, "step join node-3: done already\n") {
+		t.Fatalf("a second join = %v, having printed\n%s\nwant node-3 a member like the others, and nothing noted of it", err, again)
+	}
+}
+
+// besideOffline is a join of node-3 to a cluster whose node-2 is Offline and refuses connections, and the fakes of node-1 and node-3.
+func besideOffline(t *testing.T) (join joinRun, member, joining *fake.Node) {
+	t.Helper()
+
+	members, node := fake.NewCluster(t, 2), fake.NewNode(t)
+	answerJoining(t, node, "node-2", members...)
+	members[1].Stop()
+
+	return joinHome(t, node, members...), members[0], node
+}
+
+// requireJoinedBesideOffline fails the test unless a join of besideOffline ended as done and left node-2 out of its last wait.
+func requireJoinedBesideOffline(t *testing.T, err error, printed string, asked []string) {
+	t.Helper()
+
+	if err != nil || !strings.Contains(printed, "wait every member reaches the others: done\n") || !strings.HasSuffix(printed, ": done\n") {
+		t.Fatalf("the join beside node-2 that is Offline = %v, having printed\n%s\nwant it done", err, printed)
+	}
+
+	if !slices.Contains(asked, "GET /1.0?target=node-3") || slices.Contains(asked, "GET /1.0?target=node-2") {
+		t.Fatalf("node-1 saw %q, want it asked for node-3 and not for node-2", asked)
+	}
+}
+
+func TestJoinBesideAMemberThatIsOffline(t *testing.T) {
+	join, member, _ := besideOffline(t)
+	printed, _, err := join("", func(string) {})
+	requireJoinedBesideOffline(t, err, printed, member.Requests())
+
+	join, member, node := besideOffline(t)
+
+	var tries atomic.Int32
+
+	node.HandleFunc("/1.0/cluster", func(*http.Request) (int, any) {
+		if tries.Add(1) == 1 {
+			return http.StatusInternalServerError, "boom"
+		}
+
+		return http.StatusAccepted, api.Operation{ID: "cluster", Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	})
+
+	printed, id, err := join("", func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "step join node-3: boom") {
+		t.Fatalf("the join whose PUT /1.0/cluster fails = %v, having printed\n%s\nwant it to fail with boom", err, printed)
+	}
+
+	printed, _, err = join(id, func(string) {})
+	requireJoinedBesideOffline(t, err, printed, member.Requests())
+}
+
+func TestJoinSaysHowToGoOnWhenAMemberIsNotReached(t *testing.T) {
+	const again = "the operation, or abandon it, which loses nothing since the join's work is done"
+
+	cases := []struct {
+		name  string
+		off   []int  // the nodes that refuse connections since the plan was made
+		apart []int  // two nodes that refuse to pass a request to each other
+		down  string // the member that was Offline already when the join was planned
+		want  string
+	}{
+		{name: "node-2 is off", off: []int{2}, want: "node-3 is a member already, and node-2 doesn't reach the others. Bring node-2 back and resume " + again},
+		{name: "node-2 and node-4 are off", off: []int{2, 4}, want: "node-3 is a member already, and node-2 and node-4 don't reach every other member. Bring them back and resume " + again},
+		{name: "node-1 and node-3 refuse each other", apart: []int{1, 3}, want: "node-3 is a member already, and node-1 and node-3 don't reach every other member. Bring them back and resume " + again},
+		{name: "node-2, node-4 and node-5 are off", off: []int{2, 4, 5}, want: "node-3 is a member already, and node-2, node-4 and node-5 don't reach every other member. Bring them back and resume " + again},
+		{name: "node-3 that was a member is off", off: []int{3}, down: "node-3", want: "node-3 is a member already, and node-3 doesn't reach the others. Bring node-3 back and resume " + again},
+		{name: "no node answers", off: []int{1, 2, 3, 4, 5}, want: "node-3 is a member already. Once every member reaches the others, resume " + again},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				fakes  = fake.NewCluster(t, 5)
+				names  = make([]string, len(fakes))
+				listed = make([]api.ClusterMember, len(fakes))
+				c      = nodes(len(fakes))
+			)
+
+			for i, n := range fakes {
+				names[i] = fmt.Sprintf("node-%d", i+1)
+				listed[i] = member(names[i], n, "Online", "Fully operational")
+				at(c, names[i], n)
+			}
+
+			formed(c, names...)
+
+			if tc.down != "" {
+				memberAs(c, tc.down, cluster.Offline, false)
+			}
+
+			entries := joinPlan(c, cluster.JoinArgs{Node: "node-3"}).Entries()
+			last := entries[len(entries)-1].Wait
+
+			for i, n := range fakes {
+				unreached := slices.Clone(tc.off)
+				if slices.Contains(tc.apart, i+1) {
+					unreached = append(unreached, tc.apart...)
+				}
+
+				var peers []string
+				for _, peer := range unreached {
+					peers = append(peers, fmt.Sprintf("node-%d", peer))
+				}
+
+				unavailable(n, server(names[i], true), peers...)
+				n.Handle("/1.0/cluster/members", listed)
+
+				if slices.Contains(tc.off, i+1) {
+					n.Stop()
+				}
+			}
+
+			a, _ := action(envTarget(t, fakes))
+
+			report := last.Probe(t.Context(), a)
+			if report == nil {
+				t.Fatalf("the wait %s holds, want it to report", last.Name)
+			}
+
+			got := last.OnTimeout(report)
+			if got != tc.want {
+				t.Fatalf("after the report\n%v\nthe wait's timeout says\n%s\nwant\n%s", report, got, tc.want)
+			}
+		})
 	}
 }
 

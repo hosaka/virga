@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,9 +33,16 @@ const release = "202612151427"
 // dataID is the id IncusOS reports for a virtual node's drive data.
 var dataID = incusos.DriveID(true, topology.Drive{Name: "data"})
 
-// nodes is the model of the reference topology cut to n virtual nodes, each installed with its drive data free and not clustered.
+// nodes is the model of the reference topology with n virtual nodes, each installed with its drive data free and not clustered.
 func nodes(n int) *model.Cluster {
 	t := topology.Reference()
+
+	for i := len(t.Nodes); i < n; i++ {
+		node := t.Nodes[0]
+		node.Name = fmt.Sprintf("node-%d", i+1)
+		t.Nodes = append(t.Nodes, node)
+	}
+
 	t.Nodes = t.Nodes[:n]
 
 	c := model.New()
