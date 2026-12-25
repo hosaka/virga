@@ -2476,6 +2476,8 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **One restore for a test on the kept environment.** `suite.KeptAt` restores `clustered`, and `harness.Start` restores it again in a test that goes on through it, the four tests of `cluster/remove` and `cluster/rejoin`. The full run of phase 9d restores `clustered` 18 times. A later change can drop the second restore where no check is about it. `TestClusterRemoveByCommand` checks that `harness.Start` restored. What the second restore costs wasn't measured.
 - **A last check of `TestLayerOutsideItsSource` that needs no network.** It runs `virga env create` with no `--release`, so the command reads upstream's index before it refuses for want of a source, and one reset connection fails the test, in a full run on the runner as well. Naming the release under test in that command would spare the read, since `release.Store.Resolve` returns a stored release without one. Not tried.
 - **One download of a file that two test processes miss at once.** The release store writes a file under a temporary name and renames it, so two processes that both miss it download it twice, and one copy stays. That wastes a download and is never wrong. The processes of a run in more than one environment can meet it, on a release the store doesn't have yet. A lock on the store would end it. Not built.
+- **`virga env delete` of an environment whose stored topology this Virga can't read,** one with a field it doesn't know for example. It refuses, although it only has to delete the environment, since `unfinishedOn` in `cli/env.go` passes over `env.ErrSchema` and nothing else. Until then one deletes it on the branch that created it, as `docs/TESTING.md` says.
+- **A package that failed without a failed test, named at the end of `test/ci log`,** one that doesn't compile for example. Today the end names tests alone, and the summary shows such a package.
 - **A first re-ask of `Done` after 2 seconds,** section 5.6. In the operation records of two complete runs of `just system`, bootstrap, join and update ran 187 steps a run. 184 of them took under 2 seconds from their start to done, 59 seconds together, so their `Done` held when it was first asked. The other 3 are the update's reboots, 21 to 30 seconds each, whose `Done` held at the second or third re-ask because a reboot takes that long. No step's `Done` held at the first 10 second re-ask, so a first re-ask after 2 seconds saves 0 seconds a run. One wait held at its first re-ask, `node-3 is ready and back in the cluster` after 10.3 seconds.
 - **Observations while a member is down.** An observation tries every route to a node whose own dial just failed. In a traced power-off that observed its members, node-2's read cost 5 seconds for the dial of its address, 10 for `?target=node-2` through node-1, and 5 for its fallback listener on 8445, one after the other, and the cluster module's `?target=` reads of its pools came on top. Those that pay are the tests with a node down: `TestClusterRemoveAndRejoin`, `TestClusterRemoveByCommand`, `TestClusterRemoveByHand` and `TestClusterStartLeavesALostNodeDown`, whose node-1 is killed for most of each, `TestUpdateFromThePreviousStable` in its reboots and in its `reinstall` step, and every power-off's one observation at the end, 19 seconds. In the second of the two runs measured, section 14, requests to a fallback listener or with `?target=` that failed after 2.5 seconds or more were 74 with 320 seconds in `TestLoseANode` and 25 with 158 seconds in `TestUpdate`. These sums count requests that ran side by side each in full, and include the tests' power-offs, which phase 9c shortens.
 - **A nightly on the tests that face the build alone,** with the full suite left to Test release. A choice left open. The nightly runs the full suite for now, section 10.2.
@@ -2941,7 +2943,28 @@ The packages, with what their tests took on the workstation at `135ca39`, in pha
 | 3 | 29 minutes |
 | 4 | 22 minutes |
 
-These are predictions and none is measured. The 74 minutes of the full run at `135ca39` fit the first. However the tests are split, a full run takes at least the 738 seconds of the update test.
+The 40 minutes at 2 are measured now, 43 in the run below. The others are predictions and none is measured. The 74 minutes of the full run at `135ca39` fit the first. However the tests are split, a full run takes at least the 738 seconds of the update test.
+
+**Proven by:** one `VIRGA_SYSTEM_ENVS=2 just system` on the workstation, at `1dd2289`, starting without a kept environment. The release under test was 202612240411 and the older one 202612192303. Its 36 tests passed and none was skipped, in 2558 seconds, 42 min 38 s, where the full run at `135ca39`, with the tests in one package and one environment, took 74 minutes.
+
+| Package | Seconds |
+|---|---|
+| `ci` | 2 |
+| `update` | 775 |
+| `layer/rebuild` | 653 |
+| `cluster/remove` | 793 |
+| `cluster/rejoin` | 754 |
+| `layer/restore` | 437 |
+| `install/node` | 298 |
+| `cluster/bootstrap` | 322 |
+| `adapter` | 325 |
+| `env/cli` | 257 |
+| `cluster/power` | 170 |
+| `install/media` | 117 |
+| `env/create` | 147 |
+| `host` | 6 |
+
+`clustered` was built 6 times, 4 for tests that build their own and once for the kept environment of each place. `cluster/remove` and `cluster/rejoin` each built one of the kept ones, which is in their times. Over the run the CPUs were idle 46% of the time and waited for I/O 31% of it on average, 44% at most. At most 20.8 GiB of memory was in use on the machine, its desktop included.
 
 ### Phase 10: LINSTOR's update and power parts
 
