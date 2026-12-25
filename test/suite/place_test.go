@@ -1,6 +1,8 @@
 package suite
 
 import (
+	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,10 +48,13 @@ func requireTake(t *testing.T, c claim, number int) *place {
 	return p
 }
 
-func requireGivesUp(t *testing.T, c claim, inUse string) {
-	t.Helper()
+// noneFree is what a claim says that gives up on places in use.
+func noneFree(inUse string) string {
+	return "no environment came free, " + inUse + ". VIRGA_SYSTEM_ENVS sets how many the tests use at once"
+}
 
-	want := "no environment came free, " + inUse + ". VIRGA_SYSTEM_ENVS sets how many the tests use at once"
+func requireGivesUp(t *testing.T, c claim, want string) {
+	t.Helper()
 
 	p, err := soon(c).take()
 	if err == nil {
@@ -59,6 +64,45 @@ func requireGivesUp(t *testing.T, c claim, inUse string) {
 	if err.Error() != want {
 		t.Fatalf("take = %q, want %q", err, want)
 	}
+}
+
+// requireWaits takes a place for c, which has to say want once, and runs meanwhile when it does.
+func requireWaits(t *testing.T, c claim, want string, meanwhile func()) *place {
+	t.Helper()
+
+	var said []string
+
+	c.waiting = func(line string) {
+		said = append(said, line)
+
+		meanwhile()
+	}
+
+	p, err := c.take()
+	if err != nil {
+		t.Fatalf("take = %v, having said %q", err, said)
+	}
+
+	t.Cleanup(func() { requireRelease(t, p) })
+
+	if !slices.Equal(said, []string{want}) {
+		t.Fatalf("waiting was told %q, want %q", said, want)
+	}
+
+	return p
+}
+
+func requireIdle(t *testing.T, c claim, number int) *place {
+	t.Helper()
+
+	p, err := c.idle(number)
+	if err != nil || p == nil || p.number != number {
+		t.Fatalf("idle(%d) of a free place = %v, %v, want the place", number, p, err)
+	}
+
+	t.Cleanup(func() { requireRelease(t, p) })
+
+	return p
 }
 
 func requireRelease(t *testing.T, p *place) {
@@ -148,7 +192,7 @@ func TestTakePlaceWaits(t *testing.T) {
 func TestTakePlaceGivesUp(t *testing.T) {
 	dir := t.TempDir()
 	requireTake(t, claimIn(t, dir, 1, "cluster/remove (pid 1)"), 1)
-	requireGivesUp(t, claimIn(t, dir, 1, "host (pid 2)"), oneInUse)
+	requireGivesUp(t, claimIn(t, dir, 1, "host (pid 2)"), noneFree(oneInUse))
 }
 
 func TestTakePlaceNamesAHolderThatHasNotWrittenYet(t *testing.T) {
@@ -162,7 +206,7 @@ func TestTakePlaceNamesAHolderThatHasNotWrittenYet(t *testing.T) {
 
 	t.Cleanup(func() { _ = f.Close() })
 
-	requireGivesUp(t, c, "1 of 1 in use: an unnamed run")
+	requireGivesUp(t, c, noneFree("1 of 1 in use: an unnamed run"))
 }
 
 func TestTakePlaceOfTwoSettings(t *testing.T) {
@@ -171,28 +215,59 @@ func TestTakePlaceOfTwoSettings(t *testing.T) {
 
 	requireTake(t, two, 1)
 	requireRelease(t, requireTake(t, two, 2))
-	requireGivesUp(t, claimIn(t, dir, 1, "host (pid 2)"), oneInUse)
+	requireGivesUp(t, claimIn(t, dir, 1, "host (pid 2)"), noneFree(oneInUse))
 	requireTake(t, two, 2)
 }
 
 func TestTakePlaceAlone(t *testing.T) {
+	// Without a GC no finalizer unlocks a file that a failed try kept.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
 	dir := t.TempDir()
+	two := claimIn(t, dir, 2, "host (pid 4)")
 	first := requireTake(t, claimIn(t, dir, 2, "host (pid 1)"), 1)
 	second := requireTake(t, claimIn(t, dir, 2, "cluster/remove (pid 2)"), 2)
-	requireRelease(t, first)
 
 	alone := claimIn(t, dir, 1, "ci (pid 3)")
 	alone.alone = true
 
-	requireGivesUp(t, alone, "1 of 2 in use: cluster/remove (pid 2)")
-	requireRelease(t, second)
+	requireGivesUp(t, two, noneFree("2 of 2 in use: host (pid 1), cluster/remove (pid 2)"))
+	requireRelease(t, first)
+	requireGivesUp(t, alone, "the host didn't come free, other system tests use it")
 
-	whole := requireTake(t, alone, 1)
-	two := claimIn(t, dir, 2, "host (pid 4)")
+	whole := requireWaits(t, alone, "waiting for the whole host, other system tests use it", func() { requireRelease(t, second) })
+	if whole.number != 1 {
+		t.Fatalf("alone got place %d, want 1", whole.number)
+	}
 
-	requireGivesUp(t, two, "1 of 2 in use: ci (pid 3)")
-	requireRelease(t, whole)
-	requireTake(t, two, 1)
+	requireGivesUp(t, two, "no environment came free, the whole host in use: ci (pid 3)")
+
+	p := requireWaits(t, two, "waiting for an environment, the whole host in use: ci (pid 3)", func() { requireRelease(t, whole) })
+	if p.number != 1 {
+		t.Fatalf("take after alone = place %d, want 1", p.number)
+	}
+}
+
+func TestAWaitingClaimKeepsNoFreePlaceFromIdle(t *testing.T) {
+	dir := t.TempDir()
+	held := requireTake(t, claimIn(t, dir, 1, "host (pid 1)"), 1)
+	stopper := claimIn(t, dir, 2, "env (pid 2)")
+
+	requireWaits(t, claimIn(t, dir, 1, "host (pid 3)"), "waiting for an environment, 1 of 1 in use: host (pid 1)", func() {
+		requireRelease(t, requireIdle(t, stopper, 2))
+		requireRelease(t, held)
+	})
+
+	dir = t.TempDir()
+	stopper.dir = dir
+	other := requireTake(t, claimIn(t, dir, 1, "host (pid 4)"), 1)
+	alone := claimIn(t, dir, 2, "ci (pid 5)")
+	alone.alone = true
+
+	requireWaits(t, alone, "waiting for the whole host, other system tests use it", func() {
+		requireRelease(t, requireIdle(t, stopper, 2))
+		requireRelease(t, other)
+	})
 }
 
 func TestIdlePlace(t *testing.T) {
@@ -215,7 +290,25 @@ func TestIdlePlace(t *testing.T) {
 		t.Fatalf("idle(2) of a free place = %v, %v, want place 2", p, err)
 	}
 
-	requireGivesUp(t, c, "2 of 2 in use: host (pid 1), env (pid 2)")
+	requireGivesUp(t, c, noneFree("2 of 2 in use: host (pid 1), env (pid 2)"))
 	requireRelease(t, p)
 	requireTake(t, c, 2)
+}
+
+func TestTextsNameWhatTheTryFoundHeld(t *testing.T) {
+	dir := t.TempDir()
+	holder := requireTake(t, claimIn(t, dir, 1, "cluster/remove (pid 1)"), 1)
+	c := claimIn(t, dir, 1, "host (pid 2)")
+
+	p, held, err := c.try()
+	if err != nil || p != nil {
+		t.Fatalf("try = %v, %v, want no place", p, err)
+	}
+
+	requireRelease(t, holder)
+
+	waiting, _, err := c.texts(held)
+	if err != nil || waiting != "waiting for an environment, "+oneInUse {
+		t.Errorf("texts after the holder left = %q, %v, want the holder the try found", waiting, err)
+	}
 }
