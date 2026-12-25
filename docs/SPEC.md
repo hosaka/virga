@@ -2928,7 +2928,7 @@ The packages, with what their tests took on the workstation at `135ca39`, in pha
 | `env/cli` | `TestEnvCLI` | 257 | its own |
 | `cluster/power` | `TestClusterPowerOffAndOn` | 192 | kept |
 | `install/media` | `TestInstallFromMedia` | 167 | its own |
-| `env/create` | `TestEnvCreateRace`, the nine other tests of `env_test.go` and `env_lock_test.go`, and `TestEnvCreateAtOnceTakesTwoSubnets` | 146 | its own |
+| `env/create` | `TestEnvCreateRace`, the nine other tests of `create_test.go` and `lock_test.go`, and `TestEnvCreateAtOnceTakesTwoSubnets` | 146 | its own |
 | `host` | the 5 `TestHost…` | 6 | its own |
 | `ci` | `TestCIClean` | 2 | the whole host |
 
