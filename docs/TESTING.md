@@ -50,7 +50,7 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 
 | Area | Packages | Covers | Tests | Starts from | Minutes | A change to these touches it |
 |---|---|---|---|---|---|---|
-| `host` | `host` | the pool, projects, the bridge, one machine | the 5 `TestHost…` | nothing | under 1 | the engine |
+| `host` | `host` | the pool, projects, the bridge, one machine, the Secure Boot setting | the 7 `TestHost…` | nothing | under 1 | the engine |
 | `env` | `env/cli`, `env/create` | create, delete, the lock, the schema, snapshots, the CLI on one node | the 12 `TestEnv…` | nothing, `TestEnvCLI` and `TestEnvCreateRace` install one node | 7 | the engine |
 | `install` | `install/node`, `install/media` | an install, media, the pin, Secure Boot, upstream's index | the 5 `TestInstall…` | nothing, one node each, but for the test of the index, which installs none | 8 | `incusos`, the engine |
 | `layer` | `layer/rebuild`, `layer/restore` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | 16 | the engine |
