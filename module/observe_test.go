@@ -893,13 +893,13 @@ func TestObserveTakesTheCertificateOfANodeThatNeverAnswers(t *testing.T) {
 	}
 }
 
-// tlsProxy is the URL of a proxy reached over TLS, with a certificate of its own, that answers a CONNECT only when answers. closed gets a value as a client's connection ends.
-func tlsProxy(t *testing.T, answers bool) (address string, closed <-chan struct{}) {
+// connectProxy is the URL of a proxy that start starts, which answers a CONNECT with the status answer, or with "" never. closed gets a value as a client's connection ends.
+func connectProxy(t *testing.T, start func(http.Handler) *httptest.Server, answer string) (address string, closed <-chan struct{}) {
 	t.Helper()
 
 	ended := make(chan struct{}, 8)
 
-	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			return
@@ -907,19 +907,12 @@ func tlsProxy(t *testing.T, answers bool) (address string, closed <-chan struct{
 
 		defer func() { _ = client.Close() }()
 
-		if answers {
-			node, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", r.Host)
-			if err != nil {
-				return
-			}
+		if answer != "" {
+			_, _ = io.WriteString(client, "HTTP/1.1 "+answer+"\r\nContent-Length: 0\r\n\r\n")
+		}
 
-			defer func() { _ = node.Close() }()
-
-			_, _ = io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n")
-
-			go func() { _, _ = io.Copy(client, node) }()
-
-			_, _ = io.Copy(node, client)
+		if strings.HasPrefix(answer, "200") {
+			tunnel(client, r.Host)
 		} else {
 			_, _ = io.Copy(io.Discard, client)
 		}
@@ -931,20 +924,37 @@ func tlsProxy(t *testing.T, answers bool) (address string, closed <-chan struct{
 	return proxy.URL, ended
 }
 
+// tunnel passes client's bytes to address and back until client ends.
+func tunnel(client net.Conn, address string) {
+	server, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", address)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = server.Close() }()
+
+	go func() { _, _ = io.Copy(client, server) }()
+
+	_, _ = io.Copy(server, client)
+}
+
 func TestObserveTakesTheCertificateOfTheNodeBehindAProxy(t *testing.T) {
 	node := fake.NewNode(t)
 	cases := []struct {
-		name    string
-		answers bool
-		want    string
+		name   string
+		start  func(http.Handler) *httptest.Server
+		answer string
+		want   string
 	}{
-		{"a tunnel to the node", true, node.Certificate()},
-		{"a CONNECT that is never answered", false, ""},
+		{"a tunnel through a proxy over TLS", httptest.NewTLSServer, "200 OK", node.Certificate()},
+		{"a tunnel through a plain proxy", httptest.NewServer, "200 OK", node.Certificate()},
+		{"a CONNECT that is never answered", httptest.NewTLSServer, "", ""},
+		{"a CONNECT that is refused", httptest.NewServer, "502 Bad Gateway", ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			proxy, closed := tlsProxy(t, tc.answers)
+			proxy, closed := connectProxy(t, tc.start, tc.answer)
 			module.SetNodeProxy(t, proxy)
 			shortenDial(t, 500*time.Millisecond)
 
