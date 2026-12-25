@@ -303,14 +303,14 @@ func Written(conn net.Conn) int64
 - Produces:
 
 ```go
-// interruptible is ctx, cancelled at SIGINT, SIGTERM, SIGHUP or SIGPIPE, and once the process that started this one is gone.
+// interruptible is ctx, cancelled at SIGINT, SIGQUIT, SIGTERM, SIGHUP or SIGPIPE, and once the process that started this one is gone.
 func interruptible(ctx context.Context) (context.Context, context.CancelFunc)
 
 // endable puts cmd in a process group of its own and has it end with one interrupt when its context is cancelled, killed 15 seconds later.
 func endable(cmd *exec.Cmd)
 ```
 
-- [ ] **Step 1: Write the failing test** `TestAnInterruptEndsWhatRuns`. The test starts itself again as a helper that runs `sleep 60` through both functions and prints its process id. Three cases, side by side: SIGTERM to the helper, SIGINT to the helper, and a kill of the shell that started the helper. Each time the helper and the `sleep` are gone within 5 seconds.
+- [ ] **Step 1: Write the failing test** `TestAnInterruptEndsWhatRuns`. The test starts itself again as a helper that runs `sleep 60` through both functions and prints its process id. The cases, side by side: each of the five signals to the helper, and a kill of the shell that started the helper. Each time the helper and the `sleep` are gone within 5 seconds.
 - [ ] **Step 2:** `go test ./test/example`. Expected: FAIL, undefined.
 - [ ] **Step 3: Implement.** The parent is asked for every second with `os.Getppid`. The group of its own is what keeps a terminal's Ctrl-C from reaching `virga` twice, whose second interrupt kills it, `virga.go`. The 15 seconds are more than the 10 that `virga test` gives what it runs.
 - [ ] **Step 4: Use them.** `TestExample` makes the context, and `virga` and `command` run on it. After an interrupt the step fails with `interrupted`, `run`'s cleanup removes the launcher's build, and `t.TempDir` the copy. The environment is left as it is, with the hint that `run` prints today. The recipe `example` runs `TestExample` alone, and puts `go test` in the place of its shell, so that a SIGTERM to `just` reaches it.
