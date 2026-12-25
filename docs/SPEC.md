@@ -2395,7 +2395,7 @@ Around `just system`, the action's steps are the commands of `test/ci`, run as `
 
 ## 11. Status
 
-Phases 1 to 7, 9a and 9b are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
+Phases 1 to 7, 9a, 9b and 9f are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
@@ -2411,6 +2411,7 @@ Phases 1 to 7, 9a and 9b are built. Phase 8 is built and its proof has passed in
 | the system tests on a CI runner, Test release with no release named | | yes, 2026-12-23, releases 202612192303 and 202612151427 | |
 | tofu's apply of a staged repository, a placement edit | | yes, release 202612192303 | |
 | linstor's part in bootstrap and join, a controller that tofu makes | yes | yes, release 202612192303 | |
+| a released binary, its `virga test` and its layer keys | | yes, `v0.1.0-rc.1` and `v0.1.0`, release 202612240411 | |
 
 ### 11.1 Checked on real hardware
 
@@ -2965,15 +2966,16 @@ A stage between two phases that changes no operation. It is built beside phase 1
 - **How a release is made,** in CONTRIBUTING.md: the maintainer tags, signed, a commit on `main` whose Full run passed.
 - **How a release is installed and what a version means,** in sections 4.2, 5.7, 7.1 and 9, the README and AGENTS.md.
 
-**Proven by:** the first two lines before there is a tag. The others wait for `v0.1.0-rc.1` and `v0.1.0`, and the phase isn't finished until a commit after them records their results here.
-- `goreleaser release --snapshot --clean` builds the four binaries on the workstation, and `go version -m` on one shows the main module's version and a sum for every dependency.
-- Two such builds of one commit in different directories have equal checksums.
-- The first tag is a release candidate, `v0.1.0-rc.1`. The forge shows it as a pre-release with the four binaries and their checksums, which match.
-- On a machine with no checkout the downloaded binary prints the tag as its version. `virga init` in an empty repository writes a `go.mod` that asks for that tag, `go mod tidy` fetches it, and `virga test` passes `TestClusterForms`.
-- `go install` of the candidate in a container with an empty module cache gives a `virga` that prints the tag as its version.
-- After `v0.1.0` the README's `latest` link serves that release and not the candidate.
-- The same fetch as `virga init`'s works with Go's default proxy and checksum database and with `GOPROXY=direct`, each from an empty module cache.
-- A released binary's layer keys, section 5.7, on their first real run: a layer it built is restored by the same binary on a second run, and built anew by the next release.
+**Proven by:** the releases `v0.1.0-rc.1` and `v0.1.0`, both on `7bf3fa4`, whose Full run passed too.
+- `goreleaser release --snapshot --clean` builds the four binaries on the workstation. The one for Linux on x86_64 has the main module's version and a sum for each of its 76 dependencies.
+- Two such builds of one commit in different directories have equal checksums. So has a build of `v0.1.0-rc.1` on the workstation and the release the runner made of it.
+- The Release workflow took 2 minutes 18 seconds for the candidate. The forge shows it as a pre-release with the four binaries and their checksums, which match, and 15 merged pull requests as its notes. `v0.1.0`, the second tag on the commit, came out as `v0.1.0` and as no pre-release, with the same 15.
+- On a machine with no checkout the downloaded candidate prints `v0.1.0-rc.1`. `virga init` in an empty repository writes a `go.mod` that asks for that tag, and `virga test` passed `TestClusterForms` on release 202612240411.
+- `go install` of the candidate in a container with an empty module cache gives a `virga` that prints the tag.
+- The README's `latest` link answered 404 while there was only the candidate. It serves `v0.1.0` since.
+- The fetch of `virga init` works from an empty module cache with Go's default proxy, in 24 seconds, and with `GOPROXY=direct`, in 75. Both ask Go's checksum database and write the same `go.sum`.
+- A repository moves its pin from the candidate to `v0.1.0` with `go get`, and `virga --version` prints `v0.1.0` there while the installed candidate prints its own version elsewhere. Right after the tag Go's proxy still answered `@latest` with the candidate, and `go get` of the version by name worked at once.
+- A released binary's layer keys, section 5.7, on their first real run. The candidate built `installed` in 195 seconds and restored it in 1. `v0.1.0` refused that snapshot as stale, `module hosaka.cc/virga@v0.1.0 is new, module hosaka.cc/virga@v0.1.0-rc.1 is gone`, built its own in 133 seconds and restored it.
 - The macOS binaries are built and not run, section 11.2.
 
 It runs no area of `just system`. The change to `cli` prints a version and changes no operation, no test reads the Release workflow, and the Full run after the merge runs the whole suite.
