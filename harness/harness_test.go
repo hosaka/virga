@@ -111,7 +111,7 @@ func TestOptionsFor(t *testing.T) {
 	}
 
 	o, err := optionsFor(top)
-	if err != nil || o != (options{env: top.Name}) {
+	if err != nil || o != (options{env: top.Name, findSecureBoot: true}) {
 		t.Fatalf("unset: %+v, %v", o, err)
 	}
 

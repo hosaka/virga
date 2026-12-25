@@ -143,6 +143,8 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		ReuseStale: o.reuseStale,
 		Command:    "go test " + t.Name(),
 		Layers:     c.layers,
+
+		FindSecureBoot: o.findSecureBoot,
 	}
 
 	if l.IsNamed() {
@@ -453,6 +455,8 @@ type options struct {
 	channel    string // VIRGA_CHANNEL
 	settings   env.Settings
 	reuseStale bool // VIRGA_REUSE_STALE
+
+	findSecureBoot bool // VIRGA_SECUREBOOT is unset
 }
 
 // optionsFor reads the environment variables of a test run on the topology.
@@ -467,6 +471,8 @@ func optionsFor(top *topology.Topology) (options, error) {
 		release:  os.Getenv("VIRGA_RELEASE"),
 		channel:  os.Getenv("VIRGA_CHANNEL"),
 		settings: settings,
+
+		findSecureBoot: !env.SecureBootGiven(),
 	}
 
 	err = env.CheckName(o.env)
