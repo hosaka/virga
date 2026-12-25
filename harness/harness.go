@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -32,7 +33,7 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// The deadlines of Eventually's wait and of the one that ends Start, in which the node boots first.
+// The deadlines of Eventually's wait and of the two that end Start together, in which the node boots first.
 const (
 	eventuallyDeadline = 5 * time.Minute
 	startDeadline      = 15 * time.Minute
@@ -225,14 +226,14 @@ func (c *Cluster) Kill(t testing.TB, node string) {
 	c.inflict(t, "kill", node, fault.Kill)
 }
 
-// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, SPEC 5.9.
+// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, or until each node says it isn't clustered, SPEC 5.9.
 func (c *Cluster) Start(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "start", node, fault.Start)
 	c.waitForPeers(t)
 }
 
-// waitForPeers waits until every member but the nodes that are lost reaches the others. With half of the nodes or more lost the cluster has no quorum, and it doesn't wait.
+// waitForPeers waits until every member but the nodes that are lost reaches the others, once the nodes say that they are a cluster. When they are none it returns, and with half of the nodes or more lost at once, since a cluster has no quorum then.
 func (c *Cluster) waitForPeers(t testing.TB) {
 	t.Helper()
 
@@ -248,8 +249,27 @@ func (c *Cluster) waitForPeers(t testing.TB) {
 		return
 	}
 
+	var nodes []string
+
+	for _, n := range c.env.Topology.Nodes {
+		if !slices.Contains(lost, n.Name) {
+			nodes = append(nodes, n.Name)
+		}
+	}
+
+	end := time.Now().Add(startDeadline)
+
+	clustered, err := c.run.Formed(t.Context(), nodes, startDeadline)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	if !clustered {
+		return
+	}
+
 	w := plan.PeersWait(lost...)
-	w.Deadline = startDeadline
+	w.Deadline = time.Until(end).Round(time.Millisecond)
 
 	err = c.run.Wait(t.Context(), w)
 	if err != nil {

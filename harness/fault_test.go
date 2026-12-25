@@ -3,7 +3,6 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -22,8 +21,8 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// losing is a cluster of the four members nodes, with node-1 and those of still recorded as lost, on a fake host that starts node-1's machine. No member passes a request to those of still.
-func losing(t *testing.T, still []string) (c *Cluster, nodes []*fake.Node) {
+// losing is an environment of the four nodes, members of one cluster when clustered, with node-1 and those of still recorded as lost, on a fake host that starts node-1's machine. No member passes a request to those of still.
+func losing(t *testing.T, clustered bool, still []string) (c *Cluster, nodes []*fake.Node) {
 	t.Helper()
 
 	recorded, err := json.Marshal(append([]string{"node-1"}, still...))
@@ -70,8 +69,8 @@ func losing(t *testing.T, still []string) (c *Cluster, nodes []*fake.Node) {
 		listed = append(listed, api.ClusterMember{ServerName: name, URL: n.URL(), Status: "Online"})
 	}
 
-	clustered := api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"clustering"}, Auth: "trusted"}}
-	clustered.Environment.ServerClustered = true
+	server := api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"clustering"}, Auth: "trusted"}}
+	server.Environment.ServerClustered = clustered
 
 	for _, n := range nodes {
 		n.Handle("/1.0/cluster/members", listed)
@@ -80,7 +79,7 @@ func losing(t *testing.T, still []string) (c *Cluster, nodes []*fake.Node) {
 				return http.StatusInternalServerError, "Target cluster member is unavailable"
 			}
 
-			return http.StatusOK, clustered
+			return http.StatusOK, server
 		})
 	}
 
@@ -149,27 +148,40 @@ func (p *printedTB) Output() io.Writer {
 }
 
 func TestStartOfANodeWaitsForTheMembers(t *testing.T) {
-	const started, reached = "fault start node-1: done\n", "wait every member reaches the others: done\n"
+	const (
+		started = "fault start node-1: done\n"
+		said    = "wait the nodes say whether they are a cluster: done\n"
+		reached = "wait every member reaches the others: done\n"
+	)
 
 	cases := []struct {
-		still []string // the nodes lost beside node-1
-		want  string   // what the start prints
-		asked []string // the peers node-1 is asked for
+		name      string
+		clustered bool
+		still     []string // the nodes lost beside node-1
+		want      string   // what the start prints
+		asked     []string // the peers node-1 is asked for
 	}{
-		{nil, started + reached, []string{"node-2", "node-3", "node-4"}},
-		{[]string{"node-2"}, started + reached, []string{"node-3", "node-4"}},
-		{[]string{"node-2", "node-3"}, started, nil},
+		{"none still lost", true, nil, started + said + reached, []string{"node-2", "node-3", "node-4"}},
+		{"node-2 still lost", true, []string{"node-2"}, started + said + reached, []string{"node-3", "node-4"}},
+		{"half still lost", true, []string{"node-2", "node-3"}, started, nil},
+		{"no cluster", false, nil, started + said, nil},
 	}
 
 	for _, tc := range cases {
-		t.Run(fmt.Sprintf("%d still lost", len(tc.still)), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			p := &printedTB{TB: t}
-			c, nodes := losing(t, tc.still)
+			c, nodes := losing(t, tc.clustered, tc.still)
 
 			c.Start(p, "node-1")
 
 			if p.out.String() != tc.want {
 				t.Errorf("the start printed %q, want %q", p.out.String(), tc.want)
+			}
+
+			for i, n := range nodes {
+				if !tc.clustered && !slices.Contains(n.Requests(), "GET /1.0") {
+					t.Errorf("the start returned before node-%d said that it isn't clustered", i+1)
+				}
 			}
 
 			var asked []string
