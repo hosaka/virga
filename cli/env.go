@@ -88,8 +88,9 @@ The layers create builds to are ` + layerNames(built) + `.
 
 The machines are on the storage pool --pool names, which Virga uses and never changes.
 Without --pool they are on Virga's own pool, virga, created the first time it's needed.
---secureboot gives them Incus's Secure Boot firmware, for a host whose generic firmware
-has no Secure Boot, as on Void Linux. Both settings are stored with the environment.
+IncusOS needs Secure Boot, and create finds out which of Incus's UEFI firmwares has it
+on this host. --secureboot takes the Secure Boot firmware and --secureboot=false the
+generic one without finding out. Both settings are stored with the environment.
 
 The environment is locked while create runs. A failed create leaves the environment
 as the failure left it, for virga env delete <name> to remove.
@@ -104,7 +105,7 @@ Exit codes:
 		Example: `  virga env create
   virga env create --layer clustered
   virga env create lab --release 202612151427
-  virga env create --pool fast --secureboot`,
+  virga env create --pool fast`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			if top == layer.Empty.Name() {
@@ -118,7 +119,7 @@ Exit codes:
 				return usage{err}
 			}
 
-			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath()}
+			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath(), FindSecureBoot: !cmd.Flags().Changed("secureboot")}
 
 			return a.envCreate(cmd.Context(), w, version)
 		}),
@@ -128,7 +129,7 @@ Exit codes:
 	flags.StringVar(&top, "layer", layer.Installed.Name(), "the layer to build to, one of "+layerNames(built))
 	flags.StringVar(&version, "release", "", "the release to pin, else the topology's, else the newest on stable")
 	flags.StringVar(&settings.Pool, "pool", "", "an existing storage pool for the machines, else Virga's own pool virga")
-	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware")
+	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware, or with =false its generic one, else the one IncusOS boots on")
 
 	return cmd
 }
