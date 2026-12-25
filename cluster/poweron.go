@@ -26,6 +26,7 @@ import (
 var (
 	membersDeadline = 15 * time.Minute // every member online
 	leaderStall     = 2 * time.Minute  // before the remedy
+	restartSettle   = 10 * time.Minute // for a member whose Incus the remedy restarted
 	infraDeadline   = 10 * time.Minute // every infrastructure instance running
 	startDeadline   = 10 * time.Minute // a group of apps started
 	startRetry      = 10 * time.Second // between tries of a start that failed
@@ -249,8 +250,9 @@ func memberAnswers(c *model.Cluster, member string) error {
 // restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless answers says it is Online and answers for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
 func restartRemedy(c *model.Cluster, answers func(member string) bool) *plan.Remedy {
 	return &plan.Remedy{
-		Name: "restart Incus where it lost the leader",
-		Say:  fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online or doesn't answer for its pools, and whose journal has %s", leaderLost),
+		Settle: restartSettle,
+		Name:   "restart Incus where it lost the leader",
+		Say:    fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online or doesn't answer for its pools, and whose journal has %s", leaderLost),
 		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
 			var (
 				fixed bool

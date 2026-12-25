@@ -426,6 +426,10 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		tc.unread(cluster.From(last))
 		requireFails(t, w.Check(last), "node-2", "node-3")
 
+		if w.Remedy.Settle != 10*time.Minute || w.Remedy.Settle >= w.Deadline {
+			t.Fatalf("case %d: the remedy's Settle is %s with the deadline %s, want 10m and less than the deadline", n, w.Remedy.Settle, w.Deadline)
+		}
+
 		a, got := action(envTarget(t, fakes))
 		fixed, err := w.Remedy.Do(t.Context(), a)
 
