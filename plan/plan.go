@@ -268,6 +268,8 @@ type Wait struct {
 	Remedy   *Remedy // run when the report hasn't changed for Stall, until it fixes something. nil: none.
 	Stall    time.Duration
 	Probe    Probe // in place of Check, asked every 2 seconds
+
+	OnTimeout func(report error) string // what the wait's timeout says after its last report, nil for nothing more
 }
 
 // Remedy is what a wait runs to fix what keeps its check from holding.
