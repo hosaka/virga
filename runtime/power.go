@@ -60,7 +60,7 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	}
 
 	if !force {
-		err = r.powerOff(ctx)
+		err = r.powerOff(ctx, e, running)
 		if err != nil {
 			return err
 		}
@@ -87,15 +87,30 @@ func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	return nil
 }
 
-// powerOff runs the power-off of the module that implements op.Power from the model it observes, when the cluster is formed. Its refusal is ErrPowerOffRefused.
-func (r *Run) powerOff(ctx context.Context) error {
+// powerOff runs the power-off of the module that implements op.Power from the model it observes, when the cluster is formed. When it isn't, it prints what whyNoPowerOff says of nodes, those of e that run. Its refusal is ErrPowerOffRefused.
+func (r *Run) powerOff(ctx context.Context, e *env.Env, nodes []string) error {
 	c, err := r.Observe(ctx)
 	if err != nil {
 		return err
 	}
 
 	p, ok := op.PowerOf(r.modules)
-	if c.Server == nil || !ok {
+	if !ok {
+		return nil
+	}
+
+	if c.Server == nil {
+		why := r.whyNoPowerOff(ctx, nodes)
+
+		// An interrupted ask says nothing about the nodes.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		if why != "" {
+			r.event(Event{Kind: envKind, Name: e.Name, Status: "no poweroff", Message: why})
+		}
+
 		return nil
 	}
 
@@ -112,6 +127,22 @@ func (r *Run) powerOff(ctx context.Context) error {
 	}
 
 	return err
+}
+
+// whyNoPowerOff is why no poweroff runs on nodes whose observation has no server, "" when every one answers that it isn't clustered. It asks each of them once, all at the same time.
+func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
+	const ending = ", so no app is noted or stopped cleanly and the next start starts none"
+
+	a := r.ask(ctx, nodes)
+
+	switch {
+	case a.clustered:
+		return "the nodes are in a cluster that gives no list of its members" + ending
+	case a.failed:
+		return fmt.Sprintf("whether the nodes are a cluster isn't known: %v%s", a.report, ending)
+	default:
+		return ""
+	}
 }
 
 // StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, then powers the cluster on. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
@@ -356,7 +387,7 @@ func (r *Run) rounds(ctx context.Context, name string, deadline time.Duration, r
 	}
 }
 
-// answers are what the nodes of one round of Formed answered.
+// answers are what the nodes answered to one ask.
 type answers struct {
 	clustered bool  // a node answered clustered
 	failed    bool  // the ask of a node failed

@@ -319,3 +319,128 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 		}
 	}
 }
+
+// labOfTwo is the environment lab with the machines node-1 and node-2, of which running run until they are stopped.
+func labOfTwo(t *testing.T, running ...string) *env.Env {
+	t.Helper()
+
+	top := topology.Reference()
+	top.Nodes = top.Nodes[:2]
+
+	h, connected := hostOf(t, top, "202612151427", nil)
+
+	for _, n := range top.Nodes {
+		var up atomic.Bool
+
+		up.Store(slices.Contains(running, n.Name))
+
+		h.HandleFunc("/1.0/instances/"+n.Name+"/state", func(r *http.Request) (int, any) {
+			if r.Method == http.MethodPut {
+				up.Store(false)
+
+				return ended("stop")
+			}
+
+			if up.Load() {
+				return http.StatusOK, api.InstanceState{Status: api.Running.String(), StatusCode: api.Running}
+			}
+
+			return http.StatusOK, api.InstanceState{Status: api.Stopped.String(), StatusCode: api.Stopped}
+		})
+	}
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	return e
+}
+
+func TestStopSaysThatItSkipsThePowerOff(t *testing.T) {
+	const ending = ", so no app is noted or stopped cleanly and the next start starts none"
+
+	unlisted, alone, other, down := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	unlisted.Handle("/1.0", server(true))
+	unlisted.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	alone.Handle("/1.0", server(false))
+	other.Handle("/1.0", server(false))
+	down.Stop()
+
+	both := []string{"node-1", "node-2"}
+	world := worldModule{w: newWorld()}
+	powered := powerModule{worldModule: world}
+
+	cases := []struct {
+		name    string
+		first   *fake.Node
+		second  *fake.Node
+		running []string
+		module  module.Module
+		force   bool
+		want    []string // what the line on the skipped power-off holds, none when there is no such line
+	}{
+		{"a cluster without a member list", unlisted, down, both, powered, false, []string{"the nodes are in a cluster that gives no list of its members" + ending}},
+		{"a node that doesn't answer beside one that isn't clustered", alone, down, both, powered, false, []string{"whether the nodes are a cluster isn't known: ", "node-2: ", "connection refused", ending}},
+		{"nodes that aren't clustered", alone, other, both, powered, false, nil},
+		{"a node that isn't clustered beside a stopped machine", alone, down, both[:1], powered, false, nil},
+		{"a cluster without a member list, by force", unlisted, down, both, powered, true, nil},
+		{"no module with a power-off", unlisted, down, both, world, false, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := labOfTwo(t, tc.running...)
+			r, out := start(t, runtime.Options{Target: nodesAt(t, tc.first.Addr(), tc.second.Addr()), Modules: []module.Module{tc.module}})
+			asked := len(tc.first.Requests())
+
+			err := r.StopEnv(t.Context(), e, tc.force)
+
+			left, runningErr := e.Running()
+			if err != nil || runningErr != nil || len(left) != 0 {
+				t.Fatalf("StopEnv() = %v and %v still run, %v, want nil and none", err, left, runningErr)
+			}
+
+			if tc.force && len(tc.first.Requests()) != asked {
+				t.Errorf("StopEnv by force asked node-1 %v, want nothing", tc.first.Requests()[asked:])
+			}
+
+			got := lines(out)
+			stopped := slices.Index(got, "env lab: stopped")
+			skipped := slices.IndexFunc(got, func(line string) bool { return strings.HasPrefix(line, "env lab: no poweroff, ") })
+
+			if (skipped >= 0) != (tc.want != nil) || skipped > stopped {
+				t.Fatalf("StopEnv() printed %q, want a line on the skipped power-off before the stop: %t", got, tc.want != nil)
+			}
+
+			for _, part := range tc.want {
+				if !strings.Contains(got[skipped], part) {
+					t.Errorf("StopEnv() printed %q, want it to hold %q", got[skipped], part)
+				}
+			}
+		})
+	}
+}
+
+func TestAnInterruptedStopGivesNoReasonForASkippedPowerOff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var asked atomic.Int32
+
+	node := fake.NewNode(t)
+	node.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		if asked.Add(1) == 2 { // after the observation
+			cancel()
+		}
+
+		return http.StatusServiceUnavailable, "starting up"
+	})
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, node.Addr()), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}}}})
+
+	err := r.StopEnv(ctx, labOfTwo(t, "node-1"), false)
+	if !errors.Is(err, context.Canceled) || strings.Contains(out.String(), "no poweroff") {
+		t.Errorf("StopEnv(interrupted while it asks) = %v and printed %q, want context.Canceled and no reason", err, out)
+	}
+}
