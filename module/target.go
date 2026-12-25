@@ -2,13 +2,16 @@ package module
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -251,7 +254,7 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 	var transport http.RoundTripper = &http.Transport{
 		TLSClientConfig:     config,
 		Proxy:               proxy.FromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: DialTimeout}).DialContext,
+		DialContext:         counting(&net.Dialer{Timeout: DialTimeout}),
 		TLSHandshakeTimeout: DialTimeout,
 		DisableKeepAlives:   true, // as in the Incus client, so a client per observation leaves no connection open
 	}
@@ -261,6 +264,72 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 	}
 
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+}
+
+// Written is how many bytes conn, a connection of an HTTPClient, has taken, without the close_notify TLS writes as it closes. It is 0 for any other connection, which nothing counts.
+func Written(conn net.Conn) int64 {
+	for {
+		switch c := conn.(type) {
+		case *counted:
+			return c.taken.Load()
+		case *tls.Conn:
+			conn = c.NetConn()
+		default:
+			return 0
+		}
+	}
+}
+
+// counting dials by d and counts what each connection takes.
+func counting(d *net.Dialer) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := d.DialContext(ctx, network, address)
+
+		tcp, ok := conn.(*net.TCPConn)
+		if !ok {
+			return conn, err
+		}
+
+		return &counted{TCPConn: tcp}, nil
+	}
+}
+
+// counted is a TCP connection, with every interface one has, that counts the bytes it takes until it closes.
+type counted struct {
+	*net.TCPConn
+
+	taken   atomic.Int64
+	closing atomic.Bool
+}
+
+// Write counts what the connection took of p.
+func (c *counted) Write(p []byte) (int, error) {
+	n, err := c.TCPConn.Write(p)
+	c.count(int64(n))
+
+	return n, err
+}
+
+// ReadFrom counts what the connection took of r, which net/http copies an upload without TLS from.
+func (c *counted) ReadFrom(r io.Reader) (int64, error) {
+	n, err := c.TCPConn.ReadFrom(r)
+	c.count(n)
+
+	return n, err
+}
+
+// SetWriteDeadline ends the count. crypto/tls sets a write deadline for the close_notify it writes as it closes, and net/http sets none.
+func (c *counted) SetWriteDeadline(t time.Time) error {
+	c.closing.Store(true)
+
+	return c.TCPConn.SetWriteDeadline(t)
+}
+
+// count adds n bytes unless the connection is closing.
+func (c *counted) count(n int64) {
+	if !c.closing.Load() {
+		c.taken.Add(n)
+	}
 }
 
 // Fingerprint is the hex SHA-256 of the client certificate's DER.

@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -278,7 +277,7 @@ func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
 
 	// The connection takes no more writes once it is up, and net/http still traces the request as written.
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-		shut = i.Conn.(*tls.Conn).NetConn().(*net.TCPConn).CloseWrite()
+		shut = i.Conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
 	}})
 
 	err = c.Do(ctx, http.MethodPost, "/1.0/system/update/:check", nil, nil)
