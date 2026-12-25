@@ -68,7 +68,7 @@ Other stopped apps, and those started since the power-off, are named and left al
 	},
 })
 
-// planPowerOn waits for every member and the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept.
+// planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept.
 func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	p.Gate("the cluster is formed and its instances were read", formedAndRead)
 
@@ -87,6 +87,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	}
 
 	p.Wait(membersOnline(c))
+	p.Wait(plan.PeersWait())
 	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p), Deadline: infraDeadline})
 
 	for _, h := range plan.Hooks[PowerOner](p) {

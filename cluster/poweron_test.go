@@ -84,6 +84,7 @@ func TestPowerOnPlan(t *testing.T) {
 	requireHold(t, p.Gates(), c)
 	requireNames(t, "entries", entryNames(p), []string{
 		"every member is online and answers for its pools",
+		"every member reaches the others",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 		"clear the list of stopped apps",
@@ -123,7 +124,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = nil
 
 	p := powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running"})
 	requireHold(t, p.Posts(), c)
 
 	if !slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
@@ -133,7 +134,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{}}
 
 	p = powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running", "clear the list of stopped apps"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running", "clear the list of stopped apps"})
 
 	if slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
 		t.Fatalf("with an empty list the notes are %q, want none that names --all-stopped", p.Notes())
@@ -147,6 +148,7 @@ func TestPowerOnAllStopped(t *testing.T) {
 	p := powerOnPlan(c, cluster.PowerOnArgs{AllStopped: true})
 	requireNames(t, "entries", entryNames(p), []string{
 		"every member is online and answers for its pools",
+		"every member reaches the others",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 	})
@@ -588,7 +590,7 @@ func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
 
 		p := powerOnPlan(c, cluster.PowerOnArgs{})
 		requireNames(t, fmt.Sprintf("entries with node-2 %s", status), entryNames(p), []string{
-			"every member is online and answers for its pools", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
+			"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
 		})
 
 		if strings.Contains(strings.Join(p.Notes(), "\n"), "default/p") {
