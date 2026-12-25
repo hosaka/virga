@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -90,12 +91,28 @@ func TestWaitAgentDetectsSecureBoot(t *testing.T) {
 		t.Fatalf("waitAgent = %v, want ErrSecureBoot", err)
 	}
 
-	if !strings.Contains(err.Error(), "node-1") || !strings.Contains(err.Error(), "VIRGA_SECUREBOOT=true") {
-		t.Fatalf("the error doesn't name the node and the setting: %v", err)
+	if !strings.HasPrefix(err.Error(), "node-1: ") {
+		t.Fatalf("the error doesn't name the node: %v", err)
 	}
 
 	if time.Since(start) > agentDeadline/2 {
 		t.Fatalf("waitAgent took %s, the deadline is %s", time.Since(start), agentDeadline)
+	}
+}
+
+func TestSecureBootErrorSaysWhatToDo(t *testing.T) {
+	err := howToRecreate(fmt.Errorf("node-1: %w", ErrSecureBoot), "lab")
+
+	const want = "node-1: IncusOS needs Secure Boot, which this machine's UEFI firmware doesn't have. Delete the environment with virga env delete lab, then create it again with VIRGA_SECUREBOOT=true virga test, or with virga env create lab --secureboot"
+	if !errors.Is(err, ErrSecureBoot) || err.Error() != want {
+		t.Errorf("howToRecreate = %v, want %s", err, want)
+	}
+
+	for _, other := range []error{nil, errDeadline} {
+		err = howToRecreate(other, "lab")
+		if !errors.Is(err, other) || other != nil && err.Error() != other.Error() {
+			t.Errorf("howToRecreate(%v) = %v, want it as it is", other, err)
+		}
 	}
 }
 
