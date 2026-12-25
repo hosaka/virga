@@ -281,7 +281,7 @@ func Written(conn net.Conn) int64
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5: SPEC.md.** 6.2, the gate's row, and the wait as a step of its own between 3 and 4. A roll that stops there leaves its member `Evacuated`, and `virga operation resume` goes on. 15.2, the row on a member that Incus lists `Online`. **Commit** `incusos: Ask the other members before a reboot takes one down`, then `docs: ...`.
 
-### Task 9: A node that never answers holds up no observation
+### Task 9: A node that never answers adds nothing for its certificate
 
 **Files:**
 - Modify: `module/observe.go` (`presentedAt`)
@@ -291,7 +291,7 @@ func Written(conn net.Conn) int64
 - [ ] **Step 2:** `go test ./module -run TestObserveTakes`. Expected: FAIL after 5 s.
 - [ ] **Step 3: Implement.** Take the certificate in an `httptrace.ClientTrace`'s `TLSHandshakeDone` and cancel the request there, so the proxy and the dial stay `HTTPClient`'s.
 - [ ] **Step 4:** `go test ./module`. Expected: PASS, `TestObserveARealNodeThatIsNoMember` among them.
-- [ ] **Step 5: SPEC.md** 5.5 "Observing", the paragraph "Every read is bounded", with decision 11. **Commit** `module: Take a node's certificate at the handshake`, then `docs: ...`.
+- [ ] **Step 5: SPEC.md** 5.5 "Observing", the paragraph "Every read is bounded", with decision 11, and 7.2, the paragraph on the one request that is unverified. The modules' own reads of such a node still take up to `RequestTimeout` each, and 5.5 doesn't promise otherwise. **Commit** `module: Take a node's certificate at the handshake`, then `docs: ...`.
 
 ### Task 10: The example driver ends what it started
 
