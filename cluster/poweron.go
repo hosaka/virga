@@ -56,9 +56,9 @@ whose pools can't be read, when its journal shows it lost the cluster's leader, 
 other. Then it waits until every member passes a request to the others and for every
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
 stopped, one boot.autostart.priority at a time from the highest, and removes that list,
-but for the apps in Error, which the next poweron finds there. Other stopped apps, and
-those started since the power-off, are named and left alone. --all-stopped starts every
-stopped app.`,
+but for the apps it couldn't start, those in Error or still stopped as the power-off left
+them, which the next poweron finds there. Other stopped apps, and those started since the
+power-off, are named and left alone. --all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -452,15 +452,15 @@ func runs(srv incus.InstanceServer, name string) bool {
 	return err == nil && now.Status == api.Running.String()
 }
 
-// clearListStep removes the list kept of the apps a power-off stopped, but for the entries of those in Error, reached at c's members.
+// clearListStep removes the list kept of the apps a power-off stopped, but for the entries whose app is in Error or that still count, read at c's members.
 func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	members := memberAddresses(c)
 
 	return plan.Step{
 		Name: "clear the list of stopped apps",
-		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them, but keep the entry of each app that is in Error",
+		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
 		Do: func(ctx context.Context, a *plan.Action) error {
-			left, err := stillInError(ctx, a, members, kept.Stopped)
+			left, statuses, err := unstarted(ctx, a, members, kept.Stopped)
 
 			switch {
 			case err != nil:
@@ -474,8 +474,8 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 				return err
 			}
 
-			for _, e := range left {
-				a.Say(fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), api.Error))
+			for n, e := range left {
+				a.Say(fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), statuses[n]))
 			}
 
 			return nil
@@ -483,18 +483,18 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	}
 }
 
-// stillInError are the entries of list whose instance is in Error, each read at once through the first of members that answers. It fails when one can't be read, but for an instance that is gone.
-func stillInError(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, error) {
+// unstarted are the entries of list whose instance is in Error or that still count on it, with each one's status, all read at once through the first of members that answers. It fails when one can't be read, but for an instance that is gone.
+func unstarted(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, []string, error) {
 	if len(list) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	srv, _, err := reach(ctx, a.Target, members)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	inError := make([]bool, len(list))
+	read := make([]*Instance, len(list))
 	errs := make([]error, len(list))
 
 	var wg sync.WaitGroup
@@ -507,22 +507,28 @@ func stillInError(ctx context.Context, a *plan.Action, members []string, list []
 			case err != nil:
 				errs[n] = fmt.Errorf("%s: %w", e.ref(), answered(nil, err))
 			default:
-				inError[n] = instanceFrom(*now).inError()
+				i := instanceFrom(*now)
+				read[n] = &i
 			}
 		})
 	}
 
 	wg.Wait()
 
-	var left []StoppedApp
+	var (
+		left     []StoppedApp
+		statuses []string
+	)
 
 	for n, e := range list {
-		if inError[n] {
+		i := read[n]
+		if i != nil && (i.inError() || e.counts(i)) {
 			left = append(left, e)
+			statuses = append(statuses, i.Status)
 		}
 	}
 
-	return left, errors.Join(errs...)
+	return left, statuses, errors.Join(errs...)
 }
 
 // nothingLeftToStart holds when no entry of toStart still counts on c, and when toStart is empty.

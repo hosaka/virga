@@ -186,8 +186,9 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 	node.Handle("/1.0", server("node-1", true))
 	served(node, "a", "Running", t0.Add(time.Minute))
 	served(node, "x", "Error", time.Time{})
+	served(node, "z", "Stopped", t0)
 
-	c := listed(node, "a", "x", "y")
+	c := listed(node, "a", "x", "y", "z")
 	x := withPriority(entry("x", t0), "3")
 	cluster.From(c).Kept.Stopped[1] = x
 
@@ -195,11 +196,11 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 	act, got := action(envTarget(t, []*fake.Node{node}))
 
 	err := step.Do(t.Context(), act)
-	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{x}}) {
-		t.Fatalf("Do = %v and kept %#v for cluster, want nil and x's entry alone", err, got.kept)
+	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{x, entry("z", t0)}}) {
+		t.Fatalf("Do = %v and kept %#v for cluster, want nil and the entries of x and z", err, got.kept)
 	}
 
-	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error"})
+	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error", "kept for the next poweron: default/z, it is Stopped"})
 
 	// A read that fails for another reason than a gone app leaves the whole list.
 	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })

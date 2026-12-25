@@ -426,6 +426,8 @@ func stopStep(p *plan.Plan, c *model.Cluster, priority int, group []Instance) pl
 	deadline := time.Duration(longest)*time.Second + time.Minute
 	members := onlineMembers(c)
 
+	var broken sync.Map // the ref of each app this run's Do left in Error
+
 	return plan.Step{
 		Name: fmt.Sprintf("stop the apps of priority %d", priority),
 		Say:  fmt.Sprintf("stop %s at once with PUT /1.0/instances/<name>/state, each cleanly within its boot.host_shutdown_timeout, then by force", strings.Join(names, ", ")),
@@ -444,14 +446,14 @@ func stopStep(p *plan.Plan, c *model.Cluster, priority int, group []Instance) pl
 
 			var wg sync.WaitGroup
 			for n, i := range pending {
-				wg.Go(func() { errs[n] = stopApp(ctx, a, srv.UseProject(i.Project), i, deadline) })
+				wg.Go(func() { errs[n] = stopApp(ctx, a, srv.UseProject(i.Project), i, deadline, &broken) })
 			}
 
 			wg.Wait()
 
 			return errors.Join(errs...)
 		},
-		Done:     appsStopped(p, group),
+		Done:     appsStopped(p, group, &broken),
 		Deadline: deadline,
 	}
 }
@@ -461,8 +463,8 @@ func toStop(p *plan.Plan, group []Instance) []Instance {
 	return slices.DeleteFunc(slices.Clone(group), func(i Instance) bool { return p.Began(powerOffName(i.Member)) })
 }
 
-// appsStopped holds when every instance of group that toStop has is Stopped in c, or gone from it.
-func appsStopped(p *plan.Plan, group []Instance) model.Check {
+// appsStopped holds when every instance of group that toStop has is Stopped in c, gone from it, or in Error and in broken.
+func appsStopped(p *plan.Plan, group []Instance, broken *sync.Map) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
 		if s.Unread != "" {
@@ -472,8 +474,10 @@ func appsStopped(p *plan.Plan, group []Instance) model.Check {
 		var errs []error
 
 		for _, i := range toStop(p, group) {
+			_, left := broken.Load(i.ref())
+
 			now := instanceOf(s.Instances, i.Project, i.Name)
-			if now != nil && !now.stopped() {
+			if now != nil && !now.stopped() && (!left || !now.inError()) {
 				errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 			}
 		}
@@ -482,8 +486,8 @@ func appsStopped(p *plan.Plan, group []Instance) model.Check {
 	}
 }
 
-// stopApp stops i unless it is stopped or gone: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline.
-func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration) error {
+// stopApp stops i unless it is stopped or gone: cleanly within its shutdown timeout, then by force when that fails. Each waits for its operation within deadline. One that is in Error after both failed is left as it is and added to broken.
+func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration, broken *sync.Map) error {
 	now, _, err := srv.GetInstance(i.Name)
 
 	switch {
@@ -515,17 +519,24 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 	put.Force = true
 
 	err = changeState(ctx, srv, i.Name, put, deadline)
+	if err == nil {
+		return nil
+	}
+
+	// A GET of one instance is answered by its own member, so Error there is the app's state and not a member out of reach.
+	now, _, readErr := srv.GetInstance(i.Name)
 
 	switch {
-	case err == nil:
-		return nil
-	case gone(srv, i.Name):
+	case api.StatusErrorCheck(readErr, http.StatusNotFound):
 		passedOver(a, i)
-
-		return nil
+	case ctx.Err() == nil && readErr == nil && now.Status == api.Error.String():
+		broken.Store(i.ref(), true)
+		a.Say(i.ref() + " is in Error and can't be stopped, left as it is")
 	default:
 		return fmt.Errorf("%s: %w", i.ref(), err)
 	}
+
+	return nil
 }
 
 // passedOver says that a stop step passes over i, which Incus no longer has.

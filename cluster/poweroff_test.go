@@ -3,6 +3,7 @@ package cluster_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -378,6 +379,105 @@ func TestNoteReadsAnAppInErrorAgain(t *testing.T) {
 
 		if !reflect.DeepEqual(list, tc.want) || len(said) != 1 || strings.Contains(said[0], "default/x") {
 			t.Fatalf("with x %q now the step kept %+v and said %q, want %+v and x not named", tc.status, list, said, tc.want)
+		}
+	}
+}
+
+// withBrokenApp gives h's cluster the app x beside a on node-1, which Incus refuses to stop cleanly. forced answers a forced stop of x, and x answers a GET of x.
+func withBrokenApp(h *named, forced, x func() (int, any)) {
+	for _, node := range h.nodes {
+		a := func() api.Instance {
+			status := api.Running
+			if len(node.Bodies("/1.0/instances/a/state")) > 0 {
+				status = api.Stopped
+			}
+
+			return api.Instance{Name: "a", Project: "default", Type: "container", Location: "node-1", Status: status.String()}
+		}
+
+		node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) {
+			_, now := x()
+
+			i, ok := now.(api.Instance)
+			if !ok {
+				i = api.Instance{Name: "x", Project: "default", Status: api.Error.String()}
+			}
+
+			i.Type, i.Location = "container", "node-1"
+
+			return http.StatusOK, []api.Instance{a(), i}
+		})
+		node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusOK, a() })
+		node.HandleFunc("/1.0/instances/x", func(*http.Request) (int, any) { return x() })
+		node.HandleFunc("/1.0/instances/x/state", func(r *http.Request) (int, any) {
+			var put api.InstanceStatePut
+			if json.NewDecoder(r.Body).Decode(&put) == nil && put.Force {
+				return forced()
+			}
+
+			return http.StatusBadRequest, "The instance is already stopped"
+		})
+	}
+}
+
+func TestAPowerOffPassesOverAnAppThatIsBroken(t *testing.T) {
+	refused := func() (int, any) { return http.StatusBadRequest, "The instance is already stopped" }
+	forcedStop := func() (int, any) {
+		return http.StatusAccepted, api.Operation{ID: "state", Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	}
+
+	is := func(status api.StatusCode) (int, any) {
+		return http.StatusOK, api.Instance{Name: "x", Project: "default", Status: status.String()}
+	}
+
+	const passed = "default/x is in Error and can't be stopped, left as it is"
+
+	cases := []struct {
+		name   string
+		forced func() (int, any)
+		after  func() (int, any) // x's GET once its forced stop was tried
+		passed bool
+		fails  bool
+	}{
+		{"always in Error", refused, func() (int, any) { return is(api.Error) }, true, false},
+		{"stopped by force", forcedStop, func() (int, any) { return is(api.Stopped) }, false, false},
+		{"running after the stops failed", refused, func() (int, any) { return is(api.Running) }, false, true},
+		{"unread after the stops failed", refused, func() (int, any) { return http.StatusInternalServerError, "boom" }, false, true},
+	}
+
+	for _, tc := range cases {
+		h := newNamed(t, 3)
+		for i, node := range h.nodes {
+			h.poweredOff[fmt.Sprintf("node-%d", i+1)] = stops(node)
+		}
+
+		var tried atomic.Bool
+
+		withBrokenApp(h,
+			func() (int, any) {
+				tried.Store(true)
+
+				return tc.forced()
+			},
+			func() (int, any) {
+				if tried.Load() {
+					return tc.after()
+				}
+
+				return is(api.Error)
+			})
+
+		out, id, err := h.powerOff(t, "")
+
+		switch {
+		case tc.fails:
+			requireFails(t, err, "default/x", "The instance is already stopped")
+		case err != nil || !strings.Contains(out, "operation "+id+": done"):
+			t.Fatalf("x %s: Operate() = %v, want done:\n%s", tc.name, err, out)
+		}
+
+		if strings.Contains(out, passed) != tc.passed || !tried.Load() || len(h.nodes[0].Bodies("/1.0/instances/a/state")) == 0 {
+			t.Fatalf("x %s: want the line %q: %t, a forced stop of x and a stop of a:\n%s", tc.name, passed, tc.passed, out)
 		}
 	}
 }
