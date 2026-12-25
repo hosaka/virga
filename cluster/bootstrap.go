@@ -66,7 +66,7 @@ of yet, and the last step adds that remote.`,
 	},
 })
 
-// planBootstrap forms the cluster on the founder with its pools, joins every other node to it, then adds a real cluster's remote.
+// planBootstrap forms the cluster on the founder with its pools, joins every other node to it, waits until they all reach each other, then adds a real cluster's remote.
 func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	var named []string
 	if a.Founder != "" {
@@ -111,6 +111,10 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		if node != founder {
 			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address})
 		}
+	}
+
+	if len(s.nodes) > 1 {
+		p.Wait(plan.PeersWait())
 	}
 
 	if !incusos.From(c).Virtual {
