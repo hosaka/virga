@@ -19,6 +19,9 @@ inputs:
   firmware-command:
     description: A command that prints the firmware's version
     default: ""
+  envs:
+    description: How many environments the tests use at once, the runner's VIRGA_SYSTEM_ENVS
+    default: ""
 runs:
   using: composite
   steps:
@@ -52,10 +55,16 @@ runs:
         VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
         VIRGA_SECUREBOOT: ${{ inputs.secureboot }}
         VIRGA_POOL: ${{ inputs.pool }}
+        VIRGA_SYSTEM_ENVS: ${{ inputs.envs }}
+      run: just system
+
+    - name: Keep the run's events
+      if: always() && steps.taken.outputs.skip != 'true'
+      shell: bash
       run: |
-        set -o pipefail
         mkdir -p artifact
-        just system 2>&1 | tee artifact/system.log
+        events="${TMPDIR:-/tmp}/virga-system/events"
+        if [ -d "$events" ]; then cp -R "$events" artifact/events; fi
 
     - name: Prune the store and record the pass
       if: success() && steps.taken.outputs.skip != 'true'
@@ -74,17 +83,18 @@ runs:
         state="${TMPDIR:-/tmp}/virga-system/state"
         if [ -d "$state" ]; then cp -R "$state" artifact/state; fi
 
-    - name: Summarize the failure
-      if: failure() && steps.taken.outputs.release != ''
+    - name: Summarize the run
+      if: always() && steps.taken.outputs.release != '' && steps.taken.outputs.skip != 'true'
       shell: bash
       env:
         VIRGA_CHANNEL: ${{ steps.taken.outputs.channel }}
         VIRGA_RELEASE: ${{ steps.taken.outputs.release }}
         VIRGA_FIRMWARE_COMMAND: ${{ inputs.firmware-command }}
-      run: go run ./test/ci summary | tee artifact/summary.md
+        VIRGA_SYSTEM_ENVS: ${{ inputs.envs }}
+      run: go run ./test/ci summary artifact/events/*.json | tee artifact/summary.md
 
-    - name: Keep the failure's output
-      if: failure()
+    - name: Keep the run's output
+      if: always() && steps.taken.outputs.skip != 'true'
       uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
       with:
         name: system-tests

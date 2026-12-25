@@ -32,3 +32,4 @@ jobs:
           secureboot: ${{ vars.VIRGA_SECUREBOOT }}
           pool: ${{ vars.VIRGA_POOL }}
           firmware-command: ${{ vars.VIRGA_FIRMWARE_COMMAND }}
+          envs: ${{ vars.VIRGA_SYSTEM_ENVS }}
