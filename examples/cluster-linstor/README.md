@@ -21,7 +21,7 @@ The files of the root are of three kinds:
 
 `virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
 
-`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One makes the app's volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
+`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One moves the app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
 
 A run asks these hosts outside:
 
@@ -39,7 +39,8 @@ The last lines a failed install prints on stderr go into the operation's record 
 `virga cluster poweroff` and `poweron`, which `virga env stop` and `virga env start` run, look after LINSTOR:
 
 - **A power-off refuses** while LINSTOR isn't in sync, before it stops anything. It leaves the controller running until its member goes off.
-- **It reads the size of each volume** through a container that runs on a member with a replica of it. When it says that none runs there, start any container on one of the members it names.
+- **It reads the size of each volume with an exact size** in LINSTOR, as Incus makes them, through a container that runs on a member with a replica of it. When it says that none runs there, start any container on one of the members it names.
+- **A volume that grew past its exact size loses that size for good,** before the first app stops, since the volume would shrink back otherwise. LINSTOR takes one only before a volume has a replica. Incus removes it itself when it resizes a volume.
 - **A power-on starts the apps** once every satellite is online and LINSTOR is in sync.
 
 Two things are right for a test and wrong for a real cluster:
