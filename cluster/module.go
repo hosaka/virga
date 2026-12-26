@@ -135,7 +135,7 @@ func (Module) PowerOff() op.Intent {
 	return PowerOff.With(PowerOffArgs{})
 }
 
-// PowerOn is the intent of a poweron, which virga env start runs.
+// PowerOn is the intent of a power-on, which virga env start runs.
 func (Module) PowerOn() op.Intent {
 	return PowerOn.With(PowerOnArgs{})
 }

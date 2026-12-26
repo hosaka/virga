@@ -58,7 +58,7 @@ other. Then it waits until every member passes a request to the others and for e
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
 stopped, one boot.autostart.priority at a time from the highest, and removes that list,
 but for the apps it couldn't start, those in Error or still stopped as the power-off left
-them, which the next poweron finds there. Other stopped apps, and those started since the
+them, which the next power-on finds there. Other stopped apps, and those started since the
 power-off, are named and left alone. --all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
@@ -98,7 +98,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	groups := byAutostartPriority(c, all, toStart)
 	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
-		p.Step(startStep(c, priority, groups[priority]))
+		p.Step(startStep(p, c, priority, groups[priority]))
 	}
 
 	if kept != nil {
@@ -325,7 +325,7 @@ func byAutostartPriority(c *model.Cluster, all []Instance, list []StoppedApp) ma
 }
 
 // startStep starts the apps of group that still count when it begins, all at once, reached at c's members.
-func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
+func startStep(p *plan.Plan, c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 	names := make([]string, len(group))
 	for n, e := range group {
 		names[n] = e.ref()
@@ -336,6 +336,7 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("start the apps of priority %d", priority),
 		Say:  fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Done: nothingLeftToStart(p, group),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
@@ -456,7 +457,7 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 
 	return plan.Step{
 		Name: "clear the list of stopped apps",
-		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
+		Say:  "remove the list of the apps the power-off stopped, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
 		Do: func(ctx context.Context, a *plan.Action) error {
 			left, statuses, err := unstarted(ctx, a, members, kept.Stopped)
 
@@ -481,11 +482,11 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	}
 }
 
-// keptLine says that e stays listed with its app in status, and for a stopped one how to start it, as a resume passes over the start steps.
+// keptLine says that e stays listed with its app in status, and for a stopped one how to start it.
 func keptLine(e StoppedApp, status string) string {
-	line := fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), status)
+	line := fmt.Sprintf("kept for the next power-on: %s, it is %s", e.ref(), status)
 	if status == api.Stopped.String() {
-		line += ". Abandon this operation and run poweron again to start it"
+		line += ". Resume this operation to start it"
 	}
 
 	return line

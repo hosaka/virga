@@ -205,7 +205,7 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 		t.Fatalf("Do = %v and kept %#v for cluster, want nil and the entries of x and z", err, got.kept)
 	}
 
-	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error", "kept for the next poweron: default/z, it is Stopped. Abandon this operation and run poweron again to start it"})
+	requireNames(t, "lines the step said", got.said, []string{"kept for the next power-on: default/x, it is Error", "kept for the next power-on: default/z, it is Stopped. Resume this operation to start it"})
 
 	// A read that fails for another reason than a gone app leaves the whole list.
 	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
@@ -610,9 +610,6 @@ func TestStartTheApps(t *testing.T) {
 		failingStarts(node, tc.failures)
 
 		step := stepOf(t, powerOnPlan(listed(node, "a", "b"), cluster.PowerOnArgs{}), "start the apps of priority 0")
-		if step.Done != nil {
-			t.Fatalf("the step %s has a Done", step.Name)
-		}
 
 		act, _ := action(envTarget(t, []*fake.Node{node}))
 		err := step.Do(t.Context(), act)
@@ -622,6 +619,11 @@ func TestStartTheApps(t *testing.T) {
 		switch {
 		case tc.fails:
 			requireFails(t, err, "storage not ready", "default/a")
+
+			if !plan.IsFinal(err) {
+				t.Fatalf("Do = %v, want a final error for a start Incus answered", err)
+			}
+
 		case err != nil:
 			t.Fatalf("with %d of a's starts failing Do = %v", tc.failures, err)
 		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+2*tc.failures:
