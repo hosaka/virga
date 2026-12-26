@@ -26,7 +26,7 @@ const (
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
 
-// Synced holds when every satellite is ONLINE or VERSION_MISMATCH, no replica is being deleted, and those of the online ones are in sync.
+// Synced holds when every satellite is ONLINE, or a member's VERSION_MISMATCH, no replica is being deleted, and those of the online ones are in sync.
 var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -38,9 +38,7 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	down := map[string]int{} // by node, the links to it that its satellite's status explains
 
 	for _, node := range slices.Sorted(maps.Keys(s.Satellites)) {
-		if s.Satellites[node].Connection != versionMismatch {
-			errs = append(errs, satelliteOnline(s, node))
-		}
+		errs = append(errs, satelliteSynced(c, s, node))
 	}
 
 	for _, r := range s.Resources {
@@ -299,6 +297,21 @@ func satelliteOnline(s *State, node string) error {
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
+}
+
+// satelliteSynced holds when node's satellite is ONLINE, or a member's that only has to reboot into the controller's version. LINSTOR keeps a node that was removed from the cluster until it is told to lose it.
+func satelliteSynced(c *model.Cluster, s *State, node string) error {
+	_, member := c.Members[node]
+	connection := s.Satellites[node].Connection
+
+	switch {
+	case !member && connection != online:
+		return model.WontRecover(fmt.Errorf("%s is %s and no member of the cluster. Remove it from LINSTOR with linstor node lost %s", node, connection, node))
+	case connection == versionMismatch:
+		return nil
+	}
+
+	return satelliteOnline(s, node)
 }
 
 // downWithPeer holds for a link that is down as LINSTOR says of the peer's satellite, which one DRBD gave up isn't.

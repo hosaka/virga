@@ -257,6 +257,41 @@ func TestSyncedOfAMemberThatIsDown(t *testing.T) {
 	requireError(t, linstor.Synced(c), offline+", 1 connection to node-2 is down")
 }
 
+// A lost node stays in LINSTOR after its removal from the cluster, and no wait brings it back.
+func TestSyncedOfANodeThatIsNoMember(t *testing.T) {
+	lost := func(connection string) *model.Cluster {
+		c := memberDown(t)
+		setConnection(linstor.From(c), "node-2", connection)
+		delete(c.Members, "node-2")
+
+		return c
+	}
+
+	err := linstor.Synced(lost("OFFLINE"))
+	requireError(t, err, "node-2 is OFFLINE and no member of the cluster. Remove it from LINSTOR with linstor node lost node-2, 4 connections to node-2 are down")
+	requireWontRecover(t, err, true)
+
+	for _, connection := range []string{"VERSION_MISMATCH", "UNKNOWN"} {
+		err = linstor.Synced(lost(connection))
+		requireContains(t, err, "node-2 is "+connection+" and no member of the cluster. Remove it from LINSTOR with linstor node lost node-2")
+		requireWontRecover(t, err, true)
+	}
+
+	// A node may be a satellite and no member, as one that joins is.
+	c := inSync(t)
+	delete(c.Members, "node-2")
+
+	err = linstor.Synced(c)
+	if err != nil {
+		t.Fatalf("Synced with an online satellite that is no member: %v", err)
+	}
+
+	// A join waits for the satellite before the node is a member.
+	err = linstor.SatelliteOnline("node-2")(lost("OFFLINE"))
+	requireError(t, err, offline)
+	requireWontRecover(t, err, false)
+}
+
 // LINSTOR says nothing of the satellite of a peer it doesn't list, so the link to it isn't summed up.
 func TestSyncedOfAPeerThatIsNotListed(t *testing.T) {
 	requireError(t, linstor.Synced(changed(t, func(s *linstor.State) {
@@ -479,6 +514,9 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 	unread := changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} })
 	older := changed(t, func(s *linstor.State) { s.Controller.Version = "1.34.0" })
 	down := withVolume(t, linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-1": "/sys/block/drbd1001/size is 0 because the device isn't up", "node-2": noContainer}})
+	lost := memberDown(t)
+	delete(lost.Members, "node-2")
+
 	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": 10485760}})
 	connect(alone, "node-1", "node-2", "StandAlone")
 	connect(alone, "node-1", "node-3", "Connecting")
@@ -492,6 +530,7 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 		{linstor.Synced, deletion, 1},
 		{linstor.Synced, memberDown(t), 2},
 		{linstor.Synced, memberDownAndGivenUp(t), 3},
+		{linstor.Synced, lost, 2},
 		{linstor.Idle, stateless(t, "node-2", "VERSION_MISMATCH"), 1},
 		{linstor.UseKnown, stateless(t, "node-2", "VERSION_MISMATCH"), 1},
 		{linstor.UseKnown, stateless(t, "node-2", "OFFLINE"), 1},

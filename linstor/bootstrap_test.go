@@ -631,7 +631,7 @@ func TestRegisterRefusesANodeAtAnotherAddress(t *testing.T) {
 		a.Target.Earlier = live
 
 		requireContains(t, step.Done(live), want)
-		requireNotDone(t, step, a, true, want, "linstor node lost node-1")
+		requireNotDone(t, step, a, true, want, "remove it from LINSTOR with linstor node lost node-1 and resume the operation")
 	}
 
 	requireNames(t, "changes", ctl.asked(), nil)
