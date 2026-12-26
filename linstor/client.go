@@ -70,12 +70,9 @@ func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster
 		return nil, plan.Final(err)
 	}
 
-	over, err := t.HTTPClientOver(config)
-	if err != nil {
-		return nil, err
-	}
-
 	var clients []*controllerClient
+
+	over := t.HTTPClientOver(config)
 
 	for _, u := range urls {
 		client, err := clientAt(u, over)

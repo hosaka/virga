@@ -77,12 +77,7 @@ func TestHTTPClientOverAConfiguration(t *testing.T) {
 		return next
 	}}
 
-	client, err := target.HTTPClientOver(&tls.Config{})
-	if err != nil {
-		t.Fatalf("HTTPClientOver: %v", err)
-	}
-
-	_, err = client.Get(node.URL() + "/1.0")
+	_, err := target.HTTPClientOver(&tls.Config{}).Get(node.URL() + "/1.0")
 	if err == nil || !strings.Contains(err.Error(), "failed to verify certificate") || wrapped != 1 {
 		t.Fatalf("Get() of an environment's node over a configuration that verifies = %v through %d of the run's transports, want it refused and 1", err, wrapped)
 	}
