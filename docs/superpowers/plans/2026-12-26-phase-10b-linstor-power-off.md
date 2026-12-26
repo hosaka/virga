@@ -86,12 +86,12 @@ A stopped fake frees its port, and the next fake of any package can be given it.
 **Interfaces:**
 - Produces: `func Listen(t testing.TB) net.Listener`, on `127.0.0.1` at a port that refuses once the listener is closed and is given to no other until the test ends. `func Refused(t testing.TB) string`, the `127.0.0.1:<port>` of one that is closed already. `(*Node).Stop()` keeps its signature, and the node's address refuses until the test ends.
 
-- [ ] **Step 1: Write the failing test** `TestAStoppedNodeKeepsItsPort`: after `n.Stop()`, a dial of `n.Addr()` fails with `connection refused` and `net.Listen("tcp", n.Addr())` fails with `address already in use`. `TestRefused` wants the same of `fake.Refused(t)`.
-- [ ] **Step 2:** `go test ./internal/fake` fails: the listen succeeds.
-- [ ] **Step 3: Implement.** A holder socket with `SO_REUSEPORT` is bound to `127.0.0.1:0` and never listens. `Listen` opens the listener on the same port with `net.ListenConfig.Control` setting `SO_REUSEPORT` too, and `newNode` gives it to its unstarted `httptest.Server` in place of that one's own. `t.Cleanup` closes the holder last. Tried on Linux: 200 of 200 dials reach the listener, and 60,000 other listeners were never given the port. `golang.org/x/sys/unix` is a dependency already.
-- [ ] **Step 4:** The two tests of `linstor` start a server only to close it, and take `fake.Refused(t)`. The index server in `incusos/update_test.go` answers before it is closed, and gets a listener of `fake.Listen(t)`.
-- [ ] **Step 5:** `go test ./internal/fake ./module ./incusos ./cluster ./runtime ./linstor` passes, and so does `go test ./linstor -run TestObserveAControllerThatDoesNotAnswer -count=300`.
-- [ ] **Step 6:** Commit `internal/fake: Keep a stopped node's port`, and `docs: Drop the test that shares a port from phase 10b`, which takes that item out of section 14.
+- [x] **Step 1: Write the failing test** `TestAStoppedNodeKeepsItsPort`: after `n.Stop()`, a dial of `n.Addr()` fails with `connection refused` and `net.Listen("tcp", n.Addr())` fails with `address already in use`. `TestRefused` wants the same of `fake.Refused(t)`.
+- [x] **Step 2:** `go test ./internal/fake` fails: the listen succeeds.
+- [x] **Step 3: Implement.** A holder socket with `SO_REUSEPORT` is bound to `127.0.0.1:0` and never listens. `Listen` opens the listener on the same port with `net.ListenConfig.Control` setting `SO_REUSEPORT` too, and `newNode` gives it to its unstarted `httptest.Server` in place of that one's own. `t.Cleanup` closes the holder last. Tried on Linux: 200 of 200 dials reach the listener, and 60,000 other listeners were never given the port. `golang.org/x/sys/unix` is a dependency already.
+- [x] **Step 4:** The two tests of `linstor` start a server only to close it, and take `fake.Refused(t)`. The index server in `incusos/update_test.go` answers before it is closed, and gets a listener of `fake.Listen(t)`.
+- [x] **Step 5:** `go test ./internal/fake ./module ./incusos ./cluster ./runtime ./linstor` passes, and so does `go test ./linstor -run TestObserveAControllerThatDoesNotAnswer -count=300`.
+- [x] **Step 6:** Commit `internal/fake: Keep a stopped node's port`, and `docs: Drop the test that shares a port from phase 10b`, which takes that item out of section 14.
 
 ### Task 2: No step passes over a list that wasn't read
 
