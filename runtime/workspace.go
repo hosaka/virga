@@ -312,5 +312,30 @@ func (r *Run) holdToKey(staged []seam.Entry, sums []string) error {
 		named += fmt.Sprintf(" and %d more", len(changed)-namedChanges)
 	}
 
-	return fmt.Errorf("%s since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild %s", named, r.building.Layer)
+	return r.sinceKey(named, "nothing was applied from the copy")
+}
+
+// holdCommand fails when the command that carries the operation o out isn't one the key of the layer being built is made of. Outside a layer's build it holds nothing.
+func (r *Run) holdCommand(o op.Definition) error {
+	if r.building == nil {
+		return nil
+	}
+
+	_, commands, err := layer.Data{Dir: r.commandDir, Bound: r.boundFiles()}.Command(r.modules, o)
+	if err != nil {
+		return err
+	}
+
+	for _, c := range commands {
+		if !slices.Contains(r.building.Inputs, c) {
+			return r.sinceKey(c.Name+" changed", "it wasn't run")
+		}
+	}
+
+	return nil
+}
+
+// sinceKey is the failure of a layer's build that met something else than its key has: what changed, what wasn't done because of it and the ways out.
+func (r *Run) sinceKey(changed, undone string) error {
+	return fmt.Errorf("%s since the layer's key was taken, so %s. Run virga test again, or virga env rebuild %s", changed, undone, r.building.Layer)
 }

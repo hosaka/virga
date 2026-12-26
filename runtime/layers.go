@@ -50,12 +50,19 @@ func (l Layers) data(ctx context.Context, version string, settings env.Settings,
 
 // withBound is l with the commands bound in the run, which its keys take.
 func (r *Run) withBound(l Layers) Layers {
-	l.bound = make(map[op.Definition]string, len(r.bound))
-	for d, c := range r.bound {
-		l.bound[d] = c.file(r.commandDir)
-	}
+	l.bound = r.boundFiles()
 
 	return l
+}
+
+// boundFiles is the file of each command bound in the run.
+func (r *Run) boundFiles() map[op.Definition]string {
+	files := make(map[op.Definition]string, len(r.bound))
+	for d, c := range r.bound {
+		files[d] = c.file(r.commandDir)
+	}
+
+	return files
 }
 
 // LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
@@ -778,7 +785,7 @@ func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *to
 	return nil
 }
 
-// build builds the layer of m on what e is now, at the release version, then takes its snapshot. Each staging on the way is held to m's key.
+// build builds the layer of m on what e is now, at the release version, then takes its snapshot. Each staging and each command on the way is held to m's key.
 func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest, version string) error {
 	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "building"})
 

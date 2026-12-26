@@ -351,6 +351,27 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	}
 }
 
+// powered has h answer for the state of the machine node, which runs until it is stopped when running is true.
+func powered(h *host, node string, running bool) {
+	var up atomic.Bool
+
+	up.Store(running)
+
+	h.HandleFunc("/1.0/instances/"+node+"/state", func(r *http.Request) (int, any) {
+		if r.Method == http.MethodPut {
+			up.Store(false)
+
+			return ended("stop")
+		}
+
+		if up.Load() {
+			return http.StatusOK, api.InstanceState{Status: api.Running.String(), StatusCode: api.Running}
+		}
+
+		return http.StatusOK, api.InstanceState{Status: api.Stopped.String(), StatusCode: api.Stopped}
+	})
+}
+
 // labOfTwo is the environment lab with the machines node-1 and node-2, of which running run until they are stopped.
 func labOfTwo(t *testing.T, running ...string) *env.Env {
 	t.Helper()
@@ -361,23 +382,7 @@ func labOfTwo(t *testing.T, running ...string) *env.Env {
 	h, connected := hostOf(t, top, "202612151427", nil)
 
 	for _, n := range top.Nodes {
-		var up atomic.Bool
-
-		up.Store(slices.Contains(running, n.Name))
-
-		h.HandleFunc("/1.0/instances/"+n.Name+"/state", func(r *http.Request) (int, any) {
-			if r.Method == http.MethodPut {
-				up.Store(false)
-
-				return ended("stop")
-			}
-
-			if up.Load() {
-				return http.StatusOK, api.InstanceState{Status: api.Running.String(), StatusCode: api.Running}
-			}
-
-			return http.StatusOK, api.InstanceState{Status: api.Stopped.String(), StatusCode: api.Stopped}
-		})
+		powered(h, n.Name, slices.Contains(running, n.Name))
 	}
 
 	e, err := env.Open(connected, "lab")

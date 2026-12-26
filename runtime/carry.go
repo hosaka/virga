@@ -169,7 +169,7 @@ func (c Command) file(dir string) string {
 	return name
 }
 
-// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. Once ctx ends it holds interrupts until the directory is gone, so a second one doesn't leave the client key behind.
+// carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. In a layer's build it runs the command only as the layer's key has it. Once ctx ends it holds interrupts until the directory is gone, so a second one doesn't leave the client key behind.
 func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (left *process.Group, err error) {
 	release := r.holdInterrupts(ctx)
 	defer release()
@@ -194,6 +194,13 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (le
 
 		err = errors.Join(err, removed)
 	}()
+
+	err = r.holdCommand(q.Intent.Definition())
+	if err != nil {
+		r.event(c.event("failed", err.Error()))
+
+		return nil, err
+	}
 
 	left, stderr, err := c.run(ctx, r, q, dir)
 
