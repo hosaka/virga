@@ -40,7 +40,7 @@ There is no `platform` layer yet, as `cluster-basic` has one. Its build would po
 
 Two things are right for a test and wrong for a real cluster:
 
-- **The controller's API is plain `http` with no authentication,** `storage.linstor.controller_connection` in `main.tf`, so anything on the members' network can change the storage. With `https` Virga can't read the controller of a real cluster whose certificate the Incus client has stored, since it doesn't use `storage.linstor.ca_cert`, and it then refuses every `virga cluster join`.
+- **The controller's API is plain `http` with no authentication,** `storage.linstor.controller_connection` in `main.tf`, so anything on the members' network can change the storage. A real cluster's belongs on `https`, where Virga verifies it by `storage.linstor.ca_cert` and presents `storage.linstor.client_cert`, as Incus does.
 - **`linstor-client` isn't pinned to a version** in `install.sh`, so an install takes the newest one. The line for LINBIT's repository there is `http`, and apt verifies what it fetches against the key the script fetches over `https`.
 
 To start a repository of your own from a copy of this directory, run these two commands in the copy's `virga/`, since the example's `virga/go.mod` points at the checkout it sits in and a copy takes Virga as any Go module:
