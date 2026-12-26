@@ -43,12 +43,12 @@ func SettingsOf(t *topology.Topology) (*Settings, error) {
 		return nil, err
 	}
 
+	s.PlaceCount = cmp.Or(s.PlaceCount, defaultPlaceCount)
+
 	err = s.check(t, local.Pools)
 	if err != nil {
 		return nil, fmt.Errorf("topology %s: the section of module %s: %w", t.Name, moduleName, err)
 	}
-
-	s.PlaceCount = cmp.Or(s.PlaceCount, defaultPlaceCount)
 
 	return &s, nil
 }
@@ -84,10 +84,14 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		}
 	}
 
+	withStorage := 0
+
 	for _, n := range t.Nodes {
 		if s.isDiskless(n.Name) {
 			continue
 		}
+
+		withStorage++
 
 		err := s.checkNode(n)
 		if err != nil {
@@ -95,7 +99,24 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		}
 	}
 
+	err := s.checkPlaceCount(withStorage)
+	if err != nil {
+		return err
+	}
+
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
+}
+
+// checkPlaceCount refuses more replicas than nodes with LINSTOR storage, on which no volume can be created.
+func (s Settings) checkPlaceCount(nodes int) error {
+	switch {
+	case s.PlaceCount <= nodes:
+		return nil
+	case nodes == 1:
+		return fmt.Errorf("place_count is %d, and 1 node has LINSTOR storage. Set place_count: 1 for volumes without a second replica", s.PlaceCount)
+	}
+
+	return fmt.Errorf("place_count is %d, and %d nodes have LINSTOR storage", s.PlaceCount, nodes)
 }
 
 // isDiskless reports whether node is listed as one without LINSTOR storage.
