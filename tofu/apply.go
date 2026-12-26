@@ -99,10 +99,21 @@ func Entries(p *plan.Plan, _ *model.Cluster, a ApplyArgs) {
 	name := strings.Join(append([]string{"tofu apply"}, targets...), " ")
 
 	p.Step(plan.Step{
-		Name: name,
+		Name: stepName(p, name),
 		Say:  "run " + name + " on a staged copy of the repository",
 		Do:   func(ctx context.Context, act *plan.Action) error { return plan.Final(apply(ctx, act, targets)) },
 	})
+}
+
+// stepName is name, or name with the first number after it that makes a name no entry of p has.
+func stepName(p *plan.Plan, name string) string {
+	free := name
+
+	for i := 2; slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Name() == free }); i++ {
+		free = fmt.Sprintf("%s (%d)", name, i)
+	}
+
+	return free
 }
 
 // gate adds a gate unless p has it, since a plan may hold more than one apply.

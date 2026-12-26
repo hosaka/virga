@@ -1063,3 +1063,29 @@ func TestEntriesAddsToAnotherPlan(t *testing.T) {
 		t.Fatalf("the plan with two applies: %v", err)
 	}
 }
+
+func TestEntriesNumbersASecondApply(t *testing.T) {
+	p := plan.New(nil)
+
+	want := []struct{ name, command string }{
+		{"tofu apply -target=a", "tofu apply -target=a"},
+		{"tofu apply -target=b", "tofu apply -target=b"},
+		{"tofu apply -target=a (2)", "tofu apply -target=a"},
+		{"tofu apply -target=a (3)", "tofu apply -target=a"},
+	}
+
+	for _, target := range []string{"a", "b", "a", "a"} {
+		tofu.Entries(p, &model.Cluster{}, tofu.ApplyArgs{Targets: []string{target}})
+	}
+
+	for i, e := range p.Entries() {
+		if e.Name() != want[i].name || e.Step.Say != "run "+want[i].command+" on a staged copy of the repository" {
+			t.Errorf("step %d is %q and says %q, want %q and the command %q", i, e.Name(), e.Step.Say, want[i].name, want[i].command)
+		}
+	}
+
+	err := p.Validate()
+	if err != nil {
+		t.Fatalf("the plan with four applies: %v", err)
+	}
+}
