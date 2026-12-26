@@ -653,11 +653,8 @@ func TestRegisterWithoutAnAnswer(t *testing.T) {
 	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", "")
 	requireNotDone(t, step, a, true, "storage.linstor.controller_connection is unset", "1.35.3", "resume")
 
-	gone := serveController(t, nil)
-	gone.Close()
-
 	// Its answer may be lost, so Done decides.
-	step, a = toDo(t, installed(t, remote), "register node-1 in LINSTOR", gone.URL)
+	step, a = toDo(t, installed(t, remote), "register node-1 in LINSTOR", "http://"+fake.Refused(t))
 	requireNotDone(t, step, a, false, "connection refused")
 }
 
