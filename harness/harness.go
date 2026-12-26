@@ -384,6 +384,24 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 	}
 }
 
+// PowerCycle powers the cluster off and on again, as virga env stop and virga env start do.
+func (c *Cluster) PowerCycle(t testing.TB) {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	err := c.run.StopEnv(t.Context(), c.env, false)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	err = c.run.StartEnv(t.Context(), c.env)
+	if err != nil {
+		c.fail(t, err)
+	}
+}
+
 // Env is the cluster's environment.
 func (c *Cluster) Env() *env.Env {
 	return c.env
