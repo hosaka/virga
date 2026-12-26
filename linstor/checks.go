@@ -509,18 +509,31 @@ func linksOf(r Replica, replicas []Replica) (lost []string, unknown bool) {
 			continue
 		}
 
-		near, given := r.Connections[peer.Node]
-		far, givenByPeer := peer.Connections[r.Node]
+		_, given := r.Connections[peer.Node]
+		_, givenByPeer := peer.Connections[r.Node]
 
 		switch {
-		case given && near != connected, givenByPeer && far != connected:
-			lost = append(lost, peer.Node)
 		case !given && !givenByPeer:
 			unknown = true
+		case !linked(r, peer):
+			lost = append(lost, peer.Node)
 		}
 	}
 
 	return lost, unknown
+}
+
+// linked reports whether an end of the link between a and b gives it as connected, and neither gives another state.
+func linked(a, b Replica) bool {
+	near, given := a.Connections[b.Node]
+	far, givenByPeer := b.Connections[a.Node]
+
+	return (given || givenByPeer) && (!given || near == connected) && (!givenByPeer || far == connected)
+}
+
+// isMajority reports whether n of all replicas of a resource are more than half of them, which DRBD needs to open one.
+func isMajority(n, all int) bool {
+	return 2*n > all
 }
 
 // sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else each whose links aren't known.

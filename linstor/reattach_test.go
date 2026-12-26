@@ -19,6 +19,18 @@ func behind(t *testing.T) *model.Cluster {
 	return changed(t, func(s *linstor.State) { s.Resources[0].Replicas[1].Disks = []string{"Outdated"} })
 }
 
+// fourth gives the app a fourth copy, up to date on node-4 and connected to each of the three.
+func fourth(s *linstor.State) {
+	app := &s.Resources[0]
+	copied := replica("node-4", "UpToDate", false)
+
+	for _, r := range app.Replicas {
+		r.Connections["node-4"], r.Replication["node-4"] = "Connected", "Established"
+	}
+
+	app.Replicas = append(app.Replicas, copied)
+}
+
 func TestReattachable(t *testing.T) {
 	picked := []linstor.Reattach{{Resource: "app", Node: "node-2"}}
 
@@ -42,9 +54,17 @@ func TestReattachable(t *testing.T) {
 			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"Inconsistent"}, "SyncTarget"
 		}, nil},
 		"on another version": {func(s *linstor.State, _ []linstor.Replica) { setConnection(s, "node-2", "VERSION_MISMATCH") }, nil},
-		"one peer alone": {func(s *linstor.State, _ []linstor.Replica) {
+		"of two copies without a tie breaker": {func(s *linstor.State, _ []linstor.Replica) {
 			s.Resources[0].Replicas = s.Resources[0].Replicas[:2]
 		}, nil},
+		"of four copies": {func(s *linstor.State, _ []linstor.Replica) { fourth(s) }, picked},
+		"of four copies with a link down": {func(s *linstor.State, replicas []linstor.Replica) {
+			fourth(s)
+			replicas[2].Connections["node-4"] = "Connecting"
+		}, nil},
+		"two behind of three": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[2].Diskless, replicas[2].Disks = false, []string{"Outdated"}
+		}, picked},
 		"peers without a link": {func(_ *linstor.State, replicas []linstor.Replica) {
 			replicas[0].Connections["node-3"] = "Connecting"
 		}, nil},
@@ -113,27 +133,41 @@ func TestReattach(t *testing.T) {
 	}
 }
 
+// LINSTOR takes a replica for inactive before its satellite acts, so a deactivation that fails can leave it down.
 func TestReattachThatFails(t *testing.T) {
-	const down = "Run linstor resource activate node-2 " + appResource + " where the controller runs"
+	const (
+		down     = appResource + " on node-2 may be down: "
+		activate = ". Run linstor resource activate node-2 " + appResource + " where the controller runs"
+		stays    = appResource + " on node-2 wasn't re-attached: "
+	)
 
-	for refused, want := range map[string]struct {
-		asked []string
-		parts []string
+	for name, tc := range map[string]struct {
+		refused       string // what the path of a refused request ends in
+		start, end    string // of the failure
+		withoutVolume bool   // LINSTOR has the volume no more
 	}{
-		"/activate":   {reattached(appResource), []string{"Not authorized", down}},
-		"/deactivate": {reattached(appResource)[:1], []string{"wasn't deactivated", "Not authorized"}},
+		"the activation":   {refused: "/activate", start: down, end: activate},
+		"the deactivation": {refused: "/deactivate", start: stays, end: "'Not authorized'"},
+		"both":             {refused: "activate", start: down, end: activate},
+		"a volume gone":    {refused: "/none", start: stays, end: "404 Not Found", withoutVolume: true},
 	} {
-		ctl := serveController(t, recorded(t, "app"))
-		ctl.refusal, ctl.refused = "Not authorized", refused
-		c, a := toReattach(t, ctl)
+		t.Run(name, func(t *testing.T) {
+			answers := recorded(t, "app")
+			ctl := serveController(t, answers)
+			ctl.refusal, ctl.refused = "Not authorized", tc.refused
+			c, a := toReattach(t, ctl)
 
-		fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
-		requireContains(t, err, want.parts...)
-		requireNames(t, "changes", ctl.asked(), want.asked)
+			if tc.withoutVolume {
+				answers["/v1/resource-definitions?with_volume_definitions=true"] = []byte("[]")
+			}
 
-		if fixed || !plan.IsFinal(err) || refused == "/deactivate" && strings.Contains(err.Error(), down) {
-			t.Fatalf("Do with %s refused = %t, %v, want a final failure that says to activate only what is down", refused, fixed, err)
-		}
+			fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), reattached(appResource))
+
+			if fixed || !plan.IsFinal(err) || !strings.HasPrefix(err.Error(), tc.start) || !strings.HasSuffix(err.Error(), tc.end) || strings.Contains(err.Error(), "\n") {
+				t.Fatalf("Do = %t, %v, want a final failure on one line from %q to %q", fixed, err, tc.start, tc.end)
+			}
+		})
 	}
 }
 

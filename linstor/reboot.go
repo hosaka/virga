@@ -355,7 +355,7 @@ func (s *State) usable(r Resource, replica Replica) error {
 	})
 
 	switch {
-	case 2*(len(peers)+1) <= all:
+	case !isMajority(len(peers)+1, all):
 		counted, _ := count(all-1, "peer")
 
 		return fmt.Errorf("%s on %s reaches %d of its %s", name, replica.Node, len(peers), counted)

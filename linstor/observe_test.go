@@ -92,7 +92,7 @@ func (c *controller) asked() []string {
 	return slices.Clone(c.changes)
 }
 
-// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them. It changes nothing for a replica it activates or deactivates.
+// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them.
 func serveController(t *testing.T, answers map[string][]byte) *controller {
 	t.Helper()
 
@@ -117,7 +117,7 @@ func serveController(t *testing.T, answers map[string][]byte) *controller {
 		switch {
 		case said != "" && strings.HasSuffix(r.URL.Path, c.refused):
 		case strings.HasSuffix(r.URL.Path, "activate"):
-			status, said = http.StatusOK, "changed"
+			status, said = activate(answers, r)
 		case r.Method == http.MethodPut:
 			status, said = modify(answers, r, body)
 		default:
@@ -169,6 +169,16 @@ func create(answers map[string][]byte, r *http.Request, body []byte) (status int
 	answers[list], _ = json.Marshal(append(listed, posted))
 
 	return http.StatusCreated, "created"
+}
+
+// activate takes a replica of a definition in answers up or down as a controller does, which changes none of the answers.
+func activate(answers map[string][]byte, r *http.Request) (status int, said string) {
+	name, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/resource-definitions/"), "/")
+	if !bytes.Contains(answers["/v1/resource-definitions?with_volume_definitions=true"], []byte(strconv.Quote(name))) {
+		return http.StatusNotFound, "no such definition"
+	}
+
+	return http.StatusOK, "changed"
 }
 
 // modify deletes the properties that r lists from its resource definition in answers as a controller does.

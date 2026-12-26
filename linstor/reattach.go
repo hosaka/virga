@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 
+	golinstor "github.com/LINBIT/golinstor/client"
+
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
 )
@@ -16,14 +18,14 @@ type reattach struct {
 	Node     string
 }
 
-// reattachRemedy re-attaches each replica that is behind and can be spared.
+// reattachRemedy re-attaches the replicas that are reattachable.
 var reattachRemedy = &plan.Remedy{
 	Name: "re-attach the replicas that are behind",
-	Say:  "deactivate and activate, in LINSTOR, each replica whose disk is behind, that nothing uses and that doesn't sync, while two of its peers are connected and one of them is up to date",
+	Say:  "deactivate and activate, in LINSTOR, a replica whose disk is behind, that nothing uses and that doesn't sync, one of each volume, where peers that are connected to each other and one of them up to date are a majority without it",
 	Do:   reattachBehind,
 }
 
-// reattachable are the replicas of s that are behind and not in use, that nothing under way brings up to date, and that their peers can spare.
+// reattachable are the replicas of s that are behind and not in use, that nothing under way brings up to date, and that their peers can spare. It is one of a resource at most, since the next can be spared only once that one is connected again.
 func reattachable(s *State) []reattach {
 	var found []reattach
 
@@ -34,6 +36,8 @@ func reattachable(s *State) []reattach {
 
 			if reports && unused && isBehind(replica) && settled(replica) && spared(replica, r.Replicas) {
 				found = append(found, reattach{Resource: r.Name, Node: replica.Node})
+
+				break
 			}
 		}
 	}
@@ -62,16 +66,20 @@ func settled(r Replica) bool {
 	return true
 }
 
-// spared reports whether two peers of r among replicas are connected to each other, one of them up to date, so they keep a majority and the data while r is down.
+// spared reports whether r's peers among replicas have the data and a majority without it: some that are all connected to each other, one of them up to date.
 func spared(r Replica, replicas []Replica) bool {
 	peers := slices.DeleteFunc(slices.Clone(replicas), func(p Replica) bool { return p.Node == r.Node })
 
 	return slices.ContainsFunc(peers, func(source Replica) bool {
-		return isUpToDate(source) && slices.ContainsFunc(peers, func(other Replica) bool {
-			lost, unknown := linksOf(other, []Replica{source})
+		group := []Replica{source}
 
-			return other.Node != source.Node && len(lost) == 0 && !unknown
-		})
+		for _, peer := range peers {
+			if !slices.ContainsFunc(group, func(other Replica) bool { return !linked(peer, other) }) {
+				group = append(group, peer)
+			}
+		}
+
+		return isUpToDate(source) && isMajority(len(group), len(replicas))
 	})
 }
 
@@ -111,18 +119,18 @@ func reattachBehind(ctx context.Context, a *plan.Action, c *model.Cluster) (fixe
 	return fixed, nil
 }
 
-// reattach deactivates r and activates it again. An interrupt in between doesn't leave r down.
+// reattach deactivates r and activates it again, whatever comes in between. LINSTOR takes r for inactive before the satellite acts, so a deactivation that failed can leave it down too, and activating a replica that is active changes nothing.
 func (c *controllerClient) reattach(ctx context.Context, r reattach) error {
 	down := answered(c.Resources.Deactivate(ctx, r.Resource, r.Node))
-	if plan.IsFinal(down) {
-		return fmt.Errorf("%s on %s wasn't deactivated: %w", r.Resource, r.Node, down)
+	up := c.Resources.Activate(context.WithoutCancel(ctx), r.Resource, r.Node)
+	gone := errors.Is(down, golinstor.NotFoundError) && errors.Is(up, golinstor.NotFoundError)
+
+	switch {
+	case up != nil && !gone:
+		return plan.Final(fmt.Errorf("%s on %s may be down: %w. Run linstor resource activate %s %s where the controller runs", r.Resource, r.Node, report([]error{down, up}), r.Node, r.Resource))
+	case down != nil:
+		return fmt.Errorf("%s on %s wasn't re-attached: %w", r.Resource, r.Node, down)
 	}
 
-	// Without an answer r may be down all the same.
-	err := c.Resources.Activate(context.WithoutCancel(ctx), r.Resource, r.Node)
-	if err != nil {
-		return plan.Final(fmt.Errorf("%s on %s stays down: %w. Run linstor resource activate %s %s where the controller runs", r.Resource, r.Node, errors.Join(down, err), r.Node, r.Resource))
-	}
-
-	return down
+	return nil
 }
