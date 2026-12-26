@@ -379,6 +379,34 @@ func TestPowerOnKnowsTheInfrastructure(t *testing.T) {
 	}
 }
 
+func TestTheWaitForTheInfrastructureSaysHowToGoOn(t *testing.T) {
+	const start = "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
+
+	infra := []cluster.Instance{{Project: "default", Name: "ctl"}, {Project: "default", Name: "db"}}
+	w := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}, hooked.Module{Label: "i", Infra: infra}), "every infrastructure instance is running")
+
+	unread := poweredOff()
+	cluster.From(unread).Unread = "boom"
+
+	for _, tc := range []struct {
+		c            *model.Cluster
+		report, want string
+	}{
+		{withInstances(poweredOff(), stoppedApp("ctl", ""), stoppedApp("db", "")), "default/ctl is Stopped, default/db is Stopped", start},
+		{withInstances(poweredOff(), stoppedApp("ctl", "")), "default/ctl is Stopped, default/db isn't in the cluster", start},
+		// Neither is there to start.
+		{poweredOff(), "default/ctl isn't in the cluster, default/db isn't in the cluster", ""},
+		{unread, "the cluster's instances weren't read: boom", ""},
+	} {
+		report := w.Check(tc.c)
+		requireError(t, report, tc.report)
+
+		if w.OnFailure(report) != tc.want {
+			t.Errorf("after %v the wait says %q, want %q", report, w.OnFailure(report), tc.want)
+		}
+	}
+}
+
 // journal makes node's IncusOS API answer the journal with messages, and its routes to other nodes answer as unreachable.
 func journal(node *fake.Node, messages ...string) {
 	entries := make([]map[string]string, len(messages))

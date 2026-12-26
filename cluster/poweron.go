@@ -96,7 +96,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	p.Wait(membersOnline(c))
 	p.Wait(plan.PeersWait())
-	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, infra), Deadline: infraDeadline})
+	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, infra), Deadline: infraDeadline, OnFailure: startInfrastructure})
 
 	for _, h := range plan.Hooks[PowerOner](p) {
 		h.InfrastructureRunning(p, c, a)
@@ -286,6 +286,24 @@ func restartRemedy(c *model.Cluster) *plan.Remedy {
 	}
 }
 
+// notRunning is the report on infrastructure of which an instance the cluster has doesn't run.
+type notRunning struct{ error }
+
+// Unwrap gives the report.
+func (n notRunning) Unwrap() error {
+	return n.error
+}
+
+// startInfrastructure is how to go on after report, "" when it names no instance that can be started.
+func startInfrastructure(report error) string {
+	_, startable := errors.AsType[notRunning](report)
+	if !startable {
+		return ""
+	}
+
+	return "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
+}
+
 // infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure is Running and so is each of kept that the cluster still has.
 func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 	return func(c *model.Cluster) error {
@@ -294,7 +312,10 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 			return err
 		}
 
-		var errs []error
+		var (
+			errs []error
+			down bool // one is there and doesn't run
+		)
 
 		for _, h := range plan.Hooks[Infrastructure](p) {
 			for _, i := range h.Infrastructure(c) {
@@ -304,6 +325,7 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 				case now == nil:
 					errs = append(errs, fmt.Errorf("%s isn't in the cluster", i.ref()))
 				case now.Status != api.Running.String():
+					down = true
 					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 				}
 			}
@@ -314,8 +336,13 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 		for _, k := range kept {
 			now := instanceOf(From(c).Instances, k.Project, k.Name)
 			if now != nil && !named[now.ref()] && now.Status != api.Running.String() {
+				down = true
 				errs = append(errs, fmt.Errorf("%s is %s", now.ref(), now.Status))
 			}
+		}
+
+		if down {
+			return notRunning{join(errs)}
 		}
 
 		return join(errs)

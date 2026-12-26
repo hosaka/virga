@@ -15,6 +15,7 @@ import (
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
@@ -90,6 +91,13 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
 	if c.Server != nil {
 		p.Note(stopsNote(p, c, began))
+
+		for _, i := range infrastructure(p, c) {
+			if util.IsFalse(i.Autostart) {
+				p.Note(fmt.Sprintf("%s has boot.autostart=%s, so it won't start with its member. The power-on waits until someone starts it with incus start", i.ref(), i.Autostart))
+			}
+		}
+
 		p.Step(noteStep(p, c))
 	}
 

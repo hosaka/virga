@@ -123,6 +123,25 @@ func TestPowerOffPlan(t *testing.T) {
 	}
 }
 
+func TestAPowerOffNotesTheInfrastructureThatStaysDown(t *testing.T) {
+	ctl, db := app("ctl", "Running", ""), app("db", "Running", "")
+	ctl.Autostart, db.Autostart = "false", "true"
+
+	b := app("b", "Running", "")
+	b.Autostart = "false"
+
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), ctl, db, b)
+	infra := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "ctl"}, {Project: "default", Name: "db"}}}
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, infra})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, c)
+
+	requireNames(t, "notes", p.Notes(), []string{
+		"the apps it stops: default/b. The infrastructure it leaves running: default/ctl, default/db",
+		"default/ctl has boot.autostart=false, so it won't start with its member. The power-on waits until someone starts it with incus start",
+	})
+}
+
 func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
 	members := []string{"power off node-1", "power off node-3", "power off node-2"}
 	entries := slices.Concat([]string{"note the running apps"}, members, []string{"nothing answers at any member's address"})
