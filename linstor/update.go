@@ -1,0 +1,283 @@
+package linstor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
+)
+
+const (
+	// stageDeadline is how long a member's check of the one application may take, its download included.
+	stageDeadline = 30 * time.Minute
+
+	// pinDeadline is how long pinning it again may take, which an interrupt doesn't cut short.
+	pinDeadline = time.Minute
+)
+
+// ControllerUpgrader is a module that installs a new version of the LINSTOR controller, since where it runs is the repository's to decide.
+type ControllerUpgrader interface {
+	// UpgradeController adds what brings the controller to the satellite version every member has staged. That is known only once they staged it, so a step takes Version of the run's newest model, and ControllerUpgraded as its Done.
+	UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs)
+}
+
+var (
+	_ incusos.Updater = Module{}
+	_ incusos.Orderer = Module{}
+)
+
+// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage.
+func (Module) MemberOrder(c *model.Cluster) []plan.Before {
+	s := From(c)
+	if s.Unread != "" {
+		return nil
+	}
+
+	stores := func(member string) bool { return len(s.Satellites[member].StoragePools) > 0 }
+
+	var order []plan.Before
+
+	for _, first := range slices.Sorted(maps.Keys(c.Members)) {
+		if !stores(first) {
+			continue
+		}
+
+		for _, then := range slices.Sorted(maps.Keys(c.Members)) {
+			switch {
+			case !stores(then):
+				order = append(order, plan.Before{First: first, Then: then, Why: then + " has no LINSTOR storage"})
+			case then == s.Controller.Member && then != first:
+				order = append(order, plan.Before{First: first, Then: then, Why: then + " runs LINSTOR's controller"})
+			}
+		}
+	}
+
+	return order
+}
+
+// BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
+func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
+	if From(c).Controller.Connection == "" || p.Resumed() {
+		return
+	}
+
+	p.Gate(application+" is pinned on every member", everyMemberPins)
+	p.GateWithin(syncName, reconnectTime, syncedOrResumed(p))
+
+	if a.StageOnly {
+		p.Note("the LINSTOR satellites are staged by the update that reboots the members")
+	}
+}
+
+// BeforeCheck adds nothing, since the pin keeps the satellite as it is through a member's whole check.
+func (Module) BeforeCheck(*plan.Plan, *model.Cluster, incusos.UpdateArgs, string) {}
+
+// BeforeFirstReboot stages the satellites and has the repository's modules upgrade the controller to their version, unless an earlier run got past that and evacuated a member.
+func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
+	if From(c).Controller.Connection == "" {
+		return
+	}
+
+	p.Post("every member's satellite is online", everySatelliteOnline)
+
+	members := slices.Sorted(maps.Keys(c.Members))
+	if slices.ContainsFunc(members, func(member string) bool { return incusos.EvacuationBegan(p, member) }) {
+		return
+	}
+
+	release := releaseToStage(c)
+	for _, member := range members {
+		p.Step(stageStep(c, member, release))
+	}
+
+	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: oneVersionStaged, Deadline: controllerDeadline, OnFailure: beforeUpgrade})
+	p.Wait(plan.Wait{Name: "LINSTOR is in sync before its controller is upgraded", Check: Synced, Deadline: inSyncDeadline, OnFailure: withController})
+
+	for _, h := range plan.Hooks[ControllerUpgrader](p) {
+		h.UpgradeController(p, c, a)
+	}
+
+	p.Wait(plan.Wait{Name: "LINSTOR's controller runs the staged version", Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: withController})
+	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place")
+}
+
+// ControllerUpgraded holds when every member has staged the satellite of the release the update brings it to and the controller runs that version. Before the satellites are staged the controller runs the version of the old ones, which isn't it.
+func ControllerUpgraded(c *model.Cluster) error {
+	release, _, err := incusos.Target(c)
+	if err != nil {
+		return fmt.Errorf("the release whose satellite the members have to stage isn't known: %w", err)
+	}
+
+	var errs []error
+	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		errs = append(errs, stagedFrom(c, member, release))
+	}
+
+	err = report(errs)
+	if err != nil {
+		return err
+	}
+
+	return ControllerAnswers(c)
+}
+
+// everyMemberPins holds when every member pins the application.
+var everyMemberPins = onCluster(func(c *model.Cluster, s *State) error {
+	var errs []error
+
+	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		_, err := staged(s, member)
+		if err == nil && !s.Members[member].Pinned {
+			err = fmt.Errorf(`%s doesn't pin %s, so the check would move its satellite off the controller's version. PUT {"config":{"%s":true}} to %s on its IncusOS API`, member, application, pinKey, applicationPath)
+		}
+
+		errs = append(errs, err)
+	}
+
+	return withApplication(errs...)
+})
+
+// releaseToStage is the release whose satellite each member of c stages: the update's target, or a newer one that a member staged its satellite from already, so an update after one that a new release cut short brings the others to it.
+func releaseToStage(c *model.Cluster) string {
+	release, _, _ := incusos.Target(c) // a gate refuses the plan without one
+
+	for member := range c.Members {
+		release = max(release, releaseStaged(c, member))
+	}
+
+	return release
+}
+
+// releaseStaged is the release member's staged satellite is from. Releases are timestamps of one width, so they compare as strings.
+func releaseStaged(c *model.Cluster, member string) string {
+	return incusos.From(c).Nodes[member].Applications[application].Version
+}
+
+// stagedFrom holds when member has staged the satellite of release or of a newer one.
+func stagedFrom(c *model.Cluster, member, release string) error {
+	_, err := staged(From(c), member)
+	if err != nil {
+		return err
+	}
+
+	if releaseStaged(c, member) < release {
+		return fmt.Errorf("%s has staged the %s of %s, not that of %s", member, application, releaseStaged(c, member), release)
+	}
+
+	return nil
+}
+
+// stageStep has member stage the satellite its provider offers, done once it has that of release or of a newer one and pins it.
+func stageStep(c *model.Cluster, member, release string) plan.Step {
+	return plan.Step{
+		Name: "stage " + member + "'s satellite",
+		Say:  fmt.Sprintf("unpin %s's application %s with PUT %s on its IncusOS API, check it for an update with POST %s/:check-update, which stages the satellite and leaves the running one alone, and pin it again, whether the check worked or not", member, application, applicationPath, applicationPath),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			client, err := incusos.NodeClient(a.To(c, member), c, member)
+			if err != nil {
+				return plan.Final(err)
+			}
+
+			return checkUnpinned(ctx, client, member)
+		},
+		Done: func(c *model.Cluster) error {
+			err := isPinned(member)(c)
+			if err != nil {
+				return err
+			}
+
+			return stagedFrom(c, member, release)
+		},
+	}
+}
+
+// checkUnpinned has member check its application for an update with the pin off, and pins it again however that ended, since any later check would otherwise move the satellite too.
+func checkUnpinned(ctx context.Context, client *incusos.Client, member string) error {
+	config, err := configAt(ctx, client, applicationPath)
+	if err != nil {
+		return err
+	}
+
+	config[pinKey] = false
+
+	err = putConfig(ctx, client, applicationPath, config)
+	if err == nil {
+		err = client.Within(stageDeadline).Do(ctx, http.MethodPost, applicationPath+"/:check-update", nil, nil)
+	}
+
+	pinning, cancel := context.WithTimeout(context.WithoutCancel(ctx), pinDeadline)
+	defer cancel()
+
+	pinErr := pinAgain(pinning, client)
+	if pinErr != nil {
+		return plan.Final(fmt.Errorf("%s's %s may have stayed unpinned: %w. Resume the operation, which pins it", member, application, report([]error{err, pinErr})))
+	}
+
+	return err
+}
+
+// pinAgain pins the application of client's node. It sends that whatever the node says, since the request that unpins it may still be on its way.
+func pinAgain(ctx context.Context, client *incusos.Client) error {
+	config, err := configAt(ctx, client, applicationPath)
+	if err != nil {
+		return err
+	}
+
+	config[pinKey] = true
+
+	return putConfig(ctx, client, applicationPath, config)
+}
+
+// oneVersionStaged holds when every member has one satellite version staged and the controller was read and isn't newer.
+var oneVersionStaged = onCluster(func(c *model.Cluster, s *State) error {
+	version, err := Version(c)
+
+	switch {
+	case errors.Is(err, errVersionsDiffer):
+		return model.WontRecover(err)
+	case err != nil:
+		return err
+	}
+
+	err = controllerRead(s)
+	if err != nil {
+		return err
+	}
+
+	if older(version, s.Controller.Version) {
+		return model.WontRecover(fmt.Errorf("LINSTOR's controller is %s, newer than the satellite %s the members staged, and it can't go back", s.Controller.Version, version))
+	}
+
+	return nil
+})
+
+// controllerRunsStaged is ControllerAnswers, whose failure on a controller of another version says which one to install.
+var controllerRunsStaged = onCluster(func(c *model.Cluster, s *State) error {
+	err := ControllerAnswers(c)
+
+	version, unknown := Version(c)
+	if unknown != nil || !errors.Is(err, model.ErrWontRecover) {
+		return err
+	}
+
+	return model.WontRecover(fmt.Errorf("LINSTOR's controller is %s and the members staged satellite %s. Install version %s where LINSTOR's controller runs, then run virga operation resume. No member was rebooted", s.Controller.Version, version, version))
+})
+
+// beforeUpgrade is how an update goes on when the staged satellites can't be what its controller is upgraded to.
+func beforeUpgrade(report error) string {
+	switch {
+	case errors.Is(report, errVersionsDiffer):
+		return "A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again"
+	case errors.Is(report, model.ErrWontRecover):
+		return "No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again"
+	}
+
+	return withController(report)
+}

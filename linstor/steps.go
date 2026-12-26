@@ -46,6 +46,9 @@ const (
 const (
 	servicePath     = "/1.0/services/linstor"
 	applicationPath = "/1.0/applications/" + application
+
+	// pinKey is the key of the application's config that pins it.
+	pinKey = "pin_current_versions"
 )
 
 // A satellite as LINSTOR's REST API has it.
@@ -125,7 +128,7 @@ func pinStep(c *model.Cluster, node string) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("pin %s's %s", node, application),
 		Say:  fmt.Sprintf("pin %s's application %s, so its satellite stays at the controller's version, with PUT %s on its IncusOS API", node, application, applicationPath),
-		Do:   switchOn(c, node, applicationPath, "pin_current_versions"),
+		Do:   switchOn(c, node, applicationPath, pinKey),
 		Done: isPinned(node),
 	}
 }
@@ -138,30 +141,44 @@ func switchOn(c *model.Cluster, node, path, key string) func(ctx context.Context
 			return plan.Final(err)
 		}
 
-		// A map, so the PUT gives back every field the node has.
-		var current struct {
-			Config map[string]any `json:"config"`
-		}
-
-		err = client.Get(ctx, path, &current)
+		config, err := configAt(ctx, client, path)
 		if err != nil {
 			return err
 		}
 
 		// IncusOS answers any PUT to the LINSTOR service by taking a running satellite's DRBD devices down.
-		on, ok := current.Config[key].(bool)
+		on, ok := config[key].(bool)
 		if ok && on {
 			return nil
 		}
 
-		if current.Config == nil {
-			current.Config = map[string]any{}
-		}
+		config[key] = true
 
-		current.Config[key] = true
-
-		return client.Do(ctx, http.MethodPut, path, current, nil)
+		return putConfig(ctx, client, path, config)
 	}
+}
+
+// configAt is the config that the IncusOS API of client's node has at path, a map, so putConfig gives back every field the node has.
+func configAt(ctx context.Context, client *incusos.Client, path string) (map[string]any, error) {
+	var current struct {
+		Config map[string]any `json:"config"`
+	}
+
+	err := client.Get(ctx, path, &current)
+	if err != nil {
+		return nil, err
+	}
+
+	if current.Config == nil {
+		current.Config = map[string]any{}
+	}
+
+	return current.Config, nil
+}
+
+// putConfig replaces the config that the IncusOS API of client's node has at path.
+func putConfig(ctx context.Context, client *incusos.Client, path string, config map[string]any) error {
+	return client.Do(ctx, http.MethodPut, path, map[string]any{"config": config}, nil)
 }
 
 // isPinned holds when node's application is pinned.

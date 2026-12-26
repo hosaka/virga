@@ -85,16 +85,10 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	p.GateWithin("LINSTOR is in sync for "+member+"'s reboot", reconnectTime, syncedOrResumed(p))
 
 	p.Wait(plan.Wait{
-		Name:     syncedBefore(member),
-		Check:    orRebootUnderWay(c, member, readyToReboot(member)),
-		Deadline: inSyncDeadline,
-		OnFailure: func(report error) string {
-			if errors.Is(report, errListsUnread) {
-				return bringController + "resume the operation"
-			}
-
-			return ""
-		},
+		Name:      syncedBefore(member),
+		Check:     orRebootUnderWay(c, member, readyToReboot(member)),
+		Deadline:  inSyncDeadline,
+		OnFailure: withController,
 	})
 
 	// The member's containers, which the sizes are read through, are gone once it is evacuated.
@@ -371,11 +365,21 @@ func mayBeUpToDate(r Replica) bool {
 	return !r.Diskless && !slices.ContainsFunc(r.Disks, func(disk string) bool { return disk != "" && disk != upToDate })
 }
 
+// withController is how a wait goes on when it failed because the controller gave no answer or no lists, "" after any other report.
+func withController(report error) string {
+	if errors.Is(report, errListsUnread) || errors.Is(report, errControllerUnread) {
+		return bringController + "resume the operation"
+	}
+
+	return ""
+}
+
 // beforeRestore is how a wait between member's boot and its restore goes on when it fails. What ran on member may be down until the restore.
 func beforeRestore(member string) func(report error) string {
 	return func(report error) string {
-		if errors.Is(report, errListsUnread) {
-			return bringController + "resume the operation"
+		controller := withController(report)
+		if controller != "" {
+			return controller
 		}
 
 		way := fmt.Sprintf("See to what the report names and resume the operation, which restores %s and what ran on it. incus cluster restore <remote>:%s brings back what can't wait", member, member)

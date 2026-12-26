@@ -348,6 +348,17 @@ func TestVersion(t *testing.T) {
 	if err != nil || got != "1.35.3" {
 		t.Fatalf("Version() = %q, %v, want 1.35.3", got, err)
 	}
+
+	// Once there are members, a node of the topology that is none yet has no say.
+	c := founded(installed(t, remote), linstor.Controller{})
+	linstor.From(c).Members["node-2"] = linstor.Member{Unread: "no route"}
+
+	got, err = linstor.Version(c)
+	if err != nil || got != "1.35.3" {
+		t.Fatalf("Version() with node-2 no member = %q, %v, want 1.35.3", got, err)
+	}
+
+	requireError(t, checkOf(t, bootstrapPlan(t, c, cluster.BootstrapArgs{}).Gates(), "one satellite version")(c), "node-2's satellite wasn't read: no route")
 }
 
 // host is a repository's module that brings the controller.
@@ -389,17 +400,19 @@ func TestControllerAtAnotherVersionFailsAtOnce(t *testing.T) {
 }
 
 func TestTakesPartThrough(t *testing.T) {
-	modules := []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, host{}}
-
 	for _, tc := range []struct {
 		d    op.Definition
+		m    module.Module
 		want []string
 	}{
-		{cluster.Bootstrap, []string{"linstor", "host"}},
-		{cluster.Join, []string{"linstor"}},
+		{cluster.Bootstrap, host{}, []string{"linstor", "host"}},
+		{cluster.Join, host{}, []string{"linstor"}},
+		{incusos.Update, host{}, []string{"cluster", "linstor"}},
+		{incusos.Update, upgrader{}, []string{"cluster", "linstor", "host"}},
+		{incusos.Reboot, upgrader{}, []string{"cluster", "linstor"}},
 	} {
 		var names []string
-		for _, m := range op.TakingPart(modules, tc.d) {
+		for _, m := range op.TakingPart([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tc.m}, tc.d) {
 			names = append(names, m.Name())
 		}
 

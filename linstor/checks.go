@@ -228,10 +228,12 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 })
 
 var (
-	errUnset       = errors.New(connectionKey + " is unset")
-	errNoneStaged  = errors.New("has no satellite staged")
-	errListsUnread = errors.New("the controller's lists weren't read")
-	errOffline     = errors.New("is OFFLINE")
+	errUnset            = errors.New(connectionKey + " is unset")
+	errNoneStaged       = errors.New("has no satellite staged")
+	errVersionsDiffer   = errors.New("the nodes have different satellites staged")
+	errControllerUnread = errors.New("the controller wasn't read")
+	errListsUnread      = errors.New("the controller's lists weren't read")
+	errOffline          = errors.New("is OFFLINE")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
@@ -645,7 +647,7 @@ func incusNames(resources []Resource) []string {
 func controllerRead(s *State) error {
 	switch {
 	case s.Controller.Unread != "":
-		return fmt.Errorf("the controller wasn't read: %s", s.Controller.Unread)
+		return fmt.Errorf("%w: %s", errControllerUnread, s.Controller.Unread)
 	case s.Controller.Connection == "":
 		return errUnset
 	}
