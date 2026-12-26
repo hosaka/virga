@@ -26,10 +26,25 @@ func Values(v map[string]any) ([]byte, error) {
 			return nil, fmt.Errorf("value %s: %w", name, err)
 		}
 
-		file.Body().SetAttributeValue(name, value)
+		file.Body().SetAttributeRaw(name, quoteFor(hclwrite.TokensForValue(value)))
 	}
 
 	return file.Bytes(), nil
+}
+
+// quoteFor quotes the map key for, which unquoted starts a for expression.
+func quoteFor(tokens hclwrite.Tokens) hclwrite.Tokens {
+	quoted := make(hclwrite.Tokens, 0, len(tokens))
+
+	for _, token := range tokens {
+		if token.Type == hclsyntax.TokenIdent && string(token.Bytes) == "for" {
+			quoted = append(quoted, hclwrite.TokensForValue(cty.StringVal("for"))...)
+		} else {
+			quoted = append(quoted, token)
+		}
+	}
+
+	return quoted
 }
 
 // throughJSON is v as tofu would read it from JSON.

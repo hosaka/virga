@@ -4,12 +4,39 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/zclconf/go-cty/cty"
 
 	"hosaka.cc/virga/seam"
 )
+
+// evaluate is the attributes of a tfvars file as one object.
+func evaluate(t *testing.T, content []byte) cty.Value {
+	t.Helper()
+
+	file, diags := hclparse.NewParser().ParseHCL(content, "x.auto.tfvars")
+	if diags.HasErrors() {
+		t.Fatalf("parsing %s: %v", content, diags)
+	}
+
+	attributes, diags := file.Body.JustAttributes()
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	values := map[string]cty.Value{}
+
+	for name, a := range attributes {
+		value, diags := a.Expr.Value(nil)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		values[name] = value
+	}
+
+	return cty.ObjectVal(values)
+}
 
 func TestValues(t *testing.T) {
 	out, err := seam.Values(map[string]any{
@@ -20,26 +47,7 @@ func TestValues(t *testing.T) {
 	})
 	must(t, err)
 
-	file, diags := hclsyntax.ParseConfig(out, "x.auto.tfvars", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing %s: %v", out, diags)
-	}
-
-	attributes, diags := file.Body.JustAttributes()
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-
-	got := map[string]cty.Value{}
-
-	for name, a := range attributes {
-		value, diags := a.Expr.Value(nil)
-		if diags.HasErrors() {
-			t.Fatal(diags)
-		}
-
-		got[name] = value
-	}
+	got := evaluate(t, out)
 
 	want := cty.ObjectVal(map[string]cty.Value{
 		"cluster": cty.ObjectVal(map[string]cty.Value{"remote": cty.StringVal("x")}),
@@ -48,7 +56,7 @@ func TestValues(t *testing.T) {
 		"token":   cty.StringVal(`a"${b}`),
 	})
 
-	if !cty.ObjectVal(got).RawEquals(want) {
+	if !got.RawEquals(want) {
 		t.Errorf("values = %#v, want %#v", got, want)
 	}
 
@@ -59,4 +67,39 @@ func TestValues(t *testing.T) {
 
 	_, err = seam.Values(map[string]any{"a b": 1})
 	wantError(t, err, `"a b" can't name a value`)
+}
+
+func TestValuesTakeAKeyNamedFor(t *testing.T) {
+	one := cty.NumberIntVal(1)
+
+	tests := map[string]struct {
+		value any
+		want  cty.Value
+	}{
+		"in a map": {
+			map[string]any{"for": 1, "a": 2},
+			cty.ObjectVal(map[string]cty.Value{"for": one, "a": cty.NumberIntVal(2)}),
+		},
+		"first in a map": {
+			map[string]any{"for": 1, "x": 2},
+			cty.ObjectVal(map[string]cty.Value{"for": one, "x": cty.NumberIntVal(2)}),
+		},
+		"in a map in a list": {
+			[]any{map[string]any{"for": 1}},
+			cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"for": one})}),
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			out, err := seam.Values(map[string]any{"v": tc.value})
+			must(t, err)
+
+			want := cty.ObjectVal(map[string]cty.Value{"v": tc.want})
+			got := evaluate(t, out)
+			if !got.RawEquals(want) {
+				t.Errorf("values = %#v, want %#v", got, want)
+			}
+		})
+	}
 }
