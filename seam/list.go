@@ -162,12 +162,12 @@ func lsFiles(ctx context.Context, git, repo string, args ...string) ([]string, e
 	return strings.FieldsFunc(stdout.String(), func(r rune) bool { return r == 0 }), nil
 }
 
-// gitEnv keeps the caller's git variables from pointing git at another checkout.
+// gitEnv keeps the caller's git variables from pointing git at another checkout or tracing to stderr.
 func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
 
-		return slices.Contains(localEnvVars, name)
+		return slices.Contains(localEnvVars, name) || strings.HasPrefix(name, "GIT_TRACE")
 	})
 
 	// The C locale keeps git's messages the ones lsFiles looks for.

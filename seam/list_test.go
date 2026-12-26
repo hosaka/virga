@@ -222,6 +222,26 @@ func TestListDropsEveryLocalVariable(t *testing.T) {
 	}
 }
 
+func TestListUnderGitTrace(t *testing.T) {
+	for _, name := range []string{"GIT_TRACE", "GIT_TRACE_SETUP", "GIT_TRACE2"} {
+		t.Run(name, func(t *testing.T) {
+			repo := newCheckout(t)
+			write(t, repo, "tracked.tf", "a")
+			commit(t, repo)
+			write(t, repo, "untracked.tf", "b")
+
+			want := list(t, repo)
+
+			t.Setenv(name, "1")
+
+			got := list(t, repo)
+			if !slices.Equal(got, want) {
+				t.Fatalf("entries = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestListIgnoresTheCallersCommonDir(t *testing.T) {
 	repo := newCheckout(t)
 	other := newCheckout(t)
