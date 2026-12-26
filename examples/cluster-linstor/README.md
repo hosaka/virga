@@ -51,7 +51,7 @@ The last lines a failed install prints on stderr go into the operation's record 
 
 `virga incusos update` takes LINSTOR along, since LINSTOR refuses a satellite of another version than its controller's:
 
-- **The controller is upgraded once,** after every member has staged the release and before the first one reboots. `virga/controller` runs `install.sh` again, at the version of the satellites the members staged. Where the release brings no other version of LINSTOR, nothing is installed.
+- **The controller is upgraded once,** after every member has staged the release and before the first one reboots. `virga/controller` runs `install.sh` again, at the version of the satellites the members staged. Where the release brings no other version of LINSTOR, nothing is installed. The script pins `linstor-controller` and `linstor-common` to the version it installs, so an `apt upgrade` in the instance leaves both as they are.
 - **An app is down for as long as its member's reboot takes** when LINSTOR's version changes. An app can't start on a member that still has the old satellite, so the apps stop with their member and start again on it. That goes for every member but the last to reboot, whose apps move to the others and back. Where the version stays, the apps of every member move.
 - **The controller's member reboots last,** and the controller stops and starts with it. Its instance has `cluster.evacuate=stop` in `main.tf`, so the apps have moved by the time it stops. Without that the apps of its member would stop too.
 - **A version that `packages.linbit.com` lacks** fails the step `upgrade LINSTOR's controller`, before any member has rebooted, and the old controller runs on. Run `virga operation resume <id>` once the repository has the version.
