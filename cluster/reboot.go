@@ -18,6 +18,13 @@ var _ incusos.Rebooter = Module{}
 // stoppingModes are the values of cluster.evacuate that stop an instance in place of moving it.
 var stoppingModes = []string{"stop", "stateful-stop", "force-stop"}
 
+// Stays reports whether an evacuation as configured stops i on its member.
+func (i Instance) Stays() bool {
+	byDevice := len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto")
+
+	return byDevice || slices.Contains(stoppingModes, i.Evacuate)
+}
+
 // BeforeReboot adds the gate that the instances on the member were read, and notes what its evacuation does to them.
 func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	p.Gate("the instances on "+a.Member+" were read", instancesRead)
@@ -52,27 +59,26 @@ func evacuationNotes(c *model.Cluster, member string) []string {
 
 		local := slices.DeleteFunc(slices.Clone(i.Pools), s.remote)
 
-		byMode := slices.Contains(stoppingModes, i.Evacuate)
-		byDevice := len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto")
+		stays := i.Stays()
 
 		if i.Status == api.Stopped.String() {
 			// Incus starts a stopped instance it moves when its boot.autostart is true.
-			if !byMode && !byDevice && util.IsTrue(i.Autostart) {
+			if !stays && util.IsTrue(i.Autostart) {
 				starting = append(starting, i.ref())
 			} else {
 				already = append(already, i.ref())
 			}
 
 			// The evacuation has nothing of it to stop.
-			if byMode || byDevice {
+			if stays {
 				continue
 			}
 		}
 
 		switch {
-		case byMode:
+		case slices.Contains(stoppingModes, i.Evacuate):
 			stopped = append(stopped, i.ref())
-		case byDevice:
+		case stays:
 			fixed = append(fixed, withDevices(i))
 		case len(i.FixedBy) > 0:
 			failing = append(failing, withDevices(i))
@@ -115,6 +121,10 @@ func evacuationNotes(c *model.Cluster, member string) []string {
 
 	if s.VolumesUnread != "" {
 		notes = append(notes, fmt.Sprintf("the pools' volumes weren't all listed, so which instances a device keeps on %s and which are copied isn't known: %s", member, s.VolumesUnread))
+	}
+
+	if s.NetworksUnread != "" {
+		notes = append(notes, fmt.Sprintf("the networks of the cluster weren't read, so an instance on a bridge can stop where this says that it moves: %s", s.NetworksUnread))
 	}
 
 	return notes

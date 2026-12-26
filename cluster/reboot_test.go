@@ -126,4 +126,35 @@ func TestEvacuationNotesSayTheVolumesWerentListed(t *testing.T) {
 		"evacuating node-2 moves default/web, whose volumes are on remote pools",
 		"the pools' volumes weren't all listed, so which instances a device keeps on node-2 and which are copied isn't known: pool local: boom",
 	})
+
+	cluster.From(c).VolumesUnread, cluster.From(c).NetworksUnread = "", "boom"
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
+		"evacuating node-2 moves default/web, whose volumes are on remote pools",
+		"the networks of the cluster weren't read, so an instance on a bridge can stop where this says that it moves: boom",
+	})
+}
+
+func TestStays(t *testing.T) {
+	cases := []struct {
+		evacuate string
+		fixedBy  []string
+		want     bool
+	}{
+		{"stop", nil, true},
+		{"stateful-stop", nil, true},
+		{"force-stop", nil, true},
+		{"", []string{"gpu0"}, true},
+		{"auto", []string{"gpu0"}, true},
+		{"", nil, false},
+		{"auto", nil, false},
+		{"migrate", []string{"gpu0"}, false},
+		{"live-migrate", []string{"gpu0"}, false},
+	}
+
+	for _, tc := range cases {
+		got := cluster.Instance{Evacuate: tc.evacuate, FixedBy: tc.fixedBy}.Stays()
+		if got != tc.want {
+			t.Fatalf("with cluster.evacuate %q and fixed_by %q Stays = %t, want %t", tc.evacuate, tc.fixedBy, got, tc.want)
+		}
+	}
 }
