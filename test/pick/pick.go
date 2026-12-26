@@ -45,7 +45,7 @@ func For(ctx context.Context, s *release.Store, want string) (Run, error) {
 	}
 
 	// A run that needs one release works without the older one, so this fails Pair alone.
-	r.Older, r.olderErr = s.StableBefore(ctx, r.Release, nil)
+	r.Older, r.olderErr = s.StableBefore(ctx, r.Release)
 
 	return r, nil
 }

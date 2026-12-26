@@ -112,8 +112,8 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	return want, nil
 }
 
-// StableBefore is the newest stable release older than version and not in skip, upstream or in the store, "" when upstream was read and neither has one.
-func (s *Store) StableBefore(ctx context.Context, version string, skip []string) (string, error) {
+// StableBefore is the newest stable release older than version, upstream or in the store, "" when upstream was read and neither has one.
+func (s *Store) StableBefore(ctx context.Context, version string) (string, error) {
 	var stable []string
 
 	// An upstream that can't be read leaves the store's releases to answer.
@@ -136,7 +136,7 @@ func (s *Store) StableBefore(ctx context.Context, version string, skip []string)
 	before := ""
 
 	for _, v := range stable {
-		if v < version && v > before && !slices.Contains(skip, v) {
+		if v < version && v > before {
 			before = v
 		}
 	}
