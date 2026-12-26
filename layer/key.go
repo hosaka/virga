@@ -203,7 +203,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	var inputs []Input
 
 	for _, i := range l.d.intents {
-		name, command, err := d.command(modules, i.Definition())
+		name, command, err := d.Command(modules, i.Definition())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -213,7 +213,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	}
 
 	for _, o := range l.powerOperations(modules) {
-		_, command, err := d.command(modules, o)
+		_, command, err := d.Command(modules, o)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -272,8 +272,8 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	return append(inputs, sorted...), roots, nil
 }
 
-// command is the name of the operation o, "<module>.<operation>", and the input that is the command bound to it, else its spec's own, none when its plan carries it out.
-func (d Data) command(modules []module.Module, o op.Definition) (name string, inputs []Input, err error) {
+// Command is the name of the operation o, "<module>.<operation>", and the input that is the command bound to it, else its spec's own, none when its plan carries it out.
+func (d Data) Command(modules []module.Module, o op.Definition) (name string, inputs []Input, err error) {
 	_, name, ok := op.OwnerOf(modules, o)
 	if !ok {
 		return "", nil, fmt.Errorf("no module owns its operation %s", o.Name())
