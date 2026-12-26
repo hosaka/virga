@@ -18,11 +18,24 @@ func (n *Node) Files(project, instance string, files map[string]string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	n.files["/1.0/instances/"+instance+"/sftp?project="+project] = files
+	n.files[sftpRequest(project, instance)] = files
 }
 
-// serveFiles takes the request's connection over for SFTP, as Incus does, until the client closes it.
-func serveFiles(w http.ResponseWriter, files map[string]string) {
+// HangUp has the node end the next count connections to the files of instance before SFTP's handshake does, as Incus does while the instance's forkfile exits.
+func (n *Node) HangUp(project, instance string, count int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.hangUps[sftpRequest(project, instance)] = count
+}
+
+// sftpRequest is the request for a connection to the files of instance in project.
+func sftpRequest(project, instance string) string {
+	return "/1.0/instances/" + instance + "/sftp?project=" + project
+}
+
+// serveFiles takes the request's connection over for SFTP, as Incus does, until the client closes it. With hangUp it closes it itself after the client's first packet.
+func serveFiles(w http.ResponseWriter, files map[string]string, hangUp bool) {
 	conn, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
@@ -32,6 +45,12 @@ func serveFiles(w http.ResponseWriter, files map[string]string) {
 
 	_, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: sftp\r\nConnection: Upgrade\r\n\r\n")
 	if err != nil {
+		return
+	}
+
+	if hangUp {
+		_, _ = conn.Read(make([]byte, 64))
+
 		return
 	}
 
