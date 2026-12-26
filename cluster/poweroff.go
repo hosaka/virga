@@ -36,7 +36,7 @@ var (
 // PowerOffArgs are the arguments of virga cluster poweroff, of which it has none.
 type PowerOffArgs struct{}
 
-// PowerOffer is a module that takes part in a power-off.
+// PowerOffer is a module that takes part in a power-off. Both hooks are also called on a model without a server, and on a resume once a member's power-off began, which PowerOffBegan tells.
 type PowerOffer interface {
 	// AppsRunning adds what the module does while every app still runs, before their list is kept.
 	AppsRunning(p *plan.Plan, c *model.Cluster, a PowerOffArgs)

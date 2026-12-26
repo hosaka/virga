@@ -18,7 +18,7 @@ import (
 
 // Infrastructure is a module that names the instances the cluster depends on.
 type Infrastructure interface {
-	// Infrastructure names the instances of c the cluster depends on, by project and name.
+	// Infrastructure names the instances of c the cluster depends on, by project and name. One that isn't in the cluster fails a power-on, and one with a volume on LINSTOR refuses a power-off.
 	Infrastructure(c *model.Cluster) []Instance
 }
 
