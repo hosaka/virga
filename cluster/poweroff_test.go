@@ -1348,6 +1348,7 @@ func TestPowerOffStopsNoAppUnseen(t *testing.T) {
 		lose func(h *named)
 		want string
 	}{
+		"no member gives the list": {(*named).loseList, "the cluster gives no list of its members"},
 		"no member answers as one": {func(h *named) {
 			for _, node := range h.nodes {
 				node.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })

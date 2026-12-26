@@ -2,7 +2,6 @@ package cluster_test
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"hosaka.cc/virga/cluster"
@@ -116,11 +115,5 @@ func TestChecksOfAnUnreadMemberList(t *testing.T) {
 		if !errors.Is(err, model.ErrMembersUnread) {
 			t.Errorf("%s with the member list unread = %v, want ErrMembersUnread", name, err)
 		}
-	}
-
-	// A wait's remedy comes once its report has stood still, whatever the cluster last answered.
-	err := waitOf(t, powerOn, "every member is online and answers for its pools").Check(c)
-	if err == nil || strings.Contains(err.Error(), "no quorum") {
-		t.Errorf("a power-on's wait for the members says %v, want it without what the cluster answered", err)
 	}
 }
