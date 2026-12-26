@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 
@@ -32,15 +33,20 @@ func Command(path string) Binding {
 // ByHand binds an operation to a person, who carries it out and runs virga env continue.
 var ByHand Binding = byHand{}
 
-// carrierOf is who carries an operation bound to b out on e, nil for none.
-func carrierOf(b Binding, e *env.Env) runtime.Carrier {
+// carrierOf is who carries an operation bound to b out on e, nil for none. A command's relative path is from the working directory, which go test sets to the test's package.
+func carrierOf(b Binding, e *env.Env) (runtime.Carrier, error) {
 	switch b := b.(type) {
 	case command:
-		return runtime.Command{Path: b.path}
+		dir, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("the directory of the command %s: %w", b.path, err)
+		}
+
+		return runtime.Command{Path: b.path, Dir: dir}, nil
 	case byHand:
-		return runtime.ByHand{Env: e}
+		return runtime.ByHand{Env: e}, nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 
@@ -164,7 +170,12 @@ func (c *Cluster) request(t testing.TB, i op.Intent) runtime.Request {
 		c.fail(t, fmt.Errorf("no module of the setup owns the operation %s", d.Name()))
 	}
 
-	return runtime.Request{Name: name, Intent: i, By: carrierOf(c.bind[d], c.env)}
+	by, err := carrierOf(c.bind[d], c.env)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	return runtime.Request{Name: name, Intent: i, By: by}
 }
 
 // carriedBy is the entry of who carries q's operation out in place of its plan, "" when its plan does.

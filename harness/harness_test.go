@@ -103,16 +103,16 @@ func TestOutputGoesToTheCall(t *testing.T) {
 	}
 }
 
-func TestOptionsFor(t *testing.T) {
+func TestVariablesFor(t *testing.T) {
 	top := topology.Reference()
 
 	for _, name := range []string{"VIRGA_ENV", "VIRGA_RELEASE", "VIRGA_CHANNEL", "VIRGA_POOL", "VIRGA_SECUREBOOT", "VIRGA_REUSE_STALE"} {
 		t.Setenv(name, "")
 	}
 
-	o, err := optionsFor(top)
-	if err != nil || o != (options{env: top.Name, findSecureBoot: true}) {
-		t.Fatalf("unset: %+v, %v", o, err)
+	v, err := variablesFor(top)
+	if err != nil || v != (variables{env: top.Name, findSecureBoot: true}) {
+		t.Fatalf("unset: %+v, %v", v, err)
 	}
 
 	t.Setenv("VIRGA_ENV", "lab")
@@ -121,34 +121,34 @@ func TestOptionsFor(t *testing.T) {
 	t.Setenv("VIRGA_SECUREBOOT", "true")
 	t.Setenv("VIRGA_REUSE_STALE", "1")
 
-	want := options{env: "lab", release: "1", settings: env.Settings{Pool: "fast", SecureBoot: true}, reuseStale: true}
+	want := variables{env: "lab", release: "1", settings: env.Settings{Pool: "fast", SecureBoot: true}, reuseStale: true}
 
-	o, err = optionsFor(top)
-	if err != nil || o != want {
-		t.Fatalf("set: %+v, %v, want %+v", o, err, want)
+	v, err = variablesFor(top)
+	if err != nil || v != want {
+		t.Fatalf("set: %+v, %v, want %+v", v, err, want)
 	}
 
 	t.Setenv("VIRGA_REUSE_STALE", "maybe")
 
-	_, err = optionsFor(top)
+	_, err = variablesFor(top)
 	if err == nil || !strings.Contains(err.Error(), "VIRGA_REUSE_STALE") {
 		t.Fatalf("maybe: %v, want an error naming VIRGA_REUSE_STALE", err)
 	}
 }
 
-func TestOptionsForReadsTheChannel(t *testing.T) {
+func TestVariablesHaveTheChannel(t *testing.T) {
 	t.Setenv("VIRGA_CHANNEL", "daily")
 
-	o, err := optionsFor(topology.Reference())
-	if err != nil || o.channel != "daily" {
-		t.Fatalf("VIRGA_CHANNEL=daily: channel %q, %v, want daily", o.channel, err)
+	v, err := variablesFor(topology.Reference())
+	if err != nil || v.channel != "daily" {
+		t.Fatalf("VIRGA_CHANNEL=daily: channel %q, %v, want daily", v.channel, err)
 	}
 }
 
-func TestOptionsForRefusesLocal(t *testing.T) {
+func TestVariablesRefuseLocal(t *testing.T) {
 	t.Setenv("VIRGA_ENV", "local")
 
-	_, err := optionsFor(topology.Reference())
+	_, err := variablesFor(topology.Reference())
 	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
 		t.Fatalf("VIRGA_ENV=local: %v, want an error naming local", err)
 	}

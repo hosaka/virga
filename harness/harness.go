@@ -55,8 +55,7 @@ type Cluster struct {
 	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
 	code    *layer.Hasher  // which keys a named layer on the test's code
 
-	seam      *seam.Manifest
-	placement []seam.Edit // every edit Placement made, one of a name
+	seam *seam.Manifest
 
 	mu      sync.Mutex
 	mirrors []*release.Mirror // what Offer started, closed when the test that called Start ends
@@ -100,7 +99,14 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal("the machines of layer empty have no system to start. Start from installed or a layer above it")
 	}
 
-	o, err := optionsFor(s.Topology)
+	v, err := variablesFor(s.Topology)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := &output{w: t.Output()}
+
+	o, err := options(s, bind, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +116,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	out := &output{w: t.Output()}
-
-	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules, Seam: s.Seam})
+	r, err := runtime.Start(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,20 +139,20 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Dir:      release.DefaultDir(),
 		Upstream: release.Upstream,
 		Client:   &http.Client{Transport: r.Transport(http.DefaultTransport)},
-		Channel:  o.channel,
+		Channel:  v.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, "")}
+	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, "")}
 
 	w := runtime.Want{
-		Name:       o.env,
-		Settings:   o.settings,
+		Name:       v.env,
+		Settings:   v.settings,
 		Layer:      l.Name(),
-		ReuseStale: o.reuseStale,
+		ReuseStale: v.reuseStale,
 		Command:    "go test " + t.Name(),
 		Layers:     c.layers,
 
-		FindSecureBoot: o.findSecureBoot,
+		FindSecureBoot: v.findSecureBoot,
 	}
 
 	if l.IsNamed() {
@@ -180,6 +184,25 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	t.Cleanup(c.closeMirrors)
 
 	return c
+}
+
+// options are what Start gives runtime.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
+func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, error) {
+	o := runtime.Options{Out: out, Modules: s.Modules, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
+
+	for d, b := range bind {
+		by, err := carrierOf(b, nil)
+		if err != nil {
+			return runtime.Options{}, err
+		}
+
+		command, ok := by.(runtime.Command)
+		if ok {
+			o.Bound[d] = command
+		}
+	}
+
+	return o, nil
 }
 
 // reuseHint is err of Ensure, with what gets past it when the layer has no key.
@@ -515,8 +538,8 @@ func names(modules []module.Module) []string {
 	return list
 }
 
-// options are what a test run's environment variables ask for.
-type options struct {
+// variables are what a test run's environment variables ask for.
+type variables struct {
 	env        string // VIRGA_ENV, else the topology's name
 	release    string // VIRGA_RELEASE
 	channel    string // VIRGA_CHANNEL
@@ -526,14 +549,14 @@ type options struct {
 	findSecureBoot bool // VIRGA_SECUREBOOT is unset
 }
 
-// optionsFor reads the environment variables of a test run on the topology.
-func optionsFor(top *topology.Topology) (options, error) {
+// variablesFor reads the environment variables of a test run on the topology.
+func variablesFor(top *topology.Topology) (variables, error) {
 	settings, err := env.SettingsFromEnv()
 	if err != nil {
-		return options{}, err
+		return variables{}, err
 	}
 
-	o := options{
+	v := variables{
 		env:      cmp.Or(os.Getenv("VIRGA_ENV"), top.Name),
 		release:  os.Getenv("VIRGA_RELEASE"),
 		channel:  os.Getenv("VIRGA_CHANNEL"),
@@ -542,20 +565,20 @@ func optionsFor(top *topology.Topology) (options, error) {
 		findSecureBoot: !env.SecureBootGiven(),
 	}
 
-	err = env.CheckName(o.env)
+	err = env.CheckName(v.env)
 	if err != nil {
-		return options{}, err
+		return variables{}, err
 	}
 
 	value := os.Getenv("VIRGA_REUSE_STALE")
 	if value == "" {
-		return o, nil
+		return v, nil
 	}
 
-	o.reuseStale, err = strconv.ParseBool(value)
+	v.reuseStale, err = strconv.ParseBool(value)
 	if err != nil {
-		return options{}, fmt.Errorf("VIRGA_REUSE_STALE=%q: %w", value, err)
+		return variables{}, fmt.Errorf("VIRGA_REUSE_STALE=%q: %w", value, err)
 	}
 
-	return o, nil
+	return v, nil
 }

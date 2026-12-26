@@ -2,30 +2,60 @@ package harness
 
 import (
 	"encoding/json"
+	"io"
+	"maps"
+	"os"
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
 )
+
+// workingDirectory is the test's, its package's.
+func workingDirectory(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
 
 func TestBindingCarriers(t *testing.T) {
 	e := &env.Env{Name: "lab"}
 
-	got := carrierOf(Command("x.sh"), e)
-	if got != (runtime.Command{Path: "x.sh"}) {
-		t.Errorf("carrierOf(Command(x.sh)) = %#v, want runtime.Command{Path: x.sh}", got)
+	for _, tc := range []struct {
+		name string
+		b    Binding
+		want runtime.Carrier
+	}{
+		{"Command(x.sh)", Command("x.sh"), runtime.Command{Path: "x.sh", Dir: workingDirectory(t)}},
+		{"ByHand", ByHand, runtime.ByHand{Env: e}},
+		{"nil", nil, nil},
+	} {
+		got, err := carrierOf(tc.b, e)
+		if err != nil || got != tc.want {
+			t.Errorf("carrierOf(%s) = %#v, %v, want %#v", tc.name, got, err, tc.want)
+		}
 	}
+}
 
-	got = carrierOf(ByHand, e)
-	if got != (runtime.ByHand{Env: e}) {
-		t.Errorf("carrierOf(ByHand) = %#v, want runtime.ByHand on the environment", got)
-	}
+func TestOptionsHaveTheBindings(t *testing.T) {
+	s := virga.Setup{Modules: []module.Module{incusos.Module{}, cluster.Module{}}}
 
-	got = carrierOf(nil, e)
-	if got != nil {
-		t.Errorf("carrierOf(nil) = %#v, want none", got)
+	o, err := options(s, Bindings{cluster.PowerOff: Command("testdata/off.sh"), cluster.PowerOn: ByHand, cluster.Remove: nil}, io.Discard)
+
+	want := map[op.Definition]runtime.Command{cluster.PowerOff: {Path: "testdata/off.sh", Dir: workingDirectory(t)}}
+	if err != nil || !maps.Equal(o.Bound, want) {
+		t.Errorf("options() has %+v bound, %v, want %+v, without what a person carries out", o.Bound, err, want)
 	}
 }
 
