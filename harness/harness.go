@@ -162,7 +162,11 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		}
 	}
 
-	c.env, err = r.Ensure(t.Context(), h, w)
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) (err error) {
+		c.env, err = r.Ensure(ctx, h, w)
+
+		return err
+	})
 	if c.env != nil {
 		t.Cleanup(func() {
 			err := c.env.Unlock()
@@ -176,7 +180,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, reuseHint(err))
 	}
 
-	err = r.StartEnv(t.Context(), c.env)
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -424,12 +428,14 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 		c.fail(t, fmt.Errorf("layer %s: %w, so it can't key a layer", name, err))
 	}
 
-	err = c.run.SnapshotLayer(t.Context(), c.env, c.layers, name, code)
-	if err != nil {
-		c.fail(t, err)
-	}
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+		err := c.run.SnapshotLayer(ctx, c.env, c.layers, name, code)
+		if err != nil {
+			return err
+		}
 
-	err = c.run.StartEnv(t.Context(), c.env)
+		return c.run.StartEnv(ctx, c.env)
+	})
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -442,12 +448,14 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	restore := c.out.to(t)
 	defer restore()
 
-	err := c.run.StopEnv(t.Context(), c.env, false)
-	if err != nil {
-		c.fail(t, err)
-	}
+	err := runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+		err := c.run.StopEnv(ctx, c.env, false)
+		if err != nil {
+			return err
+		}
 
-	err = c.run.StartEnv(t.Context(), c.env)
+		return c.run.StartEnv(ctx, c.env)
+	})
 	if err != nil {
 		c.fail(t, err)
 	}
