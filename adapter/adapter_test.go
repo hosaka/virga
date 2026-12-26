@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/internal/fake"
 )
 
 // ownGoMod is the go.mod of a Virga checkout.
@@ -437,14 +438,21 @@ func TestTestInterrupted(t *testing.T) {
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 	"testing"
 	"time"
 )
 
 func TestSleeps(t *testing.T) {
-	file := os.Getenv("PID_FILE")
+	file, takes := os.Getenv("PID_FILE"), os.Getenv("ENDS_AFTER")
+	interrupted := make(chan os.Signal, 1)
+
+	if takes != "" {
+		signal.Notify(interrupted, os.Interrupt)
+	}
 
 	// Renamed into place, so the file is never read half written.
 	err := os.WriteFile(file+".new", []byte(strconv.Itoa(os.Getpid())), 0o600)
@@ -456,54 +464,91 @@ func TestSleeps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	time.Sleep(time.Minute)
-}
-`)
-
-	file := filepath.Join(t.TempDir(), "pid")
-	t.Setenv("PID_FILE", file)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	done := make(chan error, 1)
-
-	var stdout bytes.Buffer
-
-	go func() {
-		_, err := adapter.Test(ctx, dir, adapter.TestOptions{Args: []string{"-run", "TestSleeps"}, Stdout: &stdout, Stderr: &stdout})
-		done <- err
-	}()
-
-	var (
-		content []byte
-		err     error
-	)
-
-	for content, err = os.ReadFile(file); err != nil; content, err = os.ReadFile(file) {
-		select {
-		case err = <-done:
-			t.Fatalf("Test() = %v before the scenario started\n%s", err, &stdout)
-		case <-time.After(10 * time.Millisecond):
-		}
+	select {
+	case <-interrupted:
+	case <-time.After(time.Minute):
 	}
 
-	pid, err := strconv.Atoi(string(content))
+	d, err := time.ParseDuration(takes)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	cancel()
+	time.Sleep(d)
+	fmt.Println("the last line")
+}
+`)
 
-	begin := time.Now()
+	for _, tc := range []struct {
+		name  string
+		takes string        // the time the scenario takes to end once interrupted, "" for one the interrupt ends at once
+		grace time.Duration // 0 for Test's own
+		ends  bool          // the scenario gets to its last line
+	}{
+		{"at once", "", 0, false},
+		{"after 2s", "2s", 0, true},
+		{"after more than the grace", "1m", 500 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.grace != 0 {
+				adapter.SetTestGrace(t, tc.grace)
+			}
 
-	err = <-done
-	if !errors.Is(err, context.Canceled) || time.Since(begin) > 5*time.Second {
-		t.Errorf("Test() = %v %s after its context ended, want context.Canceled within 5s", err, time.Since(begin))
-	}
+			file := filepath.Join(t.TempDir(), "pid")
+			t.Setenv("PID_FILE", file)
+			t.Setenv("ENDS_AFTER", tc.takes)
 
-	err = syscall.Kill(pid, 0)
-	if !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("the scenario's process %d is left: Kill = %v, want ESRCH", pid, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			var stdout bytes.Buffer
+
+			go func() {
+				_, err := adapter.Test(ctx, dir, adapter.TestOptions{Args: []string{"-run", "TestSleeps"}, Stdout: &stdout, Stderr: &stdout})
+				done <- err
+			}()
+
+			var (
+				content []byte
+				err     error
+			)
+
+			for content, err = os.ReadFile(file); err != nil; content, err = os.ReadFile(file) {
+				select {
+				case err = <-done:
+					t.Fatalf("Test() = %v before the scenario started\n%s", err, &stdout)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+
+			pid, err := strconv.Atoi(string(content))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cancel()
+
+			begin := time.Now()
+
+			err = <-done
+			if !errors.Is(err, context.Canceled) || time.Since(begin) > 30*time.Second {
+				t.Errorf("Test() = %v %s after its context ended, want context.Canceled within 30s", err, time.Since(begin))
+			}
+
+			if strings.Contains(stdout.String(), "the last line") != tc.ends {
+				t.Errorf("the interrupted scenario printed\n%s\nwant its last line there: %t", &stdout, tc.ends)
+			}
+
+			// A killed process that nobody waits for takes a moment to end.
+			for deadline := time.Now().Add(5 * time.Second); fake.Runs(pid); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+
+					t.Fatalf("the scenario's process %d still runs 5s after Test()", pid)
+				}
+			}
+		})
 	}
 }

@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// testGrace is how long the tests may take to end once interrupted, before what is left of them is killed.
-const testGrace = 10 * time.Second
+// testGrace is how long the tests may take to end once interrupted, before what is left of them is killed. It is over the 30 seconds that tofu gets to save its state. Tests shorten it.
+var testGrace = 45 * time.Second
 
 // TestOptions is how Test runs a virga directory's scenarios.
 type TestOptions struct {
