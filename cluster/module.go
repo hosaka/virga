@@ -81,7 +81,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	if c.Server != nil {
 		wg.Go(func() {
-			pools, drivers, nets, poolsUnread := observePools(ctx, t, c)
+			pools, drivers, nets, poolsUnread := observePoolsAndNetworks(ctx, t, c)
 
 			l := observeLists(ctx, t, c, drivers, nets)
 			if poolsUnread != "" {
@@ -303,8 +303,8 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePools reads each pool's status on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed, both are empty, and unread says why, as it does for the networks.
-func observePools(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, nets networks, unread string) {
+// observePoolsAndNetworks reads each pool's status on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and unread says why.
+func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, nets networks, unread string) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
