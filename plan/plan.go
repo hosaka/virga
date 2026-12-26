@@ -235,17 +235,20 @@ type Step struct {
 	Say      string // what it does, as a runbook's line
 	Do       func(ctx context.Context, a *Action) error
 	Done     model.Check   // nil: the operation's record decides whether it ran
+	Again    bool          // without a Done, runs again on a resume though the record has it as done
 	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
 	Probe    Probe         // asked in place of Done, before the step and after Do at once and then every 2 seconds, with no observation
 }
 
-// validate refuses a step without Do and a probe without Done.
+// validate refuses a step without Do, a probe without Done and a step with a Done that runs again.
 func (s *Step) validate() error {
 	switch {
 	case s.Do == nil:
 		return fmt.Errorf("step %s has no Do", s.Name)
 	case s.Probe != nil && s.Done == nil:
 		return fmt.Errorf("step %s has a probe and no Done", s.Name)
+	case s.Again && s.Done != nil:
+		return fmt.Errorf("step %s runs again and has a Done", s.Name)
 	}
 
 	return nil
