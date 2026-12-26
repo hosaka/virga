@@ -124,7 +124,7 @@ case "$ran" in
 	if broken; then
 		case "$BROKEN $ran" in
 		"package "*" linstor-controller="*) ;;
-		"dependency "*" --fix-broken"*) pinned || fail "the repair takes the newest" ;;
+		"dependency "*" --fix-broken"*) [ ! -e "$list" ] || pinned || fail "the repair takes the newest" ;;
 		*) fail "E: Unmet dependencies" ;;
 		esac
 	fi ;;
@@ -232,6 +232,7 @@ func TestInstallScript(t *testing.T) {
 		{name: "an earlier run was interrupted", env: []string{"LISTED=1.35.3-1", "INTERRUPTED=1"}, installed: installed, logged: "install.sh stderr: waiting for the apt-get that is already running"},
 		{name: "a package is half installed", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=package"}, again: true, installed: installed},
 		{name: "a package lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, again: true, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
+		{name: "a tool lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
 		{name: "the disk is full", env: []string{"LISTED=1.35.3-1", "NO_ROOM=1"}, installed: installed[:1], err: "failed to write (No space left on device)\nE: Sub-process /usr/bin/dpkg returned an error code (1)"},
 		{name: "apt-get and dpkg read all of stdin", env: []string{"LISTED=1.35.3-1", "READS_STDIN=1"}, installed: installed},
 	} {
@@ -266,6 +267,11 @@ func TestInstallScript(t *testing.T) {
 			})
 			if !slices.Equal(got, tc.installed) {
 				t.Errorf("the script installed with %q, want %q", got, tc.installed)
+			}
+
+			_, err = os.Stat(filepath.Join(host, "preferences.d", "linstor"))
+			if (err == nil) != (len(tc.installed) > 0) {
+				t.Errorf("the pin's file gives %v, want one only for a version the script installs", err)
 			}
 
 			if tc.logged != "" && !slices.Contains(log, tc.logged) {

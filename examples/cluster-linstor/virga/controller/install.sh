@@ -21,9 +21,6 @@ if pgrep -x apt-get > /dev/null; then
 fi
 while pgrep -x apt-get > /dev/null; do sleep 2; done
 
-# --fix-broken would take the newest version, and LINSTOR's database doesn't go back from one.
-printf 'Package: linstor-controller linstor-common\nPin: version %s-*\nPin-Priority: 900\n' "$version" | tee /etc/apt/preferences.d/linstor > /dev/null
-
 # A run that was cut short leaves packages to configure. What this can't, the installs below repair or report.
 dpkg --configure -a || true
 
@@ -45,6 +42,9 @@ if [ -z "$package" ]; then
     echo "packages.linbit.com has no linstor-controller $version" >&2
     exit 3
 fi
+
+# --fix-broken would take the newest version, and an apt upgrade later on too. LINSTOR's database doesn't go back from one.
+printf 'Package: linstor-controller linstor-common\nPin: version %s-*\nPin-Priority: 900\n' "$version" | tee /etc/apt/preferences.d/linstor > /dev/null
 
 # The controller depends on linstor-common of its own version, and apt would take the newest.
 install_packages "linstor-controller=$package" "linstor-common=$package" linstor-client
