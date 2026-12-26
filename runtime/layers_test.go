@@ -15,6 +15,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -681,5 +682,121 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 			t.Cleanup(func() { _ = w.Close() })
 		})
+	}
+}
+
+func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
+	const release = "202612151427"
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "")
+
+	form := op.New(op.Spec[struct{}]{Name: "form", Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		p.Step(plan.Step{Name: "s", Do: func(context.Context, *plan.Action) error {
+			t.Error("the build ran a step beside the bound command")
+
+			return nil
+		}})
+		p.Post("p", holds)
+	}})
+	modules := []module.Module{former{worldModule{w: newWorld()}, form}}
+	clustered := layer.New("clustered", layer.Installed, form.With(struct{}{}))
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	known := runtime.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: coder{}}
+
+	wantedWith := func(bound map[op.Definition]string) []layer.Manifest {
+		wanted, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: bound}, modules, coder{})
+		if err != nil {
+			t.Fatalf("Wanted: %v", err)
+		}
+
+		return wanted
+	}
+
+	// The environment has the layer as the CLI builds it, and one a test took on the layer that the binding builds.
+	built := wantedWith(map[op.Definition]string{form: script})[2]
+	code := []layer.Input{{Name: "the tests", Hash: "t"}}
+	mine := layer.NamedManifest("mine", built, code)
+	_, connected := hostOf(t, top, release, append(wantedWith(nil), mine))
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// A build neither starts nor waits for a lost node.
+	err = e.SetLost([]string{"node-1"})
+	if err != nil {
+		t.Fatalf("SetLost: %v", err)
+	}
+
+	// run is a new run with the binding, started without a target as Ensure wants it.
+	run := func(target *module.Target) (*runtime.Run, *bytes.Buffer) {
+		out := &bytes.Buffer{}
+
+		r, err := runtime.Start(runtime.Options{
+			StateDir: t.TempDir(), Out: out, Target: target, Modules: modules,
+			Bound: map[op.Definition]runtime.Command{form: {Path: filepath.Base(script), Dir: dir}},
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		t.Cleanup(func() { _ = r.Close() })
+
+		return r, out
+	}
+
+	r, _ := run(target)
+
+	err = r.Build(t.Context(), e, known, built)
+	if err != nil || exists(filepath.Join(dir, "conf"))(nil) != nil {
+		t.Fatalf("the build = %v, want the bound command run", err)
+	}
+
+	ensure := func(w runtime.Want) func(r *runtime.Run) error {
+		return func(r *runtime.Run) error {
+			w.Name, w.Command, w.Layers = "lab", "a test", known
+			_, err := r.Ensure(t.Context(), connected, w)
+
+			return err
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		do   func(r *runtime.Run) error
+		want layer.Manifest
+	}{
+		"a restore of clustered": {func(r *runtime.Run) error { return r.RestoreLayer(t.Context(), e, known, "clustered", false) }, built},
+		"a test at clustered":    {ensure(runtime.Want{Layer: "clustered"}), built},
+		"a test at mine":         {ensure(runtime.Want{Layer: "mine", Named: &runtime.Named{Below: "clustered", Code: code}}), mine},
+	} {
+		r, out := run(nil)
+		err := tc.do(r)
+
+		restored := "layer " + tc.want.Layer + ": restored, key " + tc.want.Key[:12]
+		if err != nil || !slices.Equal(lines(out), []string{restored}) {
+			t.Errorf("%s with the binding = %v with the output %q, want %q alone", name, err, lines(out), restored)
+		}
+	}
+
+	states, err := runtime.LayerStates(t.Context(), e, modules, "", known)
+	if err != nil || len(states) != 5 {
+		t.Fatalf("LayerStates() = %+v, %v, want empty, installed, clustered twice and mine", states, err)
+	}
+
+	for _, state := range states {
+		throughTheBinding := state.Key == built.Key || state.Key == mine.Key
+		if state.Current == throughTheBinding || throughTheBinding && !slices.Equal(state.Changed, []string{"the command bound to former.form is gone"}) {
+			t.Errorf("the CLI, which has no binding, has %+v, want stale %t, naming the command", state, throughTheBinding)
+		}
+	}
+
+	r, _ = run(nil)
+
+	deleted, err := r.PruneLayers(t.Context(), e, known)
+	if err != nil || len(deleted) != 1 || deleted[0].Key == built.Key || deleted[0].Name != "clustered" {
+		t.Errorf("a prune with the binding deleted %v, %v, want the CLI's clustered alone", deleted, err)
 	}
 }

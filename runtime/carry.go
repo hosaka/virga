@@ -139,6 +139,7 @@ func endLeft(ctx context.Context, left process.Group) (stop func()) {
 // Command is an external command that carries an operation out, SPEC 7.1.
 type Command struct {
 	Path string
+	Dir  string // where a relative Path is from, "" for the run's Options.Dir
 }
 
 // Entry is "command <path>".
@@ -149,6 +150,23 @@ func (c Command) Entry() string {
 // event is the command's line with status and message.
 func (c Command) event(status, message string) Event {
 	return Event{Kind: "command", Name: c.Path, Status: status, Message: message}
+}
+
+// file is where the command's executable is, a relative Path being from Dir, else from dir, else from the working directory.
+func (c Command) file(dir string) string {
+	name := c.Path
+
+	from := cmp.Or(c.Dir, dir)
+	if from != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(from, name)
+	}
+
+	// A layer's key hashes the file at the path, so a bare name is the working directory's, not one on PATH.
+	if !strings.ContainsRune(name, filepath.Separator) {
+		name = "." + string(filepath.Separator) + name
+	}
+
+	return name
 }
 
 // carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. Once ctx ends it holds interrupts until the directory is gone, so a second one doesn't leave the client key behind.
@@ -184,22 +202,12 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (le
 
 // run runs the command with the configuration in dir and the intent's JSON on stdin, and is what it left running that no interrupt has reached, its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
 func (c Command) run(ctx context.Context, r *Run, q Request, dir string) (left *process.Group, stderr []string, err error) {
-	name := c.Path
-	if r.commandDir != "" && !filepath.IsAbs(name) {
-		name = filepath.Join(r.commandDir, name)
-	}
-
-	// A layer's key hashes the file at the path, so a bare name is the working directory's, not one on PATH.
-	if !strings.ContainsRune(name, filepath.Separator) {
-		name = "." + string(filepath.Separator) + name
-	}
-
 	target := "real"
 	if r.target.Virtual {
 		target = "virtual"
 	}
 
-	cmd := exec.Command(name)
+	cmd := exec.Command(c.file(r.commandDir))
 	cmd.Env = append(ClientEnv(dir), "VIRGA_OPERATION="+q.Name, "VIRGA_TARGET="+target)
 	cmd.Stdin = bytes.NewReader(append(q.Intent.JSON(), '\n'))
 

@@ -21,7 +21,7 @@ import (
 // stopGrace is a machine's shutdown before it is stopped by force.
 var stopGrace = 2 * time.Minute
 
-// FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster and for poweron's gates. Tests shorten it.
+// FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster, for poweron's gates and, after a poweron that a carrier carried out, for the members to reach each other. Tests shorten it.
 var FormedDeadline = 15 * time.Minute
 
 // formedWait is the wait of Formed, which asks the nodes' own Incus.
@@ -145,7 +145,7 @@ func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
 	}
 }
 
-// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, then powers the cluster on. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
+// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, then powers the cluster on. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the plan of the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	end := time.Now().Add(FormedDeadline)
 
@@ -177,7 +177,7 @@ func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	}
 
 	if clustered {
-		err = r.powerOn(ctx, e, left(end))
+		err = r.powerOn(ctx, e, lost, end)
 		if err != nil && len(stopped) > 0 {
 			return afterChange(err)
 		}
@@ -209,7 +209,7 @@ func left(end time.Time) time.Duration {
 	return time.Until(end).Round(time.Millisecond)
 }
 
-// stuck is err of a wait of virga env start on e before its power-on, naming the ways out when it timed out, the one that stops nothing first.
+// stuck is err of a wait of virga env start on e outside its power-on, naming the ways out when it timed out, the one that stops nothing first.
 func stuck(e *env.Env, err error) error {
 	if errors.Is(err, ErrTimeout) {
 		return fmt.Errorf("env %s: %w. virga env start %s run again waits on and stops nothing. %s", e.Name, err, e.Name, byForce(e))
@@ -232,8 +232,8 @@ func byForce(e *env.Env) string {
 	return fmt.Sprintf("virga env stop --force %s stops its machines, as a power cut does", e.Name)
 }
 
-// powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them within deadline.
-func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) error {
+// powerOn runs the power-on of the module that implements op.Power once its gates hold, waiting for them until end. A carrier runs none of the plan's waits, so after one it waits until every member but the lost ones reaches the others, for as long as the members may still start.
+func (r *Run) powerOn(ctx context.Context, e *env.Env, lost []string, end time.Time) error {
 	p, ok := op.PowerOf(r.modules)
 	if !ok {
 		return nil
@@ -244,7 +244,15 @@ func (r *Run) powerOn(ctx context.Context, e *env.Env, deadline time.Duration) e
 		return err
 	}
 
-	return r.operateOnceGatesHold(ctx, e, q, deadline)
+	err = r.operateOnceGatesHold(ctx, e, q, left(end))
+	if err != nil || carrierOf(q) == nil {
+		return err
+	}
+
+	w := plan.PeersWait(lost...)
+	w.Deadline = max(left(end), w.Deadline)
+
+	return stuck(e, r.Wait(ctx, w))
 }
 
 // operateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on e planned from the model they held on.
@@ -288,14 +296,21 @@ func (r *Run) operate(ctx context.Context, intent op.Intent) error {
 	return r.Operate(ctx, q)
 }
 
-// request is the request that runs intent under the name of the module that owns it.
+// request is the request that runs intent under the name of the module that owns it, by the command bound to its operation when there is one.
 func (r *Run) request(intent op.Intent) (Request, error) {
 	_, name, ok := op.OwnerOf(r.modules, intent.Definition())
 	if !ok {
 		return Request{}, fmt.Errorf("no module owns the operation %s", intent.Definition().Name())
 	}
 
-	return Request{Name: name, Intent: intent}, nil
+	q := Request{Name: name, Intent: intent}
+
+	command, ok := r.bound[intent.Definition()]
+	if ok {
+		q.By = command
+	}
+
+	return q, nil
 }
 
 // nodesOf are the names of e's nodes.

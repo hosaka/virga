@@ -58,6 +58,8 @@ type Options struct {
 	Dir      string                    // the adapter's directory, where a command's relative path is from, "" for the working directory
 	Seam     *seam.Manifest            // the setup's, nil without one
 	Facts    *seam.Facts               // the environment's, without Address, nil for a real cluster
+
+	Bound map[op.Definition]Command // carries out these operations wherever the run starts them itself, a layer's build included
 }
 
 // Run is one invocation's work, its events printed and everything it did in its log.
@@ -74,7 +76,8 @@ type Run struct {
 	records *Records
 	named   bool // a record has the run's id, so the record of a later operation needs its own
 
-	commandDir string // Options.Dir
+	commandDir string                    // Options.Dir
+	bound      map[op.Definition]Command // Options.Bound
 
 	manifest  *seam.Manifest
 	facts     func() seam.Facts // the environment's as they are now, nil for a real cluster
@@ -150,6 +153,7 @@ func Start(o Options) (*Run, error) {
 		log:     log,
 
 		commandDir: o.Dir,
+		bound:      o.Bound,
 		manifest:   o.Seam,
 	}
 

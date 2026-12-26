@@ -192,6 +192,11 @@ func (r *Run) SetPlacement(edits []seam.Edit) {
 	r.placement = slices.Clone(edits)
 }
 
+// Placement is the placement edits that each staging makes.
+func (r *Run) Placement() []seam.Edit {
+	return slices.Clone(r.placement)
+}
+
 // workspace stages the repository anew for the run's environment. Its error is final, since no observation tells whether a copy was made.
 func (r *Run) workspace(ctx context.Context) (*seam.Workspace, error) {
 	switch {

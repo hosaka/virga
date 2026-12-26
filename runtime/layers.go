@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
@@ -33,15 +34,28 @@ type Layers struct {
 	Code     layer.Coder
 
 	Staged func(ctx context.Context) ([]layer.Input, []string, error) // the inputs of the staged copy, from Staged, nil for a setup without a seam
+
+	bound map[op.Definition]string // the file of each command bound in the run that works on them
 }
 
-// staged is Staged bound to ctx, as layer.Data takes it, nil where Staged is.
-func (l Layers) staged(ctx context.Context) func() ([]layer.Input, []string, error) {
-	if l.Staged == nil {
-		return nil
+// data is what the layers of an environment at the release version with the settings read, a command's relative path being from dir. Its Staged is bound to ctx, and nil where l's is.
+func (l Layers) data(ctx context.Context, version string, settings env.Settings, dir string) layer.Data {
+	d := layer.Data{Topology: l.Topology, Release: version, Host: settings, Dir: dir, Bound: l.bound}
+	if l.Staged != nil {
+		d.Staged = func() ([]layer.Input, []string, error) { return l.Staged(ctx) }
 	}
 
-	return func() ([]layer.Input, []string, error) { return l.Staged(ctx) }
+	return d
+}
+
+// withBound is l with the commands bound in the run, which its keys take.
+func (r *Run) withBound(l Layers) Layers {
+	l.bound = make(map[op.Definition]string, len(r.bound))
+	for d, c := range r.bound {
+		l.bound[d] = c.file(r.commandDir)
+	}
+
+	return l
 }
 
 // LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
@@ -120,7 +134,7 @@ func LayerStates(ctx context.Context, e *env.Env, modules []module.Module, dir s
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
 func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := judge(ctx, e, r.modules, r.commandDir, l)
+	j, err := judge(ctx, e, r.modules, r.commandDir, r.withBound(l))
 	if err != nil {
 		return err
 	}
@@ -312,7 +326,7 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
 func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := judge(ctx, e, r.modules, r.commandDir, l)
+	j, err := judge(ctx, e, r.modules, r.commandDir, r.withBound(l))
 	if err != nil {
 		return nil, err
 	}
@@ -373,6 +387,8 @@ func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.Laye
 
 // Ensure is the environment at the layer, stopped and locked for Command: created when the host has none or New asks for it, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. A named layer is restored and never built. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
 func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
+	w.Layers = r.withBound(w.Layers)
+
 	if w.Named != nil {
 		return r.ensureNamed(ctx, h, w)
 	}
@@ -395,7 +411,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	want := func() ([]layer.Manifest, error) {
-		return layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.staged(ctx)}, r.modules, w.Code)
+		return layer.Wanted(top, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
 	}
 
 	wanted, keyErr := want()
@@ -503,7 +519,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, keyErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.staged(ctx)}, r.modules, w.Code)
+	wanted, keyErr := layer.Wanted(below, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
 	if keyErr != nil && !lacksKeys(keyErr) {
 		return e, keyErr
 	}
@@ -1105,7 +1121,7 @@ func judge(ctx context.Context, e *env.Env, modules []module.Module, dir string,
 	}
 
 	// Resolve gives a release that is named as it is, so the keys need no lookup.
-	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir, Staged: l.staged(ctx)}
+	data := l.data(ctx, cmp.Or(l.Release, e.Release), e.Settings, dir)
 
 	// The highest first, so a layer below one has its chain already.
 	for _, k := range slices.Backward(j.known) {

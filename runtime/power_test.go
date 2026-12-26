@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -227,19 +229,27 @@ func TestOperateUsesTheModelItIsGiven(t *testing.T) {
 	}
 }
 
-// powerModule is the world's module, which powers a cluster on with on.
+// powerModule is the world's module, which powers a cluster off with off and on with on.
 type powerModule struct {
 	worldModule
 
-	on op.Intent
+	off, on op.Intent
 }
 
 func (m powerModule) Operations() []op.Definition {
-	return []op.Definition{m.on.Definition()}
+	var ops []op.Definition
+
+	for _, i := range []op.Intent{m.off, m.on} {
+		if i != nil {
+			ops = append(ops, i.Definition())
+		}
+	}
+
+	return ops
 }
 
-func (powerModule) PowerOff() op.Intent {
-	return nil
+func (m powerModule) PowerOff() op.Intent {
+	return m.off
 }
 
 func (m powerModule) PowerOn() op.Intent {
@@ -323,7 +333,7 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 					return http.StatusOK, api.InstanceState{Status: machine.String(), StatusCode: machine}
 				})
 
-				r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule{w: newWorld()}, tc.on}}})
+				r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}, on: tc.on}}})
 
 				err := r.StartEnv(t.Context(), e)
 				if !errors.Is(err, tc.is) {
@@ -463,5 +473,150 @@ func TestAnInterruptedStopGivesNoReasonForASkippedPowerOff(t *testing.T) {
 	err := r.StopEnv(ctx, labOfTwo(t, "node-1"), false)
 	if !errors.Is(err, context.Canceled) || strings.Contains(out.String(), "no poweroff") {
 		t.Errorf("StopEnv(interrupted while it asks) = %v and printed %q, want context.Canceled and no reason", err, out)
+	}
+}
+
+// members is lab's target whose nodes, two of them, are the members of one cluster. node-1 passes a request on to node-2 once it was asked more than fails times.
+func members(t *testing.T, fails int) (*module.Target, []*fake.Node) {
+	t.Helper()
+
+	nodes := fake.NewCluster(t, 2)
+
+	var listed []api.ClusterMember
+	for i, n := range nodes {
+		listed = append(listed, api.ClusterMember{ServerName: fmt.Sprintf("node-%d", i+1), URL: n.URL(), Status: "Online"})
+	}
+
+	for i, n := range nodes {
+		member := server(true)
+		member.Auth = "trusted"
+		member.APIExtensions = []string{"clustering"}
+		member.Environment.Certificate = n.Certificate()
+		member.Environment.CertificateFingerprint = "f1"
+		member.Environment.ServerName = listed[i].ServerName
+
+		n.Handle("/1.0/cluster/members", listed)
+		n.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+			if i == 0 && r.URL.Query().Has("target") && asked(n) <= fails {
+				return http.StatusInternalServerError, "Target cluster member is unavailable"
+			}
+
+			return http.StatusOK, member
+		})
+	}
+
+	return nodesAt(t, nodes[0].Addr(), nodes[1].Addr()), nodes
+}
+
+// asked is how many requests n was asked to pass on to node-2.
+func asked(n *fake.Node) int {
+	return len(slices.DeleteFunc(n.Requests(), func(r string) bool { return r != "GET /1.0?target=node-2" }))
+}
+
+// notReady ends a StartEnv that got to its last wait, for the nodes' readiness, on an environment without a client certificate.
+const notReady = "node-1: the environment's client certificate: "
+
+func TestABuildRunsTheBoundCommands(t *testing.T) {
+	target, _ := members(t, 0)
+
+	var kept []string
+
+	// operation is a power operation of that name whose plan has a step that keeps a fact beside one that doesn't.
+	operation := func(name string) op.Intent {
+		return op.New(op.Spec[struct{}]{Name: name, Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+			p.Step(plan.Step{Name: "note", Keeps: true, Do: func(context.Context, *plan.Action) error {
+				kept = append(kept, name)
+
+				return nil
+			}})
+			p.Step(plan.Step{Name: "act", Do: func(context.Context, *plan.Action) error {
+				t.Errorf("the plan of %s ran a step beside its command", name)
+
+				return nil
+			}})
+			p.Post("p", holds)
+		}}).With(struct{}{})
+	}
+
+	m := powerModule{worldModule: worldModule{w: newWorld()}, off: operation("poweroff"), on: operation("poweron")}
+	offScript, offDir := carryScript(t, "")
+	onScript, onDir := carryScript(t, "")
+
+	e := labOfTwo(t, "node-1", "node-2")
+	r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{m}, Dir: t.TempDir(), Bound: map[op.Definition]runtime.Command{
+		m.off.Definition(): {Path: offScript},
+		m.on.Definition():  {Path: filepath.Base(onScript), Dir: onDir},
+	}})
+
+	err := r.StopEnv(t.Context(), e, false)
+	if err != nil || exists(filepath.Join(offDir, "conf"))(nil) != nil || exists(filepath.Join(onDir, "conf"))(nil) == nil {
+		t.Fatalf("StopEnv() = %v with the output %q, want the script of poweroff run alone", err, lines(out))
+	}
+
+	err = r.StartEnv(t.Context(), e)
+	if err == nil || !strings.HasPrefix(err.Error(), notReady) || exists(filepath.Join(onDir, "conf"))(nil) != nil {
+		t.Fatalf("StartEnv() = %v with the output %q, want the script of poweron run", err, lines(out))
+	}
+
+	if !slices.Equal(kept, []string{"poweroff", "poweron"}) {
+		t.Errorf("the steps that keep a fact ran in %q, want in both", kept)
+	}
+}
+
+func TestAPowerOnByACommandWaitsForThePeers(t *testing.T) {
+	const reached = "wait every member reaches the others: done"
+
+	script, _ := carryScript(t, "")
+	planned := op.New(op.Spec[struct{}]{Name: "poweron", Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		p.Wait(plan.PeersWait())
+		p.Post("p", holds)
+	}})
+	scripted := op.New(op.Spec[struct{}]{Name: "poweron", Command: script, Posts: func(struct{}) []model.NamedCheck {
+		return []model.NamedCheck{{Name: "p", Check: holds}}
+	}})
+	bound := map[op.Definition]runtime.Command{planned: {Path: script}}
+
+	for _, tc := range []struct {
+		name  string
+		on    *op.Operation[struct{}]
+		bound map[op.Definition]runtime.Command
+		lost  []string
+		fails int    // how often node-1 doesn't reach node-2
+		after string // the line that the wait comes after, "" for the plan's own
+		asked int    // how often node-1 is asked for node-2
+	}{
+		{"a bound command", planned, bound, nil, 2, "operation world.poweron: done", 3},
+		{"its spec's command", scripted, nil, nil, 2, "operation world.poweron: done", 3},
+		{"its plan", planned, nil, nil, 2, "", 3},
+		{"a bound command beside a lost member", planned, bound, []string{"node-2"}, math.MaxInt, "operation world.poweron: done", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := labOfTwo(t, "node-1", "node-2")
+
+			err := e.SetLost(tc.lost)
+			if err != nil {
+				t.Fatalf("SetLost: %v", err)
+			}
+
+			target, nodes := members(t, tc.fails)
+			m := powerModule{worldModule: worldModule{w: newWorld()}, on: tc.on.With(struct{}{})}
+			r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{m}, Bound: tc.bound})
+
+			err = r.StartEnv(t.Context(), e)
+			if err == nil || !strings.HasPrefix(err.Error(), notReady) {
+				t.Fatalf("StartEnv() = %v with the output %q, want it to get to the nodes' readiness", err, lines(out))
+			}
+
+			got := lines(out)
+			waits := slices.DeleteFunc(slices.Clone(got), func(line string) bool { return line != reached })
+
+			if len(waits) != 1 || slices.Index(got, reached) < slices.Index(got, tc.after) || tc.after != "" && !slices.Contains(got, tc.after) {
+				t.Errorf("StartEnv() printed %q, want %q once, after %q", got, reached, tc.after)
+			}
+
+			if asked(nodes[0]) != tc.asked {
+				t.Errorf("node-1 was asked for node-2 %d times, want %d", asked(nodes[0]), tc.asked)
+			}
+		})
 	}
 }
