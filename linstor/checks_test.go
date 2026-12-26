@@ -163,6 +163,35 @@ func TestSynced(t *testing.T) {
 	requireWontRecover(t, err, true)
 }
 
+func TestSyncedOfALostDisk(t *testing.T) {
+	lost := func(flagged bool) error {
+		return linstor.Synced(changed(t, func(s *linstor.State) {
+			s.Resources[0].Name = "app-res"
+			s.Resources[0].Replicas[1].Disks = []string{"Diskless"}
+			s.Resources[0].Replicas[1].Diskless = flagged
+		}))
+	}
+
+	err := lost(false)
+	requireError(t, err, "app-res on node-2 has lost its disk")
+	requireWontRecover(t, err, false)
+
+	err = lost(true)
+	if err != nil {
+		t.Fatalf("Synced on a replica that is diskless: %v", err)
+	}
+}
+
+func TestSyncedOfADeletionThatWaits(t *testing.T) {
+	err := linstor.Synced(changed(t, func(s *linstor.State) {
+		setConnection(s, "node-2", "VERSION_MISMATCH")
+		s.Resources[0].Name = "app-res"
+		s.Resources[0].Replicas[1] = linstor.Replica{Node: "node-2", Disks: []string{""}, Deleting: true}
+	}))
+	requireError(t, err, "app-res on node-2 is being deleted")
+	requireWontRecover(t, err, false)
+}
+
 // Observed from the recorded answers: node-3 booted a satellite of another version, and its peers have its copies at Connecting.
 func TestSyncedWithASatelliteThatBootedAnotherVersion(t *testing.T) {
 	ctl := serveController(t, recorded(t, "node-3-version-mismatch", "app"))

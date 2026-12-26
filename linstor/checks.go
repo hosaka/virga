@@ -26,7 +26,7 @@ const (
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
 
-// Synced holds when every satellite is ONLINE or VERSION_MISMATCH, and on the online ones every replica is in sync with its peers.
+// Synced holds when every satellite is ONLINE or VERSION_MISMATCH, no replica is being deleted, and those of the online ones are in sync.
 var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -43,6 +43,10 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 
 	for _, r := range s.Resources {
 		for _, replica := range r.Replicas {
+			if replica.Deleting {
+				errs = append(errs, fmt.Errorf("%s on %s is being deleted", r.Name, replica.Node))
+			}
+
 			satellite, listed := s.Satellites[replica.Node]
 			if !listed || satellite.Connection == online {
 				errs = append(errs, inSync(r.Name, replica)...)
@@ -230,17 +234,19 @@ func satelliteOnline(s *State, node string) error {
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
 }
 
-// inSync are what keeps replica of resource from being in sync.
+// inSync are what keeps replica of resource's disks and links from being in sync.
 func inSync(resource string, replica Replica) []error {
 	var errs []error
 
-	if replica.Deleting {
-		errs = append(errs, fmt.Errorf("%s on %s is being deleted", resource, replica.Node))
-	}
-
 	for _, disk := range replica.Disks {
 		switch disk {
-		case upToDate, diskless:
+		case upToDate:
+		case diskless:
+			// A replica that isn't meant to be diskless reads so when its disk failed, and while it is being made.
+			if !replica.Diskless {
+				errs = append(errs, fmt.Errorf("%s on %s has lost its disk", resource, replica.Node))
+			}
+
 		case "":
 			errs = append(errs, fmt.Errorf("%s on %s has a disk with no state", resource, replica.Node))
 		default:
