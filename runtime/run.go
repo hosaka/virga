@@ -236,7 +236,7 @@ func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	return c, nil
 }
 
-// observeListed is Observe for a run's waits and for every observation of an operation after its first. It fails on a cluster that gave no list of its members, so only the gates judge such a model, the operation's first, and the steps before anything changed. Why goes to the run's log, since a wait's remedy comes once its report stays the same.
+// observeListed is Observe, which fails where the cluster gave no list of its members. An operation's first observation is Observe itself, so its gates judge such a model. The reason goes to the log and not into the error, since a wait's remedy runs once its report stays the same.
 func (r *Run) observeListed(ctx context.Context) (*model.Cluster, error) {
 	c, err := r.Observe(ctx)
 	if err != nil || c.MembersUnread == "" {
