@@ -162,6 +162,7 @@ When a module needs them:
 | Module | For Virga |
 |---|---|
 | `LINBIT/golinstor` v0.66.0 | the linstor module. It is the client Incus's own LINSTOR driver uses. |
+| `pkg/sftp` | the size of a DRBD device, read in a container. Incus's file pull can't read `/sys`. BSD-2-Clause, and Incus's client has it already. |
 | `ovn-kubernetes/libovsdb` v0.9.1 | the ovn module, once reading the databases needs typed rows. Running `ovs-appctl` through exec comes first. |
 
 ### 4.2 Build
@@ -1543,7 +1544,7 @@ The root counts as movable on any pool, so an instance whose root is on a local 
 
 ### 6.4 linstor
 
-The linstor module reads the cluster's LINSTOR, judges it, and brings LINSTOR up as a cluster is bootstrapped and as nodes join. `NoDrift` and the size of a volume's DRBD device aren't built until phase 10b, section 14. Its parts in the OS update, in powering off and on and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
+The linstor module reads the cluster's LINSTOR, judges it, and brings LINSTOR up as a cluster is bootstrapped and as nodes join. Its parts in the OS update, in powering off and on and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
 
 A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and still reads and checks a cluster that has a controller.
 
@@ -1571,7 +1572,7 @@ A section Virga can't create on every node is refused by the gate `the linstor s
 - The controller: its address from `storage.linstor.controller_connection`, its version, and the instance and member it runs on.
 - Every satellite: the address and the connection status LINSTOR has for it, and its storage pools but `DfltDisklessStorPool`, which every one has.
 - Every resource: its replicas, each volume's disk state, its peer connections and replication states, whether it's in use.
-- Every volume definition with an exact size, and the size of its DRBD device on each member. The device's size isn't built until phase 10b, section 14.
+- Every volume definition: its size, whether that is exact, and the minor of its DRBD device. Of one with an exact size also the device's size on every member with a replica.
 - What Incus has in its pools of the driver `linstor`, the volumes and snapshots of every project, by the names LINSTOR has for them.
 - Per node of the model: the satellite version staged for the next boot, whether `incus-linstor` is pinned, whether the node's LINSTOR service is switched on, whether the topology's section lists it as diskless, and the IP addresses of its address in the topology.
 
@@ -1585,6 +1586,10 @@ The controller, the nodes and Incus's lists are read side by side, each read wit
   - **The run's later observations take it from the one that found it** while the connection stays and the cluster lists the instance. When none had the address of a controller that answered, they look again only once other instances run, or while one that runs showed no address. With several controllers each observation looks, since another may answer.
   - **It isn't known,** `instance_unread` with the reason, when the name doesn't resolve, when several instances have the address and none of them is in `default`, `several instances have the address 10.0.0.5: a/x and b/y`, and when none has it and Incus gives no state of one that isn't stopped, as of one on a lost member, or leaves out one that runs, as one that moves meanwhile.
   - **An instance that runs and shows no address doesn't make it unknown,** since one may have no network device at all. So a controller in an instance that has no address yet reads as one in no instance, until an observation sees the address.
+- **The size of a DRBD device** isn't in LINSTOR's API. A volume whose definition has `DrbdOptions/ExactSize` can have grown past that size, and shrinks back when every replica goes down. So Virga reads `/sys/block/drbd<minor>/size` on every member with a replica of such a volume, a diskless one too, since its device has the size as well. While no volume has an exact size it asks nothing.
+  - **It reads the file in a container,** over SFTP, since IncusOS has no shell and `/sys` in a container has the host's devices. A virtual machine's `/sys` is its own. Incus's file pull can't read there, since a file of `/sys` says that it has 4096 bytes whatever it has. The file has the size in sectors of 512 bytes, the model in KiB.
+  - **One connection to a member is enough.** The first of its running containers that answers, by project and name, gives the sizes of all its volumes. One that refuses the connection, breaks it or takes over 10 seconds is passed over. The members are read at once and all within 30 seconds, after the controller's lists.
+  - **A size that wasn't read** has its reason by member, in `devices_unread`: `no container runs there`, why the last container tried gave nothing, with its name, why the instances weren't read, or what is wrong with that one device's file.
 - **The staged satellite** is the first word of the application's `friendly_version`, `1.35.3 [202612151427]`. IncusOS changes it as an update is staged, before the reboot, so it is the satellite the next start runs and not always the running one.
 - **A service that is switched on** doesn't say that the satellite runs. IncusOS reports no state for it, so whether it does is LINSTOR's word, the connection status.
 - **A replica's peers** are DRBD's connections, which it names by hostname. They are translated through each node's `NodeUname` property to LINSTOR's names.
@@ -1599,7 +1604,8 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 |---|---|
 | `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH` and no replica is being deleted. On the online ones every disk is `UpToDate`, or `Diskless` on a replica that has the flag `DISKLESS`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
 | `SatelliteOnline(member)` | the member's satellite is `ONLINE` |
-| `NoDrift`, not built until phase 10b, section 14 | no DRBD device grew past the exact size of its volume |
+| `SizesRead` | The device of every volume with an exact size was read on at least one member. One is enough, since DRBD gives each connected replica the same size. The check fails per volume, with the members to start a container on, or with why the reads failed. A volume without a replica has no device and is left out. |
+| `NoDrift` | `SizesRead` holds and no DRBD device grew past the exact size of its volume |
 | `Idle` | no resource is in use. A replica whose satellite gives no state may be, so the check fails and names the satellite's status. |
 | `UseKnown` | it is known of every replica whether it is in use. A satellite at `VERSION_MISMATCH` gives no state of its replicas until its node reboots, so for one that has replicas the check says to reboot the node with `POST /1.0/system/:reboot` on its IncusOS API, and that waiting won't help. |
 | `Agrees` | Incus and LINSTOR know the same volumes and snapshots, resources Incus didn't make left out |
@@ -1612,7 +1618,7 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 - **A member that is down** is summed up. `Synced` names its satellite once and counts the connections to it, `4 connections to node-2 are down`, and leaves out their replication states. It does so where LINSTOR lists the peer's satellite as neither `ONLINE` nor `VERSION_MISMATCH`, and a `StandAlone` connection is named all the same. `Idle` and `UseKnown` count the replicas of unknown use by node.
 
 - **Without a formed cluster every check fails,** as it does when what it needs wasn't read.
-- **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle` and `Agrees` hold on a cluster whose topology has no linstor section, and fail on one whose topology has it. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either.
+- **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle`, `Agrees`, `SizesRead` and `NoDrift` hold on a cluster whose topology has no linstor section, and fail on one whose topology has it. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either.
 - **`linstor.synced` and `linstor.agrees`** are the checks the module lists as commands, `virga linstor synced` and `virga linstor agrees`, section 9.
 
 #### Its part in the OS update
@@ -3122,7 +3128,7 @@ The others:
 
 These parts rest on linstor's checks and on what it observes, section 6.4, and these come with them:
 
-- **`NoDrift` and the size of each volume's DRBD device,** which the steps that clear drift go by. LINSTOR's REST API doesn't have the live size: `usable_size_kib` is 8 KiB over the volume's size on a fresh replica and stays there when the device grows. Incus's resources API and metrics have no DRBD sizes. A production cluster reads the live size from `/sys/block/drbd<minor>/size` on each member that holds a resource, in 512-byte sectors, through a file pull from any running container on that member, since IncusOS has no shell. It compares it with the volume definition's `size_kib`, only where `DrbdOptions/ExactSize` is set, and takes the minor from the definition's DRBD layer data. The check is shown on a volume whose device has grown.
+- **`NoDrift` and the size of each volume's DRBD device,** which the steps that clear drift go by. LINSTOR's REST API doesn't have the live size: `usable_size_kib` is 8 KiB over the volume's size on a fresh replica and stays there when the device grows. Incus's resources API and metrics have no DRBD sizes. The live size is in `/sys/block/drbd<minor>/size` on each member that holds a resource, in 512-byte sectors. Virga reads it over SFTP in any running container on that member, since IncusOS has no shell and Incus's file pull can't read `/sys`. It compares it with the volume definition's `size_kib`, only where `DrbdOptions/ExactSize` is set, and takes the minor from the definition's DRBD layer data. The check is shown on a volume whose device has grown.
 - **A volume whose size can't be read refuses the operations that take a member down,** per volume, section 6.4: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`. That is the power-off, and with phase 10c the update and the reboot, the last for the volumes with a replica on its member alone. `virga incusos update --stage-only`, bootstrap, join and poweron never ask. A decide test of the power-off's gate on a model with such a volume, which wants the volume, its members and the way out in the text. On `examples/cluster-linstor`, a power-off that is refused while no container runs on the volume's members, and goes on once one was started on one of them.
 - **A gate on `Synced` rides out a satellite that reconnects.** One that runs another version than the controller's reads `OFFLINE` for up to 10 seconds at a time, and a gate reads once. The power-off's gate on `Synced` observes again for that long before it refuses. A decide test on a model with such a satellite, and a power-off on `examples/cluster-linstor`.
 - **`Synced` tells a replica that lost its disk from a diskless one.** Both read `Diskless`, `inSync` in `linstor/checks.go`, so a member whose drive failed passes. The replica's own flag says which it is, and with the fix one without the flag fails. A deletion that waits for a satellite at `VERSION_MISMATCH` passes too, since that satellite's replicas aren't judged, and fails with the fix. A decide test of each.
