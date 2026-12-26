@@ -297,6 +297,22 @@ func TestRebootedWithAClockThatSteps(t *testing.T) {
 	}
 }
 
+func TestReadmissionIsNoRestore(t *testing.T) {
+	c := recorded(t, "clustered.json")
+	step := incusos.ReadmitStep(c, "node-2")
+	back := rebootedOnto(recorded(t, "clustered.json"), "B", "node-2")
+
+	requireHolds(t, "with node-2 Online after its reboot, the readmission's Done", step.Done(back))
+	requireHolds(t, "without a readmission, the restore's Done", stepOf(t, rebootPlan(c, "node-2"), "restore node-2").Done(back))
+	requireFails(t, step.Done(c), "node-2 hasn't booted again")
+	requireFails(t, step.Done(withStatus(back, "node-2", model.Evacuated)), "node-2 is Evacuated, not Online")
+
+	// A hook can leave the readmission out of a resume.
+	if stepOf(t, rebootPlan(c, "node-2", "readmit node-2"), "restore node-2").Done != nil {
+		t.Fatal("once an earlier run readmitted node-2 the restore has a Done, which holds before it ran, want none")
+	}
+}
+
 func TestRebootOfAnEvacuatedMember(t *testing.T) {
 	c := withStatus(recorded(t, "clustered.json"), "node-2", model.Evacuated)
 	p := rebootPlan(c, "node-2")

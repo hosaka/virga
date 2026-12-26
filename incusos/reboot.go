@@ -148,7 +148,13 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 		h.AfterReboot(p, c, a)
 	}
 
-	p.Step(restoreStep(c, member))
+	restore := restoreStep(c, member)
+	if readmitted(p, member) {
+		// The member is Online before its restore, so the record decides whether that ran.
+		restore.Done = nil
+	}
+
+	p.Step(restore)
 
 	for _, h := range plan.Hooks[Rebooter](p) {
 		h.AfterRestore(p, c, a)
@@ -203,6 +209,19 @@ func restoreStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
+// ReadmitStep brings member back through the cluster's API with nothing started on it, done once it is Online and has booted again since c. The hooks add it after the reboot when an instance on member has to run before its restore.
+func ReadmitStep(c *model.Cluster, member string) plan.Step {
+	return plan.Step{
+		Name: readmitName(member),
+		Say:  fmt.Sprintf("bring %s back through Incus with nothing started on it, action restore with mode skip", member),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			return memberState(ctx, a, c, member, api.ClusterMemberStatePost{Action: "restore", Mode: "skip"}, "the readmission of "+member)
+		},
+		Done:     restored(c, member),
+		Deadline: rebootDeadline,
+	}
+}
+
 // orRebooted holds once member has booted again since planned, else when check holds.
 func orRebooted(planned *model.Cluster, member string, check model.Check) model.Check {
 	again := Rebooted(planned, member)
@@ -238,6 +257,16 @@ func evacuateName(member string) string {
 // rebootName is the name of the step that reboots member.
 func rebootName(member string) string {
 	return "reboot " + member
+}
+
+// readmitted reports whether the hooks added member's readmission to p, or an earlier run of p's operation began it.
+func readmitted(p *plan.Plan, member string) bool {
+	return p.Began(readmitName(member)) || slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Step != nil && e.Name() == readmitName(member) })
+}
+
+// readmitName is the name of the step that readmits member.
+func readmitName(member string) string {
+	return "readmit " + member
 }
 
 // restoreName is the name of the step that restores member.

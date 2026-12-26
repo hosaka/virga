@@ -19,6 +19,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -342,6 +343,39 @@ func TestTheClusterReachesAMemberThatIsBack(t *testing.T) {
 	if err != nil || askedBeforeHook.Load() != 3 {
 		t.Errorf("a reboot whose member is reached on the third ask = %v, and the hook's step after it ran after %d asks, want nil and 3", err, askedBeforeHook.Load())
 	}
+}
+
+// readmitter readmits the member after its reboot, as a module does whose instance there has to run before the others.
+type readmitter struct{ hooked.Module }
+
+func (r readmitter) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	p.Step(incusos.ReadmitStep(c, a.Member))
+	r.Module.AfterReboot(p, c, a)
+}
+
+func TestReadmit(t *testing.T) {
+	l := newLab(t, false)
+	failure := errors.New("not in sync")
+
+	l.hooks = []module.Module{readmitter{hooked.Module{Label: "a", OnDo: func(_ context.Context, moment string) error {
+		if moment == "after the restore of node-2" {
+			return failure
+		}
+
+		return nil
+	}}}}
+
+	r, err := l.reboot(t, "")
+	requireFails(t, err, "step a after the restore of node-2: not in sync")
+
+	sent := []string{"evacuate", "restore skip", "restore"}
+	requireNames(t, "member state changes", memberStates(t, l.nodes), sent)
+
+	failure = nil
+
+	_, err = l.reboot(t, r.ID)
+	requireHolds(t, "the resume", err)
+	requireNames(t, "member state changes once it is resumed", memberStates(t, l.nodes), sent)
 }
 
 func TestARebootNeedsTheListRightBefore(t *testing.T) {
