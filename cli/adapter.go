@@ -109,7 +109,7 @@ exists keeps its own, so delete it with virga env delete to change either.
 
 --reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
 
-An interrupt tells the tests to end, and kills what is left of them 10 seconds later.
+An interrupt tells the tests to end, and kills what is left of them 45 seconds later.
 
 Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
   0  every scenario that ran passed
