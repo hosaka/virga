@@ -2122,6 +2122,8 @@ Virga keeps no configuration of its own in the home directory. A real cluster is
 
 People and agents use the same CLI. It follows the Incus CLI's conventions, and every command explains itself, so an agent learns Virga by reading its help as far as its task needs.
 
+The headings of a command's help are highlighted, as Incus highlights its own. They are plain text where stdout isn't a terminal, as for an agent or a pipe, and when `NO_COLOR` is set.
+
 #### The commands
 
 The binary is built with a repository's modules, so its help lists exactly the operations that setup has.
