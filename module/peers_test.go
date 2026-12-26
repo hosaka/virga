@@ -107,6 +107,56 @@ func TestAskPeer(t *testing.T) {
 	}
 }
 
+func TestAskPeerThroughAForwardedAddressOfTheMember(t *testing.T) {
+	target, entry, _ := forwarded(t)
+	entry.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		if slices.Contains([]string{"node-1", "node-3"}, r.URL.Query().Get("target")) {
+			return http.StatusInternalServerError, "Target cluster member is unavailable"
+		}
+
+		return http.StatusOK, server("node-2", true, "")
+	})
+
+	err := target.AskPeer(t.Context(), "node-2")
+	if err == nil || !slices.Equal(module.Unreached(err), []string{"node-1", "node-3"}) {
+		t.Errorf("AskPeer(node-2) through node-2 refusing the others = %v, want both refusals", err)
+	}
+}
+
+func TestAskPeerThroughALaterMemberThatIsEvacuated(t *testing.T) {
+	cases := map[string]func(t *testing.T) (*module.Target, *fake.Node, []*fake.Node){
+		"a forwarded address": forwarded,
+		"its own address": func(t *testing.T) (*module.Target, *fake.Node, []*fake.Node) {
+			t.Helper()
+
+			nodes := formed(t, 3)
+			nodes[0].Stop()
+			nodes[2].Stop()
+
+			return realTarget(t, nodes[1]), nodes[1], nodes
+		},
+	}
+
+	for name, one := range cases {
+		t.Run(name, func(t *testing.T) {
+			target, entry, members := one(t)
+			entry.Handle("/1.0", server("node-2", true, ""))
+			entry.Handle("/1.0/cluster/members", []api.ClusterMember{
+				member("node-1", members[0], "Online", "Fully operational"),
+				member("node-2", members[1], "Evacuated", "Unavailable due to maintenance"),
+				member("node-3", members[2], "Online", "Fully operational"),
+			})
+
+			err := target.AskPeer(t.Context(), "node-1")
+			got := slices.Sorted(slices.Values(passedOn(entry)))
+
+			if err != nil || !slices.Equal(got, []string{"GET /1.0?target=node-1", "GET /1.0?target=node-3"}) {
+				t.Errorf("AskPeer(node-1) through node-2 Evacuated = %v after %q, want nil after it passed to node-1 and node-3", err, got)
+			}
+		})
+	}
+}
+
 func TestAskPeersOfOneMember(t *testing.T) {
 	err := envTarget(t, formed(t, 1)).AskPeers(t.Context())
 	if err != nil {

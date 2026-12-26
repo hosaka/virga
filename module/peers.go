@@ -17,7 +17,7 @@ import (
 
 // AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them, but for the address of a member of except.
 func (t *Target) AskPeers(ctx context.Context, except ...string) error {
-	failed, err := t.askPeers(ctx, func(*model.Cluster) []string { return except })
+	failed, _, err := t.askPeers(ctx, func(*model.Cluster) []string { return except }, except)
 	if err != nil {
 		return err
 	}
@@ -25,15 +25,19 @@ func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	return failed.err()
 }
 
-// AskPeer is AskPeers for the pairs of member and each other member that is Online.
+// AskPeer is AskPeers for the pairs of member and each other member that is Online. The address the member list came from is asked through whichever member's it is.
 func (t *Target) AskPeer(ctx context.Context, member string) error {
-	failed, err := t.askPeers(ctx, func(c *model.Cluster) []string { return notOnlineBeside(c, member) })
+	failed, answered, err := t.askPeers(ctx, func(c *model.Cluster) []string { return notOnlineBeside(c, member) }, nil)
 	if err != nil {
 		return err
 	}
 
 	// A member that couldn't be asked may not reach member.
-	return slices.DeleteFunc(failed, func(r peerRequest) bool { return r.other != "" && r.member != member && r.other != member }).err()
+	return slices.DeleteFunc(failed, func(r peerRequest) bool {
+		asked := cmp.Or(r.member, answered)
+
+		return r.other != "" && asked != member && r.other != member
+	}).err()
 }
 
 // notOnlineBeside are the members of c other than member that aren't Online.
@@ -49,29 +53,29 @@ func notOnlineBeside(c *model.Cluster, member string) []string {
 	return names
 }
 
-// askPeers are the failed requests of AskPeers, with the members that leftOut names of the cluster read neither asked nor asked for. Its error is that nothing could be asked.
-func (t *Target) askPeers(ctx context.Context, leftOut func(c *model.Cluster) []string) (peerFailures, error) {
+// askPeers are the failed requests of AskPeers, with the members leftOut names neither asked nor asked for and no request through the address of one of notThrough. answered is the member that gave the list. Its error is that nothing could be asked.
+func (t *Target) askPeers(ctx context.Context, leftOut func(c *model.Cluster) []string, notThrough []string) (failed peerFailures, answered string, err error) {
 	c, answered, reads := t.readCore(ctx)
 
 	switch {
 	case c.MembersUnread != "":
-		return nil, errors.Join(model.ErrMembersUnread, noMember(reads))
+		return nil, "", errors.Join(model.ErrMembersUnread, noMember(reads))
 	case c.Server == nil:
-		return nil, errors.Join(ErrNoCluster, noMember(reads))
+		return nil, "", errors.Join(ErrNoCluster, noMember(reads))
 	}
 
 	except := leftOut(c)
 	members := slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return slices.Contains(except, name) })
 	if len(members) < 2 {
-		return nil, nil
+		return nil, answered, nil
 	}
 
 	requests := t.askEach(ctx, c, members)
-	if noneDialed(requests) && !slices.Contains(except, answered) {
+	if noneDialed(requests) && !slices.Contains(notThrough, answered) {
 		requests = t.askOthers(ctx, "", c.Server.Address, members)
 	}
 
-	return failures(requests), nil
+	return failures(requests), answered, nil
 }
 
 // noMember is what each candidate answered when none did as a member.

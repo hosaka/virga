@@ -911,7 +911,7 @@ The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names,
 
   A member this machine can't dial is passed over when another member reached it in the same round, since Virga can use a real cluster through one address, and a wait that failed there would fail an update that worked. That one address needn't be a member's own, a forwarded port isn't. So when this machine can dial no member at all, the address that answered passes on a request to each of them instead, unless it is the address of a member that is left out.
 
-  A member's reboot has the wait `<member> and the others reach each other` once the member is back, section 6.2. It asks the same way, for the pairs of that member and each other member that is `Online`.
+  A member's reboot has the wait `<member> and the others reach each other` once the member is back, section 6.2. It asks the same way, for the pairs of that member and each other member that is `Online`, but the address that answered passes requests on even when it is the address of a member that isn't waited for. That member just gave the list, so it is up, and on a resume of a roll it can be `Evacuated` and the only way to the others.
 
   A member that the wait `every member reaches the others` leaves out is neither asked nor asked for:
 
