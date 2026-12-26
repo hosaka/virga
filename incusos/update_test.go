@@ -625,14 +625,42 @@ func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	return ran
 }
 
+// needing is a module that needs members rebooted and adds nothing else.
+type needing struct {
+	incusos.Module
+	members []string
+}
+
+func (needing) Name() string { return "needing" }
+
+func (n needing) NeedsReboot(_ *model.Cluster, member string) bool {
+	return slices.Contains(n.members, member)
+}
+
 func TestResumeOfTheRoll(t *testing.T) {
 	checks := []string{"check node-1", "check node-2", "check node-3"}
 
 	cases := []struct {
 		name          string
 		planned, live *model.Cluster
+		needs         []string // a module needs these rebooted
 		began, ran    []string
 	}{
+		{
+			name:    "a reboot for a module alone",
+			planned: running(updatable(t), "B"),
+			live:    running(updatable(t), "B"),
+			needs:   []string{"node-1"},
+			ran:     roll("node-1"),
+		},
+		{
+			name:    "a reboot for a module alone that left the member Evacuated",
+			planned: running(updatable(t), "B"),
+			live:    withStatus(running(updatable(t), "B"), "node-1", model.Evacuated),
+			needs:   []string{"node-1"},
+			began:   []string{"evacuate node-1"},
+			ran:     []string{"reboot node-1", "restore node-1"},
+		},
 		{
 			name:    "a first run",
 			planned: updatable(t),
@@ -684,7 +712,7 @@ func TestResumeOfTheRoll(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began)
+			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began, needing{members: tc.needs})
 			requireGatesHold(t, p, tc.live)
 
 			listed := toDo(p, tc.live)

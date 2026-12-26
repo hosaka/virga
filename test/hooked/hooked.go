@@ -23,6 +23,7 @@ type Module struct {
 	Infra []cluster.Instance                                       // what it names as infrastructure
 	Order func(c *model.Cluster) []plan.Before                     // what it says of the order among members. nil: nothing.
 	Mode  func(c *model.Cluster, member string) (mode, why string) // what it says of how a member evacuates. nil: nothing.
+	Needs []string                                                 // the members it needs rebooted in an update
 }
 
 var (
@@ -35,6 +36,7 @@ var (
 	_ cluster.Infrastructure = Module{}
 	_ incusos.Updater        = Module{}
 	_ incusos.Orderer        = Module{}
+	_ incusos.RebootRequirer = Module{}
 	_ incusos.Rebooter       = Module{}
 	_ incusos.Evacuator      = Module{}
 )
@@ -121,6 +123,11 @@ func (m Module) MemberOrder(c *model.Cluster) []plan.Before {
 	}
 
 	return m.Order(c)
+}
+
+// NeedsReboot reports whether member is one of its Needs.
+func (m Module) NeedsReboot(_ *model.Cluster, member string) bool {
+	return slices.Contains(m.Needs, member)
 }
 
 // BeforeReboot adds the moment before reboot <member>.

@@ -57,6 +57,12 @@ type Orderer interface {
 	MemberOrder(c *model.Cluster) []plan.Before
 }
 
+// RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
+type RebootRequirer interface {
+	// NeedsReboot reports whether the update has to reboot member whatever release it runs. It is asked on the plan's model alone, so a resume rolls the same members.
+	NeedsReboot(c *model.Cluster, member string) bool
+}
+
 // Update brings every member to the release its provider offers.
 var Update = op.New(op.Spec[UpdateArgs]{
 	Name:    "update",
@@ -73,11 +79,11 @@ and stages the OS, and waits until the member has staged the target. Incus resta
 member as it is updated, and the members behind are Blocked until the last one is staged,
 so the stage ends with a wait until every member is Online again. --stage-only stops there.
 
-The roll then reboots each member that doesn't run the target, one at a time, as
-virga incusos reboot does: the members that don't vote first, then the voters, the database
-leader last, in an order the modules that take part can constrain. It stops at a member that
-boots another release than the target. After the last member it waits until every member
-passes a request to the others.
+The roll then reboots each member that doesn't run the target, and each that a module needs
+rebooted all the same, one at a time, as virga incusos reboot does: the members that don't
+vote first, then the voters, the database leader last, in an order the modules that take part
+can constrain. It stops at a member that boots another release than the target. After the
+last member it waits until every member passes a request to the others.
 
 When what the provider offers isn't known, with a provider other than images, with members
 that name no channel or with an index that can't be read or verified, the update is refused
@@ -89,12 +95,13 @@ virga incusos update then rolls the release they staged.`,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
 		_, orderer := m.(Orderer)
+		_, requirer := m.(RebootRequirer)
 
-		return updater || orderer || takesPartInReboot(m)
+		return updater || orderer || requirer || takesPartInReboot(m)
 	},
 })
 
-// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it, ending at one that boots another release.
+// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls the members toReboot names, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	release, unknown, targetErr := Target(c)
 	if unknown && a.StageOnly {
@@ -117,7 +124,9 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		return
 	}
 
-	if upToDate(c, release) {
+	rolled := toReboot(p, c, order, release)
+
+	if upToDate(c, release) && len(rolled) == 0 {
 		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
 		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
 	} else {
@@ -140,24 +149,34 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		return
 	}
 
-	behind := slices.DeleteFunc(order, func(name string) bool { return runs(c, name, release) == nil })
-	if len(behind) > 0 {
+	if len(rolled) > 0 {
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeFirstReboot(p, c, a)
 		}
 	}
 
-	for _, name := range behind {
+	for _, name := range rolled {
 		rebootEntries(p, c, RebootArgs{Member: name})
 		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
 	}
 
-	if len(behind) > 0 {
+	if len(rolled) > 0 {
 		p.Wait(lastWait("every member runs " + release))
 	}
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
+}
+
+// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same.
+func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) []string {
+	hooks := plan.Hooks[RebootRequirer](p)
+
+	return slices.DeleteFunc(slices.Clone(order), func(name string) bool {
+		needed := slices.ContainsFunc(hooks, func(h RebootRequirer) bool { return h.NeedsReboot(c, name) })
+
+		return !needed && runs(c, name, release) == nil
+	})
 }
 
 // bootedTarget holds when member runs release. It won't recover once member is read running another.
