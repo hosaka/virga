@@ -245,6 +245,21 @@ func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
 	requireNames(t, "entries left", left, []string{"create LINSTOR's storage pool on node-3"})
 }
 
+func TestSatelliteThatDidNotStart(t *testing.T) {
+	wait := entryOf(t, joinPlan(t, founded(installed(t, remote), atVersion("1.35.3"))), "node-3's satellite is online").Wait
+
+	for connection, want := range map[string]string{
+		"OFFLINE":          "The satellite may not run. GET /1.0/debug/log?unit=linstor-satellite on node-3's IncusOS API has its journal",
+		"VERSION_MISMATCH": "",
+		"UNKNOWN":          "",
+	} {
+		got := wait.OnFailure(wait.Check(changed(t, func(s *linstor.State) { setConnection(s, "node-3", connection) })))
+		if got != want {
+			t.Errorf("after a wait on %s the way on is %q, want %q", connection, got, want)
+		}
+	}
+}
+
 func TestMemberConfig(t *testing.T) {
 	source := []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote"}}
 

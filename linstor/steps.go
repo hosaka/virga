@@ -86,10 +86,21 @@ func satelliteEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string) 
 	p.Step(registerStep(c, node))
 
 	// Before ONLINE the controller refuses any storage pool, as one of a provider the satellite doesn't support.
-	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline})
+	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline, OnFailure: journalOf(node)})
 
 	if !s.isDiskless(node) {
 		p.Step(storagePoolStep(c, node))
+	}
+}
+
+// journalOf says where to look when node's satellite stayed OFFLINE, since its service being switched on doesn't say that it runs.
+func journalOf(node string) func(report error) string {
+	return func(report error) string {
+		if !errors.Is(report, errOffline) {
+			return ""
+		}
+
+		return fmt.Sprintf("The satellite may not run. GET /1.0/debug/log?unit=linstor-satellite on %s's IncusOS API has its journal", node)
 	}
 }
 

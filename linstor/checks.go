@@ -238,6 +238,7 @@ var (
 	errUnset       = errors.New(connectionKey + " is unset")
 	errNoneStaged  = errors.New("has no satellite staged")
 	errListsUnread = errors.New("the controller's lists weren't read")
+	errOffline     = errors.New("is OFFLINE")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
@@ -304,7 +305,7 @@ func satelliteOnline(s *State, node string) error {
 	case satellite.Connection == versionMismatch:
 		return fmt.Errorf("%s runs another satellite than the controller until it reboots", node)
 	case satellite.Connection == offline:
-		return fmt.Errorf("%s is OFFLINE (one of another version than the controller's reads so for up to 10 seconds at a time)", node)
+		return fmt.Errorf("%s %w (one of another version than the controller's reads so for up to 10 seconds at a time)", node, errOffline)
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
