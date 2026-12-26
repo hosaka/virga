@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 
 	golinstor "github.com/LINBIT/golinstor/client"
 
@@ -56,8 +57,12 @@ func isUpToDate(r Replica) bool {
 	return len(r.Disks) > 0 && !slices.ContainsFunc(r.Disks, func(disk string) bool { return disk != upToDate })
 }
 
-// settled reports whether r replicates with every peer, so none is on its way to bring it up to date.
+// settled reports whether nothing is on its way to bring r up to date: none of its disks syncs, and it replicates with every peer whose state LINSTOR gives.
 func settled(r Replica) bool {
+	if slices.ContainsFunc(r.Disks, func(disk string) bool { return strings.HasPrefix(disk, syncTarget) }) {
+		return false
+	}
+
 	for _, state := range r.Replication {
 		if state != established {
 			return false

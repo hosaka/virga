@@ -23,6 +23,7 @@ const (
 const (
 	upToDate   = "UpToDate"
 	diskless   = "Diskless"
+	syncTarget = "SyncTarget" // LINSTOR adds how far a disk that syncs is, as in SyncTarget(75.23%)
 	connected  = "Connected"
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )

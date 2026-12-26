@@ -54,6 +54,12 @@ func TestReattachable(t *testing.T) {
 		"syncing": {func(_ *linstor.State, replicas []linstor.Replica) {
 			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"Inconsistent"}, "SyncTarget"
 		}, nil},
+		"syncing on three copies without its replication": {func(s *linstor.State, replicas []linstor.Replica) {
+			setConnection(s, "node-1", "VERSION_MISMATCH")
+			replicas[0].Disks = []string{""}
+			replicas[1].Disks, replicas[1].Replication = []string{"SyncTarget(75.23%)"}, nil
+			replicas[2].Diskless, replicas[2].Disks = false, []string{"UpToDate"}
+		}, nil},
 		"on another version": {func(s *linstor.State, _ []linstor.Replica) { setConnection(s, "node-2", "VERSION_MISMATCH") }, nil},
 		"of two copies without a tie breaker": {func(s *linstor.State, _ []linstor.Replica) {
 			s.Resources[0].Replicas = s.Resources[0].Replicas[:2]
