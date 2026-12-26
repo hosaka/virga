@@ -76,7 +76,7 @@ type VolumeDefinition struct {
 	Number        int               `json:"number"`
 	SizeKiB       int64             `json:"size_kib"`
 	Exact         bool              `json:"exact"`                    // the resource definition's DrbdOptions/ExactSize
-	Minor         int               `json:"minor"`                    // of its DRBD device, the same on every member
+	Minor         *int              `json:"minor"`                    // of its DRBD device, the same on every member. nil when LINSTOR gives none
 	Devices       map[string]int64  `json:"devices,omitempty"`        // an exact volume's device size in KiB, by node, where it was read
 	DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn't, by the other nodes with a replica
 }

@@ -163,7 +163,7 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// SizesRead holds when the device of every volume with an exact size was read on a member with a replica. One is enough, since DRBD gives each connected replica the same size.
+// SizesRead holds when the device of every volume with an exact size was read on a member whose replica is connected to its peers. One is enough, since DRBD gives each connected replica the same size.
 var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -183,7 +183,7 @@ var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 	errs := sizesUnread(s)
 
 	for _, v := range grown(s) {
-		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), largest(v)-v.SizeKiB))
+		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), s.largest(v)-v.SizeKiB))
 	}
 
 	return report(errs)
@@ -377,61 +377,118 @@ func useUnknown(s *State, node string, n int) error {
 	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
 }
 
-// sizesUnread are the failures of the volumes with an exact size and a replica whose device was read on no node.
+// sizesUnread are the failures of the volumes with an exact size and a replica that no node has a size of that counts.
 func sizesUnread(s *State) []error {
 	var errs []error
 
 	for _, v := range s.Volumes {
-		if v.Exact && len(v.Devices) == 0 && len(s.resource(v.Resource).Replicas) > 0 {
-			errs = append(errs, sizeUnread(s, v))
+		if !v.Exact || len(s.resource(v.Resource).Replicas) == 0 {
+			continue
+		}
+
+		sizes, reasons := s.readings(v)
+		if len(sizes) == 0 {
+			errs = append(errs, sizeUnread(s.volumeName(v.Resource), reasons))
 		}
 	}
 
 	return errs
 }
 
-// sizeUnread is why v's device was read on no node: the reads that failed, or without one the nodes to start a container on.
-func sizeUnread(s *State, v VolumeDefinition) error {
-	unread := fmt.Sprintf("the size of %s wasn't read", s.volumeName(v.Resource))
-	nodes := slices.Sorted(maps.Keys(v.DevicesUnread))
+// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size doesn't count.
+func (s *State) readings(v VolumeDefinition) (sizes map[string]int64, reasons map[string]string) {
+	sizes, reasons = map[string]int64{}, map[string]string{}
+	maps.Copy(reasons, v.DevicesUnread)
 
-	var failed []string
+	replicas := s.resource(v.Resource).Replicas
 
-	for _, node := range nodes {
-		if v.DevicesUnread[node] != noContainer {
-			failed = append(failed, node+": "+v.DevicesUnread[node])
+	for node, size := range v.Devices {
+		lost := lostPeers(replicas, node)
+		if len(lost) > 0 {
+			reasons[node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+
+			continue
+		}
+
+		sizes[node] = size
+	}
+
+	return sizes, reasons
+}
+
+// lostPeers are the peers that the one of replicas on node isn't connected to, in order. Of a satellite that gives no connections they are what its peers say.
+func lostPeers(replicas []Replica, node string) []string {
+	var lost []string
+
+	for _, r := range replicas {
+		if r.Node != node {
+			state, linked := r.Connections[node]
+			if linked && state != connected {
+				lost = append(lost, r.Node)
+			}
+
+			continue
+		}
+
+		for peer, state := range r.Connections {
+			if state != connected {
+				lost = append(lost, peer)
+			}
 		}
 	}
 
+	slices.Sort(lost)
+
+	return slices.Compact(lost)
+}
+
+// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes without a container as the ones to start one on.
+func sizeUnread(name string, reasons map[string]string) error {
+	var failed, without []string
+
+	for _, node := range slices.Sorted(maps.Keys(reasons)) {
+		if reasons[node] == noContainer {
+			without = append(without, node)
+		} else {
+			failed = append(failed, node+": "+reasons[node])
+		}
+	}
+
+	text := fmt.Sprintf("the size of %s wasn't read", name)
+	if len(failed) > 0 {
+		text += fmt.Sprintf(" (%s)", strings.Join(failed, " and "))
+	}
+
+	nodes, where := strings.Join(without, " or "), "there"
+	if len(without) > 1 {
+		where = "on one of them"
+	}
+
 	switch {
-	case len(nodes) == 0:
-		return errors.New(unread)
-	case len(failed) > 0:
-		return fmt.Errorf("%s (%s)", unread, strings.Join(failed, " and "))
+	case len(without) == 0:
+		return errors.New(text)
+	case len(failed) == 0:
+		return fmt.Errorf("%s, no container runs on %s. Start any container %s", text, nodes, where)
+	default:
+		return fmt.Errorf("%s. No container runs on %s. Start any container %s", text, nodes, where)
 	}
-
-	where := "it"
-	if len(nodes) > 1 {
-		where = "one of them"
-	}
-
-	return fmt.Errorf("%s, no container runs on %s. Start any container on %s", unread, strings.Join(nodes, " or "), where)
 }
 
 // grown are the volumes with an exact size and a device larger than it.
 func grown(s *State) []VolumeDefinition {
-	return slices.DeleteFunc(slices.Clone(s.Volumes), func(v VolumeDefinition) bool { return !v.Exact || largest(v) <= v.SizeKiB })
+	return slices.DeleteFunc(slices.Clone(s.Volumes), func(v VolumeDefinition) bool { return !v.Exact || s.largest(v) <= v.SizeKiB })
 }
 
-// largest is the size in KiB of the largest of v's devices, 0 when none was read.
-func largest(v VolumeDefinition) int64 {
-	var size int64
+// largest is the largest size in KiB of v's devices that counts, 0 when none does.
+func (s *State) largest(v VolumeDefinition) int64 {
+	var largest int64
 
-	for _, s := range v.Devices {
-		size = max(size, s)
+	sizes, _ := s.readings(v)
+	for _, size := range sizes {
+		largest = max(largest, size)
 	}
 
-	return size
+	return largest
 }
 
 // count is n of noun, and the verb that goes with them.

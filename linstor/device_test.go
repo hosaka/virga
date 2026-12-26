@@ -3,6 +3,7 @@ package linstor_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -133,8 +134,11 @@ func TestObserveSizes(t *testing.T) {
 	requireDevices(t, s, looseResource, nil, nil)
 
 	var minors []int
+
 	for _, v := range s.Volumes {
-		minors = append(minors, v.Minor)
+		if v.Minor != nil {
+			minors = append(minors, *v.Minor)
+		}
 	}
 
 	if !slices.Equal(minors, []int{1001, 1000, 1002}) {
@@ -282,6 +286,106 @@ func TestObserveSizesOfADeviceThatIsMissing(t *testing.T) {
 	}
 }
 
+func TestObserveSizesOfADeviceThatIsNotUp(t *testing.T) {
+	const reason = "/sys/block/drbd1001/size is 0 because the device isn't up"
+
+	nodes := threeNodes(t)
+	nodes[0].Files("default", "app-1", map[string]string{imageSize: "20971520\n", appSize: "0\n"})
+	nodes[0].Files("default", "app-2", map[string]string{imageSize: "20971520\n", appSize: "20971536\n"})
+
+	c := sized(t, nodes, container("app-1", "node-1"))
+	s := observe(t, newTarget(t), c)
+	requireDevices(t, s, appResource, nil, map[string]string{"node-1": reason, "node-2": noContainer, "node-3": noContainer})
+
+	want := "the size of containers/incus-volume-app wasn't read (node-1: " + reason + "). No container runs on node-2 or node-3. Start any container on one of them"
+	requireError(t, linstor.SizesRead(c), want)
+	requireError(t, linstor.NoDrift(c), want)
+
+	c = sized(t, nodes, container("app-1", "node-1"), container("app-2", "node-2"))
+	s = observe(t, newTarget(t), c)
+	requireDevices(t, s, appResource, map[string]int64{"node-2": 10485768}, map[string]string{"node-1": reason, "node-3": noContainer})
+
+	err := linstor.SizesRead(c)
+	if err != nil {
+		t.Errorf("SizesRead with the size read on node-2 returned %v, want it to hold", err)
+	}
+
+	requireError(t, linstor.NoDrift(c), "the device of containers/incus-volume-app is 8 KiB larger than its exact size")
+}
+
+func TestObserveSizesWithoutAMinor(t *testing.T) {
+	const none = "LINSTOR gives no minor of its device"
+
+	answers := recorded(t, "app")
+	definitions := "/v1/resource-definitions?with_volume_definitions=true"
+	answers[definitions] = []byte(`[
+		{"name": "` + appResource + `", "props": {"DrbdOptions/ExactSize": "true"}, "volume_definitions": [{"volume_number": 0, "size_kib": 1024, "layer_data": [{"type": "STORAGE"}]}]},
+		{"name": "` + imageResource + `", "props": {"DrbdOptions/ExactSize": "true"}, "volume_definitions": [{"volume_number": 0, "size_kib": 1024, "layer_data": [{"type": "DRBD", "data": {"minor_number": 0}}]}]}
+	]`)
+
+	nodes := threeNodes(t)
+	nodes[0].Files("default", "app-1", map[string]string{"/sys/block/drbd0/size": "2048\n"})
+
+	c := formed(t, nodes, serveController(t, answers).URL)
+	cluster.From(c).Instances = []cluster.Instance{container("app-1", "node-1")}
+
+	s := observe(t, newTarget(t), c)
+	requireDevices(t, s, appResource, nil, map[string]string{"node-1": none, "node-2": none, "node-3": none})
+	requireDevices(t, s, imageResource, map[string]int64{"node-1": 1024}, map[string]string{"node-2": noContainer, "node-3": noContainer})
+
+	part, err := linstor.Module{}.DecodePart([]byte(`{"volumes": [{"resource": "app", "number": 0, "size_kib": 1024, "exact": true}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	older, ok := part.(*linstor.State)
+	if !ok || older.Volumes[0].Minor != nil {
+		t.Errorf("an older record decodes to %+v, want its volume without a minor", part)
+	}
+}
+
+func TestObserveSizesOverAConnectionThatBreaks(t *testing.T) {
+	const count = 40 // more than are read at once, so some are read when the last is asked for
+
+	var definitions, views []string
+
+	broken, whole := map[string]string{}, map[string]string{}
+
+	for i := range count {
+		name, file := fmt.Sprintf("volume-%02d", i), fmt.Sprintf("/sys/block/drbd%d/size", 2000+i)
+		broken[file], whole[file] = "20971536\n", "20971520\n"
+
+		definitions = append(definitions, fmt.Sprintf(`{"name": %q, "props": {"DrbdOptions/ExactSize": "true"}, "volume_definitions": [
+			{"volume_number": 0, "size_kib": 10485760, "layer_data": [{"type": "DRBD", "data": {"minor_number": %d}}]}
+		]}`, name, 2000+i))
+		views = append(views, fmt.Sprintf(`{"name": %q, "node_name": "node-1"}, {"name": %q, "node_name": "node-2"}`, name, name))
+	}
+
+	broken[fmt.Sprintf("/sys/block/drbd%d/size", 2000+count-1)] = fake.Broken
+
+	answers := recorded(t, "app")
+	answers["/v1/view/resources"] = []byte("[" + strings.Join(views, ",") + "]")
+	answers["/v1/resource-definitions?with_volume_definitions=true"] = []byte("[" + strings.Join(definitions, ",") + "]")
+
+	nodes := threeNodes(t)
+	nodes[0].Files("default", "a-broken", broken)
+	nodes[0].Files("default", "b-whole", whole)
+
+	c := formed(t, nodes, serveController(t, answers).URL)
+	cluster.From(c).Instances = []cluster.Instance{container("a-broken", "node-1"), container("b-whole", "node-1"), container("a-broken", "node-2")}
+
+	volumes := observe(t, newTarget(t), c).Volumes
+	if len(volumes) != count {
+		t.Fatalf("%d volumes were observed, want %d", len(volumes), count)
+	}
+
+	for _, v := range volumes {
+		if !maps.Equal(v.Devices, map[string]int64{"node-1": 10485760}) || len(v.DevicesUnread) != 1 || !strings.HasPrefix(v.DevicesUnread["node-2"], "default/a-broken: ") {
+			t.Errorf("the device of %s has the sizes %v, unread %v, want node-1's from the second container and why node-2's broke", v.Resource, v.Devices, v.DevicesUnread)
+		}
+	}
+}
+
 func TestObserveSizesThroughNoContainer(t *testing.T) {
 	nodes := threeNodes(t)
 	nodes[0].HandleFunc("/1.0/instances/app-1/sftp", func(*http.Request) (int, any) { return http.StatusInternalServerError, "no forkfile" })
@@ -337,12 +441,22 @@ func TestSizesRead(t *testing.T) {
 		{
 			"on the only one, without a container",
 			linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-2": noContainer}},
-			"the size of containers/incus-volume-app wasn't read, no container runs on node-2. Start any container on it",
+			"the size of containers/incus-volume-app wasn't read, no container runs on node-2. Start any container there",
 		},
 		{
-			"on none, one read failed",
-			linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-2": failed, "node-3": noContainer}},
+			"on the only one, the read failed",
+			linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-2": failed}},
 			"the size of containers/incus-volume-app wasn't read (node-2: " + failed + ")",
+		},
+		{
+			"on none, one read failed and one is without a container",
+			linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-2": failed, "node-3": noContainer}},
+			"the size of containers/incus-volume-app wasn't read (node-2: " + failed + "). No container runs on node-3. Start any container there",
+		},
+		{
+			"on none, one read failed and two are without a container",
+			linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-1": failed, "node-2": noContainer, "node-3": noContainer}},
+			"the size of containers/incus-volume-app wasn't read (node-1: " + failed + "). No container runs on node-2 or node-3. Start any container on one of them",
 		},
 		{
 			"on none, two reads failed",
@@ -378,6 +492,53 @@ func TestSizesRead(t *testing.T) {
 	if err != nil {
 		t.Errorf("of a volume without a replica the checks returned %v, want them to hold", err)
 	}
+}
+
+// connect sets the state of the link to peer that the app's replica on node has.
+func connect(c *model.Cluster, node, peer, state string) {
+	for _, r := range linstor.From(c).Resources[0].Replicas {
+		if r.Node == node {
+			r.Connections[peer] = state
+		}
+	}
+}
+
+func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
+	const grown = 10485768
+
+	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown}, DevicesUnread: map[string]string{"node-2": noContainer, "node-3": noContainer}})
+	connect(alone, "node-1", "node-2", "StandAlone")
+
+	want := "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2). No container runs on node-2 or node-3. Start any container on one of them"
+	requireError(t, linstor.SizesRead(alone), want)
+	requireError(t, linstor.NoDrift(alone), want)
+
+	connect(alone, "node-1", "node-3", "Connecting")
+	requireError(t, linstor.SizesRead(alone), strings.Replace(want, "connected to node-2", "connected to node-2 or node-3", 1))
+
+	// Another member's reading counts, and the one of the replica that lost it doesn't.
+	other := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown, "node-3": 10485760}})
+	connect(other, "node-1", "node-2", "StandAlone")
+
+	err := errors.Join(linstor.SizesRead(other), linstor.NoDrift(other))
+	if err != nil {
+		t.Errorf("with node-3's device at the exact size the checks returned %v, want them to hold", err)
+	}
+
+	// A satellite of another version gives no connections, so they are what its peers say.
+	mismatch := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-3": grown}})
+	setConnection(linstor.From(mismatch), "node-3", "VERSION_MISMATCH")
+	linstor.From(mismatch).Resources[0].Replicas[2].Connections = map[string]string{}
+
+	err = linstor.SizesRead(mismatch)
+	if err != nil {
+		t.Errorf("SizesRead of a satellite of another version returned %v, want it to hold", err)
+	}
+
+	requireError(t, linstor.NoDrift(mismatch), "the device of containers/incus-volume-app is 8 KiB larger than its exact size")
+
+	connect(mismatch, "node-2", "node-3", "Connecting")
+	requireError(t, linstor.SizesRead(mismatch), "the size of containers/incus-volume-app wasn't read (node-3: its replica isn't connected to node-2)")
 }
 
 func TestNoDrift(t *testing.T) {

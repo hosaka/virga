@@ -26,8 +26,11 @@ import (
 // deviceReads is how many devices are read at once over a connection.
 const deviceReads = 10
 
-// noContainer is why a node gave no size when it has no container to read it through.
-const noContainer = "no container runs there"
+// The reasons of a node whose device wasn't asked for.
+const (
+	noContainer = "no container runs there"
+	noMinor     = "LINSTOR gives no minor of its device"
+)
 
 // device is a DRBD device on a node: its size in KiB, or why that wasn't read.
 type device struct {
@@ -46,7 +49,7 @@ func observeDevices(ctx context.Context, t *module.Target, c *model.Cluster, l l
 		connect = sync.OnceValues(func() (*instanceFiles, error) { return newInstanceFiles(ctx, t, c) })
 	)
 
-	for node, volumes := range exactByNode(l) {
+	for node, volumes := range devicesToRead(l) {
 		wg.Go(func() {
 			devices := devicesOn(ctx, connect, cluster.From(c), node, volumes)
 
@@ -62,8 +65,8 @@ func observeDevices(ctx context.Context, t *module.Target, c *model.Cluster, l l
 	wg.Wait()
 }
 
-// exactByNode are the volumes of l with an exact size, by the nodes that have a replica of any kind.
-func exactByNode(l lists) map[string][]*VolumeDefinition {
+// devicesToRead are the volumes of l with an exact size, by the nodes that have a replica of any kind. One without a minor isn't among them, and is set as unread.
+func devicesToRead(l lists) map[string][]*VolumeDefinition {
 	replicas := map[string][]Replica{}
 	for _, r := range l.resources {
 		replicas[r.Name] = r.Replicas
@@ -78,6 +81,12 @@ func exactByNode(l lists) map[string][]*VolumeDefinition {
 		}
 
 		for _, r := range replicas[v.Resource] {
+			if v.Minor == nil {
+				v.setDevice(r.Node, device{unread: noMinor})
+
+				continue
+			}
+
 			exact[r.Node] = append(exact[r.Node], v)
 		}
 	}
@@ -227,7 +236,7 @@ func (f *instanceFiles) readDevices(ctx context.Context, container cluster.Insta
 
 	for i, v := range volumes {
 		g.Go(func() error {
-			d, err := readDevice(files, v.Minor)
+			d, err := readDevice(files, *v.Minor)
 			devices[i] = d
 
 			return err
@@ -291,8 +300,13 @@ func readDevice(files *sftp.Client, minor int) (device, error) {
 
 	// In sectors of 512 bytes, whatever the device's own are.
 	sectors, err := strconv.ParseUint(content, 10, 63)
-	if err != nil {
+
+	switch {
+	case err != nil:
 		return device{unread: fmt.Sprintf("%s has %q", name, content)}, nil
+	case sectors == 0:
+		// DRBD's device has no size until it has a disk or a peer to take it from.
+		return device{unread: name + " is 0 because the device isn't up"}, nil
 	}
 
 	return device{size: int64(sectors) / 2}, nil

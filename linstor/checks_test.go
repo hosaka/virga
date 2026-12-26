@@ -478,6 +478,10 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 	})
 	unread := changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} })
 	older := changed(t, func(s *linstor.State) { s.Controller.Version = "1.34.0" })
+	down := withVolume(t, linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-1": "/sys/block/drbd1001/size is 0 because the device isn't up", "node-2": noContainer}})
+	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": 10485760}})
+	connect(alone, "node-1", "node-2", "StandAlone")
+	connect(alone, "node-1", "node-3", "Connecting")
 
 	for _, tc := range []struct {
 		check    model.Check
@@ -493,6 +497,8 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 		{linstor.UseKnown, stateless(t, "node-2", "OFFLINE"), 1},
 		{linstor.ControllerAnswers, unread, 1},
 		{linstor.ControllerAnswers, older, 3},
+		{linstor.SizesRead, down, 1},
+		{linstor.SizesRead, alone, 1},
 	} {
 		err := tc.check(tc.c)
 		if err == nil || len(strings.Split(err.Error(), ", ")) != tc.findings {
