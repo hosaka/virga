@@ -29,7 +29,7 @@ func (i Instance) Stays() bool {
 func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	p.Gate("the instances on "+a.Member+" were read", instancesRead)
 
-	for _, note := range evacuationNotes(c, a.Member) {
+	for _, note := range evacuationNotes(p, c, a.Member) {
 		p.Note(note)
 	}
 }
@@ -39,8 +39,13 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 	p.Post("what ran on "+a.Member+" runs again", runsAgain(c, a.Member))
 }
 
-// evacuationNotes say what evacuating member does to each instance c has on it: it is stopped already or starts where it moves, stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
-func evacuationNotes(c *model.Cluster, member string) []string {
+// evacuationNotes say what evacuating member does to the instances c has on it. One note says it when a module of p stops them all. Else each is stopped already or starts where it moves, stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
+func evacuationNotes(p *plan.Plan, c *model.Cluster, member string) []string {
+	mode, why := incusos.EvacuationMode(p, c, member)
+	if mode != "" {
+		return []string{fmt.Sprintf("evacuating %s stops every instance on it: %s", member, why)}
+	}
+
 	s := From(c)
 	if s.Unread != "" {
 		return []string{fmt.Sprintf("the cluster's instances weren't read, so what evacuating %s moves and stops is unknown: %s", member, s.Unread)}

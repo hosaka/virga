@@ -8,11 +8,12 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
 )
 
-// rebootPlan is the plan of member's reboot built from c, with the modules incusos and cluster.
-func rebootPlan(c *model.Cluster, member string) *plan.Plan {
-	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+// rebootPlan is the plan of member's reboot built from c, with the modules incusos, cluster and extra.
+func rebootPlan(c *model.Cluster, member string, extra ...module.Module) *plan.Plan {
+	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, extra...))
 	incusos.Reboot.With(incusos.RebootArgs{Member: member}).Plan(p, c)
 
 	return p
@@ -92,6 +93,15 @@ func TestEvacuationNotes(t *testing.T) {
 	})
 
 	requireNames(t, "notes", rebootPlan(c, "node-3").Notes(), []string{"no instance is on node-3, so evacuating it moves and stops nothing"})
+
+	stops := hooked.Module{Label: "a", Mode: func(on *model.Cluster, member string) (string, string) {
+		if on != c || member != "node-2" {
+			return "", ""
+		}
+
+		return "stop", "node-1's satellite is VERSION_MISMATCH"
+	}}
+	requireNames(t, "notes", rebootPlan(c, "node-2", stops).Notes(), []string{"evacuating node-2 stops every instance on it: node-1's satellite is VERSION_MISMATCH"})
 
 	cluster.From(c).PoolsUnread = "no pools"
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"the cluster's pools weren't read, so what evacuating node-2 moves and stops is unknown: no pools"})
