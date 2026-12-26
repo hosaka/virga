@@ -59,9 +59,12 @@ func clientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir 
 	return dir, addrs, nil
 }
 
+// removeAll removes a client configuration's directory, a test sets it to one that fails.
+var removeAll = os.RemoveAll
+
 // removeClientConfig removes the client configuration in dir, which reaches t's cluster.
 func removeClientConfig(dir string, t *module.Target) error {
-	err := os.RemoveAll(dir)
+	err := removeAll(dir)
 	if err != nil {
 		return fmt.Errorf("%s holds the client key of %s and is left behind: %w", dir, t.Name, err)
 	}

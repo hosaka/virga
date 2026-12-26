@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -51,7 +52,7 @@ func carrierOf(q Request) Carrier {
 	}
 }
 
-// carried has the operation's carrier carry it out on the cluster c models, then waits for the plan's postconditions. It keeps no record.
+// carried has the operation's carrier carry it out on the cluster c models, then waits for the plan's postconditions, without which it isn't done. It keeps no record.
 func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	q := o.q
 	q.Observed = c
@@ -64,6 +65,10 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 
 	if err != nil {
 		return err
+	}
+
+	if len(o.p.Posts()) == 0 {
+		return fmt.Errorf("%s: nothing was checked, since its plan has no postcondition. Whether it is done isn't known", q.Name)
 	}
 
 	err = o.posts(ctx)
@@ -140,7 +145,15 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (le
 		return nil, c.ended(ctx, r, nil, err)
 	}
 
-	defer func() { err = errors.Join(err, removeClientConfig(dir, r.target)) }()
+	defer func() {
+		removed := removeClientConfig(dir, r.target)
+		// A client key that is left behind makes a refusal a failure.
+		if removed != nil && errors.Is(err, ErrRefused) {
+			err = errors.New(strings.TrimPrefix(err.Error(), ErrRefused.Error()+": "))
+		}
+
+		err = errors.Join(err, removed)
+	}()
 
 	left, stderr, err := c.run(ctx, r, q, dir)
 
@@ -213,7 +226,7 @@ func (c Command) stdout(r *Run, line string) {
 	r.Log(fmt.Sprintf("command %s stdout: %s", c.Path, line))
 }
 
-// ended prints how the command ended and is its error: a refusal for exit code 2 with stderr's last line, any other failure with stderr's last lines.
+// ended prints how the command ended and is its error: a refusal for exit code 2 with stderr's last line that isn't blank, any other failure with stderr's last lines.
 func (c Command) ended(ctx context.Context, r *Run, stderr []string, err error) error {
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 
@@ -225,10 +238,7 @@ func (c Command) ended(ctx context.Context, r *Run, stderr []string, err error) 
 	case ctx.Err() != nil:
 		err = ctx.Err()
 	case isExit && exit.ExitCode() == 2:
-		reason := "it gave no reason on stderr"
-		if len(stderr) > 0 {
-			reason = stderr[len(stderr)-1]
-		}
+		reason := refusalReason(stderr)
 
 		r.event(c.event("refused", reason))
 
@@ -242,6 +252,18 @@ func (c Command) ended(ctx context.Context, r *Run, stderr []string, err error) 
 	r.event(c.event("failed", err.Error()))
 
 	return fmt.Errorf("command %s: %w", c.Path, err)
+}
+
+// refusalReason is the last of stderr's lines that isn't blank, trimmed, or that there is none.
+func refusalReason(stderr []string) string {
+	for _, line := range slices.Backward(stderr) {
+		reason := strings.TrimSpace(line)
+		if reason != "" {
+			return reason
+		}
+	}
+
+	return "it gave no reason on stderr"
 }
 
 // ByHand is a person, who carries an operation out on the environment and runs virga env continue.

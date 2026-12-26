@@ -217,6 +217,52 @@ func TestCommandRefuses(t *testing.T) {
 	gone(t, dir, tmp)
 }
 
+func TestCommandRefusesWithABlankLastLine(t *testing.T) {
+	for stderr, reason := range map[string]string{
+		`the disk is full\n\n  \n`: "the disk is full",
+		`  the disk is full \t\n`:  "the disk is full",
+		`\n  \n`:                   "it gave no reason on stderr",
+	} {
+		t.Run(stderr, func(t *testing.T) {
+			target, _ := served(t)
+			script, _ := carryScript(t, "printf '"+stderr+"' >&2\nexit 2\n")
+
+			out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(*plan.Plan, *model.Cluster) {})
+
+			want := []string{"command " + script + ": refused, " + reason}
+			if !errors.Is(err, runtime.ErrRefused) || !slices.Equal(lines(out), want) {
+				t.Fatalf("Operate() = %v with the output %q, want ErrRefused and %q", err, lines(out), want)
+			}
+		})
+	}
+}
+
+func TestARefusalWhoseConfigurationStaysIsAFailure(t *testing.T) {
+	runtime.SetRemoveAll(t, func(string) error { return errors.New("it is busy") })
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "echo 'member answers' >&2\nexit 2\n")
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(*plan.Plan, *model.Cluster) {})
+
+	conf, readErr := os.ReadFile(filepath.Join(dir, "conf"))
+	if readErr != nil {
+		t.Fatalf("reading the script's INCUS_CONF: %v", readErr)
+	}
+
+	refusal := "the command " + script + " refused: member answers"
+	left := string(conf) + " holds the client key of lab and is left behind: it is busy"
+
+	if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != refusal+"\n"+left {
+		t.Fatalf("Operate() = %v, want a failure that is no refusal and says %q and %q", err, refusal, left)
+	}
+
+	want := []string{"command " + script + ": refused, member answers"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
 func TestCommandOnATargetNamedLocalIsRefused(t *testing.T) {
 	target, tmp := served(t)
 	target.Name = "local"
@@ -358,7 +404,9 @@ func TestChildOutlivesARunThatEnded(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Post("p", holds)
+			})})
 			if (err == nil) != (exit == "0") {
 				t.Fatalf("Operate() = %v for exit %s", err, exit)
 			}
@@ -664,12 +712,14 @@ func TestCommandRunsFromTheRunsDirectory(t *testing.T) {
 	script, dir := carryScript(t, "pwd > \"$DIR/pwd\"\n")
 
 	for _, path := range []string{script, filepath.Base(script)} {
-		carry := op.New(op.Spec[struct{}]{Name: "op", Command: path})
+		carry := op.New(op.Spec[struct{}]{Name: "op", Command: path, Posts: func(struct{}) []model.NamedCheck {
+			return []model.NamedCheck{{Name: "p", Check: holds}}
+		}})
 		r, out := start(t, runtime.Options{Dir: dir, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
 
 		err := r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: carry.With(struct{}{})})
 
-		want := []string{"command " + path + ": done", "operation test.op: done"}
+		want := []string{"command " + path + ": done", "wait postconditions: done", "post p: ok", "operation test.op: done"}
 		if err != nil || !slices.Equal(lines(out), want) {
 			t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
 		}
@@ -894,5 +944,32 @@ func TestByHandEndsWithItsContext(t *testing.T) {
 	err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.ByHand{Env: env}, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
 	if !errors.Is(err, context.Canceled) || env.value() != "" {
 		t.Fatalf("Operate() = %v with user.virga.continue %q, want the context's error and none", err, env.value())
+	}
+}
+
+func TestCarriedWithoutAPostconditionIsNotDone(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	target, _ := served(t)
+	script, _ := carryScript(t, "")
+
+	for name, by := range map[string]runtime.Carrier{
+		"by a command": runtime.Command{Path: script},
+		"by hand":      runtime.ByHand{Env: &unreadable{pauser: pauser{keys: map[string]string{}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(t.Context(), runtime.Request{Name: "member.set-role", By: by, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
+
+			want := "member.set-role: nothing was checked, since its plan has no postcondition. Whether it is done isn't known"
+			if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != want {
+				t.Fatalf("Operate() = %v, want a failure that says %q", err, want)
+			}
+
+			if strings.Contains(out.String(), "operation ") {
+				t.Fatalf("the output is %q, want no line of the operation", lines(out))
+			}
+		})
 	}
 }

@@ -163,3 +163,13 @@ func SetWaitInterval(t *testing.T, d time.Duration) {
 		waitInterval = before
 	})
 }
+
+// SetRemoveAll sets how a client configuration's directory is removed, for the rest of the test.
+func SetRemoveAll(t *testing.T, remove func(string) error) {
+	before := removeAll
+	removeAll = remove
+
+	t.Cleanup(func() {
+		removeAll = before
+	})
+}

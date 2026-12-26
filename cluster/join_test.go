@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -132,6 +133,37 @@ func TestJoinGates(t *testing.T) {
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:data", "node-2:data"}})
 	requireFails(t, gateOf(t, p, "topology")(c), "--wipe node-2:data")
 	requireOnlyTopology(t, p)
+}
+
+func TestACarriedJoinOfAnUnknownNodeIsNotDone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	script, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("LookPath: %v", err)
+	}
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "lab", Virtual: true, Entries: []string{"https://10.0.0.1:8443"}, ClientCertificate: cert, ClientKey: key}
+
+	var out bytes.Buffer
+
+	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	t.Cleanup(func() {
+		err := r.Close()
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Observed: recorded(t, "clustered.json"), By: runtime.Command{Path: script}, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-9"})})
+	if err == nil || !strings.Contains(err.Error(), "cluster.join: nothing was checked") || strings.Contains(out.String(), "operation ") {
+		t.Fatalf("Operate() = %v with the output %q, want nothing checked and no line of the operation", err, out.String())
+	}
 }
 
 func TestWipeNamesADriveOfAnyModulesPool(t *testing.T) {
