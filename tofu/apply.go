@@ -15,10 +15,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/process"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -510,36 +510,25 @@ func cacheDir() (string, error) {
 
 // run runs a subcommand of tofu in dir with env, logs every line it prints, and is the lines of its stdout. Its error has the last lines of stderr.
 func run(ctx context.Context, a *plan.Action, dir string, env []string, subcommand string, args ...string) (lines []string, err error) {
-	cmd := exec.CommandContext(ctx, command, append([]string{subcommand}, args...)...)
+	cmd := exec.Command(command, append([]string{subcommand}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 
-	var tail []string
+	tail := process.NewTail(stderrTail)
 
-	stdout := &lineWriter{line: func(line string) {
-		a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
+	err = process.Run(ctx, cmd, process.Options{
+		Stdout: func(line string) {
+			a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
 
-		lines = append(lines, line)
-	}}
-	stderr := &lineWriter{line: func(line string) {
-		a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
-
-		tail = append(tail, line)
-		if len(tail) > stderrTail {
-			tail = tail[1:]
-		}
-	}}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-
-	// In a group of its own tofu gets a terminal's interrupt from Cancel alone, and a second one would end it without saving its state.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = interruptGrace
-
-	err = cmd.Run()
-
-	stdout.flush()
-	stderr.flush()
-
+			lines = append(lines, line)
+		},
+		Stderr: func(line string) {
+			a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
+			tail.Add(line)
+		},
+		// tofu alone gets one interrupt, since a second one would end it without saving its state.
+		Interrupt: func(cmd *exec.Cmd) error { return cmd.Process.Signal(os.Interrupt) },
+		Grace:     interruptGrace,
+	})
 	if err == nil {
 		return lines, nil
 	}
@@ -548,38 +537,9 @@ func run(ctx context.Context, a *plan.Action, dir string, env []string, subcomma
 		err = ctx.Err()
 	}
 
-	if len(tail) > 0 {
-		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail, "\n"))
+	if len(tail.Lines()) > 0 {
+		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail.Lines(), "\n"))
 	}
 
 	return nil, fmt.Errorf("tofu %s: %w", subcommand, err)
-}
-
-// lineWriter calls line with each line written to it.
-type lineWriter struct {
-	line    func(text string)
-	partial []byte
-}
-
-// Write calls line with each line p completes.
-func (l *lineWriter) Write(p []byte) (int, error) {
-	l.partial = append(l.partial, p...)
-
-	for {
-		line, rest, found := bytes.Cut(l.partial, []byte("\n"))
-		if !found {
-			return len(p), nil
-		}
-
-		l.line(string(line))
-		l.partial = rest
-	}
-}
-
-// flush calls line with what was written after the last newline, if anything was.
-func (l *lineWriter) flush() {
-	if len(l.partial) > 0 {
-		l.line(string(l.partial))
-		l.partial = nil
-	}
 }
