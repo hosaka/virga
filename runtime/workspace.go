@@ -42,8 +42,7 @@ func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 	}
 
 	for _, each := range modules {
-		_, user := each.(seam.User)
-		if user {
+		if seam.IsUser(each) {
 			return fmt.Errorf("module %s works on the staged copy and the setup has no seam manifest", each.Name())
 		}
 	}
@@ -142,7 +141,7 @@ func stagedInputs(ctx context.Context, m *seam.Manifest, dir string) ([]layer.In
 
 // checkRepository refuses d when a module that works on the staged copy owns it or takes part in it and the repository can't be staged.
 func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
-	if r.manifest == nil || !usesStagedCopy(r.modules, d) {
+	if r.manifest == nil || !slices.ContainsFunc(op.Working(r.modules, d), isUser) {
 		return nil
 	}
 
@@ -154,20 +153,38 @@ func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
 	return nil
 }
 
-// usesStagedCopy reports whether one of modules works on the staged copy and owns d or takes part in it.
-func usesStagedCopy(modules []module.Module, d op.Definition) bool {
-	working := op.TakingPart(modules, d)
+func isUser(m module.Module) bool {
+	return seam.IsUser(m)
+}
 
-	owner, _, ok := op.OwnerOf(modules, d)
-	if ok {
-		working = append(working, owner)
+// checkUser refuses a workspace to the running operation when none of its modules works on the staged copy.
+func (r *Run) checkUser() error {
+	_, name, ok := op.OwnerOf(r.modules, r.running)
+	if !ok {
+		return nil
 	}
 
-	return slices.ContainsFunc(working, func(m module.Module) bool {
-		_, user := m.(seam.User)
+	working := op.Working(r.modules, r.running)
+	if slices.ContainsFunc(working, isUser) {
+		return nil
+	}
 
-		return user
-	})
+	return fmt.Errorf("%s works on the staged copy, and %s. The one that calls Workspace needs the method StagedCopy", name, noneSays(working))
+}
+
+// noneSays says of an operation's modules that none of them works on the staged copy.
+func noneSays(working []module.Module) string {
+	names := make([]string, len(working))
+	for i, m := range working {
+		names[i] = m.Name()
+	}
+
+	last := len(names) - 1
+	if last == 0 {
+		return "its module " + names[0] + " doesn't say so"
+	}
+
+	return "none of its modules " + strings.Join(names[:last], ", ") + " and " + names[last] + " says so"
 }
 
 // SetPlacement gives the run the placement edits that each staging from now on makes, in place of the ones it had.
@@ -180,8 +197,15 @@ func (r *Run) workspace(ctx context.Context) (*seam.Workspace, error) {
 	switch {
 	case r.manifest == nil:
 		return nil, plan.Final(errors.New("this setup has no seam manifest"))
-	case !r.target.Virtual || r.facts == nil:
+	case !r.target.Virtual:
 		return nil, plan.Final(fmt.Errorf("the workspace is staged for an environment, and %s is a real cluster", r.target.Name))
+	case r.facts == nil:
+		return nil, plan.Final(fmt.Errorf("this run has no facts of environment %s, so its workspace can't be staged", r.target.Name))
+	}
+
+	err := r.checkUser()
+	if err != nil {
+		return nil, plan.Final(err)
 	}
 
 	w, err := r.stage(ctx)
@@ -198,7 +222,7 @@ func (r *Run) workspace(ctx context.Context) (*seam.Workspace, error) {
 }
 
 // stage fills the run's workspace/copy from the repository, beside a workspace/scratch it leaves as it is, and writes a client configuration that the workspace's Close removes. Once ctx ends it holds interrupts until the configuration is gone.
-func (r *Run) stage(ctx context.Context) (*seam.Workspace, error) {
+func (r *Run) stage(ctx context.Context) (w *seam.Workspace, err error) {
 	repo, staged, err := Repository(ctx, r.manifest, r.commandDir)
 	if err != nil {
 		return nil, err
@@ -235,6 +259,13 @@ func (r *Run) stage(ctx context.Context) (*seam.Workspace, error) {
 		return removeClientConfig(conf, r.target)
 	}
 
+	// A failure, a panic in an environment file's Write included, leaves no workspace whose Close would run this.
+	defer func() {
+		if w == nil {
+			err = errors.Join(err, closed())
+		}
+	}()
+
 	facts := r.facts()
 	facts.Address = addrs[0]
 
@@ -244,10 +275,10 @@ func (r *Run) stage(ctx context.Context) (*seam.Workspace, error) {
 	}
 
 	if err != nil {
-		return nil, errors.Join(err, closed())
+		return nil, err
 	}
 
-	w := seam.NewWorkspace(dir, filepath.Join(dir, filepath.FromSlash(r.manifest.Root)), scratch, ClientEnv(conf), facts, closed)
+	w = seam.NewWorkspace(dir, filepath.Join(dir, filepath.FromSlash(r.manifest.Root)), scratch, ClientEnv(conf), facts, closed)
 	w.Providers = r.manifest.Providers
 
 	return w, nil
@@ -276,5 +307,5 @@ func (r *Run) holdToKey(staged []seam.Entry, sums []string) error {
 		named += fmt.Sprintf(" and %d more", len(changed)-namedChanges)
 	}
 
-	return fmt.Errorf("%s since the layer's key was taken, so nothing was applied from the copy", named)
+	return fmt.Errorf("%s since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild %s", named, r.building.Layer)
 }

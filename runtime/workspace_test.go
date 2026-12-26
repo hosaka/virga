@@ -336,6 +336,17 @@ func TestWorkspaceRefuses(t *testing.T) {
 	}
 }
 
+func TestWorkspaceWithoutFacts(t *testing.T) {
+	r, _ := start(t, runtime.Options{Target: lab(), Seam: infra()})
+
+	_, err := r.Workspace(t.Context())
+
+	want := "this run has no facts of environment lab, so its workspace can't be staged"
+	if err == nil || err.Error() != want || !plan.IsFinal(err) {
+		t.Fatalf("Workspace() = %v, want the final error %q", err, want)
+	}
+}
+
 // hangingGit puts a git that sleeps first on the path.
 func hangingGit(t *testing.T) {
 	t.Helper()
@@ -391,6 +402,78 @@ func TestStagedGivesUpOnAGitThatHangs(t *testing.T) {
 	want := "listing " + repo + " with git took over 200ms"
 	if err == nil || err.Error() != want || !runtime.Unstageable(err) {
 		t.Fatalf("Staged() with a git that hangs = %v, want a refusal of the repository, %q", err, want)
+	}
+}
+
+func TestAPanicInWriteLeavesNoConfiguration(t *testing.T) {
+	target, tmp := served(t)
+	manifest := infra()
+	manifest.Environment[0].Write = func(seam.Facts) ([]byte, error) { panic("boom") }
+
+	r, _ := start(t, runtime.Options{Target: target, Dir: checkout(t, infraFiles()), Seam: manifest, Facts: &seam.Facts{Name: "lab"}})
+
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+
+		_, _ = r.Workspace(t.Context())
+
+		return nil
+	}()
+
+	left, err := os.ReadDir(tmp)
+	if recovered != "boom" || err != nil || len(left) != 0 {
+		t.Fatalf("Workspace() panicked with %v and %s has %v, %v, want boom and the client configuration gone", recovered, tmp, left, err)
+	}
+}
+
+// named is a module of a name with operations, which doesn't work on the staged copy.
+type named struct {
+	worldModule
+
+	name string
+	ops  []op.Definition
+}
+
+func (n named) Name() string {
+	return n.name
+}
+
+func (n named) Operations() []op.Definition {
+	return n.ops
+}
+
+func TestWorkspaceOfAnOperationWithoutAUser(t *testing.T) {
+	run := oneStep("run", func(ctx context.Context, a *plan.Action) error {
+		_, err := a.Workspace(ctx)
+
+		return err
+	}, func(m module.Module) bool { return m.Name() == "helper" })
+
+	w := worldModule{w: newWorld()}
+	owner, helper := named{worldModule: w, name: "owner", ops: []op.Definition{run}}, named{worldModule: w, name: "helper"}
+
+	for name, tc := range map[string]struct {
+		modules []module.Module
+		says    string
+	}{
+		"alone":          {[]module.Module{owner}, "its module owner doesn't say so"},
+		"with one in it": {[]module.Module{owner, helper}, "none of its modules owner and helper says so"},
+	} {
+		target, _ := served(t)
+		target.ID = "env:lab:1"
+
+		r, _ := start(t, runtime.Options{Target: target, Modules: tc.modules, Dir: checkout(t, infraFiles()), Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
+
+		err := r.Operate(t.Context(), runtime.Request{Name: "owner.run", Intent: run.With(struct{}{})})
+
+		want := "owner.run works on the staged copy, and " + tc.says + ". The one that calls Workspace needs the method StagedCopy"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: Operate() = %v, want %q", name, err, want)
+		}
+
+		if exists(filepath.Join(r.Dir, "workspace"))(nil) == nil {
+			t.Errorf("%s: the run's directory has a workspace, want nothing staged", name)
+		}
 	}
 }
 

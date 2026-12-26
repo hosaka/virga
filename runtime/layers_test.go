@@ -620,7 +620,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 				return stage()
 			},
-			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy",
+			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
