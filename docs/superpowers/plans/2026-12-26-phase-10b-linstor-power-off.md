@@ -198,12 +198,12 @@ A stopped fake frees its port, and the next fake of any package can be given it.
 **Files:** Modify `linstor/client.go`, `linstor/steps.go:298`, `linstor/observe.go`, `linstor/incus.go`, `module/target.go` (`HTTPClient`). Create `linstor/instance.go`. Test `linstor/client_test.go`, `linstor/instance_test.go`, `linstor/observe_test.go`.
 
 **Interfaces:**
-- Produces: `func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster) (*controllerClient, error)`, whose `BaseURL()` is the one controller that answered. `func (t *Target) HTTPClientOver(config *tls.Config) (*http.Client, error)` in `module`, which `HTTPClient` is built on.
+- Produces: `func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster) (*controllerClient, error)`, whose `BaseURL()` is the one controller that answered. `func (t *Target) HTTPClientOver(config *tls.Config) *http.Client` in `module`, which `HTTPClient` is built on.
 
 - [ ] **Step 1: Write the failing tests** of `https` in `TestControllerOnHTTPS`, against a TLS controller whose certificate is signed by a CA the test makes and which wants a client certificate:
   - A real cluster's target with a stored server certificate, and the three keys in what `GET /1.0` answers. Want the controller read, and the marker in `client_key` found nowhere in the encoded model or in the run's request log.
   - `ca_cert` is of another CA. Want the controller unread, with `certificate signed by unknown authority`.
-  - `client_cert` is set and `GET /1.0` shows no key. Want `storage.linstor.client_key isn't shown to this client`.
+  - `client_cert` is set and `GET /1.0` shows no key. Want `storage.linstor.client_key isn't set or isn't shown to this client`.
   - An environment without `ca_cert`. Want it read unverified, as today.
 - [ ] **Step 2: Write the failing test** `TestAConnectionOfSeveralControllers`: of three, one takes the connection and never answers, one refuses, one answers. Want the third read and the observation done in `module.DialTimeout` and a second. With none that answers, each one's reason.
 - [ ] **Step 3: Write the failing test** `TestFindInstance`, with the number of requests the fake saw:
@@ -268,7 +268,7 @@ DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn
 
 | Kind | Name | Judges |
 |---|---|---|
-| gate | `LINSTOR's controller is known` | the live model: `InstanceUnread` is empty |
+| gate, within 10 s | `LINSTOR's controller is known` | the live model: `InstanceUnread` is empty |
 | gate, within 10 s | `LINSTOR is in sync` | live, `Synced` |
 | gate | `every member starts the controller's satellite` | live, `StagedMatchesController` of every member |
 | gate, within 10 s | `whether each replica is in use is known` | live, `UseKnown` |
