@@ -127,9 +127,24 @@ func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
 	members := []string{"power off node-1", "power off node-3", "power off node-2"}
 	entries := slices.Concat([]string{"note the running apps"}, members, []string{"nothing answers at any member's address"})
 
+	const (
+		stops   = "the apps it stops: default/a, default/b, default/c. No module names any infrastructure"
+		stopped = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it"
+	)
+
 	for _, member := range members {
-		requireNames(t, "entries once "+member+" began", entryNames(powerOffPlan(poweredOn(), member)), entries)
+		p := powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10", "stop the apps of priority 0", member)
+		requireNames(t, "entries once "+member+" began", entryNames(p), entries)
+		requireNames(t, "notes once "+member+" began", p.Notes(), []string{stopped + ". No module names any infrastructure"})
 	}
+
+	requireNames(t, "notes of a first run", powerOffPlan(poweredOn()).Notes(), []string{stops})
+	requireNames(t, "notes of a resume before any power-off", powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10").Notes(), []string{stops})
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}}}})
+	p.SetBegan([]string{"power off node-1"})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
+	requireNames(t, "notes with infrastructure once node-1's power-off began", p.Notes(), []string{stopped + ". The infrastructure it leaves running: default/c"})
 
 	c := poweredOn()
 

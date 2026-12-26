@@ -74,7 +74,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
 	if c.Server != nil {
-		p.Note(stopsNote(p, c))
+		p.Note(stopsNote(p, c, began))
 		p.Step(noteStep(p, c))
 	}
 
@@ -103,9 +103,12 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	p.Post("no member answers", every(silent...))
 }
 
-// stopsNote names the apps of c that p stops and the infrastructure it leaves running, or says that no module names any.
-func stopsNote(p *plan.Plan, c *model.Cluster) string {
+// stopsNote names the apps of c that p stops, none once a member's power-off began, and the infrastructure it leaves running, or says that no module names any.
+func stopsNote(p *plan.Plan, c *model.Cluster, began bool) string {
 	stops := "the apps it stops: " + refsOrNone(running(apps(p, c)))
+	if began {
+		stops = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it"
+	}
 
 	named := infrastructure(p, c)
 	if len(named) == 0 {
