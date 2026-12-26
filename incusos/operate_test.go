@@ -399,22 +399,22 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	}
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume before node-2 has rebooted = %v after %q, want its first wait run out with the ways on and no other reboot", err, l.rebootsAsked())
 	}
 
 	l.booted["node-2"] = time.Now()
 	asked := 0
 
-	// The list is back once the waits before the reboot have passed on node-2's new boot alone.
+	// The list is back once the gates have passed on an observation that asked each member for it.
 	l.listed = func() bool {
 		asked++
 
-		return asked > 3*4
+		return asked > len(l.nodes)
 	}
 
 	_, err = l.reboot(t, r.ID)
 	if err != nil || len(l.rebootsAsked()) != 1 {
-		t.Fatalf("its resume with the list unread until node-2 is back = %v after %q, want it done with no other reboot", err, l.rebootsAsked())
+		t.Fatalf("its resume with the list back after its gates = %v after %q, want it done with no other reboot", err, l.rebootsAsked())
 	}
 }

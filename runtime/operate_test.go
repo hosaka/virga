@@ -718,7 +718,7 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 	}
 
 	_, r, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true})
-	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members: ") || w.has("b") {
+	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members. ") || w.has("b") {
 		t.Fatalf("Operate() with the list lost before b = %v with b's Do run %t, want b failed for the list and not run", err, w.has("b"))
 	}
 
@@ -734,19 +734,57 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 }
 
 func TestAWaitNeedsTheListOfARealCluster(t *testing.T) {
-	remote, _, nodes := home(t)
-	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Target: remote()})
+	for name, virtual := range map[string]bool{"a real cluster": false, "an environment": true} {
+		t.Run(name, func(t *testing.T) {
+			remote, _, nodes := home(t)
 
-	_, err := r.Observe(t.Context())
-	if err != nil {
-		t.Fatalf("Observe: %v", err)
-	}
+			target := remote()
+			if virtual {
+				target = nodesAt(t, nodes[0].Addr(), nodes[1].Addr(), nodes[2].Addr())
+			}
 
-	listless(nodes)
+			r, out := start(t, runtime.Options{StateDir: t.TempDir(), Target: target})
+			runtime.SetInterval(t, 10*time.Millisecond)
 
-	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 100 * time.Millisecond})
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members") {
-		t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list", err)
+			_, err := r.Observe(t.Context())
+			if err != nil {
+				t.Fatalf("Observe: %v", err)
+			}
+
+			// Each answer is another text, and the remedy still comes.
+			var asked atomic.Int32
+
+			for _, n := range nodes {
+				n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) {
+					return http.StatusServiceUnavailable, fmt.Sprintf("no quorum, answer %d", asked.Add(1))
+				})
+			}
+
+			runs, onAModel := 0, 0
+			unstick := &plan.Remedy{Name: "unstick", Do: func(_ context.Context, _ *plan.Action, c *model.Cluster) (bool, error) {
+				runs++
+
+				if c != nil {
+					onAModel++
+				}
+
+				return false, nil
+			}}
+
+			err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 500 * time.Millisecond, Remedy: unstick, Stall: 50 * time.Millisecond})
+			if !errors.Is(err, runtime.ErrTimeout) || !strings.HasSuffix(err.Error(), "the last report: the cluster gives no list of its members") {
+				t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list alone", err)
+			}
+
+			if runs == 0 || onAModel > 0 || strings.Count(out.String(), "wait w: waiting") != 1 {
+				t.Errorf("the remedy ran %d times, %d of them on a model, and the output is\n%s\nwant it run on none after a single report", runs, onAModel, out)
+			}
+
+			log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+			if err != nil || !strings.Contains(string(log), "the cluster gives no list of its members: "+nodes[0].URL()+": no quorum, answer ") {
+				t.Errorf("the run's log is %v\n%s\nwant why the list wasn't read", err, log)
+			}
+		})
 	}
 }
 

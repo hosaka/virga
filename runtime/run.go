@@ -236,16 +236,16 @@ func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	return c, nil
 }
 
-// observeListed is Observe for the steps, waits and postconditions of a run. It fails on a real cluster that gave no list of its members, so only the gates judge one, and the steps before anything changed.
+// observeListed is Observe for the steps, waits and postconditions of a run. It fails on a cluster that gave no list of its members, so only the gates judge one, and the steps before anything changed. Why goes to the run's log, since a wait's remedy comes once its report stays the same.
 func (r *Run) observeListed(ctx context.Context) (*model.Cluster, error) {
 	c, err := r.Observe(ctx)
-	if err != nil || c.MembersUnread == "" || !r.target.FromEarlier(c) {
+	if err != nil || c.MembersUnread == "" {
 		return c, err
 	}
 
-	_, err = c.MemberNames()
+	r.Log(fmt.Sprintf("%v: %s", model.ErrMembersUnread, c.MembersUnread))
 
-	return nil, err
+	return nil, model.ErrMembersUnread
 }
 
 // action is what a Do works with, its lines printed as events of kind and name.

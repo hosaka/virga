@@ -264,8 +264,14 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	up, down := fake.NewNode(t), fake.NewNode(t)
-	up.Handle("/1.0", server(true))
+	up, unlisted, down := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	member := server(true)
+	member.APIExtensions = []string{"clustering"}
+	member.Environment.CertificateFingerprint = "f1"
+
+	up.Handle("/1.0", member)
+	up.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: up.URL(), Status: "Online"}})
+	unlisted.Handle("/1.0", server(true))
 	down.Stop()
 
 	waits := func(gate model.Check) op.Intent {
@@ -286,6 +292,7 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	}{
 		{"no node says whether it is clustered", down, waits(holds), "the nodes say whether they are a cluster", func(string) string { return again }},
 		{"a gate of the power-on never holds", up, waits(fails("no list")), "the gates of world.op hold", func(string) string { return again }},
+		{"the cluster never lists its members", unlisted, waits(holds), "the gates of world.op hold", func(string) string { return again }},
 		{"a wait of the power-on never holds", up, waits(holds), "w", func(id string) string {
 			return "Operation " + id + " is unfinished. " + runtime.GoOn(id) + ". " + byForce
 		}},
