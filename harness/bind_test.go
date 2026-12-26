@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,9 +13,11 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // workingDirectory is the test's, its package's.
@@ -56,6 +59,92 @@ func TestOptionsHaveTheBindings(t *testing.T) {
 	want := map[op.Definition]runtime.Command{cluster.PowerOff: {Path: "testdata/off.sh", Dir: workingDirectory(t)}}
 	if err != nil || !maps.Equal(o.Bound, want) {
 		t.Errorf("options() has %+v bound, %v, want %+v, without what a person carries out", o.Bound, err, want)
+	}
+}
+
+// booter is a module whose one operation, boot, a command carries out.
+type booter struct {
+	module.Module
+
+	boot *op.Operation[struct{}]
+}
+
+// newBooter is a booter with the command at path.
+func newBooter(path string) booter {
+	return booter{boot: op.New(op.Spec[struct{}]{Name: "boot", Command: path})}
+}
+
+func (booter) Name() string {
+	return "booter"
+}
+
+func (b booter) Operations() []op.Definition {
+	return []op.Definition{b.boot}
+}
+
+// uncoded is a layer.Coder of no code.
+type uncoded struct{}
+
+func (uncoded) Code(roots [][]string) ([][]layer.Input, error) {
+	return make([][]layer.Input, len(roots)), nil
+}
+
+func TestAScenarioInASubpackageHasTheBinarysKey(t *testing.T) {
+	const command = "scripts/boot.sh"
+
+	repo := repository(t, map[string]string{
+		"virga/go.mod":          "module example.test/virga\n",
+		"virga/" + command:      "the binary's",
+		"virga/deep/" + command: "the package's",
+	})
+
+	m := newBooter(command)
+	booted := layer.New("booted", layer.Installed, m.boot.With(struct{}{}))
+
+	keyFrom := func(dir string) string {
+		t.Helper()
+
+		manifests, err := layer.Wanted(booted, layer.Data{Topology: topology.Reference(), Dir: dir}, []module.Module{m}, uncoded{})
+		if err != nil {
+			t.Fatalf("Wanted: %v", err)
+		}
+
+		return manifests[2].Key
+	}
+
+	// The binary runs in virga, which repository made the working directory.
+	want := keyFrom("")
+
+	t.Chdir(filepath.Join(repo, "virga", "deep"))
+
+	o, err := options(virga.Setup{Modules: []module.Module{m}}, nil, io.Discard)
+	if err != nil {
+		t.Fatalf("options: %v", err)
+	}
+
+	got := keyFrom(o.Dir)
+	if got != want || keyFrom("") == want {
+		t.Errorf("a scenario in virga/deep keys the layer %s with the directory %s, want the binary's %s", got, o.Dir, want)
+	}
+}
+
+func TestOptionsOutsideAnAdapter(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for path, want := range map[string]string{
+		"":                "",
+		"/opt/boot.sh":    "",
+		"scripts/boot.sh": "the command scripts/boot.sh of booter.boot is from the adapter's directory: no go.mod in ",
+	} {
+		modules := []module.Module{incusos.Module{}, cluster.Module{}}
+		if path != "" {
+			modules = append(modules, newBooter(path))
+		}
+
+		o, err := options(virga.Setup{Modules: modules}, nil, io.Discard)
+		if (err == nil) != (want == "") || err != nil && !strings.HasPrefix(err.Error(), want) || o.Dir != "" {
+			t.Errorf("options() with an operation's command %q has the directory %q, %v, want none and the error %q", path, o.Dir, err, want)
+		}
 	}
 }
 

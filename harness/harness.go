@@ -42,7 +42,7 @@ const (
 // Binding says who carries an operation out: Command, ByHand, or none for the operation as its spec declares it.
 type Binding interface{ binding() }
 
-// Bindings are a scenario's bindings, by operation.
+// Bindings are a scenario's bindings, by operation. Those that are a Command hold in a layer's build, PowerCycle and Snapshot too, where a ByHand is none.
 type Bindings map[op.Definition]Binding
 
 // Cluster is a test's virtual cluster.
@@ -142,7 +142,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Channel:  v.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, "")}
+	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, o.Dir)}
 
 	w := runtime.Want{
 		Name:       v.env,
@@ -188,7 +188,12 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 
 // options are what Start gives runtime.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
 func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, error) {
-	o := runtime.Options{Out: out, Modules: s.Modules, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
+	dir, err := adapterDir(s.Modules)
+	if err != nil {
+		return runtime.Options{}, err
+	}
+
+	o := runtime.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
 
 	for d, b := range bind {
 		by, err := carrierOf(b, nil)
@@ -203,6 +208,29 @@ func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, erro
 	}
 
 	return o, nil
+}
+
+// adapterDir is the directory of the adapter the test is in, where the binary has the relative path of an operation's own command from. Outside an adapter it is "", and an error when an operation of modules has such a command.
+func adapterDir(modules []module.Module) (string, error) {
+	repo, adapter, err := seam.Locate("")
+	if err == nil {
+		return filepath.Join(repo, adapter), nil
+	}
+
+	for _, m := range modules {
+		owner, ok := m.(op.Owner)
+		if !ok {
+			continue
+		}
+
+		for _, d := range owner.Operations() {
+			if d.Command() != "" && !filepath.IsAbs(d.Command()) {
+				return "", fmt.Errorf("the command %s of %s.%s is from the adapter's directory: %w", d.Command(), m.Name(), d.Name(), err)
+			}
+		}
+	}
+
+	return "", nil
 }
 
 // reuseHint is err of Ensure, with what gets past it when the layer has no key.
