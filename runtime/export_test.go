@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -37,6 +38,23 @@ func GatesHold(modules []module.Module, intent op.Intent) model.Check {
 // Workspace stages the repository as a step's Workspace does.
 func (r *Run) Workspace(ctx context.Context) (*seam.Workspace, error) {
 	return r.workspace(ctx)
+}
+
+// Unstageable reports whether err says why the repository can't be staged.
+func Unstageable(err error) bool {
+	_, ok := errors.AsType[unstageable](err)
+
+	return ok
+}
+
+// SetListDeadline sets how long git may take to list a repository, for the rest of the test.
+func SetListDeadline(t *testing.T, d time.Duration) {
+	before := listDeadline
+	listDeadline = d
+
+	t.Cleanup(func() {
+		listDeadline = before
+	})
 }
 
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.

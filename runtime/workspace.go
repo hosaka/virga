@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -21,6 +22,9 @@ const filePrefix = "file "
 
 // namedChanges is how many of a repository's changed files an error names.
 const namedChanges = 3
+
+// listDeadline is how long git may take to list a repository, which tests shorten.
+var listDeadline = 30 * time.Second
 
 // unstageable is why a repository can't be staged, with the refusal's own text.
 type unstageable struct {
@@ -54,7 +58,7 @@ func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string,
 		return "", nil, err
 	}
 
-	entries, err := seam.List(ctx, repo)
+	entries, err := list(ctx, repo)
 	if err != nil {
 		return "", nil, err
 	}
@@ -67,36 +71,73 @@ func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string,
 	return repo, m.Staged(entries, adapter), nil
 }
 
+// list is seam.List within listDeadline. A ctx that ended is the error, whether or not git was out of time too.
+func list(ctx context.Context, repo string) ([]seam.Entry, error) {
+	bounded, cancel := context.WithTimeout(ctx, listDeadline)
+	defer cancel()
+
+	entries, err := seam.List(bounded, repo)
+
+	switch {
+	case err == nil:
+		return entries, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("listing %s with git: %w", repo, ctx.Err())
+	case bounded.Err() != nil:
+		return nil, fmt.Errorf("listing %s with git took over %s", repo, listDeadline)
+	default:
+		return nil, err
+	}
+}
+
 // fileInput is the input of a layer's key that is the staged file e with the hash sum.
 func fileInput(e seam.Entry, sum string) layer.Input {
 	return layer.Input{Name: filePrefix + e.Path, Hash: sum}
 }
 
-// Staged is layer.Data's: an input "file <path>" for each file that m stages from the repository of dir, and the packages that write the environment files. It is nil for a nil m.
-func Staged(m *seam.Manifest, dir string) func() ([]layer.Input, []string, error) {
+// Staged is Layers.Staged: an input "file <path>" for each file that m stages from the repository of dir, and the packages that write the environment files. It is nil for a nil m.
+func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layer.Input, []string, error) {
 	if m == nil {
 		return nil
 	}
 
-	return func() ([]layer.Input, []string, error) {
-		repo, staged, err := Repository(context.Background(), m, dir)
-		if err != nil {
+	return func(ctx context.Context) ([]layer.Input, []string, error) {
+		inputs, err := stagedInputs(ctx, m, dir)
+
+		switch {
+		case ctx.Err() != nil:
+			return nil, nil, ctx.Err()
+		case err != nil:
 			return nil, nil, unstageable{err}
-		}
-
-		inputs := make([]layer.Input, 0, len(staged))
-
-		for _, e := range staged {
-			sum, err := seam.Sum(repo, e)
-			if err != nil {
-				return nil, nil, unstageable{err}
-			}
-
-			inputs = append(inputs, fileInput(e, sum))
 		}
 
 		return inputs, m.Packages(), nil
 	}
+}
+
+// stagedInputs is an input for each file that m stages from the repository of dir, until ctx ends.
+func stagedInputs(ctx context.Context, m *seam.Manifest, dir string) ([]layer.Input, error) {
+	repo, staged, err := Repository(ctx, m, dir)
+	if err != nil {
+		return nil, err
+	}
+
+	inputs := make([]layer.Input, 0, len(staged))
+
+	for _, e := range staged {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		sum, err := seam.Sum(repo, e)
+		if err != nil {
+			return nil, err
+		}
+
+		inputs = append(inputs, fileInput(e, sum))
+	}
+
+	return inputs, nil
 }
 
 // checkRepository refuses d when a module that works on the staged copy owns it or takes part in it and the repository can't be staged.

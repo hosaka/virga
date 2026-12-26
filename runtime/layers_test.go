@@ -424,6 +424,11 @@ func (coder) Code(roots [][]string) ([][]layer.Input, error) {
 	return code, nil
 }
 
+// boundTo is staged as layer.Data takes it, with the test's context.
+func boundTo(t *testing.T, staged func(context.Context) ([]layer.Input, []string, error)) func() ([]layer.Input, []string, error) {
+	return func() ([]layer.Input, []string, error) { return staged(t.Context()) }
+}
+
 func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	const release = "202612151427"
 
@@ -441,7 +446,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 
 	checkedOut := checkout(t, infraFiles())
 
-	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: runtime.Staged(infra(), checkedOut)}, modules, coder{})
+	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, runtime.Staged(infra(), checkedOut))}, modules, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}
@@ -458,7 +463,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	refusal := filepath.Dir(outside) + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing"
 
 	for dir, stale := range map[string][]string{checkedOut: nil, outside: {"platform", "above", "mine"}} {
-		states, err := runtime.LayerStates(e, modules, dir, layersFrom(dir))
+		states, err := runtime.LayerStates(t.Context(), e, modules, dir, layersFrom(dir))
 		if err != nil || len(states) != 6 {
 			t.Fatalf("LayerStates() = %+v, %v, want the six layers", states, err)
 		}
@@ -498,7 +503,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 			return r.RestoreLayer(t.Context(), e, layersFrom(outside), "platform", false)
 		},
 		"a prune": func(r *runtime.Run) error {
-			_, err := r.PruneLayers(e, layersFrom(outside))
+			_, err := r.PruneLayers(t.Context(), e, layersFrom(outside))
 
 			return err
 		},
@@ -636,7 +641,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 			platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
 			staged := runtime.Staged(infra(), dir)
 
-			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: staged}, modules, coder{})
+			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, staged)}, modules, coder{})
 			if err != nil {
 				t.Fatalf("Wanted: %v", err)
 			}

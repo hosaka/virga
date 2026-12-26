@@ -32,7 +32,16 @@ type Layers struct {
 	Store    *release.Store     // for a build of installed
 	Code     layer.Coder
 
-	Staged func() ([]layer.Input, []string, error) // the staged copy as layer.Data takes it, from Staged, nil for a setup without a seam
+	Staged func(ctx context.Context) ([]layer.Input, []string, error) // the inputs of the staged copy, from Staged, nil for a setup without a seam
+}
+
+// staged is Staged bound to ctx, as layer.Data takes it, nil where Staged is.
+func (l Layers) staged(ctx context.Context) func() ([]layer.Input, []string, error) {
+	if l.Staged == nil {
+		return nil
+	}
+
+	return func() ([]layer.Input, []string, error) { return l.Staged(ctx) }
 }
 
 // LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
@@ -76,8 +85,8 @@ type route struct {
 }
 
 // LayerStates are the environment's snapshots, each layer of Known first in chain order, then every other by name, the named ones and those of layers the setup no longer declares. It starts no run, so it takes the modules and dir that Options would give one.
-func LayerStates(e *env.Env, modules []module.Module, dir string, l Layers) ([]LayerState, error) {
-	j, err := judge(e, modules, dir, l)
+func LayerStates(ctx context.Context, e *env.Env, modules []module.Module, dir string, l Layers) ([]LayerState, error) {
+	j, err := judge(ctx, e, modules, dir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +120,7 @@ func LayerStates(e *env.Env, modules []module.Module, dir string, l Layers) ([]L
 
 // RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
 func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
-	j, err := judge(e, r.modules, r.commandDir, l)
+	j, err := judge(ctx, e, r.modules, r.commandDir, l)
 	if err != nil {
 		return err
 	}
@@ -302,8 +311,8 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 }
 
 // PruneLayers deletes every snapshot that isn't current, and is what it deleted.
-func (r *Run) PruneLayers(e *env.Env, l Layers) ([]env.LayerRef, error) {
-	j, err := judge(e, r.modules, r.commandDir, l)
+func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.LayerRef, error) {
+	j, err := judge(ctx, e, r.modules, r.commandDir, l)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +395,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	want := func() ([]layer.Manifest, error) {
-		return layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+		return layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.staged(ctx)}, r.modules, w.Code)
 	}
 
 	wanted, keyErr := want()
@@ -494,7 +503,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, keyErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+	wanted, keyErr := layer.Wanted(below, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.staged(ctx)}, r.modules, w.Code)
 	if keyErr != nil && !lacksKeys(keyErr) {
 		return e, keyErr
 	}
@@ -1079,7 +1088,7 @@ type judgement struct {
 }
 
 // judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules and the commands of dir.
-func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgement, error) {
+func judge(ctx context.Context, e *env.Env, modules []module.Module, dir string, l Layers) (*judgement, error) {
 	stored, err := storedOf(e)
 	if err != nil {
 		return nil, err
@@ -1096,7 +1105,7 @@ func judge(e *env.Env, modules []module.Module, dir string, l Layers) (*judgemen
 	}
 
 	// Resolve gives a release that is named as it is, so the keys need no lookup.
-	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir, Staged: l.Staged}
+	data := layer.Data{Topology: l.Topology, Release: cmp.Or(l.Release, e.Release), Host: e.Settings, Dir: dir, Staged: l.staged(ctx)}
 
 	// The highest first, so a layer below one has its chain already.
 	for _, k := range slices.Backward(j.known) {

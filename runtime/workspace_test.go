@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
@@ -195,7 +196,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 	dir := checkout(t, infraFiles())
 	repo := filepath.Dir(dir)
 
-	inputs, roots, err := runtime.Staged(infra(), dir)()
+	inputs, roots, err := runtime.Staged(infra(), dir)(t.Context())
 	if err != nil {
 		t.Fatalf("Staged: %v", err)
 	}
@@ -332,6 +333,64 @@ func TestWorkspaceRefuses(t *testing.T) {
 		if err == nil || err.Error() != want || !plan.IsFinal(err) {
 			t.Errorf("Workspace() = %v, want the final error %q", err, want)
 		}
+	}
+}
+
+// hangingGit puts a git that sleeps first on the path.
+func hangingGit(t *testing.T) {
+	t.Helper()
+
+	bin := t.TempDir()
+
+	err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700)
+	if err != nil {
+		t.Fatalf("writing git: %v", err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestStagedEndsWithItsContext(t *testing.T) {
+	dir := checkout(t, infraFiles())
+	s := newStager(nil)
+	platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
+
+	hangingGit(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	staged := runtime.Staged(infra(), dir)
+
+	_, _, err := staged(ctx)
+	if !errors.Is(err, context.Canceled) || runtime.Unstageable(err) {
+		t.Fatalf("Staged() with a context that ended = %v, want context.Canceled and no refusal of the repository", err)
+	}
+
+	data := layer.Data{Topology: topology.Reference(), Staged: func() ([]layer.Input, []string, error) { return staged(ctx) }}
+
+	_, err = layer.Wanted(platform, data, []module.Module{s}, coder{})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, layer.ErrNoStagedCopy) {
+		t.Fatalf("Wanted() with a context that ended = %v, want context.Canceled and not ErrNoStagedCopy", err)
+	}
+}
+
+func TestStagedGivesUpOnAGitThatHangs(t *testing.T) {
+	dir := checkout(t, infraFiles())
+
+	repo, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	hangingGit(t)
+	runtime.SetListDeadline(t, 200*time.Millisecond)
+
+	_, _, err = runtime.Staged(infra(), dir)(t.Context())
+
+	want := "listing " + repo + " with git took over 200ms"
+	if err == nil || err.Error() != want || !runtime.Unstageable(err) {
+		t.Fatalf("Staged() with a git that hangs = %v, want a refusal of the repository, %q", err, want)
 	}
 }
 
