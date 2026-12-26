@@ -45,6 +45,7 @@ On `examples/cluster-linstor`, release 202612240411, controller and satellites 1
 | How is a device made to grow? | `drbdsetup resize <minor>` on one member with a disk, without `--size`. The device grew by 8 KiB on all three members. LINSTOR's `size_kib` stayed. |
 | What does a grown volume do whose exact size is still set? | With every member off and on again it came back with its old size. With **one** member restarted alone, that member attached at the old size, went `Inconsistent`, and its connection went `StandAlone`. |
 | What does clearing the exact size do? | `PUT /v1/resource-definitions/<name>` with `delete_props: ["DrbdOptions/ExactSize"]`. The replicas stayed connected and `UpToDate`, and the size held through a power-off and a power-on. |
+| What does a stop do to a grown volume that another instance has open? | **It shrinks under it.** Node-2 had the volume open through a diskless replica, and node-3's diskless replica was deleted, as Incus does when an app stops there. LINSTOR rewrote the peers' configuration, and DRBD took the device back to the exact size on every member within 3 seconds, node-2's open one too. Nothing was refused and the peers stayed connected. Three times of three. With the exact size cleared first the same deletion changed nothing. |
 | How does a lost disk read? | After `drbdsetup detach` the replica's disk is `Diskless` and its flags are empty. A diskless one has the flag `DISKLESS`. `virga linstor synced` passed. |
 | How long does a member that is down take? | An observation took 26 seconds. |
 
@@ -56,7 +57,7 @@ On `examples/cluster-linstor`, release 202612240411, controller and satellites 1
 4. **The controller's instance is looked for in every project, and by the addresses of a host name.** Today either one leaves it unknown, and a power-off would stop it as an app.
 5. **The cluster module keeps the infrastructure a power-off left running,** beside the list of stopped apps. At a power-on's plan the controller isn't up yet, so its instance can't be told by its address, and the plan would note it as an app that is left alone.
 6. **linstor adds nothing without a `storage.linstor.controller_connection`,** and nothing to a resume once a member's power-off began.
-7. **The exact sizes are cleared before anything else is done,** before the running apps are noted. A clear that fails then fails while every app runs, and the list is taken right before the stops, on a resume too. A stop can itself bring the old size back: when an app stops on a member without a disk, Incus deletes the diskless replica there, and LINSTOR rewrites the definition's configuration on its peers. So `PowerOffer` gets a second method, for entries before the stops. The waits on `Synced` and `Idle` stay after them.
+7. **The exact sizes are cleared before anything else is done,** before the running apps are noted. A clear that fails then fails while every app runs, and the list is taken right before the stops, on a resume too. A stop can itself bring the old size back: when an app stops on a member without a disk, Incus deletes the diskless replica there, and LINSTOR rewrites the definition's configuration on its peers. The device then shrinks on every member, under an instance that has it open too, by the table above. So `PowerOffer` gets a second method, for entries before the stops. The waits on `Synced` and `Idle` stay after them.
 8. **What 10a's reviews left comes first,** Tasks 2 to 5. They are in `cluster`, `incusos` and `runtime`, and Task 10 rests on Task 2.
 9. **Task 1 is a pull request of its own,** #20, from the branch `fakes-keep-their-port`. It mends the test that failed on `main` in run 77. The rest is on `linstor-power-off`, rebased on the `main` that has it.
 
@@ -291,7 +292,7 @@ DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn
 - [ ] **Step 5: Implement** the hooks in `linstor/power.go`. The clear step sends `ResourceDefinitions.Modify(ctx, name, golinstor.GenericPropsModify{DeleteProps: …})` with `DrbdOptions/ExactSize`. In `cluster`, `noteStep` keeps the refs of `infrastructure(p, c)`. Only a power-on reads them back, since a later power-off must not take an instance for infrastructure that was once.
 - [ ] **Step 6:** `go test ./cluster ./linstor` passes, and the help of `virga cluster poweroff` in `examples/cluster-linstor` names linstor among those that take part.
 - [ ] **Step 7:** Commit `cluster: Keep the infrastructure a power-off leaves running`, `linstor: Take part in powering off and on`, and `docs:`:
-  - 6.4's table at full depth in place of contract depth, with the clear before the stops and why, that the exact size isn't set again, and that Incus's driver leaves a definition without it as well.
+  - 6.4's table at full depth in place of contract depth, with the clear before the stops and why, what a stop does to a grown volume otherwise, that the exact size isn't set again, and that Incus's driver leaves a definition without it as well.
   - 6.3's steps and hooks, and the kept document in 5.5.
   - 12: between a controller's upgrade and the members' reboots every satellite is on another version, and no power-off runs.
   - 14: phase 10c has `UseKnown`'s text name `virga incusos reboot`.
@@ -305,7 +306,7 @@ DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn
 
 - [ ] **Step 1:** Add `var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))` to the example as `examples/cluster-basic` has it, and to its `shapes` entry. `TestAppRunsOnLINSTOR` starts from `platform`, without its first apply.
 - [ ] **Step 2: Write** `TestPowerOffKeepsAGrownVolume`, from `platform`:
-  1. `drbdsetup resize <Minor>` of the app's volume, through `c.Env().Machine(node).Exec` on a member with a disk. `linstor.NoDrift` fails and names `containers/incus-volume-app`.
+  1. `drbdsetup resize <Minor>` of the app's volume, through `c.Env().Machine(node).Exec` on a member with a disk, right before the check, since LINSTOR's next rewrite of the configuration takes it back. `linstor.NoDrift` fails and names `containers/incus-volume-app`.
   2. `c.PowerCycle(t)`.
   3. `Synced`, `NoDrift` and `Agrees` hold, the app's volume isn't `Exact` and its device is still 8 KiB larger, the app runs, and no list of stopped apps is left.
   4. The controller was named as infrastructure: the kept list of the power-off didn't have it. Read it from the record's log of `note the running apps`, which counts one app.
