@@ -74,6 +74,39 @@ func TestAskPeers(t *testing.T) {
 	}
 }
 
+func TestAskPeer(t *testing.T) {
+	nodes := formed(t, 3)
+	refuses(nodes[0], "node-2")
+
+	target := envTarget(t, nodes)
+
+	err := target.AskPeer(t.Context(), "node-2")
+	if err == nil || err.Error() != "node-1 to node-2: Target cluster member is unavailable" {
+		t.Errorf("AskPeer(node-2) with node-1 refusing node-2 = %v, want that alone", err)
+	}
+
+	err = target.AskPeer(t.Context(), "node-3")
+	if err != nil {
+		t.Errorf("AskPeer(node-3) with node-1 refusing node-2 = %v, want nil", err)
+	}
+
+	nodes = formed(t, 3)
+	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{
+		member("node-1", nodes[0], "Online", "Fully operational"),
+		member("node-2", nodes[1], "Evacuated", "Unavailable due to maintenance"),
+		member("node-3", nodes[2], "Offline", "no heartbeat"),
+	})
+
+	target = envTarget(t, nodes[:1])
+
+	err = target.AskPeer(t.Context(), "node-2")
+	got := slices.Sorted(slices.Values(passedOn(nodes...)))
+
+	if err != nil || !slices.Equal(got, []string{"GET /1.0?target=node-1", "GET /1.0?target=node-2"}) {
+		t.Errorf("AskPeer(node-2) Evacuated with node-3 Offline = %v after %q, want nil after node-1 and node-2 were asked for each other alone", err, got)
+	}
+}
+
 func TestAskPeersOfOneMember(t *testing.T) {
 	err := envTarget(t, formed(t, 1)).AskPeers(t.Context())
 	if err != nil {
