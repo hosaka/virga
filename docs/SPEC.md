@@ -3370,7 +3370,7 @@ linstor's checks, bootstrap and join, section 6.4, and what an evacuation moves,
 
 ### Phase 10d: commands, applies and staging
 
-**Delivers:** fixes to a layer's build, to a resumed power-on, to external commands, to applies, to the staging of a repository, to how a node is read, to the unit tests and to the driver of `just example`, and two names in the linstor section.
+**Delivers:** fixes to a layer's build, to a resumed power-on, to external commands, to applies, to the staging of a repository, to how a node is read, to linstor's part in the update and the reboot, to the unit tests and to the driver of `just example`, and two names in the linstor section.
 
 A layer's build goes through the scenario's bindings, so a repository whose `poweroff` and `poweron` are bound to its own scripts runs them in its layers' builds too, and a layer's key takes the hash of each command bound. Until then a layer is built by its intents' own specs, section 5.7. A build whose poweron a command carries out runs none of its plan, so the build waits for `every member reaches the others` itself.
 
@@ -3402,6 +3402,14 @@ Two fixes are to how a node is read, sections 5.5 and 6.2:
 
 - **A node that takes a connection and never answers costs `virga status` little.** Each module that reads it waits up to 30 seconds, one after another. A test of an observation with such a node and two modules.
 - **One member that hangs doesn't keep Virga from a node's fallback listener.** A read of a node has 30 seconds over all its routes, and an `Online` member that takes the request and never answers uses them up. A test with such a member and a listener that answers.
+
+Five are to linstor's part in the update and in a member's reboot, section 6.4, each with its own test:
+
+- **A reboot of a member that staged another satellite than the controller's version is refused by a gate.** Now the first wait of `virga incusos reboot <member>` ends the operation, which then has to be abandoned though nothing changed.
+- **An update that can't tell whether a member is behind says so.** Planned while the only member behind reads `OFFLINE`, or while the controller's lists are unread, it says `nothing to update` today.
+- **Each end has a way on.** Four have none: a member whose own check staged a later OS in the middle of an update, `linstor.ControllerUpgraded`, the wait `<member> and the others reach each other`, and an old size where one link is lost and another unknown.
+- **The re-attach remedy looks for the largest group of connected peers** and not for the first it meets, which matters from five replicas on. In the wait `<member> can be restored` it takes the member's own replica first.
+- **A controller that doesn't answer is reported once,** and not by each gate that needs it.
 
 One is to the linstor section of the topology, section 6.4:
 
