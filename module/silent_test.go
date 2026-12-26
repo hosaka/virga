@@ -2,6 +2,7 @@ package module_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 )
 
@@ -60,8 +63,10 @@ func (late) Deadline() (time.Time, bool) {
 
 func TestSilence(t *testing.T) {
 	const (
-		url     = "https://10.0.0.1:8443/1.0"
-		refusal = "10.0.0.1:8443 took a request and didn't answer in time, and is not asked again in this observation"
+		url        = "https://10.0.0.1:8443/1.0"
+		osURL      = "https://10.0.0.1:8443/os/1.0"
+		refusal    = "10.0.0.1:8443 took a request and didn't answer in time, and is not asked again in this observation"
+		refusalFor = "10.0.0.1:8443 took a request for node-2 and didn't answer in time, and is not asked again in this observation"
 	)
 
 	expired, cancel := context.WithDeadline(t.Context(), time.Now())
@@ -78,20 +83,25 @@ func TestSilence(t *testing.T) {
 	ranOut := ending{ctx: expired, connected: true, err: context.DeadlineExceeded}
 
 	cases := []struct {
-		name   string
-		before []ending
-		url    string
-		silent bool
+		name    string
+		url     string
+		before  []ending // of requests to url
+		next    string   // the URL asked after them
+		refusal string   // "" when it is answered
 	}{
-		{"a request that ran out of time", []ending{ranOut}, url, true},
-		{"one that a client's timer ended", []ending{{ctx: late{t.Context()}, connected: true, err: errors.New("net/http: request canceled")}}, url, true},
-		{"one to another target", []ending{ranOut}, url + "?target=node-2", false},
-		{"one after an answer", []ending{answered, ranOut}, url, false},
-		{"a dial that was refused", []ending{{ctx: t.Context(), err: syscall.ECONNREFUSED}}, url, false},
-		{"a dial that ran out of time", []ending{{ctx: expired, err: context.DeadlineExceeded}}, url, false},
-		{"a connection that broke", []ending{{ctx: t.Context(), connected: true, err: io.ErrUnexpectedEOF}}, url, false},
-		{"a cancelled request", []ending{{ctx: cancelled, connected: true, err: context.Canceled}}, url, false},
-		{"a cancelled request past its deadline", []ending{{ctx: abandoned, connected: true, err: context.Canceled}}, url, false},
+		{"a request that ran out of time", url, []ending{ranOut}, url, refusal},
+		{"one that a client's timer ended", url, []ending{{ctx: late{t.Context()}, connected: true, err: errors.New("net/http: request canceled")}}, url, refusal},
+		{"one to a target", url + "?target=node-2", []ending{ranOut}, url + "/instances?target=node-2", refusalFor},
+		{"one to another target", url, []ending{ranOut}, url + "?target=node-2", ""},
+		{"one to the IncusOS API", osURL, []ending{ranOut}, osURL + "/system/update", refusal},
+		{"one to the IncusOS API before Incus", osURL, []ending{ranOut}, url, ""},
+		{"one to Incus before the IncusOS API", url, []ending{ranOut}, osURL, ""},
+		{"one after an answer", url, []ending{answered, ranOut}, url, ""},
+		{"a dial that was refused", url, []ending{{ctx: t.Context(), err: syscall.ECONNREFUSED}}, url, ""},
+		{"a dial that ran out of time", url, []ending{{ctx: expired, err: context.DeadlineExceeded}}, url, ""},
+		{"a connection that broke", url, []ending{{ctx: t.Context(), connected: true, err: io.ErrUnexpectedEOF}}, url, ""},
+		{"a cancelled request", url, []ending{{ctx: cancelled, connected: true, err: context.Canceled}}, url, ""},
+		{"a cancelled request past its deadline", url, []ending{{ctx: abandoned, connected: true, err: context.Canceled}}, url, ""},
 	}
 
 	for _, tc := range cases {
@@ -102,21 +112,21 @@ func TestSilence(t *testing.T) {
 			for _, end := range tc.before {
 				server.ending = end
 
-				err := roundTrip(end.ctx, t, transport, url)
+				err := roundTrip(end.ctx, t, transport, tc.url)
 				if !errors.Is(err, end.err) {
 					t.Fatalf("the request ended with %v, want %v", err, end.err)
 				}
 			}
 
 			server.ending = answered
-			err := roundTrip(t.Context(), t, transport, tc.url)
+			err := roundTrip(t.Context(), t, transport, tc.next)
 			asked := server.trips > len(tc.before)
 
-			if tc.silent && (asked || err == nil || err.Error() != refusal) {
-				t.Errorf("the next request went out %t and ended with %v, want it refused with %q", asked, err, refusal)
+			if tc.refusal != "" && (asked || err == nil || err.Error() != tc.refusal) {
+				t.Errorf("the next request went out %t and ended with %v, want it refused with %q", asked, err, tc.refusal)
 			}
 
-			if !tc.silent && (!asked || err != nil) {
+			if tc.refusal == "" && (!asked || err != nil) {
 				t.Errorf("the next request went out %t and ended with %v, want it answered", asked, err)
 			}
 		})
@@ -172,4 +182,65 @@ func roundTrip(ctx context.Context, t *testing.T, transport http.RoundTripper, u
 	}
 
 	return resp.Body.Close()
+}
+
+// reading is a module that reads through the observation's target.
+type reading struct {
+	testModule
+
+	read func(ctx context.Context, t *module.Target)
+}
+
+// Observe reads.
+func (m reading) Observe(ctx context.Context, t *module.Target, _ *model.Cluster, _ json.RawMessage) (any, error) {
+	m.read(ctx, t)
+
+	return nil, nil
+}
+
+func TestAnIncusThatAnsweredKeepsItsTime(t *testing.T) {
+	shortenDial(t, time.Second)
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", false, node.Addr()))
+
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+
+	node.HandleFunc("/os/1.0", func(*http.Request) (int, any) {
+		<-ended
+
+		return http.StatusServiceUnavailable, "the test is over"
+	})
+
+	// Its Incus answered the core, its IncusOS hangs, and its Incus is slow from then on.
+	m := reading{testModule: testModule{name: "a"}, read: func(ctx context.Context, observed *module.Target) {
+		client, err := observed.HTTPClient()
+		if err != nil {
+			t.Fatalf("HTTPClient: %v", err)
+		}
+
+		client.Timeout = time.Second
+
+		_, err = client.Get(node.URL() + "/os/1.0")
+		if err == nil {
+			t.Error("the IncusOS that hangs answered")
+		}
+
+		node.HandleFunc("/1.0", func(*http.Request) (int, any) {
+			time.Sleep(2 * time.Second)
+
+			return http.StatusOK, server("node-1", false, node.Addr())
+		})
+
+		_, err = observed.Incus(ctx, node.URL())
+		if err != nil {
+			t.Errorf("Incus() = %v, want the slow answer", err)
+		}
+	}}
+
+	_, err := module.Observe(t.Context(), envTarget(t, []*fake.Node{node}), []module.Module{m})
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
 }

@@ -146,7 +146,7 @@ func (t *Target) To(c *model.Cluster, node string) *Target {
 	return &to
 }
 
-// Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout. ctx bounds every request after.
+// Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout, or within answerTime in an observation. ctx bounds every request after.
 func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, error) {
 	srv, _, err := t.connect(ctx, url)
 
@@ -196,9 +196,18 @@ func onlineMembers(c *model.Cluster) []string {
 	return urls
 }
 
-// connect reaches url, and returns what it answered on GET /1.0 within RequestTimeout with a client bound to ctx.
+// answerTime is how long url's Incus has to answer GET /1.0. It answers that from memory, so one whose IncusOS API hangs has DialTimeout alone until it answered once.
+func (t *Target) answerTime(url string) time.Duration {
+	if t.silent != nil && t.silent.incusInDoubt(hostPort(url)) {
+		return DialTimeout
+	}
+
+	return RequestTimeout
+}
+
+// connect reaches url, and returns what it answered on GET /1.0 within answerTime with a client bound to ctx.
 func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer, *api.Server, error) {
-	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
+	probe, cancel := context.WithTimeout(ctx, t.answerTime(url))
 	defer cancel()
 
 	args := &incus.ConnectionArgs{

@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// silence is what one observation learns of the hosts that take a request and never answer. A key is a request's host and its ?target=.
+// silence is what one observation learns of the hosts that take a request and never answer. A key is a request's host, its ?target= and which API it is for.
 type silence struct {
 	mu       sync.Mutex
 	answered map[silenceKey]bool // for good
@@ -22,6 +23,22 @@ type silence struct {
 type silenceKey struct {
 	host   string // host:port as the request's URL has it
 	target string // the member host passes the request on to, "" for host itself
+	os     bool   // for the IncusOS API, which Incus serves under /os and which can hang alone
+}
+
+// keyOf is whom r asks.
+func keyOf(r *http.Request) silenceKey {
+	return silenceKey{host: r.URL.Host, target: r.URL.Query().Get("target"), os: strings.HasPrefix(r.URL.Path, "/os/")}
+}
+
+// refusal is the error of a request to k while it is silent.
+func (k silenceKey) refusal() error {
+	request := "a request"
+	if k.target != "" {
+		request += " for " + k.target
+	}
+
+	return fmt.Errorf("%s took %s and didn't answer in time, and is not asked again in this observation", k.host, request)
 }
 
 func newSilence() *silence {
@@ -39,6 +56,14 @@ func (s *silence) isSilent(k silenceKey) bool {
 	defer s.mu.Unlock()
 
 	return s.silent[k]
+}
+
+// incusInDoubt reports whether host's own IncusOS API is silent and its Incus hasn't answered.
+func (s *silence) incusInDoubt(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.silent[silenceKey{host: host, os: true}] && !s.answered[silenceKey{host: host}]
 }
 
 // answer notes that k answered.
@@ -68,14 +93,14 @@ type listening struct {
 
 // RoundTrip sends r unless its key is silent. The answer is passed on as it is, since the body of an upgrade is written to.
 func (l listening) RoundTrip(r *http.Request) (*http.Response, error) {
-	key := silenceKey{host: r.URL.Host, target: r.URL.Query().Get("target")}
+	key := keyOf(r)
 
 	if l.silence.isSilent(key) {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
 
-		return nil, fmt.Errorf("%s took a request and didn't answer in time, and is not asked again in this observation", key.host)
+		return nil, key.refusal()
 	}
 
 	var connected atomic.Bool

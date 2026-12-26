@@ -41,7 +41,8 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 		t.fromEarlier = c
 	}
 
-	observed.holdOutsiders(ctx, c)
+	// Over t, since the handshake it makes asks a host nothing.
+	t.holdOutsiders(ctx, c)
 
 	var kept map[string]json.RawMessage
 
