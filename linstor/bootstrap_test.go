@@ -175,6 +175,7 @@ func TestBootstrapPlan(t *testing.T) {
 			"create pool linstor on node-1",
 			"create volume linstor/linstor on node-1",
 			"enable node-1's satellite",
+			"pin node-1's incus-linstor",
 			"the controller answers",
 			"register node-1 in LINSTOR",
 			"node-1's satellite is online",
@@ -183,6 +184,7 @@ func TestBootstrapPlan(t *testing.T) {
 		}},
 		{withoutStorage("node-2"), "node-2", []string{"node-1", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "LINSTOR lists no old storage pool on node-2"}, []string{
 			"enable node-2's satellite",
+			"pin node-2's incus-linstor",
 			"the controller answers",
 			"register node-2 in LINSTOR",
 			"node-2's satellite is online",
@@ -359,7 +361,7 @@ func (host) Controller(p *plan.Plan, _ *model.Cluster, _ cluster.BootstrapArgs) 
 
 func TestBootstrapCallsTheControllerHook(t *testing.T) {
 	names := entryNames(bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}, host{}))
-	i := slices.Index(names, "enable node-1's satellite")
+	i := slices.Index(names, "pin node-1's incus-linstor")
 
 	requireNames(t, "entries after the satellite's", names[i+1:i+3], []string{"the repository's controller", "the controller answers"})
 }
@@ -411,7 +413,7 @@ func TestTakesPartThrough(t *testing.T) {
 
 func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
 	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
-	c := bootstrapped(t)
+	c := pinned(bootstrapped(t))
 
 	for _, e := range p.Entries() {
 		var err error
@@ -527,6 +529,65 @@ func TestEnableTheSatellite(t *testing.T) {
 
 	a.Target.ClientKey = "no key"
 	requireNotDone(t, step, a, true, "TLS configuration")
+}
+
+// pinned is c with the satellite of every node pinned.
+func pinned(c *model.Cluster) *model.Cluster {
+	for name, m := range linstor.From(c).Members {
+		m.Pinned = true
+		linstor.From(c).Members[name] = m
+	}
+
+	return c
+}
+
+func TestPinStep(t *testing.T) {
+	const path = "/os/1.0/applications/incus-linstor"
+
+	node := threeNodes(t)[0]
+	config := map[string]any{"pin_current_versions": false, "of_a_newer_release": 1.0}
+
+	node.HandleFunc(path, func(r *http.Request) (int, any) {
+		if r.Method == http.MethodPut {
+			var put map[string]map[string]any
+
+			err := json.NewDecoder(r.Body).Decode(&put)
+			if err != nil {
+				return http.StatusInternalServerError, err.Error()
+			}
+
+			config = put["config"]
+		}
+
+		return http.StatusOK, map[string]any{"state": map[string]any{"version": "202612151427"}, "config": config}
+	})
+
+	c := installed(t, remote)
+	c.Nodes["node-1"] = model.Node{Address: node.Addr()}
+	step, a := toDo(t, c, "pin node-1's incus-linstor", "")
+
+	// The second finds it pinned.
+	for range 2 {
+		err := step.Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+	}
+
+	puts := node.Bodies(path)
+	if len(puts) != 1 || puts[0] != `{"config":{"of_a_newer_release":1,"pin_current_versions":true}}` {
+		t.Fatalf("the PUTs are %q, want one with the config node-1 gave and the pin", puts)
+	}
+
+	requireError(t, step.Done(c), "node-1's incus-linstor isn't pinned")
+
+	err := step.Done(pinned(c))
+	if err != nil {
+		t.Fatalf("Done with the application pinned: %v", err)
+	}
+
+	linstor.From(c).Members["node-1"] = linstor.Member{Unread: "no route"}
+	requireError(t, step.Done(c), "node-1's satellite wasn't read: no route")
 }
 
 // withoutNode1 is what the recorded controller answers before node-1 is registered.

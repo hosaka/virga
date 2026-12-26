@@ -40,6 +40,7 @@ func joinEntries(node string) []string {
 		"create pool linstor on " + node,
 		"create volume linstor/linstor on " + node,
 		"enable " + node + "'s satellite",
+		"pin " + node + "'s incus-linstor",
 		"register " + node + " in LINSTOR",
 		node + "'s satellite is online",
 		"create LINSTOR's storage pool on " + node,
@@ -86,7 +87,7 @@ func TestJoinPlan(t *testing.T) {
 func TestJoinOfADisklessNode(t *testing.T) {
 	c := founded(installed(t, withoutStorage("node-3")), atVersion("1.35.3"))
 
-	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "register node-3 in LINSTOR", "node-3's satellite is online"})
+	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "pin node-3's incus-linstor", "register node-3 in LINSTOR", "node-3's satellite is online"})
 }
 
 func TestJoinGateRefusesAWrongSection(t *testing.T) {
@@ -225,7 +226,7 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
 	p := joinPlan(t, founded(installed(t, remote), atVersion("1.35.3")))
 
-	live := bootstrapped(t)
+	live := pinned(bootstrapped(t))
 	delete(live.Members, "node-3")
 
 	satellite := linstor.From(live).Satellites["node-3"]

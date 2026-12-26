@@ -49,6 +49,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 
 	storageEntries(p, c, s, a.Founder, a.Wipe)
 	p.Step(enableStep(c, a.Founder))
+	p.Step(pinStep(c, a.Founder))
 
 	for _, h := range plan.Hooks[ControllerHost](p) {
 		h.Controller(p, c, a)

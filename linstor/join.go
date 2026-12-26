@@ -30,6 +30,7 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
 	p.Step(enableStep(c, a.Node))
+	p.Step(pinStep(c, a.Node))
 	satelliteEntries(p, c, s, a.Node)
 }
 

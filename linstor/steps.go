@@ -39,8 +39,11 @@ const (
 	datasetProperty = "StorDriver/StorPoolName"
 )
 
-// servicePath is a node's LINSTOR service in its IncusOS API.
-const servicePath = "/1.0/services/linstor"
+// A node's LINSTOR service and the application that brings its satellite, in its IncusOS API.
+const (
+	servicePath     = "/1.0/services/linstor"
+	applicationPath = "/1.0/applications/" + application
+)
 
 // A satellite as LINSTOR's REST API has it.
 const (
@@ -109,37 +112,68 @@ func enableStep(c *model.Cluster, node string) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("enable %s's satellite", node),
 		Say:  fmt.Sprintf("switch on %s's LINSTOR service, with PUT %s on its IncusOS API", node, servicePath),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := incusos.NodeClient(a.To(c, node), c, node)
-			if err != nil {
-				return plan.Final(err)
-			}
-
-			// A map, so the PUT gives back every field the node has.
-			var service struct {
-				Config map[string]any `json:"config"`
-			}
-
-			err = client.Get(ctx, servicePath, &service)
-			if err != nil {
-				return err
-			}
-
-			// IncusOS answers any PUT by taking a running satellite's DRBD devices down.
-			on, ok := service.Config["enabled"].(bool)
-			if ok && on {
-				return nil
-			}
-
-			if service.Config == nil {
-				service.Config = map[string]any{}
-			}
-
-			service.Config["enabled"] = true
-
-			return client.Do(ctx, http.MethodPut, servicePath, service, nil)
-		},
+		Do:   switchOn(c, node, servicePath, "enabled"),
 		Done: enabled(node),
+	}
+}
+
+// pinStep pins node's application, so no check for updates takes its satellite off the controller's version.
+func pinStep(c *model.Cluster, node string) plan.Step {
+	return plan.Step{
+		Name: fmt.Sprintf("pin %s's %s", node, application),
+		Say:  fmt.Sprintf("pin %s's application %s, so its satellite stays at the controller's version, with PUT %s on its IncusOS API", node, application, applicationPath),
+		Do:   switchOn(c, node, applicationPath, "pin_current_versions"),
+		Done: isPinned(node),
+	}
+}
+
+// switchOn sets key in the config that node's IncusOS API has at path, and sends nothing when it is set already.
+func switchOn(c *model.Cluster, node, path, key string) func(ctx context.Context, a *plan.Action) error {
+	return func(ctx context.Context, a *plan.Action) error {
+		client, err := incusos.NodeClient(a.To(c, node), c, node)
+		if err != nil {
+			return plan.Final(err)
+		}
+
+		// A map, so the PUT gives back every field the node has.
+		var current struct {
+			Config map[string]any `json:"config"`
+		}
+
+		err = client.Get(ctx, path, &current)
+		if err != nil {
+			return err
+		}
+
+		// IncusOS answers any PUT to the LINSTOR service by taking a running satellite's DRBD devices down.
+		on, ok := current.Config[key].(bool)
+		if ok && on {
+			return nil
+		}
+
+		if current.Config == nil {
+			current.Config = map[string]any{}
+		}
+
+		current.Config[key] = true
+
+		return client.Do(ctx, http.MethodPut, path, current, nil)
+	}
+}
+
+// isPinned holds when node's application is pinned.
+func isPinned(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, err := staged(From(c), node)
+		if err != nil {
+			return err
+		}
+
+		if !From(c).Members[node].Pinned {
+			return fmt.Errorf("%s's %s isn't pinned", node, application)
+		}
+
+		return nil
 	}
 }
 
