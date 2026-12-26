@@ -63,7 +63,7 @@ func (Module) MemberOrder(c *model.Cluster) []plan.Before {
 	return order
 }
 
-// NeedsReboot reports whether member starts another satellite at its next boot than it runs, or will once the update staged its own. Whether that one is of another LINSTOR version is known only once it is staged.
+// NeedsReboot reports whether the satellite member runs isn't the one an update leaves it with, judged by the release its staged one is from, that one's version next to the controller's, and LINSTOR's word on the running one.
 func (Module) NeedsReboot(c *model.Cluster, member string) bool {
 	s := From(c)
 	if s.Controller.Connection == "" {
@@ -71,8 +71,9 @@ func (Module) NeedsReboot(c *model.Cluster, member string) bool {
 	}
 
 	release := releaseStaged(c, member)
+	_, other := bootedOther(s, member)
 
-	return release != "" && release < releaseToStage(c) || s.Satellites[member].Connection == versionMismatch
+	return release != "" && release < releaseToStage(c) || other || s.Satellites[member].Connection == versionMismatch
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.

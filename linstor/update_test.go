@@ -279,14 +279,35 @@ func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
 		return updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
 	}
 
-	// node-1 was rebooted onto the target after --stage-only, with the satellite of the release before.
-	ahead := outdated(t)
-	for name := range ahead.Members {
-		changeNode(ahead, name, func(n *incusos.Node) { n.NextRelease = target })
+	// runs is c with node rebooted onto the target.
+	runs := func(c *model.Cluster, node string) *model.Cluster {
+		changeNode(c, node, func(n *incusos.Node) { n.Release, n.NextRelease = target, "" })
+
+		return c
 	}
 
-	changeNode(ahead, "node-1", func(n *incusos.Node) { n.Release, n.NextRelease = target, "" })
-	requireNames(t, "reboots with node-1 ahead", rebootsIn(plans(ahead)), []string{"node-2", "node-3", "node-1"})
+	// The states an update that was abandoned before the controller's upgrade leaves, or --stage-only and a reboot by hand. No satellite is at VERSION_MISMATCH in them.
+	unstaged := outdated(t)
+	for name := range unstaged.Members {
+		changeNode(unstaged, name, func(n *incusos.Node) { n.NextRelease = target })
+	}
+
+	differing := runs(offering(readyToUpgrade(t), target), "node-3")
+	setSatellite(differing, "node-3", "1.37.0", later)
+
+	old := updated(t)
+	linstor.From(old).Controller.Version = "1.35.3"
+
+	for name, c := range map[string]*model.Cluster{
+		"node-1 ahead with the satellite of the release before":   runs(unstaged, "node-1"),
+		"node-1 ahead and every satellite staged":                 runs(offering(readyToUpgrade(t), target), "node-1"),
+		"node-3 ahead with the satellite of a later release":      differing,
+		"every member on the target and the controller on 1.35.3": old,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireNames(t, "reboots", rebootsIn(plans(c)), []string{"node-2", "node-3", "node-1"})
+		})
+	}
 
 	// What an update that rolled only node-2 and node-3 leaves.
 	left := updated(t)
@@ -312,7 +333,7 @@ func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
 
 	linstor.From(left).Controller.Connection = ""
 
-	for name, c := range map[string]*model.Cluster{"no controller": left, "no application": current} {
+	for name, c := range map[string]*model.Cluster{"no controller": left, "an unread controller": silent(old), "no application": current} {
 		if name == "no application" {
 			changeNode(c, "node-1", func(n *incusos.Node) { n.Applications = nil })
 		}
