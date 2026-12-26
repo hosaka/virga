@@ -71,30 +71,29 @@
     },
     "nodes": {
       "node-1": {
-        "address": "10.171.0.11:8443"
+        "address": "10.171.2.11:8443"
       },
       "node-2": {
-        "address": "10.171.0.12:8443"
+        "address": "10.171.2.12:8443"
       },
       "node-3": {
-        "address": "10.171.0.13:8443"
+        "address": "10.171.2.13:8443"
       }
     },
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.0.11:8443",
+        "cluster.https_address": "10.171.2.13:8443",
         "core.https_address": ":8443",
-        "storage.linstor.controller_connection": "http://10.171.0.101:3370"
+        "storage.linstor.controller_connection": "http://10.171.2.101:3370"
       },
-      "address": "10.171.0.11:8443",
-      "fingerprint": "26af2ac6a7fba5e546de6488eb6fc9420a5ef992e8f60351dc7a7c73bc668a85"
+      "address": "10.171.2.13:8443",
+      "fingerprint": "e35e8a6eecdedd0be09a41cb29e356f2c4aa461ec6a6d3084fe0e840f33c1a82"
     },
     "members": {
       "node-1": {
-        "address": "10.171.0.11:8443",
+        "address": "10.171.2.11:8443",
         "roles": [
-          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -106,7 +105,7 @@
         ]
       },
       "node-2": {
-        "address": "10.171.0.12:8443",
+        "address": "10.171.2.12:8443",
         "roles": [
           "database"
         ],
@@ -119,8 +118,9 @@
         ]
       },
       "node-3": {
-        "address": "10.171.0.13:8443",
+        "address": "10.171.2.13:8443",
         "roles": [
+          "database-leader",
           "database"
         ],
         "status": "Online",
@@ -159,7 +159,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-23T22:42:10.667730658Z",
+        "last_used": "2026-12-26T06:56:43.203408638Z",
         "pools": [
           "remote"
         ],
@@ -175,7 +175,7 @@
         "stop_priority": "",
         "autostart_priority": "100",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-23T22:41:31.301368847Z",
+        "last_used": "2026-12-26T06:56:11.614545488Z",
         "pools": [
           "data"
         ],
@@ -223,62 +223,63 @@
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "186a2f4b68ee6b31bfad325fc74b98f2c685c025f40898be5709bf42ea404af5"
+        "fingerprint": "a34d1b1923d4ee9de4d6a17bbaafc1e49f24b078e92e49b3a7460dea92ff7433"
       },
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "1db8f03e9546996b7bad8d7a007ac36a1ba05ebd51eb456d12d77b8ef7e24d2b"
+        "fingerprint": "aa2cda580075d02bd836813eed7f86b454625cb028f4683a9e9e6d1daabe65cc"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "6522a0bb2c227e4cd1800f90213025a95b705fd486773b6e9bb01b8b48c92c6a"
+        "fingerprint": "b29b23b326405866bed6ba308b4525a3267eb982fc91295c40ae1c21474a9308"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "10e66832f6badceb5f1639517a904f60effd2f7a9a8f06619c6628fe9a9e1331"
+        "fingerprint": "9a6fda3e0e9ae4950ca65f34d224aa1b8282146fb4ffad02a31b60f6be350ba0"
       }
     ]
   },
   "controller": {},
   "incusos": {
     "virtual": true,
-    "client": "10e66832f6badceb5f1639517a904f60effd2f7a9a8f06619c6628fe9a9e1331",
+    "client": "9a6fda3e0e9ae4950ca65f34d224aa1b8282146fb4ffad02a31b60f6be350ba0",
     "nodes": {
       "node-1": {
         "route": "direct",
-        "release": "202612192303",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 86,
-        "booted": "2026-12-23T22:40:48Z",
+        "uptime": 60,
+        "booted": "2026-12-26T06:55:48Z",
         "boot_spread": 2,
-        "boot_id": "07fbaf525e514196a9a8738c719d40ad",
+        "boot_id": "3cc8d6eccdb645ffb27f00a0a242d3d7",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:44185/os"
+            "server_url": "http://10.171.2.1:36611/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612192303",
-            "friendly_version": "7.8 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           },
           "incus-linstor": {
-            "version": "202612192303",
-            "friendly_version": "1.35.3 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "1.36.0 [202612240411]",
             "pinned": false
           }
         },
@@ -340,42 +341,43 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "10e66832f6badceb5f1639517a904f60effd2f7a9a8f06619c6628fe9a9e1331"
+            "9a6fda3e0e9ae4950ca65f34d224aa1b8282146fb4ffad02a31b60f6be350ba0"
           ]
         }
       },
       "node-2": {
         "route": "direct",
-        "release": "202612192303",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 85,
-        "booted": "2026-12-23T22:40:49Z",
+        "uptime": 60,
+        "booted": "2026-12-26T06:55:48Z",
         "boot_spread": 2,
-        "boot_id": "715f63b9bd914d7291318705bac172b5",
+        "boot_id": "fd0692bfac6043a6bf1063c3429eb7b3",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:44185/os"
+            "server_url": "http://10.171.2.1:36611/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612192303",
-            "friendly_version": "7.8 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           },
           "incus-linstor": {
-            "version": "202612192303",
-            "friendly_version": "1.35.3 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "1.36.0 [202612240411]",
             "pinned": false
           }
         },
@@ -398,14 +400,6 @@
         ],
         "pools": [
           {
-            "name": "local",
-            "type": "zfs-raid0",
-            "drives": [
-              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
-            ],
-            "volumes": null
-          },
-          {
             "name": "data",
             "type": "zfs-raid0",
             "drives": [
@@ -424,6 +418,14 @@
             "volumes": [
               "linstor"
             ]
+          },
+          {
+            "name": "local",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
+            ],
+            "volumes": null
           }
         ],
         "security": {
@@ -437,42 +439,43 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "10e66832f6badceb5f1639517a904f60effd2f7a9a8f06619c6628fe9a9e1331"
+            "9a6fda3e0e9ae4950ca65f34d224aa1b8282146fb4ffad02a31b60f6be350ba0"
           ]
         }
       },
       "node-3": {
         "route": "direct",
-        "release": "202612192303",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 86,
-        "booted": "2026-12-23T22:40:48Z",
+        "uptime": 60,
+        "booted": "2026-12-26T06:55:48Z",
         "boot_spread": 2,
-        "boot_id": "8067468a188a4d0397b836c1d3c940a3",
+        "boot_id": "f23a42430f114d0f87679e5b227237f7",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:44185/os"
+            "server_url": "http://10.171.2.1:36611/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612192303",
-            "friendly_version": "7.8 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           },
           "incus-linstor": {
-            "version": "202612192303",
-            "friendly_version": "1.35.3 [202612192303]",
+            "version": "202612240411",
+            "friendly_version": "1.36.0 [202612240411]",
             "pinned": false
           }
         },
@@ -495,16 +498,6 @@
         ],
         "pools": [
           {
-            "name": "data",
-            "type": "zfs-raid0",
-            "drives": [
-              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"
-            ],
-            "volumes": [
-              "incus"
-            ]
-          },
-          {
             "name": "linstor",
             "type": "zfs-raid0",
             "drives": [
@@ -521,6 +514,16 @@
               "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_root-part11"
             ],
             "volumes": null
+          },
+          {
+            "name": "data",
+            "type": "zfs-raid0",
+            "drives": [
+              "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"
+            ],
+            "volumes": [
+              "incus"
+            ]
           }
         ],
         "security": {
@@ -534,7 +537,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "10e66832f6badceb5f1639517a904f60effd2f7a9a8f06619c6628fe9a9e1331"
+            "9a6fda3e0e9ae4950ca65f34d224aa1b8282146fb4ffad02a31b60f6be350ba0"
           ]
         }
       }
@@ -584,58 +587,58 @@
       "place_count": 2
     },
     "controller": {
-      "connection": "http://10.171.0.101:3370",
-      "version": "1.35.3",
+      "connection": "http://10.171.2.101:3370",
+      "version": "1.36.0",
       "project": "default",
       "instance": "linstor-controller",
       "member": "node-1"
     },
     "members": {
       "node-1": {
-        "staged": "1.35.3",
+        "staged": "1.36.0",
         "pinned": false,
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.0.11"
+          "10.171.2.11"
         ]
       },
       "node-2": {
-        "staged": "1.35.3",
+        "staged": "1.36.0",
         "pinned": false,
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.0.12"
+          "10.171.2.12"
         ]
       },
       "node-3": {
-        "staged": "1.35.3",
+        "staged": "1.36.0",
         "pinned": false,
         "enabled": true,
         "diskless": false,
         "addresses": [
-          "10.171.0.13"
+          "10.171.2.13"
         ]
       }
     },
     "satellites": {
       "node-1": {
-        "address": "10.171.0.11",
+        "address": "10.171.2.11",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
         ]
       },
       "node-2": {
-        "address": "10.171.0.12",
+        "address": "10.171.2.12",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
         ]
       },
       "node-3": {
-        "address": "10.171.0.13",
+        "address": "10.171.2.13",
         "connection": "ONLINE",
         "storage_pools": [
           "linstor"
@@ -644,7 +647,7 @@
     },
     "resources": [
       {
-        "name": "incus-volume-6e464d0f9bbe47b4ae734298a18a8255",
+        "name": "incus-volume-039d9b8223094969a3238731de964244",
         "incus_type": "containers",
         "incus_name": "incus-volume-app",
         "snapshots": [],
@@ -703,9 +706,9 @@
         ]
       },
       {
-        "name": "incus-volume-e75fcc92524840a9a35b8d06166a813c",
+        "name": "incus-volume-b4ba27973c934b009143a43bccecaf1d",
         "incus_type": "images",
-        "incus_name": "incus-volume-6f136659e6498a62c5dac0c21d1075aef4129ce45d78faa2c9a8c0ccd59e527b",
+        "incus_name": "incus-volume-d0bdd62537cf296407a91adfaf3fc99d685542a8095f953c75ee47eca07793d9",
         "snapshots": [],
         "replicas": [
           {
@@ -764,23 +767,37 @@
     ],
     "volumes": [
       {
-        "resource": "incus-volume-6e464d0f9bbe47b4ae734298a18a8255",
+        "resource": "incus-volume-039d9b8223094969a3238731de964244",
         "number": 0,
         "size_kib": 10485760,
         "exact": true,
-        "minor": 1001
+        "minor": 1001,
+        "devices": {
+          "node-1": 10485760,
+          "node-3": 10485760
+        },
+        "devices_unread": {
+          "node-2": "no container runs there"
+        }
       },
       {
-        "resource": "incus-volume-e75fcc92524840a9a35b8d06166a813c",
+        "resource": "incus-volume-b4ba27973c934b009143a43bccecaf1d",
         "number": 0,
         "size_kib": 10485760,
         "exact": true,
-        "minor": 1000
+        "minor": 1000,
+        "devices": {
+          "node-1": 10485760,
+          "node-3": 10485760
+        },
+        "devices_unread": {
+          "node-2": "no container runs there"
+        }
       }
     ],
     "incus": [
       "containers/incus-volume-app",
-      "images/incus-volume-6f136659e6498a62c5dac0c21d1075aef4129ce45d78faa2c9a8c0ccd59e527b"
+      "images/incus-volume-d0bdd62537cf296407a91adfaf3fc99d685542a8095f953c75ee47eca07793d9"
     ]
   },
   "tofu": {}
