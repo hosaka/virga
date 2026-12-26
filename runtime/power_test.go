@@ -129,24 +129,60 @@ func TestFormedEndsARoundAtTheFirstClustered(t *testing.T) {
 }
 
 func TestFormedPrintsItsReportWhenItChanges(t *testing.T) {
-	down, alone := fake.NewNode(t), fake.NewNode(t)
+	down, late := fake.NewNode(t), fake.NewNode(t)
 	down.Stop()
-	alone.Handle("/1.0", server(false))
 
-	out, formed, err := askFormed(t, 100*time.Millisecond, down.Addr(), alone.Addr())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var answered atomic.Int32
+
+	late.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		n := answered.Add(1)
+		if n <= 2 {
+			return http.StatusServiceUnavailable, "starting up"
+		}
+
+		if n == 5 {
+			cancel()
+		}
+
+		return http.StatusOK, server(false)
+	})
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, down.Addr(), late.Addr())})
+	runtime.SetInterval(t, 10*time.Millisecond)
+
+	formed, err := r.Formed(ctx, []string{"node-1", "node-2"}, time.Minute)
+	if formed || !errors.Is(err, context.Canceled) {
+		t.Errorf("Formed(node-1 down, node-2 unclustered at last) = %v, %v, want context.Canceled", formed, err)
+	}
 
 	var waiting []string
 
-	for line := range strings.Lines(out) {
+	for line := range strings.Lines(out.String()) {
 		if strings.HasPrefix(line, "wait the nodes say whether they are a cluster: waiting") {
 			waiting = append(waiting, line)
 		}
 	}
 
-	if len(waiting) != 1 || strings.Count(waiting[0], "node-1") != 1 {
-		t.Errorf("the wait's waiting lines are %q, want one that names node-1 once", waiting)
+	if len(waiting) != 2 || !strings.Contains(waiting[0], "starting up") || !strings.Contains(waiting[1], "node-2 isn't clustered") {
+		t.Fatalf("the wait's waiting lines are %q, want one with node-2's 503, then one with node-2 not clustered", waiting)
 	}
 
+	for _, line := range waiting {
+		if strings.Count(line, "node-1") != 1 {
+			t.Errorf("the waiting line %q names node-1 %d times, want once", line, strings.Count(line, "node-1"))
+		}
+	}
+}
+
+func TestFormedTimesOut(t *testing.T) {
+	down, alone := fake.NewNode(t), fake.NewNode(t)
+	down.Stop()
+	alone.Handle("/1.0", server(false))
+
+	_, formed, err := askFormed(t, 100*time.Millisecond, down.Addr(), alone.Addr())
 	if formed || !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-1") {
 		t.Errorf("Formed(node-1 down, node-2 unclustered) = %v, %v, want ErrTimeout naming node-1", formed, err)
 	}
