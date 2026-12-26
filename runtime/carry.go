@@ -13,18 +13,19 @@ import (
 	"syscall"
 	"time"
 
+	"hosaka.cc/virga/internal/process"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
 )
 
-// pauseInterval is how often a test that waits on a person reads whether it may go on.
-var pauseInterval = 2 * time.Second
+// pauseInterval is how often a test that waits on a person reads whether it may go on, and commandGrace how long a command may take to end once an interrupt told it to, before it is killed. Tests shorten both.
+var (
+	pauseInterval = 2 * time.Second
+	commandGrace  = 10 * time.Second
+)
 
 // stderrTail is how many of its last stderr lines a command's failure gives.
 const stderrTail = 20
-
-// commandGrace is how long a command may take to end once an interrupt told it to, before its pipes are closed and it is killed.
-const commandGrace = 10 * time.Second
 
 // Carrier carries an operation out in place of its plan's gates and steps, an external command or a person.
 type Carrier interface {
@@ -34,8 +35,8 @@ type Carrier interface {
 	// event is its line with status and message.
 	event(status, message string) Event
 
-	// carry carries q's operation out on the cluster q.Observed models, p being its plan, and prints how it ended.
-	carry(ctx context.Context, r *Run, q Request, p *plan.Plan) error
+	// carry carries q's operation out on the cluster q.Observed models, p being its plan, and prints how it ended. left is what it left running, nil for nothing.
+	carry(ctx context.Context, r *Run, q Request, p *plan.Plan) (left *process.Group, err error)
 }
 
 // carrierOf is who carries q's operation out in place of its plan: q.By, else its spec's command, nil when its plan does.
@@ -55,9 +56,14 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	q := o.q
 	q.Observed = c
 
-	err := o.by.carry(ctx, o.r, q, o.p)
+	left, err := o.by.carry(ctx, o.r, q, o.p)
 	if err != nil {
 		return err
+	}
+
+	if left != nil {
+		stop := endLeft(ctx, *left)
+		defer stop()
 	}
 
 	err = o.posts(ctx)
@@ -68,6 +74,39 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	o.r.event(Event{Kind: "operation", Name: q.Name, Status: "done"})
 
 	return nil
+}
+
+// endLeft ends left once ctx ends, until stop is called. It looks at left every second and gives it up once it is empty, since another group can take its id then.
+func endLeft(ctx context.Context, left process.Group) (stop func()) {
+	stopped, ended := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		defer close(ended)
+
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+
+		for left.Alive() {
+			select {
+			case <-tick.C:
+				continue
+			case <-ctx.Done():
+			case <-stopped:
+			}
+
+			// The end of ctx stops the operation too, so both may have come.
+			if ctx.Err() != nil {
+				_ = left.End()
+			}
+
+			return
+		}
+	}()
+
+	return func() {
+		close(stopped)
+		<-ended
+	}
 }
 
 // Command is an external command that carries an operation out, SPEC 7.1.
@@ -86,7 +125,7 @@ func (c Command) event(status, message string) Event {
 }
 
 // carry runs the command with a client configuration of the cluster, in a directory it removes once the command ends, and prints how the command ended. Once ctx ends it holds interrupts until the directory is gone, so a second one doesn't leave the client key behind.
-func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (err error) {
+func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (left *process.Group, err error) {
 	release := r.holdInterrupts(ctx)
 	defer release()
 
@@ -94,22 +133,22 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (er
 	if errors.Is(err, ErrRefused) {
 		r.event(c.event("refused", strings.TrimPrefix(err.Error(), ErrRefused.Error()+": ")))
 
-		return err
+		return nil, err
 	}
 
 	if err != nil {
-		return c.ended(ctx, r, nil, err)
+		return nil, c.ended(ctx, r, nil, err)
 	}
 
 	defer func() { err = errors.Join(err, removeClientConfig(dir, r.target)) }()
 
-	stderr, err := c.run(ctx, r, q, dir)
+	left, stderr, err := c.run(ctx, r, q, dir)
 
-	return c.ended(ctx, r, stderr, err)
+	return left, c.ended(ctx, r, stderr, err)
 }
 
-// run runs the command with the configuration in dir and the intent's JSON on stdin, and is its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
-func (c Command) run(ctx context.Context, r *Run, q Request, dir string) ([]string, error) {
+// run runs the command with the configuration in dir and the intent's JSON on stdin, and is what it left running, its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
+func (c Command) run(ctx context.Context, r *Run, q Request, dir string) (left *process.Group, stderr []string, err error) {
 	name := c.Path
 	if r.commandDir != "" && !filepath.IsAbs(name) {
 		name = filepath.Join(r.commandDir, name)
@@ -125,36 +164,31 @@ func (c Command) run(ctx context.Context, r *Run, q Request, dir string) ([]stri
 		target = "virtual"
 	}
 
-	cmd := exec.CommandContext(ctx, name)
+	cmd := exec.Command(name)
 	cmd.Env = append(ClientEnv(dir), "VIRGA_OPERATION="+q.Name, "VIRGA_TARGET="+target)
 	cmd.Stdin = bytes.NewReader(append(q.Intent.JSON(), '\n'))
 
-	var tail []string
-
-	stdout := &lineWriter{line: func(line string) { c.stdout(r, line) }}
-	stderr := &lineWriter{line: func(line string) {
-		r.Log(fmt.Sprintf("command %s stderr: %s", c.Path, line))
-
-		tail = append(tail, line)
-		if len(tail) > stderrTail {
-			tail = tail[1:]
-		}
-	}}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-
-	// An interrupt tells the command and every process it started to end.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = commandGrace
-
 	r.Log(fmt.Sprintf("command %s: runs with INCUS_CONF %s, VIRGA_OPERATION %s and VIRGA_TARGET %s, and %s on stdin", c.Path, dir, q.Name, target, q.Intent.JSON()))
 
-	err := cmd.Run()
+	tail := process.NewTail(stderrTail)
 
-	stdout.flush()
-	stderr.flush()
+	err = process.Run(ctx, cmd, process.Options{
+		Stdout: func(line string) { c.stdout(r, line) },
+		Stderr: func(line string) {
+			r.Log(fmt.Sprintf("command %s stderr: %s", c.Path, line))
+			tail.Add(line)
+		},
+		// An interrupt tells the command and every process it started to end.
+		Interrupt: func(cmd *exec.Cmd) error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) },
+		Grace:     commandGrace,
+	})
 
-	return tail, err
+	group, ok := process.Left(cmd)
+	if ok {
+		left = &group
+	}
+
+	return left, tail.Lines(), err
 }
 
 // stdout prints a line of the command's stdout that is a JSON object with a string message as that message, and logs any other.
@@ -227,17 +261,17 @@ func (ByHand) event(status, message string) Event {
 }
 
 // carry prints p as a runbook and waits until a person runs virga env continue, and prints how the wait ended.
-func (b ByHand) carry(ctx context.Context, r *Run, _ Request, p *plan.Plan) error {
+func (b ByHand) carry(ctx context.Context, r *Run, _ Request, p *plan.Plan) (*process.Group, error) {
 	err := b.wait(ctx, r, p)
 	if err != nil {
 		r.event(b.event("failed", err.Error()))
 
-		return fmt.Errorf("by hand: %w", err)
+		return nil, fmt.Errorf("by hand: %w", err)
 	}
 
 	r.event(b.event("done", ""))
 
-	return nil
+	return nil, nil
 }
 
 // wait pauses, prints the runbook and waits until the person continued or ctx ends, and ends the pause either way.

@@ -134,6 +134,16 @@ func SetPauseInterval(t *testing.T, d time.Duration) {
 	})
 }
 
+// SetCommandGrace sets how long an interrupted command may take to end before it is killed, for the rest of the test.
+func SetCommandGrace(t *testing.T, d time.Duration) {
+	before := commandGrace
+	commandGrace = d
+
+	t.Cleanup(func() {
+		commandGrace = before
+	})
+}
+
 // CheckNoneLost refuses a layer of the environment name while any node is lost.
 func CheckNoneLost(name string, lost []string) error {
 	return checkNoneLost(name, lost)

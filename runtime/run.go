@@ -350,17 +350,6 @@ func (l *lineWriter) Write(p []byte) (int, error) {
 	}
 }
 
-// flush calls line with what was written after the last newline, if anything was.
-func (l *lineWriter) flush() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if len(l.partial) > 0 {
-		l.line(string(l.partial))
-		l.partial = nil
-	}
-}
-
 // event prints e and logs it.
 func (r *Run) event(e Event) {
 	e.Message = oneLine(e.Message)
