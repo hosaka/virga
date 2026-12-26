@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,9 +33,16 @@ const release = "202612151427"
 // dataID is the id IncusOS reports for a virtual node's drive data.
 var dataID = incusos.DriveID(true, topology.Drive{Name: "data"})
 
-// nodes is the model of the reference topology cut to n virtual nodes, each installed with its drive data free and not clustered.
+// nodes is the model of the reference topology with n virtual nodes, each installed with its drive data free and not clustered.
 func nodes(n int) *model.Cluster {
 	t := topology.Reference()
+
+	for i := len(t.Nodes); i < n; i++ {
+		node := t.Nodes[0]
+		node.Name = fmt.Sprintf("node-%d", i+1)
+		t.Nodes = append(t.Nodes, node)
+	}
+
 	t.Nodes = t.Nodes[:n]
 
 	c := model.New()
@@ -272,7 +280,7 @@ func TestBootstrapPlan(t *testing.T) {
 	})
 
 	founder := []string{"create pool data on node-1", "create volume data/incus on node-1", "form the cluster on node-1", "create pool data"}
-	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-2"), joining("node-3")))
+	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-2"), joining("node-3"), []string{"every member reaches the others"}))
 	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"every node is an online member", "every pool is created on every member"})
 	requireHold(t, p.Gates(), c)
 
@@ -280,6 +288,8 @@ func TestBootstrapPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
+
+	requireNames(t, "entries of a topology of one node", entryNames(bootstrapPlan(nodes(1), cluster.BootstrapArgs{})), founder)
 }
 
 func TestBootstrapARealCluster(t *testing.T) {
@@ -297,7 +307,7 @@ func TestBootstrapFounder(t *testing.T) {
 	p := bootstrapPlan(nodes(3), cluster.BootstrapArgs{Founder: "node-2"})
 
 	founder := []string{"create pool data on node-2", "create volume data/incus on node-2", "form the cluster on node-2", "create pool data"}
-	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-1"), joining("node-3")))
+	requireNames(t, "entries", entryNames(p), slices.Concat(founder, joining("node-1"), joining("node-3"), []string{"every member reaches the others"}))
 
 	c := nodes(3)
 	p = bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-9"})

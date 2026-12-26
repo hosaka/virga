@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,14 +37,15 @@ type Request struct {
 
 // operation is one Operate: the request, its record, its plan and the newest model.
 type operation struct {
-	r      *Run
-	q      Request
-	by     Carrier         // nil when the plan's gates and steps carry it out
-	rec    *Record         // a resume's from the start, a first run's once it begins, nil for a carrier's
-	ran    map[string]bool // the steps the record's log has done in an earlier run, by name
-	began  []string        // the steps the record's log has started in an earlier run
-	p      *plan.Plan
-	newest *model.Cluster // nil once a Do or a wait ran after the last observation
+	r       *Run
+	q       Request
+	by      Carrier           // nil when the plan's gates and steps carry it out
+	rec     *Record           // a resume's from the start, a first run's once it begins, nil for a carrier's
+	ran     map[string]bool   // the steps the record's log has done in an earlier run, by name
+	began   []string          // the steps the record's log has started in an earlier run, without those that ended Unsent each time
+	answers map[string]string // the error answer each step got last in an earlier run, by name
+	p       *plan.Plan
+	newest  *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
 // Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
@@ -94,7 +96,9 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return fmt.Errorf("what %s reads: %w", q.Name, err)
 	}
 
+	o.p.SetResumed(o.rec != nil)
 	o.p.SetBegan(o.began)
+	o.p.SetAnswered(o.answers)
 	q.Intent.Plan(o.p, cmp.Or(recorded, c))
 
 	err = o.p.Validate()
@@ -197,7 +201,7 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 
-	o.rec, o.ran, o.began = &rec, doneSteps(log), startedSteps(log)
+	o.rec, o.ran, o.began, o.answers = &rec, doneSteps(log), startedSteps(log), errorAnswers(log)
 
 	return recorded, nil
 }
@@ -231,17 +235,39 @@ func doneSteps(log []Outcome) map[string]bool {
 	return done
 }
 
-// startedSteps are the names of the steps log has as started, in the order they started.
+// startedSteps are the names of the steps log has as started, in the order they started, without the starts whose request changed nothing.
 func startedSteps(log []Outcome) []string {
 	var started []string
 
-	for _, out := range log {
-		if out.Kind == "step" && out.Outcome == "started" {
+	for i, out := range log {
+		if out.Kind == "step" && out.Outcome == "started" && !endedUnsent(out, log[i+1:]) {
 			started = append(started, out.Name)
 		}
 	}
 
 	return started
+}
+
+// endedUnsent reports whether the start of a step ended Unsent in its own run, by the log after it. A start without an outcome didn't, since its process was killed.
+func endedUnsent(start Outcome, after []Outcome) bool {
+	i := slices.IndexFunc(after, func(out Outcome) bool {
+		return out.Kind == "step" && out.Name == start.Name && out.Run == start.Run
+	})
+
+	return i >= 0 && after[i].Unsent
+}
+
+// errorAnswers are the error answers log has of the steps' requests, the last of each by the step's name.
+func errorAnswers(log []Outcome) map[string]string {
+	answers := map[string]string{}
+
+	for _, out := range log {
+		if out.Kind == "step" && out.Answer != "" {
+			answers[out.Name] = out.Answer
+		}
+	}
+
+	return answers
 }
 
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
@@ -372,11 +398,15 @@ func (o *operation) doneAlready(s *plan.Step, c *model.Cluster) bool {
 	return s.Done(c) == nil
 }
 
-// header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members.
+// header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
 func (o *operation) header(c *model.Cluster) string {
+	_, err := c.MemberNames()
+
 	switch {
 	case o.r.target.Virtual:
 		return fmt.Sprintf("%d nodes", len(c.Nodes))
+	case errors.Is(err, model.ErrMembersUnread):
+		return fmt.Sprintf("cluster %s, %d nodes, %v", o.r.target.Identity(c), len(c.Nodes), err)
 	case c.Server == nil:
 		return fmt.Sprintf("not formed yet, %d nodes", len(c.Nodes))
 	default:
@@ -636,7 +666,7 @@ func (o *operation) latest(ctx context.Context) (*model.Cluster, error) {
 		return o.newest, nil
 	}
 
-	c, err := o.r.Observe(ctx)
+	c, err := o.r.observeListed(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -646,17 +676,20 @@ func (o *operation) latest(ctx context.Context) (*model.Cluster, error) {
 	return c, nil
 }
 
-// took polls the step's probe, or without one its Done on fresh observations, until it holds or the deadline passes, and is its last report.
+// took polls the step's probe, or without one its Done on fresh observations, until it holds or the deadline passes, and is its last report. A probe's report goes to the run's log when it changes.
 func (o *operation) took(ctx context.Context, s *plan.Step, deadline time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+	tookCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 
-	reports := o.r.observations(ctx, s.Done, deadline)
+	reports := o.r.observations(tookCtx, s.Done, deadline)
 	if s.Probe != nil {
-		reports = probes(ctx, s.Probe, o.r.action(ctx, "step", s.Name), deadline)
+		reports = probes(tookCtx, s.Probe, o.r.action(tookCtx, "step", s.Name), deadline)
 	}
 
-	var report error
+	var (
+		report error
+		logged string
+	)
 
 	for c, err := range reports {
 		report = err
@@ -664,6 +697,12 @@ func (o *operation) took(ctx context.Context, s *plan.Step, deadline time.Durati
 			o.newest = c
 
 			break
+		}
+
+		// An interrupted probe's report says nothing of the step.
+		if s.Probe != nil && ctx.Err() == nil && err.Error() != logged {
+			logged = err.Error()
+			o.r.Log(fmt.Sprintf("step %s: waiting, %s", s.Name, oneLine(logged)))
 		}
 	}
 
@@ -682,7 +721,10 @@ func (o *operation) ended(s *plan.Step, err error) error {
 	if err != nil {
 		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()})
 
-		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), outcome("step", s.Name, err))
+		out := outcome("step", s.Name, err)
+		out.Unsent, out.Answer = plan.IsUnsent(err), plan.Answer(err)
+
+		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), out)
 	}
 
 	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done"})

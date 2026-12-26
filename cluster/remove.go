@@ -85,7 +85,12 @@ func isLost(planned *model.Cluster, member string) model.Check {
 	_, wasMember := planned.Members[member]
 
 	return func(c *model.Cluster) error {
-		if !wasMember {
+		err := formed(c)
+
+		switch {
+		case err != nil:
+			return err
+		case !wasMember:
 			return fmt.Errorf("%s isn't a member of the cluster", member)
 		}
 
@@ -117,13 +122,15 @@ func isLost(planned *model.Cluster, member string) model.Check {
 // keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online.
 func keepsMajority(member string) model.Check {
 	return func(c *model.Cluster) error {
-		if c.Server == nil {
-			return module.ErrNoCluster
+		members, err := c.MemberNames()
+		if err != nil {
+			return err
 		}
 
 		voters, online := 0, 0
 
-		for name, m := range c.Members {
+		for _, name := range members {
+			m := c.Members[name]
 			if name == member || !votes(m) {
 				continue
 			}
@@ -152,16 +159,12 @@ func votes(m model.Member) bool {
 // removed holds when the cluster is formed and member isn't a member of it.
 func removed(member string) model.Check {
 	return func(c *model.Cluster) error {
-		_, ok := c.Members[member]
-
-		switch {
-		case c.Server == nil:
-			return module.ErrNoCluster
-		case ok:
+		members, err := c.MemberNames()
+		if slices.Contains(members, member) {
 			return fmt.Errorf("%s is still a member", member)
 		}
 
-		return nil
+		return err
 	}
 }
 
@@ -169,10 +172,11 @@ func removed(member string) model.Check {
 func noCertificateNamed(name string) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
+		err := formed(c)
 
 		switch {
-		case c.Server == nil:
-			return module.ErrNoCluster
+		case err != nil:
+			return err
 		case s.Unread != "":
 			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
 		}

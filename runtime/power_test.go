@@ -15,11 +15,14 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/topology"
 )
 
 // server is what a node's own Incus answers on GET /1.0, clustered or not.
@@ -147,96 +150,6 @@ func TestFormedPrintsItsReportWhenItChanges(t *testing.T) {
 	}
 }
 
-// member makes n a member of a cluster of node-1 and node-2, and answers what pass gives for a request to pass on to a peer.
-func member(n *fake.Node, pass func(r *http.Request, peer string) (int, any)) {
-	s := server(true)
-	s.APIExtensions = []string{"clustering"}
-
-	n.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1"}, {ServerName: "node-2"}})
-	n.HandleFunc("/1.0", func(r *http.Request) (int, any) {
-		peer := r.URL.Query().Get("target")
-		if peer != "" {
-			return pass(r, peer)
-		}
-
-		return http.StatusOK, s
-	})
-}
-
-// passes is a member's answer to a request its peer answered.
-func passes(*http.Request, string) (int, any) {
-	return http.StatusOK, server(true)
-}
-
-// refuses is a member's answer to a request for a peer it has no event connection to.
-func refuses(*http.Request, string) (int, any) {
-	return http.StatusInternalServerError, "Target cluster member is unavailable"
-}
-
-// askReached waits within deadline until the members at the addresses reach each other, with a 10 ms interval, and is what the run printed.
-func askReached(t *testing.T, deadline time.Duration, addresses ...string) (string, error) {
-	t.Helper()
-
-	r, out := start(t, runtime.Options{Target: nodesAt(t, addresses...)})
-	runtime.SetInterval(t, 10*time.Millisecond)
-
-	err := r.Reached(t.Context(), deadline)
-
-	return out.String(), err
-}
-
-func TestReached(t *testing.T) {
-	var asked atomic.Int32
-
-	nodes := fake.NewCluster(t, 2)
-	member(nodes[0], passes)
-	member(nodes[1], func(r *http.Request, peer string) (int, any) {
-		if asked.Add(1) == 1 {
-			return refuses(r, peer)
-		}
-
-		return passes(r, peer)
-	})
-
-	out, err := askReached(t, 5*time.Second, nodes[0].Addr(), nodes[1].Addr(), fake.Stalled(t))
-	if err != nil || asked.Load() != 2 || !strings.Contains(out, "node-2 to node-1: Target cluster member is unavailable") {
-		t.Errorf("Reached(node-2 refuses node-1 once, node-3 stalled and no member) = %v after %d requests for node-1, printing %q, want nil after 2", err, asked.Load(), out)
-	}
-
-	member(nodes[1], refuses)
-
-	_, err = askReached(t, 100*time.Millisecond, nodes[0].Addr(), nodes[1].Addr())
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 to node-1") {
-		t.Errorf("Reached(node-2 always refuses node-1) = %v, want ErrTimeout naming both", err)
-	}
-}
-
-func TestReachedAsksAStalledMemberAgain(t *testing.T) {
-	before := module.RequestTimeout
-	module.RequestTimeout = time.Second
-
-	t.Cleanup(func() {
-		module.RequestTimeout = before
-	})
-
-	var asked atomic.Int32
-
-	nodes := fake.NewCluster(t, 2)
-	member(nodes[0], passes)
-	member(nodes[1], func(r *http.Request, peer string) (int, any) {
-		if asked.Add(1) == 1 {
-			<-r.Context().Done()
-		}
-
-		return passes(r, peer)
-	})
-
-	_, err := askReached(t, 5*time.Second, nodes[0].Addr(), nodes[1].Addr())
-	if err != nil || asked.Load() != 2 {
-		t.Errorf("Reached(node-2 stalls once on a request for node-1) = %v after %d requests, want nil after 2", err, asked.Load())
-	}
-}
-
 func TestGatesHold(t *testing.T) {
 	gated := intent(func(p *plan.Plan, _ *model.Cluster) {
 		p.Gate("a", holds)
@@ -311,5 +224,223 @@ func TestOperateUsesTheModelItIsGiven(t *testing.T) {
 	during := given.observed() - before
 	if err != nil || during != w.observed()-1 {
 		t.Errorf("Operate(Observed) = %v after %d observations, want nil after %d, one fewer than without it", err, during, w.observed()-1)
+	}
+}
+
+// powerModule is the world's module, which powers a cluster on with on.
+type powerModule struct {
+	worldModule
+
+	on op.Intent
+}
+
+func (m powerModule) Operations() []op.Definition {
+	return []op.Definition{m.on.Definition()}
+}
+
+func (powerModule) PowerOff() op.Intent {
+	return nil
+}
+
+func (m powerModule) PowerOn() op.Intent {
+	return m.on
+}
+
+func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
+	const byForce = "virga env stop --force lab stops its machines, as a power cut does"
+
+	before := runtime.FormedDeadline
+	runtime.FormedDeadline = 200 * time.Millisecond
+
+	t.Cleanup(func() { runtime.FormedDeadline = before })
+
+	top := topology.Reference()
+	top.Nodes = top.Nodes[:1]
+
+	h, connected := hostOf(t, top, "202612151427", nil)
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	up, down := fake.NewNode(t), fake.NewNode(t)
+	up.Handle("/1.0", server(true))
+	down.Stop()
+
+	waits := func(gate model.Check) op.Intent {
+		return intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.Gate("g", gate)
+			p.Wait(plan.Wait{Name: "w", Check: never, Deadline: 50 * time.Millisecond})
+		})
+	}
+
+	again := "virga env start lab run again waits on and stops nothing. " + byForce
+
+	cases := []struct {
+		name string
+		node *fake.Node
+		on   op.Intent
+		wait string
+		ways func(id string) string // what the error ends with after the wait's own
+	}{
+		{"no node says whether it is clustered", down, waits(holds), "the nodes say whether they are a cluster", func(string) string { return again }},
+		{"a gate of the power-on never holds", up, waits(fails("no list")), "the gates of world.op hold", func(string) string { return again }},
+		{"a wait of the power-on never holds", up, waits(holds), "w", func(id string) string {
+			return "Operation " + id + " is unfinished. " + runtime.GoOn(id) + ". " + byForce
+		}},
+	}
+
+	for _, tc := range cases {
+		for _, machine := range []api.StatusCode{api.Running, api.Stopped} {
+			t.Run(tc.name+", its machine "+machine.String(), func(t *testing.T) {
+				h.HandleFunc("/1.0/instances/node-1/state", func(r *http.Request) (int, any) {
+					if r.Method == http.MethodPut {
+						return ended("start")
+					}
+
+					return http.StatusOK, api.InstanceState{Status: machine.String(), StatusCode: machine}
+				})
+
+				r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule{w: newWorld()}, tc.on}}})
+
+				err := r.StartEnv(t.Context(), e)
+				if !errors.Is(err, runtime.ErrTimeout) {
+					t.Fatalf("StartEnv() = %v, want ErrTimeout", err)
+				}
+
+				begins := "env lab: wait " + tc.wait + ": the wait's deadline passed, the last report: "
+				own, ways, _ := strings.Cut(strings.TrimPrefix(err.Error(), begins), ". ")
+
+				if !strings.HasPrefix(err.Error(), begins) || own == "" || ways != tc.ways(r.ID) {
+					t.Fatalf("StartEnv() = %v, want %s<report>. %s", err, begins, tc.ways(r.ID))
+				}
+			})
+		}
+	}
+}
+
+// labOfTwo is the environment lab with the machines node-1 and node-2, of which running run until they are stopped.
+func labOfTwo(t *testing.T, running ...string) *env.Env {
+	t.Helper()
+
+	top := topology.Reference()
+	top.Nodes = top.Nodes[:2]
+
+	h, connected := hostOf(t, top, "202612151427", nil)
+
+	for _, n := range top.Nodes {
+		var up atomic.Bool
+
+		up.Store(slices.Contains(running, n.Name))
+
+		h.HandleFunc("/1.0/instances/"+n.Name+"/state", func(r *http.Request) (int, any) {
+			if r.Method == http.MethodPut {
+				up.Store(false)
+
+				return ended("stop")
+			}
+
+			if up.Load() {
+				return http.StatusOK, api.InstanceState{Status: api.Running.String(), StatusCode: api.Running}
+			}
+
+			return http.StatusOK, api.InstanceState{Status: api.Stopped.String(), StatusCode: api.Stopped}
+		})
+	}
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	return e
+}
+
+func TestStopSaysThatItSkipsThePowerOff(t *testing.T) {
+	const ending = ", so Virga stops no app itself and keeps no list of them for the next power-on"
+
+	unlisted, alone, other, down := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	unlisted.Handle("/1.0", server(true))
+	unlisted.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	alone.Handle("/1.0", server(false))
+	other.Handle("/1.0", server(false))
+	down.Stop()
+
+	both := []string{"node-1", "node-2"}
+	world := worldModule{w: newWorld()}
+	powered := powerModule{worldModule: world}
+
+	cases := []struct {
+		name    string
+		first   *fake.Node
+		second  *fake.Node
+		running []string
+		module  module.Module
+		force   bool
+		want    []string // what the line on the skipped power-off holds, none when there is no such line
+	}{
+		{"a cluster without a member list", unlisted, down, both, powered, false, []string{"the nodes are in a cluster that gives no list of its members" + ending}},
+		{"a node that doesn't answer beside one that isn't clustered", alone, down, both, powered, false, []string{"whether the nodes are a cluster isn't known: ", "node-2: ", "connection refused", ending}},
+		{"nodes that aren't clustered", alone, other, both, powered, false, nil},
+		{"a node that isn't clustered beside a stopped machine", alone, down, both[:1], powered, false, nil},
+		{"a cluster without a member list, by force", unlisted, down, both, powered, true, nil},
+		{"no module with a power-off", unlisted, down, both, world, false, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := labOfTwo(t, tc.running...)
+			r, out := start(t, runtime.Options{Target: nodesAt(t, tc.first.Addr(), tc.second.Addr()), Modules: []module.Module{tc.module}})
+			asked := len(tc.first.Requests())
+
+			err := r.StopEnv(t.Context(), e, tc.force)
+
+			left, runningErr := e.Running()
+			if err != nil || runningErr != nil || len(left) != 0 {
+				t.Fatalf("StopEnv() = %v and %v still run, %v, want nil and none", err, left, runningErr)
+			}
+
+			if tc.force && len(tc.first.Requests()) != asked {
+				t.Errorf("StopEnv by force asked node-1 %v, want nothing", tc.first.Requests()[asked:])
+			}
+
+			got := lines(out)
+			stopped := slices.Index(got, "env lab: stopped")
+			skipped := slices.IndexFunc(got, func(line string) bool { return strings.HasPrefix(line, "env lab: no poweroff, ") })
+
+			if (skipped >= 0) != (tc.want != nil) || skipped > stopped {
+				t.Fatalf("StopEnv() printed %q, want a line on the skipped power-off before the stop: %t", got, tc.want != nil)
+			}
+
+			for _, part := range tc.want {
+				if !strings.Contains(got[skipped], part) {
+					t.Errorf("StopEnv() printed %q, want it to hold %q", got[skipped], part)
+				}
+			}
+		})
+	}
+}
+
+func TestAnInterruptedStopGivesNoReasonForASkippedPowerOff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var asked atomic.Int32
+
+	node := fake.NewNode(t)
+	node.HandleFunc("/1.0", func(*http.Request) (int, any) {
+		if asked.Add(1) == 2 { // after the observation
+			cancel()
+		}
+
+		return http.StatusServiceUnavailable, "starting up"
+	})
+
+	r, out := start(t, runtime.Options{Target: nodesAt(t, node.Addr()), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}}}})
+
+	err := r.StopEnv(ctx, labOfTwo(t, "node-1"), false)
+	if !errors.Is(err, context.Canceled) || strings.Contains(out.String(), "no poweroff") {
+		t.Errorf("StopEnv(interrupted while it asks) = %v and printed %q, want context.Canceled and no reason", err, out)
 	}
 }

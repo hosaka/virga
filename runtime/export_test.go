@@ -29,16 +29,6 @@ func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)
 }
 
-// Formed waits until nodes say whether they are a cluster, within deadline.
-func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
-	return r.formed(ctx, nodes, deadline)
-}
-
-// Reached waits within deadline until every member of the cluster passes a request to every other.
-func (r *Run) Reached(ctx context.Context, deadline time.Duration) error {
-	return r.reached(ctx, deadline)
-}
-
 // GatesHold holds when every gate of intent's plan on the model holds.
 func GatesHold(modules []module.Module, intent op.Intent) model.Check {
 	return gatesHold(modules, intent)
@@ -146,9 +136,9 @@ func CheckNoneLost(name string, lost []string) error {
 	return checkNoneLost(name, lost)
 }
 
-// OperateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q planned from the model they held on.
+// OperateOnceGatesHold waits within deadline until the gates of q's plan hold, then runs q on the environment lab planned from the model they held on.
 func (r *Run) OperateOnceGatesHold(ctx context.Context, q Request, deadline time.Duration) error {
-	return r.operateOnceGatesHold(ctx, q, deadline)
+	return r.operateOnceGatesHold(ctx, &env.Env{Name: "lab"}, q, deadline)
 }
 
 // SetWaitInterval sets how often Records.Wait reads a record, for the rest of the test.

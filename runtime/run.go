@@ -89,7 +89,7 @@ type Event struct {
 	Time    time.Time `json:"time"`
 	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", "fault", "probe", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -217,15 +217,15 @@ func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules. A whole one that isn't Dark becomes the target's Earlier, and the first names the cluster Keep saves under.
+// Observe builds the model of the run's target with its modules. A whole one that isn't FromEarlier becomes the target's Earlier, and the first names the cluster Keep saves under.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	c, err := module.Observe(ctx, r.target, r.modules)
 	if err != nil || ctx.Err() != nil {
 		return c, err
 	}
 
-	// A Dark one leaves Earlier, which names the cluster.
-	if !r.target.Dark(c) {
+	// One FromEarlier leaves Earlier, which names the cluster.
+	if !r.target.FromEarlier(c) {
 		r.target.Earlier = c
 	}
 
@@ -234,6 +234,18 @@ func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	}
 
 	return c, nil
+}
+
+// observeListed is Observe for the steps, waits and postconditions of a run. It fails on a real cluster that gave no list of its members, so only the gates judge one, and the steps before anything changed.
+func (r *Run) observeListed(ctx context.Context) (*model.Cluster, error) {
+	c, err := r.Observe(ctx)
+	if err != nil || c.MembersUnread == "" || !r.target.FromEarlier(c) {
+		return c, err
+	}
+
+	_, err = c.MemberNames()
+
+	return nil, err
 }
 
 // action is what a Do works with, its lines printed as events of kind and name.

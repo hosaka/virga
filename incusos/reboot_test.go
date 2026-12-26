@@ -27,6 +27,7 @@ var booted = time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
 // rebootPlan is the plan of member's reboot built from c, with the modules incusos and cluster, after an earlier run began the steps began.
 func rebootPlan(c *model.Cluster, member string, began ...string) *plan.Plan {
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetResumed(len(began) > 0)
 	p.SetBegan(began)
 	incusos.Reboot.With(incusos.RebootArgs{Member: member}).Plan(p, c)
 
@@ -102,9 +103,11 @@ func TestRebootPlan(t *testing.T) {
 	requireNames(t, "entries", entryKinds(p), []string{
 		"wait every member but node-2 is online",
 		"step evacuate node-2",
+		"wait every member but node-2 is still up",
 		"step reboot node-2",
 		"wait node-2 is ready and back in the cluster",
 		"step restore node-2",
+		"wait every member reaches the others",
 	})
 	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"node-2 is online", "what ran on node-2 runs again"})
 	requireGatesHold(t, p, c)
@@ -117,8 +120,13 @@ func TestRebootPlan(t *testing.T) {
 			deadline = e.Wait.Deadline
 		}
 
-		if deadline != 15*time.Minute {
-			t.Fatalf("the %s %s has the deadline %s, want 15m", e.Kind(), e.Name(), deadline)
+		want := 15 * time.Minute
+		if e.Name() == "every member reaches the others" {
+			want = plan.PeersDeadline
+		}
+
+		if deadline != want {
+			t.Fatalf("the %s %s has the deadline %s, want %s", e.Kind(), e.Name(), deadline, want)
 		}
 	}
 
@@ -149,10 +157,27 @@ func TestRebootGates(t *testing.T) {
 	offline := withStatus(recorded(t, "clustered.json"), "node-3", model.Offline)
 	requireFails(t, gateOf(t, rebootPlan(c, "node-2"), "every member but node-2 is online")(offline), "node-3")
 
+	gate := gateOf(t, rebootPlan(c, "node-2"), "every member but node-2 is online")
+
+	// Incus can list a member Online that is gone or still booting.
+	gone := withNode(recorded(t, "clustered.json"), "node-3", func(n *incusos.Node) { n.Unread = "no route" })
+	requireFails(t, gate(gone), "node-3 doesn't answer: no route")
+
+	booting := withNode(recorded(t, "clustered.json"), "node-3", func(n *incusos.Node) { n.Ready = false })
+	requireFails(t, gate(booting), "node-3 isn't ready yet")
+
+	both := withStatus(withNode(recorded(t, "clustered.json"), "node-3", func(n *incusos.Node) { n.Unread = "no route" }), "node-3", model.Offline)
+	err := gate(both)
+	requireFails(t, err, "node-3 is Offline")
+
+	if strings.Count(err.Error(), "node-3") != 1 {
+		t.Fatalf("with node-3 Offline and unread the gate says %v, want node-3 named once", err)
+	}
+
 	unread := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Unread = "connection refused" })
 	requireFails(t, gateOf(t, rebootPlan(c, "node-2"), "node-2 is a member and answers")(unread), "node-2")
 
-	err := gateOf(t, rebootPlan(c, "node-2", "reboot node-2"), "node-2 is a member and answers")(unread)
+	err = gateOf(t, rebootPlan(c, "node-2", "reboot node-2"), "node-2 is a member and answers")(unread)
 	if err != nil {
 		t.Fatalf("with node-2 unread once its reboot began, the gate: %v, want it to hold", err)
 	}
@@ -188,6 +213,31 @@ func TestRebootGates(t *testing.T) {
 	err = gateOf(t, rebootPlan(c, "node-2"), "no node runs incus-linstor")(linstor)
 	requireFails(t, err, "node-1, node-3 run incus-linstor")
 	requireFails(t, err, "linstor module")
+}
+
+func TestRebootWaitsForTheOtherMembers(t *testing.T) {
+	planned := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootID = booted, "aaaa" })
+	p := rebootPlan(planned, "node-2")
+
+	// live is the cluster with node-3 Online and as change leaves its node, and node-2 in boot.
+	live := func(boot string, change func(n *incusos.Node)) *model.Cluster {
+		c := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootID = booted, boot })
+
+		return withNode(c, "node-3", change)
+	}
+
+	for _, name := range []string{"every member but node-2 is online", "every member but node-2 is still up"} {
+		wait := waitOf(t, p, name)
+		requireHolds(t, "with every member up, the wait "+name, wait.Check(live("aaaa", func(*incusos.Node) {})))
+
+		for says, change := range map[string]func(n *incusos.Node){
+			"node-3 doesn't answer: no route": func(n *incusos.Node) { n.Unread = "no route" },
+			"node-3 isn't ready yet":          func(n *incusos.Node) { n.Ready = false },
+		} {
+			requireFails(t, wait.Check(live("aaaa", change)), says)
+			requireHolds(t, "once node-2 has booted again, the wait "+name, wait.Check(live("bbbb", change)))
+		}
+	}
 }
 
 func TestRebooted(t *testing.T) {

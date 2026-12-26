@@ -2,6 +2,7 @@ package incusos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,14 +38,16 @@ type Rebooter interface {
 var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member and bring back what ran on it",
-	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online,
-so the cluster never loses a second one, and the member itself Online or Evacuated. The
-member is evacuated through Incus, each instance moving or stopping as its
-cluster.evacuate says, for as long as that takes, then rebooted through its own IncusOS
-API, POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
+	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online and
+ready, as its own IncusOS API says, so the cluster never loses a second one, and the
+member itself Online or Evacuated. The member is evacuated through Incus, each instance
+moving or stopping as its cluster.evacuate says, for as long as that takes. Once every
+other member is still up, it is rebooted through its own IncusOS API,
+POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
 cluster, the modules that take part do what they do after a reboot, and only then is the
 member restored, since an instance can't start while its storage isn't ready. The member
-is then Online, and every instance that ran on it runs again, on it or elsewhere.`,
+is then Online, and every instance that ran on it runs again, on it or elsewhere. The
+reboot ends once every member passes a request to the others.`,
 	Examples: []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
 	Plan:     planReboot,
 	TakesPart: func(m module.Module) bool {
@@ -54,20 +57,22 @@ is then Online, and every instance that ran on it runs again, on it or elsewhere
 	},
 })
 
-// planReboot reboots a.Member once it answers and is online or evacuated, every other member is online and no node runs LINSTOR.
+// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR, then waits until every member reaches the others.
 func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
+	itself := []string{member}
 
 	p.Gate(member+" is a member and answers", answers(p, member))
 	p.Gate(member+" is online or evacuated", ownStatus(p, member))
-	p.Gate(othersOnlineName(member), othersOnline(member))
+	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, c, itself, othersUp(member))))
 	p.Gate("no node runs "+linstorApplication, noLinstor)
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
+	p.Wait(plan.PeersWait())
 }
 
-// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, reboot, the wait, the hooks, restore.
+// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
 func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -76,8 +81,22 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	// Once member has booted again, nothing left of its reboot takes it down.
-	p.Wait(plan.Wait{Name: othersOnlineName(member), Check: orRebooted(c, member, othersOnline(member)), Deadline: rebootDeadline})
+	others := markEvacuated(member, orRebooted(c, member, othersUp(member)))
+	wayOut := func(report error) string {
+		_, listed := errors.AsType[evacuatedError](report)
+
+		return waysOn(member, listed, true)
+	}
+
+	first := plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline}
+	if evacuatedBefore(p, c, member) {
+		first.OnTimeout = wayOut
+	}
+
+	p.Wait(first)
 	p.Step(evacuateStep(c, member))
+	// An evacuation can take long enough for another member to go down meanwhile.
+	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnTimeout: wayOut})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
 
@@ -176,12 +195,12 @@ func answers(p *plan.Plan, member string) model.Check {
 			return nil
 		}
 
-		_, ok := c.Members[member]
-		if !ok {
-			return fmt.Errorf("%s isn't a member of the cluster", member)
+		_, err := memberOf(c, member)
+		if err != nil {
+			return err
 		}
 
-		_, err := readOf(c, member)
+		_, err = readOf(c, member)
 
 		return err
 	}
@@ -194,11 +213,11 @@ func ownStatus(p *plan.Plan, member string) model.Check {
 			return nil
 		}
 
-		m, ok := c.Members[member]
+		m, err := memberOf(c, member)
 
 		switch {
-		case !ok:
-			return fmt.Errorf("%s isn't a member of the cluster", member)
+		case err != nil:
+			return err
 		case m.Status == model.Online, m.Status == model.Evacuated, underWay(p, member, m.Status):
 			return nil
 		}
@@ -219,14 +238,115 @@ func underWay(p *plan.Plan, member string, status model.MemberStatus) bool {
 	}
 }
 
-// othersOnline holds when every member but member is Online.
-func othersOnline(member string) model.Check {
+// memberOf is member as the cluster lists it. It fails when the cluster lists no such member or its list wasn't read.
+func memberOf(c *model.Cluster, member string) (model.Member, error) {
+	_, err := c.MemberNames()
+	if err != nil {
+		return model.Member{}, err
+	}
+
+	m, ok := c.Members[member]
+	if !ok {
+		return model.Member{}, fmt.Errorf("%s isn't a member of the cluster", member)
+	}
+
+	return m, nil
+}
+
+// unreadInReboot is check, and holds without a list of the members when an earlier run of p's operation began a reboot of one of members, the plan's, and evacuated none since. Nothing then takes a member down before the wait after that reboot has read the list.
+func unreadInReboot(p *plan.Plan, members []string, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		_, err := c.MemberNames()
+		if err != nil && inReboot(p, members) {
+			return nil
+		}
+
+		return check(c)
+	}
+}
+
+// inReboot reports whether an earlier run of p's operation began the reboot of one of members and of each whose evacuation it began.
+func inReboot(p *plan.Plan, members []string) bool {
+	return slices.ContainsFunc(members, func(m string) bool { return p.Began(rebootName(m)) }) &&
+		!slices.ContainsFunc(members, func(m string) bool { return p.Began(evacuateName(m)) && !p.Began(rebootName(m)) })
+}
+
+// evacuatedError is a check's failure on a model that lists the member as Evacuated.
+type evacuatedError struct {
+	error
+}
+
+// Unwrap gives the check's failure.
+func (e evacuatedError) Unwrap() error {
+	return e.error
+}
+
+// markEvacuated is check, whose failure is an evacuatedError when the model lists member as Evacuated.
+func markEvacuated(member string, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if err != nil && c.Members[member].Status == model.Evacuated {
+			return evacuatedError{err}
+		}
+
+		return err
+	}
+}
+
+// evacuatedBefore reports whether member was Evacuated in the plan's model or an earlier run of p's operation began its evacuation or its reboot, so it can be Evacuated still.
+func evacuatedBefore(p *plan.Plan, planned *model.Cluster, member string) bool {
+	return planned.Members[member].Status == model.Evacuated || p.Began(evacuateName(member)) || p.Began(rebootName(member))
+}
+
+// orWayOut is check, and says how to go on when it fails with one of members Evacuated, or on a resume that can't tell since the list of the members wasn't read.
+func orWayOut(p *plan.Plan, planned *model.Cluster, members []string, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if err == nil {
+			return nil
+		}
+
+		_, unread := c.MemberNames()
+
+		// A roll evacuates one member after the other, so the last is the one that can be left.
+		for _, member := range slices.Backward(members) {
+			listed := c.Members[member].Status == model.Evacuated
+			if listed || unread != nil && evacuatedBefore(p, planned, member) {
+				return fmt.Errorf("%w. %s", err, waysOn(member, listed, p.Resumed()))
+			}
+		}
+
+		return err
+	}
+}
+
+// waysOn says that member is Evacuated, as listed, or may be, and both ways on: once the other members are back, and without one that is lost. unfinished says that an operation has to be resumed or abandoned for them.
+func waysOn(member string, listed, unfinished bool) string {
+	status, resume, abandon := "may still be", "start this again", ""
+	if listed {
+		status = "is still"
+	}
+
+	if unfinished {
+		resume, abandon = "go on with virga operation resume", "virga operation abandon, then "
+	}
+
+	return fmt.Sprintf("%s %s Evacuated. Once the other members are back, %s. When one of them is lost for good, run %sincus cluster restore <remote>:%s, then virga cluster remove <lost member>", member, status, resume, abandon, member)
+}
+
+// othersUp holds when every member but member is Online and ready by its own API, since Incus can list one Online that is gone or still booting.
+func othersUp(member string) model.Check {
 	return eachMember(func(c *model.Cluster, name string) error {
 		if name == member {
 			return nil
 		}
 
-		return online(c, name)
+		err := online(c, name)
+		if err != nil {
+			return err
+		}
+
+		return NodeReady(name)(c)
 	})
 }
 
@@ -258,11 +378,11 @@ func noLinstor(c *model.Cluster) error {
 // hasStatus holds when member is a member with status.
 func hasStatus(member string, status model.MemberStatus) model.Check {
 	return func(c *model.Cluster) error {
-		m, ok := c.Members[member]
+		m, err := memberOf(c, member)
 
 		switch {
-		case !ok:
-			return fmt.Errorf("%s isn't a member of the cluster", member)
+		case err != nil:
+			return err
 		case m.Status != status:
 			return fmt.Errorf("%s is %s, not %s", member, m.Status, status)
 		}
@@ -306,11 +426,11 @@ func back(member string) model.Check {
 			return err
 		}
 
-		m, ok := c.Members[member]
+		m, err := memberOf(c, member)
 
 		switch {
-		case !ok:
-			return fmt.Errorf("%s isn't a member of the cluster", member)
+		case err != nil:
+			return err
 		case m.Status != model.Online && m.Status != model.Evacuated:
 			return fmt.Errorf("%s is %s: %s", member, m.Status, m.Message)
 		}

@@ -19,12 +19,14 @@ const DefaultStepDeadline = time.Minute
 
 // Plan is an operation's gates, its steps and waits in order, its postconditions and its notes.
 type Plan struct {
-	modules []module.Module
-	gates   []model.NamedCheck
-	entries []Entry
-	posts   []model.NamedCheck
-	notes   []string
-	began   map[string]bool // the steps an earlier run of the operation began, by name
+	modules  []module.Module
+	gates    []model.NamedCheck
+	entries  []Entry
+	posts    []model.NamedCheck
+	notes    []string
+	resumed  bool
+	began    map[string]bool   // the steps an earlier run of the operation began, by name
+	answered map[string]string // the error answer each step's request got last in an earlier run, by name
 }
 
 // New is an empty plan whose hooks come from modules, given in module order.
@@ -32,7 +34,17 @@ func New(modules []module.Module) *Plan {
 	return &Plan{modules: modules}
 }
 
-// Began reports whether an earlier run of the operation began the step of that name. A first run began none.
+// Resumed reports whether an earlier run of the operation left it unfinished.
+func (p *Plan) Resumed() bool {
+	return p.resumed
+}
+
+// SetResumed says whether the plan is a resume's, before the intent plans.
+func (p *Plan) SetResumed(resumed bool) {
+	p.resumed = resumed
+}
+
+// Began reports whether an earlier run of the operation began the step of that name. A first run began none, and a step whose request was Unsent each time never began.
 func (p *Plan) Began(step string) bool {
 	return p.began[step]
 }
@@ -43,6 +55,16 @@ func (p *Plan) SetBegan(steps []string) {
 	for _, step := range steps {
 		p.began[step] = true
 	}
+}
+
+// Answered is the error answer that a request of the step got last in an earlier run, "" when it got none.
+func (p *Plan) Answered(step string) string {
+	return p.answered[step]
+}
+
+// SetAnswered gives a resume's plan the error answers its record has, by step, before the intent plans.
+func (p *Plan) SetAnswered(answers map[string]string) {
+	p.answered = answers
 }
 
 // Gate adds a condition that must hold before any step.
@@ -260,6 +282,54 @@ func (f final) Unwrap() error {
 	return f.err
 }
 
+// Unsent marks err as of a request that changed nothing, since it never left or was refused. Its step fails at once, as with Final, and a resume takes the step for one that never began.
+func Unsent(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return Final(unsent{err: err})
+}
+
+// Refused is Unsent for a request that was answered with an error, and keeps that answer, its status and what it says.
+func Refused(err error, answer string) error {
+	if err == nil {
+		return nil
+	}
+
+	return Final(unsent{err: err, answer: answer})
+}
+
+// IsUnsent reports whether err, or an error it wraps, was marked by Unsent.
+func IsUnsent(err error) bool {
+	_, ok := errors.AsType[unsent](err)
+
+	return ok
+}
+
+// Answer is the answer a Refused in err keeps, "" for any other error.
+func Answer(err error) string {
+	u, _ := errors.AsType[unsent](err)
+
+	return u.answer
+}
+
+// unsent is an error of a request that changed nothing.
+type unsent struct {
+	err    error
+	answer string // the error answer that refused it, "" when it never left
+}
+
+// Error is the text of the marked error.
+func (u unsent) Error() string {
+	return u.err.Error()
+}
+
+// Unwrap gives the marked error.
+func (u unsent) Unwrap() error {
+	return u.err
+}
+
 // Wait is a check that must hold within a deadline, before the entry after it.
 type Wait struct {
 	Name     string
@@ -268,6 +338,8 @@ type Wait struct {
 	Remedy   *Remedy // run when the report hasn't changed for Stall, until it fixes something. nil: none.
 	Stall    time.Duration
 	Probe    Probe // in place of Check, asked every 2 seconds
+
+	OnTimeout func(report error) string // what the wait's timeout says after its last report, nil for nothing more
 }
 
 // Remedy is what a wait runs to fix what keeps its check from holding.
@@ -275,6 +347,8 @@ type Remedy struct {
 	Name string
 	Say  string // what it does
 	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
+
+	Settle time.Duration // how long the report may stay the same once the remedy fixed something, the wait's Stall when 0
 }
 
 // validate refuses a wait with neither a check nor a probe or with both, one without a deadline, and a remedy that can't run.
@@ -294,6 +368,8 @@ func (w *Wait) validate() error {
 		return fmt.Errorf("the remedy of wait %s has no Do", w.Name)
 	case w.Stall <= 0:
 		return fmt.Errorf("wait %s has a remedy and no stall period", w.Name)
+	case w.Remedy.Settle < 0:
+		return fmt.Errorf("the remedy of wait %s has a negative settle time", w.Name)
 	}
 
 	return nil

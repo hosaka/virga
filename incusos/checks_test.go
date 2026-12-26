@@ -1,6 +1,7 @@
 package incusos_test
 
 import (
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -142,4 +143,39 @@ func TestTrusted(t *testing.T) {
 	}
 
 	requireFails(t, incusos.Trusted(edited(c, unread)), "node-1 doesn't answer")
+}
+
+// listless is c when a cluster answers without the list of its members, as without a quorum.
+func listless(c *model.Cluster) *model.Cluster {
+	c = silent(c)
+	c.MembersUnread = "https://10.171.0.11:8443: no quorum"
+
+	return c
+}
+
+// silent is c when no cluster answers.
+func silent(c *model.Cluster) *model.Cluster {
+	c.Server, c.Members = nil, map[string]model.Member{}
+
+	return c
+}
+
+func TestEachMemberOfAnUnreadList(t *testing.T) {
+	refuse := errors.New("asked")
+	asks := func(*model.Cluster, string) error { return refuse }
+
+	err := incusos.EachMember(asks)(listless(recorded(t, "clustered.json")))
+	if !errors.Is(err, model.ErrMembersUnread) || errors.Is(err, refuse) {
+		t.Errorf("eachMember of a cluster that gave no list of its members = %v, want ErrMembersUnread and no member asked", err)
+	}
+
+	err = incusos.EachMember(asks)(silent(recorded(t, "clustered.json")))
+	if !errors.Is(err, model.ErrNoCluster) || errors.Is(err, refuse) {
+		t.Errorf("eachMember without a cluster = %v, want ErrNoCluster and no member asked", err)
+	}
+
+	err = incusos.EachMember(asks)(recorded(t, "clustered.json"))
+	if !errors.Is(err, refuse) {
+		t.Errorf("eachMember of three members = %v, want what the check says of each", err)
+	}
 }

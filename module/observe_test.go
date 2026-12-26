@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -686,12 +688,12 @@ func TestObserveARealClusterThatWentDown(t *testing.T) {
 		t.Fatalf("with no answer from either Observe() = %v, want the earlier model's nodes", err)
 	}
 
-	if down.Server != nil || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
-		t.Fatalf("with no answer from either the core is server %v, members %v and nodes %v, want no server, no members and the nodes %v", down.Server, down.Members, down.Nodes, c.Nodes)
+	if down.Server != nil || down.MembersUnread != "" || len(down.Members) != 0 || !reflect.DeepEqual(down.Nodes, c.Nodes) {
+		t.Fatalf("with no answer from either the core is server %v, members %v unread for %q and nodes %v, want no server, no members, no reason and the nodes %v", down.Server, down.Members, down.MembersUnread, down.Nodes, c.Nodes)
 	}
 
-	if !target.Dark(down) || target.Dark(c) || target.Identity(down) != c.Server.Fingerprint {
-		t.Fatalf("Dark() of the core is %t and of the earlier %t, and Identity() is %q, want true, false and the earlier fingerprint %s", target.Dark(down), target.Dark(c), target.Identity(down), c.Server.Fingerprint)
+	if !target.FromEarlier(down) || target.FromEarlier(c) || target.Identity(down) != c.Server.Fingerprint {
+		t.Fatalf("FromEarlier() of the core is %t and of the earlier %t, and Identity() is %q, want true, false and the earlier fingerprint %s", target.FromEarlier(down), target.FromEarlier(c), target.Identity(down), c.Server.Fingerprint)
 	}
 
 	// A deadline of the caller's that cuts the observation short isn't the cluster's silence.
@@ -728,8 +730,8 @@ func TestObserveARealClusterWhoseNamesStopResolving(t *testing.T) {
 			t.Fatalf("Observe() = %v, want the earlier model's nodes", err)
 		}
 
-		if !target.Dark(c) || c.Server != nil || len(c.Nodes) != 3 || target.Identity(c) != earlier.Server.Fingerprint {
-			t.Fatalf("Dark() is %t, the server %+v, the nodes %v and Identity() %q, want true, none, three and %s", target.Dark(c), c.Server, c.Nodes, target.Identity(c), earlier.Server.Fingerprint)
+		if !target.FromEarlier(c) || c.Server != nil || len(c.Nodes) != 3 || target.Identity(c) != earlier.Server.Fingerprint {
+			t.Fatalf("FromEarlier() is %t, the server %+v, the nodes %v and Identity() %q, want true, none, three and %s", target.FromEarlier(c), c.Server, c.Nodes, target.Identity(c), earlier.Server.Fingerprint)
 		}
 	})
 
@@ -759,8 +761,10 @@ func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
 		name   string
 		answer func(target *module.Target)
 	}{
-		{"a members read that fails", func(*module.Target) {
-			nodes[0].HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+		{"a first read that fails", func(target *module.Target) {
+			broken := fake.NewNode(t)
+			broken.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+			target.Entries, target.ServerCertificate = []string{broken.URL()}, broken.Certificate()
 		}},
 		{"another certificate than the pinned one", func(target *module.Target) {
 			target.ServerCertificate = other.Certificate()
@@ -776,6 +780,167 @@ func TestObserveARealClusterThatAnswersWithAnError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "home") {
 			t.Fatalf("%s: Observe() = %v, want an error naming the remote home", tc.name, err)
 		}
+	}
+}
+
+// listless makes each of nodes answer the list of its members with a 503, as one without a quorum does.
+func listless(nodes ...*fake.Node) {
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	}
+}
+
+func TestObserveAClusterThatGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+	joining, taken := fake.NewNode(t), fake.NewNode(t)
+
+	// remote is the target of the remote at the nodes entries, with node-4 of the topology no member.
+	remote := func(entries ...*fake.Node) *module.Target {
+		target := realTarget(t, entries...)
+		target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-4", Address: joining.Addr()}}}
+
+		return target
+	}
+
+	earlier, err := module.Observe(t.Context(), remote(nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes...)
+	nodes[0].Stop()
+
+	joining.Present(taken) // a machine that took node-4's address since
+
+	reason := nodes[1].URL() + ": no quorum"
+
+	t.Run("after an observation", func(t *testing.T) {
+		for name, target := range map[string]*module.Target{"every member's address": remote(nodes...), "the last member's address": remote(nodes[1])} {
+			target.Earlier = earlier
+
+			c, err := module.Observe(t.Context(), target, nil)
+			if err != nil {
+				t.Fatalf("with %s Observe() = %v, want the earlier model's nodes", name, err)
+			}
+
+			if c.Server != nil || c.MembersUnread != reason || len(c.Members) != 0 || !reflect.DeepEqual(c.Nodes, earlier.Nodes) {
+				t.Errorf("with %s the core is server %v, members %v unread for %q and nodes %v, want none, none for %q and the nodes %v, node-4 held to the certificate it had", name, c.Server, c.Members, c.MembersUnread, c.Nodes, reason, earlier.Nodes)
+			}
+
+			if !target.FromEarlier(c) || target.Identity(c) != earlier.Server.Fingerprint {
+				t.Errorf("with %s FromEarlier() is %t and Identity() %q, want true and the earlier fingerprint %s", name, target.FromEarlier(c), target.Identity(c), earlier.Server.Fingerprint)
+			}
+
+			_, err = target.Cluster(t.Context(), c)
+			if err == nil || errors.Is(err, module.ErrNoCluster) || !strings.Contains(err.Error(), reason) {
+				t.Errorf("with %s Cluster() = %v, want the reason %q", name, err, reason)
+			}
+		}
+	})
+
+	t.Run("before any", func(t *testing.T) {
+		_, err := module.Observe(t.Context(), remote(nodes...), nil)
+		if err == nil || !strings.Contains(err.Error(), "the remote home gives no list of its members: ") || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "none of its addresses") {
+			t.Errorf("Observe() = %v, want an error that the remote home gives no list of its members, with %q", err, reason)
+		}
+	})
+
+	t.Run("of an environment", func(t *testing.T) {
+		target := envTarget(t, nodes)
+		target.ID = "env:test:1"
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+
+		if c.Server != nil || c.MembersUnread != reason || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) || target.FromEarlier(c) || target.Identity(c) != target.ID {
+			t.Errorf("the core is server %v, members unread for %q and nodes %v from an earlier model %t, want none, %q and the environment's three nodes", c.Server, c.MembersUnread, nodeNames(c), target.FromEarlier(c), reason)
+		}
+	})
+
+	t.Run("beside a node that is no cluster", func(t *testing.T) {
+		nodes[2].Handle("/1.0", server("node-3", false, ""))
+
+		target := remote(nodes[2], nodes[1])
+		target.Earlier = earlier
+
+		c, err := module.Observe(t.Context(), target, nil)
+		if err != nil || c.MembersUnread != reason {
+			t.Errorf("Observe() = %v with the members unread for %q, want %q", err, c.MembersUnread, reason)
+		}
+	})
+
+	t.Run("cut short", func(t *testing.T) {
+		nodes[1].HandleFunc("/1.0/cluster/members", func(r *http.Request) (int, any) {
+			<-r.Context().Done()
+
+			return http.StatusOK, nil
+		})
+
+		target := remote(nodes[1])
+		target.Earlier = earlier
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		_, err := module.Observe(ctx, target, nil)
+		if err == nil {
+			t.Errorf("Observe() cut short by its context = nil, want an error")
+		}
+	})
+}
+
+func TestObserveAnotherClusterThatGivesNoList(t *testing.T) {
+	nodes := formed(t, 3)
+
+	earlier, err := module.Observe(t.Context(), realTarget(t, nodes...), nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes...)
+
+	unformed := model.New()
+	unformed.Nodes["node-1"] = model.Node{Address: nodes[0].Addr()}
+
+	other := func(i int) {
+		s := server(fmt.Sprintf("node-%d", i+1), true, nodes[i].Addr())
+		s.Environment.CertificateFingerprint = "f2"
+		nodes[i].Handle("/1.0", s)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		others  []int // the nodes that answer as members of the cluster f2 from here on
+		earlier *model.Cluster
+		want    string
+	}{
+		{"without a cluster before it", nil, unformed, "the remote home gives no list of its members: "},
+		{"at one of its addresses", []int{2}, earlier, nodes[2].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
+		{"at every address", []int{0, 1}, earlier, nodes[0].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
+	} {
+		for _, i := range tc.others {
+			other(i)
+		}
+
+		target := realTarget(t, nodes...)
+		target.Earlier = tc.earlier
+
+		_, err := module.Observe(t.Context(), target, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Observe() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestObserveAnEmptyMemberList(t *testing.T) {
+	nodes := formed(t, 1)
+	nodes[0].Handle("/1.0/cluster/members", []api.ClusterMember{})
+
+	c, err := module.Observe(t.Context(), envTarget(t, nodes), nil)
+	if err != nil || c.Server != nil || !strings.HasSuffix(c.MembersUnread, ": its list of members is empty") {
+		t.Fatalf("Observe() = %v with the server %v and the members unread for %q, want no server, since a formed cluster has a member", err, c.Server, c.MembersUnread)
 	}
 }
 
@@ -817,6 +982,160 @@ func TestCoreObserverMixed(t *testing.T) {
 	_, ok := c.Members["node-1"]
 	if ok || len(c.Members) != 2 || !slices.Equal(nodeNames(c), []string{"node-1", "node-2", "node-3"}) {
 		t.Fatalf("the core is nodes %v, members %v, want three nodes and the members node-2 and node-3", nodeNames(c), c.Members)
+	}
+}
+
+// shortenDial sets DialTimeout to d for the rest of the test.
+func shortenDial(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	saved := module.DialTimeout
+	module.DialTimeout = d
+
+	t.Cleanup(func() { module.DialTimeout = saved })
+}
+
+// strangers is a formed cluster of one member, and a target whose topology has a node at each of addresses that is no member of it.
+func strangers(t *testing.T, addresses ...string) *module.Target {
+	t.Helper()
+
+	members := formed(t, 1)
+	target := realTarget(t, members[0])
+	target.Topology = &topology.Topology{Name: "home", Nodes: []topology.Node{{Name: "node-1", Address: members[0].Addr()}}}
+
+	for i, address := range addresses {
+		target.Topology.Nodes = append(target.Topology.Nodes, topology.Node{Name: fmt.Sprintf("node-%d", i+2), Address: address})
+	}
+
+	return target
+}
+
+// observedWithin observes target, and fails the test when that takes longer than limit.
+func observedWithin(t *testing.T, target *module.Target, limit time.Duration) *model.Cluster {
+	t.Helper()
+
+	begin := time.Now()
+
+	c, err := module.Observe(t.Context(), target, nil)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	took := time.Since(begin)
+	if took > limit {
+		t.Fatalf("Observe took %s, want under %s", took, limit)
+	}
+
+	return c
+}
+
+func TestObserveTakesTheCertificateOfANodeThatNeverAnswers(t *testing.T) {
+	mute := fake.NewNode(t)
+	mute.HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		<-r.Context().Done()
+
+		return http.StatusServiceUnavailable, "gone"
+	})
+
+	saved := module.RequestTimeout
+	module.RequestTimeout = 5 * time.Second
+	t.Cleanup(func() { module.RequestTimeout = saved })
+
+	c := observedWithin(t, strangers(t, mute.Addr()), 2*time.Second)
+
+	if c.Nodes["node-2"].OwnCertificate != mute.Certificate() || len(mute.Requests()) != 0 {
+		t.Fatalf("node-2 presented\n%s\nand was asked %q, want its certificate and no request", c.Nodes["node-2"].OwnCertificate, mute.Requests())
+	}
+
+	shortenDial(t, 200*time.Millisecond)
+
+	c = observedWithin(t, strangers(t, fake.Stalled(t)), time.Second)
+
+	if c.Nodes["node-2"].OwnCertificate != "" {
+		t.Fatalf("a node that never finishes the handshake presented\n%s", c.Nodes["node-2"].OwnCertificate)
+	}
+}
+
+// connectProxy is the URL of a proxy that start starts, which answers a CONNECT with the status answer, or with "" never. closed gets a value as a client's connection ends.
+func connectProxy(t *testing.T, start func(http.Handler) *httptest.Server, answer string) (address string, closed <-chan struct{}) {
+	t.Helper()
+
+	ended := make(chan struct{}, 8)
+
+	proxy := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = client.Close() }()
+
+		if answer != "" {
+			_, _ = io.WriteString(client, "HTTP/1.1 "+answer+"\r\nContent-Length: 0\r\n\r\n")
+		}
+
+		if strings.HasPrefix(answer, "200") {
+			tunnel(client, r.Host)
+		} else {
+			_, _ = io.Copy(io.Discard, client)
+		}
+
+		ended <- struct{}{}
+	}))
+	t.Cleanup(proxy.Close)
+
+	return proxy.URL, ended
+}
+
+// tunnel passes client's bytes to address and back until client ends.
+func tunnel(client net.Conn, address string) {
+	server, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", address)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = server.Close() }()
+
+	go func() { _, _ = io.Copy(client, server) }()
+
+	_, _ = io.Copy(server, client)
+}
+
+func TestObserveTakesTheCertificateOfTheNodeBehindAProxy(t *testing.T) {
+	node := fake.NewNode(t)
+	cases := []struct {
+		name   string
+		start  func(http.Handler) *httptest.Server
+		answer string
+		want   string
+	}{
+		{"a tunnel through a proxy over TLS", httptest.NewTLSServer, "200 OK", node.Certificate()},
+		{"a tunnel through a plain proxy", httptest.NewServer, "200 OK", node.Certificate()},
+		{"a CONNECT that is never answered", httptest.NewTLSServer, "", ""},
+		{"a CONNECT that is refused", httptest.NewServer, "502 Bad Gateway", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy, closed := connectProxy(t, tc.start, tc.answer)
+			module.SetNodeProxy(t, proxy)
+			shortenDial(t, 500*time.Millisecond)
+
+			target := strangers(t, node.Addr())
+			target.Wrap = func(next http.RoundTripper) http.RoundTripper { return roundTripFunc(next.RoundTrip) }
+
+			c := observedWithin(t, target, 3*time.Second)
+
+			if c.Nodes["node-2"].OwnCertificate != tc.want {
+				t.Fatalf("node-2 is held to\n%s\nwant\n%s", c.Nodes["node-2"].OwnCertificate, tc.want)
+			}
+
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("the connection through the proxy stayed open after the observation")
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -326,13 +327,61 @@ func TestWaitWhoseRemedyChangesNothing(t *testing.T) {
 	}
 }
 
+func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
+	var fixedAt time.Time
+
+	// wait runs check with a stall of 50ms and a remedy that fixes something and has settle to work.
+	wait := func(check model.Check, deadline, settle time.Duration) (runs int, out fmt.Stringer, err error) {
+		r, out := start(t, runtime.Options{})
+		runtime.SetInterval(t, 10*time.Millisecond)
+
+		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action) (bool, error) {
+			runs++
+			fixedAt = time.Now()
+
+			return true, nil
+		}}
+
+		err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: check, Deadline: deadline, Remedy: fix, Stall: 50 * time.Millisecond})
+
+		return runs, out, err
+	}
+
+	later := func(*model.Cluster) error {
+		if fixedAt.IsZero() || time.Since(fixedAt) < 200*time.Millisecond {
+			return errors.New("starting")
+		}
+
+		return nil
+	}
+
+	runs, _, err := wait(later, time.Minute, time.Second)
+	if err != nil || runs != 1 {
+		t.Fatalf("Wait() = %v with the remedy run %d times, want nil and once", err, runs)
+	}
+
+	runs, out, err := wait(never, time.Minute, 100*time.Millisecond)
+	if !errors.Is(err, runtime.ErrStalled) || runs != 1 || !strings.Contains(out.String(), "remedy unstick changed nothing within 100ms") {
+		t.Fatalf("Wait() = %v with the remedy run %d times and the output\n%s\nwant ErrStalled after one run, naming 100ms", err, runs, out)
+	}
+
+	// The deadline ends the wait before the remedy's time is up.
+	runs, _, err = wait(never, time.Second, time.Minute)
+	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs != 1 {
+		t.Fatalf("Wait() past its deadline = %v with the remedy run %d times, want ErrTimeout after one run", err, runs)
+	}
+}
+
 func TestWaitWhoseRemedyFindsNothing(t *testing.T) {
 	r, out := start(t, runtime.Options{})
 	runtime.SetInterval(t, 10*time.Millisecond)
 
 	runs := 0
 
-	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: remedy(&runs, false, nil)})
+	nothing := remedy(&runs, false, nil)
+	nothing.Settle = time.Minute // only for a remedy that fixed something
+
+	err := r.Wait(t.Context(), plan.Wait{Name: "w", Check: never, Deadline: 400 * time.Millisecond, Stall: 50 * time.Millisecond, Remedy: nothing})
 	if !errors.Is(err, runtime.ErrTimeout) || errors.Is(err, runtime.ErrStalled) || runs < 2 {
 		t.Fatalf("Wait() = %v with the remedy run %d times, want ErrTimeout and the remedy run again after each stall", err, runs)
 	}
@@ -441,5 +490,70 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	m, out = diagnose(true, true)
 	if m.consoleReads != 0 || len(m.commands) != 0 || m.agentQuestions != 0 || !strings.Contains(out, "doesn't answer") {
 		t.Fatalf("with the node answering the diagnosis is\n%s\nand read the console %d times and ran %v, want only the module's lines", out, m.consoleReads, m.commands)
+	}
+}
+
+func TestATimeoutSaysHowToGoOn(t *testing.T) {
+	var asked error
+
+	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Wait(plan.Wait{
+			Name:     "w",
+			Probe:    func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
+			Deadline: 50 * time.Millisecond,
+			OnTimeout: func(report error) string {
+				asked = report
+
+				return "node-3 is a member already"
+			},
+		})
+	})
+
+	want := fmt.Sprintf("wait w: the wait's deadline passed, the last report: node-2 is off. node-3 is a member already. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", r.ID, r.ID, r.ID)
+	if !errors.Is(err, runtime.ErrTimeout) || err.Error() != want {
+		t.Fatalf("Operate() = %v, want ErrTimeout as\n%s", err, want)
+	}
+
+	if asked == nil || asked.Error() != "node-2 is off" {
+		t.Fatalf("OnTimeout got the report %v, want node-2 is off", asked)
+	}
+}
+
+func TestResumeAfterTheLastWaitTimedOut(t *testing.T) {
+	var ran, asked atomic.Int32
+
+	state, w := t.TempDir(), newWorld()
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "join", Do: func(ctx context.Context, a *plan.Action) error {
+			ran.Add(1)
+
+			return w.set("joined")(ctx, a)
+		}, Done: is("joined")})
+		p.Wait(plan.Wait{Name: "peers", Probe: w.probed("reached", &asked), Deadline: 50 * time.Millisecond})
+	}
+
+	_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build)})
+	if !errors.Is(err, runtime.ErrTimeout) || ran.Load() != 1 {
+		t.Fatalf("Operate() = %v with the step run %d times, want ErrTimeout and 1", err, ran.Load())
+	}
+
+	id := r.ID
+
+	w.put("reached")
+
+	out, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || ran.Load() != 1 {
+		t.Fatalf("the resume's Operate() = %v with the step run %d times in all, want nil and 1", err, ran.Load())
+	}
+
+	want := []string{"plan test.op on lab: 0 nodes", "step join: done already", "wait peers: to do", "step join: done already", "wait peers: done", "operation " + id + ": done"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the resume's output is %q, want %q", lines(out), want)
+	}
+
+	rec, err := r.Records().Get(id)
+	if err != nil || rec.Status != runtime.Done {
+		t.Fatalf("Get() = %+v, %v, want it done", rec, err)
 	}
 }

@@ -417,6 +417,7 @@ func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
 		var err error
 
 		switch {
+		case e.Wait != nil && e.Wait.Probe != nil: // asks the nodes, which a recorded model has none of
 		case e.Wait != nil:
 			err = e.Wait.Check(c)
 		case e.Step.Done != nil:

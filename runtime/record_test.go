@@ -83,7 +83,12 @@ func editRecord(t *testing.T, dir string, edit func(rec *runtime.Record)) {
 func outcomes(log []runtime.Outcome) []string {
 	var texts []string
 	for _, o := range log {
-		texts = append(texts, fmt.Sprintf("%s %s: %s", o.Kind, o.Name, o.Outcome))
+		text := fmt.Sprintf("%s %s: %s", o.Kind, o.Name, o.Outcome)
+		if o.Unsent {
+			text += ", unsent"
+		}
+
+		texts = append(texts, text)
 	}
 
 	return texts

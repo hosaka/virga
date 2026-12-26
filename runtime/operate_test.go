@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -346,6 +347,35 @@ func TestAProbeThatNeverHolds(t *testing.T) {
 	}
 }
 
+func TestAProbedStepLogsItsReport(t *testing.T) {
+	reports := []error{errors.New("before"), errors.New("one"), errors.New("one"), errors.New("two\nlines"), nil} // the first is asked before Do
+
+	out, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error { return nil }, Done: holds, Probe: func(context.Context, *plan.Action) error {
+			report := reports[0]
+			reports = reports[1:]
+
+			return report
+		}})
+	})
+	if err != nil || !slices.Equal(lines(out), []string{"step a: done", done(r)}) {
+		t.Fatalf("Operate() = %v, printing %q, want nil and a done alone", err, lines(out))
+	}
+
+	var waiting []string
+
+	for line := range strings.Lines(runLog(t, r)) {
+		_, text, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.Contains(text, "waiting") {
+			waiting = append(waiting, text)
+		}
+	}
+
+	if !slices.Equal(waiting, []string{"step a: waiting, one", "step a: waiting, two, lines"}) {
+		t.Fatalf("the run's log has %q, want each report once", waiting)
+	}
+}
+
 func TestAnInterruptEndsAProbedStep(t *testing.T) {
 	w := newWorld()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -655,6 +685,68 @@ func TestResumeADarkCluster(t *testing.T) {
 	docs, err := target.Keeper.Load(t.Context(), fingerprint)
 	if err != nil || string(docs["m"]) != `{"N":1}` {
 		t.Fatalf("Load(%s) = %s, %v, want m's document under the cluster's fingerprint", fingerprint, docs, err)
+	}
+}
+
+// listless makes each of nodes answer the list of its members with a 503, as one without a quorum does.
+func listless(nodes []*fake.Node) {
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no quorum" })
+	}
+}
+
+func TestResumeAClusterThatGivesNoList(t *testing.T) {
+	state := t.TempDir()
+	remote, fingerprint, nodes := home(t)
+	w := newWorld()
+
+	var judged *model.Cluster
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("any cluster", func(c *model.Cluster) error {
+			judged = c
+
+			return nil
+		})
+		p.Step(plan.Step{Name: "a", Do: func(context.Context, *plan.Action) error {
+			listless(nodes)
+
+			return nil
+		}})
+		// Its Done holds on every model, as one that goes through no members does.
+		p.Step(plan.Step{Name: "b", Do: w.set("b"), Done: holds})
+	}
+
+	_, r, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members: ") || w.has("b") {
+		t.Fatalf("Operate() with the list lost before b = %v with b's Do run %t, want b failed for the list and not run", err, w.has("b"))
+	}
+
+	out, _, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true, Resume: r.ID})
+	if err != nil || judged.MembersUnread == "" || len(judged.Nodes) != len(nodes) {
+		t.Fatalf("the resume's Operate() = %v, its gates on the nodes %v with the members unread for %q, want nil on the record's nodes and why the list wasn't read", err, judged.Nodes, judged.MembersUnread)
+	}
+
+	header := fmt.Sprintf("plan test.op on home: cluster %s, 3 nodes, the cluster gives no list of its members: %s: no quorum", fingerprint, nodes[0].URL())
+	if !slices.Contains(lines(out), header) {
+		t.Errorf("the resume printed %q, want the header %q", lines(out), header)
+	}
+}
+
+func TestAWaitNeedsTheListOfARealCluster(t *testing.T) {
+	remote, _, nodes := home(t)
+	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Target: remote()})
+
+	_, err := r.Observe(t.Context())
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	listless(nodes)
+
+	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 100 * time.Millisecond})
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members") {
+		t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list", err)
 	}
 }
 
@@ -1119,34 +1211,177 @@ func TestAResumeKnowsWhatBegan(t *testing.T) {
 
 	var began map[string]bool
 
+	fails := func(err error) func(context.Context, *plan.Action) error {
+		return func(context.Context, *plan.Action) error { return err }
+	}
+
 	build := func(p *plan.Plan, _ *model.Cluster) {
 		began = map[string]bool{}
-		for _, name := range []string{"a", "b", "c"} {
+		for _, name := range []string{"a", "b", "c", "d"} {
 			began[name] = p.Began(name)
 		}
 
 		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
-		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error {
-			return plan.Final(errors.New("boom"))
-		}, Done: is("b")})
-		p.Step(plan.Step{Name: "c", Do: w.set("c"), Done: is("c")})
+		p.Step(plan.Step{Name: "b", Do: fails(plan.Final(errors.New("boom"))), Done: is("b")})
+		p.Step(plan.Step{Name: "c", Do: fails(plan.Unsent(errors.New("boom"))), Done: is("c")})
+		p.Step(plan.Step{Name: "d", Do: w.set("d"), Done: is("d")})
 	}
 
 	id := unfinished(t, state, w, build)
-	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false}) {
-		t.Fatalf("while the first run planned Began was %v, want false for all three", began)
+	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false, "d": false}) {
+		t.Fatalf("while the first run planned Began was %v, want false for all four", began)
+	}
+
+	resume := func() {
+		_, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+		if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false, "d": false}) {
+			t.Fatalf("a resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
+		}
+	}
+
+	// The first resume fails on c, and the second plans after it.
+	w.put("b")
+	resume()
+	resume()
+
+	log, err := runtime.OpenRecords(state).Log(id)
+
+	want := []string{
+		"step a: skipped", "step b: started", "step b: failed",
+		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+	}
+
+	if err != nil || !slices.Equal(outcomes(log), want) {
+		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
+	}
+}
+
+func TestAStepAnEarlierRunAskedStaysBegun(t *testing.T) {
+	cases := []struct {
+		runs  []string // how each run's request ended
+		began bool
+	}{
+		{[]string{"asked", "unsent"}, true},
+		{[]string{"unsent", "asked"}, true},
+		{[]string{"unsent", "asked", "unsent"}, true},
+		{[]string{"unsent", "unsent"}, false},
+		{[]string{"killed", "unsent"}, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.runs, ", then "), func(t *testing.T) {
+			state := t.TempDir()
+			w := newWorld()
+			id := ""
+
+			var (
+				ends  string
+				began bool
+			)
+
+			build := func(p *plan.Plan, _ *model.Cluster) {
+				began = p.Began("b")
+
+				p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error {
+					if ends == "asked" {
+						return nil
+					}
+
+					return plan.Unsent(errors.New("boom"))
+				}, Done: is("b"), Deadline: 20 * time.Millisecond})
+			}
+
+			for _, ends = range append(tc.runs, "unsent") {
+				_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+				if err == nil {
+					t.Fatalf("Operate() of a run that ends %s = nil, want it to fail", ends)
+				}
+
+				id = cmp.Or(id, r.ID)
+
+				if ends == "killed" {
+					cutLastOutcome(t, state, id)
+				}
+			}
+
+			if began != tc.began {
+				t.Fatalf("in the run after them Began(b) = %t, want %t", began, tc.began)
+			}
+		})
+	}
+}
+
+func TestAResumeKnowsWhatAStepWasAnswered(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	id := ""
+
+	var fails error
+
+	answered := map[string]string{}
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		answered["a"], answered["b"] = p.Answered("a"), p.Answered("b")
+
+		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "b", Do: func(context.Context, *plan.Action) error { return fails }, Done: is("b")})
+	}
+
+	runs := []struct {
+		fails  error
+		before string // the answer of b the run plans with
+	}{
+		{plan.Unsent(errors.New("no route")), ""},
+		{plan.Refused(errors.New("POST: 502 Bad Gateway"), "502 Bad Gateway"), ""},
+		{plan.Unsent(errors.New("no route")), "502 Bad Gateway"},
+		{plan.Refused(errors.New("POST: 500 boom"), "500 boom"), "502 Bad Gateway"},
+		{plan.Final(errors.New("boom")), "500 boom"},
+		{plan.Final(errors.New("boom")), "500 boom"},
+	}
+
+	for i, run := range runs {
+		fails = run.fails
+
+		_, r, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+		if err == nil || answered["a"] != "" || answered["b"] != run.before {
+			t.Fatalf("run %d: Operate() = %v and while it planned a was answered %q and b %q, want an error, nothing and %q", i+1, err, answered["a"], answered["b"], run.before)
+		}
+
+		id = cmp.Or(id, r.ID)
 	}
 
 	log, err := runtime.OpenRecords(state).Log(id)
 
-	want := []string{"step a: skipped", "step b: started", "step b: failed"}
-	if err != nil || !slices.Equal(outcomes(log), want) {
-		t.Fatalf("Log() = %q, %v, want %q", outcomes(log), err, want)
+	var answers []string
+
+	for _, out := range log {
+		if out.Name == "b" && out.Outcome == "failed" {
+			answers = append(answers, out.Answer)
+		}
 	}
 
-	_, _, err = operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
-	if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false}) {
-		t.Fatalf("the resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
+	if err != nil || !slices.Equal(answers, []string{"", "502 Bad Gateway", "", "500 boom", "", ""}) {
+		t.Fatalf("Log() = %+v, %v with the answers %q of b's failures, want each refusal's alone", log, err, answers)
+	}
+}
+
+// cutLastOutcome removes the last line of operation id's log under state, as a process killed before it wrote the line leaves the log.
+func cutLastOutcome(t *testing.T, state, id string) {
+	t.Helper()
+
+	path := filepath.Join(state, "operations", id, "log.jsonl")
+
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the operation's log: %v", err)
+	}
+
+	log = bytes.TrimSuffix(log, []byte("\n"))
+
+	err = os.WriteFile(path, log[:bytes.LastIndexByte(log, '\n')+1], 0o600)
+	if err != nil {
+		t.Fatalf("cutting the operation's log: %v", err)
 	}
 }
 

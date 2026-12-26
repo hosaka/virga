@@ -371,6 +371,15 @@ func TestAfterChange(t *testing.T) {
 	if err.Error() != "boom" {
 		t.Fatalf("AfterChange(boom) = %q, want boom", err)
 	}
+
+	for _, waited := range []error{runtime.ErrTimeout, runtime.ErrStalled} {
+		refused := fmt.Errorf("wait w: %w, %w, %w", waited, runtime.ErrRefused, env.ErrLocked)
+
+		err = runtime.AfterChange(refused)
+		if !errors.Is(err, waited) || errors.Is(err, runtime.ErrRefused) || errors.Is(err, env.ErrLocked) {
+			t.Fatalf("AfterChange(%q) = %q, want it to match %q alone", refused, err, waited)
+		}
+	}
 }
 
 func TestCheckNoneLost(t *testing.T) {

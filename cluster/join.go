@@ -70,13 +70,15 @@ var Join = op.New(op.Spec[JoinArgs]{
 	Description: `Join an installed node to the cluster under its name in the topology, a new node or one
 rebuilt after a loss once its old member is removed. A server certificate an earlier join
 left under its name is deleted, the node gets its storage, then it joins with its own
-source for each pool. A drive is wiped only when --wipe names it.`,
+source for each pool. The join ends once every member passes a request to the others, but
+waits for no member that was down already as it was planned. A drive is wiped only when
+--wipe names it.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
 })
 
-// planJoin joins a.Node to the cluster, reached at its members that are online.
+// planJoin joins a.Node to the cluster, reached at its members that are online, then waits until every member that isn't off reaches the others.
 func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	s, ok := topologyGate(p, c, "join", []string{a.Node}, a.Wipe, a.Node)
 	if !ok {
@@ -89,6 +91,13 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
 	joinEntries(p, c, s, a, onlineMembers(c))
+
+	off := offBeside(c, a.Node)
+	for _, member := range off {
+		p.Note(leftOut(member, c.Members[member].Status))
+	}
+
+	p.Wait(joinedWait(a.Node, off))
 
 	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
 	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
@@ -117,6 +126,61 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	for _, h := range plan.Hooks[Joiner](p) {
 		h.AfterJoin(p, c, a)
 	}
+}
+
+// offBeside are the members of c beside node that are off, by name: Offline, or under maintenance with nothing answering at their address.
+func offBeside(c *model.Cluster, node string) []string {
+	var off []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		status := c.Members[name].Status
+		dead := slices.Contains(maintenance, status) && !From(c).Nodes[name].Answers
+
+		if name != node && (status == Offline || dead) {
+			off = append(off, name)
+		}
+	}
+
+	return off
+}
+
+// leftOut says that a join's last wait leaves out member, which is off with status.
+func leftOut(member string, status model.MemberStatus) string {
+	why := string(status)
+	if status != Offline {
+		why += " and doesn't answer"
+	}
+
+	return fmt.Sprintf("%s is %s, so the join doesn't wait until it and the others reach each other", member, why)
+}
+
+// joinedWait is the wait that ends node's join: every member but those of off reaches the others. Its timeout says how to go on with the join's work done.
+func joinedWait(node string, off []string) plan.Wait {
+	w := plan.PeersWait(off...)
+	w.OnTimeout = func(report error) string { return joinedAlready(node, module.Unreached(report)) }
+
+	return w
+}
+
+// joinedAlready says that node is a member already, that the members unreached don't reach the others, and the two ways to go on.
+func joinedAlready(node string, unreached []string) string {
+	const ways = "the operation, or abandon it, which loses nothing since the join's work is done"
+
+	switch len(unreached) {
+	case 0:
+		return fmt.Sprintf("%s is a member already. Once every member reaches the others, resume %s", node, ways)
+	case 1:
+		return fmt.Sprintf("%s is a member already, and %s doesn't reach the others. Bring %s back and resume %s", node, unreached[0], unreached[0], ways)
+	default:
+		return fmt.Sprintf("%s is a member already, and %s don't reach every other member. Bring them back and resume %s", node, enumerated(unreached), ways)
+	}
+}
+
+// enumerated are two names or more as text: "node-1, node-2 and node-3".
+func enumerated(names []string) string {
+	last := len(names) - 1
+
+	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 // presents says which certificate of its own node is held to, n what the model has of it.
@@ -178,12 +242,13 @@ func noLeftover(node string) model.Check {
 	return func(c *model.Cluster) error {
 		_, member := c.Members[node]
 		s := From(c)
+		err := formed(c)
 
 		switch {
 		case member:
 			return nil
-		case c.Server == nil:
-			return module.ErrNoCluster
+		case err != nil:
+			return err
 		case s.Unread != "":
 			return fmt.Errorf("the cluster's trust store wasn't read: %s", s.Unread)
 		}
@@ -276,13 +341,11 @@ func source(pool string) string {
 	return pool + "/" + incusos.IncusVolume
 }
 
-// formed holds when the cluster is formed.
+// formed holds when the cluster is formed and its members were read.
 var formed model.Check = func(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
-	}
+	_, err := c.MemberNames()
 
-	return nil
+	return err
 }
 
 // joinable holds when node is ready and its Incus answers, clustered exactly when it is a member of c's cluster.
@@ -295,8 +358,11 @@ func joinable(node string) model.Check {
 
 		_, member := c.Members[node]
 		clustered := From(c).Nodes[node].Clustered
+		err = formed(c)
 
 		switch {
+		case errors.Is(err, model.ErrMembersUnread):
+			return err
 		case member && !clustered:
 			return fmt.Errorf("member %s is still in the cluster and node %s isn't part of it. Remove the old member first, virga cluster remove %s", node, node, node)
 		case clustered && !member:
@@ -314,7 +380,12 @@ func answering(c *model.Cluster, node string) error {
 		return err
 	}
 
-	err = answersAtAddress(c, node)
+	return incusAnswers(c, node)
+}
+
+// incusAnswers holds when node's own Incus answers at its address.
+func incusAnswers(c *model.Cluster, node string) error {
+	err := answersAtAddress(c, node)
 	if err != nil {
 		return err
 	}
@@ -327,7 +398,7 @@ func answering(c *model.Cluster, node string) error {
 	return nil
 }
 
-// releaseOf holds when node runs the release of every member whose IncusOS was read.
+// releaseOf holds when the members were read and node runs the release of each whose IncusOS was read.
 func releaseOf(node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := incusos.From(c)
@@ -337,7 +408,12 @@ func releaseOf(node string) model.Check {
 			return fmt.Errorf("%s's release wasn't read", node)
 		}
 
-		for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		members, err := c.MemberNames()
+		if err != nil {
+			return err
+		}
+
+		for _, name := range members {
 			m, ok := s.Nodes[name]
 			if ok && m.Unread == "" && m.Release != n.Release {
 				return fmt.Errorf("%s runs %s and member %s runs %s", node, n.Release, name, m.Release)

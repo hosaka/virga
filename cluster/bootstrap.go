@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,7 +46,8 @@ var Bootstrap = op.New(op.Spec[BootstrapArgs]{
 	Description: `Form the cluster the topology describes from its installed nodes. The founder gets its
 storage and forms the cluster under its name in the topology, and the cluster's pools are
 created on it. Then every other node joins in topology order, each with its storage, as
-virga cluster join joins it. A drive is wiped only when --wipe names it.
+virga cluster join joins it, and the bootstrap waits until every member passes a request to
+the others. A drive is wiped only when --wipe names it.
 
 On real hardware --cluster gives the new cluster's name, one the Incus client has no remote
 of yet, and the last step adds that remote.`,
@@ -66,7 +66,7 @@ of yet, and the last step adds that remote.`,
 	},
 })
 
-// planBootstrap forms the cluster on the founder with its pools, joins every other node to it, then adds a real cluster's remote.
+// planBootstrap forms the cluster on the founder with its pools, joins every other node to it, waits until they all reach each other, then adds a real cluster's remote.
 func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	var named []string
 	if a.Founder != "" {
@@ -111,6 +111,10 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		if node != founder {
 			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address})
 		}
+	}
+
+	if len(s.nodes) > 1 {
+		p.Wait(plan.PeersWait())
 	}
 
 	if !incusos.From(c).Virtual {
@@ -343,14 +347,16 @@ func remoteAddresses(c *model.Cluster, nodes []string) []string {
 // founds holds when no cluster is formed yet or founder is a member of it, so the form step can't form a second one.
 func founds(founder string) model.Check {
 	return func(c *model.Cluster) error {
-		_, member := c.Members[founder]
-		if c.Server == nil || member {
+		members, err := c.MemberNames()
+
+		switch {
+		case errors.Is(err, model.ErrNoCluster), slices.Contains(members, founder):
 			return nil
+		case err != nil:
+			return err
 		}
 
-		members := strings.Join(slices.Sorted(maps.Keys(c.Members)), ", ")
-
-		return fmt.Errorf("a cluster of %s is formed already and %s isn't a member, so %s would form a second one. Name one of its members with --founder", members, founder, founder)
+		return fmt.Errorf("a cluster of %s is formed already and %s isn't a member, so %s would form a second one. Name one of its members with --founder", strings.Join(members, ", "), founder, founder)
 	}
 }
 
@@ -379,12 +385,13 @@ func oneRelease(nodes []string) model.Check {
 
 // poolsCreated holds when every pool is Created on every member.
 func poolsCreated(c *model.Cluster) error {
-	if c.Server == nil {
-		return module.ErrNoCluster
+	members, err := c.MemberNames()
+	if err != nil {
+		return err
 	}
 
 	var errs []error
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, member := range members {
 		errs = append(errs, PoolsCreatedOn(member)(c))
 	}
 

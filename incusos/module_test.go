@@ -101,34 +101,45 @@ func provider(name, url string) osapi.SystemProvider {
 	}}
 }
 
-// installedNode answers every endpoint as a node phase 1 installed, its provider an images server of its own and its fallback listener trusting target's certificate.
+// installedAPI is what GET answers at each path of the IncusOS API of a node phase 1 installed, its provider an images server of its own and its fallback listener trusting target's certificate.
+func installedAPI(t *testing.T, target *module.Target) map[string]any {
+	t.Helper()
+
+	return map[string]any{
+		"/os/1.0":                    installedRoot,
+		"/os/1.0/system/update":      osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}},
+		"/os/1.0/system/provider":    provider("images", serveIndex(t, releaseOn(release, "stable")).serverURL()),
+		"/os/1.0/applications":       []string{"/1.0/applications/incus"},
+		"/os/1.0/applications/incus": osapi.Application{State: osapi.ApplicationState{Version: release}},
+		"/os/1.0/system/storage": osapi.SystemStorage{
+			Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0", Devices: []string{localPart}}}},
+			State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}}},
+		},
+		"/os/1.0/system/security": osapi.SystemSecurity{
+			Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"RECOVERY-CONFIG"}},
+			State: osapi.SystemSecurityState{
+				SecureBootEnabled: true,
+				TPMStatus:         osapi.TPMStatusSWTPM,
+				SystemStateStatus: "using swtpm, incus-agent is/was fully enabled",
+				PoolRecoveryKeys:  map[string]string{"local": "RECOVERY-POOL"},
+				DriveRecoveryKeys: map[string]string{"root": "RECOVERY-DRIVE"},
+			},
+		},
+		"/os/1.0/system/fallback-listener": osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
+			ListenAddress:             ":8445",
+			TrustedClientCertificates: []string{target.ClientCertificate},
+		}},
+	}
+}
+
+// installedNode answers every endpoint as a node phase 1 installed.
 func installedNode(t *testing.T, target *module.Target) *fake.Node {
 	t.Helper()
 
 	n := fake.NewNode(t)
-	n.Handle("/os/1.0", installedRoot)
-	n.Handle("/os/1.0/system/update", osapi.SystemUpdate{Config: osapi.SystemUpdateConfig{Channel: "virga-pinned", CheckFrequency: "never"}})
-	n.Handle("/os/1.0/system/provider", provider("images", serveIndex(t, releaseOn(release, "stable")).serverURL()))
-	n.Handle("/os/1.0/applications", []string{"/1.0/applications/incus"})
-	n.Handle("/os/1.0/applications/incus", osapi.Application{State: osapi.ApplicationState{Version: release}})
-	n.Handle("/os/1.0/system/storage", osapi.SystemStorage{
-		Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0", Devices: []string{localPart}}}},
-		State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true, MemberPool: "local"}, {ID: dataDrive}}},
-	})
-	n.Handle("/os/1.0/system/security", osapi.SystemSecurity{
-		Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"RECOVERY-CONFIG"}},
-		State: osapi.SystemSecurityState{
-			SecureBootEnabled: true,
-			TPMStatus:         osapi.TPMStatusSWTPM,
-			SystemStateStatus: "using swtpm, incus-agent is/was fully enabled",
-			PoolRecoveryKeys:  map[string]string{"local": "RECOVERY-POOL"},
-			DriveRecoveryKeys: map[string]string{"root": "RECOVERY-DRIVE"},
-		},
-	})
-	n.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{
-		ListenAddress:             ":8445",
-		TrustedClientCertificates: []string{target.ClientCertificate},
-	}})
+	for path, metadata := range installedAPI(t, target) {
+		n.Handle(path, metadata)
+	}
 
 	return n
 }
@@ -444,6 +455,76 @@ func readThroughMember(t *testing.T, status model.MemberStatus) {
 
 	if !reflect.DeepEqual(s.Nodes["node-1"], want) {
 		t.Fatalf("with node-2 %s node-1 is\n%+v\nwant it read whole by the member route\n%+v", status, s.Nodes["node-1"], want)
+	}
+}
+
+func TestAnEvacuatedMemberIsARoute(t *testing.T) {
+	c := model.New()
+	for name, status := range map[string]model.MemberStatus{
+		"node-1": model.Online,
+		"node-2": model.Evacuated,
+		"node-3": model.Offline,
+		"node-4": model.Online,
+		"node-5": model.Restoring,
+		"node-6": model.Blocked,
+		"node-7": model.Evacuating,
+	} {
+		c.Nodes[name] = model.Node{Address: name + ":8443"}
+		c.Members[name] = model.Member{Address: name + ":8443", Status: status}
+	}
+
+	got := incusos.EndpointOf(newTarget(t, true), c, "node-1")
+	requireNames(t, "members tried before the fallback listener", got.Via, []string{"node-4:8443", "node-6:8443"})
+	requireNames(t, "members tried after it", got.ViaMaintenance, []string{"node-2:8443", "node-5:8443", "node-7:8443"})
+
+	// A reboot of the one member this machine can dial, which is what answers for the others.
+	target := newTarget(t, false)
+	dialled, gone := installedNode(t, target), fake.NewNode(t)
+	dialled.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{})
+	gone.Stop()
+
+	// live is the cluster as observed with node-2, the member dialled, in status.
+	live := func(status model.MemberStatus) *model.Cluster {
+		c := recorded(t, "clustered.json")
+		for name, address := range map[string]string{"node-1": gone.Addr(), "node-2": dialled.Addr(), "node-3": gone.Addr()} {
+			c.Nodes[name] = model.Node{Address: address}
+		}
+
+		withStatus(c, "node-2", status)
+		observe(t, target, c)
+
+		return c
+	}
+
+	wait := waitOf(t, rebootPlan(live(model.Online), "node-2"), "every member but node-2 is still up")
+	requireHolds(t, "with node-2 Evacuated, the wait before its reboot", wait.Check(live(model.Evacuated)))
+}
+
+func TestAHangingEvacuatedMemberKeepsNoFallbackListenerFromANode(t *testing.T) {
+	shorten(t, 200*time.Millisecond, time.Second)
+
+	target := newTarget(t, false)
+	hanging, fallback, gone := fake.NewNode(t), installedNode(t, target), fake.NewNode(t)
+	hanging.HandleFunc("/os/1.0/system/update", func(r *http.Request) (int, any) {
+		<-r.Context().Done()
+
+		return http.StatusOK, nil
+	})
+	gone.Stop()
+
+	// node-1's Incus is down, its fallback listener answers and node-2 is Evacuated.
+	c := withNode(recorded(t, "clustered.json"), "node-1", func(n *incusos.Node) { n.Fallback.Address = fallback.Addr() })
+	for name, address := range map[string]string{"node-1": gone.Addr(), "node-2": hanging.Addr(), "node-3": gone.Addr()} {
+		c.Nodes[name] = model.Node{Address: address}
+	}
+
+	withStatus(c, "node-1", model.Offline)
+	withStatus(c, "node-2", model.Evacuated)
+	withStatus(c, "node-3", model.Offline)
+
+	n := observe(t, target, c).Nodes["node-1"]
+	if n.Unread != "" || n.Route != incusos.RouteFallback {
+		t.Fatalf("node-1 is unread %q by route %q, want it read by its fallback listener", n.Unread, n.Route)
 	}
 }
 

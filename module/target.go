@@ -2,13 +2,16 @@ package module
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	incus "github.com/lxc/incus/v7/client"
@@ -29,8 +32,11 @@ var (
 	RequestTimeout = 30 * time.Second
 )
 
-// ErrNoCluster means the model has no cluster to connect to.
-var ErrNoCluster = errors.New("no cluster is formed")
+// nodeProxy picks the proxy an HTTPClient's request goes through, which tests replace.
+var nodeProxy = proxy.FromEnvironment
+
+// ErrNoCluster is model.ErrNoCluster, for a model that has no cluster to connect to.
+var ErrNoCluster = model.ErrNoCluster
 
 // remoteID starts the identity of a real cluster known by its remote's name alone.
 const remoteID = "remote:"
@@ -56,27 +62,27 @@ type Target struct {
 	Insecure          bool               // skips verification: an environment, and a real cluster before its remote exists
 	ID                string             // an environment's "env:<name>:<id>", RemoteID for a real cluster before its remote exists, "" for a remote
 	Keeper            Keeper             // nil keeps nothing
-	Earlier           *model.Cluster     // the run's last whole observation that isn't Dark, or an operation's recorded model. nil before any.
+	Earlier           *model.Cluster     // the run's last whole observation that isn't FromEarlier, or an operation's recorded model. nil before any.
 
 	// Wrap is the run's request log. nil leaves transports alone.
 	Wrap func(http.RoundTripper) http.RoundTripper
 
-	dark *model.Cluster // the last core made from Earlier as no answer came back from any entry
+	fromEarlier *model.Cluster // the last core that took its nodes from Earlier
 }
 
-// Dark reports whether c is the core of a real cluster from none of whose entries an answer came back, its nodes taken from Earlier.
-func (t *Target) Dark(c *model.Cluster) bool {
-	return c != nil && c == t.dark
+// FromEarlier reports whether c is the core of a real cluster that took its nodes from Earlier, as no entry answered or none gave the list of the members.
+func (t *Target) FromEarlier(c *model.Cluster) bool {
+	return c != nil && c == t.fromEarlier
 }
 
-// Identity names the cluster in records and kept state. A Dark one keeps the name of the earlier model.
+// Identity names the cluster in records and kept state. One FromEarlier keeps the name of the earlier model.
 func (t *Target) Identity(c *model.Cluster) string {
 	switch {
 	case t.ID != "":
 		return t.ID
 	case c.Server != nil:
 		return c.Server.Fingerprint
-	case t.Dark(c) && t.Earlier != nil && t.Earlier.Server != nil:
+	case t.FromEarlier(c) && t.Earlier != nil && t.Earlier.Server != nil:
 		return t.Earlier.Server.Fingerprint
 	default:
 		return RemoteID(t.Name)
@@ -148,8 +154,9 @@ func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, e
 
 // Cluster connects to the cluster's API: the first of Entries that answers, or without any the first member online by name.
 func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceServer, error) {
-	if c.Server == nil {
-		return nil, ErrNoCluster
+	_, err := c.MemberNames()
+	if err != nil {
+		return nil, err
 	}
 
 	urls := t.Entries
@@ -230,7 +237,7 @@ func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer,
 	return protocol.WithContext(ctx), server, nil
 }
 
-// wrapped is a wrapped transport in the shape the Incus client takes it.
+// wrapped is a wrapped transport in the shape the Incus client takes it, which still closes what the transport holds.
 type wrapped struct {
 	http.RoundTripper
 	transport *http.Transport
@@ -241,6 +248,11 @@ func (w wrapped) Transport() *http.Transport {
 	return w.transport
 }
 
+// CloseIdleConnections closes the idle connections of the transport that was wrapped, and ends the dials no request waits for.
+func (w wrapped) CloseIdleConnections() {
+	w.transport.CloseIdleConnections()
+}
+
 // HTTPClient is a client for raw requests to the target's servers, pinned as Incus pins them.
 func (t *Target) HTTPClient() (*http.Client, error) {
 	config, err := incustls.GetTLSConfigMem(t.ClientCertificate, t.ClientKey, "", t.ServerCertificate, t.Insecure)
@@ -248,19 +260,71 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("the TLS configuration of %s: %w", t.Name, err)
 	}
 
-	var transport http.RoundTripper = &http.Transport{
+	base := &http.Transport{
 		TLSClientConfig:     config,
-		Proxy:               proxy.FromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: DialTimeout}).DialContext,
+		Proxy:               nodeProxy,
+		DialContext:         counting(&net.Dialer{Timeout: DialTimeout}),
 		TLSHandshakeTimeout: DialTimeout,
 		DisableKeepAlives:   true, // as in the Incus client, so a client per observation leaves no connection open
 	}
 
+	var transport http.RoundTripper = base
 	if t.Wrap != nil {
-		transport = t.Wrap(transport)
+		transport = wrapped{RoundTripper: t.Wrap(base), transport: base}
 	}
 
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+}
+
+// Written is how many bytes conn, a connection of an HTTPClient, has taken, what TLS writes on its own included. It is 0 for any other connection, which nothing counts.
+func Written(conn net.Conn) int64 {
+	for {
+		switch c := conn.(type) {
+		case *counted:
+			return c.taken.Load()
+		case *tls.Conn:
+			conn = c.NetConn()
+		default:
+			return 0
+		}
+	}
+}
+
+// counting dials by d and counts what each connection takes.
+func counting(d *net.Dialer) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := d.DialContext(ctx, network, address)
+
+		tcp, ok := conn.(*net.TCPConn)
+		if !ok {
+			return conn, err
+		}
+
+		return &counted{TCPConn: tcp}, nil
+	}
+}
+
+// counted is a TCP connection, with every interface one has, that counts the bytes it takes.
+type counted struct {
+	*net.TCPConn
+
+	taken atomic.Int64
+}
+
+// Write counts what the connection took of p.
+func (c *counted) Write(p []byte) (int, error) {
+	n, err := c.TCPConn.Write(p)
+	c.taken.Add(int64(n))
+
+	return n, err
+}
+
+// ReadFrom counts what the connection took of r, which net/http copies an upload without TLS from.
+func (c *counted) ReadFrom(r io.Reader) (int64, error) {
+	n, err := c.TCPConn.ReadFrom(r)
+	c.taken.Add(n)
+
+	return n, err
 }
 
 // Fingerprint is the hex SHA-256 of the client certificate's DER.

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -75,12 +76,13 @@ var packed = regexp.MustCompile(`H4sI[A-Za-z0-9+/]+=*`)
 type exampleTest struct {
 	shape
 
-	name     string // the example's, its topology's and its environment's
-	checkout string // the Virga that the copy's virga/ is built with
-	launcher string // the path of the built cmd/virga
-	repo     string // the copy
-	state    string // $XDG_STATE_HOME of every command
-	builds   string // where the launcher builds the copy's virga/, "" until copy
+	ctx      context.Context // done once the driver is interrupted
+	name     string          // the example's, its topology's and its environment's
+	checkout string          // the Virga that the copy's virga/ is built with
+	launcher string          // the path of the built cmd/virga
+	repo     string          // the copy
+	state    string          // $XDG_STATE_HOME of every command
+	builds   string          // where the launcher builds the copy's virga/, "" until copy
 
 	ignored, listed trace        // of the file git ignores and of the one it lists
 	printed         bytes.Buffer // by every virga command
@@ -112,13 +114,16 @@ func TestExample(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx, stop := interruptible(t.Context())
+	defer stop()
+
 	for _, name := range chosen(t, checkout) {
 		expected, ok := shapes[name]
 		if !ok {
 			t.Fatalf("shapes doesn't say what to expect of the example %s", name)
 		}
 
-		e := &exampleTest{shape: expected, name: name, checkout: checkout, state: state}
+		e := &exampleTest{shape: expected, ctx: ctx, name: name, checkout: checkout, state: state}
 
 		// A failed example leaves its machines running, so the next one isn't started beside them.
 		if !t.Run(name, e.run) {
@@ -198,11 +203,13 @@ func (e *exampleTest) run(t *testing.T) {
 
 // copy builds the launcher and copies the example out of the checkout, with its virga/ on that checkout.
 func (e *exampleTest) copy(t *testing.T) {
-	command(t, e.checkout, "go", "build", "-o", e.launcher, "./cmd/virga")
+	e.command(t, e.checkout, "go", "build", "-o", e.launcher, "./cmd/virga")
 
 	example := filepath.Join(e.checkout, "examples", e.name)
 
-	listed, err := seam.List(t.Context(), example)
+	listed, err := seam.List(e.ctx, example)
+	e.uninterrupted(t)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,14 +221,24 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	dir := filepath.Join(e.repo, "virga")
-	command(t, dir, "go", "mod", "edit", "-replace", adapter.Own+"="+e.checkout)
+	e.command(t, dir, "go", "mod", "edit", "-replace", adapter.Own+"="+e.checkout)
 
-	binary, err := adapter.Build(t.Context(), dir, adapter.CacheDir(), t.Output())
+	// In a cache that goes with the test an interrupted build leaves nothing. The launcher's is at the same path of the user's.
+	cache := t.TempDir()
+
+	binary, err := adapter.Build(e.ctx, dir, cache, t.Output())
+	e.uninterrupted(t)
+
 	if err != nil {
 		t.Fatalf("building the copy's virga/: %v", err)
 	}
 
-	e.builds = filepath.Dir(binary)
+	builds, err := filepath.Rel(cache, filepath.Dir(binary))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e.builds = filepath.Join(adapter.CacheDir(), builds)
 }
 
 // noCheckout has the launcher refuse the copy while git knows nothing of it.
@@ -254,12 +271,12 @@ func (e *exampleTest) noCheckout(t *testing.T) {
 
 // marker makes the copy a git checkout and puts two files in it, a real secrets file, which git ignores and no one can open, and one it lists, each with a marker.
 func (e *exampleTest) marker(t *testing.T) {
-	command(t, e.repo, "git", "init", "--quiet")
+	e.command(t, e.repo, "git", "init", "--quiet")
 
 	e.ignored = e.write(t, ignoredName, "app_token = %q\n")
 	e.listed = e.write(t, listedName, "%s\n")
 
-	command(t, e.repo, "git", "check-ignore", "--quiet", ignoredName)
+	e.command(t, e.repo, "git", "check-ignore", "--quiet", ignoredName)
 
 	// Every command that opens it fails.
 	err := os.Chmod(filepath.Join(e.repo, ignoredName), 0)
@@ -393,12 +410,14 @@ func (e *exampleTest) virga(t *testing.T, args ...string) (int, string, string) 
 
 	var stdout, stderr bytes.Buffer
 
-	cmd := exec.CommandContext(t.Context(), e.launcher, args...)
+	cmd := exec.CommandContext(e.ctx, e.launcher, args...)
 	cmd.Dir = e.repo
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, t.Output()), io.MultiWriter(&stderr, t.Output())
+	endable(cmd)
 
 	started := time.Now()
 	err := cmd.Run()
+	e.uninterrupted(t)
 
 	_, exited := errors.AsType[*exec.ExitError](err)
 	if err != nil && !exited {
@@ -418,7 +437,7 @@ func (e *exampleTest) project(t *testing.T) (map[string]string, bool) {
 
 	var projects []api.Project
 
-	err := json.Unmarshal(command(t, "", "incus", "project", "list", "virga:", "--format", "json"), &projects)
+	err := json.Unmarshal(e.command(t, "", "incus", "project", "list", "virga:", "--format", "json"), &projects)
 	if err != nil {
 		t.Fatalf("incus project list virga:: %v", err)
 	}
@@ -551,16 +570,28 @@ func unpacked(content []byte) []byte {
 	return out
 }
 
+// uninterrupted fails the step once the driver is interrupted.
+func (e *exampleTest) uninterrupted(t *testing.T) {
+	t.Helper()
+
+	if e.ctx.Err() != nil {
+		t.Fatal("interrupted")
+	}
+}
+
 // command runs a command in dir, "" for the test's own directory, and is what it prints on stdout.
-func command(t *testing.T, dir, name string, args ...string) []byte {
+func (e *exampleTest) command(t *testing.T, dir, name string, args ...string) []byte {
 	t.Helper()
 
 	var stderr bytes.Buffer
 
-	cmd := exec.CommandContext(t.Context(), name, args...)
+	cmd := exec.CommandContext(e.ctx, name, args...)
 	cmd.Dir, cmd.Stderr = dir, &stderr
+	endable(cmd)
 
 	out, err := cmd.Output()
+	e.uninterrupted(t)
+
 	if err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, &stderr)
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"hosaka.cc/virga/model"
-	"hosaka.cc/virga/module"
 )
 
 // The connection statuses of a satellite that a check tells apart.
@@ -138,9 +137,14 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
+	members, err := c.MemberNames()
+	if err != nil {
+		return err
+	}
+
 	var errs []error
 
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, member := range members {
 		err := stagedMatches(s, member)
 		// The controller refuses a satellite of another version until one of the two is changed.
 		staged := s.Members[member].Staged
@@ -159,11 +163,12 @@ var (
 	errNoneStaged = errors.New("has no satellite staged")
 )
 
-// onCluster is check on a model with a cluster, since without one the module's part is empty and would pass.
+// onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
 func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
 	return func(c *model.Cluster) error {
-		if c.Server == nil {
-			return module.ErrNoCluster
+		_, err := c.MemberNames()
+		if err != nil {
+			return err
 		}
 
 		return check(c, From(c))

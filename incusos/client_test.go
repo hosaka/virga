@@ -4,11 +4,15 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -263,7 +267,10 @@ func TestClientMarksWhatANodeAnswered(t *testing.T) {
 	}
 }
 
-func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
+// postTraced is the error of a POST traced with trace, to a new node whose GET the client had before. It fails the test when the node saw the POST.
+func postTraced(t *testing.T, trace *httptrace.ClientTrace) error {
+	t.Helper()
+
 	node := fake.NewNode(t)
 	answerRoot(node)
 
@@ -274,20 +281,130 @@ func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 
+	err = c.Do(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, "/1.0/system/update/:check", nil, nil)
+	if !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
+		t.Fatalf("the node saw %v, want the GET alone", node.Requests())
+	}
+
+	return err
+}
+
+// minRequest holds for HTTP/1.1 on a connection of its own. HTTP/2 compresses a request's header, and a connection that was used has written its bytes before.
+func TestNoConnectionIsUsedTwice(t *testing.T) {
+	var (
+		connections atomic.Int32
+		mu          sync.Mutex
+		protocols   []string
+	)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		protocols = append(protocols, r.Proto)
+		_, _ = io.WriteString(w, `{"type": "sync", "status_code": 200, "metadata": {}}`)
+	}))
+	srv.EnableHTTP2 = true // beside HTTP/1.1, whose connections it keeps
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: srv.Listener.Addr().String()})
+
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPost} {
+		err := c.Do(t.Context(), method, "/1.0/system/update/:check", nil, nil)
+		if err != nil {
+			t.Fatalf("Do(%s): %v", method, err)
+		}
+	}
+
+	if !slices.Equal(protocols, []string{"HTTP/1.1", "HTTP/1.1", "HTTP/1.1"}) || connections.Load() != 3 {
+		t.Fatalf("three requests went as %q over %d connections, want HTTP/1.1 and a connection each", protocols, connections.Load())
+	}
+}
+
+func TestClientLosesNoAnswerToAChangeItCouldNotWrite(t *testing.T) {
 	var shut error
 
 	// The connection takes no more writes once it is up, and net/http still traces the request as written.
-	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-		shut = i.Conn.(*tls.Conn).NetConn().(*net.TCPConn).CloseWrite()
+	err := postTraced(t, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		shut = i.Conn.(*tls.Conn).NetConn().(interface{ CloseWrite() error }).CloseWrite()
 	}})
-
-	err = c.Do(ctx, http.MethodPost, "/1.0/system/update/:check", nil, nil)
 	if err == nil || incusos.AnswerLost(err) || shut != nil {
 		t.Fatalf("with a connection that takes no write, closed with %v, Do(POST) = %v, want an error, no answer lost", shut, err)
 	}
+}
 
-	if !slices.Equal(node.Requests(), []string{"GET /os/1.0"}) {
-		t.Fatalf("the node saw %v, want the GET alone", node.Requests())
+func TestClientLosesNoAnswerToAChangeWhoseConnectionBroke(t *testing.T) {
+	var conn net.Conn
+
+	// The trace comes before the flush, and the close still writes a record of TLS.
+	err := postTraced(t, &httptrace.ClientTrace{
+		GotConn:      func(i httptrace.GotConnInfo) { conn = i.Conn },
+		WroteRequest: func(httptrace.WroteRequestInfo) { _ = conn.Close() },
+	})
+	if err == nil || incusos.AnswerLost(err) {
+		t.Fatalf("with a connection that broke before the request left Do(POST) = %v, want an error, no answer lost", err)
+	}
+}
+
+func TestClientKeepsTheErrorAnswerToAChange(t *testing.T) {
+	const change = "/os/1.0/system/:poweroff"
+
+	cases := []struct {
+		name   string
+		answer func(node *fake.Node)
+		want   string
+	}{
+		{"an error of the node", func(node *fake.Node) { answer(node, change, http.StatusInternalServerError, "boom") }, "500 Internal Server Error boom"},
+		{"one that isn't the node's", func(node *fake.Node) { answer(node, change, http.StatusBadGateway, "") }, "502 Bad Gateway"},
+		{"a broken connection", func(node *fake.Node) {
+			node.HandleFunc(change, func(*http.Request) (int, any) { panic(http.ErrAbortHandler) })
+		}, ""},
+		{"an error to the GET before the change", func(node *fake.Node) { answer(node, "/os/1.0", http.StatusInternalServerError, "boom") }, ""},
+		{"no route by the GET before the change", func(node *fake.Node) { answer(node, "/os/1.0", http.StatusServiceUnavailable, "") }, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := fake.NewNode(t)
+			answerRoot(node)
+			tc.answer(node)
+
+			err := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()}).Do(t.Context(), http.MethodPost, "/1.0/system/:poweroff", nil, nil)
+			if err == nil || incusos.ErrorAnswer(err) != tc.want {
+				t.Fatalf("Do(POST) = %v with the answer %q, want an error with %q", err, incusos.ErrorAnswer(err), tc.want)
+			}
+		})
+	}
+}
+
+func TestRoutesAreTriedInOrder(t *testing.T) {
+	var addresses []string
+
+	for range 4 {
+		n := fake.NewNode(t)
+		n.Stop()
+		addresses = append(addresses, n.Addr())
+	}
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: addresses[0], Via: addresses[1:2], Fallback: addresses[2], ViaMaintenance: addresses[3:]})
+
+	_, err := getRoot(t, c)
+	requireFails(t, err, "no route to node-2 answers")
+
+	rest := err.Error()
+	for i, route := range []string{"direct", "member", "fallback", "member"} {
+		_, after, found := strings.Cut(rest, route+" "+addresses[i]+":")
+		if !found {
+			t.Fatalf("the error is %v, want the %s route through %s named after those before it", err, route, addresses[i])
+		}
+
+		rest = after
 	}
 }
 

@@ -27,7 +27,7 @@ import (
 // Route is a way to a node's IncusOS API.
 type Route string
 
-// The routes, in the order a client tries them.
+// The routes, in the order a client tries them, but for the members under maintenance, which it tries by RouteMember after RouteFallback.
 const (
 	RouteDirect   Route = "direct"   // the node's own address, /os
 	RouteMember   Route = "member"   // another member, /os with ?target=
@@ -36,10 +36,11 @@ const (
 
 // Endpoint is where a node's IncusOS API can be reached.
 type Endpoint struct {
-	Name     string   // the node's member name, for ?target=
-	Address  string   // host:port of its Incus API, "" when the node is reached by its other routes alone
-	Via      []string // other members' host:port, tried in order. Empty when the node isn't a member.
-	Fallback string   // host:port of its fallback listener, "" when unknown
+	Name           string   // the node's member name, for ?target=
+	Address        string   // host:port of its Incus API, "" when the node is reached by its other routes alone
+	Via            []string // other members' host:port, tried in order. Empty when the node isn't a member.
+	Fallback       string   // host:port of its fallback listener, "" when unknown
+	ViaMaintenance []string // like Via, of the members under maintenance, which can be off or hang, so tried after Fallback
 }
 
 // Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time. Each request gets module.RequestTimeout, unless the client is from Within.
@@ -78,6 +79,29 @@ func AnswerLost(err error) bool {
 	return ok
 }
 
+// refused is the error of a change that was answered with an error.
+type refused struct {
+	err    error
+	answer string
+}
+
+// Error is the text of the change's error.
+func (r refused) Error() string {
+	return r.err.Error()
+}
+
+// Unwrap gives the change's error.
+func (r refused) Unwrap() error {
+	return r.err
+}
+
+// ErrorAnswer is the error answer to the change err is of, its status and what it says, whether the node gave it or a host on the way. "" when the change got none, as one that never left.
+func ErrorAnswer(err error) string {
+	r, _ := errors.AsType[refused](err)
+
+	return r.answer
+}
+
 // unwritten reports whether err is of a write to the connection that failed. net/http traces a request as written before it flushes it.
 func unwritten(err error) bool {
 	op, ok := errors.AsType[*net.OpError](err)
@@ -93,6 +117,18 @@ func noAnswer(method string, err error) error {
 
 	return lost{err}
 }
+
+// refusal is err of a request by method that was answered with the error answer, which it keeps when it was a change.
+func refusal(method string, err error, answer string) error {
+	if method == http.MethodGet {
+		return err
+	}
+
+	return refused{err: err, answer: answer}
+}
+
+// minRequest is fewer bytes than any request takes, and more than what TLS writes on its own takes together: an alert, a close and the reply to a key update.
+const minRequest = 100
 
 // NewClient is a client for the node at e, presenting the target's client certificate.
 func NewClient(t *module.Target, e Endpoint) (*Client, error) {
@@ -200,6 +236,10 @@ func (c *Client) hops() []hop {
 		hops = append(hops, hop{route: RouteFallback, host: c.endpoint.Fallback})
 	}
 
+	for _, host := range c.endpoint.ViaMaintenance {
+		hops = append(hops, hop{route: RouteMember, host: host, target: c.endpoint.Name})
+	}
+
 	if c.last == nil {
 		return hops
 	}
@@ -211,9 +251,14 @@ func (c *Client) hops() []hop {
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
 func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
-	var wentOut atomic.Bool
+	var (
+		wentOut atomic.Bool
+		conn    net.Conn // the request's connection, nil before it has one
+		before  int64    // what conn had taken when the request got it
+	)
 
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn:      func(info httptrace.GotConnInfo) { conn, before = info.Conn, module.Written(info.Conn) },
 		WroteRequest: func(info httptrace.WroteRequestInfo) { wentOut.Store(info.Err == nil) },
 	})
 
@@ -231,7 +276,8 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 			err = urlErr.Err // the URL is the hop's, which the caller names
 		}
 
-		if wentOut.Load() && !unwritten(err) {
+		// A request traced as written may still wait to be flushed when the connection breaks, and err can be of the read beside it.
+		if wentOut.Load() && module.Written(conn)-before >= minRequest && !unwritten(err) {
 			err = noAnswer(method, err)
 		}
 
@@ -247,10 +293,10 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	if resp.StatusCode >= http.StatusMultipleChoices || envelope.Type == api.ErrorResponse {
 		status := strings.TrimSpace(resp.Status + " " + envelope.Error)
 		if !h.answers(resp.StatusCode) {
-			return false, errors.New(status)
+			return false, refusal(method, errors.New(status), status)
 		}
 
-		return true, plan.Final(fmt.Errorf("%s %s: %s", method, ref, status))
+		return true, plan.Final(refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status))
 	}
 
 	if decodeErr != nil {

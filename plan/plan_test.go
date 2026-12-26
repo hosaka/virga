@@ -100,6 +100,9 @@ func TestValidate(t *testing.T) {
 		{"a wait with a remedy and no stall", func(p *plan.Plan) {
 			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }}})
 		}, "replicas in sync"},
+		{"a wait whose remedy has a negative settle time", func(p *plan.Plan) {
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Stall: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }, Settle: -time.Second}})
+		}, "replicas in sync"},
 		{"a gate without a check", func(p *plan.Plan) {
 			p.Gate("one release", nil)
 		}, "gate one release"},
@@ -158,14 +161,15 @@ func TestHooks(t *testing.T) {
 
 func TestBegan(t *testing.T) {
 	p := plan.New(nil)
-	if p.Began("a") {
-		t.Errorf("a new plan began a")
+	if p.Began("a") || p.Resumed() {
+		t.Errorf("a new plan began a or is a resume's")
 	}
 
+	p.SetResumed(true)
 	p.SetBegan([]string{"a"})
 
-	if !p.Began("a") || p.Began("b") {
-		t.Errorf("after SetBegan([a]) Began(a) = %t and Began(b) = %t, want true and false", p.Began("a"), p.Began("b"))
+	if !p.Began("a") || p.Began("b") || !p.Resumed() {
+		t.Errorf("after SetBegan([a]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
 	}
 }
 
@@ -189,6 +193,64 @@ func TestFinal(t *testing.T) {
 		if plan.IsFinal(err) {
 			t.Errorf("IsFinal(%v) is true", err)
 		}
+	}
+}
+
+func TestUnsent(t *testing.T) {
+	if plan.Unsent(nil) != nil {
+		t.Fatal("Unsent(nil) isn't nil")
+	}
+
+	cause := errors.New("boom")
+
+	unsent := plan.Unsent(cause)
+	if unsent.Error() != "boom" || !errors.Is(unsent, cause) {
+		t.Errorf("Unsent(boom) = %v, want boom's text and boom among its causes", unsent)
+	}
+
+	for _, err := range []error{unsent, fmt.Errorf("x: %w", unsent), plan.Unsent(plan.Final(cause))} {
+		if !plan.IsUnsent(err) || !plan.IsFinal(err) {
+			t.Errorf("IsUnsent(%v) = %t and IsFinal = %t, want both", err, plan.IsUnsent(err), plan.IsFinal(err))
+		}
+	}
+
+	for _, err := range []error{cause, plan.Final(cause), nil} {
+		if plan.IsUnsent(err) {
+			t.Errorf("IsUnsent(%v) is true", err)
+		}
+	}
+}
+
+func TestRefused(t *testing.T) {
+	if plan.Refused(nil, "502 Bad Gateway") != nil {
+		t.Fatal("Refused(nil) isn't nil")
+	}
+
+	cause := errors.New("boom")
+
+	for _, err := range []error{plan.Refused(cause, "502 Bad Gateway"), fmt.Errorf("x: %w", plan.Refused(cause, "502 Bad Gateway"))} {
+		if plan.Answer(err) != "502 Bad Gateway" || !plan.IsUnsent(err) || !plan.IsFinal(err) || !errors.Is(err, cause) {
+			t.Errorf("Refused(boom, 502 Bad Gateway) = %v has the answer %q, IsUnsent %t and IsFinal %t, want the answer, both and boom among its causes", err, plan.Answer(err), plan.IsUnsent(err), plan.IsFinal(err))
+		}
+	}
+
+	for _, err := range []error{cause, plan.Unsent(cause), plan.Final(cause), nil} {
+		if plan.Answer(err) != "" {
+			t.Errorf("Answer(%v) = %q, want none", err, plan.Answer(err))
+		}
+	}
+}
+
+func TestAnswered(t *testing.T) {
+	p := plan.New(nil)
+	if p.Answered("a") != "" {
+		t.Errorf("in a new plan a was answered %q, want nothing", p.Answered("a"))
+	}
+
+	p.SetAnswered(map[string]string{"a": "502 Bad Gateway"})
+
+	if p.Answered("a") != "502 Bad Gateway" || p.Answered("b") != "" {
+		t.Errorf("after SetAnswered(a) Answered(a) = %q and Answered(b) = %q, want 502 Bad Gateway and nothing", p.Answered("a"), p.Answered("b"))
 	}
 }
 

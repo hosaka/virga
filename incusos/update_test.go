@@ -71,6 +71,7 @@ func updatable(t *testing.T) *model.Cluster {
 // updatePlan is the plan of an update built from c, with the modules incusos, cluster and extra, after an earlier run began the steps began.
 func updatePlan(c *model.Cluster, a incusos.UpdateArgs, began []string, extra ...module.Module) *plan.Plan {
 	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, extra...))
+	p.SetResumed(len(began) > 0)
 	p.SetBegan(began)
 	incusos.Update.With(a).Plan(p, c)
 
@@ -393,6 +394,7 @@ func rolled(member string) []string {
 	return []string{
 		"wait every member but " + member + " is online",
 		"step evacuate " + member,
+		"wait every member but " + member + " is still up",
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
 		"step restore " + member,
@@ -418,7 +420,7 @@ func TestUpdatePlan(t *testing.T) {
 		"step check node-2", "wait node-2 staged B",
 		"step check node-3", "wait node-3 staged B",
 		"wait every member is online",
-	}, rolled("node-2"), rolled("node-3"), rolled("node-1")))
+	}, rolled("node-2"), rolled("node-3"), rolled("node-1"), []string{"wait every member reaches the others"}))
 
 	posts := checkNames(p.Posts())
 	for _, want := range []string{"every member runs B", "every member is online", "what ran on node-1 runs again", "what ran on node-2 runs again", "what ran on node-3 runs again"} {
@@ -563,6 +565,7 @@ func act(t *testing.T, live *model.Cluster, step string) {
 	case "evacuate":
 		withStatus(live, member, model.Evacuated)
 	case "reboot":
+		withNode(live, member, func(n *incusos.Node) { n.Unread = "" })
 		rebootedOnto(live, incusos.Staged(live, member), member)
 	case "restore":
 		withStatus(live, member, model.Online)
@@ -584,13 +587,17 @@ func toDo(p *plan.Plan, c *model.Cluster) []string {
 	return names
 }
 
-// resumed carries p out on live as the runtime does, each wait holding at once and each step run unless its Done holds, and returns the steps that ran.
+// resumed carries p out on live as the runtime does, each wait's check holding at once and each step run unless its Done holds, and returns the steps that ran. No probe is asked, since live is no cluster that answers.
 func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	t.Helper()
 
 	var ran []string
 
 	for _, e := range p.Entries() {
+		if e.Wait != nil && e.Wait.Probe != nil {
+			continue
+		}
+
 		if e.Wait != nil {
 			err := e.Wait.Check(live)
 			if err != nil {
@@ -643,6 +650,20 @@ func TestResumeOfTheRoll(t *testing.T) {
 			live:    withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuating),
 			began:   slices.Concat(checks, []string{"evacuate node-2"}),
 			ran:     roll("node-2", "node-3", "node-1"),
+		},
+		{
+			name:    "an update whose first member is Evacuated and not rebooted yet",
+			planned: updatable(t),
+			live:    withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuated),
+			began:   slices.Concat(checks, []string{"evacuate node-2"}),
+			ran:     slices.Concat([]string{"reboot node-2", "restore node-2"}, roll("node-3", "node-1")),
+		},
+		{
+			name:    "a staged update whose first member is rebooting",
+			planned: stagedOnAll(updatable(t), "B"),
+			live:    withStatus(withNode(stagedOnAll(updatable(t), "B"), "node-2", func(n *incusos.Node) { n.Unread = "connection refused" }), "node-2", model.Evacuated),
+			began:   []string{"evacuate node-2", "reboot node-2"},
+			ran:     slices.Concat([]string{"reboot node-2", "restore node-2"}, roll("node-3", "node-1")),
 		},
 		{
 			name:    "a staged update whose second member was left Evacuated",
@@ -828,6 +849,119 @@ func TestUpdateGates(t *testing.T) {
 		err := gateOf(t, updatePlan(rebooting, a, nil), "no member reboots by itself after an update")(rebooting)
 		requireFails(t, err, "IncusOS on node-1, node-3 reboots by itself once it has staged an update, with no evacuation")
 		requireFails(t, err, "Virga doesn't change a node's update settings (auto_reboot in PUT /1.0/system/update)")
+	}
+}
+
+func TestGatesWithoutTheMemberList(t *testing.T) {
+	const ready, notEvacuated = "every member is online, answers on its IncusOS API and is ready", "no member is evacuated"
+
+	update := func(began ...string) *plan.Plan { return updatePlan(updatable(t), incusos.UpdateArgs{}, began) }
+	reboot := func(began ...string) *plan.Plan { return rebootPlan(updatable(t), "node-2", began...) }
+
+	cases := []struct {
+		name string
+		p    *plan.Plan
+		fail []string // the gates that do, none when nothing left takes a member down before a wait reads the list
+	}{
+		{"a reboot", reboot(), []string{"node-2 is a member and answers", "node-2 is online or evacuated", "every member but node-2 is online"}},
+		{"a reboot that evacuated", reboot("evacuate node-2"), []string{"node-2 is a member and answers", "node-2 is online or evacuated", "every member but node-2 is online"}},
+		{"a reboot under way", reboot("evacuate node-2", "reboot node-2"), nil},
+		{"an update", update(), []string{ready, notEvacuated}},
+		{"an update that stages", update("check node-1"), []string{ready, notEvacuated}},
+		{"an update whose first member is Evacuated", update("evacuate node-2"), []string{ready, notEvacuated}},
+		{"an update whose first member reboots", update("evacuate node-2", "reboot node-2"), nil},
+		{"an update whose second member is Evacuated", update(append(roll("node-2"), "evacuate node-3")...), []string{ready, notEvacuated}},
+		{"an update whose second member reboots", update(append(roll("node-2"), "evacuate node-3", "reboot node-3")...), nil},
+	}
+
+	for _, tc := range cases {
+		for want, live := range map[error]*model.Cluster{model.ErrMembersUnread: listless(updatable(t)), model.ErrNoCluster: silent(updatable(t))} {
+			var failed []string
+
+			for _, g := range tc.p.Gates() {
+				err := g.Check(live)
+				if err != nil {
+					failed = append(failed, g.Name)
+				}
+
+				if err != nil && !errors.Is(err, want) {
+					t.Errorf("%s: the gate %s says %v, want %v", tc.name, g.Name, err, want)
+				}
+			}
+
+			requireNames(t, fmt.Sprintf("gates that fail for %s with %v", tc.name, want), failed, tc.fail)
+		}
+	}
+}
+
+func TestWaitsAndPostconditionsWithoutTheMemberList(t *testing.T) {
+	unknown := offered(updatable(t), "")
+	incusos.From(unknown).Offers = nil
+
+	update := updatePlan(updatable(t), incusos.UpdateArgs{}, nil)
+	for name, p := range map[string]*plan.Plan{
+		"an update":                       update,
+		"one that stages":                 updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil),
+		"one that stages what is offered": updatePlan(unknown, incusos.UpdateArgs{StageOnly: true}, nil),
+	} {
+		own := slices.DeleteFunc(p.Posts(), func(post model.NamedCheck) bool { return strings.HasPrefix(post.Name, "what ran on ") })
+		if len(own) != 2 {
+			t.Fatalf("the module's postconditions of %s are %q, want two", name, checkNames(own))
+		}
+
+		for _, post := range own {
+			err := post.Check(listless(updatable(t)))
+			if !errors.Is(err, model.ErrMembersUnread) {
+				t.Errorf("the postcondition %s of %s = %v, want ErrMembersUnread", post.Name, name, err)
+			}
+		}
+	}
+
+	for _, wait := range []string{"every member is online", "every member but node-2 is online", "every member but node-2 is still up", "node-2 is ready and back in the cluster"} {
+		err := waitOf(t, update, wait).Check(listless(updatable(t)))
+		if !errors.Is(err, model.ErrMembersUnread) {
+			t.Errorf("the wait %s = %v, want ErrMembersUnread", wait, err)
+		}
+	}
+}
+
+func TestAnUpdateWithoutTheMemberListIsNotUpToDate(t *testing.T) {
+	c := listless(running(updatable(t), "B"))
+	p := updatePlan(c, incusos.UpdateArgs{}, nil)
+
+	requireFails(t, gateOf(t, p, "the provider offers a release")(c), "no member's IncusOS API was read")
+
+	if len(p.Notes()) > 0 || len(p.Entries()) > 0 || len(p.Posts()) > 0 {
+		t.Errorf("the plan has the notes %q, the entries %q and the postconditions %q, want none", p.Notes(), entryKinds(p), checkNames(p.Posts()))
+	}
+
+	if incusos.UpToDate(c, "B") || !incusos.UpToDate(running(updatable(t), "B"), "B") {
+		t.Errorf("upToDate() is %t without the list and %t with every member on B, want false and true", incusos.UpToDate(c, "B"), incusos.UpToDate(running(updatable(t), "B"), "B"))
+	}
+}
+
+func TestAnUpdateSaysHowAnEvacuatedMemberGoesOn(t *testing.T) {
+	live := withStatus(withStatus(stagedOnAll(updatable(t), "B"), "node-2", model.Evacuated), "node-3", model.Offline)
+	err := gateOf(t, updatePlan(updatable(t), incusos.UpdateArgs{}, []string{"evacuate node-2"}), "every member is online, answers on its IncusOS API and is ready")(live)
+
+	requireFails(t, err, "node-3 is Offline")
+	requireFails(t, err, "node-2 is still Evacuated. Once the other members are back, go on with virga operation resume. When one of them is lost for good, run virga operation abandon, then incus cluster restore <remote>:node-2, then virga cluster remove <lost member>")
+
+	p := updatePlan(updatable(t), incusos.UpdateArgs{}, []string{"evacuate node-2", "reboot node-2", "evacuate node-1"})
+	requireFails(t, gateOf(t, p, "every member is online, answers on its IncusOS API and is ready")(listless(updatable(t))), "node-1 may still be Evacuated. Once")
+}
+
+func TestARebootNamesNoWayOnBeforeAnEvacuation(t *testing.T) {
+	const others = "every member but node-2 is online"
+
+	for name, p := range map[string]*plan.Plan{
+		"a first run":                 rebootPlan(updatable(t), "node-2"),
+		"a resume of an earlier wait": rebootPlan(updatable(t), "node-2", "a hook's step"),
+	} {
+		err := gateOf(t, p, others)(listless(updatable(t)))
+		if err == nil || strings.Contains(err.Error(), "Evacuated") || waitOf(t, p, others).OnTimeout != nil {
+			t.Errorf("%s: the gate %s = %v, want it and the wait of that name without a word on an evacuation", name, others, err)
+		}
 	}
 }
 

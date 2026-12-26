@@ -1,8 +1,12 @@
 package cluster_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +21,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 )
 
@@ -84,6 +89,7 @@ func TestPowerOnPlan(t *testing.T) {
 	requireHold(t, p.Gates(), c)
 	requireNames(t, "entries", entryNames(p), []string{
 		"every member is online and answers for its pools",
+		"every member reaches the others",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 		"clear the list of stopped apps",
@@ -123,7 +129,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = nil
 
 	p := powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running"})
 	requireHold(t, p.Posts(), c)
 
 	if !slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
@@ -133,7 +139,7 @@ func TestPowerOnWithoutAList(t *testing.T) {
 	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{}}
 
 	p = powerOnPlan(c, cluster.PowerOnArgs{})
-	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every infrastructure instance is running", "clear the list of stopped apps"})
+	requireNames(t, "entries", entryNames(p), []string{"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running", "clear the list of stopped apps"})
 
 	if slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "--all-stopped") }) {
 		t.Fatalf("with an empty list the notes are %q, want none that names --all-stopped", p.Notes())
@@ -147,6 +153,7 @@ func TestPowerOnAllStopped(t *testing.T) {
 	p := powerOnPlan(c, cluster.PowerOnArgs{AllStopped: true})
 	requireNames(t, "entries", entryNames(p), []string{
 		"every member is online and answers for its pools",
+		"every member reaches the others",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
 	})
@@ -161,13 +168,129 @@ func TestPowerOnAllStopped(t *testing.T) {
 }
 
 func TestClearTheList(t *testing.T) {
-	a, got := action(nil)
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
 
-	err := stepOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
+	for _, name := range []string{"a", "b", "e", "y"} {
+		served(node, name, "Running", t0.Add(time.Minute))
+	}
+
+	a, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, powerOnPlan(at(poweredOff(), "node-1", node), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
 
 	doc, kept := got.kept["cluster"]
-	if err != nil || !kept || doc != nil {
-		t.Fatalf("Do = %v and kept %#v for cluster, want nil and a nil document", err, got.kept)
+	if err != nil || !kept || doc != nil || len(got.said) != 0 {
+		t.Fatalf("Do = %v, said %q and kept %#v for cluster, want nil, nothing and a nil document", err, got.said, got.kept)
+	}
+}
+
+func TestClearKeepsAnAppInError(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "a", "Running", t0.Add(time.Minute))
+	served(node, "x", "Error", time.Time{})
+	served(node, "z", "Stopped", t0)
+
+	c := listed(node, "a", "x", "y", "z")
+	x := withPriority(entry("x", t0), "3")
+	cluster.From(c).Kept.Stopped[1] = x
+
+	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
+	act, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := step.Do(t.Context(), act)
+	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{x, entry("z", t0)}}) {
+		t.Fatalf("Do = %v and kept %#v for cluster, want nil and the entries of x and z", err, got.kept)
+	}
+
+	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error", "kept for the next poweron: default/z, it is Stopped. Abandon this operation and run poweron again to start it"})
+
+	// A read that fails for another reason than a gone app leaves the whole list.
+	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+
+	act, got = action(envTarget(t, []*fake.Node{node}))
+	requireFails(t, step.Do(t.Context(), act), "default/a", "boom")
+
+	if len(got.kept) != 0 {
+		t.Fatalf("with a's read failing the step kept %#v, want it to keep nothing", got.kept)
+	}
+}
+
+func TestAClearOfAReadThatGetsNoAnswerEnds(t *testing.T) {
+	shorten(t, time.Second, 200*time.Millisecond)
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	node.HandleFunc("/1.0/instances/a", func(r *http.Request) (int, any) {
+		<-r.Context().Done()
+
+		return http.StatusInternalServerError, "gone"
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	act, got := action(envTarget(t, []*fake.Node{node}))
+	err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(ctx, act)
+
+	requireFails(t, err, "default/a")
+
+	if ctx.Err() != nil || len(got.kept) != 0 {
+		t.Fatalf("Do = %v, the test's own deadline is %v and the step kept %#v, want it to end by its own bound and keep nothing", err, ctx.Err(), got.kept)
+	}
+}
+
+func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
+	h := newNamed(t, 3)
+	x := api.Instance{Name: "x", Project: "default", Type: "container", Location: "node-1", Status: api.Error.String()}
+
+	for _, node := range h.nodes {
+		node.Handle("/1.0/instances", []api.Instance{x})
+		node.Handle("/1.0/instances/x", x)
+	}
+
+	keeper := runtime.FileKeeper(h.state)
+	name := h.target().Identity(observe(t, h.target()))
+	list := `{"stopped":[{"project":"default","name":"x","last_used":"2026-10-24T08:00:00Z"}]}`
+
+	err := keeper.Save(t.Context(), name, "cluster", []byte(list))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	for run := range 2 {
+		var out bytes.Buffer
+
+		r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: &out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
+
+		closed := r.Close()
+		if err != nil || closed != nil || !strings.Contains(out.String(), "operation "+r.ID+": done") {
+			t.Fatalf("run %d: Operate() = %v and Close() = %v, want done:\n%s", run+1, err, closed, out.String())
+		}
+
+		docs, err := keeper.Load(t.Context(), name)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+
+		var kept cluster.Kept
+
+		err = json.Unmarshal(docs["cluster"], &kept)
+		if err != nil || !reflect.DeepEqual(kept.Stopped, []cluster.StoppedApp{entry("x", t0)}) {
+			t.Fatalf("run %d: the list kept is %s (%v), want x's entry", run+1, docs["cluster"], err)
+		}
+	}
+
+	for i, node := range h.nodes {
+		if len(startsOf(node, "x")) != 0 {
+			t.Fatalf("node-%d saw a start of x", i+1)
+		}
 	}
 }
 
@@ -302,6 +425,10 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		last := memberAs(memberAs(formed(nodesAt(t, fakes), "node-1", "node-2", "node-3"), "node-2", tc.node2, true), "node-3", cluster.Offline, false)
 		tc.unread(cluster.From(last))
 		requireFails(t, w.Check(last), "node-2", "node-3")
+
+		if w.Remedy.Settle != 10*time.Minute || w.Remedy.Settle >= w.Deadline {
+			t.Fatalf("case %d: the remedy's Settle is %s with the deadline %s, want 10m and less than the deadline", n, w.Remedy.Settle, w.Deadline)
+		}
 
 		a, got := action(envTarget(t, fakes))
 		fixed, err := w.Remedy.Do(t.Context(), a)
@@ -588,7 +715,7 @@ func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
 
 		p := powerOnPlan(c, cluster.PowerOnArgs{})
 		requireNames(t, fmt.Sprintf("entries with node-2 %s", status), entryNames(p), []string{
-			"every member is online and answers for its pools", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
+			"every member is online and answers for its pools", "every member reaches the others", "every infrastructure instance is running", "start the apps of priority 3", "clear the list of stopped apps",
 		})
 
 		if strings.Contains(strings.Join(p.Notes(), "\n"), "default/p") {

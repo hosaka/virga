@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
@@ -87,9 +89,19 @@ func (t *Target) given() *model.Cluster {
 	return c
 }
 
-// observeCore reads every candidate at once and takes the core from the first that answers as a cluster member, cancelling the others. Without one it decides once every read has ended, as unclustered has it.
+// observeCore is the core of the first candidate that answers as a cluster member. Without one it decides from every read, as unclustered has it.
 func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
-	c := t.given()
+	c, _, reads := t.readCore(ctx)
+	if c.Server != nil {
+		return c, nil
+	}
+
+	return t.unclustered(c, reads)
+}
+
+// readCore reads every candidate at once and takes the core from the first that answers as a cluster member, with the name that member gives, cancelling the others. Without one it is what the target was given, with why the list of the members wasn't read, and every candidate's read once all have ended.
+func (t *Target) readCore(ctx context.Context) (c *model.Cluster, member string, reads []read) {
+	c = t.given()
 	candidates := t.candidates()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -100,39 +112,53 @@ func observeCore(ctx context.Context, t *Target) (*model.Cluster, error) {
 	for i, candidate := range candidates {
 		go func() {
 			server, members, err := readCandidate(ctx, t, candidate)
-			ended <- read{i: i, server: server, members: members, err: err}
+			ended <- read{i: i, candidate: candidate, server: server, members: members, err: err}
 		}()
 	}
 
-	reads := make([]read, len(candidates))
+	reads = make([]read, len(candidates))
 
 	for range candidates {
 		r := <-ended
 		if r.err == nil && r.server.Environment.ServerClustered {
-			t.setCluster(c, candidates[r.i], r.server, r.members)
+			t.setCluster(c, r.candidate, r.server, r.members)
 
-			return c, nil
+			return c, r.server.Environment.ServerName, nil
 		}
 
 		reads[r.i] = r
 	}
 
-	return t.unclustered(c, candidates, reads)
+	c.MembersUnread = membersUnread(reads)
+
+	return c, "", reads
 }
 
 // read is what the candidate at i answered.
 type read struct {
-	i       int
-	server  *api.Server
-	members []api.ClusterMember
-	err     error
+	i         int
+	candidate string
+	server    *api.Server // nil when GET /1.0 failed
+	members   []api.ClusterMember
+	err       error
 }
 
-// unclustered decides the core from the reads of candidates when none answered as a member. Without entries it is what the target was given. With them the first that answered is a node beside those. A real cluster from none of whose entries an answer came back is Dark, with the earlier model's nodes, and fails before there is one.
-func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read) (*model.Cluster, error) {
+// membersUnread is why the first of reads that answered as clustered gave no list of the members, "" when none answered so.
+func membersUnread(reads []read) string {
+	for _, r := range reads {
+		if r.err != nil && r.server != nil {
+			return oneLine(fmt.Errorf("%s: %w", r.candidate, r.err))
+		}
+	}
+
+	return ""
+}
+
+// unclustered decides the core from the reads of the candidates when none gave its cluster's list of members. Without entries it is what the target was given. With them the first that isn't clustered is a node beside those. A real cluster from none of whose entries an answer came back is FromEarlier, with the earlier model's nodes, and so is one that gave no list when the earlier model is of the same cluster. Both fail before there is such a model.
+func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, error) {
 	// The candidates start with the entries.
 	for i, entry := range t.Entries {
-		if reads[i].err == nil {
+		if reads[i].err == nil && c.MembersUnread == "" {
 			c.Nodes[reads[i].server.Environment.ServerName] = model.Node{Address: hostPort(entry)}
 
 			return c, nil
@@ -145,20 +171,52 @@ func (t *Target) unclustered(c *model.Cluster, candidates []string, reads []read
 
 	var reasons []error
 
-	for i, r := range reads {
+	for _, r := range reads {
 		if r.err != nil {
-			reasons = append(reasons, fmt.Errorf("%s: %w", candidates[i], r.err))
+			reasons = append(reasons, fmt.Errorf("%s: %w", r.candidate, r.err))
 		}
 	}
 
-	if t.Earlier != nil && !slices.ContainsFunc(reasons, answered) {
+	known := t.Earlier != nil && !slices.ContainsFunc(reasons, answered)
+
+	if t.Earlier != nil && t.Earlier.Server != nil && c.MembersUnread != "" {
+		err := t.sameCluster(reads, t.Earlier.Server.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+
+		known = true
+	}
+
+	if known {
 		maps.Copy(c.Nodes, t.Earlier.Nodes)
-		t.dark = c
+		t.fromEarlier = c
 
 		return c, nil
 	}
 
-	return nil, fmt.Errorf("the remote %s answers at none of its addresses: %w", t.Name, errors.Join(reasons...))
+	what := "answers at none of its addresses"
+	if c.MembersUnread != "" {
+		what = "gives no list of its members"
+	}
+
+	return nil, fmt.Errorf("the remote %s %s: %w", t.Name, what, errors.Join(reasons...))
+}
+
+// sameCluster fails when one of reads answered as a member of another cluster than the one whose certificate has fingerprint.
+func (t *Target) sameCluster(reads []read, fingerprint string) error {
+	for _, r := range reads {
+		if r.server == nil || !r.server.Environment.ServerClustered {
+			continue
+		}
+
+		other := r.server.Environment.CertificateFingerprint
+		if other != fingerprint {
+			return fmt.Errorf("the remote %s: %s answers as the cluster %s and not as %s, which it was before", t.Name, r.candidate, other, fingerprint)
+		}
+	}
+
+	return nil
 }
 
 // unanswered is a candidate's error when no answer came back from it: its name didn't resolve, its dial failed, or it timed out first.
@@ -185,13 +243,18 @@ func answered(err error) bool {
 
 // WhyUnread is why a read within RequestTimeout failed, on one line, naming the read and that limit when ctx's deadline passed.
 func WhyUnread(ctx context.Context, read string, err error) string {
-	text := strings.ReplaceAll(err.Error(), "\n", ", ")
+	text := oneLine(err)
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Sprintf("%s took over %s: %s", read, RequestTimeout, text)
 	}
 
 	return text
+}
+
+// oneLine is err's text on one line.
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", ", ")
 }
 
 // Unresolved is the name whose failed lookup err is from. ok is false for any other error.
@@ -202,6 +265,13 @@ func Unresolved(err error) (name string, ok bool) {
 	}
 
 	return lookup.Name, true
+}
+
+// undialed reports whether err, of a connection, is from its dial or from the lookup of its name.
+func undialed(err error) bool {
+	_, unresolved := Unresolved(err)
+
+	return unresolved || incustls.IsConnectionError(err)
 }
 
 // candidates are the entries, then the nodes of Addresses by name.
@@ -215,15 +285,13 @@ func (t *Target) candidates() []string {
 	return urls
 }
 
-// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed.
+// readCandidate asks one candidate for GET /1.0, then for its members when it is clustered, all within RequestTimeout. ctx ends once a candidate answers as a member. Its error is unanswered when, while ctx went on, no answer to GET /1.0 came back: a name didn't resolve, the dial failed or RequestTimeout passed. It has the server beside the error when, while ctx went on, the list of the members failed or was empty.
 func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Server, []api.ClusterMember, error) {
 	probe, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	srv, server, err := t.connect(probe, candidate)
-	_, unresolved := Unresolved(err)
-
-	if err != nil && ctx.Err() == nil && (incustls.IsConnectionError(err) || unresolved || errors.Is(err, context.DeadlineExceeded)) {
+	if err != nil && ctx.Err() == nil && (undialed(err) || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil, unanswered{err}
 	}
 
@@ -236,6 +304,14 @@ func readCandidate(ctx context.Context, t *Target, candidate string) (*api.Serve
 	}
 
 	members, err := srv.GetClusterMembers()
+	if err == nil && len(members) == 0 {
+		err = errors.New("its list of members is empty")
+	}
+
+	if err != nil && ctx.Err() == nil {
+		return server, nil, err
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
@@ -344,7 +420,10 @@ func (t *Target) readPresented(ctx context.Context, c *model.Cluster, names []st
 	return presented
 }
 
-// presentedAt is the PEM certificate the server at address presents, read without verifying it.
+// errCertificateRead ends the request presentedAt makes once it has what it was made for.
+var errCertificateRead = errors.New("its certificate was read at the handshake")
+
+// presentedAt is the PEM certificate the server at address presents, taken at the TLS handshake without verifying it, within DialTimeout twice. The server is asked nothing.
 func (t *Target) presentedAt(ctx context.Context, address string) (string, error) {
 	unverified := *t
 	unverified.ServerCertificate, unverified.Insecure = "", true
@@ -354,26 +433,55 @@ func (t *Target) presentedAt(ctx context.Context, address string) (string, error
 		return "", err
 	}
 
-	// The certificate is this address's, not that of a server it redirects to.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	defer client.CloseIdleConnections() // it ends a dial that outlived its request
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/1.0", nil)
+	bounded, stop := context.WithTimeout(ctx, 2*DialTimeout)
+	defer stop()
+
+	cancellable, cancel := context.WithCancelCause(bounded)
+	defer cancel(nil)
+
+	req, err := http.NewRequestWithContext(cancellable, http.MethodGet, "https://"+address+"/1.0", nil)
 	if err != nil {
 		return "", err
 	}
 
-	resp, err := client.Do(req)
+	via, err := nodeProxy(req)
 	if err != nil {
 		return "", err
 	}
 
-	defer resp.Body.Close()
-
-	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
-		return "", errors.New("it presents no certificate")
+	// A proxy reached over TLS has its handshake first.
+	proxies := 0
+	if via != nil && via.Scheme == "https" {
+		proxies = 1
 	}
 
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resp.TLS.PeerCertificates[0].Raw})), nil
+	presented := make(chan []byte, 1)
+	trace := &httptrace.ClientTrace{TLSHandshakeDone: func(state tls.ConnectionState, err error) {
+		switch {
+		case err != nil:
+		case proxies > 0:
+			proxies--
+		default:
+			presented <- state.PeerCertificates[0].Raw
+
+			cancel(errCertificateRead)
+		}
+	}}
+
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(cancellable, trace)))
+	if err == nil {
+		_ = resp.Body.Close()
+		err = errors.New("it presents no certificate")
+	}
+
+	select {
+	case raw := <-presented:
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})), nil
+	default:
+		return "", err
+	}
 }
 
 // hostPort is the host and port of a URL, "" when it doesn't parse.
