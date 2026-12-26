@@ -409,22 +409,23 @@ func sizesUnread(s *State) []error {
 	return errs
 }
 
-// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size doesn't count.
+// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size doesn't count, and one that a container could still read wouldn't.
 func (s *State) readings(v VolumeDefinition) (sizes map[string]int64, reasons map[string]string) {
-	sizes, reasons = map[string]int64{}, map[string]string{}
-	maps.Copy(reasons, v.DevicesUnread)
+	sizes, reasons = maps.Clone(v.Devices), maps.Clone(v.DevicesUnread)
+	if reasons == nil {
+		reasons = map[string]string{}
+	}
 
 	replicas := s.resource(v.Resource).Replicas
 
-	for node, size := range v.Devices {
-		lost := lostPeers(replicas, node)
-		if len(lost) > 0 {
-			reasons[node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+	for _, r := range replicas {
+		_, read := sizes[r.Node]
+		lost := lostPeers(replicas, r.Node)
 
-			continue
+		if len(lost) > 0 && (read || reasons[r.Node] == noContainer) {
+			delete(sizes, r.Node)
+			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
 		}
-
-		sizes[node] = size
 	}
 
 	return sizes, reasons

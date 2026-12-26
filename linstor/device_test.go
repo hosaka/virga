@@ -506,12 +506,13 @@ func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
 	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown}, DevicesUnread: map[string]string{"node-2": noContainer, "node-3": noContainer}})
 	connect(alone, "node-1", "node-2", "StandAlone")
 
-	want := "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2). No container runs on node-2 or node-3. Start any container on one of them"
+	// A container on node-2 would read a size that doesn't count either.
+	want := "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1). No container runs on node-3. Start any container there"
 	requireError(t, linstor.SizesRead(alone), want)
 	requireError(t, linstor.NoDrift(alone), want)
 
 	connect(alone, "node-1", "node-3", "Connecting")
-	requireError(t, linstor.SizesRead(alone), strings.Replace(want, "connected to node-2", "connected to node-2 or node-3", 1))
+	requireError(t, linstor.SizesRead(alone), "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 or node-3 and node-2: its replica isn't connected to node-1 and node-3: its replica isn't connected to node-1)")
 
 	// Another member's reading counts, and the one of the replica that lost it doesn't.
 	other := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown, "node-3": 10485760}})
