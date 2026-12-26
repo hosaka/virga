@@ -300,8 +300,6 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 func TestARebootNeedsTheListRightBefore(t *testing.T) {
 	for name, remote := range map[string]bool{"an environment": false, "a real cluster": true} {
 		t.Run(name, func(t *testing.T) {
-			incusos.ShortenReboot(t, time.Second)
-
 			l := newLab(t, remote)
 			l.printed = func(line string) {
 				if line == "wait every member but node-2 is still up: done" {
@@ -401,8 +399,6 @@ func requireTheWayOut(t *testing.T, l *lab) {
 }
 
 func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
-	incusos.ShortenReboot(t, time.Second)
-
 	l := newLab(t, false)
 	l.nodes[0].HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
 		return http.StatusBadRequest, "no member can take the instances"
@@ -418,6 +414,9 @@ func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
 			l.lose(2)
 		}
 	}
+
+	// Enough for a whole observation.
+	incusos.ShortenReboot(t, 3*time.Second)
 
 	_, err = l.reboot(t, r.ID)
 

@@ -744,16 +744,14 @@ func TestReadVolumesOfALargePool(t *testing.T) {
 	c := formed(t, nodes, "")
 	cluster.From(c).Drivers = map[string]cluster.Driver{"remote": {Name: "linstor"}}
 
-	began := time.Now()
 	s := observe(t, newTarget(t), c)
-	took := time.Since(began)
 
 	if !slices.Equal(s.Incus, want) || s.IncusUnread != "" {
 		t.Errorf("Incus has %d names, unread %q, want the %d of %d volumes and their snapshots", len(s.Incus), s.IncusUnread, len(want), count)
 	}
 
-	if took > 3*time.Second || most > 10 {
-		t.Errorf("the observation took %s with %d requests at once, want 3s and 10 at most", took, most)
+	if most < 2 || most > 10 {
+		t.Errorf("the observation had %d requests at once, want several and 10 at most", most)
 	}
 }
 

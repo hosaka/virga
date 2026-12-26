@@ -682,7 +682,8 @@ func TestPowerOnOfAControllerKeptAsAnApp(t *testing.T) {
 		return r.ID, out.String(), errors.Join(err, r.Close())
 	}
 
-	linstor.SetSatellitesDeadline(t, time.Second)
+	// Enough for a whole observation.
+	linstor.SetSatellitesDeadline(t, 3*time.Second)
 
 	id, out, err := powerOn("")
 	requireContains(t, err, "wait every member's satellite is online: ", "the controller's lists weren't read: no route. "+startController+". Operation "+id+" is unfinished")

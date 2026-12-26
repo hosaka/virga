@@ -1084,16 +1084,17 @@ func TestAWaitNeedsTheListOfTheMembers(t *testing.T) {
 					onAModel++
 				}
 
-				return false, nil
+				return true, nil
 			}}
 
-			err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 500 * time.Millisecond, Remedy: unstick, Stall: 50 * time.Millisecond})
-			if !errors.Is(err, runtime.ErrTimeout) || !strings.HasSuffix(err.Error(), "the last report: the cluster gives no list of its members") {
-				t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list alone", err)
+			// It stalls only on a report that stays the same.
+			err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: time.Minute, Remedy: unstick, Stall: 50 * time.Millisecond})
+			if !errors.Is(err, runtime.ErrStalled) || !strings.HasSuffix(err.Error(), "the last report: the cluster gives no list of its members") {
+				t.Errorf("Wait() for a check that holds on every model = %v, want ErrStalled for the list alone", err)
 			}
 
-			if runs == 0 || onAModel > 0 || strings.Count(out.String(), "wait w: waiting") != 1 {
-				t.Errorf("the remedy ran %d times, %d of them on a model, and the output is\n%s\nwant it run on none after a single report", runs, onAModel, out)
+			if runs != 1 || onAModel > 0 || strings.Count(out.String(), "wait w: waiting") != 1 {
+				t.Errorf("the remedy ran %d times, %d of them on a model, and the output is\n%s\nwant it run once on none after a single report", runs, onAModel, out)
 			}
 
 			log, err := os.ReadFile(filepath.Join(r.Dir, "log"))

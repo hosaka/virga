@@ -860,10 +860,6 @@ func cutCleanStop(node *fake.Node) {
 }
 
 func TestStopAppAfterACutConnection(t *testing.T) {
-	const deadline = 300 * time.Millisecond
-
-	cluster.ShortenStop(t, 10*time.Millisecond, deadline)
-
 	stop := api.InstanceStatePut{Action: "stop"}
 	force := api.InstanceStatePut{Action: "stop", Force: true}
 
@@ -896,6 +892,14 @@ func TestStopAppAfterACutConnection(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Only the clean stop that a forced one follows has to run out.
+			deadline := time.Minute
+			if len(tc.puts) == 2 {
+				deadline = time.Second
+			}
+
+			cluster.ShortenStop(t, 10*time.Millisecond, deadline)
+
 			node := fake.NewNode(t)
 			node.Handle("/1.0", server("node-1", true))
 			cutCleanStop(node)

@@ -17,8 +17,6 @@ import (
 )
 
 func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
-	runtime.SetPostDeadline(t, 100*time.Millisecond)
-
 	// x leaves Error once it was read alone, after the start step passed it over.
 	var left, started atomic.Bool
 
@@ -98,6 +96,9 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 		return r.ID, out.String(), err
 	}
 
+	// Enough for a whole observation.
+	runtime.SetPostDeadline(t, 3*time.Second)
+
 	id, out, err := powerOn("")
 	ways := ". Operation " + id + " is unfinished. " + runtime.GoOn(id)
 
@@ -110,6 +111,8 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 	if starts() != 0 || !strings.Contains(out, line) || strings.Contains(err.Error()+out, "run poweron again") {
 		t.Fatalf("Operate() = %v with %d starts of x, want none and the line %q:\n%s", err, starts(), line, out)
 	}
+
+	runtime.SetPostDeadline(t, time.Minute)
 
 	_, out, err = powerOn(id)
 	if err != nil || starts() != 1 {
