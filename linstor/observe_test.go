@@ -716,6 +716,50 @@ func TestReadVolumesOfALargePool(t *testing.T) {
 	}
 }
 
+func TestReadVolumesStopsAtTheFirstFailure(t *testing.T) {
+	saved := module.RequestTimeout
+
+	t.Cleanup(func() { module.RequestTimeout = saved })
+
+	module.RequestTimeout = 2 * time.Second
+
+	const volumes = "/1.0/storage-pools/remote/volumes"
+
+	nodes := threeNodes(t)
+
+	var listed []api.StorageVolume
+
+	for i := range 200 {
+		name := fmt.Sprintf("app-%03d", i)
+		listed = append(listed, api.StorageVolume{Type: "container", Name: name, Project: "default"})
+
+		// All but one hang, until Virga gives them up.
+		nodes[0].HandleFunc(volumes+"/container/"+name+"/snapshots", func(r *http.Request) (int, any) {
+			if name != "app-005" {
+				<-r.Context().Done()
+			}
+
+			return http.StatusInternalServerError, "boom"
+		})
+	}
+
+	nodes[0].Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor"})
+	nodes[0].Handle(volumes, listed)
+
+	c := formed(t, nodes, "")
+	cluster.From(c).Drivers = map[string]cluster.Driver{"remote": {Name: "linstor"}}
+
+	s := observe(t, newTarget(t), c)
+	if len(s.Incus) != 0 || s.IncusUnread != "pool remote: the snapshots of container app-005: boom" {
+		t.Errorf("Incus has %d names, unread %q, want none and the first failure", len(s.Incus), s.IncusUnread)
+	}
+
+	asked := slices.DeleteFunc(nodes[0].Requests(), func(r string) bool { return !strings.Contains(r, "/snapshots") })
+	if len(asked) > 10 {
+		t.Errorf("%d volumes were asked for their snapshots, want none after the failure among the first 10", len(asked))
+	}
+}
+
 // stderrOf is what run writes to os.Stderr.
 func stderrOf(t *testing.T, run func()) string {
 	t.Helper()
