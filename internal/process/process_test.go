@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
 
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/process"
 )
 
@@ -82,8 +84,8 @@ func TestRunGivesEveryLine(t *testing.T) {
 
 func TestRunDoesNotWaitForAChild(t *testing.T) {
 	tests := []struct{ name, body string }{
-		{"that holds stdout", "echo before; sleep 60 & exit 0"},
-		{"that holds stdin", "echo before; exec 3<&0; sleep 60 <&3 >/dev/null 2>&1 & exit 0"},
+		{"that holds stdout", "sleep 60 & echo $!; exit 0"},
+		{"that holds stdin", "exec 3<&0; sleep 60 <&3 >/dev/null 2>&1 & echo $!; exit 0"},
 	}
 
 	for _, tt := range tests {
@@ -94,13 +96,18 @@ func TestRunDoesNotWaitForAChild(t *testing.T) {
 			cmd.Stdin = bytes.NewReader(make([]byte, 1<<20)) // more than a pipe takes at once
 
 			err := run(t.Context(), t, cmd, func(line string) { got = append(got, line) })
-			if err != nil || !slices.Equal(got, []string{"before"}) {
-				t.Fatalf("Run() = %v with the lines %q, want nil and before", err, got)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("Run() = %v with the lines %q, want nil and the child's id", err, got)
+			}
+
+			child, err := strconv.Atoi(got[0])
+			if err != nil {
+				t.Fatalf("the child's id: %v", err)
 			}
 
 			left, ok := process.Left(cmd)
-			if !ok || !left.Alive() {
-				t.Fatalf("Left() = %d, %t, want the group of the child, alive", left, ok)
+			if !ok || !left.Alive() || !fake.Runs(child) {
+				t.Fatalf("Left() = %d, %t, want the group of the child, which runs", left, ok)
 			}
 
 			err = left.End()
@@ -108,9 +115,9 @@ func TestRunDoesNotWaitForAChild(t *testing.T) {
 				t.Fatalf("End() = %v", err)
 			}
 
-			for deadline := time.Now().Add(5 * time.Second); left.Alive(); time.Sleep(10 * time.Millisecond) {
+			for deadline := time.Now().Add(5 * time.Second); fake.Runs(child); time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {
-					t.Fatal("the child is alive 5s after End()")
+					t.Fatal("the child runs 5s after End()")
 				}
 			}
 		})

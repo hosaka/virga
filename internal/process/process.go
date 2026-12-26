@@ -214,7 +214,7 @@ func (l *lines) flush() {
 // Group is a process group.
 type Group int
 
-// Left is what cmd left running in its group, false when nothing is.
+// Left is the group of what cmd left behind, false when the group is empty.
 func Left(cmd *exec.Cmd) (Group, bool) {
 	if cmd.Process == nil {
 		return 0, false
@@ -225,7 +225,7 @@ func Left(cmd *exec.Cmd) (Group, bool) {
 	return g, g.Alive()
 }
 
-// Alive reports whether a process of the group runs. Once none does, another group can take its id.
+// Alive reports whether the group has a process, be it one that ended and that nobody reaped. Once it has none, another group can take its id.
 func (g Group) Alive() bool {
 	return syscall.Kill(-int(g), 0) == nil
 }
