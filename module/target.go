@@ -68,6 +68,7 @@ type Target struct {
 	Wrap func(http.RoundTripper) http.RoundTripper
 
 	fromEarlier *model.Cluster // the last core that took its nodes from Earlier
+	silent      *silence       // what one observation learns, shared by every copy of its target. nil outside one.
 }
 
 // FromEarlier reports whether c is the core of a real cluster that took its nodes from Earlier, as no entry answered or none gave the list of the members.
@@ -209,10 +210,8 @@ func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer,
 		SkipGetEvents:      true, // an operation is waited for by its own request, which fails when the server restarts
 	}
 
-	if t.Wrap != nil {
-		args.TransportWrapper = func(transport *http.Transport) incus.HTTPTransporter {
-			return wrapped{RoundTripper: t.Wrap(transport), transport: transport}
-		}
+	if t.wraps() {
+		args.TransportWrapper = t.wrap
 	}
 
 	srv, err := incus.ConnectIncusWithContext(probe, url, args)
@@ -235,6 +234,26 @@ func (t *Target) connect(ctx context.Context, url string) (incus.InstanceServer,
 	}
 
 	return protocol.WithContext(ctx), server, nil
+}
+
+// wraps reports whether the target's requests go through more than their transport.
+func (t *Target) wraps() bool {
+	return t.Wrap != nil || t.silent != nil
+}
+
+// wrap is transport with the run's request log around it and the observation's silence around both, so the log has no request that a silent host was spared.
+func (t *Target) wrap(transport *http.Transport) incus.HTTPTransporter {
+	w := wrapped{RoundTripper: transport, transport: transport}
+
+	if t.Wrap != nil {
+		w.RoundTripper = t.Wrap(w.RoundTripper)
+	}
+
+	if t.silent != nil {
+		w.RoundTripper = t.silent.wrap(w.RoundTripper)
+	}
+
+	return w
 }
 
 // wrapped is a wrapped transport in the shape the Incus client takes it, which still closes what the transport holds.
@@ -274,8 +293,8 @@ func (t *Target) HTTPClientOver(config *tls.Config) *http.Client {
 	}
 
 	var transport http.RoundTripper = base
-	if t.Wrap != nil {
-		transport = wrapped{RoundTripper: t.Wrap(base), transport: base}
+	if t.wraps() {
+		transport = t.wrap(base)
 	}
 
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}

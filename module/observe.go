@@ -22,19 +22,26 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Observe builds the model: the core first, then each module's part after the parts it reads, given what it kept.
+// Observe builds the model: the core first, then each module's part after the parts it reads, given what it kept. All of it reads over a copy of t, by which a host that takes a request and never answers is asked once.
 func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, error) {
 	ordered, err := Order(modules)
 	if err != nil {
 		return nil, err
 	}
 
-	c, err := observeCore(ctx, t)
+	observed := *t
+	observed.silent = newSilence()
+
+	c, err := observeCore(ctx, &observed)
 	if err != nil {
 		return nil, err
 	}
 
-	t.holdOutsiders(ctx, c)
+	if observed.FromEarlier(c) {
+		t.fromEarlier = c
+	}
+
+	observed.holdOutsiders(ctx, c)
 
 	var kept map[string]json.RawMessage
 
@@ -46,7 +53,7 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 	}
 
 	for _, m := range ordered {
-		part, err := m.Observe(ctx, t, c, kept[m.Name()])
+		part, err := m.Observe(ctx, &observed, c, kept[m.Name()])
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}

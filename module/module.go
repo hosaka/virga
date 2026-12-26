@@ -20,7 +20,7 @@ type Module interface {
 	// Reads names the modules whose parts it reads.
 	Reads() []string
 
-	// Observe returns the module's part, given the model built so far and what the module kept, nil when nothing.
+	// Observe returns the module's part, given the model built so far and what the module kept, nil when nothing. t is this observation's copy of the target.
 	Observe(ctx context.Context, t *Target, c *model.Cluster, kept json.RawMessage) (part any, err error)
 
 	// DecodePart reads its part from a recorded model.
