@@ -1682,10 +1682,11 @@ The version isn't known when the plan is made, so its step takes `linstor.Versio
 
 Of several controllers in `storage.linstor.controller_connection` the update judges the one that answers first.
 
-**The members it reboots** are the update's, those that don't run the target, and two more kinds that do:
+**The members it reboots** are the update's, those that don't run the target, and three more kinds that do:
 
 - **One whose staged satellite is from an older release than the one the update stages.** It got the release without this update, as from `virga incusos reboot` after `--stage-only`. Left out it would stay on the old satellite, with the controller on the new version.
-- **One whose satellite is at `VERSION_MISMATCH`,** as an abandoned update can leave it. The new update then reboots that member alone.
+- **One whose staged satellite is of another version than the controller's.** An update that was abandoned before the controller's upgrade leaves it so. Its satellite may still run at the controller's old version and be `ONLINE`, and is at `VERSION_MISMATCH` once the controller is upgraded. While the controller's version isn't known this isn't judged.
+- **One whose satellite is at `VERSION_MISMATCH`,** as an update that was abandoned after the upgrade can leave it. The new update then reboots that member alone.
 
 Whether the satellite of the newer release is of another LINSTOR version is known only once it is staged, so a member of the first kind can be rebooted for one of the same version. That happens to it once, since it has the release's satellite from then on.
 
