@@ -322,6 +322,10 @@ func TestUpgradeController(t *testing.T) {
 	}
 
 	step := all[0].Step
+	if step.Deadline != 5*time.Minute {
+		t.Errorf("the controller has %s to answer after the install, want the 5 minutes of the wait after it", step.Deadline)
+	}
+
 	newest := staging(newer, "202612240411")
 	a := action(t, "node-1")
 	a.Target.Earlier = newest

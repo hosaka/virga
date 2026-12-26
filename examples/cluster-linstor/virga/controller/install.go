@@ -25,6 +25,9 @@ const instance = "linstor-controller"
 // installDeadline bounds the install, most of which is downloads.
 const installDeadline = 10 * time.Minute
 
+// answerDeadline is how long an upgraded controller may take to answer.
+const answerDeadline = 5 * time.Minute
+
 // stderrTail is how many of its last stderr lines a failed install gives.
 const stderrTail = 20
 
@@ -58,7 +61,8 @@ func upgradeStep(c *model.Cluster) plan.Step {
 
 			return plan.Final(install(ctx, a, c, version))
 		},
-		Done: linstor.ControllerUpgraded,
+		Done:     linstor.ControllerUpgraded,
+		Deadline: answerDeadline,
 	}
 }
 
