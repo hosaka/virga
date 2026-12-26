@@ -243,6 +243,80 @@ func TestResumeOfAnUpdateOnLINSTOR(t *testing.T) {
 	}
 }
 
+// firstLeft is the first of p's entries that a run on c doesn't pass over, a step that isn't done or a wait that doesn't hold.
+func firstLeft(t *testing.T, p *plan.Plan, c *model.Cluster) string {
+	t.Helper()
+
+	for _, e := range p.Entries() {
+		check := model.Check(nil)
+
+		switch {
+		case e.Wait != nil:
+			check = e.Wait.Check
+		case e.Step.Done != nil:
+			check = e.Step.Done
+		}
+
+		if check == nil || check(c) != nil {
+			return e.Name()
+		}
+	}
+
+	return ""
+}
+
+func TestResumeOfAnUpgradeThatWasCutShort(t *testing.T) {
+	plans := func(began ...string) *plan.Plan {
+		return updating(t, outdated(t), incusos.UpdateArgs{}, began, linstor.Module{}, upgrader{})
+	}
+
+	// The install died once the old controller had stopped.
+	live := silent(readyToUpgrade(t))
+
+	resume := plans("stage node-3's satellite", upgrade)
+	requireHold(t, resume.Gates(), live)
+
+	for name, tc := range map[string]struct {
+		p    *plan.Plan
+		live *model.Cluster
+		want string
+	}{
+		"once the upgrade began":                     {resume, live, upgrade},
+		"on a first run":                             {plans(), live, oneSatellite},
+		"on a resume before the upgrade":             {plans("stage node-3's satellite"), live, oneSatellite},
+		"with a controller that is read and in sync": {resume, readyToUpgrade(t), upgrade},
+		"with a controller that is read and isn't":   {resume, syncing(readyToUpgrade(t), "node-2"), upgradeSync},
+	} {
+		got := firstLeft(t, tc.p, tc.live)
+		if got != tc.want {
+			t.Errorf("%s the run goes on at %q, want %q", name, got, tc.want)
+		}
+	}
+
+	requireHolds(t, "the wait on LINSTOR of a first run", entryOf(t, plans(), upgradeSync).Wait.Check, live, false)
+
+	const began = "An earlier run began to upgrade LINSTOR's controller. "
+
+	setSatellite(live, "node-2", "1.37.0", later)
+
+	got := ending(t, resume, oneSatellite, live)
+	if got != "the nodes have different satellites staged: node-1 1.36.0, node-2 1.37.0, node-3 1.36.0. "+began+"If that was cut short, finish the install where the controller runs first, since no update starts without a controller that answers. A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again" {
+		t.Errorf("the wait on the versions ends with %q", got)
+	}
+
+	for _, name := range []string{oneSatellite, upgradeSync} {
+		for p, want := range map[*plan.Plan]string{
+			resume:  began + "If that was cut short, the resume runs it again. See to what the report names, or finish the install where the controller runs, and resume the operation",
+			plans(): "",
+		} {
+			got := entryOf(t, p, name).Wait.OnFailure(errors.New("node-2 is OFFLINE"))
+			if got != want {
+				t.Errorf("the wait %s goes on with %q, want %q", name, got, want)
+			}
+		}
+	}
+}
+
 // rebootsIn are the members p reboots, in turn.
 func rebootsIn(p *plan.Plan) []string {
 	var members []string

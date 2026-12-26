@@ -365,9 +365,14 @@ func mayBeUpToDate(r Replica) bool {
 	return !r.Diskless && !slices.ContainsFunc(r.Disks, func(disk string) bool { return disk != "" && disk != upToDate })
 }
 
+// gaveNothing reports whether err is that the controller gave no answer or no lists.
+func gaveNothing(err error) bool {
+	return errors.Is(err, errListsUnread) || errors.Is(err, errControllerUnread)
+}
+
 // withController is how a wait goes on when it failed because the controller gave no answer or no lists, "" after any other report.
 func withController(report error) string {
-	if errors.Is(report, errListsUnread) || errors.Is(report, errControllerUnread) {
+	if gaveNothing(report) {
 		return bringController + "resume the operation"
 	}
 

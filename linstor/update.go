@@ -22,6 +22,12 @@ const (
 	pinDeadline = time.Minute
 )
 
+// The waits around the entries that upgrade the controller.
+const (
+	beforeUpgrade = "LINSTOR is in sync before its controller is upgraded"
+	afterUpgrade  = "LINSTOR's controller runs the staged version"
+)
+
 // ControllerUpgrader is a module that installs a new version of the LINSTOR controller, since where it runs is the repository's to decide.
 type ControllerUpgrader interface {
 	// UpgradeController adds what brings the controller to the satellite version every member has staged. That is known only once they staged it, so a step takes Version of the run's newest model, and ControllerUpgraded as its Done.
@@ -111,14 +117,14 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 		p.Step(stageStep(c, member, release))
 	}
 
-	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: oneVersionStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
-	p.Wait(plan.Wait{Name: "LINSTOR is in sync before its controller is upgraded", Check: Synced, Deadline: inSyncDeadline, OnFailure: withController})
+	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: orUpgradeBegan(p, oneVersionStaged), Deadline: controllerDeadline, OnFailure: orCutShort(p, beforeRoll)})
+	p.Wait(plan.Wait{Name: beforeUpgrade, Check: orUpgradeBegan(p, Synced), Deadline: inSyncDeadline, OnFailure: orCutShort(p, withController)})
 
 	for _, h := range plan.Hooks[ControllerUpgrader](p) {
 		h.UpgradeController(p, c, a)
 	}
 
-	p.Wait(plan.Wait{Name: "LINSTOR's controller runs the staged version", Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
+	p.Wait(plan.Wait{Name: afterUpgrade, Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
 	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place")
 }
 
@@ -250,6 +256,44 @@ func pinAgain(ctx context.Context, client *incusos.Client) error {
 	config[pinKey] = true
 
 	return putConfig(ctx, client, applicationPath, config)
+}
+
+// upgradeBegan reports whether an earlier run of p's operation began a step that a ControllerUpgrader added. Those are known only once the hooks ran.
+func upgradeBegan(p *plan.Plan) bool {
+	entries := p.Entries()
+	at := func(wait string) int {
+		return slices.IndexFunc(entries, func(e plan.Entry) bool { return e.Name() == wait })
+	}
+
+	return slices.ContainsFunc(entries[at(beforeUpgrade):at(afterUpgrade)], func(e plan.Entry) bool { return e.Step != nil && p.Began(e.Name()) })
+}
+
+// orUpgradeBegan is check, and holds too while the controller is unread once an earlier run of p began to upgrade it, since an install that was cut short leaves it down until the upgrade runs again.
+func orUpgradeBegan(p *plan.Plan, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if gaveNothing(err) && From(c).Controller.Unread != "" && upgradeBegan(p) {
+			return nil
+		}
+
+		return err
+	}
+}
+
+// orCutShort is wayOn, and names the upgrade of the controller once an earlier run of p began it, since its install may have been cut short.
+func orCutShort(p *plan.Plan, wayOn func(report error) string) func(report error) string {
+	const began = "An earlier run began to upgrade LINSTOR's controller. If that was cut short, "
+
+	return func(report error) string {
+		switch {
+		case !upgradeBegan(p) || errors.Is(report, errNewerController):
+			return wayOn(report)
+		case errors.Is(report, errVersionsDiffer):
+			return began + "finish the install where the controller runs first, since no update starts without a controller that answers. " + wayOn(report)
+		}
+
+		return began + "the resume runs it again. See to what the report names, or finish the install where the controller runs, and resume the operation"
+	}
 }
 
 // oneVersionStaged holds when every member has one satellite version staged and the controller was read and isn't newer.
