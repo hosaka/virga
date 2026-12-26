@@ -519,6 +519,22 @@ func TestATimeoutSaysHowToGoOn(t *testing.T) {
 	}
 }
 
+func TestATimeoutWithNothingToSayAddsNothing(t *testing.T) {
+	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Wait(plan.Wait{
+			Name:      "w",
+			Probe:     func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
+			Deadline:  50 * time.Millisecond,
+			OnTimeout: func(error) string { return "" },
+		})
+	})
+
+	want := fmt.Sprintf("wait w: the wait's deadline passed, the last report: node-2 is off. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", r.ID, r.ID, r.ID)
+	if !errors.Is(err, runtime.ErrTimeout) || err.Error() != want {
+		t.Fatalf("Operate() = %v, want ErrTimeout as\n%s", err, want)
+	}
+}
+
 func TestResumeAfterTheLastWaitTimedOut(t *testing.T) {
 	var ran, asked atomic.Int32
 

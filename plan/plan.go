@@ -342,7 +342,7 @@ type Wait struct {
 	Stall    time.Duration
 	Probe    Probe // in place of Check, asked every 2 seconds
 
-	OnTimeout func(report error) string // what the wait's timeout says after its last report, nil for nothing more
+	OnTimeout func(report error) string // what the wait's timeout says after its last report, nil or "" for nothing more
 }
 
 // Remedy is what a wait runs to fix what keeps its check from holding.

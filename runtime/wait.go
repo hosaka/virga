@@ -132,7 +132,10 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 
 	err := fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrTimeout, report)
 	if w.OnTimeout != nil {
-		err = fmt.Errorf("%w. %s", err, w.OnTimeout(report))
+		text := w.OnTimeout(report)
+		if text != "" {
+			err = fmt.Errorf("%w. %s", err, text)
+		}
 	}
 
 	return nil, err
