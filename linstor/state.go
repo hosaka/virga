@@ -103,6 +103,37 @@ func (s *State) volumeName(resource string) string {
 	return r.IncusType + "/" + r.IncusName
 }
 
+// byName are volumes by what a person knows them by, which a virtual machine's two share as they share their definition.
+func (s *State) byName(volumes []VolumeDefinition) map[string][]VolumeDefinition {
+	named := map[string][]VolumeDefinition{}
+
+	for _, v := range volumes {
+		name := s.volumeName(v.Resource)
+		named[name] = append(named[name], v)
+	}
+
+	return named
+}
+
+// on are those of volumes that have a replica on node.
+func (s *State) on(node string, volumes []VolumeDefinition) []VolumeDefinition {
+	return slices.DeleteFunc(slices.Clone(volumes), func(v VolumeDefinition) bool {
+		return !slices.ContainsFunc(s.resource(v.Resource).Replicas, func(r Replica) bool { return r.Node == node })
+	})
+}
+
+// definitionsOf are the resource definitions of volumes, by name.
+func definitionsOf(volumes []VolumeDefinition) []string {
+	var names []string
+	for _, v := range volumes {
+		names = append(names, v.Resource)
+	}
+
+	slices.Sort(names)
+
+	return slices.Compact(names)
+}
+
 // From is the module's part of c, and panics when c has none.
 func From(c *model.Cluster) *State {
 	part := c.Part(moduleName)

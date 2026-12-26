@@ -21,6 +21,9 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
+// reconnectTime is how long a gate rides out what one observation can miss on a cluster that is well, as a satellite that connects anew.
+const reconnectTime = 10 * time.Second
+
 // The deadlines of the waits for the controller and for a satellite it was told of.
 const (
 	controllerDeadline = 5 * time.Minute
@@ -326,6 +329,23 @@ func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
 		},
 		Done: cluster.PoolCreated(s.Pool, founder),
 	}
+}
+
+// clearExactSize clears the exact size on definitions, so the devices of their volumes keep the size they have.
+func clearExactSize(ctx context.Context, a *plan.Action, c *model.Cluster, definitions []string) error {
+	client, err := controllerOf(ctx, a, c, From(c).Controller.Version)
+	if err != nil {
+		return err
+	}
+
+	for _, definition := range definitions {
+		err := client.ResourceDefinitions.Modify(ctx, definition, golinstor.GenericPropsModify{DeleteProps: golinstor.DeleteProps{exactProperty}})
+		if err != nil && !errors.Is(err, golinstor.NotFoundError) { // a volume that is gone has no device to shrink
+			return answered(err)
+		}
+	}
+
+	return nil
 }
 
 // newest is the newest model a's run has, and the plan's model c while it has none.

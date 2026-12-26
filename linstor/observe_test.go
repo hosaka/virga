@@ -234,7 +234,7 @@ func threeNodes(t *testing.T) []*fake.Node {
 // server is what the member name answers on GET /1.0 in a cluster with config.
 func server(name string, config map[string]string) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
+	s.APIExtensions = []string{"clustering", "clustering_evacuation", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
 	s.Config = config
 	s.Environment.ServerClustered = true

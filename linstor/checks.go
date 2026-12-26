@@ -175,7 +175,7 @@ var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	return report(sizesUnread(s))
+	return report(sizesUnread(s, s.Volumes))
 })
 
 // NoDrift holds when SizesRead does and no device whose size counts is larger than the exact size of its volume.
@@ -185,7 +185,7 @@ var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	errs := sizesUnread(s)
+	errs := sizesUnread(s, s.Volumes)
 
 	for _, v := range grown(s) {
 		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), s.largest(v)-v.SizeKiB))
@@ -221,14 +221,7 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 	var errs []error
 
 	for _, member := range members {
-		err := stagedMatches(s, member)
-		// The controller refuses a satellite of another version until one of the two is changed.
-		staged := s.Members[member].Staged
-		if staged != "" && staged != s.Controller.Version {
-			err = model.WontRecover(err)
-		}
-
-		errs = append(errs, err)
+		errs = append(errs, stagedForGood(s, member))
 	}
 
 	return report(errs)
@@ -270,6 +263,18 @@ func listsRead(c *model.Cluster, s *State) error {
 
 	_, section := c.Topology.Modules[moduleName]
 	if section {
+		return errUnset
+	}
+
+	return nil
+}
+
+// controllerLists holds when there is a controller and its lists were read.
+func controllerLists(s *State) error {
+	switch {
+	case s.Unread != "":
+		return listsUnread(s)
+	case s.Controller.Connection == "":
 		return errUnset
 	}
 
@@ -435,11 +440,11 @@ func useUnknown(s *State, node string, n int) error {
 	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
 }
 
-// sizesUnread are the failures of the volumes with an exact size and a replica that no node has a size of that counts.
-func sizesUnread(s *State) []error {
+// sizesUnread are the failures of those of volumes with an exact size and a replica that no node has a size of that counts.
+func sizesUnread(s *State, volumes []VolumeDefinition) []error {
 	var errs []error
 
-	for _, v := range s.Volumes {
+	for _, v := range volumes {
 		if !v.Exact || len(s.resource(v.Resource).Replicas) == 0 {
 			continue
 		}
@@ -663,6 +668,18 @@ func stagedMatches(s *State, member string) error {
 	}
 
 	return nil
+}
+
+// stagedForGood is stagedMatches, whose failure waiting won't help when member has another version staged, since the controller refuses that satellite until one of the two is changed.
+func stagedForGood(s *State, member string) error {
+	err := stagedMatches(s, member)
+
+	staged := s.Members[member].Staged
+	if staged != "" && staged != s.Controller.Version {
+		return model.WontRecover(err)
+	}
+
+	return err
 }
 
 // report is the errors that aren't nil on one line, each text once, marked as one that waiting won't fix when one of them is, nil when there are none.
