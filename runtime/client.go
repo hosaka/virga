@@ -83,12 +83,12 @@ func reservedRemote(name string) string {
 	}
 }
 
-// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
+// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE or INCUS_PROJECT, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
 func ClientEnv(dir string) []string {
 	environ := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 
-		return name == "INCUS_REMOTE" || name == "INCUS_CONF" || name == "INCUS_GLOBAL_CONF"
+		return name == "INCUS_REMOTE" || name == "INCUS_PROJECT" || name == "INCUS_CONF" || name == "INCUS_GLOBAL_CONF"
 	})
 
 	return append(environ, "INCUS_CONF="+dir, "INCUS_GLOBAL_CONF="+filepath.Join(dir, globalDir))
