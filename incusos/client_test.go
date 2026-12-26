@@ -1,6 +1,7 @@
 package incusos_test
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -405,6 +406,58 @@ func TestRoutesAreTriedInOrder(t *testing.T) {
 		}
 
 		rest = after
+	}
+}
+
+func TestAHangingMemberLeavesTimeForTheFallback(t *testing.T) {
+	hanging, fallback := fake.NewNode(t), fake.NewNode(t)
+	answerRoot(fallback)
+
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+
+	hanging.HandleFunc("/os/1.0", func(*http.Request) (int, any) {
+		<-ended
+
+		return http.StatusInternalServerError, "gone"
+	})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: fake.Refused(t), Via: []string{hanging.Addr(), fake.Refused(t)}, Fallback: fallback.Addr()})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	err := c.Get(ctx, "/1.0", nil)
+	if err != nil || c.Route() != incusos.RouteFallback {
+		t.Fatalf("Get = %v by the %q route, want an answer by the fallback route", err, c.Route())
+	}
+
+	if !slices.Equal(hanging.Requests(), []string{"GET /os/1.0?target=node-2"}) {
+		t.Fatalf("the member that hangs saw %v, want one request for node-2", hanging.Requests())
+	}
+}
+
+func TestTheDirectRouteKeepsItsTime(t *testing.T) {
+	const limit = 3 * time.Second
+
+	node, member, other := fake.NewNode(t), fake.NewNode(t), fake.NewNode(t)
+	answerRoot(member)
+	answerRoot(other)
+
+	node.HandleFunc("/os/1.0", func(*http.Request) (int, any) {
+		time.Sleep(limit * 2 / 3)
+
+		return http.StatusOK, nil
+	})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr(), Via: []string{member.Addr(), other.Addr()}})
+
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	defer cancel()
+
+	err := c.Get(ctx, "/1.0", nil)
+	if err != nil || c.Route() != incusos.RouteDirect || len(member.Requests())+len(other.Requests()) != 0 {
+		t.Fatalf("Get = %v by the %q route, and the members saw %v and %v, want the node's own answer alone", err, c.Route(), member.Requests(), other.Requests())
 	}
 }
 

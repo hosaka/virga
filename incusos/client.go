@@ -206,8 +206,14 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out any) error {
 	var reasons []error
 
-	for _, h := range c.hops() {
-		answered, err := c.send(ctx, h, http.MethodGet, ref, payload, out)
+	hops := c.hops()
+
+	for i, h := range hops {
+		bounded, cancel := h.bounded(ctx, len(hops)-i)
+		answered, err := c.send(bounded, h, http.MethodGet, ref, payload, out)
+
+		cancel()
+
 		if answered {
 			c.last = &h
 
@@ -247,6 +253,16 @@ func (c *Client) hops() []hop {
 	last := *c.last
 
 	return append([]hop{last}, slices.DeleteFunc(hops, func(h hop) bool { return h == last })...)
+}
+
+// bounded is ctx for a request by h with left hops to go, h among them. One through a member gets its share of the time ctx has left, since a member can take a request and never answer, and any other gets all of it.
+func (h hop) bounded(ctx context.Context, left int) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || h.route != RouteMember {
+		return ctx, func() {}
+	}
+
+	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
 }
 
 // send makes one request by h. When answered is false the route didn't answer, and err says why.
