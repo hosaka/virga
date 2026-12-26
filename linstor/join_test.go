@@ -102,7 +102,8 @@ func TestJoinGateRefusesAnotherVersion(t *testing.T) {
 		node linstor.Member
 		want string
 	}{
-		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite"},
+		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged"},
+		{atVersion("1.35.3"), linstor.Member{Staged: "1.36.0"}, "node-3 has satellite 1.36.0 staged while the controller is 1.35.3. The join needs node-3 to have 1.35.3 staged, or the controller upgraded to 1.36.0"},
 		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Member{Staged: "1.35.3"}, "the controller wasn't read: no route"},
 		{atVersion("1.35.3"), linstor.Member{Unread: "no route"}, "node-3's satellite wasn't read: no route"},
 		{atVersion("1.35.3"), linstor.Member{}, "node-3 has no satellite staged" + getsApplication},

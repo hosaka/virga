@@ -74,7 +74,13 @@ func matchesControllerIfAny(node string) model.Check {
 			return err
 		}
 
-		return fmt.Errorf("%w. The join needs %s to have %s staged, or a controller of version %s, which takes no member with another satellite", err, node, s.Controller.Version, version)
+		// LINSTOR's database goes back to an older controller only from a copy.
+		upgrade := ""
+		if older(s.Controller.Version, version) {
+			upgrade = ", or the controller upgraded to " + version
+		}
+
+		return fmt.Errorf("%w. The join needs %s to have %s staged%s", err, node, s.Controller.Version, upgrade)
 	}
 }
 

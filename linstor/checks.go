@@ -319,11 +319,16 @@ func bootedOther(s *State, node string) (version string, other bool) {
 
 // toOneVersion says which of node's satellite and the controller to change, the older one.
 func toOneVersion(node, satellite, controller string) string {
-	if slices.Compare(numbers(satellite), numbers(controller)) < 0 {
+	if older(satellite, controller) {
 		return fmt.Sprintf("Bring %s's satellite to %s", node, controller)
 	}
 
 	return "Bring the controller to " + satellite
+}
+
+// older reports whether version is older than other.
+func older(version, other string) bool {
+	return slices.Compare(numbers(version), numbers(other)) < 0
 }
 
 // numbers are the numbers in version, 1, 35 and 3 in "1.35.3".
