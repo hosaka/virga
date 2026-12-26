@@ -767,13 +767,15 @@
         "resource": "incus-volume-6e464d0f9bbe47b4ae734298a18a8255",
         "number": 0,
         "size_kib": 10485760,
-        "exact": true
+        "exact": true,
+        "minor": 1001
       },
       {
         "resource": "incus-volume-e75fcc92524840a9a35b8d06166a813c",
         "number": 0,
         "size_kib": 10485760,
-        "exact": true
+        "exact": true,
+        "minor": 1000
       }
     ],
     "incus": [
