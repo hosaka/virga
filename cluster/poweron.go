@@ -98,7 +98,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	groups := byAutostartPriority(c, all, toStart)
 	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
-		p.Step(startStep(p, c, priority, groups[priority]))
+		p.Step(startStep(c, priority, groups[priority]))
 	}
 
 	if kept != nil {
@@ -325,7 +325,7 @@ func byAutostartPriority(c *model.Cluster, all []Instance, list []StoppedApp) ma
 }
 
 // startStep starts the apps of group that still count when it begins, all at once, reached at c's members.
-func startStep(p *plan.Plan, c *model.Cluster, priority int, group []StoppedApp) plan.Step {
+func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 	names := make([]string, len(group))
 	for n, e := range group {
 		names[n] = e.ref()
@@ -334,9 +334,9 @@ func startStep(p *plan.Plan, c *model.Cluster, priority int, group []StoppedApp)
 	members := memberAddresses(c)
 
 	return plan.Step{
-		Name: fmt.Sprintf("start the apps of priority %d", priority),
-		Say:  fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
-		Done: nothingLeftToStart(p, group),
+		Name:  fmt.Sprintf("start the apps of priority %d", priority),
+		Say:   fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Again: true,
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
@@ -456,8 +456,9 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	members := memberAddresses(c)
 
 	return plan.Step{
-		Name: "clear the list of stopped apps",
-		Say:  "remove the list of the apps the power-off stopped, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
+		Name:  "clear the list of stopped apps",
+		Again: true,
+		Say:   "remove the list of the apps the power-off stopped, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
 		Do: func(ctx context.Context, a *plan.Action) error {
 			left, statuses, err := unstarted(ctx, a, members, kept.Stopped)
 

@@ -275,6 +275,12 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 			t.Fatalf("run %d: Operate() = %v and Close() = %v, want done:\n%s", run+1, err, closed, out.String())
 		}
 
+		for _, line := range []string{"step start the apps of priority 0: to do", "step start the apps of priority 0: left alone: default/x, it is Error"} {
+			if !strings.Contains(out.String(), line+"\n") {
+				t.Fatalf("run %d: the output lacks the line %q:\n%s", run+1, line, out.String())
+			}
+		}
+
 		docs, err := keeper.Load(t.Context(), name)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
@@ -609,7 +615,16 @@ func TestStartTheApps(t *testing.T) {
 		node.Operation("/1.0/instances/b/state", nil)
 		failingStarts(node, tc.failures)
 
-		step := stepOf(t, powerOnPlan(listed(node, "a", "b"), cluster.PowerOnArgs{}), "start the apps of priority 0")
+		p := powerOnPlan(listed(node, "a", "b"), cluster.PowerOnArgs{})
+
+		step := stepOf(t, p, "start the apps of priority 0")
+		if step.Done != nil {
+			t.Fatalf("the step %s has a Done", step.Name)
+		}
+
+		if !step.Again || !stepOf(t, p, "clear the list of stopped apps").Again {
+			t.Fatalf("the start step or the one that clears the list doesn't run again on a resume")
+		}
 
 		act, _ := action(envTarget(t, []*fake.Node{node}))
 		err := step.Do(t.Context(), act)
@@ -619,11 +634,6 @@ func TestStartTheApps(t *testing.T) {
 		switch {
 		case tc.fails:
 			requireFails(t, err, "storage not ready", "default/a")
-
-			if !plan.IsFinal(err) {
-				t.Fatalf("Do = %v, want a final error for a start Incus answered", err)
-			}
-
 		case err != nil:
 			t.Fatalf("with %d of a's starts failing Do = %v", tc.failures, err)
 		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+2*tc.failures:

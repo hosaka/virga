@@ -105,8 +105,10 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 		t.Fatalf("Operate() = %v, want x still stopped and then %s:\n%s", err, ways, out)
 	}
 
-	if starts() != 0 || strings.Contains(err.Error()+out, "run poweron again") {
-		t.Fatalf("Operate() = %v with %d starts of x, want none and no word of running poweron again:\n%s", err, starts(), out)
+	const line = "kept for the next power-on: default/x, it is Stopped. Resume this operation to start it"
+
+	if starts() != 0 || !strings.Contains(out, line) || strings.Contains(err.Error()+out, "run poweron again") {
+		t.Fatalf("Operate() = %v with %d starts of x, want none and the line %q:\n%s", err, starts(), line, out)
 	}
 
 	_, out, err = powerOn(id)
@@ -114,7 +116,11 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 		t.Fatalf("the resume = %v with %d starts of x, want nil and one:\n%s", err, starts(), out)
 	}
 
-	// The clear step ran before the resume, so x's entry is still kept, and counts no more.
+	docs, err := target.Keeper.Load(t.Context(), target.Identity(c))
+	if err != nil || len(docs["cluster"]) != 0 {
+		t.Fatalf("after the resume Load() = %s, %v, want no list kept", docs["cluster"], err)
+	}
+
 	_, out, err = powerOn("")
 	if err != nil || starts() != 1 {
 		t.Fatalf("a further power-on = %v with %d starts of x in all, want nil and no further one:\n%s", err, starts(), out)
