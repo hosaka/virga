@@ -77,7 +77,8 @@ func recorded(t *testing.T, dirs ...string) map[string][]byte {
 type controller struct {
 	*httptest.Server
 
-	refusal string // what it answers every change with, "" takes them
+	refusal string // what it answers a change with, "" takes them all
+	refused string // what the path of a change it refuses ends in, "" for each
 
 	mu      sync.Mutex
 	changes []string // "POST /v1/nodes {...}"
@@ -91,7 +92,7 @@ func (c *controller) asked() []string {
 	return slices.Clone(c.changes)
 }
 
-// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them.
+// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them. It changes nothing for a replica it activates or deactivates.
 func serveController(t *testing.T, answers map[string][]byte) *controller {
 	t.Helper()
 
@@ -114,7 +115,9 @@ func serveController(t *testing.T, answers map[string][]byte) *controller {
 		status, said := http.StatusInternalServerError, c.refusal
 
 		switch {
-		case said != "":
+		case said != "" && strings.HasSuffix(r.URL.Path, c.refused):
+		case strings.HasSuffix(r.URL.Path, "activate"):
+			status, said = http.StatusOK, "changed"
 		case r.Method == http.MethodPut:
 			status, said = modify(answers, r, body)
 		default:
