@@ -400,6 +400,34 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	}
 }
 
+func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
+	incusos.ShortenReboot(t, time.Second)
+
+	l := newLab(t, false)
+	l.nodes[0].HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
+		return http.StatusBadRequest, "no member can take the instances"
+	})
+
+	r, err := l.reboot(t, "")
+	if err == nil || !strings.Contains(err.Error(), "no member can take the instances") {
+		t.Fatalf("a reboot whose evacuation is refused = %v, want it failed with Incus's answer", err)
+	}
+
+	l.printed = func(line string) {
+		if strings.HasPrefix(line, "gate the instances on node-2 were read") {
+			l.lose(2)
+		}
+	}
+
+	_, err = l.reboot(t, r.ID)
+
+	// The operation's own ways out follow the report at once.
+	want := "node-3 is Offline: as the lab has it. Operation " + r.ID + " is unfinished."
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Evacuated") {
+		t.Fatalf("its resume with node-3 off = %v, want its first wait run out with %q and no word on an evacuation", err, want)
+	}
+}
+
 func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	incusos.ShortenReboot(t, time.Second)
 

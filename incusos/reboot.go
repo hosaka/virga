@@ -69,7 +69,15 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
-	p.Wait(plan.PeersWait())
+	p.Wait(lastWait(member + " has rebooted and is restored"))
+}
+
+// lastWait is the wait that every member reaches the others, whose timeout says that the work, done, is over.
+func lastWait(done string) plan.Wait {
+	w := plan.PeersWait()
+	w.OnTimeout = func(error) string { return done + ". Only this wait is left" }
+
+	return w
 }
 
 // rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
@@ -90,7 +98,15 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 
 	first := plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline}
 	if evacuatedBefore(p, c, member) {
-		first.OnTimeout = wayOut
+		first.OnTimeout = func(report error) string {
+			// A list that was read without member as Evacuated leaves nothing to go on from.
+			_, listed := errors.AsType[evacuatedError](report)
+			if !listed && !errors.Is(report, model.ErrMembersUnread) {
+				return ""
+			}
+
+			return wayOut(report)
+		}
 	}
 
 	p.Wait(first)

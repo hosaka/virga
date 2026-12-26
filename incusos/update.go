@@ -148,7 +148,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	}
 
 	if len(behind) > 0 {
-		p.Wait(plan.PeersWait())
+		p.Wait(lastWait("every member runs " + release))
 	}
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
