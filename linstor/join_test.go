@@ -3,6 +3,7 @@ package linstor_test
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -31,7 +32,7 @@ func joinPlan(t *testing.T, c *model.Cluster) *plan.Plan {
 
 // joinGates are the gates of the module's part in the join of node.
 func joinGates(node string) []string {
-	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "LINSTOR lists no old storage pool on " + node, "drive " + node + ":linstor"}
+	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "LINSTOR lists no old storage pool on " + node, "the pool remote can place on " + node, "drive " + node + ":linstor"}
 }
 
 // joinEntries are the entries of the module's part in the join of node.
@@ -220,6 +221,38 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 
 			requireError(t, check(c), tc.want)
 		})
+	}
+}
+
+func TestJoinGateOnTheResourceGroup(t *testing.T) {
+	const would = "which remote would never place on. "
+
+	for _, tc := range []struct {
+		group  string
+		places []string
+		want   string // "" when the gate holds
+	}{
+		{"remote", []string{"fast"}, "the pool remote places on LINSTOR's storage pool fast, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on both first, with linstor resource-group modify remote --storage-pool fast linstor where the controller runs"},
+		{"incus", []string{"fast", "slow"}, "the pool remote places on LINSTOR's storage pools fast and slow, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on all of them first, with linstor resource-group modify incus --storage-pool fast slow linstor where the controller runs"},
+		{"remote", []string{"fast", "linstor"}, ""},
+		{"remote", []string{}, ""},
+	} {
+		c := founded(installed(t, remote), atVersion("1.35.3"))
+		check := checkOf(t, joinPlan(t, c).Gates(), "the pool remote can place on node-3")
+
+		// As in a model recorded before the module read the groups.
+		requireNoError(t, "without a word on the group", check(c))
+
+		linstor.From(c).ResourceGroups = map[string]string{"remote": tc.group}
+		linstor.From(c).PlacesOn = map[string][]string{"remote": tc.places}
+
+		if tc.want == "" {
+			requireNoError(t, fmt.Sprintf("with a group that places on %q", tc.places), check(c))
+
+			continue
+		}
+
+		requireError(t, check(c), tc.want)
 	}
 }
 
