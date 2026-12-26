@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -89,7 +90,7 @@ func (c *controller) asked() []string {
 	return slices.Clone(c.changes)
 }
 
-// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists.
+// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them.
 func serveController(t *testing.T, answers map[string][]byte) *controller {
 	t.Helper()
 
@@ -110,7 +111,12 @@ func serveController(t *testing.T, answers map[string][]byte) *controller {
 		c.changes = append(c.changes, r.Method+" "+r.RequestURI+" "+string(bytes.TrimSpace(body)))
 
 		status, said := http.StatusInternalServerError, c.refusal
-		if said == "" {
+
+		switch {
+		case said != "":
+		case r.Method == http.MethodPut:
+			status, said = modify(answers, r, body)
+		default:
 			status, said = create(answers, r, body)
 		}
 
@@ -159,6 +165,40 @@ func create(answers map[string][]byte, r *http.Request, body []byte) (status int
 	answers[list], _ = json.Marshal(append(listed, posted))
 
 	return http.StatusCreated, "created"
+}
+
+// modify deletes the properties that r lists from its resource definition in answers as a controller does.
+func modify(answers map[string][]byte, r *http.Request, body []byte) (status int, said string) {
+	const list = "/v1/resource-definitions?with_volume_definitions=true"
+
+	var (
+		put    map[string][]string
+		listed []map[string]json.RawMessage
+		props  map[string]string
+	)
+
+	err := errors.Join(json.Unmarshal(body, &put), json.Unmarshal(answers[list], &listed))
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+
+	name, ofDefinition := strings.CutPrefix(r.URL.Path, "/v1/resource-definitions/")
+
+	i := slices.IndexFunc(listed, func(l map[string]json.RawMessage) bool { return string(l["name"]) == strconv.Quote(name) })
+	if !ofDefinition || i < 0 {
+		return http.StatusNotFound, "no such definition"
+	}
+
+	_ = json.Unmarshal(listed[i]["props"], &props)
+
+	for _, key := range put["delete_props"] {
+		delete(props, key)
+	}
+
+	listed[i]["props"], _ = json.Marshal(props)
+	answers[list], _ = json.Marshal(listed)
+
+	return http.StatusOK, "modified"
 }
 
 func answering(answers map[string][]byte) http.Handler {

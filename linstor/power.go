@@ -1,0 +1,242 @@
+package linstor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	golinstor "github.com/LINBIT/golinstor/client"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/plan"
+)
+
+// reconnectTime is how long a power-off's gate rides out what one observation can miss on a cluster that is well, as a satellite that connects anew.
+const reconnectTime = 10 * time.Second
+
+// The deadlines of the waits, before a power-off's first member goes off and before a power-on's first app starts.
+const (
+	stoppedDeadline    = 5 * time.Minute  // in sync once the apps have stopped
+	idleDeadline       = 2 * time.Minute  // no replica in use
+	satellitesDeadline = 5 * time.Minute  // every satellite online
+	resyncDeadline     = 15 * time.Minute // in sync once every member is back
+)
+
+// syncName is the name of the gate and the waits on Synced.
+const syncName = "LINSTOR is in sync"
+
+var (
+	_ cluster.PowerOffer     = Module{}
+	_ cluster.PowerOner      = Module{}
+	_ cluster.Infrastructure = Module{}
+)
+
+// Infrastructure is the instance the controller runs in, none while that isn't known.
+func (Module) Infrastructure(c *model.Cluster) []cluster.Instance {
+	ctl := From(c).Controller
+	if ctl.Instance == "" {
+		return nil
+	}
+
+	return []cluster.Instance{{Project: ctl.Project, Name: ctl.Instance}}
+}
+
+// AppsRunning adds the gates, and clears the exact size of each volume that grew. That comes before the first stop, since a stop can have LINSTOR shrink a device back to its exact size.
+func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs) {
+	if !powersOff(p, c) {
+		return
+	}
+
+	s := From(c)
+
+	if s.Controller.Instance == "" && s.Controller.InstanceUnread == "" {
+		p.Note(inNoInstance(s.Controller))
+	}
+
+	p.GateWithin("LINSTOR's controller is known", reconnectTime, controllerLeftRunning(p, c))
+	p.GateWithin(syncName, reconnectTime, Synced)
+	p.Gate("every member starts the controller's satellite", ControllerAnswers)
+	p.GateWithin("whether each replica is in use is known", reconnectTime, UseKnown)
+	// By a resume no container may be left to read a size through.
+	p.Gate("the size of every exact volume was read", func(*model.Cluster) error { return SizesRead(c) })
+	p.Gate("no volume grew since this was planned", noneGrewBut(p, grown(s)))
+
+	volumes := grownByName(s)
+	for _, name := range slices.Sorted(maps.Keys(volumes)) {
+		p.Step(clearStep(c, name, volumes[name]))
+	}
+}
+
+// AppsStopped waits until LINSTOR is in sync and no replica is in use.
+func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs) {
+	if !powersOff(p, c) {
+		return
+	}
+
+	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: stoppedDeadline})
+	p.Wait(plan.Wait{
+		Name:     "no replica is in use",
+		Check:    Idle,
+		Deadline: idleDeadline,
+		OnTimeout: func(error) string {
+			return "Stop what still uses them and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again"
+		},
+	})
+}
+
+// InfrastructureRunning waits for every member's satellite and until LINSTOR is in sync, on a cluster whose Incus uses a controller.
+func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOnArgs) {
+	if From(c).Controller.Connection == "" {
+		return
+	}
+
+	p.Wait(plan.Wait{Name: "every member's satellite is online", Check: everySatelliteOnline, Deadline: satellitesDeadline})
+	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: resyncDeadline})
+}
+
+// powersOff reports whether the module has a part in p, a power-off of c: c's Incus uses a controller, and no earlier run began to power a member off.
+func powersOff(p *plan.Plan, c *model.Cluster) bool {
+	return From(c).Controller.Connection != "" && !cluster.PowerOffBegan(p, c)
+}
+
+// inNoInstance is the note on the controller ctl, whose address no instance has.
+func inNoInstance(ctl Controller) string {
+	var hosts []string
+
+	urls, _ := controllerURLs(ctl.Connection) // the observation reached one of them
+	for _, u := range urls {
+		hosts = append(hosts, u.Hostname())
+	}
+
+	note := fmt.Sprintf("LINSTOR's controller at %s is no instance of this cluster, so this leaves it as it is", strings.Join(hosts, " or "))
+	if ctl.InstanceUnsettled {
+		note += ", or its instance shows no address yet"
+	}
+
+	return note
+}
+
+// controllerLeftRunning holds when it is known which instance the controller runs in, if any, and p, planned from planned, leaves that one running.
+func controllerLeftRunning(p *plan.Plan, planned *model.Cluster) model.Check {
+	return onCluster(func(_ *model.Cluster, s *State) error {
+		ctl := s.Controller
+
+		switch {
+		case ctl.InstanceUnread != "":
+			return fmt.Errorf("the instance it runs in isn't known and could be stopped as an app: %s", ctl.InstanceUnread)
+		case ctl.Instance == "" || namedAsInfrastructure(p, planned, ctl):
+			return nil
+		}
+
+		return model.WontRecover(fmt.Errorf("it runs in %s/%s, which wasn't known when this was planned and would be stopped as an app. %s", ctl.Project, ctl.Instance, startAgain(p)))
+	})
+}
+
+// namedAsInfrastructure reports whether a module of p names the instance of ctl as infrastructure of c.
+func namedAsInfrastructure(p *plan.Plan, c *model.Cluster, ctl Controller) bool {
+	return slices.ContainsFunc(plan.Hooks[cluster.Infrastructure](p), func(h cluster.Infrastructure) bool {
+		return slices.ContainsFunc(h.Infrastructure(c), func(i cluster.Instance) bool { return i.Project == ctl.Project && i.Name == ctl.Instance })
+	})
+}
+
+// noneGrewBut holds when every volume that grew has the definition of one of cleared, those whose exact size p clears. Any other would shrink back.
+func noneGrewBut(p *plan.Plan, cleared []VolumeDefinition) model.Check {
+	return onCluster(func(_ *model.Cluster, s *State) error {
+		var names []string
+
+		for _, v := range grown(s) {
+			if !slices.ContainsFunc(cleared, func(c VolumeDefinition) bool { return c.Resource == v.Resource }) {
+				names = append(names, s.volumeName(v.Resource))
+			}
+		}
+
+		if len(names) == 0 {
+			return nil
+		}
+
+		slices.Sort(names)
+
+		return fmt.Errorf("%s grew since this was planned. %s", strings.Join(slices.Compact(names), " and "), startAgain(p))
+	})
+}
+
+// startAgain says how to get a plan of the cluster as it is now.
+func startAgain(p *plan.Plan) string {
+	if p.Resumed() {
+		return "Abandon this operation and start the power-off again"
+	}
+
+	return "Start the power-off again"
+}
+
+// grownByName are the volumes of s that grew, by what a person knows them by, which a virtual machine's two share as they share their definition.
+func grownByName(s *State) map[string][]VolumeDefinition {
+	volumes := map[string][]VolumeDefinition{}
+
+	for _, v := range grown(s) {
+		name := s.volumeName(v.Resource)
+		volumes[name] = append(volumes[name], v)
+	}
+
+	return volumes
+}
+
+// clearStep clears the exact size on the definitions of volumes, all of them known as name and grown in c.
+func clearStep(c *model.Cluster, name string, volumes []VolumeDefinition) plan.Step {
+	s := From(c)
+
+	var (
+		definitions []string
+		larger      int64
+	)
+
+	for _, v := range volumes {
+		if !slices.Contains(definitions, v.Resource) {
+			definitions = append(definitions, v.Resource)
+		}
+
+		larger = max(larger, s.largest(v)-v.SizeKiB)
+	}
+
+	return plan.Step{
+		Name: "clear the exact size of " + name,
+		Say:  fmt.Sprintf("clear %s on the definition of %s, whose device is %d KiB larger, so the device keeps its size. It isn't set again, since LINSTOR takes it only before a replica is deployed. Incus drops it too when it resizes a volume", exactProperty, name, larger),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			client, err := controllerOf(ctx, a, c, s.Controller.Version)
+			if err != nil {
+				return err
+			}
+
+			for _, definition := range definitions {
+				err := client.ResourceDefinitions.Modify(ctx, definition, golinstor.GenericPropsModify{DeleteProps: golinstor.DeleteProps{exactProperty}})
+				if err != nil && !errors.Is(err, golinstor.NotFoundError) { // a volume that is gone has no device to shrink
+					return answered(err)
+				}
+			}
+
+			return nil
+		},
+		Done: cleared(name, definitions),
+	}
+}
+
+// cleared holds when the controller's lists were read and none of definitions, known as name, has an exact size. One that is gone has none.
+func cleared(name string, definitions []string) model.Check {
+	return onCluster(func(_ *model.Cluster, s *State) error {
+		switch {
+		case s.Unread != "":
+			return listsUnread(s)
+		case s.Controller.Connection == "":
+			return errUnset
+		case slices.ContainsFunc(s.Volumes, func(v VolumeDefinition) bool { return v.Exact && slices.Contains(definitions, v.Resource) }):
+			return fmt.Errorf("%s still has its exact size", name)
+		}
+
+		return nil
+	})
+}

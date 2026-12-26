@@ -154,7 +154,7 @@ func registerStep(c *model.Cluster, node string) plan.Step {
 		Name: fmt.Sprintf("register %s in LINSTOR", node),
 		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, hostOf(c.Nodes[node].Address)),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(ctx, a, c, node)
+			client, err := controllerOf(ctx, a, c, From(c).Members[node].Staged)
 			if err != nil {
 				return err
 			}
@@ -232,7 +232,7 @@ func storagePoolStep(c *model.Cluster, node string) plan.Step {
 		Name: "create LINSTOR's storage pool on " + node,
 		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", storagePool, node, dataset, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(ctx, a, c, node)
+			client, err := controllerOf(ctx, a, c, From(c).Members[node].Staged)
 			if err != nil {
 				return err
 			}
@@ -288,11 +288,11 @@ func newest(a *plan.Action, c *model.Cluster) *model.Cluster {
 	return cmp.Or(a.Target.Earlier, c)
 }
 
-// controllerOf is a client for the controller the newest model has the cluster's Incus use, for a step on node.
-func controllerOf(ctx context.Context, a *plan.Action, c *model.Cluster, node string) (*controllerClient, error) {
+// controllerOf is a client for the controller the newest model has the cluster's Incus use. version is what the error asks for when it uses none.
+func controllerOf(ctx context.Context, a *plan.Action, c *model.Cluster, version string) (*controllerClient, error) {
 	live := newest(a, c)
 	if connectionOf(live) == "" {
-		return nil, plan.Final(unset(From(c).Members[node].Staged))
+		return nil, plan.Final(unset(version))
 	}
 
 	return newControllerClient(ctx, a.Target, live)
