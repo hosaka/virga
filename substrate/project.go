@@ -102,6 +102,13 @@ func (h *Host) Projects() ([]*Project, error) {
 
 // DeleteProject deletes a project Virga made with everything in it and its bridges. A missing project is fine.
 func (h *Host) DeleteProject(name string) error {
+	return h.deleteProject(context.Background(), name)
+}
+
+// deleteProject is DeleteProject, ended by ctx.
+func (h *Host) deleteProject(ctx context.Context, name string) error {
+	h = h.within(ctx)
+
 	project, _, err := h.server.GetProject(name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		return nil
@@ -117,7 +124,7 @@ func (h *Host) DeleteProject(name string) error {
 
 	p := h.project(name)
 
-	err = p.deleteInstances()
+	err = p.deleteInstances(ctx)
 	if err != nil {
 		return err
 	}
@@ -305,21 +312,21 @@ func (p *Project) DeleteVolume(pool, volume string) error {
 	return nil
 }
 
-func (p *Project) deleteInstances() error {
+func (p *Project) deleteInstances(ctx context.Context) error {
 	names, err := p.server.GetInstanceNames(api.InstanceTypeAny)
 	if err != nil {
 		return fmt.Errorf("project %s: %w", p.name, err)
 	}
 
 	for _, name := range names {
-		err := p.stop(context.Background(), name, true, 0)
+		err := p.stop(ctx, name, true, 0)
 		if err != nil {
 			return err
 		}
 
 		op, err := p.server.DeleteInstance(name)
 		if err == nil {
-			err = op.Wait()
+			err = op.WaitContext(ctx)
 		}
 
 		if err != nil {
