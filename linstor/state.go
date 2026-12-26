@@ -9,15 +9,17 @@ import (
 
 // State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty, Unread and IncusUnread too.
 type State struct {
-	Settings    *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
-	Controller  Controller           `json:"controller"`
-	Members     map[string]Member    `json:"members"`                // by node
-	Satellites  map[string]Satellite `json:"satellites"`             // by LINSTOR node name
-	Resources   []Resource           `json:"resources"`              // by name
-	Volumes     []VolumeDefinition   `json:"volumes"`                // by resource, then number
-	Incus       []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
-	Unread      string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
-	IncusUnread string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
+	Settings       *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
+	Controller     Controller           `json:"controller"`
+	Members        map[string]Member    `json:"members"`                // by node
+	Satellites     map[string]Satellite `json:"satellites"`             // by LINSTOR node name
+	Resources      []Resource           `json:"resources"`              // by name
+	Volumes        []VolumeDefinition   `json:"volumes"`                // by resource, then number
+	Incus          []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
+	ResourceGroups map[string]string    `json:"resource_groups"`        // by Incus pool on LINSTOR, the name of its resource group
+	PlacesOn       map[string][]string  `json:"places_on"`              // by Incus pool, the storage pools its resource group places on, empty for any. A pool without an entry has a group that LINSTOR didn't list
+	Unread         string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
+	IncusUnread    string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
 }
 
 // Controller is the LINSTOR controller the cluster uses, empty without a connection.

@@ -46,16 +46,14 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _
 	// The operations' gates report a section SettingsOf refuses.
 	s.Settings, _ = SettingsOf(c.Topology)
 
-	var wg sync.WaitGroup
+	var (
+		wg sync.WaitGroup
+		l  lists
+	)
 
 	wg.Go(func() { s.Members = observeMembers(ctx, t, c, s.Settings) })
-	wg.Go(func() { s.Incus, s.IncusUnread = observeIncus(ctx, t, c) })
-	wg.Go(func() {
-		var l lists
-
-		s.Controller, l, s.Unread = observeController(ctx, t, c)
-		s.Satellites, s.Resources, s.Volumes = l.satellites, l.resources, l.volumes
-	})
+	wg.Go(func() { s.Incus, s.ResourceGroups, s.IncusUnread = observeIncus(ctx, t, c) })
+	wg.Go(func() { s.Controller, l, s.Unread = observeController(ctx, t, c) })
 
 	wg.Wait()
 
@@ -63,6 +61,16 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _
 	err := ctx.Err()
 	if err != nil {
 		return nil, err
+	}
+
+	s.Satellites, s.Resources, s.Volumes = l.satellites, l.resources, l.volumes
+	s.PlacesOn = map[string][]string{}
+
+	for pool, group := range s.ResourceGroups {
+		pools, listed := l.groups[group]
+		if listed {
+			s.PlacesOn[pool] = pools
+		}
 	}
 
 	return s, nil
@@ -183,11 +191,12 @@ type lists struct {
 	satellites map[string]Satellite
 	resources  []Resource
 	volumes    []VolumeDefinition
+	groups     map[string][]string // by resource group, the storage pools it places on
 }
 
 // emptyLists are lists of nothing.
 func emptyLists() lists {
-	return lists{satellites: map[string]Satellite{}, resources: []Resource{}, volumes: []VolumeDefinition{}}
+	return lists{satellites: map[string]Satellite{}, resources: []Resource{}, volumes: []VolumeDefinition{}, groups: map[string][]string{}}
 }
 
 // observeController reads the controller c's Incus uses, its lists, and then the instance it runs in beside the devices of its volumes. When one list can't be read all are empty, and unread says why.
@@ -237,7 +246,7 @@ func readController(ctx context.Context, client *controllerClient) (version stri
 	return answer.Version, l, "", ""
 }
 
-// readLists reads the controller's nodes with their storage pools, and its resources with their volumes.
+// readLists reads the controller's nodes with their storage pools, its resources with their volumes, and what its resource groups place on.
 func readLists(ctx context.Context, client *controllerClient) (lists, error) {
 	nodes, err := client.Nodes.GetAll(ctx)
 	if err != nil {
@@ -260,7 +269,16 @@ func readLists(ctx context.Context, client *controllerClient) (lists, error) {
 		return lists{}, fmt.Errorf("the resource definitions: %w", err)
 	}
 
+	groups, err := client.ResourceGroups.GetAll(ctx)
+	if err != nil {
+		return lists{}, fmt.Errorf("the resource groups: %w", err)
+	}
+
 	l := emptyLists()
+
+	for _, g := range groups {
+		l.groups[g.Name] = append([]string{}, g.SelectFilter.StoragePoolList...)
+	}
 
 	for _, n := range nodes {
 		l.satellites[n.Name] = Satellite{Address: satelliteAddress(n), Connection: n.ConnectionStatus, StoragePools: storagePools(n.Name, pools)}

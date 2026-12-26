@@ -53,6 +53,7 @@ func recorded(t *testing.T, dirs ...string) map[string][]byte {
 		"/v1/nodes":              "nodes.json",
 		"/v1/view/storage-pools": "view-storage-pools.json",
 		"/v1/view/resources":     "view-resources.json",
+		"/v1/resource-groups":    "resource-groups.json",
 		"/v1/resource-definitions?with_volume_definitions=true": "resource-definitions-with-volumes.json",
 	} {
 		for _, dir := range dirs {
@@ -323,6 +324,9 @@ func TestObserveBeforeAnyController(t *testing.T) {
 		Resources:  []linstor.Resource{},
 		Volumes:    []linstor.VolumeDefinition{},
 		Incus:      []string{},
+
+		ResourceGroups: map[string]string{},
+		PlacesOn:       map[string][]string{},
 	}
 
 	if !reflect.DeepEqual(s, want) {
@@ -603,12 +607,14 @@ func TestObserveAControllerThatDoesNotAnswer(t *testing.T) {
 		})
 	}
 
-	answers := recorded(t, "app")
-	delete(answers, "/v1/view/resources")
+	for _, list := range []string{"/v1/view/resources", "/v1/resource-groups"} {
+		answers := recorded(t, "app")
+		delete(answers, list)
 
-	s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
-	if s.Controller.Version != "1.35.3" || s.Controller.Unread != "" || !strings.Contains(s.Unread, "404") || len(s.Satellites) != 0 {
-		t.Errorf("with one list failing the state is %+v, want the controller read, no list and why", s)
+		s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
+		if s.Controller.Version != "1.35.3" || s.Controller.Unread != "" || !strings.Contains(s.Unread, "404") || len(s.Satellites) != 0 {
+			t.Errorf("with %s failing the state is %+v, want the controller read, no list and why", list, s)
+		}
 	}
 }
 
@@ -698,6 +704,35 @@ func TestObserveNamesIncusVolumesAsLINSTORDoes(t *testing.T) {
 	s = observe(t, newTarget(t), c)
 	if !strings.Contains(s.IncusUnread, "no answer") {
 		t.Errorf("with the pools unread Incus is unread %q, want why", s.IncusUnread)
+	}
+}
+
+func TestObserveWhatEachPoolPlacesOn(t *testing.T) {
+	nodes := threeNodes(t)
+	c := formed(t, nodes, serveController(t, recorded(t, "app")).URL)
+	cluster.From(c).Drivers = map[string]cluster.Driver{"local": {Name: "zfs"}}
+
+	for pool, group := range map[string]string{"remote": "", "any": "DfltRscGrp", "unlisted": "gone", "volumes-unread": "remote"} {
+		cluster.From(c).Drivers[pool] = cluster.Driver{Name: "linstor"}
+
+		config := api.ConfigMap{}
+		if group != "" {
+			config["linstor.resource_group.name"] = group
+		}
+
+		nodes[0].Handle("/1.0/storage-pools/"+pool, api.StoragePool{Name: pool, Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: config}})
+
+		if pool != "volumes-unread" {
+			nodes[0].Handle("/1.0/storage-pools/"+pool+"/volumes", []api.StorageVolume{})
+		}
+	}
+
+	s := observe(t, newTarget(t), c)
+	groups := map[string]string{"remote": "remote", "any": "DfltRscGrp", "unlisted": "gone", "volumes-unread": "remote"}
+	places := map[string][]string{"remote": {"linstor"}, "any": {}, "volumes-unread": {"linstor"}}
+
+	if !maps.Equal(s.ResourceGroups, groups) || !reflect.DeepEqual(s.PlacesOn, places) || !strings.Contains(s.IncusUnread, "pool volumes-unread") {
+		t.Fatalf("the pools have the groups %v and place on %v, Incus unread %q, want %v and %v, and why the volumes of one weren't read", s.ResourceGroups, s.PlacesOn, s.IncusUnread, groups, places)
 	}
 }
 
@@ -865,8 +900,8 @@ func TestClientTakesNothingFromTheShell(t *testing.T) {
 
 	written := stderrOf(t, func() { s = observe(t, newTarget(t), c) })
 
-	if s.Controller.Version != "1.35.3" || s.Unread != "" || len(asked) != 5 {
-		t.Fatalf("the controller is %+v, the lists unread %q after %d requests, want it read in 5", s.Controller, s.Unread, len(asked))
+	if s.Controller.Version != "1.35.3" || s.Unread != "" || len(asked) != 6 {
+		t.Fatalf("the controller is %+v, the lists unread %q after %d requests, want it read in 6", s.Controller, s.Unread, len(asked))
 	}
 
 	for _, r := range asked {
