@@ -62,7 +62,13 @@ func TestUpdateMovesLINSTOR(t *testing.T) {
 	volume.requireKept(t, c)
 	c.Check(t, controllerRunsOn(before.Member))
 
+	boot := bootOf(t, c, before.Member)
+
 	c.Do(t, incusos.Reboot.With(incusos.RebootArgs{Member: before.Member}))
+
+	if bootOf(t, c, before.Member) == boot {
+		t.Fatalf("%s still has the boot it had before its reboot, %s", before.Member, boot)
+	}
 
 	volume.requireKept(t, c)
 	c.Check(t, controllerRunsOn(before.Member))
@@ -210,7 +216,23 @@ func controllerRunsOn(member string) model.Check {
 	}
 }
 
-// everyMemberRuns holds when every member runs the release, its satellite is online and pinned, and the controller has the satellites' version.
+// bootOf is the kernel's id of the member's boot.
+func bootOf(t *testing.T, c *harness.Cluster, member string) (boot string) {
+	t.Helper()
+
+	c.Check(t, func(m *model.Cluster) error {
+		boot = incusos.From(m).Nodes[member].BootID
+		if boot == "" {
+			return fmt.Errorf("%s gives no id of its boot", member)
+		}
+
+		return nil
+	})
+
+	return boot
+}
+
+// everyMemberRuns holds when every member runs the release, its satellite is that release's, online and pinned, and the controller has the satellites' version.
 func everyMemberRuns(release string) model.Check {
 	return func(c *model.Cluster) error {
 		version, err := linstor.Version(c)
@@ -218,15 +240,17 @@ func everyMemberRuns(release string) model.Check {
 			return err
 		}
 
-		state := linstor.From(c)
-		if state.Controller.Version != version {
-			return fmt.Errorf("LINSTOR's controller is %q, want the satellites' %s", state.Controller.Version, version)
+		controller := linstor.From(c).Controller
+		if controller.Version != version {
+			return fmt.Errorf("LINSTOR's controller is %q, want the satellites' %s", controller.Version, version)
 		}
 
 		for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-			runs := incusos.From(c).Nodes[member].Release
-			if runs != release || !state.Members[member].Pinned {
-				return fmt.Errorf("%s runs %s with its satellite pinned %t, want %s and pinned", member, runs, state.Members[member].Pinned, release)
+			node := incusos.From(c).Nodes[member]
+			satellite := node.Applications["incus-linstor"]
+
+			if node.Release != release || satellite.Version != release || !satellite.Pinned {
+				return fmt.Errorf("%s runs %s with the satellite of %s, pinned %t, want both of %s and the satellite pinned", member, node.Release, satellite.Version, satellite.Pinned, release)
 			}
 
 			err = linstor.SatelliteOnline(member)(c)
