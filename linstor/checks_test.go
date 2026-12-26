@@ -29,12 +29,21 @@ func bootstrapped(t *testing.T) *model.Cluster {
 	return c
 }
 
-// inSync is bootstrapped with no resource in use, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's.
+// inSync is bootstrapped with node-1 as the database leader, no resource in use, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's.
 func inSync(t *testing.T) *model.Cluster {
 	t.Helper()
 
 	c := bootstrapped(t)
 	s := linstor.From(c)
+
+	for name, m := range c.Members {
+		m.Roles = []string{"database"}
+		if name == "node-1" {
+			m.Roles = []string{"database-leader", "database"}
+		}
+
+		c.Members[name] = m
+	}
 
 	byType := map[string]linstor.Resource{}
 
@@ -460,20 +469,21 @@ func TestAgrees(t *testing.T) {
 
 func TestStagedMatchesController(t *testing.T) {
 	check := linstor.StagedMatchesController("node-2")
+	version := linstor.From(inSync(t)).Controller.Version
 
 	// The satellite's service not being read says nothing of what is staged.
-	err := check(changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.35.3", Unread: "boom"} }))
+	err := check(changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: version, Unread: "boom"} }))
 	if err != nil {
 		t.Fatalf("StagedMatchesController on the controller's version: %v", err)
 	}
 
 	for want, change := range map[string]func(s *linstor.State){
-		"node-2 has satellite 1.34.0 staged while the controller is 1.35.3": func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.34.0"} },
-		"node-2 has no satellite staged":                                    func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} },
-		"node-2's satellite wasn't read: no route":                          func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} },
-		"node-2 isn't in the model":                                         func(s *linstor.State) { delete(s.Members, "node-2") },
-		"the controller wasn't read: no route":                              func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} },
-		"storage.linstor.controller_connection is unset":                    func(s *linstor.State) { s.Controller = linstor.Controller{} },
+		"node-2 has satellite 1.34.0 staged while the controller is " + version: func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.34.0"} },
+		"node-2 has no satellite staged":                                        func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} },
+		"node-2's satellite wasn't read: no route":                              func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} },
+		"node-2 isn't in the model":                                             func(s *linstor.State) { delete(s.Members, "node-2") },
+		"the controller wasn't read: no route":                                  func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} },
+		"storage.linstor.controller_connection is unset":                        func(s *linstor.State) { s.Controller = linstor.Controller{} },
 	} {
 		err = check(changed(t, change))
 		requireError(t, err, want)
@@ -494,7 +504,7 @@ func TestControllerAnswers(t *testing.T) {
 	requireWontRecover(t, err, false)
 
 	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Controller.Version = "1.34.0" }))
-	requireError(t, err, "node-1 has satellite 1.35.3 staged while the controller is 1.34.0, node-2 has satellite 1.35.3 staged while the controller is 1.34.0, node-3 has satellite 1.35.3 staged while the controller is 1.34.0")
+	requireError(t, err, strings.ReplaceAll("node-1 has satellite <v> staged while the controller is 1.34.0, node-2 has satellite <v> staged while the controller is 1.34.0, node-3 has satellite <v> staged while the controller is 1.34.0", "<v>", linstor.From(inSync(t)).Controller.Version))
 	requireWontRecover(t, err, true)
 
 	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} }))
