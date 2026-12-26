@@ -32,8 +32,8 @@ Every operation observes the cluster, decides a plan and only then acts, and the
 
 The spec is written at two depths.
 
-- **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks, its parts in bootstrap and join and in powering off and on, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
-- **Contract depth** for OVN, and for LINSTOR's part in the OS update and in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
+- **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks, its parts in bootstrap and join, in the OS update and in powering off and on, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
+- **Contract depth** for OVN, and for LINSTOR's part in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
 
 Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
 
@@ -647,11 +647,11 @@ A wait polls its check every 10 seconds until it holds or its deadline passes.
 - **A remedy that fails on an error the cluster answered,** as a step does below, fails the wait at once. Any other error goes to the run's log.
 - **On a timeout it prints a diagnosis:** what each member sees on its own, as section 7.4 describes.
 - **A wait can carry a probe in place of its check,** asked every 2 seconds. Its timeout prints the diagnosis of the run's earlier model, section 5.5, since the wait observed none.
-- **A wait can say how to go on when it fails,** where only the operation knows it. The text follows the wait's last report, which it is made from, and comes before the two commands every unfinished operation names. It comes at the deadline, when the remedy changed nothing and when the check says that waiting won't help, so it doesn't speak of the time. A join's last wait has one and a power-on's wait on the infrastructure, section 6.3, and so do the waits on LINSTOR of a power-off, a power-on and a member's reboot, section 6.4.
+- **A wait can say how to go on when it fails,** where only the operation knows it. The text follows the wait's last report, which it is made from, and comes before the two commands every unfinished operation names. It comes at the deadline, when the remedy changed nothing and when the check says that waiting won't help, so it doesn't speak of the time. A join's last wait has one and a power-on's wait on the infrastructure, section 6.3, and so do the waits on LINSTOR of a power-off, a power-on, an update and a member's reboot, section 6.4.
 
 #### Order among members
 
-An operation that works through the members one by one has an order of its own, and its hooks can constrain it. A hook gives constraints, `plan.Before`, each saying that one member comes before another and why, and the owner sorts the members with `plan.Order(preferred, constraints)`: at each place it takes the first member of its own preference whose predecessors are placed, so every constraint holds and the preference decides the rest. A constraint that names a member the cluster lacks is passed over. Constraints that contradict each other fail a gate that names them, each as `<first> before <then> (<why>)`. The update prefers the members that don't vote first, then the voters, the database leader last, each group by name, and its hook is `incusos.Orderer`, section 6.2.
+An operation that works through the members one by one has an order of its own, and its hooks can constrain it. A hook gives constraints, `plan.Before`, each saying that one member comes before another and why, and the owner sorts the members with `plan.Order(preferred, constraints)`: at each place it takes the first member of its own preference whose predecessors are placed, so every constraint holds and the preference decides the rest. A constraint that names a member the cluster lacks is passed over. Constraints that contradict each other fail a gate that names them, each as `<first> before <then> (<why>)`. The update prefers the members that don't vote first, then the voters, the database leader last, each group by name, and its hook is `incusos.Orderer`, section 6.2. linstor's constraints put the members with LINSTOR storage first and the controller's member last among them, section 6.4, so there the leader isn't always the last to reboot.
 
 #### Steps
 
@@ -1033,7 +1033,7 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 - A hook adds gates, steps, waits and postconditions to the plan it's given. It changes nothing itself.
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
-- **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
+- **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, and its part in the update those that implement `linstor.ControllerUpgrader`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
 - An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, section 6.3. Bootstrap and join have one more, for the drives a module's pools are on, section 6.3 too.
 - Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
 
@@ -1199,7 +1199,7 @@ An `images` provider with no `server_url` follows upstream's server, `https://im
 | `no member is evacuated` | a member is `Evacuated`, as a reboot that didn't finish leaves it, and names `virga incusos reboot <member>`, which finishes that reboot. It passes a member whose evacuation an earlier run of this update began, and without the member list a roll that is rebooting a member. |
 | `the provider offers a release` | the target is unknown, unless `--stage-only`, or the offer is one of the two that refuse. It judges the offer the plan was built from, so a resume keeps the first run's. |
 | `the order among members holds` | the hooks' constraints contradict each other, section 5.6 |
-| `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. Until the linstor module has its parts in the update and the reboot, phase 10c, nothing waits for `Synced` between two members' reboots, and the refusal names the linstor module as what is missing. |
+| `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. The gate is there only when the linstor module isn't among the modules, as in a `virga` that runs outside a repository. Nothing would wait for `Synced` between two members' reboots then, and the refusal names the linstor module as what is missing. With the module its own gates judge LINSTOR, section 6.4. |
 | `no member reboots by itself after an update` | a member has `auto_reboot` set, with or without `--stage-only`. IncusOS would reboot it as soon as its check staged the update, unevacuated, and Virga never changes a node's update settings. The refusal names the members. |
 
 **Before the stage** the hooks' entries that come once, with `--stage-only` too and when every member has staged the target already. An update with nothing to do has none.
@@ -1235,7 +1235,7 @@ Reboots one member and brings back what ran on it. The update's roll is this pla
 | `<member> is a member and answers` | it isn't a member, or its IncusOS API wasn't read: there is nothing to reboot through the API. It passes once an earlier run began the member's reboot, since a resume may find it down. |
 | `<member> is online or evacuated` | the member is in any other status. It passes an `Evacuating` member once an earlier run began the evacuation, and any status once one began the reboot. |
 | `every member but <member> is online` | another member isn't `Online`, or its IncusOS API wasn't read or doesn't report it ready: the cluster would lose a second member. Incus can list a member `Online` that is gone or still booting, section 15.2. Without the member list it passes once an earlier run began the member's reboot, below. When it fails with the member `Evacuated`, or on a resume that can't tell, it gives the ways on of step 4. |
-| `no node runs incus-linstor` | as the update's |
+| `no node runs incus-linstor` | as the update's, and only without the linstor module too |
 
 1. The hooks' entries before the reboot.
 2. A wait `every member but <member> is online`, 15 minutes, for what the gate of the same name asks. It holds once the member has booted again, since nothing left of its reboot takes it down. Where the member can be `Evacuated` from before this wait, as on a resume that began its evacuation, a wait that runs out says the way on of step 4, but only when its last report has the member `Evacuated` or is that the member list wasn't read. A list that has it in another status leaves nothing to go on from, and a wait that no observation finished says none either, since the resume's gate says it then.
@@ -1257,7 +1257,9 @@ A member's entries are tied to this reboot by its boot: once it has booted again
 
 A resume can also meet a cluster that gives no list of its members, since the member that reboots can be the remote's only address, or one of the voters a majority needs. Once an earlier run began a member's reboot, and evacuated no other since, the gates that go through the members pass without the list. Nothing left takes a member down before a wait has read it, since the first one, `every member but <member> is online`, goes on until the list is there. At any other point the gates refuse, a resume that would stage or evacuate included.
 
-A member left `Evacuated` by a reboot that was abandoned is finished by `virga incusos reboot <member>`, its evacuation shown done already.
+A member left `Evacuated` by a reboot that was abandoned is finished by `virga incusos reboot <member>`, its evacuation shown done already. The member that LINSTOR's controller runs on is the exception. Its controller is stopped with it, so the lists that linstor's gates judge can't be read, and they refuse and name `incus cluster restore <remote>:<member>`, section 6.4.
+
+A reboot or a roll that is abandoned between a member's readmission, step 8, and its restore leaves the member `Online` with its apps stopped. `incus cluster restore <remote>:<member>` brings them back.
 
 Restore comes after the hooks of step 8 on purpose. A start fails while its storage isn't ready, and LINSTOR's hook waits for the satellite and for sync first.
 
@@ -1556,7 +1558,7 @@ The root counts as movable on any pool, so an instance whose root is on a local 
 
 ### 6.4 linstor
 
-The linstor module reads the cluster's LINSTOR, judges it, brings LINSTOR up as a cluster is bootstrapped and as nodes join, and takes it through a power-off. Its parts in the OS update and in removing a node are at contract depth. The procedures there are the ones a working four-node cluster is updated with, and their internals are written when the roadmap reaches them.
+The linstor module reads the cluster's LINSTOR, judges it, brings LINSTOR up as a cluster is bootstrapped and as nodes join, and takes it through an OS update, a member's reboot and a power-off. Its part in removing a node is at contract depth, and its internals are written when the roadmap reaches it.
 
 A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and still reads and checks a cluster that has a controller.
 
@@ -1643,20 +1645,82 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 
 #### Its part in the OS update
 
-Contract depth. LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin.
+LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin: the members stage the OS, then each stages its satellite, the controller is upgraded once, and the members reboot into satellites that match it.
 
-| Hook | What linstor adds |
+It adds nothing on a cluster whose `storage.linstor.controller_connection` is unset. A Virga without the linstor module refuses the update and the reboot of a cluster whose members run `incus-linstor`, by the gate `no node runs incus-linstor`, section 6.2. So does a repository that doesn't list the module.
+
+**Before anything is staged,** on a first run only, since an earlier run can have left a member unpinned or its volumes behind:
+
+| Gate | Refuses when |
 |---|---|
-| gates | `incus-linstor` is pinned on every member. `Synced`. The size of every volume with an exact size was read, but not with `--stage-only`, which takes no member down. |
-| before a member's check | Unpin `incus-linstor`, check that one application, pin it again. The pin goes back on whether the check worked or not. |
-| once before the first reboot | A gate that every member staged the same satellite version. Then the controller's upgrade to that version when it differs, below. |
-| the order among members | Members with LINSTOR storage first, the controller's member last among them, then the diskless ones, which need their peers on the controller's version to attach again. |
-| before a member's reboot | A wait for `Synced`. Clear the exact size of every volume that drifted, so it keeps the size it grew to. A wait for `StagedMatchesController`. |
-| after a member's reboot | A wait for `SatelliteOnline`. A wait for `Synced`, whose remedy re-attaches the replicas that are behind, unused and have two up-to-date peers, after five minutes without change. |
+| `incus-linstor is pinned on every member` | a member doesn't pin the application: `node-2 doesn't pin incus-linstor, so the check would move its satellite off the controller's version`, with the `PUT` that pins it. Or a member has no satellite staged, or it wasn't read. |
+| `LINSTOR is in sync`, within 10 seconds | `Synced` fails |
 
-`virga incusos reboot` has the gate on the sizes for the volumes with a replica on its member. The gate refuses per volume, in a power-off too: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`. Where a satellite is at `VERSION_MISMATCH` it asks for a container whose disks aren't on LINSTOR, as under the checks above.
+With `--stage-only` that is all. A note says that the satellites are staged by the update that reboots the members. Staged on their own they would wait there for the next reboot of any kind, which would start them against the old controller.
 
-The controller's upgrade is a step of the update and no operation of its own, so Virga has no command for it. Only the update needs it, and there the version is the one the members staged, which a version given by hand could miss. linstor waits for `Synced` before and checks the controller's version after. Installing the package where the controller runs is your module's part, through a hook, because where the controller lives is yours to decide. Where no module answers the hook, the update stops before the first reboot and names the controller's version and the staged one. It goes on when it is run again once the controller runs the staged version, which is how a cluster whose controller Virga can't reach is updated.
+**Once before the first reboot:**
+
+1. `stage <member>'s satellite` for each member, by name: read the config of its application `incus-linstor`, send it back with the pin off, check that one application with `POST /1.0/applications/incus-linstor/:check-update`, within 30 minutes with its download, and send the config with the pin on. The running satellite isn't touched. The pin goes back on whether the check worked or not, and after an interrupt too, with a minute of its own. Where that fails the step says so: `node-1's incus-linstor may have stayed unpinned: <why>. Resume the operation, which pins it`. Done once the member pins the application and has it from the update's target, or from a newer release.
+2. A wait `the members staged one satellite version`, 5 minutes. It ends at once in two cases, before the controller is touched:
+   - The versions differ: `A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again`. That update has each member stage the satellite of the newest release one of them has.
+   - The controller is the newer one: `LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back`, since LINSTOR's database goes back only from a copy.
+3. A wait `LINSTOR is in sync before its controller is upgraded` for `Synced`, 15 minutes.
+4. The entries of the modules that implement `linstor.ControllerUpgrader`, below.
+5. A wait `LINSTOR's controller runs the staged version`, 5 minutes. A controller that gives no answer is waited for, as one that restarts. One that answers with an older version ends the wait at once: `Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted`.
+
+These five are left out once an earlier run began to evacuate a member, since the controller is upgraded by then. An update gets one more postcondition, `every member's satellite is online`.
+
+**The controller's upgrade** is a step of the update and no operation of its own, so Virga has no command for it. Only the update needs it, and there the version is the one the members staged, which a version given by hand could miss. Installing the package where the controller runs is your module's part, because where the controller lives is yours to decide. The module implements `linstor.ControllerUpgrader`:
+
+```go
+type ControllerUpgrader interface {
+    UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs)
+}
+```
+
+The version isn't known when the plan is made, so its step takes `linstor.Version` of the run's newest model, the one version every member has staged. `linstor.ControllerUpgraded` is the check for its `Done`: every member has staged the satellite of the update's target or of a newer release, and the controller answers with that version. Without a module that answers the hook the update stops at the wait of entry 5, and is resumed once the version it names is installed. That is how a cluster whose controller Virga can't reach is updated.
+
+Of several controllers in `storage.linstor.controller_connection` the update judges the one that answers first.
+
+**The order among members:** those with LINSTOR storage come first, the controller's member last among them, then the diskless ones. A diskless member needs its peers on the controller's version to attach its volumes again. While the controller's lists weren't read there is no such order.
+
+**For each member's reboot,** in the roll and in `virga incusos reboot`, two gates:
+
+| Gate | Refuses when |
+|---|---|
+| `the sizes of <member>'s volumes were read` | `SizesRead` fails on a volume with a replica on that member, on the model the plan was made from |
+| `LINSTOR is in sync for <member>'s reboot`, within 10 seconds | `Synced` fails. It holds on every resume, where the waits below judge it. |
+
+The first refuses per volume, as a power-off's does: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`. Where a satellite is at `VERSION_MISMATCH` it asks for a container whose disks aren't on LINSTOR, as under the checks above.
+
+Before the member is evacuated:
+
+1. A wait `LINSTOR is in sync before <member> reboots` for `Synced` and `StagedMatchesController`, 15 minutes. A member that staged another version ends it at once.
+2. `keep the size of <member>'s volumes that grew`: clear the exact size of each volume with a replica on the member that grew past it, as a power-off does, below, so the replica attaches at the size it grew to.
+
+After its reboot:
+
+3. Only for the member that the controller's instance runs on: `readmit <member>`, section 6.2, and `start LINSTOR's controller on <member>`. Nothing starts on a member that is `Evacuated`, and an ordinary restore starts the apps at once, before there is a controller to give them their disks. The readmission makes the member `Online` and starts nothing, so the controller is alone on it at first.
+4. A wait `<member>'s satellite is back` for `SatelliteOnline`, 5 minutes.
+5. A wait `<member> has its storage pools`, 5 minutes.
+6. A wait `<member> can be restored`, 15 minutes, with the remedy below.
+7. The member's restore, then a wait `LINSTOR is in sync with <member> back` for `Synced`, 15 minutes, with the same remedy.
+
+**What the evacuation does with the apps.** No app can start on a member whose satellite is on another version than the controller's, since LINSTOR gives no device there. So a member that evacuates while another member's satellite isn't `ONLINE` does so in mode `stop`: its instances stop in place and nothing moves. That is every member but the last one when the update changes LINSTOR's version, and none when it doesn't. The apps of such a member are down for as long as its reboot takes. The mode is `stop` too when the controller's lists weren't read, and when the controller's own instance would move with the others, which is why it should have `cluster.evacuate=stop`. With that set the others move while the controller still runs, and it stops last.
+
+**When a member is restored** goes by whether its apps are down:
+
+- **While its apps run on other members** the wait `<member> can be restored` is for `Synced`. Nothing is down, so moving them back can wait.
+- **While an instance that ran on it is stopped there** it is for less, since every wait before the restore is time the apps are down: the satellite is `ONLINE` and each replica on the member can be used. What still syncs doesn't hold the restore back, DRBD reads that from the peer, and `Synced` is waited for after the restore.
+- **A replica can be used** when it reaches a majority of the resource's replicas, the tie breaker counted, and is up to date or reaches one that is. DRBD opens no other, so a restore before that fails to start the app. A restore that failed can lose that the app ran, and the next one then leaves it stopped, section 15.2.
+
+**The remedy** of the waits 6 and 7, `re-attach the replicas that are behind`, runs after 5 minutes without a change. It deactivates and activates, in LINSTOR, a replica whose disk is behind, that nothing uses and that doesn't sync.
+
+- **The peers that stay have to be enough without it.** Those that are connected to each other, one of them up to date, have to be more than half of the resource's replicas, the tie breaker counted. With `place_count` 2 and a tie breaker two of three stay. A volume of two copies without a tie breaker is never re-attached.
+- **At most one replica of a resource in a pass,** and a remedy that fixed something doesn't run again in its wait, section 5.6. The second of two that are behind gets its turn in the next wait with the remedy, or on a resume.
+- **It activates whatever the deactivation answered,** after an interrupt too, so no replica is left down.
+
+**The waits say how to go on when they fail.** Where the controller gave no answer or no lists, they say how to start one that is stopped, `If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation`. Those between the reboot and the restore name `incus cluster restore <remote>:<member>` for what can't wait.
 
 #### Its part in powering off and on
 
@@ -2569,6 +2633,11 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **A real bootstrap verifies no server.** An IncusOS node presents a certificate it made at its first boot, and its console shows no fingerprint to compare, so there is nothing to ask the operator for. Bootstrap can't tell a real node from a machine that answers at its address, from its first step to its last and in a resume. Someone on the nodes' network could read a join token, or have a certificate of their own stored as the remote's. Every run through the remote expects the certificate that was stored, section 7.2.
 - **A power-off needs every member's name until it has asked the member.** When the members' addresses are names and an app of the cluster serves them, the step that stops the apps takes the names away. The first member's step then fails, the apps are stopped and every member runs. Names that this machine resolves without the cluster, in `/etc/hosts` for one, get past it.
 - **No power-off runs between a LINSTOR controller's upgrade and the members' reboots.** Every satellite is on another version than the controller then and gives no state of its replicas, so whether one is in use isn't known, and `virga cluster poweroff` refuses. It names each member to reboot first, section 6.4.
+- **An update that changes LINSTOR's version takes the apps down, member by member.** Each member that evacuates while another member's satellite is still on the old version stops every instance in place, those that aren't on LINSTOR too, and they are down for as long as that member's reboot takes. Only the last member to reboot moves its apps. That is the controller's member when no diskless one follows it, and with diskless members the controller's member stops its own in place as well, section 6.4.
+- **LINSTOR's controller should stay on its member.** Its instance should have `cluster.evacuate=stop`. Without it an evacuation would move the controller among the others, so every instance on its member is stopped in place in its stead.
+- **A volume without a second replica is away while its member reboots,** and with it any app that uses it.
+- **An update upgrades one LINSTOR controller.** Of several in `storage.linstor.controller_connection` it judges the one that answers first, and that is the one it has upgraded. The others are yours to bring to its version.
+- **A cluster on LINSTOR is updated and rebooted only by a Virga that has the linstor module.** A `virga` outside a repository hasn't, nor has a repository that doesn't list it, and both are refused, section 6.2.
 - **A real node that joins is trusted by the certificate it presents first.** The plan of `virga cluster join` notes its SHA-256, and the node's console shows none to compare it with, as in a bootstrap. A machine that answers at the node's address while the plan is made is given the join token, and can become a member with it. One that takes the address after that gets nothing, section 7.2.
 - **An evacuation may stop an instance in place.** When no other member can take an instance, Incus stops it on the member it evacuates, and the reboot's notes, which say that it moves, don't show it. The causes are the instance's cluster group, a project's `restricted.cluster.groups`, and members with `scheduler.instance` set to `manual` or `group`. A placement scriptlet does it too when it asks Incus for something that isn't there, such as a project. One that fails in any other way fails the evacuation. Read at Incus 7.8.0: `evacuateMoveInstanceStep` and `evacuateClusterSelectTarget` in `cmd/incusd/api_cluster_evacuation.go`, `GetCandidateMembers` in `internal/server/db/node.go`, `InstancePlacementRun` in `internal/server/scriptlet/instance_placement.go`.
 - **Virga doesn't restore a member that hasn't rebooted.** With one member lost for good and another `Evacuated` by a reboot that stopped, no Virga command gets the cluster out. The reboot waits for the lost member, and the removal of the lost one is refused when both vote in the database, since an `Evacuated` voter isn't `Online`. `incus cluster restore` is the way, and the refusals name it in its place among the commands, section 6.2.
@@ -3357,7 +3426,7 @@ The reference topology's virtual node, in one place. Every value is from the sec
 
 ### 15.2 Assumptions about upstream
 
-Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last ten, whose rows say what happens in its place.
+Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last twelve, whose rows say what happens in its place.
 
 | Assumption | Where upstream | How Virga notices |
 |---|---|---|
@@ -3390,6 +3459,8 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | Incus marks its resource definitions in LINSTOR with `Aux/Incus/type`, `Aux/Incus/name` and `Aux/Incus/snapshot-name/<name>`, and names a volume by the pool's prefix, the project and the volume, section 6.4. Read at 7.8.0 and seen on 7.8. | `internal/server/storage/drivers/driver_linstor_utils.go` | `Agrees` fails and names each volume one side lacks. |
 | An evacuation stops the instances that stay on the member only after it moved the others. Read at 7.8.0, in Incus since 7.8.0. | `evacuateInstances` in `cmd/incusd/api_cluster_evacuation.go` | The step `evacuate <member>` fails on the member that runs LINSTOR's controller: the moves of its other instances fail once the controller is stopped. |
 | A satellite that runs another version than the controller's reads `VERSION_MISMATCH`, and `OFFLINE` for up to 10 seconds at a time as LINSTOR connects to it again. Seen with controller 1.35.3 and satellite 1.36.0: five times in 100 seconds, four of them for about 0.1 seconds and one for 10. | LINSTOR's controller | `Synced` fails and names the satellite while it reads `OFFLINE`, section 6.4. A wait goes on through it, and runs out on one that stays so. |
+| Mode `stop` of an evacuation overrides each instance's `cluster.evacuate`, so nothing moves. Read at 7.8.0 and seen there. | `evacuateInstanceAction` in `cmd/incusd/api_cluster_evacuation.go` | The step `evacuate <member>` fails in an update that changes LINSTOR's version, since an app on LINSTOR that moves can't start on the other member. |
+| Mode `skip` of a restore makes the member `Online` and starts nothing. Read at 7.8.0 and seen there. | `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go` | The step `readmit <member>` fails on the member that runs LINSTOR's controller, since its apps can't start before the controller does, section 6.4. |
 | An Incus whose member is `Evacuated` passes a request with `?target=` on, section 6.2. Seen on release 202612240411, in `TestClusterPowerOffAndOn`'s `evacuated` step, where node-3 answered through the evacuated node-2 with the boot it gives at its own address. | `apiOSProxy`, `forwardedResponseToNode` and `ResolveTarget`, read at 7.8.0 | From a machine that dials only the member being rebooted, the wait `every member but <member> is still up` times out with the others unread. |
 | Incus serves a container's files over SFTP from a process of its own, forkfile, which exits 5 to 20 seconds after its last connection. Until Incus has cleaned up after it, a new connection still goes to the old socket. Incus has answered 101 by then, and the client's connection ends before SFTP's handshake does. The next connection starts a new forkfile. Read at 7.8.0 and not seen on a cluster. In a copy of Incus's relay the client saw the connection's end, `unexpected EOF`, and never a reset. | the inactivity check in `cmd/incusd/main_forkfile.go`, `FileSFTPConn` in `internal/server/instance/drivers/driver_lxc.go` and `Render` of `upgradeResponse` in `internal/server/response/response.go` | Virga tries the same container once more, section 6.4. When that fails too and no other container runs on the member, its sizes are unread, and a power-off is refused with the container's name and the reason. |
 | DRBD names a replica's peers by host name, and LINSTOR has each node's in the property `NodeUname`. Seen with LINSTOR 1.35.3, `node-3.virga.test` for node-3. | LINSTOR's `GET /v1/view/resources` and `GET /v1/nodes` | Nothing fails. A peer that no `NodeUname` names keeps the name DRBD has for it, and `Synced` reports its connection under that one. |
@@ -3402,6 +3473,8 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | A NIC of `nictype: bridged` moves in an evacuation when its `parent` names a managed network of the project `default`, as when it names the network by `network`, section 6.3. Read at 7.8.0. | `nicBridged.CanMigrate` and `validateConfig` in `internal/server/device/nic_bridged.go` | Nothing fails. A reboot's notes say that an instance moves while its evacuation stops it, or the other way round. |
 | A power-off that a member accepted isn't answered with an error. Incus's proxy to the IncusOS API answers 502 when its connection to IncusOS breaks, also after it passed the request on, and Virga takes that for a refusal, section 6.3. A 502 after an accepted power-off wasn't seen. | `osProxyErrorHandler` in `cmd/incusd/api_os.go`, read at 7.8.0 | Nothing fails. A resume of the power-off is refused over a member that is off, and the refusal has the 502 and the two ways out, section 6.3. |
 | Deleting `DrbdOptions/ExactSize` from the definition of a volume that grew leaves its replicas connected and its device at the size it has, through a power-off too, section 6.4. Seen with controller and satellites 1.36.0 on release 202612240411. | LINSTOR's `PUT /v1/resource-definitions/<name>` | Nothing fails. The volume has its exact size again after the power-on. |
+| An app on LINSTOR can't start on a member whose satellite is on another version than the controller's. LINSTOR gives no device path there, and Incus gives up after a minute, `Timed out waiting for device`. Seen with controller 1.36.0 and satellites 1.35.3 on Incus 7.8. | LINSTOR's controller | Nothing fails. A member whose apps could move stops them in place, section 6.4. |
+| A restore that failed to start an instance can lose that the instance ran, so the next restore leaves it stopped. Seen on Incus 7.8 and read at 7.8.0: an instance that ends while the host isn't shutting down is recorded as stopped, and a restore starts those recorded as running. | `onStop` in `internal/server/instance/drivers/driver_lxc.go` and `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go` | Nothing fails. The restore waits until the member's replicas can be used all the same, section 6.4. |
 
 ### 15.3 Where this departs from DESIGN.md
 
