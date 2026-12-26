@@ -107,6 +107,7 @@ func TestRebootPlan(t *testing.T) {
 		"wait every member but node-2 is still up",
 		"step reboot node-2",
 		"wait node-2 is ready and back in the cluster",
+		"wait node-2 and the others reach each other",
 		"step restore node-2",
 		"wait every member reaches the others",
 	})

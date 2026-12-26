@@ -44,8 +44,8 @@ member itself Online or Evacuated. The member is evacuated through Incus, each i
 moving or stopping as its cluster.evacuate says, for as long as that takes. Once every
 other member is still up, it is rebooted through its own IncusOS API,
 POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
-cluster, the modules that take part do what they do after a reboot, and only then is the
-member restored, since an instance can't start while its storage isn't ready. The member
+cluster, and it and the others reach each other, the modules that take part do what they do
+after a reboot, and only then is the member restored, since an instance can't start while its storage isn't ready. The member
 is then Online, and every instance that ran on it runs again, on it or elsewhere. The
 reboot ends once every member passes a request to the others.`,
 	Examples: []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
@@ -80,7 +80,7 @@ func lastWait(done string) plan.Wait {
 	return w
 }
 
-// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
+// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, two waits, the hooks, restore.
 func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -115,12 +115,22 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
+	p.Wait(reachedWait(member))
 
 	for _, h := range plan.Hooks[Rebooter](p) {
 		h.AfterReboot(p, c, a)
 	}
 
 	p.Step(restoreStep(c, member))
+}
+
+// reachedWait is the wait until member and the other members pass requests to each other, which they may not yet once it is back.
+func reachedWait(member string) plan.Wait {
+	return plan.Wait{
+		Name:     member + " and the others reach each other",
+		Probe:    func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
+		Deadline: rebootDeadline,
+	}
 }
 
 // evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.

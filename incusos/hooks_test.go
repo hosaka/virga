@@ -23,6 +23,7 @@ func hookedRolled(member string) []string {
 		"wait every member but " + member + " is still up",
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
+		"wait " + member + " and the others reach each other",
 		"step a after reboot " + member,
 		"step restore " + member,
 	}

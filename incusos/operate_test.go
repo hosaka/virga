@@ -1,6 +1,7 @@
 package incusos_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,11 +23,13 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/test/hooked"
 )
 
 // lab is a cluster of three fakes that do what an evacuation, a restore, a reboot and a removal ask of them. A field is set before a run, or by listed, evacuated and printed, which are called one at a time.
 type lab struct {
 	nodes     []*fake.Node
+	hooks     []module.Module // that a run has beside incusos and cluster
 	target    func() *module.Target
 	state     string
 	mu        sync.Mutex
@@ -222,7 +226,7 @@ func (l *lab) lose(i int) {
 func (l *lab) operate(t *testing.T, name string, intent op.Intent, resume string) (*runtime.Run, error) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: io.MultiWriter(t.Output(), l), Target: l.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: io.MultiWriter(t.Output(), l), Target: l.target(), Modules: append([]module.Module{incusos.Module{}, cluster.Module{}}, l.hooks...)})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -294,6 +298,49 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 				t.Fatalf("its resume with the list back = %v after %q, node-2 %s, want it done with one reboot and node-2 Online", err, l.rebootsAsked(), l.status["node-2"])
 			}
 		})
+	}
+}
+
+func TestTheClusterReachesAMemberThatIsBack(t *testing.T) {
+	l := newLab(t, false)
+
+	var asked, askedBeforeHook atomic.Int32
+
+	// What node-1 answers as it passes a request to a member that just booted.
+	answers := []struct {
+		status int
+		text   string
+	}{
+		{http.StatusServiceUnavailable, `Cluster member "node-2" is offline`},
+		{http.StatusInternalServerError, "Missing event connection with target cluster member"},
+	}
+
+	l.nodes[0].HandleFunc("/1.0", func(r *http.Request) (int, any) {
+		if r.URL.Query().Get("target") == "node-2" {
+			n := int(asked.Add(1))
+			if n <= len(answers) {
+				return answers[n-1].status, answers[n-1].text
+			}
+		}
+
+		root := incusRoot("node-1")
+		root.APIExtensions = append(root.APIExtensions, "instance_all_projects", "storage", "storage_volumes_all_projects")
+		root.Environment.CertificateFingerprint = "f1"
+
+		return http.StatusOK, root
+	})
+
+	l.hooks = []module.Module{hooked.Module{Label: "a", OnDo: func(_ context.Context, moment string) error {
+		if moment == "after reboot node-2" {
+			askedBeforeHook.Store(asked.Load())
+		}
+
+		return nil
+	}}}
+
+	_, err := l.reboot(t, "")
+	if err != nil || askedBeforeHook.Load() != 3 {
+		t.Errorf("a reboot whose member is reached on the third ask = %v, and the hook's step after it ran after %d asks, want nil and 3", err, askedBeforeHook.Load())
 	}
 }
 
