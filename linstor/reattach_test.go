@@ -2,6 +2,7 @@ package linstor_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -138,15 +139,16 @@ func TestReattachThatFails(t *testing.T) {
 	const (
 		down     = appResource + " on node-2 may be down: "
 		activate = ". Run linstor resource activate node-2 " + appResource + " where the controller runs"
-		stays    = appResource + " on node-2 wasn't re-attached: "
+		stays    = appResource + " on node-2 may not have been re-attached: "
 	)
 
 	for name, tc := range map[string]struct {
 		refused       string // what the path of a refused request ends in
+		fixed         bool
 		start, end    string // of the failure
 		withoutVolume bool   // LINSTOR has the volume no more
 	}{
-		"the activation":   {refused: "/activate", start: down, end: activate},
+		"the activation":   {refused: "/activate", fixed: true, start: down, end: activate},
 		"the deactivation": {refused: "/deactivate", start: stays, end: "'Not authorized'"},
 		"both":             {refused: "activate", start: down, end: activate},
 		"a volume gone":    {refused: "/none", start: stays, end: "404 Not Found", withoutVolume: true},
@@ -164,8 +166,50 @@ func TestReattachThatFails(t *testing.T) {
 			fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
 			requireNames(t, "changes", ctl.asked(), reattached(appResource))
 
-			if fixed || !plan.IsFinal(err) || !strings.HasPrefix(err.Error(), tc.start) || !strings.HasSuffix(err.Error(), tc.end) || strings.Contains(err.Error(), "\n") {
-				t.Fatalf("Do = %t, %v, want a final failure on one line from %q to %q", fixed, err, tc.start, tc.end)
+			if fixed != tc.fixed || !plan.IsFinal(err) || !strings.HasPrefix(err.Error(), tc.start) || !strings.HasSuffix(err.Error(), tc.end) || strings.Contains(err.Error(), "\n") {
+				t.Fatalf("Do = %t, %v, want %t and a final failure on one line from %q to %q", fixed, err, tc.fixed, tc.start, tc.end)
+			}
+		})
+	}
+}
+
+// losing sends every request, and loses the answer to one whose path ends in suffix.
+type losing struct {
+	http.RoundTripper
+
+	suffix string
+}
+
+func (l losing) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.RoundTripper.RoundTrip(r)
+	if err != nil || !strings.HasSuffix(r.URL.Path, l.suffix) {
+		return resp, err
+	}
+
+	resp.Body.Close()
+
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestReattachWithoutAnAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lost  string // what the paths whose answer is lost end in
+		final bool
+		start string // of the failure
+	}{
+		"to the deactivation":       {"/deactivate", false, appResource + " on node-2 may not have been re-attached: "},
+		"to the activation as well": {"activate", true, appResource + " on node-2 may be down: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := serveController(t, recorded(t, "app"))
+			c, a := toReattach(t, ctl)
+			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper { return losing{RoundTripper: next, suffix: tc.lost} }
+
+			fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), reattached(appResource))
+
+			if !fixed || err == nil || plan.IsFinal(err) != tc.final || !strings.HasPrefix(err.Error(), tc.start) {
+				t.Fatalf("Do = %t, %v, want the request that was sent to count as a fix and a failure from %q, final: %t", fixed, err, tc.start, tc.final)
 			}
 		})
 	}

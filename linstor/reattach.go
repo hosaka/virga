@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 
 	golinstor "github.com/LINBIT/golinstor/client"
@@ -108,29 +109,37 @@ func reattachBehind(ctx context.Context, a *plan.Action, c *model.Cluster) (fixe
 
 		a.Say(fmt.Sprintf("re-attach %s on %s", s.volumeName(r.Resource), r.Node))
 
-		err := client.reattach(ctx, r)
+		sent, err := client.reattach(ctx, r)
+		fixed = fixed || sent
+
 		if err != nil {
 			return fixed, err
 		}
-
-		fixed = true
 	}
 
 	return fixed, nil
 }
 
-// reattach deactivates r and activates it again, whatever comes in between. LINSTOR takes r for inactive before the satellite acts, so a deactivation that failed can leave it down too, and activating a replica that is active changes nothing.
-func (c *controllerClient) reattach(ctx context.Context, r reattach) error {
+// reattach deactivates r and activates it again, whatever comes in between, and reports whether the deactivation was sent and not refused. LINSTOR takes r for inactive before the satellite acts, so a deactivation that failed can leave it down too, and activating a replica that is active changes nothing.
+func (c *controllerClient) reattach(ctx context.Context, r reattach) (sent bool, err error) {
 	down := answered(c.Resources.Deactivate(ctx, r.Resource, r.Node))
 	up := c.Resources.Activate(context.WithoutCancel(ctx), r.Resource, r.Node)
 	gone := errors.Is(down, golinstor.NotFoundError) && errors.Is(up, golinstor.NotFoundError)
+	sent = !plan.IsFinal(down) && !undialed(down)
 
 	switch {
 	case up != nil && !gone:
-		return plan.Final(fmt.Errorf("%s on %s may be down: %w. Run linstor resource activate %s %s where the controller runs", r.Resource, r.Node, report([]error{down, up}), r.Node, r.Resource))
+		return sent, plan.Final(fmt.Errorf("%s on %s may be down: %w. Run linstor resource activate %s %s where the controller runs", r.Resource, r.Node, report([]error{down, up}), r.Node, r.Resource))
 	case down != nil:
-		return fmt.Errorf("%s on %s wasn't re-attached: %w", r.Resource, r.Node, down)
+		return sent, fmt.Errorf("%s on %s may not have been re-attached: %w", r.Resource, r.Node, down)
 	}
 
-	return nil
+	return sent, nil
+}
+
+// undialed reports whether err is that no connection was made, so the request never left.
+func undialed(err error) bool {
+	op, ok := errors.AsType[*net.OpError](err)
+
+	return ok && op.Op == "dial"
 }
