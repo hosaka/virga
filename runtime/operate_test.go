@@ -37,7 +37,7 @@ type world struct {
 	mu           sync.Mutex
 	keys         map[string]bool
 	observations int
-	during       func(n int) error // runs as the nth observation, from 1, begins and fails it with its error, nil for none
+	during       func(n int, c *model.Cluster) error // runs in the nth observation, from 1, of the core c and fails it with its error, nil for none
 }
 
 func newWorld(keys ...string) *world {
@@ -54,6 +54,16 @@ func (w *world) put(key string) {
 	defer w.mu.Unlock()
 
 	w.keys[key] = true
+}
+
+// become replaces what the world has with keys.
+func (w *world) become(keys ...string) {
+	next := newWorld(keys...).keys
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.keys = next
 }
 
 func (w *world) has(key string) bool {
@@ -103,14 +113,14 @@ func (worldModule) Name() string {
 	return "world"
 }
 
-func (m worldModule) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+func (m worldModule) Observe(_ context.Context, _ *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	m.w.mu.Lock()
 	m.w.observations++
 	n := m.w.observations
 	m.w.mu.Unlock()
 
 	if m.w.during != nil {
-		err := m.w.during(n)
+		err := m.w.during(n, c)
 		if err != nil {
 			return nil, err
 		}
@@ -225,9 +235,9 @@ func TestGatesAllRunBeforeAnyStep(t *testing.T) {
 	}
 }
 
-// from is a world's during that runs do as the nth observation begins and as each later one does.
-func from(n int, do func() error) func(int) error {
-	return func(now int) error {
+// from is a world's during that runs do in the nth observation and in each later one.
+func from(n int, do func() error) func(int, *model.Cluster) error {
+	return func(now int, _ *model.Cluster) error {
 		if now < n {
 			return nil
 		}
@@ -241,13 +251,13 @@ func TestAGateObservesAgain(t *testing.T) {
 		w := newWorld()
 		w.during = from(2, func() error { w.put("synced"); return nil })
 
-		plans, asked := 0, 0
+		plans := 0
 
 		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, c *model.Cluster) {
 			plans++
 
 			p.GateWithin("synced", time.Minute, is("synced"))
-			p.GateWithin("formed", time.Minute, func(*model.Cluster) error { asked++; return nil })
+			p.Gate("formed", holds)
 
 			if is("synced")(c) != nil {
 				p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("synced")})
@@ -255,14 +265,55 @@ func TestAGateObservesAgain(t *testing.T) {
 		})
 
 		// The step's Done holds on the newest model without another observation.
-		want := []string{"gate synced: waiting, the world lacks synced", "gate formed: ok", "gate synced: ok", "step a: done already", done(r)}
-		if err != nil || plans != 1 || asked != 1 || w.observed() != 2 || !slices.Equal(lines(out), want) {
-			t.Fatalf("Operate() = %v after %d plans and %d observations, formed asked %d times, printing %q, want nil, 1, 2, once and %q", err, plans, w.observed(), asked, lines(out), want)
+		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate formed: ok", "step a: done already", done(r)}
+		if err != nil || plans != 1 || w.observed() != 2 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d plans and %d observations, printing %q, want nil, 1, 2 and %q", err, plans, w.observed(), lines(out), want)
 		}
 
 		recorded, err := r.Records().Model(r.ID, module.Codec([]module.Module{worldModule{w: w}}))
 		if err != nil || is("synced")(recorded) == nil {
 			t.Fatalf("Model() = %+v, %v, want the model the plan was made from, without synced", recorded, err)
+		}
+	})
+
+	t.Run("until every gate holds on one model", func(t *testing.T) {
+		w := newWorld()
+		w.during = func(n int, _ *model.Cluster) error {
+			w.become([][]string{{"a"}, {"b"}, {"a", "b"}}[min(n, 3)-1]...)
+
+			return nil
+		}
+
+		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("a", time.Minute, is("a"))
+			p.GateWithin("b", time.Minute, is("b"))
+		})
+
+		want := []string{"gate b: waiting, the world lacks b", "gate a: waiting, the world lacks a", "gate a: ok", "gate b: ok", done(r)}
+		if err != nil || w.observed() != 3 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after three and %q", err, w.observed(), lines(out), want)
+		}
+	})
+
+	t.Run("and refuses once one that held can't hold again", func(t *testing.T) {
+		for what, gate := range map[string]func(p *plan.Plan){
+			"without a time": func(p *plan.Plan) { p.Gate("formed", is("formed")) },
+			"that waiting won't help": func(p *plan.Plan) {
+				p.GateWithin("formed", time.Minute, func(c *model.Cluster) error { return model.WontRecover(is("formed")(c)) })
+			},
+		} {
+			w := newWorld("formed")
+			w.during = from(2, func() error { w.become("synced"); return nil })
+
+			out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+				p.GateWithin("synced", time.Minute, is("synced"))
+				gate(p)
+			})
+
+			want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate formed: refused, the world lacks formed"}
+			if !errors.Is(err, runtime.ErrRefused) || w.observed() != 2 || !slices.Equal(lines(out), want) {
+				t.Fatalf("with a gate %s Operate() = %v after %d observations, printing %q, want ErrRefused after two and %q", what, err, w.observed(), lines(out), want)
+			}
 		}
 	})
 
@@ -272,7 +323,7 @@ func TestAGateObservesAgain(t *testing.T) {
 		var first, last time.Time
 
 		w := newWorld()
-		w.during = func(n int) error {
+		w.during = func(n int, _ *model.Cluster) error {
 			last = time.Now()
 
 			if n == 1 {
@@ -369,12 +420,13 @@ func TestAGateObservesAgain(t *testing.T) {
 
 	t.Run("past an observation that fails", func(t *testing.T) {
 		w := newWorld()
-		w.during = func(n int) error {
-			if n == 2 {
+		w.during = func(n int, c *model.Cluster) error {
+			switch n {
+			case 2:
 				return errors.New("no answer")
-			}
-
-			if n == 3 {
+			case 3:
+				c.MembersUnread = "no quorum"
+			case 4:
 				w.put("synced")
 			}
 
@@ -383,11 +435,18 @@ func TestAGateObservesAgain(t *testing.T) {
 
 		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 			p.GateWithin("synced", time.Minute, is("synced"))
+			p.Gate("listed", func(c *model.Cluster) error {
+				if c.MembersUnread != "" {
+					return errors.New(c.MembersUnread)
+				}
+
+				return nil
+			})
 		})
 
-		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", done(r)}
-		if err != nil || w.observed() != 3 || !slices.Equal(lines(out), want) {
-			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after three and %q", err, w.observed(), lines(out), want)
+		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate listed: ok", done(r)}
+		if err != nil || w.observed() != 4 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after four and %q", err, w.observed(), lines(out), want)
 		}
 
 		w = newWorld()

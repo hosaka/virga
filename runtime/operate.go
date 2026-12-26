@@ -345,24 +345,14 @@ func refused(reason string) error {
 	return fmt.Errorf("%w: %s", ErrRefused, reason)
 }
 
-// judged is a gate and what it reported last, nil once it held.
-type judged struct {
-	model.NamedCheck
-
-	report error
-}
-
-// gates evaluates every gate on c and prints each, and refuses with every reason when any fails. While each that fails may take time to hold, it observes again and asks those, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves them their last reports.
+// gates asks every gate on c, prints how each ended, and refuses with every reason when any fails. While each that fails may take time to hold, it observes and asks every gate again, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves the gates their last reports.
 func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
-	var failed []judged // all of them until each is asked
-	for _, g := range o.p.Gates() {
-		failed = append(failed, judged{NamedCheck: g})
-	}
-
 	var (
-		began  = time.Now()
-		waited time.Duration // from began to the start of the last observation, 0 for c
-		unread error         // why the last observation gave no model
+		began   = time.Now()
+		waited  time.Duration        // from began to the start of the last observation, 0 for c
+		unread  error                // why the last observation gave no model
+		reports = map[string]error{} // what each gate said of the last model, by name
+		waiting = map[string]bool{}  // the gates printed as waiting, by name
 	)
 
 	ticker := time.NewTicker(probeInterval)
@@ -370,26 +360,21 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 
 	for {
 		if unread == nil {
-			for i, g := range failed {
-				failed[i].report = g.Check(c)
+			for _, g := range o.p.Gates() {
+				reports[g.Name] = g.Check(c)
 			}
 		}
 
-		var status string
-
-		over := waited >= o.patience(failed)
-
-		switch {
-		case over:
-			status = "refused"
-		case waited == 0:
-			status = "waiting"
+		if waited >= o.patience(reports) {
+			return o.decided(reports, unread)
 		}
 
-		failed = o.printed(failed, status)
-
-		if over {
-			return refusal(failed, unread)
+		for _, g := range o.p.Gates() {
+			report := reports[g.Name]
+			if report != nil && !waiting[g.Name] {
+				waiting[g.Name] = true
+				o.r.event(Event{Kind: "gate", Name: g.Name, Status: "waiting", Message: report.Error()})
+			}
 		}
 
 		select {
@@ -400,7 +385,7 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 
 		waited = time.Since(began)
 
-		c, unread = o.r.Observe(ctx)
+		c, unread = o.r.observeListed(ctx)
 		if unread == nil {
 			unread = o.prepare(ctx, c)
 		}
@@ -416,17 +401,17 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 	}
 }
 
-// patience is how long gates may take until all of them hold, the longest of the times of those that failed. It is 0 when none did, and when one has no time or reports that waiting won't help.
-func (o *operation) patience(gates []judged) time.Duration {
+// patience is how long the gates may take until all of them hold, the longest of the times of those that failed by reports. It is 0 when none did, and when one has no time or reports that waiting won't help.
+func (o *operation) patience(reports map[string]error) time.Duration {
 	var longest time.Duration
 
-	for _, g := range gates {
-		if g.report == nil {
+	for name, report := range reports {
+		if report == nil {
 			continue
 		}
 
-		within := o.p.Within(g.Name)
-		if within == 0 || errors.Is(g.report, model.ErrWontRecover) {
+		within := o.p.Within(name)
+		if within == 0 || errors.Is(report, model.ErrWontRecover) {
 			return 0
 		}
 
@@ -436,44 +421,31 @@ func (o *operation) patience(gates []judged) time.Duration {
 	return longest
 }
 
-// printed prints each of gates that holds as ok and, unless it's "", each that failed with status, and is those that failed.
-func (o *operation) printed(gates []judged, status string) []judged {
-	var failed []judged
+// decided prints each gate as ok or refused by reports, and refuses with every one that failed and with why the last observation gave no model.
+func (o *operation) decided(reports map[string]error, unread error) error {
+	var reasons []string
 
-	for _, g := range gates {
-		if g.report == nil {
-			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
+	for _, g := range o.p.Gates() {
+		report := reports[g.Name]
+		if report != nil {
+			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "refused", Message: report.Error()})
+			reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, report))
 
 			continue
 		}
 
-		if status != "" {
-			o.r.event(Event{Kind: "gate", Name: g.Name, Status: status, Message: g.report.Error()})
-		}
-
-		failed = append(failed, g)
-	}
-
-	return failed
-}
-
-// refusal refuses with the report of each gate in failed and with why the last observation gave no model, nil when none failed.
-func refusal(failed []judged, unread error) error {
-	if len(failed) == 0 {
-		return nil
-	}
-
-	var reasons []string
-
-	for _, g := range failed {
-		reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, g.report))
+		o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
 	}
 
 	if unread != nil {
 		reasons = append(reasons, fmt.Sprintf("the last observation: %v", unread))
 	}
 
-	return refused(strings.Join(reasons, ", "))
+	if len(reasons) > 0 {
+		return refused(strings.Join(reasons, ", "))
+	}
+
+	return nil
 }
 
 // note prints a plan's note, "note <text>".
