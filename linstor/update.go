@@ -29,8 +29,9 @@ type ControllerUpgrader interface {
 }
 
 var (
-	_ incusos.Updater = Module{}
-	_ incusos.Orderer = Module{}
+	_ incusos.Updater        = Module{}
+	_ incusos.Orderer        = Module{}
+	_ incusos.RebootRequirer = Module{}
 )
 
 // MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage.
@@ -60,6 +61,18 @@ func (Module) MemberOrder(c *model.Cluster) []plan.Before {
 	}
 
 	return order
+}
+
+// NeedsReboot reports whether member starts another satellite at its next boot than it runs, or will once the update staged its own. Whether that one is of another LINSTOR version is known only once it is staged.
+func (Module) NeedsReboot(c *model.Cluster, member string) bool {
+	s := From(c)
+	if s.Controller.Connection == "" {
+		return false
+	}
+
+	release := releaseStaged(c, member)
+
+	return release != "" && release < releaseToStage(c) || s.Satellites[member].Connection == versionMismatch
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
@@ -97,30 +110,33 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 		p.Step(stageStep(c, member, release))
 	}
 
-	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: oneVersionStaged, Deadline: controllerDeadline, OnFailure: beforeUpgrade})
+	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: oneVersionStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
 	p.Wait(plan.Wait{Name: "LINSTOR is in sync before its controller is upgraded", Check: Synced, Deadline: inSyncDeadline, OnFailure: withController})
 
 	for _, h := range plan.Hooks[ControllerUpgrader](p) {
 		h.UpgradeController(p, c, a)
 	}
 
-	p.Wait(plan.Wait{Name: "LINSTOR's controller runs the staged version", Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: withController})
+	p.Wait(plan.Wait{Name: "LINSTOR's controller runs the staged version", Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
 	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place")
 }
 
 // ControllerUpgraded holds when every member has staged the satellite of the release the update brings it to and the controller runs that version. Before the satellites are staged the controller runs the version of the old ones, which isn't it.
 func ControllerUpgraded(c *model.Cluster) error {
-	release, _, err := incusos.Target(c)
-	if err != nil {
-		return fmt.Errorf("the release whose satellite the members have to stage isn't known: %w", err)
-	}
+	release, _, unknown := incusos.Target(c)
 
 	var errs []error
+
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		// A run's models have no offer, so once every member runs the target only what each has staged names it.
+		if unknown != nil {
+			release = incusos.Staged(c, member)
+		}
+
 		errs = append(errs, stagedFrom(c, member, release))
 	}
 
-	err = report(errs)
+	err := report(errs)
 	if err != nil {
 		return err
 	}
@@ -251,14 +267,19 @@ var oneVersionStaged = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	if older(version, s.Controller.Version) {
-		return model.WontRecover(fmt.Errorf("LINSTOR's controller is %s, newer than the satellite %s the members staged, and it can't go back", s.Controller.Version, version))
-	}
-
-	return nil
+	return controllerNotNewer(s, version)
 })
 
-// controllerRunsStaged is ControllerAnswers, whose failure on a controller of another version says which one to install.
+// controllerNotNewer holds unless the controller is newer than version, which every member has staged. LINSTOR's database goes back only from a copy, so waiting won't help.
+func controllerNotNewer(s *State, version string) error {
+	if !older(version, s.Controller.Version) {
+		return nil
+	}
+
+	return model.WontRecover(fmt.Errorf("LINSTOR's controller is %s, newer than the satellite %s the members staged, and %w", s.Controller.Version, version, errNewerController))
+}
+
+// controllerRunsStaged is ControllerAnswers, whose failure on an older controller says which version to install.
 var controllerRunsStaged = onCluster(func(c *model.Cluster, s *State) error {
 	err := ControllerAnswers(c)
 
@@ -267,15 +288,20 @@ var controllerRunsStaged = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
+	err = controllerNotNewer(s, version)
+	if err != nil {
+		return err
+	}
+
 	return model.WontRecover(fmt.Errorf("LINSTOR's controller is %s and the members staged satellite %s. Install version %s where LINSTOR's controller runs, then run virga operation resume. No member was rebooted", s.Controller.Version, version, version))
 })
 
-// beforeUpgrade is how an update goes on when the staged satellites can't be what its controller is upgraded to.
-func beforeUpgrade(report error) string {
+// beforeRoll is how an update goes on that ends at the satellites its members staged or at its controller.
+func beforeRoll(report error) string {
 	switch {
 	case errors.Is(report, errVersionsDiffer):
 		return "A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again"
-	case errors.Is(report, model.ErrWontRecover):
+	case errors.Is(report, errNewerController):
 		return "No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again"
 	}
 

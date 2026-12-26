@@ -243,6 +243,86 @@ func TestResumeOfAnUpdateOnLINSTOR(t *testing.T) {
 	}
 }
 
+// rebootsIn are the members p reboots, in turn.
+func rebootsIn(p *plan.Plan) []string {
+	var members []string
+
+	for _, name := range entryNames(p) {
+		member, ok := strings.CutPrefix(name, "reboot ")
+		if ok {
+			members = append(members, member)
+		}
+	}
+
+	return members
+}
+
+// updated is outdated once an update brought every member to target with its satellite, and LINSTOR's controller to 1.36.0.
+func updated(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := outdated(t)
+	linstor.From(c).Controller.Version = "1.36.0"
+
+	for name := range c.Members {
+		setSatellite(c, name, "1.36.0", target)
+		changeNode(c, name, func(n *incusos.Node) { n.Release = target })
+	}
+
+	return c
+}
+
+func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
+	const nothing = "nothing to update"
+
+	plans := func(c *model.Cluster) *plan.Plan {
+		return updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	}
+
+	// node-1 was rebooted onto the target after --stage-only, with the satellite of the release before.
+	ahead := outdated(t)
+	for name := range ahead.Members {
+		changeNode(ahead, name, func(n *incusos.Node) { n.NextRelease = target })
+	}
+
+	changeNode(ahead, "node-1", func(n *incusos.Node) { n.Release, n.NextRelease = target, "" })
+	requireNames(t, "reboots with node-1 ahead", rebootsIn(plans(ahead)), []string{"node-2", "node-3", "node-1"})
+
+	// What an update that rolled only node-2 and node-3 leaves.
+	left := updated(t)
+	setConnection(linstor.From(left), "node-1", "VERSION_MISMATCH")
+
+	p := plans(left)
+	requireNames(t, "reboots with node-1 left behind", rebootsIn(p), []string{"node-1"})
+	requireHold(t, p.Gates(), left)
+
+	// A run's models have no offer, and no member is behind the target.
+	incusos.From(left).Offers = nil
+
+	for _, name := range []string{"stage node-1's satellite", "stage node-2's satellite", "stage node-3's satellite", upgrade} {
+		requireHolds(t, "the step "+name, entryOf(t, p, name).Step.Done, left, true)
+	}
+
+	current := updated(t)
+
+	p = plans(current)
+	if len(p.Entries()) > 0 || !slices.ContainsFunc(p.Notes(), func(note string) bool { return strings.Contains(note, nothing) }) {
+		t.Errorf("with every satellite current the entries are %q and the notes %q, want none and one that says %s", entryNames(p), p.Notes(), nothing)
+	}
+
+	linstor.From(left).Controller.Connection = ""
+
+	for name, c := range map[string]*model.Cluster{"no controller": left, "no application": current} {
+		if name == "no application" {
+			changeNode(c, "node-1", func(n *incusos.Node) { n.Applications = nil })
+		}
+
+		if (linstor.Module{}).NeedsReboot(c, "node-1") {
+			t.Errorf("with %s node-1 needs a reboot, want none", name)
+		}
+	}
+}
+
 func TestStageSatellitePinsAgain(t *testing.T) {
 	const (
 		path     = "/os/1.0/applications/incus-linstor"
@@ -343,6 +423,9 @@ func TestStagedSatellitesDiffer(t *testing.T) {
 	requireHolds(t, "node-2's step", entryOf(t, again, "stage node-2's satellite").Step.Done, c, true)
 }
 
+// newerController is how a wait ends on a controller 1.37.0 with satellite 1.36.0 staged.
+const newerController = "LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back. No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again"
+
 func TestControllerNewerThanStaged(t *testing.T) {
 	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
 
@@ -355,7 +438,7 @@ func TestControllerNewerThanStaged(t *testing.T) {
 	linstor.From(c).Controller.Version = "1.37.0"
 
 	got := ending(t, p, oneSatellite, c)
-	if got != "LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back. No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again" {
+	if got != newerController {
 		t.Fatalf("the wait ends with %q", got)
 	}
 
@@ -377,6 +460,13 @@ func TestNoOneUpgradesTheController(t *testing.T) {
 	linstor.From(c).Controller.Version = "1.36.0"
 	requireHolds(t, "the wait with the controller upgraded", w.Check, c, true)
 
+	linstor.From(c).Controller.Version = "1.37.0"
+
+	got := ending(t, p, upgraded, c)
+	if got != newerController {
+		t.Fatalf("the wait ends with %q on a newer controller", got)
+	}
+
 	restarting := w.Check(silent(c))
 	requireError(t, restarting, "the controller wasn't read: no route")
 	requireWontRecover(t, restarting, false)
@@ -397,4 +487,10 @@ func TestControllerUpgraded(t *testing.T) {
 	// node-2 took the satellite of a release that shipped meanwhile, which is the same version.
 	setSatellite(c, "node-2", "1.36.0", later)
 	requireHolds(t, "ControllerUpgraded with the satellites of two releases", linstor.ControllerUpgraded, c, true)
+
+	// Every member runs the target, and in a run no offer names it.
+	current := updated(t)
+	incusos.From(current).Offers = nil
+	setSatellite(current, "node-1", "1.36.0", before)
+	requireError(t, linstor.ControllerUpgraded(current), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
 }

@@ -234,6 +234,7 @@ var (
 	errControllerUnread = errors.New("the controller wasn't read")
 	errListsUnread      = errors.New("the controller's lists weren't read")
 	errOffline          = errors.New("is OFFLINE")
+	errNewerController  = errors.New("it can't go back")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
