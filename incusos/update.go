@@ -95,13 +95,13 @@ virga incusos update then rolls the release they staged.`,
 
 // planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
-	release, unknown, targetErr := target(c)
+	release, unknown, targetErr := Target(c)
 	if unknown && a.StageOnly {
 		targetErr = nil
 	}
 
 	order, orderErr := rollOrder(p, c)
-	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !p.Began(evacuateName(name)) })
+	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !EvacuationBegan(p, name) })
 
 	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, c, evacuated, membersReady(p))))
 	p.Gate("the members agree on provider and channel", agree)
@@ -208,8 +208,8 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	}
 }
 
-// target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
-func target(c *model.Cluster) (release string, unknown bool, err error) {
+// Target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
+func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	s := From(c)
 
 	read := membersRead(c)
@@ -540,7 +540,7 @@ func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
 	status := c.Members[member].Status
 
-	return (status == model.Evacuated || status == model.Evacuating) && p.Began(evacuateName(member))
+	return (status == model.Evacuated || status == model.Evacuating) && EvacuationBegan(p, member)
 }
 
 // noAutoReboot holds when no member read has auto_reboot set, which reboots it unevacuated as soon as a check stages an update.

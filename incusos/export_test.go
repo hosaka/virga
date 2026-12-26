@@ -20,9 +20,6 @@ func ShortenReboot(t *testing.T, deadline time.Duration) {
 	})
 }
 
-// Target is target, the release the update brings every member to.
-var Target = target
-
 // UpToDate is upToDate, whether an update has nothing to do.
 var UpToDate = upToDate
 
