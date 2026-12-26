@@ -229,20 +229,20 @@ func readyToReboot(member string) model.Check {
 	})
 }
 
-// keepSizesStep clears the exact size of the volumes on member that grew, by the newest model, which has those that grew since c too.
+// keepSizesStep clears the exact size of the volumes on member that grew by c or by the newest model, which has those that grew since.
 func keepSizesStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
 		Name: "keep the size of " + member + "'s volumes that grew",
-		Say:  fmt.Sprintf("clear %s on the definition of each volume with a replica on %s whose device is larger by then, so the device keeps its size when %s attaches it again. It isn't set again, since LINSTOR takes it only before a replica is deployed", exactProperty, member, member),
+		Say:  fmt.Sprintf("clear %s on the definition of each volume with a replica on %s whose device grew past it by this plan's model or by then, so the device keeps its size when %s attaches it again. It isn't set again, since LINSTOR takes it only before a replica is deployed", exactProperty, member, member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			s := From(newest(a, c))
-			volumes := s.on(member, grown(s))
+			planned, s := From(c), From(newest(a, c))
+			volumes := stillGrown(planned, s, member)
 			named := s.byName(volumes)
 
 			for _, name := range slices.Sorted(maps.Keys(named)) {
 				var sizes []string
 				for _, v := range named[name] {
-					sizes = append(sizes, fmt.Sprintf("%d KiB", s.largest(v)))
+					sizes = append(sizes, fmt.Sprintf("%d KiB", largestIn(v, planned, s)))
 				}
 
 				a.Say(fmt.Sprintf("clear the exact size of %s, which keeps its %s", name, strings.Join(sizes, " and ")))
@@ -250,12 +250,32 @@ func keepSizesStep(c *model.Cluster, member string) plan.Step {
 
 			return clearExactSize(ctx, a, c, definitionsOf(volumes))
 		},
-		Done: orRebootUnderWay(c, member, noneGrewOn(member)),
+		Done: orRebootUnderWay(c, member, noneGrewOn(c, member)),
 	}
 }
 
-// noneGrewOn holds when the controller's lists were read and no volume on member is larger than its exact size.
-func noneGrewOn(member string) model.Check {
+// stillGrown are the volumes on member that have their exact size in now and grew past it by planned or by now, since either can lack a size that the other has.
+func stillGrown(planned, now *State, member string) []VolumeDefinition {
+	return slices.DeleteFunc(now.on(member, now.Volumes), func(v VolumeDefinition) bool { return !v.Exact || largestIn(v, planned, now) <= v.SizeKiB })
+}
+
+// largestIn is the largest size in KiB of v's devices that counts in planned or in now, 0 when none does.
+func largestIn(v VolumeDefinition, planned, now *State) int64 {
+	var size int64
+
+	for _, s := range []*State{planned, now} {
+		for _, own := range s.Volumes {
+			if own.Resource == v.Resource && own.Number == v.Number {
+				size = max(size, s.largest(own))
+			}
+		}
+	}
+
+	return size
+}
+
+// noneGrewOn holds when the controller's lists were read and no volume on member that grew by planned or by now still has its exact size.
+func noneGrewOn(planned *model.Cluster, member string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
 		err := controllerLists(s)
 		if err != nil {
@@ -264,7 +284,7 @@ func noneGrewOn(member string) model.Check {
 
 		var errs []error
 
-		for _, v := range s.on(member, grown(s)) {
+		for _, v := range stillGrown(From(planned), s, member) {
 			errs = append(errs, fmt.Errorf("%s is larger than its exact size", s.volumeName(v.Resource)))
 		}
 

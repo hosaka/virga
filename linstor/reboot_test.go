@@ -287,6 +287,62 @@ func TestADriftedVolumeOnTheEvacuatedMember(t *testing.T) {
 	requireHolds(t, "the wait before the reboot", entryOf(t, p, "LINSTOR is in sync before node-2 reboots").Wait.Check, live, true)
 }
 
+func TestAVolumeThatGrewWithItsSizesUnreadLater(t *testing.T) {
+	const keep = "keep the size of node-2's volumes that grew"
+
+	unread := map[string]string{"node-1": noContainer, "node-2": "default/app: the read took over 10s", "node-3": noContainer}
+
+	p := rolled(t, withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-2": 10485768}, DevicesUnread: map[string]string{"node-1": noContainer, "node-3": noContainer}}), nil, "node-3", "node-2")
+	done := entryOf(t, p, keep).Step.Done
+
+	requireError(t, done(withVolume(t, linstor.VolumeDefinition{Exact: true, DevicesUnread: unread})), "containers/incus-volume-app is larger than its exact size")
+	requireHolds(t, "Done once node-3's step cleared it", done, withVolume(t, linstor.VolumeDefinition{}), true)
+
+	for name, tc := range map[string]struct {
+		exact   bool // the newest model's, which has no size
+		cleared []string
+		said    []string
+	}{
+		"still exact": {true, []string{"PUT /v1/resource-definitions/" + appResource}, []string{"clear the exact size of containers/incus-volume-app, which keeps its 10485768 KiB"}},
+		"cleared by the step of the member before": {false, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := serveController(t, recorded(t, "app"))
+
+			// sized is the cluster with the app's volume alone, on every member.
+			sized := func(v linstor.VolumeDefinition) *model.Cluster {
+				c := observed(t, ctl.URL)
+				s := linstor.From(c)
+				v.Resource, v.SizeKiB = appResource, 10485760
+				s.Volumes = []linstor.VolumeDefinition{v}
+
+				return c
+			}
+
+			step := entryOf(t, rolled(t, sized(linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-2": 10485768}}), nil, "node-2"), keep).Step
+
+			target := newTarget(t)
+			target.Earlier = sized(linstor.VolumeDefinition{Exact: tc.exact, DevicesUnread: unread})
+
+			var said []string
+
+			err := step.Do(t.Context(), &plan.Action{Target: target, Say: func(text string) { said = append(said, text) }})
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+
+			requireNames(t, "lines said", said, tc.said)
+
+			var cleared []string
+			for _, change := range ctl.asked() {
+				cleared = append(cleared, strings.Join(strings.Fields(change)[:2], " "))
+			}
+
+			requireNames(t, "changes", cleared, tc.cleared)
+		})
+	}
+}
+
 func TestRestoreWithoutTheResync(t *testing.T) {
 	check := entryOf(t, rolled(t, appOn(inSync(t), "node-2", "Running"), nil, "node-2"), "node-2 can be restored").Wait.Check
 
