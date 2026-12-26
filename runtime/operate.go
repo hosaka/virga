@@ -86,14 +86,9 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		r.target.Pin(c)
 	}
 
-	err = o.checkCluster(c)
+	err = o.prepare(ctx, c)
 	if err != nil {
 		return err
-	}
-
-	err = q.Intent.Observe(ctx, r.target, c)
-	if err != nil {
-		return fmt.Errorf("what %s reads: %w", q.Name, err)
 	}
 
 	o.p.SetResumed(o.rec != nil)
@@ -110,7 +105,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first. It runs no step, so it stages nothing either.
 	if o.by == nil {
-		err = o.gates(c)
+		err = o.gates(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -270,6 +265,21 @@ func errorAnswers(log []Outcome) map[string]string {
 	return answers
 }
 
+// prepare refuses the cluster as checkCluster does, then has the operation read what else it needs into c.
+func (o *operation) prepare(ctx context.Context, c *model.Cluster) error {
+	err := o.checkCluster(c)
+	if err != nil {
+		return err
+	}
+
+	err = o.q.Intent.Observe(ctx, o.r.target, c)
+	if err != nil {
+		return fmt.Errorf("what %s reads: %w", o.q.Name, err)
+	}
+
+	return nil
+}
+
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
 func (o *operation) checkCluster(c *model.Cluster) error {
 	identity := o.r.target.Identity(c)
@@ -294,13 +304,15 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 	}
 
 	text := fmt.Sprintf("%s has the unfinished operation %s, %s. %s", o.r.target.Name, rec.ID, rec.Operation, GoOn(rec.ID))
-	if o.q.DryRun {
-		o.p.Note(text)
 
-		return nil
+	switch {
+	case !o.q.DryRun:
+		return refused(text)
+	case !slices.Contains(o.p.Notes(), text): // it is noted already when a gate observes again
+		o.p.Note(text)
 	}
 
-	return refused(text)
+	return nil
 }
 
 // checkForming refuses an operation that forms its cluster through a remote whose server isn't clustered. Its record would name the cluster as one begun on the topology's nodes does, and resume on those without the remote's certificate.
@@ -333,27 +345,135 @@ func refused(reason string) error {
 	return fmt.Errorf("%w: %s", ErrRefused, reason)
 }
 
-// gates evaluates every gate on c and prints each, and refuses with every reason when any fails.
-func (o *operation) gates(c *model.Cluster) error {
-	var reasons []string
+// judged is a gate and what it reported last, nil once it held.
+type judged struct {
+	model.NamedCheck
 
+	report error
+}
+
+// gates evaluates every gate on c and prints each, and refuses with every reason when any fails. While each that fails may take time to hold, it observes again and asks those, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves them their last reports.
+func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
+	var failed []judged // all of them until each is asked
 	for _, g := range o.p.Gates() {
-		err := g.Check(c)
-		if err != nil {
-			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "refused", Message: err.Error()})
-			reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, err))
+		failed = append(failed, judged{NamedCheck: g})
+	}
+
+	var (
+		began  = time.Now()
+		waited time.Duration // from began to the start of the last observation, 0 for c
+		unread error         // why the last observation gave no model
+	)
+
+	ticker := time.NewTicker(probeInterval)
+	defer ticker.Stop()
+
+	for {
+		if unread == nil {
+			for i, g := range failed {
+				failed[i].report = g.Check(c)
+			}
+		}
+
+		var status string
+
+		over := waited >= o.patience(failed)
+
+		switch {
+		case over:
+			status = "refused"
+		case waited == 0:
+			status = "waiting"
+		}
+
+		failed = o.printed(failed, status)
+
+		if over {
+			return refusal(failed, unread)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+
+		waited = time.Since(began)
+
+		c, unread = o.r.Observe(ctx)
+		if unread == nil {
+			unread = o.prepare(ctx, c)
+		}
+
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(unread, ErrRefused):
+			return unread
+		case unread == nil:
+			o.newest = c
+		}
+	}
+}
+
+// patience is how long gates may take until all of them hold, the longest of the times of those that failed. It is 0 when none did, and when one has no time or reports that waiting won't help.
+func (o *operation) patience(gates []judged) time.Duration {
+	var longest time.Duration
+
+	for _, g := range gates {
+		if g.report == nil {
+			continue
+		}
+
+		within := o.p.Within(g.Name)
+		if within == 0 || errors.Is(g.report, model.ErrWontRecover) {
+			return 0
+		}
+
+		longest = max(longest, within)
+	}
+
+	return longest
+}
+
+// printed prints each of gates that holds as ok and, unless it's "", each that failed with status, and is those that failed.
+func (o *operation) printed(gates []judged, status string) []judged {
+	var failed []judged
+
+	for _, g := range gates {
+		if g.report == nil {
+			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
 
 			continue
 		}
 
-		o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
+		if status != "" {
+			o.r.event(Event{Kind: "gate", Name: g.Name, Status: status, Message: g.report.Error()})
+		}
+
+		failed = append(failed, g)
 	}
 
-	if len(reasons) > 0 {
-		return refused(strings.Join(reasons, ", "))
+	return failed
+}
+
+// refusal refuses with the report of each gate in failed and with why the last observation gave no model, nil when none failed.
+func refusal(failed []judged, unread error) error {
+	if len(failed) == 0 {
+		return nil
 	}
 
-	return nil
+	var reasons []string
+
+	for _, g := range failed {
+		reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, g.report))
+	}
+
+	if unread != nil {
+		reasons = append(reasons, fmt.Sprintf("the last observation: %v", unread))
+	}
+
+	return refused(strings.Join(reasons, ", "))
 }
 
 // note prints a plan's note, "note <text>".
