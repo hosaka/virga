@@ -9,15 +9,18 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +152,7 @@ func TestControllerOnHTTPS(t *testing.T) {
 		{"a real cluster", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: key}, "", false},
 		{"another CA", false, map[string]string{ca: others.pem, clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
 		{"no CA", false, map[string]string{clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
-		{"a key that isn't shown", false, map[string]string{ca: ours.pem, clientCert: cert}, "storage.linstor.client_key isn't shown to this client", true},
+		{"no key", false, map[string]string{ca: ours.pem, clientCert: cert}, "storage.linstor.client_key isn't shown to this client", true},
 		{"a key that is none", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: "-----BEGIN " + marker + "-----\n\n-----END " + marker + "-----\n"}, "storage.linstor.client_cert and storage.linstor.client_key", true},
 		{"a CA that is none", false, map[string]string{ca: "none", clientCert: cert, clientKey: key}, "storage.linstor.ca_cert", true},
 		{"an environment without a CA", true, map[string]string{clientCert: cert, clientKey: key}, "", false},
@@ -328,4 +331,54 @@ func TestAConnectionThatIsNone(t *testing.T) {
 
 	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", connection)
 	requireNotDone(t, step, a, true, "storage.linstor.controller_connection")
+}
+
+// unreachable is a transport that sends no request to a controller at host, and notes in asked that there was one.
+type unreachable struct {
+	http.RoundTripper
+
+	host  string
+	asked *atomic.Int32
+}
+
+// RoundTrip fails a request to the host, and sends any other.
+func (u unreachable) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != u.host {
+		return u.RoundTripper.RoundTrip(r)
+	}
+
+	u.asked.Add(1)
+
+	return nil, errors.New("no route")
+}
+
+func TestAControllerAtAnIPv6Address(t *testing.T) {
+	for connection, host := range map[string]string{
+		"2001:db8::5":              "[2001:db8::5]:3370",
+		"fd42::5":                  "[fd42::5]:3370",
+		"[2001:db8::5]":            "[2001:db8::5]:3370",
+		"[2001:db8::5]:3371":       "[2001:db8::5]:3371",
+		"http://[2001:db8::5]":     "[2001:db8::5]:3370",
+		"https://[2001:db8::5]:80": "[2001:db8::5]:80",
+	} {
+		t.Run(connection, func(t *testing.T) {
+			nodes := threeNodes(t)
+			address, err := netip.ParseAddrPort(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var asked atomic.Int32
+
+			target := newTarget(t)
+			target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+				return unreachable{RoundTripper: next, host: host, asked: &asked}
+			}
+
+			got := observe(t, target, with(nodes[0], formed(t, nodes, connection), running("default", "ctl", address.Addr().String()))).Controller
+			if asked.Load() != 1 || !strings.Contains(got.Unread, "no route") || got.Instance != "ctl" {
+				t.Errorf("the controller is %+v after %d requests to %s, want one and its instance", got, asked.Load(), host)
+			}
+		})
+	}
 }

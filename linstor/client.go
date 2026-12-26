@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -193,6 +194,12 @@ func controllerURLs(connection string) ([]*url.URL, error) {
 	var urls []*url.URL
 
 	for _, address := range util.SplitNTrimSpace(connection, ",", -1, true) {
+		// In a URL an IPv6 address is in brackets.
+		ip, err := netip.ParseAddr(address)
+		if err == nil && ip.Is6() {
+			address = "[" + address + "]"
+		}
+
 		if !strings.Contains(address, "://") {
 			address = "http://" + address
 		}
