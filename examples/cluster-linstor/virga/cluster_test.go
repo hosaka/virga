@@ -3,12 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	incus "github.com/lxc/incus/v7/client"
+	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
@@ -36,14 +41,14 @@ func TestPowerOffKeepsAGrownVolume(t *testing.T) {
 	_, replicas := appVolume(t, c)
 	member := nodeOf(t, replicas, true)
 
-	c.Placement(t, func(p *seam.Placement) { p.Set("app_member", member) })
-	c.Do(t, tofu.Apply.With(tofu.ApplyArgs{}))
-	requireAppOn(t, c, member)
+	if member != "node-2" {
+		moveApp(t, c, member)
+		requireAppOn(t, c, member)
+	}
 
-	// The move made a new volume, whose disks LINSTOR placed anew.
 	volume, replicas := appVolume(t, c)
 	if nodeOf(t, replicas, true) != member {
-		t.Fatalf("app's new volume has a disk on %s, want the app on the member without one: %+v", member, replicas)
+		t.Fatalf("the app's volume has a disk on %s, want the app on the member without one: %+v", member, replicas)
 	}
 
 	stored := nodeOf(t, replicas, false)
@@ -116,6 +121,42 @@ func TestAppRunsOnLINSTOR(t *testing.T) {
 	c.Placement(t, func(p *seam.Placement) { p.Set("app_member", "node-3") })
 	c.Do(t, tofu.Apply.With(tofu.ApplyArgs{}))
 	requireAppOn(t, c, "node-3")
+}
+
+// moveApp stops the app, has Incus move it to member and starts it there. Its pool is on every member, so it keeps its volume and the volume its disks, where a placement edit would make a new one.
+func moveApp(t *testing.T, c *harness.Cluster, member string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+
+	target := runtime.ForEnv(c.Env())
+
+	srv, err := target.Incus(ctx, "https://"+target.Addresses[member])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wait := func(what string, op incus.Operation, err error) {
+		t.Helper()
+
+		if err == nil {
+			err = op.WaitContext(ctx)
+		}
+
+		if err != nil {
+			t.Fatalf("%s app: %v", what, err)
+		}
+	}
+
+	op, err := srv.UpdateInstanceState("app", api.InstanceStatePut{Action: "stop", Timeout: -1}, "")
+	wait("stopping", op, err)
+
+	op, err = srv.UseTarget(member).MigrateInstance("app", api.InstancePost{Name: "app", Migration: true})
+	wait("moving", op, err)
+
+	op, err = srv.UpdateInstanceState("app", api.InstanceStatePut{Action: "start", Timeout: -1}, "")
+	wait("starting", op, err)
 }
 
 // requireAppOn fails the test unless the app runs on member with its volume on LINSTOR, and LINSTOR is in sync and has what Incus has.

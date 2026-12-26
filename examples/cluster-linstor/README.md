@@ -21,7 +21,7 @@ The files of the root are of three kinds:
 
 `virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
 
-`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One moves the app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
+`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One has Incus move the stopped app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
 
 A run asks these hosts outside:
 
