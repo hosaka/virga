@@ -125,7 +125,7 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	}
 
 	p.Wait(plan.Wait{Name: afterUpgrade, Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
-	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place")
+	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says")
 }
 
 // ControllerUpgraded holds when every member has staged the satellite of the release the update brings it to and the controller runs that version. Before the satellites are staged the controller runs the version of the old ones, which isn't it.
@@ -347,7 +347,7 @@ func beforeRoll(report error) string {
 	case errors.Is(report, errVersionsDiffer):
 		return "A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again"
 	case errors.Is(report, errNewerController):
-		return "No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again"
+		return "No member was rebooted. Once every member has staged a release with that satellite or a newer one, with POST /1.0/system/update/:check on its IncusOS API, run virga operation abandon and the update again"
 	}
 
 	return withController(report)

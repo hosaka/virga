@@ -581,6 +581,7 @@ func TestRebootWaitsSayHowToGoOn(t *testing.T) {
 		{"node-2's satellite is back", unreadLists(t), controller + "resume the operation"},
 		{"node-2's satellite is back", memberDown(t), journal + restore},
 		{"node-2 can be restored", syncing(inSync(t), "node-2"), restore},
+		{"LINSTOR is in sync with node-2 back", unreadLists(t), controller + "resume the operation"},
 		{"LINSTOR is in sync with node-2 back", memberDown(t), "node-2 is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation"},
 	} {
 		w := entryOf(t, p, tc.wait).Wait

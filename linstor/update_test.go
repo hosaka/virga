@@ -150,7 +150,7 @@ func TestUpdatePart(t *testing.T) {
 	requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{online})
 
 	const (
-		inPlace = "when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place"
+		inPlace = "when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says"
 		staged  = "the LINSTOR satellites are staged by the update that reboots the members"
 	)
 
@@ -519,7 +519,7 @@ func TestStagedSatellitesDiffer(t *testing.T) {
 }
 
 // newerController is how a wait ends on a controller 1.37.0 with satellite 1.36.0 staged.
-const newerController = "LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back. No member was rebooted. Once every member has staged a release with that satellite or a newer one, run virga operation abandon and the update again"
+const newerController = "LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back. No member was rebooted. Once every member has staged a release with that satellite or a newer one, with POST /1.0/system/update/:check on its IncusOS API, run virga operation abandon and the update again"
 
 func TestControllerNewerThanStaged(t *testing.T) {
 	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})

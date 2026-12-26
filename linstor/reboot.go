@@ -130,8 +130,8 @@ func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 		Deadline: inSyncDeadline,
 		Remedy:   reattachRemedy,
 		Stall:    reattachStall,
-		OnFailure: func(error) string {
-			return fmt.Sprintf("%s is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation", member)
+		OnFailure: func(report error) string {
+			return cmp.Or(withController(report), fmt.Sprintf("%s is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation", member))
 		},
 	})
 }
