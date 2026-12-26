@@ -2,6 +2,7 @@ package layer
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -243,7 +244,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 	}
 
-	user := slices.IndexFunc(builders, usesStagedCopy)
+	user := slices.IndexFunc(builders, func(m module.Module) bool { return seam.IsUser(m) })
 	if user < 0 {
 		return inputs, roots, nil
 	}
@@ -253,7 +254,12 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	}
 
 	files, of, err := d.Staged()
-	if err != nil {
+
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The caller gave up, which says nothing of the repository.
+		return nil, nil, err
+	case err != nil:
 		return inputs, roots, fmt.Errorf("%w: %w", ErrNoStagedCopy, err)
 	}
 
@@ -266,13 +272,6 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	sorted := slices.SortedFunc(slices.Values(files), func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
 
 	return append(inputs, sorted...), roots, nil
-}
-
-// usesStagedCopy reports whether m's steps work on the staged copy.
-func usesStagedCopy(m module.Module) bool {
-	_, ok := m.(seam.User)
-
-	return ok
 }
 
 // builders are the modules, in module order, that own or take part in one of l's intents or the power operations a build runs.
@@ -290,12 +289,7 @@ func (l Layer) builders(modules []module.Module) []module.Module {
 	builds := map[string]bool{}
 
 	for _, d := range defs {
-		owner, _, ok := op.OwnerOf(modules, d)
-		if ok {
-			builds[owner.Name()] = true
-		}
-
-		for _, m := range op.TakingPart(modules, d) {
+		for _, m := range op.Working(modules, d) {
 			builds[m.Name()] = true
 		}
 	}
