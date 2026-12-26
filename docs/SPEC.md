@@ -1592,15 +1592,19 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 
 | Check | Holds when |
 |---|---|
-| `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH`. On the online ones no replica is being deleted, every disk is `UpToDate` or `Diskless`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
+| `Synced` | Every satellite is `ONLINE` or `VERSION_MISMATCH` and no replica is being deleted. On the online ones every disk is `UpToDate`, or `Diskless` on a replica that has the flag `DISKLESS`, every peer is connected and every replication state is `Established`. A `StandAlone` connection means waiting won't help. |
 | `SatelliteOnline(member)` | the member's satellite is `ONLINE` |
 | `NoDrift`, not built until phase 10b, section 14 | no DRBD device grew past the exact size of its volume |
 | `Idle` | no resource is in use. A replica whose satellite gives no state may be, so the check fails and names the satellite's status. |
+| `UseKnown` | it is known of every replica whether it is in use. A satellite at `VERSION_MISMATCH` gives no state of its replicas until its node reboots, so for one that has replicas the check says to reboot the node with `POST /1.0/system/:reboot` on its IncusOS API, and that waiting won't help. |
 | `Agrees` | Incus and LINSTOR know the same volumes and snapshots, resources Incus didn't make left out |
 | `StagedMatchesController(member)` | the satellite the member starts at its next boot is the controller's version |
 | `ControllerAnswers` | the controller answers and every member has its version staged. A member with another version staged means waiting won't help. |
 
-`VERSION_MISMATCH` counts as in sync because it only means the member still has to reboot into the satellite the controller already matches. Its own replicas aren't judged, since it gives no state of them, and its peers' connections to it are. Such a satellite can read `OFFLINE` for up to 10 seconds as it connects, and the checks say so of an `OFFLINE` one.
+`VERSION_MISMATCH` counts as in sync because it only means the member still has to reboot into the satellite the controller already matches. Of its own replicas only a deletion is judged, which is LINSTOR's own word, since the satellite gives no state of them. Its peers' connections to it are judged. Such a satellite can read `OFFLINE` for up to 10 seconds as it connects, and the checks say so of an `OFFLINE` one.
+
+- **A replica that lost its disk** reads `Diskless` as a tie breaker does, and has no flag `DISKLESS`. One that is being made reads so for a moment too, so waiting may help.
+- **A member that is down** is summed up. `Synced` names its satellite once and counts the connections to it, `4 connections to node-2 are down`, and leaves out their replication states. It does so where LINSTOR lists the peer's satellite as neither `ONLINE` nor `VERSION_MISMATCH`, and a `StandAlone` connection is named all the same. `Idle` and `UseKnown` count the replicas of unknown use by node.
 
 - **Without a formed cluster every check fails,** as it does when what it needs wasn't read.
 - **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle` and `Agrees` hold on a cluster whose topology has no linstor section, and fail on one whose topology has it. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either.
@@ -1664,7 +1668,7 @@ Bootstrap gets one more postcondition, `every member's satellite is online`.
 | Gate | Refuses when |
 |---|---|
 | `the linstor section, for <node>` | as bootstrap's |
-| `<node>'s satellite is the controller's version` | the node has another version staged than the controller's, or none, or either of the two wasn't read, `the controller wasn't read: <reason>`. It holds while `storage.linstor.controller_connection` is unset, as it is before a bootstrap brings a controller. The refusal of another version has both versions and both ways out: `node-3 has satellite 1.35.3 staged, the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite`. |
+| `<node>'s satellite is the controller's version` | the node has another version staged than the controller's, or none, or either of the two wasn't read, `the controller wasn't read: <reason>`. It holds while `storage.linstor.controller_connection` is unset, as it is before a bootstrap brings a controller. The refusal of another version has both versions and both ways out: `node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite`. |
 | `LINSTOR lists no old storage pool on <node>` | LINSTOR lists the storage pool `linstor` on the node, and the node's IncusOS has no pool `linstor`. The refusal names the ways out, below. In order: it holds while `storage.linstor.controller_connection` is unset, as the gate above does. It refuses a node that wasn't read or isn't ready yet, with the reason. It holds for a node that has the pool, whatever LINSTOR lists. For any other, a diskless one too, it refuses when the controller's lists weren't read, with the reason, and then goes by what they have. |
 | the drive rule, for each of the node's drives of the section | as bootstrap's |
 
