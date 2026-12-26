@@ -195,17 +195,17 @@ func emptyLists() lists {
 
 // observeController reads the controller c's Incus uses, its lists and then the instance it runs in. When one list can't be read all are empty, and unread says why.
 func observeController(ctx context.Context, t *module.Target, c *model.Cluster) (ctl Controller, l lists, unread string) {
-	if c.Server == nil || c.Server.Config[connectionKey] == "" {
+	ctl.Connection = connectionOf(c)
+	if ctl.Connection == "" {
 		return Controller{}, emptyLists(), ""
 	}
 
-	ctl.Connection = c.Server.Config[connectionKey]
-
-	client, err := newControllerClient(t, ctl.Connection)
+	client, err := newControllerClient(ctx, t, c)
 	if err != nil {
-		ctl.Unread, ctl.InstanceUnread = err.Error(), err.Error()
+		reason := module.WhyUnread(ctx, "the controller's read", err)
+		ctl.Unread, ctl.InstanceUnread = reason, reason
 
-		return ctl, emptyLists(), err.Error()
+		return ctl, emptyLists(), reason
 	}
 
 	ctl.Version, l, ctl.Unread, unread = readController(ctx, client)

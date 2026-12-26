@@ -67,7 +67,7 @@ func withoutStorage(nodes ...string) linstor.Settings {
 
 // founded is c with node-1 the one member of its cluster, whose Incus uses the controller ctl.
 func founded(c *model.Cluster, ctl linstor.Controller) *model.Cluster {
-	c.Server = &model.Server{Config: map[string]string{}}
+	c.Server = &model.Server{Config: map[string]string{connectionKey: ctl.Connection}}
 	c.Members = map[string]model.Member{"node-1": {Status: model.Online}}
 	linstor.From(c).Controller = ctl
 

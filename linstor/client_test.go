@@ -1,0 +1,257 @@
+package linstor_test
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/runtime"
+)
+
+// marker is in every client key of a test, so what holds it leaks the key.
+const marker = "PRIVATE-LINSTOR"
+
+// authority is a CA of a test's own.
+type authority struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pem  string
+}
+
+// newAuthority is a CA no system trusts.
+func newAuthority(t *testing.T) *authority {
+	t.Helper()
+
+	a := &authority{}
+	a.cert, a.key = certificate(t, &x509.Certificate{IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, nil)
+	a.pem = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw}))
+
+	return a
+}
+
+// certificate is template as a certificate that by signs, itself when by is nil, and its key.
+func certificate(t *testing.T, template *x509.Certificate, by *authority) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template.SerialNumber, template.Subject = big.NewInt(1), pkix.Name{CommonName: "virga test"}
+	template.NotBefore, template.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+
+	parent, signer := template, key
+	if by != nil {
+		parent, signer = by.cert, by.key
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cert, key
+}
+
+// issue is a certificate of a for 127.0.0.1, for a server as for a client, and its key with the marker before it, PEM.
+func (a *authority) issue(t *testing.T) (cert, key string) {
+	t.Helper()
+
+	c, k := certificate(t, &x509.Certificate{IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}, a)
+
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})), marker + "\n" + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// serve is the URL of a server that answers with h, on https with config, on http when it is nil.
+func serve(t *testing.T, h http.Handler, config *tls.Config) string {
+	t.Helper()
+
+	s := httptest.NewUnstartedServer(h)
+	_ = s.Listener.Close()
+	s.Listener = fake.Listen(t)
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(s.Close)
+
+	if config == nil {
+		s.Start()
+	} else {
+		s.TLS = config
+		s.StartTLS()
+	}
+
+	return s.URL
+}
+
+// serveHTTPS is the URL of a controller on https whose certificate a issued, and which takes only a client with one of a's.
+func serveHTTPS(t *testing.T, a *authority) string {
+	t.Helper()
+
+	cert, key := a.issue(t)
+
+	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clients := x509.NewCertPool()
+	clients.AddCert(a.cert)
+
+	return serve(t, answering(recorded(t, "app")), &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients})
+}
+
+func TestControllerOnHTTPS(t *testing.T) {
+	ours, others := newAuthority(t), newAuthority(t)
+	connection := serveHTTPS(t, ours)
+	cert, key := ours.issue(t)
+
+	const (
+		ca         = "storage.linstor.ca_cert"
+		clientCert = "storage.linstor.client_cert"
+		clientKey  = "storage.linstor.client_key"
+	)
+
+	for _, tc := range []struct {
+		name    string
+		virtual bool
+		config  map[string]string
+		unread  string // "" for a controller that is read
+		final   bool   // a step fails at once
+	}{
+		{"a real cluster", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: key}, "", false},
+		{"another CA", false, map[string]string{ca: others.pem, clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
+		{"no CA", false, map[string]string{clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
+		{"a key that isn't shown", false, map[string]string{ca: ours.pem, clientCert: cert}, "storage.linstor.client_key isn't shown to this client", true},
+		{"a key that is none", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: "-----BEGIN " + marker + "-----\n\n-----END " + marker + "-----\n"}, "storage.linstor.client_cert and storage.linstor.client_key", true},
+		{"a CA that is none", false, map[string]string{ca: "none", clientCert: cert, clientKey: key}, "storage.linstor.ca_cert", true},
+		{"an environment without a CA", true, map[string]string{clientCert: cert, clientKey: key}, "", false},
+		{"an environment with another CA", true, map[string]string{ca: others.pem, clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := threeNodes(t)
+			nodes[0].Handle("/1.0", server("node-1", tc.config))
+
+			target := newTarget(t)
+			if !tc.virtual {
+				target.Virtual, target.Insecure = false, false
+				target.ServerCertificate, target.Entries = nodes[0].Certificate(), []string{nodes[0].URL()}
+			}
+
+			run, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Target: target})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = run.Close() })
+
+			c := formed(t, nodes, connection)
+			s := observe(t, target, c)
+
+			if tc.unread == "" && (s.Controller.Version != "1.35.3" || s.Controller.Unread != "" || s.Unread != "" || len(s.Resources) != 2) {
+				t.Errorf("the controller is %+v, the lists unread %q, want both read", s.Controller, s.Unread)
+			}
+
+			if !strings.Contains(s.Controller.Unread, tc.unread) || !strings.Contains(s.Unread, tc.unread) {
+				t.Errorf("the controller is %+v, the lists unread %q, want both unread with %q", s.Controller, s.Unread, tc.unread)
+			}
+
+			step, a := toDo(t, installed(t, remote), "create LINSTOR's storage pool on node-1", connection)
+			target.Earlier = c
+			a.Target = target
+
+			failure := ""
+			if tc.unread != "" {
+				requireNotDone(t, step, a, tc.final, tc.unread)
+				failure = step.Do(t.Context(), a).Error()
+			}
+
+			encoded, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			written, err := os.ReadFile(filepath.Join(run.Dir, "log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !strings.Contains(string(written), "GET "+nodes[0].URL()+"/1.0 200") {
+				t.Errorf("the run's log is\n%s\nwant the request for the keys in it", written)
+			}
+
+			if strings.Contains(string(encoded)+string(written)+failure, marker) {
+				t.Errorf("the client's key is in the model, the run's log or the step's error:\n%s\n%s\n%s", encoded, written, failure)
+			}
+		})
+	}
+}
+
+func TestControllerOnHTTPSWithoutItsKeys(t *testing.T) {
+	const why = "the certificates for the LINSTOR controller weren't read"
+
+	nodes := threeNodes(t)
+	nodes[0].HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+
+	target := newTarget(t)
+	target.Entries = []string{nodes[0].URL()}
+
+	c := formed(t, nodes, "https://127.0.0.1:3371")
+	s := observe(t, target, c)
+
+	if !strings.Contains(s.Controller.Unread, why) || !strings.Contains(s.Controller.Unread, "boom") || strings.Contains(s.Controller.Unread, "\n") {
+		t.Errorf("the controller is %+v, want it unread since %s, on one line", s.Controller, why)
+	}
+
+	// Incus may answer yet, so Done decides.
+	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", "")
+	a.Target, target.Earlier = target, c
+	requireNotDone(t, step, a, false, why, "boom")
+}
+
+func TestAControllerOnHTTPNeedsNoKeys(t *testing.T) {
+	nodes := threeNodes(t)
+	s := observe(t, newTarget(t), formed(t, nodes, serveController(t, recorded(t, "app")).URL))
+
+	if s.Controller.Version != "1.35.3" || len(nodes[0].Requests()) != 1 {
+		t.Errorf("the controller is %+v after %v, want it read and nothing asked of Incus", s.Controller, nodes[0].Requests())
+	}
+}
+
+func TestAConnectionThatIsNone(t *testing.T) {
+	const connection = "http://10.171.0.5:port"
+
+	s := observe(t, newTarget(t), formed(t, threeNodes(t), connection))
+	if !strings.Contains(s.Controller.Unread, "storage.linstor.controller_connection") {
+		t.Errorf("the controller is %+v, want the key whose value is no URL", s.Controller)
+	}
+
+	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", connection)
+	requireNotDone(t, step, a, true, "storage.linstor.controller_connection")
+}

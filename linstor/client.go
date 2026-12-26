@@ -2,21 +2,32 @@ package linstor
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	golinstor "github.com/LINBIT/golinstor/client"
 	"github.com/lxc/incus/v7/shared/util"
 
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
 )
 
-// connectionKey is the server config key that names the controller Incus uses.
-const connectionKey = "storage.linstor.controller_connection"
+// The server config keys of the controllers Incus uses and of its TLS connection to one on https.
+const (
+	connectionKey = "storage.linstor.controller_connection"
+	caCertKey     = "storage.linstor.ca_cert"
+	clientCertKey = "storage.linstor.client_cert"
+	clientKeyKey  = "storage.linstor.client_key"
+)
 
 // controllerPort is the port of the controller's REST API.
 const controllerPort = "3370"
@@ -28,34 +39,102 @@ type controllerClient struct {
 	http *http.Client
 }
 
-// newControllerClient is a client for the controllers connection lists. It takes no credentials, certificate, address or logger from the shell's LS_* variables, but fails when one names a file that can't be read.
-func newControllerClient(t *module.Target, connection string) (*controllerClient, error) {
-	urls, err := controllerURLs(connection)
+// connectionOf is the connection of c's Incus to its controllers, "" when it uses none and when no member of the cluster answered.
+func connectionOf(c *model.Cluster) string {
+	if c.Server == nil {
+		return ""
+	}
+
+	return c.Server.Config[connectionKey]
+}
+
+// newControllerClient is a client for the controllers of c's connection. It takes no credentials, certificate, address or logger from the shell's LS_* variables, but fails when one names a file that can't be read. An error is final when the configuration has to change.
+func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster) (*controllerClient, error) {
+	urls, err := controllerURLs(connectionOf(c))
+	if err != nil {
+		return nil, plan.Final(err)
+	}
+
+	var keys map[string]string
+
+	if slices.ContainsFunc(urls, func(u *url.URL) bool { return u.Scheme == "https" }) {
+		keys, err = readKeys(ctx, t, c)
+		if err != nil {
+			return nil, fmt.Errorf("the certificates for the LINSTOR controller weren't read: %w", err)
+		}
+	}
+
+	config, err := controllerTLS(keys, t.Insecure)
+	if err != nil {
+		return nil, plan.Final(err)
+	}
+
+	over, err := t.HTTPClientOver(config)
 	if err != nil {
 		return nil, err
 	}
 
-	// The controller is none of the cluster's servers, so it isn't shown the certificate they trust.
-	bare := *t
-	bare.ClientCertificate, bare.ClientKey = "", ""
-
-	client, err := bare.HTTPClient()
-	if err != nil {
-		return nil, err
-	}
-
-	c, err := golinstor.NewClient(
+	client, err := golinstor.NewClient(
 		golinstor.BaseURL(urls...),
-		golinstor.HTTPClient(client),
+		golinstor.HTTPClient(over),
 		golinstor.BasicAuth(&golinstor.BasicAuthCfg{}),
 		golinstor.BearerToken(""),
 		golinstor.Log(nil),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("the LINSTOR client: %w", err)
+		return nil, plan.Final(fmt.Errorf("the LINSTOR client: %w", err))
 	}
 
-	return &controllerClient{Client: c, http: client}, nil
+	return &controllerClient{Client: client, http: over}, nil
+}
+
+// readKeys is the cluster's config as Incus shows it to this client, an admin's with the controller's client key. So it goes to controllerTLS and nowhere else.
+func readKeys(ctx context.Context, t *module.Target, c *model.Cluster) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	srv, err := t.Cluster(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
+	server, _, err := srv.GetServer()
+	if err != nil {
+		return nil, err
+	}
+
+	return server.Config, nil
+}
+
+// controllerTLS is the TLS configuration Incus makes of keys for its controllers: the CA in it is the only root, and the system's are without one. An insecure one without a CA verifies nothing.
+func controllerTLS(keys map[string]string, insecure bool) (*tls.Config, error) {
+	ca, cert, key := keys[caCertKey], keys[clientCertKey], keys[clientKeyKey]
+	config := &tls.Config{InsecureSkipVerify: insecure && ca == ""}
+
+	if ca != "" {
+		config.RootCAs = x509.NewCertPool()
+
+		if !config.RootCAs.AppendCertsFromPEM([]byte(ca)) {
+			return nil, errors.New(caCertKey + " has no certificate in PEM")
+		}
+	}
+
+	switch {
+	case cert == "":
+		return config, nil
+	case key == "":
+		return nil, errors.New(clientKeyKey + " isn't shown to this client")
+	}
+
+	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
+	if err != nil {
+		// The reason is left out, since it can quote the key.
+		return nil, fmt.Errorf("%s and %s aren't a certificate and its key in PEM", clientCertKey, clientKeyKey)
+	}
+
+	config.Certificates = []tls.Certificate{pair}
+
+	return config, nil
 }
 
 // controllerURLs are the controllers connection lists, by the defaults Incus has for it: http and controllerPort.
@@ -63,11 +142,11 @@ func controllerURLs(connection string) ([]*url.URL, error) {
 	var urls []*url.URL
 
 	for _, address := range util.SplitNTrimSpace(connection, ",", -1, true) {
-		u, err := url.Parse(address)
-		if err != nil || u.Host == "" {
-			u, err = url.Parse("http://" + address)
+		if !strings.Contains(address, "://") {
+			address = "http://" + address
 		}
 
+		u, err := url.Parse(address)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", connectionKey, err)
 		}

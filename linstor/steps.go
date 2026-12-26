@@ -154,12 +154,12 @@ func registerStep(c *model.Cluster, node string) plan.Step {
 		Name: fmt.Sprintf("register %s in LINSTOR", node),
 		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, hostOf(c.Nodes[node].Address)),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(a, c, node)
+			client, err := controllerOf(ctx, a, c, node)
 			if err != nil {
 				return err
 			}
 
-			addresses, err := addressesOf(newest(a, c), node)
+			addresses, err := addressesOf(From(newest(a, c)), node)
 			if err != nil {
 				return plan.Final(err)
 			}
@@ -232,7 +232,7 @@ func storagePoolStep(c *model.Cluster, node string) plan.Step {
 		Name: "create LINSTOR's storage pool on " + node,
 		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", storagePool, node, dataset, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(a, c, node)
+			client, err := controllerOf(ctx, a, c, node)
 			if err != nil {
 				return err
 			}
@@ -283,21 +283,19 @@ func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
 	}
 }
 
-// newest is the module's part of the newest model a's run has, before any of the plan's model c.
-func newest(a *plan.Action, c *model.Cluster) *State {
-	return From(cmp.Or(a.Target.Earlier, c))
+// newest is the newest model a's run has, and the plan's model c while it has none.
+func newest(a *plan.Action, c *model.Cluster) *model.Cluster {
+	return cmp.Or(a.Target.Earlier, c)
 }
 
 // controllerOf is a client for the controller the newest model has the cluster's Incus use, for a step on node.
-func controllerOf(a *plan.Action, c *model.Cluster, node string) (*controllerClient, error) {
-	connection := newest(a, c).Controller.Connection
-	if connection == "" {
+func controllerOf(ctx context.Context, a *plan.Action, c *model.Cluster, node string) (*controllerClient, error) {
+	live := newest(a, c)
+	if connectionOf(live) == "" {
 		return nil, plan.Final(unset(From(c).Members[node].Staged))
 	}
 
-	client, err := newControllerClient(a.Target, connection)
-
-	return client, plan.Final(err)
+	return newControllerClient(ctx, a.Target, live)
 }
 
 // answered marks err final when the controller answered it. Any other error got no answer.

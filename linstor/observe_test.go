@@ -180,17 +180,23 @@ func threeNodes(t *testing.T) []*fake.Node {
 
 	nodes := fake.NewCluster(t, 3)
 	for i, n := range nodes {
-		s := api.Server{}
-		s.APIExtensions = []string{"clustering", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
-		s.Auth = "trusted"
-		s.Environment.ServerClustered = true
-		s.Environment.ServerName = fmt.Sprintf("node-%d", i+1)
-
-		n.Handle("/1.0", s)
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), nil))
 		n.Handle("/os/1.0/services/linstor", osapi.ServiceLinstor{Config: osapi.ServiceLinstorConfig{Enabled: true}})
 	}
 
 	return nodes
+}
+
+// server is what the member name answers on GET /1.0 in a cluster with config.
+func server(name string, config map[string]string) api.Server {
+	s := api.Server{}
+	s.APIExtensions = []string{"clustering", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
+	s.Auth = "trusted"
+	s.Config = config
+	s.Environment.ServerClustered = true
+	s.Environment.ServerName = name
+
+	return s
 }
 
 // formed is the model of a formed cluster of nodes, node-1 first and node-3 diskless, each with satellite 1.35.3 staged and pinned, whose controller is at connection, "" for none.
