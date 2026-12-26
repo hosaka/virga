@@ -573,6 +573,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		build func(t *testing.T, root string, stage func() error) error // the layer's one step
+		bound bool                                                      // whether a command is bound to the poweroff
 		want  string                                                    // in the build's error, "" for a snapshot
 	}{
 		"another branch at the staging and the keyed one at the end": {
@@ -595,7 +596,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 				return staged
 			},
-			want: "step s: staging the workspace: file infra/main.tf changed, file infra/x.tf is new, file infra/y.tf is new and 1 more since the layer's key was taken, so nothing was applied from the copy",
+			want: "step s: staging the workspace: file infra/main.tf changed, file infra/x.tf is new, file infra/y.tf is new and 1 more since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform. Operation ",
 		},
 		"an edit after the staging": {
 			build: func(t *testing.T, root string, stage func() error) error {
@@ -621,7 +622,17 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 				return stage()
 			},
-			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform",
+			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform. Operation ",
+		},
+		"an edit before the staging, with a bound command": {
+			build: func(t *testing.T, root string, stage func() error) error {
+				t.Helper()
+				write(t, filepath.Join(root, "main.tf"), "an edit")
+
+				return stage()
+			},
+			bound: true,
+			want:  "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again. Operation ",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -638,11 +649,22 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 					return w.Close()
 				})
 			})
-			modules := []module.Module{s}
+
+			planned := func(p *plan.Plan, _ *model.Cluster, _ struct{}) { p.Post("p", holds) }
+			off := op.New(op.Spec[struct{}]{Name: "poweroff", Plan: planned})
+			on := op.New(op.Spec[struct{}]{Name: "poweron", Plan: planned})
+			modules := []module.Module{s, powerModule{worldModule: s.worldModule, off: off.With(struct{}{}), on: on.With(struct{}{})}}
+
+			files, commands := map[op.Definition]string{}, map[op.Definition]runtime.Command{}
+			if tc.bound {
+				script, _ := carryScript(t, "")
+				files[off], commands[off] = script, runtime.Command{Path: script}
+			}
+
 			platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
 			staged := runtime.Staged(infra(), dir)
 
-			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, staged)}, modules, coder{})
+			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: files, Staged: boundTo(t, staged)}, modules, coder{})
 			if err != nil {
 				t.Fatalf("Wanted: %v", err)
 			}
@@ -661,7 +683,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 			}
 
 			target, _ := served(t)
-			r, _ := start(t, runtime.Options{Target: target, Modules: modules, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
+			r, _ := start(t, runtime.Options{Target: target, Modules: modules, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}, Bound: commands})
 
 			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{platform}, Topology: top, Staged: staged}, wanted[2])
 			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
@@ -688,23 +710,26 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
 	const (
 		release = "202612151427"
-		since   = " changed since the layer's key was taken, so it wasn't run. Run virga test again, or virga env rebuild platform"
+		since   = " changed since the layer's key was taken, so it wasn't run. Run virga test again"
 	)
 
 	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
 
 	for name, tc := range map[string]struct {
+		bound  string // the operation a command is bound to, "" for none
 		edited string // the operation whose command is edited once the key is taken, "" for none
-		want   string // in the build's error, "" for a snapshot
+		want   string // how the build's error ends, "" for a snapshot
 	}{
-		"no edit":                    {},
-		"an edit to a bound command": {"poweroff", "the command bound to world.poweroff" + since},
-		"an edit to an intent's own": {"form", "command carry.sh" + since},
+		"no edit":                    {bound: "poweroff"},
+		"an edit to a bound command": {"poweroff", "poweroff", "the command bound to world.poweroff" + since},
+		"an edit to an intent's own": {"poweroff", "form", "command carry.sh" + since},
+		"an edit to an intent's own above a layer with a bound command": {"bootstrap", "form", "command carry.sh" + since},
+		"an edit to an intent's own without a bound command":            {"", "form", "command carry.sh" + since + ", or virga env rebuild platform"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			formScript, formDir := carryScript(t, "")
-			offScript, offDir := carryScript(t, "")
-			scripts := map[string]string{"form": formScript, "poweroff": offScript}
+			boundScript, boundDir := carryScript(t, "")
+			scripts := map[string]string{"form": formScript, tc.bound: boundScript}
 
 			posts := func(struct{}) []model.NamedCheck { return []model.NamedCheck{{Name: "p", Check: holds}} }
 			form := op.New(op.Spec[struct{}]{Name: "form", Command: filepath.Base(formScript), Posts: posts})
@@ -712,19 +737,31 @@ func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
 			planned := func(p *plan.Plan, _ *model.Cluster, _ struct{}) { p.Post("p", holds) }
 			off := op.New(op.Spec[struct{}]{Name: "poweroff", Plan: planned})
 			on := op.New(op.Spec[struct{}]{Name: "poweron", Plan: planned})
+			bootstrap := op.New(op.Spec[struct{}]{Name: "bootstrap", Plan: planned})
+
+			files, commands := map[op.Definition]string{}, map[op.Definition]runtime.Command{}
+			if tc.bound != "" {
+				bound := map[string]op.Definition{"poweroff": off, "bootstrap": bootstrap}[tc.bound]
+				files[bound], commands[bound] = boundScript, runtime.Command{Path: boundScript}
+			}
 
 			world := worldModule{w: newWorld()}
-			modules := []module.Module{former{world, form}, powerModule{worldModule: world, off: off.With(struct{}{}), on: on.With(struct{}{})}}
-			platform := layer.New("platform", layer.Installed, form.With(struct{}{}))
+			modules := []module.Module{
+				named{worldModule: world, name: "former", ops: []op.Definition{bootstrap, form}},
+				powerModule{worldModule: world, off: off.With(struct{}{}), on: on.With(struct{}{})},
+			}
+
+			clustered := layer.New("clustered", layer.Installed, bootstrap.With(struct{}{}))
+			platform := layer.New("platform", clustered, form.With(struct{}{}))
 
 			wanted, err := layer.Wanted(platform, layer.Data{
-				Topology: top, Release: release, Host: env.Settings{}, Dir: formDir, Bound: map[op.Definition]string{off: offScript},
+				Topology: top, Release: release, Host: env.Settings{}, Dir: formDir, Bound: files,
 			}, modules, coder{})
 			if err != nil {
 				t.Fatalf("Wanted: %v", err)
 			}
 
-			h, connected := hostOf(t, top, release, wanted[:2])
+			h, connected := hostOf(t, top, release, wanted[:3])
 			powered(h, "node-1", true)
 
 			e, err := env.Open(connected, "lab")
@@ -744,20 +781,20 @@ func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
 			}
 
 			target, _ := members(t, 0)
-			r, out := start(t, runtime.Options{Target: target, Modules: modules, Dir: formDir, Bound: map[op.Definition]runtime.Command{off: {Path: offScript}}})
+			r, out := start(t, runtime.Options{Target: target, Modules: modules, Dir: formDir, Bound: commands})
 
-			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{platform}, Topology: top}, wanted[2])
-			if (err == nil) != (tc.want == "") || err != nil && (!strings.Contains(err.Error(), tc.want) || errors.Is(err, runtime.ErrRefused)) {
+			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{clustered, platform}, Topology: top}, wanted[3])
+			if (err == nil) != (tc.want == "") || err != nil && (!strings.HasSuffix(err.Error(), tc.want) || errors.Is(err, runtime.ErrRefused)) {
 				t.Errorf("the build = %v with the output %q, want the failure %q", err, lines(out), tc.want)
 			}
 
-			taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: "platform", Key: wanted[2].Key}))
+			taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: "platform", Key: wanted[3].Key}))
 			if taken != (tc.want == "") {
 				t.Errorf("the build took the snapshot %t, want %t", taken, tc.want == "")
 			}
 
 			if tc.edited == "" {
-				if exists(filepath.Join(formDir, "conf"))(nil) != nil || exists(filepath.Join(offDir, "conf"))(nil) != nil {
+				if exists(filepath.Join(formDir, "conf"))(nil) != nil || exists(filepath.Join(boundDir, "conf"))(nil) != nil {
 					t.Errorf("the build printed %q, want both commands run", lines(out))
 				}
 

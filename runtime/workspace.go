@@ -335,7 +335,12 @@ func (r *Run) holdCommand(o op.Definition) error {
 	return nil
 }
 
-// sinceKey is the failure of a layer's build that met something else than its key has: what changed, what wasn't done because of it and the ways out.
+// sinceKey is the failure of a layer's build that met something else than its key has: what changed, what wasn't done because of it and the ways out. virga env rebuild is none for a run with a bound command, since it knows no binding and would build another layer.
 func (r *Run) sinceKey(changed, undone string) error {
-	return fmt.Errorf("%s since the layer's key was taken, so %s. Run virga test again, or virga env rebuild %s", changed, undone, r.building.Layer)
+	again := "Run virga test again"
+	if len(r.bound) == 0 {
+		again += ", or virga env rebuild " + r.building.Layer
+	}
+
+	return fmt.Errorf("%s since the layer's key was taken, so %s. %s", changed, undone, again)
 }
