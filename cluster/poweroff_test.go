@@ -409,6 +409,28 @@ func TestNoteTheRunningApps(t *testing.T) {
 	}
 }
 
+func TestNoteTheInfrastructure(t *testing.T) {
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}, {Project: "default", Name: "gone"}}}
+	c := poweredOn()
+	cluster.From(c).Kept = &cluster.Kept{Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "b"}}}
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, named})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, c)
+
+	a, got := action(nil)
+
+	err := stepOf(t, p, "note the running apps").Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	// b was infrastructure at an earlier power-off, and is an app now.
+	want := cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0)}, Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "c"}}}
+	if !reflect.DeepEqual(got.kept["cluster"], want) {
+		t.Fatalf("the step kept %+v, want %+v", got.kept["cluster"], want)
+	}
+}
+
 func TestNoteTakesTheAppsPriorityNow(t *testing.T) {
 	t1 := t0.Add(time.Hour)
 

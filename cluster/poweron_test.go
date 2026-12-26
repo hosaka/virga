@@ -334,6 +334,51 @@ func TestPowerOnLeavesInfrastructure(t *testing.T) {
 	}
 }
 
+func TestPowerOnKnowsTheInfrastructure(t *testing.T) {
+	const wait = "every infrastructure instance is running"
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "a", "Stopped", t0)
+
+	c := listed(node, "a")
+	s := cluster.From(c)
+	s.Instances = append(s.Instances, stoppedApp("linstor-controller", ""))
+	s.Kept.Infrastructure = []cluster.KeptInstance{{Project: "default", Name: "linstor-controller"}, {Project: "default", Name: "gone"}}
+
+	for _, a := range []cluster.PowerOnArgs{{}, {AllStopped: true}} {
+		p := powerOnPlan(c, a)
+		if strings.Contains(planText(p), "linstor-controller") {
+			t.Fatalf("with --all-stopped %t the plan names linstor-controller:\n%s", a.AllStopped, planText(p))
+		}
+	}
+
+	p := powerOnPlan(c, cluster.PowerOnArgs{})
+	requireError(t, waitOf(t, p, wait).Check(c), "default/linstor-controller is Stopped")
+
+	// A module that names it too has it reported once.
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "linstor-controller"}}}
+	requireError(t, waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}, named), wait).Check(c), "default/linstor-controller is Stopped")
+
+	act, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, p, "clear the list of stopped apps").Do(t.Context(), act)
+	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0)}}) {
+		t.Fatalf("Do = %v and kept %+v for cluster, want nil and the entry of a alone", err, got.kept)
+	}
+
+	// The clear of an earlier run took it out of the live document, and a resume still waits for it.
+	live := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("linstor-controller", ""))
+	requireError(t, waitOf(t, p, wait).Check(live), "default/linstor-controller is Stopped")
+
+	cluster.From(live).Instances[0].Status = "Running"
+
+	err = waitOf(t, p, wait).Check(live)
+	if err != nil {
+		t.Fatalf("with linstor-controller running the wait reports %v, want it to hold", err)
+	}
+}
+
 // journal makes node's IncusOS API answer the journal with messages, and its routes to other nodes answer as unreachable.
 func journal(node *fake.Node, messages ...string) {
 	entries := make([]map[string]string, len(messages))

@@ -70,12 +70,18 @@ power-off, are named and left alone. --all-stopped starts every stopped app.`,
 	},
 })
 
-// planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept.
+// planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept. What that power-off noted as infrastructure is no app, since a module may name it only once it runs.
 func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	p.Gate("the cluster is formed and its instances were read", formedAndRead)
 
-	all := apps(p, c)
 	kept := From(c).Kept
+
+	var infra []KeptInstance
+	if kept != nil {
+		infra = kept.Infrastructure
+	}
+
+	all := slices.DeleteFunc(apps(p, c), func(i Instance) bool { return slices.Contains(infra, KeptInstance{Project: i.Project, Name: i.Name}) })
 	list := listOf(c, all, kept, a)
 	toStart := starting(c, all, list)
 
@@ -90,7 +96,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	p.Wait(membersOnline(c))
 	p.Wait(plan.PeersWait())
-	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p), Deadline: infraDeadline})
+	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, infra), Deadline: infraDeadline})
 
 	for _, h := range plan.Hooks[PowerOner](p) {
 		h.InfrastructureRunning(p, c, a)
@@ -280,8 +286,8 @@ func restartRemedy(c *model.Cluster) *plan.Remedy {
 	}
 }
 
-// infrastructureRunning holds when the cluster's instances were read and every instance a module of p names as infrastructure is Running.
-func infrastructureRunning(p *plan.Plan) model.Check {
+// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure is Running and so is each of kept that the cluster still has.
+func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 	return func(c *model.Cluster) error {
 		err := formedAndRead(c)
 		if err != nil {
@@ -300,6 +306,15 @@ func infrastructureRunning(p *plan.Plan) model.Check {
 				case now.Status != api.Running.String():
 					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 				}
+			}
+		}
+
+		named := infrastructureNames(p, c)
+
+		for _, k := range kept {
+			now := instanceOf(From(c).Instances, k.Project, k.Name)
+			if now != nil && !named[now.ref()] && now.Status != api.Running.String() {
+				errs = append(errs, fmt.Errorf("%s is %s", now.ref(), now.Status))
 			}
 		}
 

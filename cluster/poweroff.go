@@ -307,9 +307,14 @@ func instancesRead(c *model.Cluster) error {
 	return fmt.Errorf("the cluster's instances weren't read: %s", s.Unread)
 }
 
-// noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count, after it read each app in Error again.
+// noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count, after it read each app in Error again, and c's infrastructure beside it.
 func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	members := onlineMembers(c)
+
+	var left []KeptInstance
+	for _, i := range infrastructure(p, c) {
+		left = append(left, KeptInstance{Project: i.Project, Name: i.Name})
+	}
 
 	return plan.Step{
 		Name: "note the running apps",
@@ -324,7 +329,7 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 
 			list, said := noted(all, From(c).Kept)
 
-			err := a.Keep(moduleName, Kept{Stopped: list})
+			err := a.Keep(moduleName, Kept{Stopped: list, Infrastructure: left})
 			if err != nil {
 				return err
 			}
