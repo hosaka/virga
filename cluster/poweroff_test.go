@@ -902,6 +902,18 @@ func newNamed(t *testing.T, n int) *named {
 	return h
 }
 
+// asEnv is an environment's target with target's entries as node-1, node-2 and on.
+func asEnv(target *module.Target) *module.Target {
+	env := &module.Target{Name: "test", Virtual: true, Insecure: true, ID: "env:test:1", Addresses: map[string]string{}, Keeper: target.Keeper}
+	env.ClientCertificate, env.ClientKey = target.ClientCertificate, target.ClientKey
+
+	for i, entry := range target.Entries {
+		env.Addresses[fmt.Sprintf("node-%d", i+1)] = strings.TrimPrefix(entry, "https://")
+	}
+
+	return env
+}
+
 // powerOff runs a power-off of the cluster, or goes on with the operation resume, and is what it printed, its run's id and its error.
 func (h *named) powerOff(t *testing.T, resume string) (string, string, error) {
 	t.Helper()
@@ -1212,16 +1224,7 @@ func TestResumePowerOffWithoutAQuorum(t *testing.T) {
 		"a remote with every address": func(target *module.Target) *module.Target { return target },
 		"a remote with node-3's":      func(target *module.Target) *module.Target { return at(target, 2) },
 		"a remote with node-1's":      func(target *module.Target) *module.Target { return at(target, 0) },
-		"an environment": func(target *module.Target) *module.Target {
-			env := &module.Target{Name: "test", Virtual: true, Insecure: true, ID: "env:test:1", Addresses: map[string]string{}, Keeper: target.Keeper}
-			env.ClientCertificate, env.ClientKey = target.ClientCertificate, target.ClientKey
-
-			for i, entry := range target.Entries {
-				env.Addresses[fmt.Sprintf("node-%d", i+1)] = strings.TrimPrefix(entry, "https://")
-			}
-
-			return env
-		},
+		"an environment":              asEnv,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newNamed(t, 3)

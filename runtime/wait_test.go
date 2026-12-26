@@ -267,7 +267,7 @@ func TestWaitHonoursCancel(t *testing.T) {
 
 // remedy is a remedy named unstick that counts its runs and returns fixed and err.
 func remedy(runs *int, fixed bool, err error) *plan.Remedy {
-	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action) (bool, error) {
+	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) {
 		*runs++
 
 		return fixed, err
@@ -335,7 +335,7 @@ func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
 		r, out := start(t, runtime.Options{})
 		runtime.SetInterval(t, 10*time.Millisecond)
 
-		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action) (bool, error) {
+		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) {
 			runs++
 			fixedAt = time.Now()
 

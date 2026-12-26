@@ -193,19 +193,13 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members that answered at its last check.
+// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster.
 func membersOnline(c *model.Cluster) plan.Wait {
-	var last *model.Cluster
-
 	return plan.Wait{
-		Name: "every member is online and answers for its pools",
-		Check: func(now *model.Cluster) error {
-			last = now
-
-			return everyMemberAnswers(now)
-		},
+		Name:     "every member is online and answers for its pools",
+		Check:    everyMemberAnswers,
 		Deadline: membersDeadline,
-		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && memberAnswers(last, member) == nil }),
+		Remedy:   restartRemedy(c),
 		Stall:    leaderStall,
 	}
 }
@@ -253,20 +247,20 @@ func memberAnswers(c *model.Cluster, member string) error {
 	return join(errs)
 }
 
-// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless answers says it is Online and answers for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
-func restartRemedy(c *model.Cluster, answers func(member string) bool) *plan.Remedy {
+// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless the wait's last model has it Online and answering for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
+func restartRemedy(c *model.Cluster) *plan.Remedy {
 	return &plan.Remedy{
 		Settle: restartSettle,
 		Name:   "restart Incus where it lost the leader",
 		Say:    fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online or doesn't answer for its pools, and whose journal has %s", leaderLost),
-		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
+		Do: func(ctx context.Context, a *plan.Action, last *model.Cluster) (bool, error) {
 			var (
 				fixed bool
 				errs  []error
 			)
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-				if answers(member) {
+				if last != nil && memberAnswers(last, member) == nil {
 					continue
 				}
 

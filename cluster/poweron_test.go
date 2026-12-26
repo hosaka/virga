@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -431,7 +432,7 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		}
 
 		a, got := action(envTarget(t, fakes))
-		fixed, err := w.Remedy.Do(t.Context(), a)
+		fixed, err := w.Remedy.Do(t.Context(), a, last)
 
 		restart := []string{"POST /os/1.0/applications/incus/:restart"}
 		if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
@@ -441,6 +442,58 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
 			t.Fatalf("case %d: the remedy said %q, want one line that names node-2", n, got.said)
 		}
+	}
+}
+
+func TestRestartWithoutTheMemberList(t *testing.T) {
+	const wait = "every member is online and answers for its pools"
+
+	for name, of := range map[string]func(*module.Target) *module.Target{
+		"a real cluster": func(target *module.Target) *module.Target { return target },
+		"an environment": asEnv,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newNamed(t, 3)
+
+			r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: t.Output(), Target: of(h.target()), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			t.Cleanup(func() { _ = r.Close() })
+
+			c, err := r.Observe(t.Context())
+			if err != nil {
+				t.Fatalf("Observe: %v", err)
+			}
+
+			// Every member was online at the wait's last check, and then node-2 lost the leader and the cluster its quorum.
+			w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), wait)
+			requireHold(t, []model.NamedCheck{{Name: wait, Check: w.Check}}, c)
+			h.loseList()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			for _, node := range h.nodes {
+				journal(node, "Started Incus")
+				node.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) {
+					cancel()
+
+					return http.StatusOK, nil
+				})
+			}
+
+			journal(h.nodes[1], "Failed to get leader cluster member address: context deadline exceeded")
+
+			w.Stall, w.Deadline = time.Nanosecond, 5*time.Second
+			err = r.Wait(ctx, *w)
+
+			restart := []string{"POST /os/1.0/applications/incus/:restart"}
+			if !errors.Is(err, context.Canceled) || len(posts(h.nodes[0])) != 0 || !slices.Equal(posts(h.nodes[1]), restart) || len(posts(h.nodes[2])) != 0 {
+				t.Fatalf("Wait() without the list = %v after the POSTs %v, %v and %v, want node-2's Incus alone restarted", err, posts(h.nodes[0]), posts(h.nodes[1]), posts(h.nodes[2]))
+			}
+		})
 	}
 }
 
@@ -459,7 +512,7 @@ func TestRestartFindsNoLeaderLost(t *testing.T) {
 	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
 
 	a, _ := action(envTarget(t, fakes))
-	fixed, err := w.Remedy.Do(t.Context(), a)
+	fixed, err := w.Remedy.Do(t.Context(), a, nil)
 
 	if fixed || err != nil {
 		t.Fatalf("Do = %v, %v, want false and nil", fixed, err)

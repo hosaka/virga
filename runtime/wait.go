@@ -116,7 +116,7 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 			return nil, fmt.Errorf("wait %s: %w, the last report: %w", w.Name, ErrStalled, report)
 		}
 
-		remedied, err = r.remedy(waitCtx, w)
+		remedied, err = r.remedy(waitCtx, w, c)
 		if err != nil {
 			return nil, err
 		}
@@ -202,11 +202,11 @@ func poll(ctx context.Context, every time.Duration, ask func(context.Context) (*
 	}
 }
 
-// remedy runs the wait's remedy once and reports whether it fixed something. An error the cluster answered fails the wait, and any other goes to the log for the report to decide.
-func (r *Run) remedy(ctx context.Context, w plan.Wait) (bool, error) {
+// remedy runs the wait's remedy once on c, the model of the last ask, and reports whether it fixed something. An error the cluster answered fails the wait, and any other goes to the log for the report to decide.
+func (r *Run) remedy(ctx context.Context, w plan.Wait, c *model.Cluster) (bool, error) {
 	r.event(Event{Kind: "wait", Name: w.Name, Message: "remedy " + w.Remedy.Name})
 
-	fixed, err := w.Remedy.Do(ctx, r.action(ctx, "wait", w.Name))
+	fixed, err := w.Remedy.Do(ctx, r.action(ctx, "wait", w.Name), c)
 
 	switch {
 	case plan.IsFinal(err):

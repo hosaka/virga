@@ -345,8 +345,8 @@ type Wait struct {
 // Remedy is what a wait runs to fix what keeps its check from holding.
 type Remedy struct {
 	Name string
-	Say  string // what it does
-	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
+	Say  string                                                                         // what it does
+	Do   func(ctx context.Context, a *Action, c *model.Cluster) (fixed bool, err error) // c is the model the check failed on last, nil when the last observation failed or a probe was asked
 
 	Settle time.Duration // how long the report may stay the same once the remedy fixed something, the wait's Stall when 0
 }
