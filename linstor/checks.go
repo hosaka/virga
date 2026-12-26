@@ -27,7 +27,7 @@ const (
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
 
-// Synced holds when every satellite is ONLINE, or a member's VERSION_MISMATCH, no replica is being deleted, and those of the online ones are in sync.
+// Synced holds when every satellite is ONLINE, or a member's VERSION_MISMATCH, no replica is being deleted, and every disk and connection that an ONLINE satellite reports is in sync.
 var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -178,7 +178,7 @@ var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	return report(sizesUnread(s))
 })
 
-// NoDrift holds when SizesRead does and no device is larger than the exact size of its volume.
+// NoDrift holds when SizesRead does and no device whose size counts is larger than the exact size of its volume.
 var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -338,7 +338,7 @@ func numbers(version string) []int {
 	return found
 }
 
-// satelliteSynced holds when node's satellite is ONLINE, or a member's that only has to reboot into the controller's version. Of a node that is no member it can't tell one that is gone, which LINSTOR lists until it is told, from one that only reboots.
+// satelliteSynced holds when node's satellite is ONLINE, or a member's VERSION_MISMATCH, since DRBD replicates without its satellite. Of a node that is no member it can't tell one that is gone, which LINSTOR lists until it is told, from one that only reboots.
 func satelliteSynced(c *model.Cluster, s *State, node string) error {
 	_, member := c.Members[node]
 	connection := s.Satellites[node].Connection
@@ -353,7 +353,7 @@ func satelliteSynced(c *model.Cluster, s *State, node string) error {
 	return satelliteOnline(s, node)
 }
 
-// downWithPeer holds for a link that is down as LINSTOR says of the peer's satellite, which one DRBD gave up isn't.
+// downWithPeer holds for a link that is down because the peer's satellite is, which the satellite's report covers. One that DRBD gave up as StandAlone stays down when the satellite is back.
 func downWithPeer(s *State, replica Replica, peer string) bool {
 	satellite, listed := s.Satellites[peer]
 	state, linked := replica.Connections[peer]
@@ -527,7 +527,7 @@ func sizeUnread(name string, reasons map[string]string) error {
 	}
 }
 
-// grown are the volumes with an exact size and a device larger than it.
+// grown are the volumes with an exact size and a device larger than it, of the devices whose size counts.
 func grown(s *State) []VolumeDefinition {
 	return slices.DeleteFunc(slices.Clone(s.Volumes), func(v VolumeDefinition) bool { return !v.Exact || s.largest(v) <= v.SizeKiB })
 }
