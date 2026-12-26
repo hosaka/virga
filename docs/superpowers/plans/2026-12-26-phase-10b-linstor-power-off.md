@@ -104,7 +104,7 @@ A stopped fake frees its port, and the next fake of any package can be given it.
 - [ ] **Step 1: Write the failing tests.**
   - `TestPowerOffStopsNoAppUnseen`: an environment's power-off whose first observation after `note the running apps` has no server. Want an error of the step `stop the apps of priority 0`, no `:poweroff` request at any fake, and the app's stop not reported as `done already`.
   - `TestARebootNeedsTheListRightBefore`: the list is lost between the wait `every member but node-2 is still up` and the step `reboot node-2`. Want an error and no reboot request.
-  - `TestAWaitNeedsTheListOfARealCluster` gains a case of an environment that wants the same.
+  - `TestAWaitNeedsTheListOfTheMembers` gains a case of an environment that wants the same.
 - [ ] **Step 2:** Run them, each fails.
 - [ ] **Step 3: Implement.**
   - `observeListed` fails whenever `c.MembersUnread` isn't empty, on an environment too. Its error is `model.ErrMembersUnread` alone, and the reason goes to the run's log, since a wait's remedy goes by a report that stays the same.
@@ -134,7 +134,7 @@ A stopped fake frees its port, and the next fake of any package can be given it.
   - The error of a power-on that left a stopped app names `virga operation resume <id>` first and holds no `run poweron again`.
   - `TestStuckNamesTheGentlerWayFirst` gains a wait whose remedy changes nothing, `runtime.ErrStalled`, and wants the sentence on `virga env stop --force lab`.
 - [ ] **Step 2:** Run them, each fails.
-- [ ] **Step 3: Implement.** `startStep` gets a `Done`: no entry of its group still counts, by `counting`, an app in `Error` passed over. A step with a `Done` is judged on the cluster, so a resume starts what is left. `keptLine` ends with `. Resume this operation to start it` for a stopped app. `stuckPowerOn` takes `ErrStalled` as it takes `ErrTimeout`.
+- [ ] **Step 3: Implement.** `plan.Step` gets `Again bool`, a step without a `Done` that a resume runs again though the record has it as done. `startStep` and `clearListStep` set it, so a resume starts what is left and clears the list. A `Done` would pass over the step without naming the apps it leaves alone. `keptLine` ends with `. Resume this operation to start it` for a stopped app. `stuckPowerOn` takes `ErrStalled` as it takes `ErrTimeout`.
 - [ ] **Step 4:** Every line a person reads says `power-on` for the operation and `virga cluster poweron` for the command: `kept for the next power-on: default/x, it is Error`. `grep -rnE '(next|another|the|a) poweron' --include=*.go .` finds nothing outside of comments that name the command.
 - [ ] **Step 5:** `go test ./cluster ./runtime` passes. Commit per package, and `docs:` for 6.3 and 5.8.
 
@@ -164,7 +164,7 @@ A stopped fake frees its port, and the next fake of any package can be given it.
   - Its failure is marked `model.WontRecover`. The refusal comes after one observation.
   - A context cancelled meanwhile ends it with the context's error.
 - [ ] **Step 2:** Run them, they don't compile.
-- [ ] **Step 3: Implement** `func (o *operation) gates(ctx context.Context, c *model.Cluster) error`. While every gate that fails has a `within` and none is `WontRecover`, it observes every `probeInterval` and asks the failed ones again, the last time on an observation that began once the longest `within` had passed. The first time it prints the event `gate <name>: waiting, <report>`. `gatesHold` in `runtime/power.go` polls already and stays.
+- [ ] **Step 3: Implement** `func (o *operation) gates(ctx context.Context, c *model.Cluster) error`. While every gate that fails has a `within` and none is `WontRecover`, it observes every `probeInterval` and asks every gate again, so that all of them hold on one model, the last time on an observation that began once the longest `within` had passed. The first time it prints the event `gate <name>: waiting, <report>`. `gatesHold` in `runtime/power.go` polls already and stays.
 - [ ] **Step 4:** `go test ./plan ./runtime` passes. Commit `plan: Let a gate observe again before it refuses`, `runtime: …`, and `docs:` for the plan's entries in 5.6.
 
 ### Task 7: linstor's checks say what is wrong
@@ -185,7 +185,7 @@ A stopped fake frees its port, and the next fake of any package can be given it.
 | | the same, one of the four is `StandAlone` | that one named with its resource, `3 connections to node-2 are down`, marked `ErrWontRecover` |
 | `TestIdleOfASatelliteWithoutState` | node-2 is `VERSION_MISMATCH` with two replicas | `whether 2 replicas on node-2 are in use is unknown while its satellite is VERSION_MISMATCH` |
 | `TestControllerAnswers` | node-2's application wasn't read | `node-2's satellite wasn't read: <reason>`, not marked, so a wait's report names the member it waits for |
-| `TestUseKnown` | node-2 is `VERSION_MISMATCH` with two replicas | `node-2's satellite is VERSION_MISMATCH and gives no state of its 2 replicas. Reboot node-2 first with POST /1.0/system/:reboot on its IncusOS API, so it runs the controller's version`, marked `ErrWontRecover` |
+| `TestUseKnown` | node-2 is `VERSION_MISMATCH` with two replicas | `node-2's satellite is VERSION_MISMATCH and gives no state of its 2 replicas. Reboot node-2 first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version`, marked `ErrWontRecover` |
 | | node-2 is `OFFLINE` | the text of `Idle`, not marked |
 
 - [ ] **Step 2:** `go test ./linstor -run 'Synced|Idle|UseKnown'` fails.
