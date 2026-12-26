@@ -612,11 +612,8 @@ func TestObserveAControllerThatDoesNotAnswer(t *testing.T) {
 
 	module.DialTimeout, module.RequestTimeout = time.Second, time.Second
 
-	gone := serveController(t, nil)
-	gone.Close()
-
 	for _, tc := range []struct{ name, connection, want string }{
-		{"refused", gone.URL, "connection refused"},
+		{"refused", "http://" + fake.Refused(t), "connection refused"},
 		{"stalled", "http://" + fake.Stalled(t), "took over 1s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

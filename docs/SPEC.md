@@ -3125,10 +3125,6 @@ The reviews of phase 10a found these in the power-off, the power-on, the removal
 - **A person reads one word for the power-on.** Virga's lines have `poweron` where they mean the operation and not the command, as in `kept for the next poweron`, and `power-on` elsewhere. The texts that change are in tests already.
 - **Whether a removal right after a loss can count a voter that is down.** Incus gives the member list for a moment longer, section 15.2, and the gate `the database keeps a majority without <member>` goes by it.
 
-One fix is to a test of `linstor` and is the phase's first commit:
-
-- **`TestObserveAControllerThatDoesNotAnswer/refused` holds every time.** It closes a test server and expects that server's port to stay refused, then starts the three fake nodes of its own cluster, and one of their listeners can be given the freed port. The case failed in 4 of 2000 runs on its own, with no other package's tests running, each time within 10 ms and with `invalid character 'C' looking for beginning of value`, which is a fake node's TLS listener answering a plain HTTP request. So the reuse of the port explains the failures, and it takes no other test's server, though one of another package can take the port the same way. The 3 second bound never failed. The test runs in `just test` on every pull request, so the next branch that touches `linstor` fixes it at the latest.
-
 The phase's first task sees on a cluster that a container reads `/sys/block/drbd<minor>/size`, that a diskless replica's device has the size too, and how a device is made to grow for the test.
 
 **Lifts:** the refusal of every `virga cluster join` on a real cluster that has the linstor section in its topology and its controller on `https`, by the gate `<node>'s satellite is the controller's version`, section 6.4. A power-off of a cluster with LINSTOR isn't refused before this phase.

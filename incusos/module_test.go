@@ -66,7 +66,7 @@ func serveSigned(t *testing.T, signed []byte) *indexServer {
 	t.Helper()
 
 	s := &indexServer{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
 
 		if r.URL.Path != "/os/index.sjson" {
@@ -77,7 +77,10 @@ func serveSigned(t *testing.T, signed []byte) *indexServer {
 
 		_, _ = w.Write(signed)
 	}))
+	_ = s.Listener.Close()
+	s.Listener = fake.Listen(t)
 
+	s.Start()
 	t.Cleanup(s.Close)
 
 	return s
