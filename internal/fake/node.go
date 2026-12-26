@@ -31,7 +31,8 @@ type Node struct {
 	pair     tls.Certificate // what a connection from now on is presented
 	routes   map[string]func(r *http.Request) (int, any)
 	requests []string
-	bodies   map[string][]string // by path
+	bodies   map[string][]string          // by path
+	files    map[string]map[string]string // what Files has, by the request it answers
 	peer     string
 }
 
@@ -59,7 +60,7 @@ func NewCluster(t testing.TB, n int) []*Node {
 }
 
 func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
-	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}}
+	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}, files: map[string]map[string]string{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
 	_ = n.server.Listener.Close()
@@ -209,7 +210,14 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fn := n.routes[r.URL.Path]
+	files, overSFTP := n.files[r.RequestURI]
 	n.mu.Unlock()
+
+	if overSFTP && r.Header.Get("Upgrade") == "sftp" {
+		serveFiles(w, files)
+
+		return
+	}
 
 	status, metadata := http.StatusNotFound, any("not found")
 	if fn != nil {
