@@ -447,7 +447,7 @@ func TestIdleOfASatelliteWithoutState(t *testing.T) {
 
 // rebootFirst is the refusal of the replicas on node-2, of which a satellite of another version gives no state.
 func rebootFirst(replicas string) string {
-	return "node-2's satellite is VERSION_MISMATCH and gives no state of its " + replicas + ". Reboot node-2 first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version"
+	return "node-2's satellite is VERSION_MISMATCH and gives no state of its " + replicas + ". Reboot node-2 first with virga incusos reboot node-2 so it runs the controller's version"
 }
 
 func TestUseKnown(t *testing.T) {

@@ -125,7 +125,7 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 		}
 
 		replicas, _ := count(unknown[node], "replica")
-		way := fmt.Sprintf("Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version", node)
+		way := fmt.Sprintf("Reboot %s first with virga incusos reboot %s so it runs the controller's version", node, node)
 
 		version, other := bootedOther(s, node)
 		if other {
