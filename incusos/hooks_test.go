@@ -40,6 +40,7 @@ func TestUpdateHooks(t *testing.T) {
 	p := updatePlan(updatable(t), incusos.UpdateArgs{}, nil, a)
 
 	requireNames(t, "entries", entryKinds(p), slices.Concat([]string{
+		"step a before staging",
 		"step a before check node-1", "step check node-1", "wait node-1 staged B",
 		"step a before check node-2", "step check node-2", "wait node-2 staged B",
 		"step a before check node-3", "step check node-3", "wait node-3 staged B",
@@ -49,7 +50,10 @@ func TestUpdateHooks(t *testing.T) {
 	requireHolds(t, "Validate", p.Validate())
 
 	p = updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil, a)
-	requireNames(t, "moments with --stage-only", stepsNamed(p, "a "), []string{"a before check node-1", "a before check node-2", "a before check node-3"})
+	requireNames(t, "moments with --stage-only", stepsNamed(p, "a "), []string{"a before staging", "a before check node-1", "a before check node-2", "a before check node-3"})
+
+	p = updatePlan(stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{StageOnly: true}, nil, a)
+	requireNames(t, "moments with every member staged", stepsNamed(p, "a "), []string{"a before staging"})
 }
 
 func TestRebootHooks(t *testing.T) {

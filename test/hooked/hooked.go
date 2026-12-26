@@ -99,6 +99,11 @@ func (m Module) InfrastructureRunning(p *plan.Plan, _ *model.Cluster, _ cluster.
 	m.moment(p, "infrastructure running")
 }
 
+// BeforeStaging adds the moment before staging.
+func (m Module) BeforeStaging(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
+	m.moment(p, "before staging")
+}
+
 // BeforeCheck adds the moment before check <member>.
 func (m Module) BeforeCheck(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs, member string) {
 	m.moment(p, "before check "+member)

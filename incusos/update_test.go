@@ -21,6 +21,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
 )
 
 // mirror is the server URL of the images provider the update tests offer a release from.
@@ -506,7 +507,7 @@ func TestUpdateOfAnUpToDateRealCluster(t *testing.T) {
 		c := running(updatable(t), "B")
 		incusos.From(c).Virtual = false
 
-		p := updatePlan(c, a, nil)
+		p := updatePlan(c, a, nil, hooked.Module{Label: "a"})
 		requireGatesHold(t, p, c)
 
 		if len(p.Entries()) > 0 || !slices.Equal(p.Notes(), []string{note}) {

@@ -44,6 +44,8 @@ type UpdateArgs struct {
 
 // Updater is a module that takes part in an update.
 type Updater interface {
+	// BeforeStaging adds what the module does once, before the first member's check, with --stage-only too. An update with nothing to do has none.
+	BeforeStaging(p *plan.Plan, c *model.Cluster, a UpdateArgs)
 	// BeforeCheck adds what the module does before member's update check.
 	BeforeCheck(p *plan.Plan, c *model.Cluster, a UpdateArgs, member string)
 	// BeforeFirstReboot adds what the module does once, after the stage and before the first member's reboot.
@@ -118,6 +120,10 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	if upToDate(c, release) {
 		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
 		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
+	} else {
+		for _, h := range plan.Hooks[Updater](p) {
+			h.BeforeStaging(p, c, a)
+		}
 	}
 
 	stage(p, c, a, release)
