@@ -119,6 +119,14 @@ func added(with, without []string) []string {
 	return slices.DeleteFunc(slices.Clone(with), func(name string) bool { return slices.Contains(without, name) })
 }
 
+// noModule is the gate that refuses a cluster on LINSTOR for want of this module.
+const noModule = "no node runs incus-linstor"
+
+// without are names but for name.
+func without(names []string, name string) []string {
+	return added(names, []string{name})
+}
+
 // requireNames fails the test unless the names of what is are want.
 func requireNames(t *testing.T, what string, got, want []string) {
 	t.Helper()

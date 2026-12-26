@@ -125,6 +125,7 @@ func TestRebootPart(t *testing.T) {
 
 		gates := []string{"the sizes of " + member + "'s volumes were read", "LINSTOR is in sync for " + member + "'s reboot"}
 		requireNames(t, "last gates", checkNames(p.Gates())[len(p.Gates())-2:], gates)
+		requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(p.Gates()), noModule))
 
 		for _, gate := range gates {
 			requireHolds(t, "the gate "+gate, checkOf(t, p.Gates(), gate), c, true)
@@ -151,7 +152,7 @@ func TestRebootWithoutAController(t *testing.T) {
 	incusos.Reboot.With(incusos.RebootArgs{Member: "node-1"}).Plan(bare, c)
 
 	p := rebooting(t, c, "node-1")
-	requireNames(t, "gates", checkNames(p.Gates()), checkNames(bare.Gates()))
+	requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(bare.Gates()), noModule))
 	requireNames(t, "entries", entryNames(p), entryNames(bare))
 	requireNames(t, "notes", p.Notes(), bare.Notes())
 }

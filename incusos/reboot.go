@@ -20,8 +20,11 @@ import (
 // rebootDeadline bounds each of the reboot's waits, each step's Done after its Do, and the asking for a change of a member's state. Tests shorten it.
 var rebootDeadline = 15 * time.Minute
 
-// linstorApplication is the IncusOS application of LINSTOR, whose replicas nothing waits for yet.
-const linstorApplication = "incus-linstor"
+// linstorApplication is the IncusOS application of LINSTOR, whose replicas the module linstorModule waits for.
+const (
+	linstorApplication = "incus-linstor"
+	linstorModule      = "linstor"
+)
 
 // RebootArgs are the arguments of virga incusos reboot.
 type RebootArgs struct {
@@ -84,7 +87,7 @@ func takesPartInReboot(m module.Module) bool {
 	return rebooter || evacuator
 }
 
-// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR, then waits until every member reaches the others.
+// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR without its module, then waits until every member reaches the others.
 func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 	itself := []string{member}
@@ -92,7 +95,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Gate(member+" is a member and answers", answers(p, member))
 	p.Gate(member+" is online or evacuated", ownStatus(p, member))
 	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, c, itself, othersUp(member))))
-	p.Gate("no node runs "+linstorApplication, noLinstor)
+	gateLinstor(p)
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
@@ -449,6 +452,15 @@ func othersUp(member string) model.Check {
 
 		return NodeReady(name)(c)
 	})
+}
+
+// gateLinstor refuses a cluster on LINSTOR unless the linstor module is among p's modules.
+func gateLinstor(p *plan.Plan) {
+	if slices.ContainsFunc(plan.Hooks[module.Module](p), func(m module.Module) bool { return m.Name() == linstorModule }) {
+		return
+	}
+
+	p.Gate("no node runs "+linstorApplication, noLinstor)
 }
 
 // noLinstor holds when no node that was read and has a say has the application incus-linstor.

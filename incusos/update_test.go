@@ -834,6 +834,14 @@ func TestUpdateGates(t *testing.T) {
 		requireFails(t, gateOf(t, updatePlan(linstor, a, nil), "no node runs incus-linstor")(linstor), "node-1 runs incus-linstor")
 	}
 
+	covered := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "linstor"}})
+	incusos.Update.With(incusos.UpdateArgs{}).Plan(covered, linstor)
+	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(covered, linstor)
+
+	if slices.Contains(checkNames(covered.Gates()), "no node runs incus-linstor") {
+		t.Errorf("with a module linstor the gates of an update and a reboot are %q, want none on incus-linstor", checkNames(covered.Gates()))
+	}
+
 	runsLinstor := func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} }
 	outsider := withOutsider(updatable(t), "own", runsLinstor)
 	requireHolds(t, "with node-4 an outsider that runs it, no node runs incus-linstor", gateOf(t, updatePlan(outsider, incusos.UpdateArgs{}, nil), "no node runs incus-linstor")(outsider))

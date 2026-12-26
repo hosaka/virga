@@ -109,7 +109,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
-	p.Gate("no node runs "+linstorApplication, noLinstor)
+	gateLinstor(p)
 	p.Gate("no member reboots by itself after an update", noAutoReboot)
 
 	// A target its gate refuses leaves nothing to plan after the gates.

@@ -169,9 +169,8 @@ func TestUpdatePart(t *testing.T) {
 		t.Errorf("the gates have %s and %s to hold, want none and 10 seconds", p.Within(pinGate), p.Within("LINSTOR is in sync"))
 	}
 
-	for _, gate := range []string{pinGate, "LINSTOR is in sync"} {
-		requireHolds(t, "the gate "+gate, checkOf(t, p.Gates(), gate), c, true)
-	}
+	requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(p.Gates()), noModule))
+	requireHold(t, p.Gates(), c)
 
 	linstor.From(c).Members["node-2"] = linstor.Member{Staged: "1.35.3"}
 	requireError(t, checkOf(t, p.Gates(), pinGate)(c), `node-2 doesn't pin incus-linstor, so the check would move its satellite off the controller's version. PUT {"config":{"pin_current_versions":true}} to /1.0/applications/incus-linstor on its IncusOS API`)
@@ -197,7 +196,7 @@ func TestUpdateWithoutLINSTOR(t *testing.T) {
 		}
 
 		bare, p := updating(t, c, incusos.UpdateArgs{}, nil), updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
-		requireNames(t, "gates", checkNames(p.Gates()), checkNames(bare.Gates()))
+		requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(bare.Gates()), noModule))
 		requireNames(t, "entries", entryNames(p), entryNames(bare))
 		requireNames(t, "notes", p.Notes(), bare.Notes())
 		requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
