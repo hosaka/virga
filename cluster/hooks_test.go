@@ -91,7 +91,13 @@ func TestPowerHooks(t *testing.T) {
 
 	p := plan.New(modules)
 	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
-	requireInOrder(t, "entries", entryNames(p), "stop the apps of priority 0", "a apps stopped", "b apps stopped", "power off node-1")
+	requireInOrder(t, "entries", entryNames(p), "a apps running", "b apps running", "note the running apps", "stop the apps of priority 0", "a apps stopped", "b apps stopped", "power off node-1")
+
+	// A module decides itself what it adds without a cluster and once a power-off began.
+	p = plan.New(modules)
+	p.SetBegan([]string{"power off node-1"})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, nodes(3))
+	requireInOrder(t, "entries without a cluster", entryNames(p), "a apps running", "b apps running", "a apps stopped", "b apps stopped")
 
 	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("a", ""))
 	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0)}}

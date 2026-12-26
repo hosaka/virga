@@ -37,6 +37,9 @@ type PowerOffArgs struct{}
 
 // PowerOffer is a module that takes part in a power-off.
 type PowerOffer interface {
+	// AppsRunning adds what the module does while every app still runs, before their list is kept.
+	AppsRunning(p *plan.Plan, c *model.Cluster, a PowerOffArgs)
+
 	// AppsStopped adds what the module does once the apps have stopped, before any member is powered off.
 	AppsStopped(p *plan.Plan, c *model.Cluster, a PowerOffArgs)
 }
@@ -45,11 +48,12 @@ type PowerOffer interface {
 var PowerOff = op.New(op.Spec[PowerOffArgs]{
 	Name:    "poweroff",
 	Summary: "Stop the apps and power off every member",
-	Description: `Stop the apps and power off every member, for maintenance. It first keeps the list of the
-apps that run, which virga cluster poweron starts. The apps stop one boot.stop.priority at
-a time from the highest, each cleanly within its boot.host_shutdown_timeout and then by
-force. Infrastructure isn't stopped, it goes down with its member. Then each member is
-powered off through its own IncusOS API, one after the other with the database leader last.`,
+	Description: `Stop the apps and power off every member, for maintenance. Before the first stop it keeps
+the list of the apps that run, which virga cluster poweron starts. The apps stop one
+boot.stop.priority at a time from the highest, each cleanly within its
+boot.host_shutdown_timeout and then by force. Infrastructure isn't stopped, it goes down
+with its member. Then each member is powered off through its own IncusOS API, one after the
+other with the database leader last.`,
 	Examples: []string{"virga cluster poweroff", "virga cluster poweroff --dry-run"},
 	Plan:     planPowerOff,
 	TakesPart: func(m module.Module) bool {
@@ -78,6 +82,11 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		}
 	}
 
+	hooks := plan.Hooks[PowerOffer](p)
+	for _, h := range hooks {
+		h.AppsRunning(p, c, a)
+	}
+
 	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
 	if c.Server != nil {
 		p.Note(stopsNote(p, c, began))
@@ -92,7 +101,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		}
 	}
 
-	for _, h := range plan.Hooks[PowerOffer](p) {
+	for _, h := range hooks {
 		h.AppsStopped(p, c, a)
 	}
 
