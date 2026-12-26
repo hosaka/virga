@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	golinstor "github.com/LINBIT/golinstor/client"
 	"github.com/lxc/incus/v7/shared/util"
@@ -32,7 +33,7 @@ const (
 // controllerPort is the port of the controller's REST API.
 const controllerPort = "3370"
 
-// controllerClient reaches the LINSTOR controller's REST API.
+// controllerClient reaches one LINSTOR controller's REST API.
 type controllerClient struct {
 	*golinstor.Client
 
@@ -48,7 +49,7 @@ func connectionOf(c *model.Cluster) string {
 	return c.Server.Config[connectionKey]
 }
 
-// newControllerClient is a client for the controllers of c's connection. It takes no credentials, certificate, address or logger from the shell's LS_* variables, but fails when one names a file that can't be read. An error is final when the configuration has to change.
+// newControllerClient is a client for the first controller of c's connection that answers, or for its only one without asking it first. An error is final when the configuration has to change.
 func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster) (*controllerClient, error) {
 	urls, err := controllerURLs(connectionOf(c))
 	if err != nil {
@@ -74,18 +75,71 @@ func newControllerClient(ctx context.Context, t *module.Target, c *model.Cluster
 		return nil, err
 	}
 
-	client, err := golinstor.NewClient(
-		golinstor.BaseURL(urls...),
+	var clients []*controllerClient
+
+	for _, u := range urls {
+		client, err := clientAt(u, over)
+		if err != nil {
+			return nil, plan.Final(err)
+		}
+
+		clients = append(clients, client)
+	}
+
+	if len(clients) == 1 {
+		return clients[0], nil
+	}
+
+	return firstToAnswer(ctx, clients)
+}
+
+// clientAt is a client for the controller at u alone, so golinstor never looks for another. It takes no credentials, certificate, address or logger from the shell's LS_* variables, but fails when one names a file that can't be read.
+func clientAt(u *url.URL, over *http.Client) (*controllerClient, error) {
+	c, err := golinstor.NewClient(
+		golinstor.BaseURL(u),
 		golinstor.HTTPClient(over),
 		golinstor.BasicAuth(&golinstor.BasicAuthCfg{}),
 		golinstor.BearerToken(""),
 		golinstor.Log(nil),
 	)
 	if err != nil {
-		return nil, plan.Final(fmt.Errorf("the LINSTOR client: %w", err))
+		return nil, fmt.Errorf("the LINSTOR client: %w", err)
 	}
 
-	return &controllerClient{Client: client, http: over}, nil
+	return &controllerClient{Client: c, http: over}, nil
+}
+
+// firstToAnswer asks every controller of clients for its version at once, within DialTimeout, and is the first in their order that gives it.
+func firstToAnswer(ctx context.Context, clients []*controllerClient) (*controllerClient, error) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	ctx, cancel := context.WithTimeout(ctx, module.DialTimeout)
+	defer cancel()
+
+	answers := make([]chan error, len(clients))
+
+	for i, client := range clients {
+		answers[i] = make(chan error, 1)
+
+		wg.Go(func() {
+			_, err := client.Controller.GetVersion(ctx)
+			answers[i] <- err
+		})
+	}
+
+	var reasons []error
+
+	for i, client := range clients {
+		err := <-answers[i]
+		if err == nil {
+			return client, nil
+		}
+
+		reasons = append(reasons, fmt.Errorf("%s: %w", client.BaseURL().Host, err))
+	}
+
+	return nil, fmt.Errorf("no LINSTOR controller answers within %s: %w", module.DialTimeout, report(reasons))
 }
 
 // readKeys is the cluster's config as Incus shows it to this client, an admin's with the controller's client key. So it goes to controllerTLS and nowhere else.

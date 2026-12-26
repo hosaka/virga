@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 )
 
@@ -241,6 +242,79 @@ func TestAControllerOnHTTPNeedsNoKeys(t *testing.T) {
 
 	if s.Controller.Version != "1.35.3" || len(nodes[0].Requests()) != 1 {
 		t.Errorf("the controller is %+v after %v, want it read and nothing asked of Incus", s.Controller, nodes[0].Requests())
+	}
+}
+
+// ofVersion is the URL of a controller of version that takes delay for each answer.
+func ofVersion(t *testing.T, version string, delay time.Duration) string {
+	t.Helper()
+
+	answers := recorded(t, "app")
+	answers["/v1/controller/version"] = []byte(`{"version": "` + version + `"}`)
+	gets := answering(answers)
+
+	return serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		gets.ServeHTTP(w, r)
+	}), nil)
+}
+
+func TestAConnectionOfSeveralControllers(t *testing.T) {
+	saved := module.DialTimeout
+
+	t.Cleanup(func() { module.DialTimeout = saved })
+
+	module.DialTimeout = time.Second
+
+	stalled, refused := "http://"+fake.Stalled(t), "http://"+fake.Refused(t)
+	slow, quick := ofVersion(t, "1.35.3", 100*time.Millisecond), ofVersion(t, "1.36.0", 0)
+
+	for _, tc := range []struct {
+		name        string
+		controllers []string
+		version     string // "" when none answers
+		within      time.Duration
+	}{
+		{"the third answers", []string{stalled, refused, quick}, "1.36.0", 2 * time.Second},
+		{"the first answers", []string{quick, stalled}, "1.36.0", time.Second},
+		{"two answer", []string{slow, quick}, "1.35.3", 2 * time.Second},
+		{"none answers", []string{stalled, refused}, "", 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connection := strings.Join(tc.controllers, ", ")
+
+			began := time.Now()
+			s := observe(t, newTarget(t), formed(t, threeNodes(t), connection))
+			took := time.Since(began)
+
+			if took > tc.within {
+				t.Errorf("the observation took %s, want %s at most", took, tc.within)
+			}
+
+			if s.Controller.Version != tc.version || s.Controller.Connection != connection {
+				t.Errorf("the controller is %+v, want version %q", s.Controller, tc.version)
+			}
+
+			if tc.version != "" {
+				if s.Unread != "" || len(s.Resources) != 2 {
+					t.Errorf("the lists are unread %q, want them of the controller that answered", s.Unread)
+				}
+
+				return
+			}
+
+			for _, unread := range []string{s.Controller.Unread, s.Controller.InstanceUnread, s.Unread} {
+				for _, want := range []string{strings.TrimPrefix(stalled, "http://") + ": context deadline exceeded", strings.TrimPrefix(refused, "http://") + ": ", "connection refused"} {
+					if !strings.Contains(unread, want) || strings.Contains(unread, "\n") {
+						t.Errorf("unread is %q, want %q in it, on one line", unread, want)
+					}
+				}
+			}
+
+			// One of them may answer yet, so Done decides.
+			step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", connection)
+			requireNotDone(t, step, a, false, "connection refused")
+		})
 	}
 }
 
