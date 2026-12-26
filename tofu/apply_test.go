@@ -521,86 +521,96 @@ func TestApplyMarksItselfInFlight(t *testing.T) {
 }
 
 func TestApplyAfterOneCutShort(t *testing.T) {
+	const names = "the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
+
+	// What the next apply does. Each <file> is the file the earlier one was writing.
+	type want struct {
+		start   string // the state it starts from
+		says    string // "" for nothing
+		caveat  string // the last line of its error when tofu fails
+		refusal string // its error when it fails before tofu runs
+	}
+
+	leaves := func(content string) func(string) error {
+		return func(file string) error { return os.WriteFile(file, []byte(content), 0o600) }
+	}
+
+	fromLeft := want{start: later, says: "an apply never kept its state, so this one starts from what it left in <file>", caveat: "the apply started from what one that was cut short left, so " + names}
+	leftNone := want{start: earlier, says: "an apply never kept its state and left none in <file>, so this one starts from the state kept before it", caveat: older}
+	leftOther := want{start: earlier, says: "an apply never kept its state and what <file> holds isn't a state, so this one starts from the state kept before it", caveat: older}
+	goneWhole := want{refusal: "an apply never kept its state and <file> is gone, so " + names}
+
+	held := filepath.Join(t.TempDir(), "terraform.tfstate")
+
+	err := leaves(earlier)(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for name, tc := range map[string]struct {
-		left  func(file string) error // what the earlier apply left at the file it was writing
-		start string                  // the state the next one starts from
+		left func(file string) error // what the earlier apply left at its file
+		kept want                    // with a state kept before it
+		none want                    // without one
 	}{
-		"its file is there":                     {left: func(file string) error { return os.WriteFile(file, []byte(later), 0o600) }, start: later},
-		"its file is there and tofu wrote none": {left: func(file string) error { return os.WriteFile(file, nil, 0o600) }, start: earlier},
-		"its file is there and is cut off":      {left: func(file string) error { return os.WriteFile(file, []byte(cut), 0o600) }, start: earlier},
-		"its file is absent":                    {left: func(string) error { return nil }, start: earlier},
-		"its directory is gone":                 {left: func(file string) error { return os.Remove(filepath.Dir(file)) }},
+		"its file has a state":                {left: leaves(later), kept: fromLeft, none: fromLeft},
+		"its file is empty":                   {left: leaves(""), kept: leftNone, none: want{caveat: noState}},
+		"its file is gone":                    {left: func(string) error { return nil }, kept: leftNone, none: want{caveat: noState}},
+		"its file is cut off":                 {left: leaves(cut), kept: leftOther, none: want{refusal: "an apply never kept its state and what <file> holds isn't a state, so " + names}},
+		"its file is gone with its directory": {left: func(file string) error { return os.Remove(filepath.Dir(file)) }, kept: goneWhole, none: goneWhole},
 	} {
-		t.Run(name, func(t *testing.T) {
-			b := newBench(t)
-			file := filepath.Join(t.TempDir(), "terraform.tfstate")
+		for where, doc := range map[string]tofu.Kept{"after none": {}, "after a state": {State: packed(t, earlier)}, "after a state in a file": {File: held}} {
+			t.Run(name+" "+where, func(t *testing.T) {
+				want := tc.kept
+				if doc == (tofu.Kept{}) {
+					want = tc.none
+				}
 
-			err := errors.Join(tc.left(file), b.keep("tofu", tofu.Kept{State: packed(t, earlier), InFlight: file}))
-			if err != nil {
-				t.Fatal(err)
-			}
+				file := filepath.Join(t.TempDir(), "terraform.tfstate")
+				doc.InFlight = file
 
-			if tc.start != "" {
-				b.requireApplied()
+				b := newBench(t)
+				b.set("FAKE_TOFU_FAIL", "apply")
 
-				if b.calls()[0].state != tc.start {
-					t.Fatalf("tofu started from the state %q, want %q", b.calls()[0].state, tc.start)
+				err := errors.Join(tc.left(file), b.keep("tofu", doc))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				left, _ := os.ReadFile(file)
+				err = b.apply(t.Context())
+
+				if want.refusal != "" {
+					if err == nil || err.Error() != strings.ReplaceAll(want.refusal, "<file>", file) {
+						t.Fatalf("the apply = %v, want %q", err, want.refusal)
+					}
+
+					if len(b.runs()) != 0 || len(b.kept) != 1 || len(b.said) != 0 {
+						t.Fatalf("tofu ran %d times, the step kept %+v and said %q, want none of it", len(b.runs()), b.kept[1:], b.said)
+					}
+
+					now, _ := os.ReadFile(file)
+					if !bytes.Equal(now, left) {
+						t.Fatalf("%s holds %q, want it as it was, %q", file, now, left)
+					}
+
+					return
+				}
+
+				if err == nil || !strings.HasSuffix(err.Error(), "\n"+want.caveat) {
+					t.Fatalf("the apply = %v, want it to end with the line %q", err, want.caveat)
+				}
+
+				if strings.Join(b.said, "\n") != strings.ReplaceAll(want.says, "<file>", file) {
+					t.Fatalf("the step said %q, want %q", b.said, want.says)
+				}
+
+				if b.calls()[0].state != want.start {
+					t.Fatalf("tofu started from the state %q, want %q", b.calls()[0].state, want.start)
 				}
 
 				b.requireKept(written)
-
-				return
-			}
-
-			requireParts(t, b.apply(t.Context()), "an apply never kept its state and "+file+" is gone, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore")
-
-			if len(b.calls()) != 0 || len(b.kept) != 1 {
-				t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept[1:])
-			}
-		})
-	}
-}
-
-func TestApplySaysThatItStartsFromAnOlderState(t *testing.T) {
-	b := newBench(t)
-	file := filepath.Join(t.TempDir(), "terraform.tfstate")
-
-	err := errors.Join(os.WriteFile(file, []byte(cut), 0o600), b.keep("tofu", tofu.Kept{State: packed(t, earlier), InFlight: file}))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	b.set("FAKE_TOFU_FAIL", "apply")
-
-	err = b.apply(t.Context())
-	if err == nil || !strings.HasSuffix(err.Error(), "\n"+older) {
-		t.Fatalf("the apply = %v, want it to end with the line %q", err, older)
-	}
-
-	said := "an apply never kept its state and what " + file + " holds isn't a state, so this one starts from the state kept before it"
-	if !slices.Equal(b.said, []string{said}) {
-		t.Fatalf("the step said %q, want %q", b.said, said)
-	}
-}
-
-func TestApplyStopsWhenNoStateCanBeRead(t *testing.T) {
-	b := newBench(t)
-	file := filepath.Join(t.TempDir(), "terraform.tfstate")
-
-	err := errors.Join(os.WriteFile(file, []byte(cut), 0o600), b.keep("tofu", tofu.Kept{InFlight: file}))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	requireParts(t, b.apply(t.Context()), "an apply never kept its state and what "+file+" holds isn't a state, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore")
-
-	if len(b.calls()) != 0 || len(b.kept) != 1 {
-		t.Fatalf("tofu ran %d times and the step kept %+v, want neither", len(b.calls()), b.kept[1:])
-	}
-
-	data, err := os.ReadFile(file)
-	if err != nil || string(data) != cut {
-		t.Fatalf("%s holds %q, %v, want it as it was", file, data, err)
+			})
+		}
 	}
 }
 

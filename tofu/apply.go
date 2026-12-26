@@ -49,6 +49,9 @@ const unnamed = "the cluster may hold resources that no state names. " + restore
 // fromOlderState ends the error of an apply that started from the state before one that was cut short.
 const fromOlderState = "the apply started from the state kept before one that was cut short, so " + unnamed
 
+// fromLeftState ends the error of an apply that started from what one that was cut short left.
+const fromLeftState = "the apply started from what one that was cut short left, so " + unnamed
+
 // passed are the variables tofu gets of the workspace's environment: what it, git and its plugins need to run and to fetch a provider, and the client configuration made for the step.
 var passed = []string{
 	"PATH", "HOME", "TMPDIR",
@@ -192,7 +195,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 	return err
 }
 
-// startingState is the state an apply starts from, empty for none: the state that an apply that never kept it left in its file, else the kept one. caveat ends the apply's error when that state may lack what the cluster holds, "" when it doesn't.
+// startingState is the state an apply starts from: what an apply that never kept its state left in its file, else the state kept before it, else none, which is empty. After such an apply it says which of the first two it is, and it fails when a state there was can't be read. caveat ends the apply's error when the state may lack what the cluster holds, so after such an apply and for none.
 func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat string, err error) {
 	doc, err := a.Kept(ctx, moduleName)
 	if err != nil {
@@ -212,8 +215,14 @@ func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat st
 
 	if kept.InFlight != "" {
 		left, err = leftState(kept.InFlight)
-		if err != nil || isState(left) {
-			return left, "", err
+		if err != nil {
+			return nil, "", err
+		}
+
+		if isState(left) {
+			a.Say("an apply never kept its state, so this one starts from what it left in " + kept.InFlight)
+
+			return left, fromLeftState, nil
 		}
 	}
 
@@ -226,13 +235,18 @@ func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat st
 		return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
 	case len(state) == 0:
 		return nil, fromNoState, nil
-	case len(left) > 0:
-		a.Say(fmt.Sprintf("an apply never kept its state and what %s holds isn't a state, so this one starts from the state kept before it", kept.InFlight))
-
-		return state, fromOlderState, nil
-	default:
+	case kept.InFlight == "":
 		return state, "", nil
 	}
+
+	why := "left none in " + kept.InFlight
+	if len(left) > 0 {
+		why = fmt.Sprintf("what %s holds isn't a state", kept.InFlight)
+	}
+
+	a.Say(fmt.Sprintf("an apply never kept its state and %s, so this one starts from the state kept before it", why))
+
+	return state, fromOlderState, nil
 }
 
 // keptState is the state that kept has, in itself or in its file, empty for none. It fails when the file doesn't hold it any more.
