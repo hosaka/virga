@@ -62,6 +62,8 @@ func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
 	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
+	_ = n.server.Listener.Close()
+	n.server.Listener = Listen(t)
 	n.server.TLS = &tls.Config{GetConfigForClient: n.presenting}
 	n.server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	n.server.StartTLS()
@@ -189,7 +191,7 @@ func (n *Node) Peer() string {
 	return n.peer
 }
 
-// Stop makes the node refuse connections from now on.
+// Stop makes the node refuse connections from now on. Its port stays its own until the test ends.
 func (n *Node) Stop() {
 	n.server.Close()
 }
