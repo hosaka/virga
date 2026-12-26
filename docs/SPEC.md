@@ -647,7 +647,7 @@ A wait polls its check every 10 seconds until it holds or its deadline passes.
 - **A remedy that fails on an error the cluster answered,** as a step does below, fails the wait at once. Any other error goes to the run's log.
 - **On a timeout it prints a diagnosis:** what each member sees on its own, as section 7.4 describes.
 - **A wait can carry a probe in place of its check,** asked every 2 seconds. Its timeout prints the diagnosis of the run's earlier model, section 5.5, since the wait observed none.
-- **A wait can say how to go on at its timeout,** where only the operation knows it. The text follows the wait's last report, which it is made from, and comes before the two commands every unfinished operation names. A join's last wait has one, section 6.3. A remedy that changed nothing isn't a timeout and has no such text.
+- **A wait can say how to go on when it fails,** where only the operation knows it. The text follows the wait's last report, which it is made from, and comes before the two commands every unfinished operation names. It comes at the deadline, when the remedy changed nothing and when the check says that waiting won't help, so it doesn't speak of the time. A join's last wait has one, section 6.3, and so do those of a power-off and a power-on, sections 6.3 and 6.4.
 
 #### Order among members
 
