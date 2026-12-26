@@ -61,6 +61,7 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	}
 
 	p.GateWithin("LINSTOR's controller is known", reconnectTime, controllerLeftRunning(p, c))
+	p.Gate("no infrastructure has a volume on LINSTOR", noInfrastructureOnLINSTOR(p))
 	p.GateWithin(syncName, reconnectTime, Synced)
 	p.Gate("every member starts the controller's satellite", ControllerAnswers)
 	p.GateWithin("whether each replica is in use is known", reconnectTime, UseKnown)
@@ -135,7 +136,7 @@ func controllerLeftRunning(p *plan.Plan, planned *model.Cluster) model.Check {
 		switch {
 		case ctl.InstanceUnread != "":
 			return fmt.Errorf("the instance it runs in isn't known and could be stopped as an app: %s", ctl.InstanceUnread)
-		case ctl.Instance == "" || namedAsInfrastructure(p, planned, ctl):
+		case ctl.Instance == "" || namedAsInfrastructure(p, planned, ctl.Project, ctl.Instance):
 			return nil
 		}
 
@@ -143,10 +144,32 @@ func controllerLeftRunning(p *plan.Plan, planned *model.Cluster) model.Check {
 	})
 }
 
-// namedAsInfrastructure reports whether a module of p names the instance of ctl as infrastructure of c.
-func namedAsInfrastructure(p *plan.Plan, c *model.Cluster, ctl Controller) bool {
+// namedAsInfrastructure reports whether a module of p names the instance name of project as infrastructure of c.
+func namedAsInfrastructure(p *plan.Plan, c *model.Cluster, project, name string) bool {
 	return slices.ContainsFunc(plan.Hooks[cluster.Infrastructure](p), func(h cluster.Infrastructure) bool {
-		return slices.ContainsFunc(h.Infrastructure(c), func(i cluster.Instance) bool { return i.Project == ctl.Project && i.Name == ctl.Instance })
+		return slices.ContainsFunc(h.Infrastructure(c), func(i cluster.Instance) bool { return i.Project == project && i.Name == name })
+	})
+}
+
+// noInfrastructureOnLINSTOR holds when no instance that a module of p names as infrastructure has a volume on LINSTOR. A power-off leaves it running, so a replica of the volume stays in use.
+func noInfrastructureOnLINSTOR(p *plan.Plan) model.Check {
+	return onCluster(func(c *model.Cluster, _ *State) error {
+		local := cluster.From(c)
+		if local.PoolsUnread != "" {
+			return fmt.Errorf("which pools are on LINSTOR isn't known: %s", local.PoolsUnread)
+		}
+
+		var errs []error
+
+		for _, i := range local.Instances {
+			for _, pool := range i.Pools {
+				if local.Drivers[pool].Name == driver && namedAsInfrastructure(p, c, i.Project, i.Name) {
+					errs = append(errs, fmt.Errorf("%s is infrastructure and has a volume in the LINSTOR pool %s. Move it to a local pool first", refOf(i), pool))
+				}
+			}
+		}
+
+		return report(errs)
 	})
 }
 

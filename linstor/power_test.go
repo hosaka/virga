@@ -28,14 +28,15 @@ import (
 
 // The gates and the waits of the module's part in a power-off, by their names in the plan.
 const (
-	controllerGate = "LINSTOR's controller is known"
-	syncName       = "LINSTOR is in sync"
-	satelliteGate  = "every member starts the controller's satellite"
-	useGate        = "whether each replica is in use is known"
-	sizeGate       = "the size of every exact volume was read"
-	grownGate      = "no volume grew since this was planned"
-	clearApp       = "clear the exact size of containers/incus-volume-app"
-	idleWait       = "no replica is in use"
+	controllerGate     = "LINSTOR's controller is known"
+	infrastructureGate = "no infrastructure has a volume on LINSTOR"
+	syncName           = "LINSTOR is in sync"
+	satelliteGate      = "every member starts the controller's satellite"
+	useGate            = "whether each replica is in use is known"
+	sizeGate           = "the size of every exact volume was read"
+	grownGate          = "no volume grew since this was planned"
+	clearApp           = "clear the exact size of containers/incus-volume-app"
+	idleWait           = "no replica is in use"
 )
 
 // The app's volume with its exact size as its device has it, and 8 KiB past it.
@@ -84,7 +85,7 @@ func TestPowerOffPlan(t *testing.T) {
 	c := withVolume(t, drift)
 	p := powerOffPlan(t, c)
 
-	requireNames(t, "gates", checkNames(p.Gates()), append(checkNames(powerOffOf(c).Gates()), controllerGate, syncName, satelliteGate, useGate, sizeGate, grownGate))
+	requireNames(t, "gates", checkNames(p.Gates()), append(checkNames(powerOffOf(c).Gates()), controllerGate, infrastructureGate, syncName, satelliteGate, useGate, sizeGate, grownGate))
 	requireHold(t, p.Gates(), c)
 	requireNames(t, "entries", entryNames(p), []string{
 		clearApp,
@@ -104,7 +105,7 @@ func TestPowerOffPlan(t *testing.T) {
 		}
 	}
 
-	for _, gate := range []string{satelliteGate, sizeGate, grownGate} {
+	for _, gate := range []string{infrastructureGate, satelliteGate, sizeGate, grownGate} {
 		if p.Within(gate) != 0 {
 			t.Errorf("the gate %s has %s to hold, want it to refuse at once", gate, p.Within(gate))
 		}
@@ -200,7 +201,7 @@ func TestPowerOffOfAControllerFoundLater(t *testing.T) {
 	requireError(t, err, again+"Abandon this operation and start the power-off again")
 
 	// A module of the repository names it by itself, so no plan stops it.
-	p := planOf(t, first, cluster.PowerOff.With(cluster.PowerOffArgs{}), namer{})
+	p := planOf(t, first, cluster.PowerOff.With(cluster.PowerOffArgs{}), namer{instance: "linstor-controller"})
 
 	err = checkOf(t, p.Gates(), controllerGate)(live)
 	if err != nil {
@@ -208,13 +209,53 @@ func TestPowerOffOfAControllerFoundLater(t *testing.T) {
 	}
 }
 
-// namer is a repository's module that names the controller's instance.
-type namer struct{ incusos.Module }
+// namer is a repository's module that names instance as infrastructure.
+type namer struct {
+	incusos.Module
+
+	instance string
+}
 
 func (namer) Name() string { return "namer" }
 
-func (namer) Infrastructure(*model.Cluster) []cluster.Instance {
-	return []cluster.Instance{{Project: "default", Name: "linstor-controller"}}
+func (n namer) Infrastructure(*model.Cluster) []cluster.Instance {
+	return []cluster.Instance{{Project: "default", Name: n.instance}}
+}
+
+// Infrastructure keeps its volume in use when the apps have stopped, so the wait for no replica in use could never hold.
+func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
+	const onLinstor = " is infrastructure and has a volume in the LINSTOR pool remote. Move it to a local pool first"
+
+	// The central is added to the app on remote and the controller on data.
+	on := func(pools ...string) *model.Cluster {
+		c := withVolume(t, exact)
+		s := cluster.From(c)
+		s.Instances = append(s.Instances, cluster.Instance{Project: "default", Name: "ovn-central", Type: "container", Member: "node-2", Status: "Running", Pools: pools})
+
+		return c
+	}
+
+	planned := on("data")
+	p := planOf(t, planned, cluster.PowerOff.With(cluster.PowerOffArgs{}), namer{instance: "ovn-central"})
+	requireHold(t, p.Gates(), planned)
+
+	gate := checkOf(t, p.Gates(), infrastructureGate)
+	requireError(t, gate(on("data", "remote")), "default/ovn-central"+onLinstor)
+
+	// What the module names itself is infrastructure too.
+	both := on("remote")
+	cluster.From(both).Instances[1].Pools = []string{"remote"}
+	requireError(t, gate(both), "default/linstor-controller"+onLinstor+", default/ovn-central"+onLinstor)
+
+	unread := on("data")
+	cluster.From(unread).PoolsUnread, cluster.From(unread).Drivers = "no route", nil
+	requireError(t, gate(unread), "which pools are on LINSTOR isn't known: no route")
+
+	// No module names it here, so it is an app and is stopped.
+	err := checkOf(t, powerOffPlan(t, planned).Gates(), infrastructureGate)(on("remote"))
+	if err != nil {
+		t.Fatalf("with an app on LINSTOR the gate returned %v, want it to hold", err)
+	}
 }
 
 func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
@@ -311,6 +352,7 @@ func dryPowerOff(t *testing.T, parts ...*linstor.State) (string, error) {
 		n.Handle("/1.0/cluster/members", members)
 		n.Handle("/1.0/instances", []api.Instance{})
 		n.Handle("/1.0/certificates", []api.Certificate{})
+		n.Handle("/1.0/storage-pools", []api.StoragePool{})
 	}
 
 	var out bytes.Buffer
