@@ -168,7 +168,7 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// SizesRead holds when the device of every volume with an exact size was read on a member whose replica is connected to its peers. One is enough, since DRBD gives each connected replica the same size.
+// SizesRead holds when a size that counts was read of every volume with an exact size.
 var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -440,91 +440,135 @@ func sizesUnread(s *State) []error {
 
 		sizes, reasons := s.readings(v)
 		if len(sizes) == 0 {
-			errs = append(errs, sizeUnread(s.volumeName(v.Resource), reasons))
+			errs = append(errs, s.sizeUnread(s.volumeName(v.Resource), reasons))
 		}
 	}
 
 	return errs
 }
 
-// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size counts neither when it was read nor when a container started there could read it.
+// The reasons of a node whose replica has links that no satellite gives.
+const (
+	noLinks             = "no satellite gives its links" // the device was read
+	noContainerNorLinks = noContainer + " and " + noLinks
+)
+
+// readings are the sizes of v's devices that count, by node, and why each other node has none. A larger size than the exact one always counts. An equal one can be from before v grew, so it counts from a replica connected to every peer with a disk, or when every replica's device was read.
 func (s *State) readings(v VolumeDefinition) (sizes map[string]int64, reasons map[string]string) {
+	replicas := s.resource(v.Resource).Replicas
+
+	if !slices.ContainsFunc(replicas, func(r Replica) bool { return v.Devices[r.Node] == 0 }) {
+		return v.Devices, nil
+	}
+
 	sizes, reasons = maps.Clone(v.Devices), maps.Clone(v.DevicesUnread)
 	if reasons == nil {
 		reasons = map[string]string{}
 	}
 
-	replicas := s.resource(v.Resource).Replicas
-
 	for _, r := range replicas {
-		_, read := sizes[r.Node]
-		lost := lostPeers(replicas, r.Node)
-
-		if len(lost) > 0 && (read || reasons[r.Node] == noContainer) {
-			delete(sizes, r.Node)
-			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+		size, read := sizes[r.Node]
+		if size > v.SizeKiB || !read && reasons[r.Node] != noContainer {
+			continue
 		}
+
+		lost, unknown := linksOf(r, replicas)
+
+		switch {
+		case len(lost) > 0:
+			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+		case unknown && read:
+			reasons[r.Node] = noLinks
+		case unknown:
+			reasons[r.Node] = noContainerNorLinks
+		default:
+			continue
+		}
+
+		delete(sizes, r.Node)
 	}
 
 	return sizes, reasons
 }
 
-// lostPeers are the peers that the one of replicas on node isn't connected to, in order. Of a satellite that gives no connections they are what its peers say.
-func lostPeers(replicas []Replica, node string) []string {
-	var lost []string
-
-	for _, r := range replicas {
-		if r.Node != node {
-			state, linked := r.Connections[node]
-			if linked && state != connected {
-				lost = append(lost, r.Node)
-			}
-
+// linksOf are the peers with a disk among replicas that r isn't connected to by either end's word, and whether neither end gives the link to another one.
+func linksOf(r Replica, replicas []Replica) (lost []string, unknown bool) {
+	for _, peer := range replicas {
+		if peer.Node == r.Node || peer.Diskless {
 			continue
 		}
 
-		for peer, state := range r.Connections {
-			if state != connected {
-				lost = append(lost, peer)
-			}
+		near, given := r.Connections[peer.Node]
+		far, givenByPeer := peer.Connections[r.Node]
+
+		switch {
+		case given && near != connected, givenByPeer && far != connected:
+			lost = append(lost, peer.Node)
+		case !given && !givenByPeer:
+			unknown = true
 		}
 	}
 
-	slices.Sort(lost)
-
-	return slices.Compact(lost)
+	return lost, unknown
 }
 
-// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes without a container as the ones to start one on.
-func sizeUnread(name string, reasons map[string]string) error {
-	var failed, without []string
+// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else each whose links aren't known.
+func (s *State) sizeUnread(name string, reasons map[string]string) error {
+	var (
+		failed, linked, unlinked []string
+		unknown                  bool
+	)
 
 	for _, node := range slices.Sorted(maps.Keys(reasons)) {
-		if reasons[node] == noContainer {
-			without = append(without, node)
-		} else {
+		switch reasons[node] {
+		case noContainer:
+			linked = append(linked, node)
+		case noContainerNorLinks:
+			unlinked = append(unlinked, node)
+		case noLinks:
+			unknown = true
+		default:
 			failed = append(failed, node+": "+reasons[node])
 		}
 	}
 
-	text := fmt.Sprintf("the size of %s wasn't read", name)
+	text, no := fmt.Sprintf("the size of %s wasn't read", name), ", no"
 	if len(failed) > 0 {
-		text += fmt.Sprintf(" (%s)", strings.Join(failed, " and "))
-	}
-
-	nodes, where := strings.Join(without, " or "), "there"
-	if len(without) > 1 {
-		where = "on one of them"
+		text, no = fmt.Sprintf("%s (%s)", text, strings.Join(failed, " and ")), ". No"
 	}
 
 	switch {
-	case len(without) == 0:
-		return errors.New(text)
-	case len(failed) == 0:
-		return fmt.Errorf("%s, no container runs on %s. Start any container %s", text, nodes, where)
-	default:
-		return fmt.Errorf("%s. No container runs on %s. Start any container %s", text, nodes, where)
+	case len(linked) > 0:
+		return fmt.Errorf("%s%s container runs on %s. %s", text, no, strings.Join(linked, " or "), s.startOnOne(linked))
+	case len(unlinked) > 0:
+		return fmt.Errorf("%s%s satellite gives its links and no container runs on %s. Start a container on %s whose disks aren't on LINSTOR", text, no, strings.Join(unlinked, " and "), itOr(unlinked, "each of them"))
+	case unknown:
+		return fmt.Errorf("%s%s satellite gives its links", text, no)
 	}
+
+	return errors.New(text)
+}
+
+// startOnOne says to start a container on one of nodes. None with a disk on LINSTOR starts where the satellite is another version than the controller's.
+func (s *State) startOnOne(nodes []string) string {
+	if slices.ContainsFunc(nodes, func(node string) bool { return s.Satellites[node].Connection == versionMismatch }) {
+		return fmt.Sprintf("Start a container on %s whose disks aren't on LINSTOR", itOr(nodes, "one of them"))
+	}
+
+	if len(nodes) == 1 {
+		return "Start any container there"
+	}
+
+	return "Start any container on one of them"
+}
+
+// itOr is "it" for a single one of nodes, and several for more.
+func itOr(nodes []string, several string) string {
+	if len(nodes) == 1 {
+		return "it"
+	}
+
+	return several
 }
 
 // grown are the volumes with an exact size and a device larger than it, of the devices whose size counts.
