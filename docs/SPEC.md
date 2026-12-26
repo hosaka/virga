@@ -599,7 +599,7 @@ A check is a Go function of the model that returns an error: `cluster.Healthy`, 
 
 ### 5.6 Operations
 
-An operation observes the cluster into a model, decides a plan from it, and only then acts. The same code runs on a real cluster and on a virtual one. An operation that needs a read no other run needs, as the update does with the provider's offer, does it once per run, a resume's included: after the first observation, into that same model, and before the plan and its gates.
+An operation observes the cluster into a model, decides a plan from it, and only then acts. The same code runs on a real cluster and on a virtual one. An operation that needs a read no other run needs, as the update does with the provider's offer, does it once per run, a resume's included: after the first observation, into that same model, and before the plan and its gates. Only a gate that observes again, below, has it read again, into the new model.
 
 #### The plan
 
@@ -613,6 +613,13 @@ A plan is built by the operation's owner and by every loaded module that takes p
 | postcondition | a check that says the operation worked | all of them, after the last step, within a deadline |
 
 Every gate from every module is evaluated before anything changes, and all the failures are reported together. An operation with a failed gate is refused: nothing changed, exit code 2. Its error reads `refused, nothing changed:` and then every failed gate with its reason. Once the gates have passed, an operation that works on your repository checks it too, section 7.3.
+
+A gate can say how long its condition may take to hold, `Plan.GateWithin`, for one that also fails for a moment on a cluster that is well. While every gate that fails says so, the run observes again every 2 seconds and asks those gates again. The last time is on an observation that began once the longest of their times had passed.
+
+- **It prints `gate <name>: waiting, <report>` once,** and the gate's `ok` or `refused` when it ends. A dry run waits as well.
+- **It refuses at once** when a gate without such a time fails beside it, or when a check says that waiting won't help. The error has every failed gate, as above.
+- **The plan stays the one made from the first model,** which the record has and the plan's lines go by. The steps start from the newest one. A gate that held isn't asked again.
+- **An observation that fails is no answer about a gate,** so the run asks on. When the last one fails, the refusal has each gate's last report and then why there was no model. A resume that finds another cluster than its record's is refused at once.
 
 A wait is for a condition that has to be true again mid-operation. The OS update waits for replicas to be in sync before each next reboot, which a gate at the start can't promise.
 
@@ -2016,7 +2023,7 @@ func secrets(seam.Facts) ([]byte, error) {
 
 Output is quiet. A run prints one line per gate, step and wait, and a wait adds a line only when what it's waiting for changes. `--format json` prints the same events as JSON lines.
 
-An operation's lines name the entry and how it stands: `gate <name>: ok` or `refused, <reason>`, `note <text>`, `step <name>: done`, `done already` or `failed, <error>`, `wait <name>: waiting, <report>`, `done` or `failed, <reason>`, and `post <name>: ok`. A line a step says while it runs carries the step's name. A run that ends done prints `operation <id>: done`, one that detaches `operation <id>: detached, virga operation wait <id> waits for it`, and one that fails ends its error with `virga operation resume <id>` and `virga operation abandon <id>`.
+An operation's lines name the entry and how it stands: `gate <name>: ok`, `waiting, <report>` or `refused, <reason>`, `note <text>`, `step <name>: done`, `done already` or `failed, <error>`, `wait <name>: waiting, <report>`, `done` or `failed, <reason>`, and `post <name>: ok`. A line a step says while it runs carries the step's name. A run that ends done prints `operation <id>: done`, one that detaches `operation <id>: detached, virga operation wait <id> waits for it`, and one that fails ends its error with `virga operation resume <id>` and `virga operation abandon <id>`.
 
 An operation a command or a person carries out, section 5.6, prints who does in place of its steps: `command <path>: <message>` for the command's progress, then `command <path>: done`, `refused, <reason>` or `failed, <error>`, or after the runbook `by hand: done` or `failed, <error>`. Its postconditions follow, and `operation <module>.<operation>: done`, since it has no record id. A scenario's faults and probes print `fault <fault> <node>: done` and `probe <container> on <node>: started`.
 
