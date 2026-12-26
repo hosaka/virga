@@ -65,8 +65,7 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	p.GateWithin(syncName, reconnectTime, Synced)
 	p.Gate("every member starts the controller's satellite", ControllerAnswers)
 	p.GateWithin("whether each replica is in use is known", reconnectTime, UseKnown)
-	// By a resume no container may be left to read a size through.
-	p.Gate("the size of every exact volume was read", func(*model.Cluster) error { return SizesRead(c) })
+	p.Gate("the size of every exact volume was read", sizesPlanned(p, c))
 	p.Gate("no volume grew since this was planned", noneGrewBut(p, grown(s)))
 
 	volumes := grownByName(s)
@@ -81,7 +80,14 @@ func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 		return
 	}
 
-	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: stoppedDeadline})
+	p.Wait(plan.Wait{
+		Name:     syncName,
+		Check:    Synced,
+		Deadline: stoppedDeadline,
+		OnTimeout: func(error) string {
+			return "The apps are stopped. LINSTOR has to be in sync before a member goes off and before an app starts again. See to what the report names and resume the operation"
+		},
+	})
 	p.Wait(plan.Wait{
 		Name:     "no replica is in use",
 		Check:    Idle,
@@ -171,6 +177,18 @@ func noInfrastructureOnLINSTOR(p *plan.Plan) model.Check {
 
 		return report(errs)
 	})
+}
+
+// sizesPlanned is SizesRead on planned, the model p was planned from, whatever model it is asked on. By a resume no container may be left to read a size through, and none started since changes the record.
+func sizesPlanned(p *plan.Plan, planned *model.Cluster) model.Check {
+	return func(*model.Cluster) error {
+		err := SizesRead(planned)
+		if err != nil && p.Resumed() {
+			return fmt.Errorf("%w. %s", err, startAgain(p))
+		}
+
+		return err
+	}
 }
 
 // noneGrewBut holds when every volume that grew has the definition of one of cleared, those whose exact size p clears. Any other would shrink back.

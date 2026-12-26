@@ -410,6 +410,21 @@ func TestPowerOffResume(t *testing.T) {
 	requireNames(t, "entries once node-2's power-off began", entryNames(p), []string{"note the running apps", "power off node-2", "power off node-3", "power off node-1", "nothing answers at any member's address"})
 }
 
+// The record is what the gate goes by, so no container started since gives it a size. One of v0.1.0 has no reason either.
+func TestPowerOffResumeWithoutTheSizes(t *testing.T) {
+	const again = ". Abandon this operation and start the power-off again"
+
+	for want, volume := range map[string]linstor.VolumeDefinition{
+		"the size of containers/incus-volume-app wasn't read":                    {Exact: true},
+		"the size of containers/incus-volume-app wasn't read (node-1: no route)": {Exact: true, DevicesUnread: map[string]string{"node-1": "no route"}},
+	} {
+		c := withVolume(t, volume)
+
+		requireError(t, checkOf(t, powerOffPlan(t, c, "note the running apps").Gates(), sizeGate)(withVolume(t, exact)), want+again)
+		requireError(t, checkOf(t, powerOffPlan(t, c).Gates(), sizeGate)(c), want)
+	}
+}
+
 func TestPowerOffWithoutAController(t *testing.T) {
 	for _, section := range []string{"", "{pool: remote, drives: [linstor]}"} {
 		c := changed(t, func(s *linstor.State) { *s = linstor.State{} })
@@ -423,21 +438,33 @@ func TestPowerOffWithoutAController(t *testing.T) {
 }
 
 func TestPowerOffWaitsSayHowToGoOn(t *testing.T) {
-	w := *entryOf(t, powerOffPlan(t, withVolume(t, exact)), idleWait).Wait
-	w.Deadline = 100 * time.Millisecond
-
 	inUse := withVolume(t, exact)
 	linstor.From(inUse).Resources[0].Replicas[2] = replica("node-3", "Diskless", true)
-	w.Check = func(*model.Cluster) error { return linstor.Idle(inUse) }
 
 	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &bytes.Buffer{}, Target: &module.Target{Name: "test"}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	err = r.Wait(t.Context(), w)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.HasSuffix(err.Error(), "app is in use on node-3. Stop what still uses them and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again") {
-		t.Fatalf("Wait() = %v, want ErrTimeout with how to go on", err)
+	p := powerOffPlan(t, withVolume(t, exact))
+
+	for _, tc := range []struct {
+		wait string
+		live *model.Cluster
+		want string
+	}{
+		{syncName, memberDown(t), "4 connections to node-2 are down. The apps are stopped. LINSTOR has to be in sync before a member goes off and before an app starts again. See to what the report names and resume the operation"},
+		{idleWait, inUse, "app is in use on node-3. Stop what still uses them and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again"},
+	} {
+		w := *entryOf(t, p, tc.wait).Wait
+		check := w.Check
+		w.Check = func(*model.Cluster) error { return check(tc.live) }
+		w.Deadline = 100 * time.Millisecond
+
+		err = r.Wait(t.Context(), w)
+		if !errors.Is(err, runtime.ErrTimeout) || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("Wait() = %v, want ErrTimeout that ends in %q", err, tc.want)
+		}
 	}
 
 	err = r.Close()
