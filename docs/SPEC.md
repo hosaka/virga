@@ -205,6 +205,7 @@ The engine is a library, and the binary is a thin layer on it. Knowledge flows o
 | `cli` | the command tree, formats and help |
 | `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
 | `tofu` | Virga's module that runs tofu on the staged copy, which a repository adds, section 6.6 |
+| `internal/process` | running an external process in a group of its own until it exits: its output line by line, its interrupt and what it leaves running. `runtime` runs a command through it, and `tofu` runs tofu. |
 | the root package | `virga.Setup` and `virga.Run` |
 | `cmd/virga` | the launcher |
 
@@ -1992,7 +1993,7 @@ Every other line of its stdout and every line of its stderr goes to the run's lo
 - **The directory is removed** when the command ends, however it ends. From the moment an interrupt ends the run until the directory is gone, Virga holds SIGINT, SIGTERM and SIGHUP, so a second Ctrl-C does nothing for up to 10 seconds. A run that is killed or crashes leaves the directory behind, and with it the decrypted copy of a key with a password.
 - **The command runs in the process's working directory.** Its own path, when it is relative, is resolved against `VIRGA_DIR`, and against the working directory when that isn't set, never from `PATH`, since a layer's key hashes the file at that path, section 5.7. Section 10.1 has a scenario's.
 - **It runs in its own process group.** A run that ends on SIGINT, SIGTERM or SIGHUP while the command runs sends SIGTERM to the group, so the command and every process it started end, and kills the command 10 seconds later if it hasn't. Section 9 has an interrupted scenario's.
-- **A process the command leaves behind** that holds its stdout or stderr keeps the run waiting for up to 10 seconds after the command has ended. If it still holds them then, the run fails without checking the postconditions, which phase 10d changes, section 14. Virga sends that process no signal, not on an interrupt either, and leaves it running.
+- **A process the command leaves behind** doesn't keep the run waiting. The command is done once it exits, and everything written to its stdout and stderr until then is read. Nothing reads them after that, so a write to either fails, which ends most programs. A process that is meant to stay sends its output elsewhere. When SIGINT, SIGTERM or SIGHUP ends the run before the postconditions hold, what is left of the command's group gets SIGTERM, and no SIGKILL. A run that ends by itself sends it nothing and leaves it running.
 
 #### The API is v0
 
