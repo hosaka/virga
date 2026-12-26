@@ -281,21 +281,35 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 		})
 	}
 
+	stalls := func(gate model.Check) op.Intent {
+		return intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.Gate("g", gate)
+			p.Wait(plan.Wait{Name: "w", Check: never, Deadline: 10 * time.Second, Stall: 10 * time.Millisecond, Remedy: &plan.Remedy{
+				Name: "r",
+				Do:   func(context.Context, *plan.Action, *model.Cluster) (bool, error) { return true, nil },
+			}})
+		})
+	}
+
 	again := "virga env start lab run again waits on and stops nothing. " + byForce
+
+	unfinished := func(id string) string {
+		return "Operation " + id + " is unfinished. " + runtime.GoOn(id) + ". " + byForce
+	}
 
 	cases := []struct {
 		name string
 		node *fake.Node
 		on   op.Intent
 		wait string
+		is   error
 		ways func(id string) string // what the error ends with after the wait's own
 	}{
-		{"no node says whether it is clustered", down, waits(holds), "the nodes say whether they are a cluster", func(string) string { return again }},
-		{"a gate of the power-on never holds", up, waits(fails("no list")), "the gates of world.op hold", func(string) string { return again }},
-		{"the cluster never lists its members", unlisted, waits(holds), "the gates of world.op hold", func(string) string { return again }},
-		{"a wait of the power-on never holds", up, waits(holds), "w", func(id string) string {
-			return "Operation " + id + " is unfinished. " + runtime.GoOn(id) + ". " + byForce
-		}},
+		{"no node says whether it is clustered", down, waits(holds), "the nodes say whether they are a cluster", runtime.ErrTimeout, func(string) string { return again }},
+		{"a gate of the power-on never holds", up, waits(fails("no list")), "the gates of world.op hold", runtime.ErrTimeout, func(string) string { return again }},
+		{"the cluster never lists its members", unlisted, waits(holds), "the gates of world.op hold", runtime.ErrTimeout, func(string) string { return again }},
+		{"a wait of the power-on never holds", up, waits(holds), "w", runtime.ErrTimeout, unfinished},
+		{"a wait of the power-on stalls", up, stalls(holds), "w", runtime.ErrStalled, unfinished},
 	}
 
 	for _, tc := range cases {
@@ -312,11 +326,11 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 				r, _ := start(t, runtime.Options{Target: nodesAt(t, tc.node.Addr()), Modules: []module.Module{powerModule{worldModule{w: newWorld()}, tc.on}}})
 
 				err := r.StartEnv(t.Context(), e)
-				if !errors.Is(err, runtime.ErrTimeout) {
-					t.Fatalf("StartEnv() = %v, want ErrTimeout", err)
+				if !errors.Is(err, tc.is) {
+					t.Fatalf("StartEnv() = %v, want %v", err, tc.is)
 				}
 
-				begins := "env lab: wait " + tc.wait + ": the wait's deadline passed, the last report: "
+				begins := "env lab: wait " + tc.wait + ": " + tc.is.Error() + ", the last report: "
 				own, ways, _ := strings.Cut(strings.TrimPrefix(err.Error(), begins), ". ")
 
 				if !strings.HasPrefix(err.Error(), begins) || own == "" || ways != tc.ways(r.ID) {

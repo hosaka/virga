@@ -218,9 +218,9 @@ func stuck(e *env.Env, err error) error {
 	return err
 }
 
-// stuckPowerOn is err of the power-on of e, naming the stop by force after the ways out Operate names when a wait timed out. virga env start is none of them, since the unfinished power-on refuses it.
+// stuckPowerOn is err of the power-on of e, naming the stop by force after the ways out Operate names when a wait timed out or stalled. virga env start is none of them, since the unfinished power-on refuses it.
 func stuckPowerOn(e *env.Env, err error) error {
-	if errors.Is(err, ErrTimeout) {
+	if errors.Is(err, ErrTimeout) || errors.Is(err, ErrStalled) {
 		return fmt.Errorf("env %s: %w. %s", e.Name, err, byForce(e))
 	}
 
