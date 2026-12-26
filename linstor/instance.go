@@ -13,6 +13,9 @@ import (
 	"hosaka.cc/virga/module"
 )
 
+// noState begins the reason of a controller whose instance may be one that Incus gives no state of.
+const noState = "Incus gives no state of "
+
 // findInstance sets the instance that has the address of host, the controller's, on ctl, or why it couldn't be found. It reads the instances only while the run's last observation doesn't tell.
 func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, host string, ctl *Controller) {
 	local := cluster.From(c)
@@ -104,7 +107,7 @@ func instanceAt(ctx context.Context, t *module.Target, c *model.Cluster, host st
 	case 0:
 		stateless, settled := unseen(cluster.From(c).Instances, answer)
 		if len(stateless) > 0 {
-			return nil, false, fmt.Sprintf("Incus gives no state of %s, which may have the controller's address", strings.Join(stateless, ", "))
+			return nil, false, fmt.Sprintf("%s%s, which may have the controller's address", noState, strings.Join(stateless, ", "))
 		}
 
 		return nil, settled, ""

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -260,7 +261,7 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 
 func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
 	const shown = "no instance of this cluster shows the address of LINSTOR's controller, "
-	const stopped = ". If one runs it all the same, it is stopped as an app"
+	const stopped = ". If one runs it all the same, it is stopped as an app unless a module names it as infrastructure"
 
 	for _, tc := range []struct {
 		connection string
@@ -437,39 +438,157 @@ func TestPowerOffWithoutAController(t *testing.T) {
 	}
 }
 
+// unreadLists is inSync with a controller that gives no answer, as one that was stopped as an app.
+func unreadLists(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	return changed(t, func(s *linstor.State) {
+		*s = linstor.State{Controller: linstor.Controller{Connection: s.Controller.Connection, Unread: "no route"}, Unread: "no route"}
+	})
+}
+
+const (
+	// abandonAndPowerOn is how a power-off that began goes on while the controller isn't read.
+	abandonAndPowerOn = "Abandon this operation and run virga cluster poweron"
+
+	// seeTo is what each other refusal of a resume ends in.
+	seeTo = "See to what the report names and resume the operation. If the apps have to run before that, abandon it and start those that are stopped with incus start"
+)
+
+func TestPowerOffOutOfSyncSaysHowToGoOn(t *testing.T) {
+	first, resumed := powerOffPlan(t, withVolume(t, exact)), powerOffPlan(t, withVolume(t, exact), "note the running apps")
+
+	const unread = "the controller's lists weren't read: no route. "
+
+	for _, tc := range []struct {
+		p    *plan.Plan
+		live *model.Cluster
+		want string
+	}{
+		{first, unreadLists(t), unread + "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and start the power-off again"},
+		{resumed, unreadLists(t), unread + abandonAndPowerOn},
+		{first, memberDown(t), offline + ", 4 connections to node-2 are down"},
+		{resumed, memberDown(t), offline + ", 4 connections to node-2 are down. " + seeTo},
+	} {
+		requireError(t, checkOf(t, tc.p.Gates(), syncName)(tc.live), tc.want)
+	}
+
+	// A gate beside it says so where LINSTOR is in sync, and doesn't say it again where it isn't.
+	const states = "node-2's satellite is VERSION_MISMATCH and gives no state of its 2 replicas. It is 1.36.0 and the controller 1.35.3. Bring the controller to 1.36.0"
+
+	requireError(t, checkOf(t, first.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), states)
+	requireError(t, checkOf(t, resumed.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), states+". "+seeTo)
+	requireError(t, checkOf(t, resumed.Gates(), useGate)(stateless(t, "node-2", "OFFLINE")), "whether 2 replicas on node-2 are in use is unknown while its satellite is OFFLINE")
+	requireError(t, checkOf(t, resumed.Gates(), satelliteGate)(unreadLists(t)), "the controller wasn't read: no route")
+	requireWontRecover(t, checkOf(t, resumed.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), true)
+}
+
+// An app in Error for good stays without a state, whatever the cluster does.
+func TestPowerOffBesideABrokenAppSaysHowToGoOn(t *testing.T) {
+	const reason = "Incus gives no state of default/broken, which may have the controller's address"
+
+	live := withVolume(t, exact)
+	ctl := &linstor.From(live).Controller
+	ctl.Project, ctl.Instance, ctl.Member, ctl.InstanceUnread = "", "", "", reason
+
+	const report = "the instance it runs in isn't known and could be stopped as an app: " + reason + ". Delete it if it is broken for good"
+
+	requireError(t, checkOf(t, powerOffPlan(t, live).Gates(), controllerGate)(live), report+" and start the power-off again")
+	requireError(t, checkOf(t, powerOffPlan(t, live, "note the running apps").Gates(), controllerGate)(live), report+". "+seeTo)
+
+	ctl.InstanceUnread = "several instances have the address 10.171.0.101: a/x and b/y"
+	requireError(t, checkOf(t, powerOffPlan(t, live, "note the running apps").Gates(), controllerGate)(live), "the instance it runs in isn't known and could be stopped as an app: "+ctl.InstanceUnread+". "+seeTo)
+}
+
 func TestPowerOffWaitsSayHowToGoOn(t *testing.T) {
 	inUse := withVolume(t, exact)
 	linstor.From(inUse).Resources[0].Replicas[2] = replica("node-3", "Diskless", true)
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &bytes.Buffer{}, Target: &module.Target{Name: "test"}})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
 	p := powerOffPlan(t, withVolume(t, exact))
+
+	const (
+		unread = "The apps are stopped. " + abandonAndPowerOn
+		idle   = "Stop what still uses them or see to the satellite the report names, and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again when LINSTOR is in sync"
+	)
 
 	for _, tc := range []struct {
 		wait string
 		live *model.Cluster
 		want string
 	}{
-		{syncName, memberDown(t), "4 connections to node-2 are down. The apps are stopped. LINSTOR has to be in sync before a member goes off and before an app starts again. See to what the report names and resume the operation"},
-		{idleWait, inUse, "app is in use on node-3. Stop what still uses them and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again"},
+		{syncName, memberDown(t), "The apps are stopped. LINSTOR has to be in sync before a member goes off and before an app starts again. See to what the report names and resume the operation"},
+		{syncName, unreadLists(t), unread},
+		{idleWait, inUse, idle},
+		{idleWait, stateless(t, "node-2", "OFFLINE"), idle},
+		{idleWait, unreadLists(t), unread},
 	} {
-		w := *entryOf(t, p, tc.wait).Wait
-		check := w.Check
-		w.Check = func(*model.Cluster) error { return check(tc.live) }
-		w.Deadline = 100 * time.Millisecond
+		w := entryOf(t, p, tc.wait).Wait
 
-		err = r.Wait(t.Context(), w)
-		if !errors.Is(err, runtime.ErrTimeout) || !strings.HasSuffix(err.Error(), tc.want) {
-			t.Errorf("Wait() = %v, want ErrTimeout that ends in %q", err, tc.want)
+		report := w.Check(tc.live)
+		if report == nil || w.OnFailure(report) != tc.want {
+			t.Errorf("after %v the failure of the wait %s says %q, want %q", report, tc.wait, w.OnFailure(report), tc.want)
 		}
 	}
+}
 
-	err = r.Close()
-	if err != nil {
-		t.Fatalf("Close: %v", err)
+// action is a word for something a person does.
+var action = regexp.MustCompile(`(?i)\b(abandon|bring|delete|reboot|resume|start|stop)\b`)
+
+// What an interrupt or a failure can leave of LINSTOR stops a resumed power-off at its gates and after its stops, and a power-on before its first start. None of them leaves a person without a way on.
+func TestEachStateAFailureLeavesHasAWayOn(t *testing.T) {
+	standAlone := inSync(t)
+	connect(standAlone, "node-1", "node-2", "StandAlone")
+
+	off := powerOffPlan(t, withVolume(t, exact), "note the running apps", "stop the apps of priority 0")
+	on := planOf(t, withVolume(t, exact), cluster.PowerOn.With(cluster.PowerOnArgs{}))
+
+	for state, live := range map[string]*model.Cluster{
+		"the controller's lists unread":           unreadLists(t),
+		"a connection given up":                   standAlone,
+		"a failed disk":                           changed(t, func(s *linstor.State) { s.Resources[0].Replicas[1].Disks = []string{"Diskless"} }),
+		"a satellite OFFLINE":                     memberDown(t),
+		"a satellite that still has to reboot":    stateless(t, "node-2", "VERSION_MISMATCH"),
+		"a satellite that booted another version": booted(t, "1.36.0", "1.35.3"),
+		"a satellite older than the controller's": booted(t, "1.35.3", "1.36.0"),
+	} {
+		t.Run(state, func(t *testing.T) {
+			var refused []string
+
+			for _, gate := range off.Gates() {
+				err := gate.Check(live)
+				if err != nil {
+					refused = append(refused, err.Error())
+				}
+			}
+
+			if !action.MatchString(strings.Join(refused, ", ")) {
+				t.Errorf("a resumed power-off is refused with %q, want a refusal with a way on", refused)
+			}
+
+			for name, waits := range map[string][]*plan.Wait{
+				"after the stops": {entryOf(t, off, syncName).Wait, entryOf(t, off, idleWait).Wait},
+				"in a power-on":   {entryOf(t, on, "every member's satellite is online").Wait, entryOf(t, on, syncName).Wait},
+			} {
+				failed := 0
+
+				for _, w := range waits {
+					report := w.Check(live)
+					if report == nil {
+						continue
+					}
+
+					failed++
+
+					if !action.MatchString(w.OnFailure(report)) {
+						t.Errorf("%s the wait %s fails with %v and says %q, want a way on", name, w.Name, report, w.OnFailure(report))
+					}
+				}
+
+				if failed == 0 {
+					t.Errorf("%s every wait holds, want one that fails", name)
+				}
+			}
+		})
 	}
 }
 
@@ -594,20 +713,32 @@ func TestPowerOnPlan(t *testing.T) {
 const startController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and resume the operation"
 
 func TestPowerOnWaitsSayHowToGoOn(t *testing.T) {
+	const inSyncFirst = "LINSTOR has to be in sync first. See to what the report names and resume the operation. incus start starts an app that can't wait"
+
 	c := withVolume(t, exact)
-	p := planOf(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}))
+	s := cluster.From(c)
+	s.Instances[0].Status = "Stopped"
+	s.Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: s.Instances[0].LastUsed}}}
 
-	silent := changed(t, func(s *linstor.State) {
-		*s = linstor.State{Controller: linstor.Controller{Connection: s.Controller.Connection, Unread: "no route"}, Unread: "no route"}
-	})
+	for _, tc := range []struct {
+		began []string // by an earlier run
+		want  string
+	}{
+		{nil, "No app was started. " + inSyncFirst},
+		{[]string{"start the apps of priority 0"}, inSyncFirst},
+	} {
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}})
+		p.SetBegan(tc.began)
+		cluster.PowerOn.With(cluster.PowerOnArgs{}).Plan(p, c)
 
-	for _, name := range []string{"every member's satellite is online", syncName} {
-		w := entryOf(t, p, name).Wait
+		for _, name := range []string{"every member's satellite is online", syncName} {
+			w := entryOf(t, p, name).Wait
 
-		for want, live := range map[string]*model.Cluster{startController: silent, "": memberDown(t)} {
-			report := w.Check(live)
-			if report == nil || w.OnFailure(report) != want {
-				t.Errorf("after %v the failure of the wait %s says %q, want %q", report, name, w.OnFailure(report), want)
+			for want, live := range map[string]*model.Cluster{startController: unreadLists(t), tc.want: memberDown(t)} {
+				report := w.Check(live)
+				if report == nil || w.OnFailure(report) != want {
+					t.Errorf("after %v the failure of the wait %s says %q, want %q", report, name, w.OnFailure(report), want)
+				}
 			}
 		}
 	}
