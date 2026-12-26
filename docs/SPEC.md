@@ -542,7 +542,7 @@ A real cluster from none of whose addresses an answer comes back, each name fail
 
 A real cluster whose members answer `GET /1.0` as clustered and give no list of themselves, as without a quorum, is observed from the earlier model too, each node held to the certificate it has there. `MembersUnread` says why. A first observation, such as `virga status`, fails: `the remote <name> gives no list of its members: <address>: <why>`. An environment's model has its nodes without an earlier one, and so has that of a real cluster that has no remote yet, so their first observation doesn't fail.
 
-In an operation only the gates and the steps before anything changed judge a model without the list. Each later observation of the run fails without it, an environment's too, so a wait goes on until the list is there and a step that needs a new model ends with that error, `the cluster gives no list of its members`. Why goes to the run's log and not into the error, so a wait's report stays the same and its remedy comes, section 5.6. Nodes that are in no cluster have no list either, and an operation on them goes on.
+In an operation only the gates and the steps before anything changed judge a model without the list, and only the operation's first one. Each later observation of the run fails without it, an environment's too, so a wait goes on until the list is there and a step that needs a new model ends with that error, `the cluster gives no list of its members`. Why goes to the run's log and not into the error, so a wait's report stays the same and its remedy comes, section 5.6. Nodes that are in no cluster have no list either, and an operation on them goes on.
 
 The earlier model stands only for its own cluster. When one of the members that answer has another certificate fingerprint than it has, the observation fails: `the remote <name>: <address> answers as the cluster <fingerprint> and not as <fingerprint>, which it was before`. So a resume isn't carried out on another cluster at the same addresses, whose list wasn't read. An earlier model without a server knows no cluster, and the observation then fails as a first one does.
 
@@ -614,12 +614,15 @@ A plan is built by the operation's owner and by every loaded module that takes p
 
 Every gate from every module is evaluated before anything changes, and all the failures are reported together. An operation with a failed gate is refused: nothing changed, exit code 2. Its error reads `refused, nothing changed:` and then every failed gate with its reason. Once the gates have passed, an operation that works on your repository checks it too, section 7.3.
 
-A gate can say how long its condition may take to hold, `Plan.GateWithin`, for one that also fails for a moment on a cluster that is well. While every gate that fails says so, the run observes again every 2 seconds and asks those gates again. The last time is on an observation that began once the longest of their times had passed.
+A gate can say how long its condition may take to hold, `Plan.GateWithin`, for one that also fails for a moment on a cluster that is well. While every gate that fails says so, the run observes again every 2 seconds and asks every gate on the new model. The last time is on an observation that began once the longest time of those that fail had passed, counted from the first model.
 
-- **It prints `gate <name>: waiting, <report>` once,** and the gate's `ok` or `refused` when it ends. A dry run waits as well.
-- **It refuses at once** when a gate without such a time fails beside it, or when a check says that waiting won't help. The error has every failed gate, as above.
-- **The plan stays the one made from the first model,** which the record has and the plan's lines go by. The steps start from the newest one. A gate that held isn't asked again.
-- **An observation that fails is no answer about a gate,** so the run asks on. When the last one fails, the refusal has each gate's last report and then why there was no model. A resume that finds another cluster than its record's is refused at once.
+- **All gates have to hold on one model.** A gate that held before and fails now is judged like any other.
+- **It prints `gate <name>: waiting, <report>` once** for each gate that waits, and at the end every gate's `ok` or `refused` by the model that decided. A dry run waits as well.
+- **It refuses at once** when a gate without such a time fails, or when a check says that waiting won't help. The error has every failed gate, as above.
+- **The plan stays the one made from the first model,** which the record has and the plan's lines go by. The steps start from the newest one.
+- **An observation that fails is no answer about a gate,** and neither is one without the list of the members, section 5.5, so the run asks on. When the last one fails, the refusal has each failed gate's last report and then why there was no model.
+- **An observation takes its own time,** section 5.5, so the refusal can come minutes later than the gates' times when nothing answers.
+- **A resume that finds another cluster than its record's is refused at once.** A server that gives no list of its members and proves to be of another cluster fails the observation instead, so there the refusal comes once the time has passed.
 
 A wait is for a condition that has to be true again mid-operation. The OS update waits for replicas to be in sync before each next reboot, which a gate at the start can't promise.
 
