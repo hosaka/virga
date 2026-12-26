@@ -111,6 +111,12 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 		t.Fatalf("switching the tie breaker off: %v", err)
 	}
 
+	// LINSTOR then deletes the diskless replica that was only one.
+	e.waitSynced(t)
+
+	_, state = e.recorded(t)
+	app, _ = appVolume(t, state)
+
 	for _, node := range []string{"node-2", "node-3"} {
 		err := e.addDisk(client, app, node, state.Satellites[node].StoragePools[0])
 		if err != nil {
