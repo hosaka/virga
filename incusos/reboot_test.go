@@ -499,6 +499,12 @@ func TestEvacuationMode(t *testing.T) {
 			p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "a"}, hooked.Module{Label: "b", Mode: mode}})
 			incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, planned)
 
+			// A runbook is printed from the plan's model.
+			runbook := stepOf(t, p, "evacuate node-2").Say
+			if strings.HasSuffix(runbook, "with action evacuate and mode stop, which stops every instance on it where it is: "+why) != (tc.stops == planned) {
+				t.Errorf("the step says %q, want mode stop in it: %t", runbook, tc.stops == planned)
+			}
+
 			a, did := action(newTarget(t, true))
 			a.Target.Earlier = tc.earlier
 

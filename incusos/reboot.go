@@ -175,9 +175,16 @@ func reachedWait(member string) plan.Wait {
 
 // evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.
 func evacuateStep(p *plan.Plan, c *model.Cluster, member string) plan.Step {
+	how := ", each instance moving or stopping as its cluster.evacuate says"
+
+	mode, why := EvacuationMode(p, c, member)
+	if mode != "" {
+		how = fmt.Sprintf(" and mode %s, which stops every instance on it where it is: %s", mode, why)
+	}
+
 	return plan.Step{
 		Name: evacuateName(member),
-		Say:  fmt.Sprintf("evacuate %s through Incus, POST /1.0/cluster/members/%s/state with action evacuate, each instance moving or stopping as its cluster.evacuate says", member, member),
+		Say:  fmt.Sprintf("evacuate %s through Incus, POST /1.0/cluster/members/%s/state with action evacuate%s", member, member, how),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return evacuate(ctx, a, p, c, member)
 		},
