@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -834,5 +835,64 @@ func TestByHand(t *testing.T) {
 	err = <-ended
 	if !errors.Is(err, context.Canceled) || env.value() != "" {
 		t.Fatalf("Operate() = %v with user.virga.continue %q once its context ended, want the context's error and none", err, env.value())
+	}
+}
+
+// unreadable is a pauser whose Continued fails failures times, then says true.
+type unreadable struct {
+	pauser
+
+	failures int
+}
+
+func (u *unreadable) Continued() (bool, error) {
+	if u.failures > 0 {
+		u.failures--
+
+		return false, errors.New("connection refused")
+	}
+
+	return true, nil
+}
+
+// unread is the line of a failed read of unreadable's Continued.
+const unread = "reading whether virga env continue ran: connection refused. Trying again"
+
+func TestByHandGoesOnAfterAFailedRead(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}, failures: 2}
+
+	out, _, err := operate(t, lab(), newWorld(), runtime.Request{By: runtime.ByHand{Env: env}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("p", holds)
+	})
+
+	got := lines(out)
+	printed := len(slices.DeleteFunc(slices.Clone(got), func(line string) bool { return line != unread }))
+
+	if err != nil || env.failures != 0 || printed != 1 || !slices.Contains(got, "operation test.op: done") {
+		t.Fatalf("Operate() = %v with the output %q, want it done with %q once", err, got, unread)
+	}
+}
+
+func TestByHandEndsWithItsContext(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	// The context ends once a read has failed.
+	out := writer(func(p []byte) {
+		if strings.Contains(string(p), unread) {
+			cancel()
+		}
+	})
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}, failures: math.MaxInt}
+	r, _ := start(t, runtime.Options{Out: out, Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.ByHand{Env: env}, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
+	if !errors.Is(err, context.Canceled) || env.value() != "" {
+		t.Fatalf("Operate() = %v with user.virga.continue %q, want the context's error and none", err, env.value())
 	}
 }

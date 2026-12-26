@@ -299,21 +299,24 @@ func (b ByHand) wait(ctx context.Context, r *Run, p *plan.Plan) (err error) {
 	name := r.target.Name
 	r.Say("by hand", fmt.Sprintf("waiting for virga env continue %s. virga env shell %s opens a shell on its cluster", name, name))
 
-	return b.continued(ctx)
+	return b.continued(ctx, r)
 }
 
-// continued reads whether virga env continue ran every pauseInterval until it did or ctx ends.
-func (b ByHand) continued(ctx context.Context) error {
+// continued reads whether virga env continue ran every pauseInterval until it did or ctx ends. It prints a failed read unless it printed the same failure last.
+func (b ByHand) continued(ctx context.Context, r *Run) error {
 	tick := time.NewTicker(pauseInterval)
 	defer tick.Stop()
+
+	printed := ""
 
 	for {
 		continued, err := b.Env.Continued()
 
 		switch {
-		case err != nil:
-			return fmt.Errorf("reading whether virga env continue ran: %w", err)
-		case continued:
+		case err != nil && err.Error() != printed:
+			printed = err.Error()
+			r.Say("by hand", fmt.Sprintf("reading whether virga env continue ran: %s. Trying again", printed))
+		case err == nil && continued:
 			return nil
 		}
 
