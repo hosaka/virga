@@ -129,7 +129,7 @@ func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
 
 	const (
 		stops   = "the apps it stops: default/a, default/b, default/c. No module names any infrastructure"
-		stopped = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it"
+		stopped = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
 	)
 
 	for _, member := range members {

@@ -113,7 +113,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 func stopsNote(p *plan.Plan, c *model.Cluster, began bool) string {
 	stops := "the apps it stops: " + refsOrNone(running(apps(p, c)))
 	if began {
-		stops = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it"
+		stops = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
 	}
 
 	named := infrastructure(p, c)
