@@ -119,7 +119,7 @@ func isLost(planned *model.Cluster, member string) model.Check {
 	}
 }
 
-// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online.
+// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online and not silent.
 func keepsMajority(member string) model.Check {
 	return func(c *model.Cluster) error {
 		members, err := c.MemberNames()
@@ -127,6 +127,9 @@ func keepsMajority(member string) model.Check {
 			return err
 		}
 
+		nodes := From(c).Nodes
+		// Where no member's address answers, as through one forwarded port, silence there says nothing.
+		probed := slices.ContainsFunc(members, func(name string) bool { return nodes[name].Answers })
 		voters, online := 0, 0
 
 		for _, name := range members {
@@ -137,7 +140,11 @@ func keepsMajority(member string) model.Check {
 
 			voters++
 
-			if m.Status == Online {
+			n, asked := nodes[name]
+			silent := probed && asked && n.Unresolved == "" && !n.Answers
+
+			// Incus lists a member that just went down as Online for a moment longer.
+			if m.Status == Online && !silent {
 				online++
 			}
 		}
