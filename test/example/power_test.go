@@ -16,6 +16,7 @@ import (
 	golinstor "github.com/LINBIT/golinstor/client"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/linstor"
 )
@@ -42,6 +43,7 @@ func (e *exampleTest) refusedUnread(t *testing.T) {
 	}
 
 	e.requireMachinesRun(t)
+	e.requireNothingChanged(t)
 
 	e.done(t, "env", "shell", e.name, "--", "incus", "start", app)
 	e.done(t, "env", "stop", e.name)
@@ -49,20 +51,48 @@ func (e *exampleTest) refusedUnread(t *testing.T) {
 	e.done(t, "linstor", "synced", "--env", e.name)
 }
 
-// leaveNode1 gives the app's volume a disk on node-2 and on node-3 and takes its replica off node-1, where the controller's container reads the size of every volume with one.
-func (e *exampleTest) leaveNode1(t *testing.T) {
-	state := e.linstorState(t)
+// requireNothingChanged fails the step unless the refused power-off kept no list, left the app's volume its exact size and the controller's instance running.
+func (e *exampleTest) requireNothingChanged(t *testing.T) {
+	t.Helper()
+
+	c, l := e.recorded(t)
+
+	_, volume := appVolume(t, l)
+	if c.Kept != nil || !volume.Exact {
+		t.Fatalf("after the refusal the kept list is %+v and the app's volume %+v, want no list and the exact size", c.Kept, volume)
+	}
+
+	controller := slices.IndexFunc(c.Instances, func(i cluster.Instance) bool { return i.Name == "linstor-controller" })
+	if controller < 0 || c.Instances[controller].Status != "Running" {
+		t.Fatalf("after the refusal the instances are %+v, want linstor-controller Running", c.Instances)
+	}
+}
+
+// appVolume is the app's volume in state, its replicas and its definition.
+func appVolume(t *testing.T, state linstor.State) (linstor.Resource, linstor.VolumeDefinition) {
+	t.Helper()
 
 	at := slices.IndexFunc(state.Resources, func(r linstor.Resource) bool { return r.IncusType == "containers" && r.IncusName == "incus-volume-app" })
 	if at < 0 {
 		t.Fatalf("LINSTOR has no volume of the app: %+v", state.Resources)
 	}
 
-	app := state.Resources[at]
+	defined := slices.IndexFunc(state.Volumes, func(v linstor.VolumeDefinition) bool { return v.Resource == state.Resources[at].Name })
+	if defined < 0 {
+		t.Fatalf("LINSTOR has no definition of the app's volume: %+v", state.Volumes)
+	}
+
+	return state.Resources[at], state.Volumes[defined]
+}
+
+// leaveNode1 gives the app's volume a disk on node-2 and on node-3 and takes its replica off node-1, where the controller's container reads the size of every volume with one.
+func (e *exampleTest) leaveNode1(t *testing.T) {
+	_, state := e.recorded(t)
+	app, volume := appVolume(t, state)
 
 	// A power-off asks for the size of no other volume.
-	if !slices.ContainsFunc(state.Volumes, func(v linstor.VolumeDefinition) bool { return v.Resource == app.Name && v.Exact }) {
-		t.Fatalf("the scenario left the app's volume without its exact size: %+v", state.Volumes)
+	if !volume.Exact {
+		t.Fatalf("the scenario left the app's volume without its exact size: %+v", volume)
 	}
 
 	controller, err := url.Parse(state.Controller.Connection)
@@ -82,7 +112,7 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 	}
 
 	for _, node := range []string{"node-2", "node-3"} {
-		err := addDisk(e, client, app, node, state.Satellites[node].StoragePools[0])
+		err := e.addDisk(client, app, node, state.Satellites[node].StoragePools[0])
 		if err != nil {
 			t.Fatalf("a disk of the app's volume on %s: %v", node, err)
 		}
@@ -99,7 +129,7 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 }
 
 // addDisk gives the volume a replica with a disk in pool on node, unless it has one there.
-func addDisk(e *exampleTest, client *golinstor.Client, volume linstor.Resource, node, pool string) error {
+func (e *exampleTest) addDisk(client *golinstor.Client, volume linstor.Resource, node, pool string) error {
 	at := slices.IndexFunc(volume.Replicas, func(r linstor.Replica) bool { return r.Node == node })
 
 	switch {
@@ -112,8 +142,8 @@ func addDisk(e *exampleTest, client *golinstor.Client, volume linstor.Resource, 
 	}
 }
 
-// linstorState is the linstor module's part of the cluster's model.
-func (e *exampleTest) linstorState(t *testing.T) linstor.State {
+// recorded are the cluster's and the linstor module's parts of the cluster's model.
+func (e *exampleTest) recorded(t *testing.T) (cluster.State, linstor.State) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "model.json")
@@ -125,7 +155,8 @@ func (e *exampleTest) linstorState(t *testing.T) linstor.State {
 	}
 
 	var recorded struct {
-		State linstor.State `json:"linstor"`
+		Cluster cluster.State `json:"cluster"`
+		Linstor linstor.State `json:"linstor"`
 	}
 
 	err = json.Unmarshal(data, &recorded)
@@ -133,7 +164,7 @@ func (e *exampleTest) linstorState(t *testing.T) linstor.State {
 		t.Fatalf("the recorded model: %v", err)
 	}
 
-	return recorded.State
+	return recorded.Cluster, recorded.Linstor
 }
 
 // waitSynced waits until virga linstor synced passes.
