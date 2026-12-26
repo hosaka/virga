@@ -152,7 +152,7 @@ func TestControllerOnHTTPS(t *testing.T) {
 		{"a real cluster", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: key}, "", false},
 		{"another CA", false, map[string]string{ca: others.pem, clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
 		{"no CA", false, map[string]string{clientCert: cert, clientKey: key}, "certificate signed by unknown authority", false},
-		{"no key", false, map[string]string{ca: ours.pem, clientCert: cert}, "storage.linstor.client_key isn't shown to this client", true},
+		{"no key", false, map[string]string{ca: ours.pem, clientCert: cert}, "storage.linstor.client_key isn't set or isn't shown to this client", true},
 		{"a key that is none", false, map[string]string{ca: ours.pem, clientCert: cert, clientKey: "-----BEGIN " + marker + "-----\n\n-----END " + marker + "-----\n"}, "storage.linstor.client_cert and storage.linstor.client_key", true},
 		{"a CA that is none", false, map[string]string{ca: "none", clientCert: cert, clientKey: key}, "storage.linstor.ca_cert", true},
 		{"an environment without a CA", true, map[string]string{clientCert: cert, clientKey: key}, "", false},

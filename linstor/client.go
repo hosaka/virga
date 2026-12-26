@@ -175,7 +175,7 @@ func controllerTLS(keys map[string]string, insecure bool) (*tls.Config, error) {
 	case cert == "":
 		return config, nil
 	case key == "":
-		return nil, errors.New(clientKeyKey + " isn't shown to this client")
+		return nil, errors.New(clientKeyKey + " isn't set or isn't shown to this client")
 	}
 
 	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
