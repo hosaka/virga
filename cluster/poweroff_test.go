@@ -123,6 +123,23 @@ func TestPowerOffPlan(t *testing.T) {
 	}
 }
 
+func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
+	members := []string{"power off node-1", "power off node-3", "power off node-2"}
+	entries := slices.Concat([]string{"note the running apps"}, members, []string{"nothing answers at any member's address"})
+
+	for _, member := range members {
+		requireNames(t, "entries once "+member+" began", entryNames(powerOffPlan(poweredOn(), member)), entries)
+	}
+
+	c := poweredOn()
+
+	for step, want := range map[string]bool{"power off node-2": true, "stop the apps of priority 0": false, "power off node-9": false} {
+		if cluster.PowerOffBegan(powerOffPlan(c, step), c) != want {
+			t.Errorf("PowerOffBegan() after a run that began %s = %t, want %t", step, !want, want)
+		}
+	}
+}
+
 func TestPowerOffGates(t *testing.T) {
 	unread := poweredOn()
 	cluster.From(unread).Unread = "boom"
@@ -681,13 +698,11 @@ func TestStopTheApps(t *testing.T) {
 	cases := []struct {
 		status string // a's, as GET /1.0/instances/a answers
 		fails  bool   // every stop of a ends in failure
-		began  []string
 		puts   []api.InstanceStatePut
 	}{
-		{"Running", false, nil, []api.InstanceStatePut{stop}},
-		{"Running", true, nil, []api.InstanceStatePut{stop, force}},
-		{"Stopped", false, nil, nil},
-		{"Running", false, []string{"power off node-1"}, nil},
+		{"Running", false, []api.InstanceStatePut{stop}},
+		{"Running", true, []api.InstanceStatePut{stop, force}},
+		{"Stopped", false, nil},
 	}
 
 	for _, tc := range cases {
@@ -709,19 +724,19 @@ func TestStopTheApps(t *testing.T) {
 		c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), a), "node-1", node)
 
 		act, got := action(envTarget(t, []*fake.Node{node}))
-		err := stepOf(t, powerOffPlan(c, tc.began...), "stop the apps of priority 0").Do(t.Context(), act)
+		err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
 
 		switch {
 		case tc.fails && (!plan.IsFinal(err) || !strings.Contains(err.Error(), "it didn't stop in time")):
 			t.Fatalf("with every stop failing Do = %v, want the failure, final", err)
 		case !tc.fails && err != nil:
-			t.Fatalf("with a %s and the steps %q begun Do = %v", tc.status, tc.began, err)
+			t.Fatalf("with a %s Do = %v", tc.status, err)
 		case tc.fails && (len(got.said) != 1 || !strings.Contains(got.said[0], "default/a")):
 			t.Fatalf("with the clean stop failing the step said %q, want one line that names default/a", got.said)
 		}
 
 		if !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
-			t.Fatalf("with a %s and the steps %q begun the PUTs carry %+v, want %+v", tc.status, tc.began, stopsOf(t, node), tc.puts)
+			t.Fatalf("with a %s the PUTs carry %+v, want %+v", tc.status, stopsOf(t, node), tc.puts)
 		}
 
 		if tc.puts != nil && !slices.Contains(node.Requests(), "PUT /1.0/instances/a/state?project=default") {
@@ -816,30 +831,22 @@ func TestStopTheAppsDone(t *testing.T) {
 
 	requireFails(t, done(withA("Running")), "default/a")
 	requireFails(t, done(withA("Error")), "default/a")
-
-	// node-1 was asked to power off, and a went down with it.
-	done = stepOf(t, powerOffPlan(withA("Running"), "power off node-1"), "stop the apps of priority 0").Done
-
-	err := done(withA("Error"))
-	if err != nil {
-		t.Fatalf("Done with node-1's power-off begun and a in Error: %v, want it to hold", err)
-	}
+	requireFails(t, done(dark(nodes(3))), "the cluster wasn't read, so whether the apps are stopped can't be told")
 }
 
 // named is a real cluster whose members are fakes at the names node-1.home and up, with the app a on node-1.
 type named struct {
-	nodes       []*fake.Node
-	target      func() *module.Target
-	state       string
-	forget      func()                       // no name resolves after it
-	appsStopped func()                       // called once a has stopped
-	poweredOff  map[string]func() (int, any) // what a member answers to :poweroff, 200 without an entry
+	nodes      []*fake.Node
+	target     func() *module.Target
+	state      string
+	forget     func()                       // no name resolves after it
+	poweredOff map[string]func() (int, any) // what a member answers to :poweroff, 200 without an entry
 }
 
 func newNamed(t *testing.T, n int) *named {
 	t.Helper()
 
-	h := &named{nodes: fake.NewCluster(t, n), state: t.TempDir(), forget: fake.Names(t), appsStopped: func() {}, poweredOff: map[string]func() (int, any){}}
+	h := &named{nodes: fake.NewCluster(t, n), state: t.TempDir(), forget: fake.Names(t), poweredOff: map[string]func() (int, any){}}
 
 	var (
 		entries []string
@@ -877,7 +884,6 @@ func newNamed(t *testing.T, n int) *named {
 		node.Operation("/1.0/instances/a/state", nil)
 		node.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
 			stopped.Store(true)
-			h.appsStopped()
 
 			return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
 		})
@@ -979,15 +985,16 @@ func (p person) Continued() (bool, error) {
 	return true, nil
 }
 
-// untilWaiting is an output that calls stop once a line says that the postconditions don't hold yet.
-type untilWaiting struct {
+// onLine is an output that calls do at each line that has text.
+type onLine struct {
 	bytes.Buffer
-	stop func()
+	text string
+	do   func()
 }
 
-func (w *untilWaiting) Write(line []byte) (int, error) {
-	if bytes.Contains(line, []byte("wait postconditions: waiting")) {
-		w.stop()
+func (w *onLine) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(w.text)) {
+		w.do()
 	}
 
 	return w.Buffer.Write(line)
@@ -1012,7 +1019,7 @@ func TestPowerOffByHand(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 
-			out := &untilWaiting{stop: stop}
+			out := &onLine{text: "wait postconditions: waiting", do: stop}
 			_, err := h.operate(ctx, t, out, runtime.Request{By: runtime.ByHand{Env: person(func() { tc.person(h) })}})
 			held := strings.Contains(out.String(), "post no member answers: ok")
 
@@ -1102,11 +1109,11 @@ func TestPowerOffOfAMemberThatStaysOn(t *testing.T) {
 
 func TestAMemberNeverAskedIsNotOff(t *testing.T) {
 	h := newNamed(t, 3)
-	h.appsStopped = h.forget
+	out := &onLine{text: "step stop the apps of priority 0: done", do: h.forget}
 
-	out, _, err := h.powerOff(t, "")
+	_, err := h.operate(t.Context(), t, out, runtime.Request{})
 
-	requireNames(t, "lines that say off", saidOff(out), []string{})
+	requireNames(t, "lines that say off", saidOff(out.String()), []string{})
 	requireFails(t, err, "step power off node-1", "lookup node-1.home")
 }
 
@@ -1333,6 +1340,47 @@ func TestPowerOffOfARealClusterThatLosesItsList(t *testing.T) {
 		if slices.Contains(node.Requests(), "POST /os/1.0/system/:poweroff") {
 			t.Errorf("a member was powered off with the app running, want none")
 		}
+	}
+}
+
+func TestPowerOffStopsNoAppUnseen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose func(h *named)
+		want string
+	}{
+		"no member answers as one": {func(h *named) {
+			for _, node := range h.nodes {
+				node.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })
+			}
+		}, "starting"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newNamed(t, 3)
+			whole := h.target
+			h.target = func() *module.Target {
+				target := asEnv(whole())
+				target.Keeper = losingKeeper{target.Keeper, func() { tc.lose(h) }}
+
+				return target
+			}
+
+			for i, node := range h.nodes {
+				h.poweredOff[fmt.Sprintf("node-%d", i+1)] = stops(node)
+			}
+
+			out, _, err := h.powerOff(t, "")
+			requireFails(t, err, "step stop the apps of priority 0", tc.want)
+
+			if strings.Contains(out, "step stop the apps of priority 0: done already") {
+				t.Errorf("the run printed\n%s\nwant no app taken for stopped", out)
+			}
+
+			for _, node := range h.nodes {
+				if len(powerOffsAsked(node)) > 0 {
+					t.Errorf("a member was powered off with the app running, want none")
+				}
+			}
+		})
 	}
 }
 
