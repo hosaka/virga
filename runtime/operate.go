@@ -48,7 +48,7 @@ type operation struct {
 	newest  *model.Cluster // nil once a Do or a wait ran after the last observation
 }
 
-// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and steps, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
+// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and the steps that keep no fact, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	o := &operation{r: r, q: q, p: plan.New(r.modules), by: carrierOf(q)}
 
@@ -103,7 +103,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	o.newest = c
 
-	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first. It runs no step, so it stages nothing either.
+	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first. It stages nothing either.
 	if o.by == nil {
 		err = o.gates(ctx, c)
 		if err != nil {
@@ -459,9 +459,10 @@ func (o *operation) list(c *model.Cluster) {
 	o.r.event(Event{Kind: "plan", Name: o.q.Name + " on " + o.r.target.Name, Message: o.header(c)})
 
 	if o.by != nil {
+		o.entries(c, o.keeping())
 		o.r.event(o.by.event("to do", ""))
 	} else {
-		o.entries(c)
+		o.entries(c, o.p.Entries())
 	}
 
 	for _, post := range o.p.Posts() {
@@ -469,9 +470,9 @@ func (o *operation) list(c *model.Cluster) {
 	}
 }
 
-// entries prints a line per step and wait, each step as c says it stands.
-func (o *operation) entries(c *model.Cluster) {
-	for _, e := range o.p.Entries() {
+// entries prints a line per step and wait of entries, each step as c says it stands.
+func (o *operation) entries(c *model.Cluster, entries []plan.Entry) {
+	for _, e := range entries {
 		status := "to do"
 		if e.Step != nil && o.doneAlready(e.Step, c) {
 			status = "done already"

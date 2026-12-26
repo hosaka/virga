@@ -973,3 +973,102 @@ func TestCarriedWithoutAPostconditionIsNotDone(t *testing.T) {
 		})
 	}
 }
+
+func TestCarriedRunsTheStepsThatKeep(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "test -f \"$DIR/noted\"\n")
+	noted := filepath.Join(dir, "noted")
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		never := func(context.Context, *plan.Action) error {
+			t.Error("a step that keeps nothing ran")
+
+			return nil
+		}
+
+		p.Step(plan.Step{Name: "a", Say: "do a", Do: never})
+		p.Step(plan.Step{Name: "note", Say: "keep a fact", Keeps: true, Do: func(context.Context, *plan.Action) error {
+			return os.WriteFile(noted, nil, 0o600)
+		}})
+		p.Wait(plan.Wait{Name: "w", Check: fails("it was waited for"), Deadline: time.Minute})
+		p.Post("p", holds)
+	}
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{DryRun: true, By: runtime.Command{Path: script}}, build)
+
+	listed := []string{"step note: to do", "command " + script + ": to do", "post p: to check"}
+	if err != nil || !slices.Equal(lines(out)[1:], listed) {
+		t.Fatalf("Operate() of a dry run = %v with the output %q, want nil and %q after the header", err, lines(out), listed)
+	}
+
+	_, err = os.Stat(noted)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a dry run ran the step that keeps: %v", err)
+	}
+
+	out, _, err = operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, build)
+	if err != nil || !slices.Contains(lines(out), "step note: done") {
+		t.Fatalf("Operate() by a command = %v with the output %q, want the step done before the script ran", err, lines(out))
+	}
+
+	err = os.Remove(noted)
+	if err != nil {
+		t.Fatalf("removing %s: %v", noted, err)
+	}
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}}
+
+	out, _, err = operate(t, target, newWorld(), runtime.Request{By: runtime.ByHand{Env: env}}, build)
+
+	want := []string{
+		"step note: done",
+		"1. do a",
+		"2. wait until w, within 1m0s",
+		"then Virga checks: p",
+	}
+
+	if err != nil || len(lines(out)) < len(want) || !slices.Equal(lines(out)[:len(want)], want) {
+		t.Fatalf("Operate() by hand = %v with the output %q, want nil and it to begin with %q", err, lines(out), want)
+	}
+
+	_, err = os.Stat(noted)
+	if err != nil {
+		t.Fatalf("the step that keeps didn't run by hand: %v", err)
+	}
+}
+
+func TestCarriedStopsAtAStepThatCannotKeep(t *testing.T) {
+	target, _ := served(t)
+	script, dir := carryScript(t, "touch \"$DIR/ran\"\n")
+
+	for name, c := range map[string]struct {
+		do   func(cancel context.CancelFunc) error
+		want string
+	}{
+		"it fails":            {func(context.CancelFunc) error { return errors.New("boom") }, "step note: boom"},
+		"the run ends in it":  {func(cancel context.CancelFunc) error { cancel(); return context.Canceled }, "step note: context canceled"},
+		"the run ends by now": {func(cancel context.CancelFunc) error { cancel(); return nil }, "context canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Step(plan.Step{Name: "note", Keeps: true, Do: func(context.Context, *plan.Action) error { return c.do(cancel) }})
+				p.Post("p", holds)
+			})})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("Operate() = %v, want %q", err, c.want)
+			}
+
+			_, err = os.Stat(filepath.Join(dir, "ran"))
+			if !errors.Is(err, os.ErrNotExist) || strings.Contains(out.String(), "command ") {
+				t.Fatalf("the command started: %v, with the output %q", err, lines(out))
+			}
+		})
+	}
+}

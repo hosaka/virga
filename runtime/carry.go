@@ -52,10 +52,22 @@ func carrierOf(q Request) Carrier {
 	}
 }
 
-// carried has the operation's carrier carry it out on the cluster c models, then waits for the plan's postconditions, without which it isn't done. It keeps no record.
+// carried runs the steps that keep a fact, has the operation's carrier carry it out on the cluster c models, then waits for the plan's postconditions, without which it isn't done. It keeps no record.
 func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	q := o.q
 	q.Observed = c
+
+	for _, e := range o.keeping() {
+		err := o.step(ctx, e.Step)
+		if err != nil {
+			return err
+		}
+
+		// A Do may return nil after ctx ended, and no carrier starts then.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 
 	left, err := o.by.carry(ctx, o.r, q, o.p)
 	if left != nil {
@@ -79,6 +91,16 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	o.r.event(Event{Kind: "operation", Name: q.Name, Status: "done"})
 
 	return nil
+}
+
+// keeps reports whether e is a step that only keeps a fact.
+func keeps(e plan.Entry) bool {
+	return e.Step != nil && e.Step.Keeps
+}
+
+// keeping are the plan's steps that only keep a fact, which run before a carrier.
+func (o *operation) keeping() []plan.Entry {
+	return slices.DeleteFunc(slices.Clone(o.p.Entries()), func(e plan.Entry) bool { return !keeps(e) })
 }
 
 // endLeft ends left once ctx ends, until stop is called. It looks at left every second and gives it up once it is empty, since another group can take its id then.
@@ -350,13 +372,13 @@ func (b ByHand) continued(ctx context.Context, r *Run) error {
 	}
 }
 
-// runbook prints p as a person carries it out, lines of kind runbook: its gates to check first, its steps and waits numbered in order, and its postconditions.
+// runbook prints p as a person carries it out, lines of kind runbook: its gates to check first, its waits and the steps that keep no fact numbered in order, and its postconditions. Virga ran the others.
 func runbook(r *Run, p *plan.Plan) {
 	for _, g := range p.Gates() {
 		r.Say("runbook", "check first: "+g.Name)
 	}
 
-	for i, e := range p.Entries() {
+	for i, e := range slices.DeleteFunc(slices.Clone(p.Entries()), keeps) {
 		if e.Step != nil {
 			r.Say("runbook", fmt.Sprintf("%d. %s", i+1, cmp.Or(e.Step.Say, e.Step.Name)))
 		} else {
