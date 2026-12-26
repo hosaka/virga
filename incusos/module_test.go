@@ -415,8 +415,8 @@ func TestObserveUnreadNode(t *testing.T) {
 	}
 
 	reason := s.Nodes["node-2"].Unread
-	if !strings.Contains(reason, "direct") || strings.Count(reason, "context deadline exceeded") < 2 || !strings.Contains(reason, "fallback") || strings.Contains(reason, "\n") {
-		t.Fatalf("node-2 is unread %q, want the direct route's reason, the deadline of each member's and the fallback's reason, on one line", reason)
+	if !strings.Contains(reason, "direct") || !strings.Contains(reason, "the read took over 1s") || strings.Contains(reason, "\n") {
+		t.Fatalf("node-2 is unread %q, want the direct route's reason and the read's deadline, on one line", reason)
 	}
 
 	for _, name := range []string{"node-1", "node-3"} {

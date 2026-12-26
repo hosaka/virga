@@ -461,6 +461,64 @@ func TestTheDirectRouteKeepsItsTime(t *testing.T) {
 	}
 }
 
+func TestTheRouteThatAnsweredLastKeepsItsTime(t *testing.T) {
+	member := fake.NewNode(t)
+	answerRoot(member)
+	member.HandleFunc("/os/1.0/system/storage", func(*http.Request) (int, any) {
+		time.Sleep(2 * time.Second)
+
+		return http.StatusOK, nil
+	})
+
+	c := newClient(t, incusos.Endpoint{Name: "node-2", Address: fake.Refused(t), Via: []string{member.Addr()}, Fallback: fake.Refused(t)})
+
+	_, err := getRoot(t, c)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	err = c.Get(ctx, "/1.0/system/storage", nil)
+	if err != nil || c.Route() != incusos.RouteMember {
+		t.Fatalf("Get = %v by the %q route, want the slow answer by the member route", err, c.Route())
+	}
+}
+
+func TestARefusalWaitsForTheRoutesBeforeIt(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int // what the slow member answers for the node
+		route  incusos.Route
+	}{
+		{"a member that answers late", http.StatusOK, incusos.RouteMember},
+		{"a member that can't pass the request on", http.StatusInternalServerError, incusos.RouteFallback},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			member, fallback := fake.NewNode(t), fake.NewNode(t)
+			answer(fallback, "/os/1.0", http.StatusForbidden, "not authorized")
+			member.HandleFunc("/os/1.0", func(*http.Request) (int, any) {
+				time.Sleep(2 * time.Second)
+
+				return tc.status, "late"
+			})
+
+			c := newClient(t, incusos.Endpoint{Name: "node-2", Address: fake.Refused(t), Via: []string{member.Addr()}, Fallback: fallback.Addr()})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+
+			err := c.Get(ctx, "/1.0", nil)
+			if c.Route() != tc.route || (err == nil) != (tc.route == incusos.RouteMember) || len(fallback.Requests()) != 1 {
+				t.Fatalf("Get = %v by the %q route, and the listener that doesn't trust the client saw %v, want an answer by the %s route", err, c.Route(), fallback.Requests(), tc.route)
+			}
+		})
+	}
+}
+
 func TestStalledNode(t *testing.T) {
 	dial, request := module.DialTimeout, module.RequestTimeout
 	module.DialTimeout, module.RequestTimeout = 200*time.Millisecond, 200*time.Millisecond

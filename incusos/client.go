@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -197,33 +198,107 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		}
 	}
 
-	_, err = c.send(ctx, *c.last, method, ref, payload, out)
+	metadata, _, err := c.send(ctx, *c.last, method, ref, payload)
+	if err != nil {
+		return err
+	}
 
-	return err
+	return decode(method, ref, metadata, out)
 }
 
-// first sends a GET by each hop in turn, until one answers.
+// reply is what a request by one of a node's hops ended with.
+type reply struct {
+	hop      int // its place among the hops
+	metadata json.RawMessage
+	answered bool // whether the route answered, with an error too
+	err      error
+}
+
+// first sends a GET by each hop in turn, until one answers. A hop that fails starts the next, and so does one whose share of the time has passed, which is still asked beside it.
 func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out any) error {
-	var reasons []error
+	var asked sync.WaitGroup
+	defer asked.Wait()
 
-	hops := c.hops()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // ends the hops still asked once one has answered
 
-	for i, h := range hops {
-		bounded, cancel := h.bounded(ctx, len(hops)-i)
-		answered, err := c.send(bounded, h, http.MethodGet, ref, payload, out)
+	var (
+		hops    = c.hops()
+		replies = make([]*reply, len(hops)) // nil until the hop's request ended
+		ended   = make(chan reply, len(hops))
+		started int
+		share   <-chan time.Time // of the hop started last
+	)
 
-		cancel()
-
-		if answered {
-			c.last = &h
-
-			return err
+	start := func() {
+		i := started
+		if i == len(hops) {
+			return
 		}
 
-		reasons = append(reasons, fmt.Errorf("%s %s: %w", h.route, h.host, err))
+		started++
+		share = hops[i].share(ctx, len(hops)-i)
+
+		asked.Go(func() {
+			metadata, answered, err := c.send(ctx, hops[i], http.MethodGet, ref, payload)
+			ended <- reply{hop: i, metadata: metadata, answered: answered, err: err}
+		})
+	}
+
+	start()
+
+	for left := len(hops); left > 0; {
+		select {
+		case <-share:
+			start()
+		case r := <-ended:
+			left--
+			replies[r.hop] = &r
+
+			best := bestOf(replies)
+			if best != nil {
+				c.last = &hops[best.hop]
+
+				return best.decode(ref, out)
+			}
+
+			if !r.answered && r.hop == started-1 {
+				start()
+			}
+		}
+	}
+
+	reasons := make([]error, len(hops))
+	for i, h := range hops {
+		reasons[i] = fmt.Errorf("%s %s: %w", h.route, h.host, replies[i].err)
 	}
 
 	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, join(reasons...))
+}
+
+// bestOf is the reply that counts, nil while none does. A hop's error, such as the refusal of a listener that doesn't trust the client, counts only once no hop before it is still asked.
+func bestOf(replies []*reply) *reply {
+	waiting := false
+
+	for _, r := range replies {
+		switch {
+		case r == nil:
+			waiting = true
+		case r.answered && (r.err == nil || !waiting):
+			return r
+		}
+	}
+
+	return nil
+}
+
+// decode is the reply's error, or else that of its metadata decoded into out.
+func (r *reply) decode(ref *url.URL, out any) error {
+	if r.err != nil {
+		return r.err
+	}
+
+	return decode(http.MethodGet, ref, r.metadata, out)
 }
 
 // hops are the node's routes in the order they are tried: the one that answered last, then the others in order.
@@ -255,18 +330,18 @@ func (c *Client) hops() []hop {
 	return append([]hop{last}, slices.DeleteFunc(hops, func(h hop) bool { return h == last })...)
 }
 
-// bounded is ctx for a request by h with left hops to go, h among them. One through a member gets its share of the time ctx has left, since a member can take a request and never answer, and any other gets all of it.
-func (h hop) bounded(ctx context.Context, left int) (context.Context, context.CancelFunc) {
+// share fires once h, with left hops to go and h among them, has had its share of the time ctx has left. It never does for the node's own address and its listener, which have all of it. A member can take a request and never answer.
+func (h hop) share(ctx context.Context, left int) <-chan time.Time {
 	deadline, ok := ctx.Deadline()
 	if !ok || h.route != RouteMember {
-		return ctx, func() {}
+		return nil
 	}
 
-	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
+	return time.After(time.Until(deadline) / time.Duration(left))
 }
 
-// send makes one request by h. When answered is false the route didn't answer, and err says why.
-func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte, out any) (answered bool, err error) {
+// send makes one request by h and gives the metadata of its answer. When answered is false the route didn't answer, and err says why.
+func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, payload []byte) (metadata json.RawMessage, answered bool, err error) {
 	var (
 		wentOut atomic.Bool
 		conn    net.Conn // the request's connection, nil before it has one
@@ -280,7 +355,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 
 	req, err := http.NewRequestWithContext(ctx, method, h.url(ref), bytes.NewReader(payload))
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -297,7 +372,7 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 			err = noAnswer(method, err)
 		}
 
-		return false, err
+		return nil, false, err
 	}
 
 	defer resp.Body.Close()
@@ -309,26 +384,31 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	if resp.StatusCode >= http.StatusMultipleChoices || envelope.Type == api.ErrorResponse {
 		status := strings.TrimSpace(resp.Status + " " + envelope.Error)
 		if !h.answers(resp.StatusCode) {
-			return false, refusal(method, errors.New(status), status)
+			return nil, false, refusal(method, errors.New(status), status)
 		}
 
-		return true, plan.Final(refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status))
+		return nil, true, plan.Final(refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status))
 	}
 
 	if decodeErr != nil {
-		return true, noAnswer(method, fmt.Errorf("%s %s: %w", method, ref, decodeErr))
+		return nil, true, noAnswer(method, fmt.Errorf("%s %s: %w", method, ref, decodeErr))
 	}
 
+	return envelope.Metadata, true, nil
+}
+
+// decode decodes metadata, of the answer to the request by method for ref, into out. A nil out takes none.
+func decode(method string, ref *url.URL, metadata json.RawMessage, out any) error {
 	if out == nil {
-		return true, nil
+		return nil
 	}
 
-	err = json.Unmarshal(envelope.Metadata, out)
+	err := json.Unmarshal(metadata, out)
 	if err != nil {
-		return true, fmt.Errorf("%s %s: %w", method, ref, err)
+		return fmt.Errorf("%s %s: %w", method, ref, err)
 	}
 
-	return true, nil
+	return nil
 }
 
 // url is ref on h's host, under /os.
