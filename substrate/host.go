@@ -3,6 +3,7 @@ package substrate
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -101,6 +102,19 @@ func (h *Host) noted(lines ...string) {
 	if h.note != nil {
 		h.note(lines...)
 	}
+}
+
+// within is the host with every request it, its projects and their machines send ended by ctx.
+func (h *Host) within(ctx context.Context) *Host {
+	limited := *h
+
+	// The interface has no WithContext, the one client behind it does.
+	protocol, ok := h.server.(*incus.ProtocolIncus)
+	if ok {
+		limited.server = protocol.WithContext(ctx)
+	}
+
+	return &limited
 }
 
 // Connect reaches the virga remote of the Incus client's configuration, INCUS_CONF or the client's default.

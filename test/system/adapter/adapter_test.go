@@ -42,6 +42,9 @@ func TestAdapterInitAndTest(t *testing.T) {
 	// The scenario's environment is the topology's.
 	t.Setenv("VIRGA_ENV", "")
 
+	// As on a first run, so virga test finds the setting.
+	t.Setenv("VIRGA_SECUREBOOT", "")
+
 	a := &adapterTest{name: suite.Name(t), checkout: suite.Checkout(t)}
 
 	tmp := t.TempDir()

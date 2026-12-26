@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
@@ -22,8 +23,10 @@ const envKind = "env"
 
 func (a *app) envCommand() *cobra.Command {
 	group := &cobra.Command{
-		Use:   "env",
-		Short: "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
+		Use: "env",
+		// What a first user types without env.
+		SuggestFor: []string{"list", "create", "shell"},
+		Short:      "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
 		Long: `Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on.
 
 An environment is the Incus project virga-<name> on the Incus server of the virga
@@ -88,8 +91,9 @@ The layers create builds to are ` + layerNames(built) + `.
 
 The machines are on the storage pool --pool names, which Virga uses and never changes.
 Without --pool they are on Virga's own pool, virga, created the first time it's needed.
---secureboot gives them Incus's Secure Boot firmware, for a host whose generic firmware
-has no Secure Boot, as on Void Linux. Both settings are stored with the environment.
+IncusOS needs Secure Boot, and create finds out which of Incus's UEFI firmwares has it
+on this host. --secureboot takes the Secure Boot firmware and --secureboot=false the
+generic one without finding out. Both settings are stored with the environment.
 
 The environment is locked while create runs. A failed create leaves the environment
 as the failure left it, for virga env delete <name> to remove.
@@ -104,7 +108,7 @@ Exit codes:
 		Example: `  virga env create
   virga env create --layer clustered
   virga env create lab --release 202612151427
-  virga env create --pool fast --secureboot`,
+  virga env create --pool fast`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			if top == layer.Empty.Name() {
@@ -118,7 +122,7 @@ Exit codes:
 				return usage{err}
 			}
 
-			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath()}
+			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath(), FindSecureBoot: !cmd.Flags().Changed("secureboot")}
 
 			return a.envCreate(cmd.Context(), w, version)
 		}),
@@ -128,9 +132,18 @@ Exit codes:
 	flags.StringVar(&top, "layer", layer.Installed.Name(), "the layer to build to, one of "+layerNames(built))
 	flags.StringVar(&version, "release", "", "the release to pin, else the topology's, else the newest on stable")
 	flags.StringVar(&settings.Pool, "pool", "", "an existing storage pool for the machines, else Virga's own pool virga")
-	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware")
+	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware, or with =false its generic one, else the one IncusOS boots on")
 
 	return cmd
+}
+
+// howToDelete is err of a create that left the environment name, with how to delete it unless err says that itself.
+func howToDelete(err error, name string) error {
+	if errors.Is(err, install.ErrSecureBoot) {
+		return err
+	}
+
+	return fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, name, name)
 }
 
 // envCreate creates the environment w names with its lock at the release version, builds it to w's layer, starts it and unlocks it.
@@ -160,7 +173,7 @@ func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) err
 	unlockErr := e.Unlock()
 
 	if err != nil {
-		return errors.Join(fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, w.Name, w.Name), unlockErr)
+		return errors.Join(howToDelete(err, w.Name), unlockErr)
 	}
 
 	if unlockErr != nil {

@@ -14,7 +14,6 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,7 +67,7 @@ func TestEnvCLI(t *testing.T) {
 func (c *cliTest) create(t *testing.T) {
 	s := suite.Settings(t)
 	version := suite.Release(t)
-	args := []string{"env", "create", c.name, "--release", version, "--pool", s.Pool, "--secureboot=" + strconv.FormatBool(s.SecureBoot)}
+	args := []string{"env", "create", c.name, "--release", version, "--pool", s.Pool}
 
 	code, stdout, stderr := c.virga(t, args...)
 	if code != 0 || !strings.Contains(stdout, "install: node-1: step 8, installed") || !strings.Contains(stdout, "is installed at") {
@@ -87,6 +86,22 @@ func (c *cliTest) create(t *testing.T) {
 	c.env = suite.Open(t, c.name)
 	if c.env.Release != version {
 		t.Fatalf("the environment is at %s, the release under test is %s", c.env.Release, version)
+	}
+
+	if c.env.Settings.SecureBoot != s.SecureBoot {
+		t.Fatalf("env create found security.secureboot=%t, and VIRGA_SECUREBOOT says %t", c.env.Settings.SecureBoot, s.SecureBoot)
+	}
+
+	code, stdout, stderr = c.virga(t, "env", "snapshot", "list", c.name, "--format", "json")
+	if code != 0 {
+		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
+	}
+
+	// The setting is part of every layer's key.
+	for _, state := range suite.LayerStates(t, stdout) {
+		if (state.Layer == "empty" || state.Layer == "installed") && !state.Current {
+			t.Errorf("env create left %s stale: %+v", state.Layer, state)
+		}
 	}
 
 	before := suite.ProjectConfig(t, c.name)

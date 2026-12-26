@@ -46,9 +46,6 @@ virga test
 
 `virga init` creates `virga/` with a topology of three nodes and one scenario. `virga test` builds that cluster and checks that it is healthy. It takes about 7 minutes and 12 GiB of memory, and the first run downloads an IncusOS release too.
 
-> [!WARNING]
-> Where Incus's generic firmware has no Secure Boot, set `VIRGA_SECUREBOOT=true` first. `virga test` fails with an error that mentions this.
-
 The cluster stays up for you to poke around, until you decide to delete it:
 
 ```bash

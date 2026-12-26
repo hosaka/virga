@@ -100,9 +100,12 @@ one package at a time with go test -v. It needs the go tool. Flags after -- are 
 test's own.
 
 The scenarios run in the environment named after the topology, unless VIRGA_ENV names
-another. VIRGA_POOL is the storage pool of its volumes, VIRGA_SECUREBOOT turns Secure
-Boot on or off and VIRGA_RELEASE is the IncusOS release it runs. With no release named,
-a new environment takes the newest on the channel VIRGA_CHANNEL names, stable when unset.
+another. VIRGA_RELEASE is the IncusOS release it runs. With no release named, a new
+environment takes the newest on the channel VIRGA_CHANNEL names, stable when unset.
+
+VIRGA_POOL is the storage pool of a new environment. Its Secure Boot setting is found
+from the host's firmware, unless VIRGA_SECUREBOOT is true or false. An environment that
+exists keeps its own, so delete it with virga env delete to change either.
 
 --reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
 

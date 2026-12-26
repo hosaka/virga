@@ -143,7 +143,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 
 	// Every error cobra returns before a command's own code runs is a usage error.
 	if !a.parsed || errors.As(err, &u) {
-		_, _ = fmt.Fprintf(stderr, "Error: %s. %s --help shows its usage\n", oneLine(err), cmd.CommandPath())
+		_, _ = fmt.Fprintf(stderr, "Error: %s%s --help shows its usage\n", usageText(err), cmd.CommandPath())
 
 		return 2
 	}
@@ -182,6 +182,16 @@ func exitCode(err error) int {
 	}
 }
 
+// usageText is a usage error's text up to its hint, which follows a text of several lines, as cobra's suggestions are, after an empty line.
+func usageText(err error) string {
+	text := strings.TrimSpace(err.Error())
+	if strings.Contains(text, "\n") {
+		return text + "\n\n"
+	}
+
+	return text + ". "
+}
+
 // oneLine is the error's text with its line breaks as commas, as a run prints an event.
 func oneLine(err error) string {
 	return strings.ReplaceAll(err.Error(), "\n", ", ")
@@ -215,8 +225,9 @@ Exit codes:
 		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
 	}
 
-	root.Version = version()
+	root.Version = strings.TrimPrefix(version(), "v")
 	root.SetVersionTemplate("{{.Version}}\n")
+	root.SetUsageTemplate(usageTemplate())
 
 	// The root's alone, since a persistent one would be ignored by an operation, which then runs.
 	root.Flags().Bool("version", false, "print the version of Virga that runs")

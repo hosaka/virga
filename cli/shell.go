@@ -112,7 +112,7 @@ func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *mode
 	signals, release := holdSignals()
 	defer release()
 
-	dir, remote, err := runtime.ClientConfig(cmd.Context(), t, c)
+	dir, _, err := runtime.ClientConfig(cmd.Context(), t, c)
 	if err == nil {
 		defer func() {
 			removed := removeConfig(dir)
@@ -136,7 +136,7 @@ func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *mode
 	}
 
 	if len(command) == 0 {
-		a.say(envKind, fmt.Sprintf("INCUS_CONF names environment %s's cluster as remote %s", name, remote))
+		a.say(envKind, "incus in this shell reaches the virtual cluster in this environment. Try incus list, and exit to leave")
 		command = []string{cmp.Or(os.Getenv("SHELL"), "/bin/sh")}
 	}
 

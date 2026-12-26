@@ -38,8 +38,8 @@ var (
 )
 
 var (
-	// ErrSecureBoot means the machine's firmware reports no Secure Boot state.
-	ErrSecureBoot = errors.New("the firmware reports no Secure Boot state with security.secureboot=false")
+	// ErrSecureBoot means the machine's firmware has no Secure Boot, so IncusOS doesn't boot on it.
+	ErrSecureBoot = errors.New("IncusOS needs Secure Boot, which this machine's UEFI firmware doesn't have")
 
 	// ErrPin means an application isn't at the release the node is pinned to.
 	ErrPin = errors.New("an application isn't at the pinned release")
@@ -121,10 +121,19 @@ func Nodes(ctx context.Context, e *env.Env, o Options) error {
 
 	select {
 	case err := <-done:
-		return err
+		return howToRecreate(err, e.Name)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// howToRecreate is err of an install on the environment name, with what gets past ErrSecureBoot, since the environment keeps its setting.
+func howToRecreate(err error, name string) error {
+	if !errors.Is(err, ErrSecureBoot) {
+		return err
+	}
+
+	return fmt.Errorf("%w. Delete the environment with virga env delete %s, then create it again with VIRGA_SECUREBOOT=true virga test, or with virga env create %s --secureboot", err, name, name)
 }
 
 // nodes are the nodes o installs.
@@ -325,7 +334,7 @@ func checkPin(ctx context.Context, a *nodeAPI, node, version string) error {
 
 	for app, v := range apps {
 		if v != version {
-			return fmt.Errorf("%s: %w: %s is at %s, the node is pinned to %s. Upstream may have changed the fallback the pin rests on, see SPEC.md 5.3", node, ErrPin, app, v, version)
+			return fmt.Errorf("%s: %w: %s is at %s, the node is pinned to %s. Upstream may have changed how a node picks an application's version, so try a newer Virga", node, ErrPin, app, v, version)
 		}
 	}
 
@@ -421,7 +430,7 @@ func waitAgent(ctx context.Context, m machine) error {
 		}
 
 		if strings.Contains(console, secureBootMarker) {
-			return false, fmt.Errorf("%s: %w. Create the environment with VIRGA_SECUREBOOT=true (--secureboot), see SPEC.md 5.2", m.Name(), ErrSecureBoot)
+			return false, fmt.Errorf("%s: %w", m.Name(), ErrSecureBoot)
 		}
 
 		return m.AgentReady()

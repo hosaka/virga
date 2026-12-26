@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +57,8 @@ type Want struct {
 	Command    string // the lock's holder
 	Named      *Named // Layer is a named layer, restored only by its whole key
 	Layers
+
+	FindSecureBoot bool // find a new environment's Settings.SecureBoot from the host's firmware
 }
 
 // Named is a named layer as a test wants it.
@@ -381,7 +385,11 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, err
 	}
 
-	wanted, keyErr := layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+	want := func() ([]layer.Manifest, error) {
+		return layer.Wanted(top, layer.Data{Topology: w.Topology, Release: version, Host: settings, Dir: r.commandDir, Staged: w.Staged}, r.modules, w.Code)
+	}
+
+	wanted, keyErr := want()
 	if keyErr != nil && !lacksKeys(keyErr) {
 		return e, keyErr
 	}
@@ -412,6 +420,21 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if e == nil && w.FindSecureBoot {
+		settings.SecureBoot, err = findSecureBoot(ctx, func(ctx context.Context) (bool, error) { return h.SecureBoot(ctx, settings.Pool) })
+		if err != nil {
+			return nil, err
+		}
+
+		// The setting is part of every key.
+		wanted, err = want()
+		if err != nil {
+			return nil, err
+		}
+
+		rt = routeTo(wanted, stored, w.Rebuild, w.ReuseStale)
 	}
 
 	if rt.recreate {
@@ -559,6 +582,55 @@ func (r *Run) openLocked(h *substrate.Host, name, command string) (*env.Env, err
 	}
 
 	return e, nil
+}
+
+// findSecureBoot calls find with a context the signals that end a run cancel, since a test's process ends on one without cleaning up. Once find has, that process gets the signal again and ends.
+func findSecureBoot(ctx context.Context, find func(context.Context) (bool, error)) (bool, error) {
+	finding, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	signals, taken := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(signals, Interrupts()...)
+
+	var got os.Signal
+
+	go func() {
+		defer close(taken)
+
+		got = <-signals // nil once signals is closed
+
+		cancel()
+	}()
+
+	secureBoot, err := find(finding)
+
+	signal.Stop(signals)
+	close(signals)
+	<-taken
+
+	if got != nil {
+		passOn(ctx, got)
+	}
+
+	return secureBoot, err
+}
+
+// passOn sends this process the signal s again, unless a handler of the caller's took it too and ended ctx.
+func passOn(ctx context.Context, s os.Signal) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	self, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = self.Signal(s)
+	}
+
+	if err == nil {
+		time.Sleep(time.Second) // the signal ends the process meanwhile
+	}
 }
 
 // keyedHost is the release and the host settings the keys are made of: e's, the wanted release resolved over its own, or with no e a new environment's.

@@ -61,15 +61,17 @@ func TestVersionOfABuild(t *testing.T) {
 }
 
 func TestVersionFlag(t *testing.T) {
-	cli.SetVersion(t, "v0.1.0-rc.1")
+	for version, want := range map[string]string{"v0.1.0-rc.1": "0.1.0-rc.1\n", "(devel)": "(devel)\n"} {
+		cli.SetVersion(t, version)
 
-	code, stdout, stderr := virga(t, "--version")
-	if code != 0 || stdout != "v0.1.0-rc.1\n" || stderr != "" {
-		t.Errorf("--version = %d, %q, %q, want 0 and the version alone", code, stdout, stderr)
+		code, stdout, stderr := virga(t, "--version")
+		if code != 0 || stdout != want || stderr != "" {
+			t.Errorf("--version of %s = %d, %q, %q, want 0 and %q", version, code, stdout, stderr, want)
+		}
 	}
 
 	for _, args := range [][]string{{"-v"}, {"version"}, {"cluster", "poweroff", "--version"}} {
-		code, stdout, stderr = virga(t, args...)
+		code, stdout, stderr := virga(t, args...)
 		if code != 2 || stdout != "" {
 			t.Errorf("%v = %d, %q, %q, want a usage error", args, code, stdout, stderr)
 		}
