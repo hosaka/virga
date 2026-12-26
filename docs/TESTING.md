@@ -135,7 +135,7 @@ The variables a run reads:
 
 `VIRGA_RECORD=$PWD/test/models` records the committed models again, all but `linstor.json`, which an example records. The path has to be absolute, since each package's tests run in its own directory.
 
-A new environment takes the lowest free 10.171.N.0/24, and the committed models are all on 10.171.0.0/24. To record them there again, start with no environment on the host, use one environment at a time, and run the tests that make their own environment before the one that builds the kept one:
+A new environment takes the lowest free 10.171.N.0/24, and the committed models of the system tests are all on 10.171.0.0/24. To record them there again, start with no environment on the host, use one environment at a time, and run the tests that make their own environment before the one that builds the kept one:
 
 ```bash
 just system ci     # deletes the kept environments
