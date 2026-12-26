@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -31,70 +34,57 @@ const markerFile = "/etc/machine-id"
 // growth is how many KiB a DRBD device gains when it is resized to all of its disk.
 const growth = 8
 
+// TestUpdateMovesLINSTOR updates the cluster from the release UPDATE_FROM names to the one VIRGA_RELEASE names, and the controller with it, then reboots the controller's member alone. The app's volume has grown before, and keeps its size through every reboot.
+func TestUpdateMovesLINSTOR(t *testing.T) {
+	from, to := os.Getenv("UPDATE_FROM"), os.Getenv("VIRGA_RELEASE")
+	if from == "" || to == "" {
+		t.Skip("UPDATE_FROM and VIRGA_RELEASE name the release to update from and the one to update to")
+	}
+
+	t.Setenv("VIRGA_RELEASE", from)
+
+	c := harness.Start(t, setup, platform, nil)
+	volume := growAppVolume(t, c)
+	before := controllerOf(t, c)
+
+	c.Offer(t, to)
+	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
+
+	c.Check(t, everyMemberRuns(to))
+
+	after := controllerOf(t, c)
+	if after.Version == before.Version {
+		t.Logf("LINSTOR's version didn't change, both releases have %s", after.Version)
+	} else {
+		t.Logf("LINSTOR's version changed from %s to %s", before.Version, after.Version)
+	}
+
+	volume.requireKept(t, c)
+	c.Check(t, controllerRunsOn(before.Member))
+
+	c.Do(t, incusos.Reboot.With(incusos.RebootArgs{Member: before.Member}))
+
+	volume.requireKept(t, c)
+	c.Check(t, controllerRunsOn(before.Member))
+}
+
 // TestPowerOffKeepsAGrownVolume grows the device of the app's volume over the size LINSTOR has of it, then powers the cluster off and on. The device keeps its size and what was written past the old one, the app runs again, and the controller wasn't stopped as an app.
-//
-// The app runs on the member without a disk of the volume, where a stop alone would already take the device back.
 func TestPowerOffKeepsAGrownVolume(t *testing.T) {
 	c := harness.Start(t, setup, platform, nil)
-	requireAppOn(t, c, "node-2")
-
-	_, replicas := appVolume(t, c)
-	member := nodeOf(t, replicas, true)
-
-	if member != "node-2" {
-		moveApp(t, c, member)
-		requireAppOn(t, c, member)
-	}
-
-	volume, replicas := appVolume(t, c)
-	if nodeOf(t, replicas, true) != member {
-		t.Fatalf("the app's volume has a disk on %s, want the app on the member without one: %+v", member, replicas)
-	}
-
-	stored := nodeOf(t, replicas, false)
-
-	// The power-off follows at once, since LINSTOR takes the device back when it next writes the volume's configuration.
-	onMember(t, c, stored, "drbdsetup", "resize", strconv.Itoa(volume.Minor))
-	c.Check(t, appVolumeGrew)
-
-	device := fmt.Sprintf("/dev/drbd%d", volume.Minor)
-	grown := strconv.FormatInt(2*volume.SizeKiB, 10) // its first sector of 512 bytes
-	marker := onMember(t, c, member, "cat", markerFile)
-	onMember(t, c, member, "dd", "if="+markerFile, "of="+device, "bs=512", "seek="+grown, "conv=notrunc,fsync")
-
+	volume := growAppVolume(t, c)
 	before := newestPowerOn(t, c)
 
 	c.PowerCycle(t)
 
-	requireAppOn(t, c, member)
-	c.Check(t, linstor.NoDrift)
+	volume.requireKept(t, c)
 
 	c.Check(t, func(m *model.Cluster) error {
-		v, _, err := appVolumeOf(m)
-
-		switch {
-		case err != nil:
-			return err
-		case v.Exact:
-			return errors.New("the app's volume still has its exact size")
-		case cluster.From(m).Kept != nil:
+		if cluster.From(m).Kept != nil {
 			return errors.New("the list of the apps the power-off stopped is left")
 		}
 
 		return nil
 	})
-
-	for _, node := range []string{stored, member} {
-		size := onMember(t, c, node, "cat", fmt.Sprintf("/sys/block/drbd%d/size", volume.Minor))
-		if size != strconv.FormatInt(2*(volume.SizeKiB+growth), 10) {
-			t.Fatalf("the device of the app's volume has %s sectors of 512 bytes on %s, want %d KiB over its %d", size, node, growth, volume.SizeKiB)
-		}
-	}
-
-	read := strings.TrimRight(onMember(t, c, member, "dd", "if="+device, "bs=512", "skip="+grown, "count=1"), "\n\x00")
-	if read != marker {
-		t.Fatalf("the grown part of the app's volume starts with %q, want the %q written before the power-off", read, marker)
-	}
 
 	after := newestPowerOn(t, c)
 	if after.ID == before.ID {
@@ -121,6 +111,132 @@ func TestAppRunsOnLINSTOR(t *testing.T) {
 	c.Placement(t, func(p *seam.Placement) { p.Set("app_member", "node-3") })
 	c.Do(t, tofu.Apply.With(tofu.ApplyArgs{}))
 	requireAppOn(t, c, "node-3")
+}
+
+// grownVolume is the app's volume once its device grew over the size LINSTOR has of it.
+type grownVolume struct {
+	linstor.VolumeDefinition
+
+	app    string // the member the app runs on, which has no disk of the volume
+	marker string // what the grown part starts with
+}
+
+// growAppVolume moves the app to the member without a disk of its volume, where a stop alone would already take a grown device back, and grows the device over the size LINSTOR has of it.
+//
+// Nothing but the operation under test may follow, since LINSTOR takes the device back when it next writes the volume's configuration.
+func growAppVolume(t *testing.T, c *harness.Cluster) grownVolume {
+	t.Helper()
+
+	requireAppOn(t, c, "node-2")
+
+	_, replicas := appVolume(t, c)
+	member := nodeOf(t, replicas, true)
+
+	if member != "node-2" {
+		moveApp(t, c, member)
+		requireAppOn(t, c, member)
+	}
+
+	volume, replicas := appVolume(t, c)
+	if nodeOf(t, replicas, true) != member {
+		t.Fatalf("the app's volume has a disk on %s, want the app on the member without one: %+v", member, replicas)
+	}
+
+	onMember(t, c, nodeOf(t, replicas, false), "drbdsetup", "resize", strconv.Itoa(volume.Minor))
+	c.Check(t, appVolumeGrew)
+
+	g := grownVolume{VolumeDefinition: volume, app: member, marker: onMember(t, c, member, "cat", markerFile)}
+	onMember(t, c, member, "dd", "if="+markerFile, "of="+g.device(), "bs=512", "seek="+g.oldEnd(), "conv=notrunc,fsync")
+
+	return g
+}
+
+// device is the volume's DRBD device on every member.
+func (g grownVolume) device() string { return fmt.Sprintf("/dev/drbd%d", g.Minor) }
+
+// oldEnd is the first sector of 512 bytes past the size LINSTOR has of the volume.
+func (g grownVolume) oldEnd() string { return strconv.FormatInt(2*g.SizeKiB, 10) }
+
+// requireKept fails the test unless the app runs where it ran, and its volume lost its exact size alone: the device has the size it grew to on every member and what was written past the old one.
+func (g grownVolume) requireKept(t *testing.T, c *harness.Cluster) {
+	t.Helper()
+
+	requireAppOn(t, c, g.app)
+	c.Check(t, linstor.NoDrift)
+
+	volume, replicas := appVolume(t, c)
+	if volume.Exact {
+		t.Fatal("the app's volume still has its exact size")
+	}
+
+	for _, replica := range replicas {
+		size := onMember(t, c, replica.Node, "cat", fmt.Sprintf("/sys/block/drbd%d/size", g.Minor))
+		if size != strconv.FormatInt(2*(g.SizeKiB+growth), 10) {
+			t.Fatalf("the device of the app's volume has %s sectors of 512 bytes on %s, want %d KiB over its %d", size, replica.Node, growth, g.SizeKiB)
+		}
+	}
+
+	read := strings.TrimRight(onMember(t, c, g.app, "dd", "if="+g.device(), "bs=512", "skip="+g.oldEnd(), "count=1"), "\n\x00")
+	if read != g.marker {
+		t.Fatalf("the grown part of the app's volume starts with %q, want the %q written before", read, g.marker)
+	}
+}
+
+// controllerOf is LINSTOR's controller, with the version and the member it runs on.
+func controllerOf(t *testing.T, c *harness.Cluster) (controller linstor.Controller) {
+	t.Helper()
+
+	c.Check(t, func(m *model.Cluster) error {
+		controller = linstor.From(m).Controller
+		if controller.Version == "" || controller.Member == "" {
+			return fmt.Errorf("LINSTOR's controller is %+v, want its version and its member known", controller)
+		}
+
+		return nil
+	})
+
+	return controller
+}
+
+// controllerRunsOn holds when LINSTOR's controller answers from an instance on the member.
+func controllerRunsOn(member string) model.Check {
+	return func(c *model.Cluster) error {
+		controller := linstor.From(c).Controller
+		if controller.Member != member {
+			return fmt.Errorf("LINSTOR's controller %s runs on %q, want %s", controller.Instance, controller.Member, member)
+		}
+
+		return linstor.ControllerAnswers(c)
+	}
+}
+
+// everyMemberRuns holds when every member runs the release, its satellite is online and pinned, and the controller has the satellites' version.
+func everyMemberRuns(release string) model.Check {
+	return func(c *model.Cluster) error {
+		version, err := linstor.Version(c)
+		if err != nil {
+			return err
+		}
+
+		state := linstor.From(c)
+		if state.Controller.Version != version {
+			return fmt.Errorf("LINSTOR's controller is %q, want the satellites' %s", state.Controller.Version, version)
+		}
+
+		for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+			runs := incusos.From(c).Nodes[member].Release
+			if runs != release || !state.Members[member].Pinned {
+				return fmt.Errorf("%s runs %s with its satellite pinned %t, want %s and pinned", member, runs, state.Members[member].Pinned, release)
+			}
+
+			err = linstor.SatelliteOnline(member)(c)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
 }
 
 // moveApp stops the app, has Incus move it to member and starts it there. Its pool is on every member, so it keeps its volume and the volume its disks, where a placement edit would make a new one.

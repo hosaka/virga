@@ -33,6 +33,10 @@ resource "incus_instance" "linstor_controller" {
 
   config = {
     "boot.autostart.priority" = "100"
+
+    # An evacuation of its member moves the apps while it still runs, and stops it last.
+    "cluster.evacuate" = "stop"
+
     "cloud-init.network-config" = yamlencode({
       version = 2
       ethernets = {

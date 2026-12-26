@@ -14,6 +14,7 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
 )
@@ -41,6 +42,23 @@ func installStep(c *model.Cluster, version string) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return plan.Final(install(ctx, a, c, version))
 		},
+	}
+}
+
+// upgradeStep installs the controller's package at the satellite version the members staged, which is known only once it runs.
+func upgradeStep(c *model.Cluster) plan.Step {
+	return plan.Step{
+		Name: "upgrade LINSTOR's controller",
+		Say:  fmt.Sprintf("install linstor-controller from packages.linbit.com in the instance %s, with install.sh, at the version of the satellites the members staged", instance),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			version, err := linstor.Version(cmp.Or(a.Target.Earlier, c))
+			if err != nil {
+				return plan.Final(err)
+			}
+
+			return plan.Final(install(ctx, a, c, version))
+		},
+		Done: linstor.ControllerUpgraded,
 	}
 }
 

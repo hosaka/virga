@@ -1,4 +1,4 @@
-// Package controller is this repository's own module. It brings the LINSTOR controller, where the linstor module asks for one.
+// Package controller is this repository's own module. It brings the LINSTOR controller and upgrades it, where the linstor module asks for that.
 package controller
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclparse"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -24,13 +25,14 @@ import (
 // placementFile is the root's placement file, as the seam manifest names it.
 const placementFile = "placement.auto.tfvars"
 
-// Module brings the LINSTOR controller: an instance the tofu code makes, with the package this module installs.
+// Module brings the LINSTOR controller and upgrades it: an instance the tofu code makes, with the package this module installs.
 type Module struct{}
 
 var (
-	_ module.Module          = Module{}
-	_ linstor.ControllerHost = Module{}
-	_ seam.User              = Module{}
+	_ module.Module              = Module{}
+	_ linstor.ControllerHost     = Module{}
+	_ linstor.ControllerUpgrader = Module{}
+	_ seam.User                  = Module{}
 )
 
 // Name is the key of its part in the model.
@@ -76,6 +78,11 @@ func (Module) Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs
 	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_instance.linstor_controller"}})
 	p.Step(installStep(c, version))
 	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_server.linstor"}})
+}
+
+// UpgradeController installs the version the members' new satellites have in the controller's instance.
+func (Module) UpgradeController(p *plan.Plan, c *model.Cluster, _ incusos.UpdateArgs) {
+	p.Step(upgradeStep(c))
 }
 
 // placementStep holds the placement file to the founder, the only member there is when the controller's instance is made.

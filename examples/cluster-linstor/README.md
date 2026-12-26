@@ -6,7 +6,7 @@ It is `examples/cluster-basic` with these added:
 
 - **A drive for LINSTOR on every node,** and the section `linstor` in `virga/topology.yaml`. It names the Incus pool, `remote`, and the drives it is on.
 - **The controller's instance** in `main.tf`, at an address of its own on the members' network, and the setting of the cluster's Incus that names it.
-- **A module of the repository's own,** `virga/controller`. LINSTOR has to be there before the second node joins, so the controller comes in the middle of `virga cluster bootstrap`. The module applies the two parts of the root that make it, and between them installs `linstor-controller` with `install.sh`, at the version the nodes' satellites run. A bootstrap of a real cluster is refused with this module, since Virga applies tofu code to a virtual cluster alone. There the way is a bootstrap without it and a controller you bring by hand: the bootstrap's wait for the controller runs out and says what to do, set `storage.linstor.controller_connection` to the address of a controller of the satellites' version, and `virga operation resume <id>` does the rest.
+- **A module of the repository's own,** `virga/controller`. LINSTOR has to be there before the second node joins, so the controller comes in the middle of `virga cluster bootstrap`. The module applies the two parts of the root that make it, and between them installs `linstor-controller` with `install.sh`, at the version the nodes' satellites run. It upgrades the controller in an OS update too, below. A bootstrap of a real cluster is refused with this module, since Virga applies tofu code to a virtual cluster alone. There the way is a bootstrap without it and a controller you bring by hand: the bootstrap's wait for the controller runs out and says what to do, set `storage.linstor.controller_connection` to the address of a controller of the satellites' version, and `virga operation resume <id>` does the rest.
 - **`linstor_controller_member`** in the placement file, the member the controller runs on. It has to be the founder, the only member there is when the controller is made. Bootstrap stops with both names when it isn't.
 
 On a new cluster `virga cluster bootstrap` applies the root first, a part at a time: the controller's instance, then its package, then the setting. `tofu apply` of the whole root comes after that. On a cluster without the controller it fails, since Incus asks the controller for its version when the setting is applied.
@@ -21,7 +21,13 @@ The files of the root are of three kinds:
 
 `virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
 
-`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One has Incus move the stopped app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
+`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Each starts from a new cluster with LINSTOR up and the root applied:
+
+- **`TestUpdateMovesLINSTOR`** makes the app's volume grow, updates the cluster to another release of IncusOS and reboots the controller's member. It runs when you name both releases, the one to start from and the one to update to, `UPDATE_FROM=202612192303 VIRGA_RELEASE=202612240411 virga test`, and is skipped otherwise.
+- **`TestPowerOffKeepsAGrownVolume`** has Incus move the stopped app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on.
+- **`TestAppRunsOnLINSTOR`** moves the app to another member by editing the placement and applies again.
+
+It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
 
 A run asks these hosts outside:
 
@@ -42,6 +48,17 @@ The last lines a failed install prints on stderr go into the operation's record 
 - **It reads the size of each volume with an exact size** in LINSTOR, as Incus makes them, through a container that runs on a member with a replica of it. When it says that none runs there, start any container on one of the members it names.
 - **A volume that grew past its exact size loses that size for good,** before the first app stops, since the volume would shrink back otherwise. LINSTOR takes one only before a volume has a replica. Incus removes it itself when it resizes a volume.
 - **A power-on starts the apps** once every satellite is online and LINSTOR is in sync.
+
+`virga incusos update` takes LINSTOR along, since LINSTOR refuses a satellite of another version than its controller's:
+
+- **The controller is upgraded once,** after every member has staged the release and before the first one reboots. `virga/controller` runs `install.sh` again, at the version of the satellites the members staged. Where the release brings no other version of LINSTOR, nothing is installed.
+- **An app is down for as long as its member's reboot takes** when LINSTOR's version changes. An app can't start on a member that still has the old satellite, so the apps stop with their member and start again on it. That goes for every member but the last to reboot, whose apps move to the others and back. Where the version stays, the apps of every member move.
+- **The controller's member reboots last,** and the controller stops and starts with it. Its instance has `cluster.evacuate=stop` in `main.tf`, so the apps have moved by the time it stops. Without that the apps of its member would stop too.
+- **A version that `packages.linbit.com` lacks** fails the step `upgrade LINSTOR's controller`, before any member has rebooted, and the old controller runs on. Run `virga operation resume <id>` once the repository has the version.
+
+A repository without this module has its controller upgraded by hand. The update stops before the first reboot and names the version. Install that where the controller runs, then run `virga operation resume <id>`.
+
+`virga incusos reboot <member>` looks after LINSTOR the same way for one member.
 
 Two things are right for a test and wrong for a real cluster:
 

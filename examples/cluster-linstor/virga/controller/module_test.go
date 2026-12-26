@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -279,5 +280,85 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 		if !plan.IsFinal(err) || !strings.HasSuffix(err.Error(), strings.TrimSpace(run.stderr)) {
 			t.Fatalf("with exit code %d the step returned %v, want a final error that ends with %q", run.code, err, run.stderr)
 		}
+	}
+}
+
+// staging is a cluster whose members staged the satellite version from release, with LINSTOR's controller still on satellite.
+func staging(version, release string) *model.Cluster {
+	c := model.New()
+	c.Server, c.Members = &model.Server{}, map[string]model.Member{}
+	nodes, members := map[string]incusos.Node{}, map[string]linstor.Member{}
+
+	for _, name := range []string{"node-1", "node-2", "node-3"} {
+		c.Members[name] = model.Member{}
+		nodes[name] = incusos.Node{
+			Release: "202612192303", NextRelease: "202612240411",
+			Applications: map[string]incusos.Application{"incus-linstor": {Version: release}},
+		}
+
+		members[name] = linstor.Member{Staged: version}
+	}
+
+	c.SetPart("incusos", &incusos.State{Nodes: nodes})
+	c.SetPart("linstor", &linstor.State{
+		Controller: linstor.Controller{Connection: "http://10.0.0.101:3370", Version: satellite},
+		Members:    members,
+	})
+
+	return c
+}
+
+func TestUpgradeController(t *testing.T) {
+	const newer = "1.36.0"
+
+	planned := staging(satellite, "202612192303")
+
+	p := plan.New(nil)
+	Module{}.UpgradeController(p, planned, incusos.UpdateArgs{})
+
+	all := p.Entries()
+	if len(all) != 1 || all[0].Name() != "upgrade LINSTOR's controller" {
+		t.Fatalf("the update gets %d entries, want the one step", len(all))
+	}
+
+	step := all[0].Step
+	newest := staging(newer, "202612240411")
+	a := action(t, "node-1")
+	a.Target.Earlier = newest
+
+	for _, c := range []*model.Cluster{planned, newest} {
+		if step.Done(c) == nil {
+			t.Error("the step is done before the controller runs the staged version")
+		}
+	}
+
+	var ran []string
+
+	code, stderr := 0, ""
+
+	setExecute(t, func(_ context.Context, command []string, _ io.Reader, _, w io.Writer) (int, error) {
+		ran = command
+		_, err := io.WriteString(w, stderr)
+
+		return code, err
+	})
+
+	err := step.Do(t.Context(), a)
+	if err != nil || !slices.Equal(ran, []string{"sh", "-c", installScript, "install.sh", newer}) {
+		t.Fatalf("the step ran %q and returned %v, want install.sh with %s", ran, err, newer)
+	}
+
+	linstor.From(newest).Controller.Version = newer
+
+	err = step.Done(newest)
+	if err != nil {
+		t.Errorf("with the controller on %s the step isn't done: %v", newer, err)
+	}
+
+	code, stderr = 3, "packages.linbit.com has no linstor-controller 1.36.0\n"
+
+	err = step.Do(t.Context(), a)
+	if !plan.IsFinal(err) || !strings.HasSuffix(err.Error(), strings.TrimSpace(stderr)) {
+		t.Errorf("with exit code 3 the step returned %v, want a final error that ends with %q", err, stderr)
 	}
 }
