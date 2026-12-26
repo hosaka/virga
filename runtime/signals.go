@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 // Interrupts are the signals that end a run: SIGINT, SIGTERM, and SIGHUP unless it's ignored, as under nohup. Asking for a signal stops it being ignored.
@@ -15,6 +16,56 @@ func Interrupts() []os.Signal {
 	}
 
 	return signals
+}
+
+// Interruptible is f's error, with a context that ends at the first of Interrupts. It holds every one of them until f returns. A process that handles none of them itself then ends by the one it got, without its cleanups.
+func Interruptible(ctx context.Context, f func(ctx context.Context) error) error {
+	working, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	signals, taken := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(signals, Interrupts()...)
+
+	var first os.Signal
+
+	go func() {
+		defer close(taken)
+
+		first = <-signals // nil once signals is closed
+
+		cancel()
+	}()
+
+	err := f(working)
+
+	// Stop returns once every signal that came before it is in the channel.
+	signal.Stop(signals)
+	close(signals)
+	<-taken
+
+	if first != nil {
+		passOn(ctx, first)
+	}
+
+	return err
+}
+
+// passOn sends this process the signal s again, unless a handler of the caller's took it too and ended ctx.
+func passOn(ctx context.Context, s os.Signal) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	self, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = self.Signal(s)
+	}
+
+	if err == nil {
+		time.Sleep(time.Second) // the signal ends the process meanwhile
+	}
 }
 
 // holdInterrupts takes Interrupts from when ctx ends until release, so none of them ends this process, and says so in the log. Before ctx ends they're left as they are, since a test binary handles none.

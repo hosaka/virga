@@ -641,12 +641,12 @@ func interruptedTwice(t *testing.T, command string) {
 
 	dir := filepath.Dir(command)
 	appears(t, filepath.Join(dir, "ready"))
-	interrupt(t)
+	interrupt(t, syscall.SIGINT)
 	<-ctx.Done()
 	stop()
 
 	until(t, "the run holds interrupts", func() bool { return strings.Contains(runLog(t, r), "interrupts are held") })
-	interrupt(t)
+	interrupt(t, syscall.SIGINT)
 
 	// The kernel can hand the second over late, when the run is done and holds none.
 	late := make(chan os.Signal, 1)
@@ -665,8 +665,8 @@ func interruptedTwice(t *testing.T, command string) {
 	}
 }
 
-// interrupt sends this process a SIGINT, and returns once a signal sent after it has come.
-func interrupt(t *testing.T) {
+// interrupt sends this process the signal s, and returns once a signal sent after it has come.
+func interrupt(t *testing.T, s syscall.Signal) {
 	t.Helper()
 
 	after := make(chan os.Signal, 1)
@@ -674,10 +674,10 @@ func interrupt(t *testing.T) {
 
 	defer signal.Stop(after)
 
-	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGUSR1} {
-		err := syscall.Kill(os.Getpid(), s)
+	for _, each := range []syscall.Signal{s, syscall.SIGUSR1} {
+		err := syscall.Kill(os.Getpid(), each)
 		if err != nil {
-			t.Fatalf("sending %s: %v", s, err)
+			t.Fatalf("sending %s: %v", each, err)
 		}
 	}
 
