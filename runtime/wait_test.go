@@ -513,7 +513,7 @@ func TestAFailedWaitSaysHowToGoOn(t *testing.T) {
 			w := tc.wait
 			w.Name = "w"
 			w.Probe = func(context.Context, *plan.Action) error { return tc.report }
-			w.OnTimeout = func(report error) string {
+			w.OnFailure = func(report error) string {
 				asked = report
 
 				return "node-3 is a member already"
@@ -533,13 +533,13 @@ func TestAFailedWaitSaysHowToGoOn(t *testing.T) {
 	}
 }
 
-func TestATimeoutWithNothingToSayAddsNothing(t *testing.T) {
+func TestAFailedWaitWithNothingToSayAddsNothing(t *testing.T) {
 	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
 		p.Wait(plan.Wait{
 			Name:      "w",
 			Probe:     func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
 			Deadline:  50 * time.Millisecond,
-			OnTimeout: func(error) string { return "" },
+			OnFailure: func(error) string { return "" },
 		})
 	})
 

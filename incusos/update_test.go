@@ -959,7 +959,7 @@ func TestARebootNamesNoWayOnBeforeAnEvacuation(t *testing.T) {
 		"a resume of an earlier wait": rebootPlan(updatable(t), "node-2", "a hook's step"),
 	} {
 		err := gateOf(t, p, others)(listless(updatable(t)))
-		if err == nil || strings.Contains(err.Error(), "Evacuated") || waitOf(t, p, others).OnTimeout != nil {
+		if err == nil || strings.Contains(err.Error(), "Evacuated") || waitOf(t, p, others).OnFailure != nil {
 			t.Errorf("%s: the gate %s = %v, want it and the wait of that name without a word on an evacuation", name, others, err)
 		}
 	}

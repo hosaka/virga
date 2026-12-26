@@ -72,10 +72,10 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Wait(lastWait(member + " has rebooted and is restored"))
 }
 
-// lastWait is the wait that every member reaches the others, whose timeout says that the work, done, is over.
+// lastWait is the wait that every member reaches the others, whose failure says that the work, done, is over.
 func lastWait(done string) plan.Wait {
 	w := plan.PeersWait()
-	w.OnTimeout = func(error) string { return done + ". Only this wait is left" }
+	w.OnFailure = func(error) string { return done + ". Only this wait is left" }
 
 	return w
 }
@@ -98,7 +98,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 
 	first := plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline}
 	if evacuatedBefore(p, c, member) {
-		first.OnTimeout = func(report error) string {
+		first.OnFailure = func(report error) string {
 			// A list that was read without member as Evacuated leaves nothing to go on from.
 			_, listed := errors.AsType[evacuatedError](report)
 			if !listed && !errors.Is(report, model.ErrMembersUnread) {
@@ -112,7 +112,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Wait(first)
 	p.Step(evacuateStep(c, member))
 	// An evacuation can take long enough for another member to go down meanwhile.
-	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnTimeout: wayOut})
+	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
 

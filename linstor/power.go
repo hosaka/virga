@@ -84,7 +84,7 @@ func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 		Name:     syncName,
 		Check:    Synced,
 		Deadline: stoppedDeadline,
-		OnTimeout: func(error) string {
+		OnFailure: func(error) string {
 			return "The apps are stopped. LINSTOR has to be in sync before a member goes off and before an app starts again. See to what the report names and resume the operation"
 		},
 	})
@@ -92,7 +92,7 @@ func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 		Name:     "no replica is in use",
 		Check:    Idle,
 		Deadline: idleDeadline,
-		OnTimeout: func(error) string {
+		OnFailure: func(error) string {
 			return "Stop what still uses them and resume the operation. Once it is abandoned, virga cluster poweron starts the apps again"
 		},
 	})
@@ -104,8 +104,8 @@ func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.Po
 		return
 	}
 
-	p.Wait(plan.Wait{Name: "every member's satellite is online", Check: everySatelliteOnline, Deadline: satellitesDeadline, OnTimeout: startController})
-	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: resyncDeadline, OnTimeout: startController})
+	p.Wait(plan.Wait{Name: "every member's satellite is online", Check: everySatelliteOnline, Deadline: satellitesDeadline, OnFailure: startController})
+	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: resyncDeadline, OnFailure: startController})
 }
 
 // startController is how to go on after a power-on's wait whose last report is that the controller wasn't read. The power-off may have stopped it as an app, and no app starts before the wait holds.

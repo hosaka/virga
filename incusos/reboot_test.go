@@ -599,15 +599,15 @@ func TestTheLastWaitSaysThatTheWorkIsDone(t *testing.T) {
 		"every member runs B. Only this wait is left":                 updatePlan(stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{}, nil),
 	} {
 		w := waitOf(t, p, "every member reaches the others")
-		if w.OnTimeout == nil {
-			t.Errorf("the last wait says nothing when it times out, want %q", want)
+		if w.OnFailure == nil {
+			t.Errorf("the last wait says nothing when it fails, want %q", want)
 
 			continue
 		}
 
-		got := w.OnTimeout(errors.New("node-1 to node-3: no route"))
+		got := w.OnFailure(errors.New("node-1 to node-3: no route"))
 		if got != want {
-			t.Errorf("the last wait says %q when it times out, want %q", got, want)
+			t.Errorf("the last wait says %q when it fails, want %q", got, want)
 		}
 	}
 }
@@ -626,9 +626,9 @@ func TestTheFirstWaitOfAResumedRebootNamesAWayOnByItsReport(t *testing.T) {
 		"node-2 listed Online":    {first.Check(offline()), ""},
 		"no observation in time":  {errors.New("no observation finished within 15m0s"), ""},
 	} {
-		got := first.OnTimeout(tc.report)
+		got := first.OnFailure(tc.report)
 		if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
-			t.Errorf("with %s the wait's timeout says %q, want %q", what, got, tc.want)
+			t.Errorf("with %s the wait's failure says %q, want %q", what, got, tc.want)
 		}
 	}
 }

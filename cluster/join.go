@@ -154,10 +154,10 @@ func leftOut(member string, status model.MemberStatus) string {
 	return fmt.Sprintf("%s is %s, so the join doesn't wait until it and the others reach each other", member, why)
 }
 
-// joinedWait is the wait that ends node's join: every member but those of off reaches the others. Its timeout says how to go on with the join's work done.
+// joinedWait is the wait that ends node's join: every member but those of off reaches the others. Its failure says how to go on with the join's work done.
 func joinedWait(node string, off []string) plan.Wait {
 	w := plan.PeersWait(off...)
-	w.OnTimeout = func(report error) string { return joinedAlready(node, module.Unreached(report)) }
+	w.OnFailure = func(report error) string { return joinedAlready(node, module.Unreached(report)) }
 
 	return w
 }

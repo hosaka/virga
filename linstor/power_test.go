@@ -606,8 +606,8 @@ func TestPowerOnWaitsSayHowToGoOn(t *testing.T) {
 
 		for want, live := range map[string]*model.Cluster{startController: silent, "": memberDown(t)} {
 			report := w.Check(live)
-			if report == nil || w.OnTimeout(report) != want {
-				t.Errorf("after %v the timeout of the wait %s says %q, want %q", report, name, w.OnTimeout(report), want)
+			if report == nil || w.OnFailure(report) != want {
+				t.Errorf("after %v the failure of the wait %s says %q, want %q", report, name, w.OnFailure(report), want)
 			}
 		}
 	}
