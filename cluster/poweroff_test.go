@@ -856,16 +856,20 @@ func TestStopAppAfterACutConnection(t *testing.T) {
 	unread := func() (int, any) { return http.StatusInternalServerError, "boom" }
 	missing := func() (int, any) { return http.StatusNotFound, "Instance not found" }
 
+	const broke = "the connection broke while default/a was stopping, reading on until it is stopped"
+
 	cases := []struct {
-		name  string
-		reads []func() (int, any) // a's GETs in turn, the last one again for every later one
-		puts  []api.InstanceStatePut
-		said  []string
+		name   string
+		reads  []func() (int, any) // a's GETs in turn, the last one again for every later one
+		cancel int                 // the GET that cancels the step's context, none when 0
+		puts   []api.InstanceStatePut
+		said   []string // the beginnings of the lines
 	}{
-		{"stopped two reads later", []func() (int, any){running, running, stopped}, []api.InstanceStatePut{stop}, nil},
-		{"unread for a moment", []func() (int, any){running, unread, stopped}, []api.InstanceStatePut{stop}, nil},
-		{"gone", []func() (int, any){running, running, missing}, []api.InstanceStatePut{stop}, []string{"passed over default/a, Incus no longer has it"}},
-		{"never stops", []func() (int, any){running}, []api.InstanceStatePut{stop, force}, []string{"default/a didn't stop cleanly, stopping it by force"}},
+		{"stopped two reads later", []func() (int, any){running, running, stopped}, 0, []api.InstanceStatePut{stop}, []string{broke}},
+		{"unread for a moment", []func() (int, any){running, unread, stopped}, 0, []api.InstanceStatePut{stop}, []string{broke}},
+		{"gone", []func() (int, any){running, running, missing}, 0, []api.InstanceStatePut{stop}, []string{broke, "passed over default/a, Incus no longer has it"}},
+		{"never stops", []func() (int, any){running}, 0, []api.InstanceStatePut{stop, force}, []string{broke, "default/a didn't stop cleanly, stopping it by force"}},
+		{"cancelled while it reads", []func() (int, any){running}, 3, []api.InstanceStatePut{stop}, []string{broke}},
 	}
 
 	for _, tc := range cases {
@@ -874,11 +878,24 @@ func TestStopAppAfterACutConnection(t *testing.T) {
 			node.Handle("/1.0", server("node-1", true))
 			cutCleanStop(node)
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
 			var gets atomic.Int32
 
 			node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
-				return tc.reads[min(int(gets.Add(1)), len(tc.reads))-1]()
+				n := int(gets.Add(1))
+				if n == tc.cancel {
+					cancel()
+				}
+
+				return tc.reads[min(n, len(tc.reads))-1]()
 			})
+
+			var wantErr error
+			if tc.cancel > 0 {
+				wantErr = context.Canceled
+			}
 
 			a := app("a", "Running", "")
 			a.HostShutdownTimeout = "0"
@@ -887,12 +904,12 @@ func TestStopAppAfterACutConnection(t *testing.T) {
 			act, got := action(envTarget(t, []*fake.Node{node}))
 			began := time.Now()
 
-			err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
-			if err != nil || !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
-				t.Fatalf("Do = %v and the PUTs carry %+v, want nil and %+v", err, stopsOf(t, node), tc.puts)
+			err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(ctx, act)
+			if !errors.Is(err, wantErr) || !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
+				t.Fatalf("Do = %v and the PUTs carry %+v, want %v and %+v", err, stopsOf(t, node), wantErr, tc.puts)
 			}
 
-			if len(got.said) != len(tc.said) || (len(tc.said) > 0 && !strings.HasPrefix(got.said[0], tc.said[0])) {
+			if !slices.EqualFunc(got.said, tc.said, strings.HasPrefix) {
 				t.Fatalf("the step said %q, want lines that begin %q", got.said, tc.said)
 			}
 

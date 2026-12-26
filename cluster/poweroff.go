@@ -544,13 +544,19 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 	}
 
 	// An error that isn't final got no answer, so the clean stop may still be under way.
-	if !plan.IsFinal(err) && stoppedBy(ctx, srv, i.Name, end) {
-		return nil
+	if !plan.IsFinal(err) {
+		if time.Until(end) > 0 {
+			a.Say(fmt.Sprintf("the connection broke while %s was stopping, reading on until it is stopped", i.ref()))
+		}
+
+		if stoppedBy(ctx, srv, i.Name, end) {
+			return nil
+		}
 	}
 
 	// An interrupted read leaves an app that may well be stopping.
 	if ctx.Err() != nil {
-		return err
+		return ctx.Err()
 	}
 
 	if gone(srv, i.Name) {
