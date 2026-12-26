@@ -81,7 +81,7 @@ func devicesToRead(l lists) map[string][]*VolumeDefinition {
 		}
 
 		for _, r := range replicas[v.Resource] {
-			if v.Minor == nil {
+			if v.Minor == 0 {
 				v.setDevice(r.Node, device{unread: noMinor})
 
 				continue
@@ -236,7 +236,7 @@ func (f *instanceFiles) readDevices(ctx context.Context, container cluster.Insta
 
 	for i, v := range volumes {
 		g.Go(func() error {
-			d, err := readDevice(files, *v.Minor)
+			d, err := readDevice(files, v.Minor)
 			devices[i] = d
 
 			return err

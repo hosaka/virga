@@ -134,11 +134,8 @@ func TestObserveSizes(t *testing.T) {
 	requireDevices(t, s, looseResource, nil, nil)
 
 	var minors []int
-
 	for _, v := range s.Volumes {
-		if v.Minor != nil {
-			minors = append(minors, *v.Minor)
-		}
+		minors = append(minors, v.Minor)
 	}
 
 	if !slices.Equal(minors, []int{1001, 1000, 1002}) {
@@ -313,34 +310,34 @@ func TestObserveSizesOfADeviceThatIsNotUp(t *testing.T) {
 	requireError(t, linstor.NoDrift(c), "the device of containers/incus-volume-app is 8 KiB larger than its exact size")
 }
 
+// The device drbd0 is of something else, so it is read for none of them.
 func TestObserveSizesWithoutAMinor(t *testing.T) {
 	const none = "LINSTOR gives no minor of its device"
 
-	answers := recorded(t, "app")
-	definitions := "/v1/resource-definitions?with_volume_definitions=true"
-	answers[definitions] = []byte(`[
-		{"name": "` + appResource + `", "props": {"DrbdOptions/ExactSize": "true"}, "volume_definitions": [{"volume_number": 0, "size_kib": 1024, "layer_data": [{"type": "STORAGE"}]}]},
-		{"name": "` + imageResource + `", "props": {"DrbdOptions/ExactSize": "true"}, "volume_definitions": [{"volume_number": 0, "size_kib": 1024, "layer_data": [{"type": "DRBD", "data": {"minor_number": 0}}]}]}
-	]`)
+	for name, layer := range map[string]string{
+		"without a DRBD layer": `{"type": "STORAGE"}`,
+		"without its data":     `{"type": "DRBD"}`,
+		"without its number":   `{"type": "DRBD", "data": {"volume_number": 0}}`,
+		"at 0":                 `{"type": "DRBD", "data": {"minor_number": 0}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := recorded(t, "app")
+			answers["/v1/resource-definitions?with_volume_definitions=true"] = []byte(`[{"name": "` + appResource + `", "props": {"DrbdOptions/ExactSize": "true"},
+				"volume_definitions": [{"volume_number": 0, "size_kib": 1024, "layer_data": [` + layer + `]}]}]`)
 
-	nodes := threeNodes(t)
-	nodes[0].Files("default", "app-1", map[string]string{"/sys/block/drbd0/size": "2048\n"})
+			nodes := threeNodes(t)
+			nodes[0].Files("default", "app-1", map[string]string{"/sys/block/drbd0/size": "2048\n"})
 
-	c := formed(t, nodes, serveController(t, answers).URL)
-	cluster.From(c).Instances = []cluster.Instance{container("app-1", "node-1")}
+			c := formed(t, nodes, serveController(t, answers).URL)
+			cluster.From(c).Instances = []cluster.Instance{container("app-1", "node-1")}
 
-	s := observe(t, newTarget(t), c)
-	requireDevices(t, s, appResource, nil, map[string]string{"node-1": none, "node-2": none, "node-3": none})
-	requireDevices(t, s, imageResource, map[string]int64{"node-1": 1024}, map[string]string{"node-2": noContainer, "node-3": noContainer})
+			requireDevices(t, observe(t, newTarget(t), c), appResource, nil, map[string]string{"node-1": none, "node-2": none, "node-3": none})
 
-	part, err := linstor.Module{}.DecodePart([]byte(`{"volumes": [{"resource": "app", "number": 0, "size_kib": 1024, "exact": true}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	older, ok := part.(*linstor.State)
-	if !ok || older.Volumes[0].Minor != nil {
-		t.Errorf("an older record decodes to %+v, want its volume without a minor", part)
+			asked := connections(nodes[0])
+			if len(asked) != 0 {
+				t.Errorf("the connections are %v, want none", asked)
+			}
+		})
 	}
 }
 

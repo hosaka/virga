@@ -395,7 +395,7 @@ func volumesOf(d golinstor.ResourceDefinitionWithVolumeDefinition) []VolumeDefin
 		for _, layer := range v.LayerData {
 			drbd, ok := layer.Data.(*golinstor.DrbdVolumeDefinition)
 			if ok {
-				volume.Minor = new(int(drbd.MinorNumber))
+				volume.Minor = int(drbd.MinorNumber)
 			}
 		}
 
