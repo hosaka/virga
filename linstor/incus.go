@@ -9,6 +9,7 @@ import (
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"golang.org/x/sync/errgroup"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
@@ -23,6 +24,9 @@ const (
 	prefixKey     = "linstor.volume.prefix"
 	defaultPrefix = "incus-volume-"
 )
+
+// snapshotReads is how many volumes' snapshots are asked for at once.
+const snapshotReads = 10
 
 // The types Incus gives a volume.
 const (
@@ -76,7 +80,7 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 	return names, ""
 }
 
-// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names.
+// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names. It asks for the snapshots of snapshotReads volumes at once.
 func readVolumes(srv incus.InstanceServer, pool string) ([]string, error) {
 	p, _, err := srv.GetStoragePool(pool)
 	if err != nil {
@@ -88,22 +92,40 @@ func readVolumes(srv incus.InstanceServer, pool string) ([]string, error) {
 		return nil, fmt.Errorf("the volumes: %w", err)
 	}
 
-	var names []string
+	var g errgroup.Group
+	g.SetLimit(snapshotReads)
 
-	for _, v := range volumes {
-		name := linstorName(cmp.Or(p.Config[prefixKey], defaultPrefix), v)
-		names = append(names, name)
+	snapshots := make([][]string, len(volumes)) // by the volume's place in volumes
 
+	for i, v := range volumes {
 		if v.Type == imageVolume {
 			continue
 		}
 
-		snapshots, err := srv.UseProject(v.Project).GetStoragePoolVolumeSnapshotNames(pool, v.Type, v.Name)
-		if err != nil {
-			return nil, fmt.Errorf("the snapshots of %s %s: %w", v.Type, v.Name, err)
-		}
+		g.Go(func() error {
+			var err error
 
-		for _, snapshot := range snapshots {
+			snapshots[i], err = srv.UseProject(v.Project).GetStoragePoolVolumeSnapshotNames(pool, v.Type, v.Name)
+			if err != nil {
+				return fmt.Errorf("the snapshots of %s %s: %w", v.Type, v.Name, err)
+			}
+
+			return nil
+		})
+	}
+
+	err = g.Wait()
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+
+	for i, v := range volumes {
+		name := linstorName(cmp.Or(p.Config[prefixKey], defaultPrefix), v)
+		names = append(names, name)
+
+		for _, snapshot := range snapshots[i] {
 			names = append(names, name+"/"+snapshot)
 		}
 	}

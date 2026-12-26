@@ -660,6 +660,62 @@ func TestObserveNamesIncusVolumesAsLINSTORDoes(t *testing.T) {
 	}
 }
 
+func TestReadVolumesOfALargePool(t *testing.T) {
+	const (
+		volumes = "/1.0/storage-pools/remote/volumes"
+		count   = 200
+	)
+
+	var (
+		listed []api.StorageVolume
+		want   []string
+
+		mu         sync.Mutex
+		busy, most int // the requests for snapshots at once, now and at most
+	)
+
+	nodes := threeNodes(t)
+
+	for i := range count {
+		name := fmt.Sprintf("app-%03d", i)
+		listed = append(listed, api.StorageVolume{Type: "container", Name: name, Project: "default"})
+		want = append(want, "containers/incus-volume-"+name, "containers/incus-volume-"+name+"/s1")
+
+		nodes[0].HandleFunc(volumes+"/container/"+name+"/snapshots", func(r *http.Request) (int, any) {
+			mu.Lock()
+			busy++
+			most = max(most, busy)
+			mu.Unlock()
+
+			time.Sleep(50 * time.Millisecond)
+
+			mu.Lock()
+			busy--
+			mu.Unlock()
+
+			return http.StatusOK, []string{r.URL.Path + "/s1"}
+		})
+	}
+
+	nodes[0].Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor"})
+	nodes[0].Handle(volumes, listed)
+
+	c := formed(t, nodes, "")
+	cluster.From(c).Drivers = map[string]cluster.Driver{"remote": {Name: "linstor"}}
+
+	began := time.Now()
+	s := observe(t, newTarget(t), c)
+	took := time.Since(began)
+
+	if !slices.Equal(s.Incus, want) || s.IncusUnread != "" {
+		t.Errorf("Incus has %d names, unread %q, want the %d of %d volumes and their snapshots", len(s.Incus), s.IncusUnread, len(want), count)
+	}
+
+	if took > 3*time.Second || most > 10 {
+		t.Errorf("the observation took %s with %d requests at once, want 3s and 10 at most", took, most)
+	}
+}
+
 // stderrOf is what run writes to os.Stderr.
 func stderrOf(t *testing.T, run func()) string {
 	t.Helper()
