@@ -568,21 +568,34 @@ A tool that Virga runs on your code has a state of its own, tofu's for one, sect
 
 It is saved gzip then base64, and a layer's manifest copies it as it copies every kept document. Restoring `platform` brings back the state that matches the machines, and restoring `clustered` brings back none. This holds for it:
 
-- **It has an allowance, 64 KiB as stored.** Every command reads the project's config whole, and each layer's manifest holds a copy. An apply whose state is over the allowance fails once tofu has run. The state stays in its file, the document goes on naming that file, as the next point says, and the error names the size, the allowance and the path.
-- **The next apply rests on it, so an apply marks itself before tofu runs.** The document is `{"state": ..., "in_flight": "<the state file tofu is writing>"}` from before tofu starts until its state is kept. It has no `state` when the apply starts from none, or from one over the allowance, which is in the file alone.
+- **It has an allowance, 64 KiB as stored.** Every command reads the project's config whole, and each layer's manifest holds a copy. An apply whose state is over the allowance fails once tofu has run. The state stays in its file, the document is then `{"file": "<that file>"}`, and the error names the size, the allowance and the path. The next apply starts from the file.
+- **The next apply rests on it, so an apply marks itself before tofu runs.** The document is `{"state": ..., "in_flight": "<the state file tofu is writing>"}` from before tofu starts until the state it leaves is kept. It has no `state` when the apply starts from none.
+- **tofu never writes the only copy of the state an apply starts from.** An apply that starts from a state over the allowance first writes it to `terraform.tfstate.started`, beside the file tofu writes, and the document has that path as `file` while tofu runs. So a Virga killed at any moment loses no state there was to start from. The copy is removed once another state is kept. One that can't be removed stays, and the apply doesn't fail for it.
 - **Only a state is kept,** and a file is one when it holds a JSON object, so one that was cut off isn't. When tofu leaves other content, it is moved to `terraform.tfstate.broken` beside the file and the step fails. When tofu leaves the file empty or gone, the step fails if the apply started from a state. In both cases the state the apply started from is put back into the file and the document stays as marked, and an apply that started from none keeps nothing. A move or a put-back that fails leaves the document as marked too, and the error says so.
 - **With no document at all an apply plans from no state,** which is right on a cluster nothing was applied to. Virga doesn't look whether the root's resources exist all the same. Where they do, tofu can only create, and Incus refuses the first one that exists. So the error of every apply that fails after it started from no state ends with one line more: `the apply started from no state. If this cluster holds the root's resources already, their state is lost, and restoring a layer brings back a cluster and a state that match`. Nothing that exists is changed or destroyed on the way.
 - **It may hold secrets, an environment's alone,** which the adapter made up for the test. The module's part of the model is empty, so the state reaches no model, record or status, and no gate rests on it.
 
-An apply that finds `in_flight` set was preceded by one that never kept its state. What it does depends on the file that is named:
+A document with `in_flight` set was left by an apply that never kept its state. The next one then says which state it starts from. When it fails, its error ends with one line more wherever that state may lack what the cluster holds:
 
-| The file | The apply |
+| The document | The apply starts from | It says | The last line of its error |
+|---|---|---|---|
+| there is none | no state | nothing | the one above, `the apply started from no state` and so on |
+| has a `state` or a `file`, and no `in_flight` | that one | nothing | none |
+| `in_flight` holds a state | that one, as tofu left it | `an apply never kept its state, so this one starts from what it left in <path>` | `the apply started from what one that was cut short left, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore` |
+| `in_flight` is empty or gone, its directory is there, and there is a `state` or a `file` | the `state` or the `file` | `an apply never kept its state and left none in <path>, so this one starts from the state kept before it` | `the apply started from the state kept before one that was cut short, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore` |
+| `in_flight` holds anything else, and there is a `state` or a `file` | the `state` or the `file` | `an apply never kept its state and what <path> holds isn't a state, so this one starts from the state kept before it` | the same as in the row above |
+| `in_flight` is empty or gone, its directory is there, and there is neither | no state | nothing | the one above, `the apply started from no state` and so on |
+
+What tofu left in `in_flight` lacks what it created after its last write when tofu was killed, or when its output's reader went away, as with a killed Virga. The apply can then fail on Incus's `already exists`, and the way out is to restore a layer.
+
+An apply that can't read the state there was fails before tofu runs, and the document stays as it is. Each of these errors ends with `so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore`:
+
+| The document | The error begins with |
 |---|---|
-| holds a state | starts from it as tofu left it. It lacks what tofu created after its last write when tofu was killed, or when its output's reader went away, as with a killed Virga. The apply can then fail on Incus's `already exists`, and the way out is to restore a layer. |
-| is empty or gone, and its directory is there | starts from the kept `state`, or from none where the document has none |
-| holds anything else, and the document has a `state` | starts from the kept one and says so: `an apply never kept its state and what <path> holds isn't a state, so this one starts from the state kept before it`. When it then fails, its error ends with one line more: `the apply started from the state kept before one that was cut short, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore` |
-| holds anything else, and the document has no `state` | fails before tofu runs: `an apply never kept its state and what <path> holds isn't a state, so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore` |
-| is gone with its directory | fails before tofu runs: `an apply never kept its state and <path> is gone, so`, and the same end |
+| `in_flight` holds anything else, and there is no `state` and no `file` | `an apply never kept its state and what <path> holds isn't a state` |
+| `in_flight` is gone with its directory, whatever else there is | `an apply never kept its state and <path> is gone` |
+| the `file` the apply would start from is gone | `tofu's state is over the allowance and <path>, which held it, is gone` |
+| the `file` the apply would start from holds anything else | `tofu's state is over the allowance and <path>, which held it, holds none` |
 
 #### Recorded models
 
@@ -1917,20 +1930,20 @@ Applies the root of your repository. `--target <resource>`, given once for each,
 
 Once both hold, the repository is checked, section 7.3.
 
-Its one step is `tofu apply`, or with targets `tofu apply -target=<a> -target=<b>`. It has no `Done`, so the operation's record decides whether it ran, section 5.6, and a resume runs again one that didn't finish. In it Virga:
+Its one step is `tofu apply`, or with targets `tofu apply -target=<a> -target=<b>`. A second apply of the same targets in one plan has a number in its name, `tofu apply -target=<a> (2)`, and so has each after it. It has no `Done`, so the operation's record decides whether it ran, section 5.6, and a resume runs again one that didn't finish. In it Virga:
 
 1. Stages the repository anew, section 7.3. The step fails on one that no longer passes the check, on an override file that would take the backend, below, and in a layer's build on files that aren't the ones in the layer's key, section 5.7.
 2. Removes what your repository holds of its own state from the copy's root: `terraform.tfstate`, `terraform.tfstate.backup`, `terraform.tfstate.d` and `errored.tfstate`. `tofu init` would ask to migrate a state it finds there. The run's log names what was removed.
-3. Takes the state to start from, section 5.5.
+3. Takes the state to start from, and says which it is when an earlier apply never kept its own, section 5.5.
 4. Asks tofu which providers the root needs, and fails on one the seam manifest doesn't name, below.
-5. Writes the state to `scratch/terraform.tfstate` in the workspace and marks the apply as in flight, section 5.5.
+5. Writes the state to `scratch/terraform.tfstate` in the workspace, one over the allowance to `scratch/terraform.tfstate.started` before that, and marks the apply as in flight, section 5.5.
 6. Writes `virga_override.tf` into the copy's root, with a `backend "local"` at that state file.
 7. Runs `tofu init`, checks the backend tofu chose, below, and runs `tofu apply` with the targets, both in the copy's root and neither with a question.
-8. Keeps the state tofu left, whether the apply failed or not, unless it is over the allowance or no state, section 5.5. The next apply then knows what this one created. An `errored.tfstate`, where tofu puts a state it couldn't save, is moved to `scratch/` under the first free name, `errored.tfstate.1` after `errored.tfstate`. The step's error says where it is and to restore a layer, and no later apply reads it.
+8. Keeps the state tofu left, whether the apply failed or not, unless it is no state, section 5.5. One over the allowance stays in its file, and the file's path is what is kept. The next apply then knows what this one created. An `errored.tfstate`, where tofu puts a state it couldn't save, is moved to `scratch/` under the first free name, `errored.tfstate.1` after `errored.tfstate`. The step's error says where it is and to restore a layer, and no later apply reads it.
 
 Every line tofu prints goes to the run's log, and a failure carries the last 20 lines of its stderr. An interrupt of a `virga` command or of a scenario, section 9, sends tofu one SIGINT and gives it 30 seconds to end, and the state it wrote by then is kept.
 
-- **The state is the module's kept document,** `user.virga.kept.tofu` on the project. Section 5.5 has its allowance, what follows an apply that was cut short, and what an apply does when there is none.
+- **The state is the module's kept document,** `user.virga.kept.tofu` on the project. Section 5.5 has its allowance, where a state over it is, and which state an apply starts from, after one that was cut short and when there is none.
 - **The state's backend is Virga's.** The override file takes the place of a remote backend that your root names before tofu asks it for anything, so an apply never uses the backend that your own applies use. `TestTheOverrideReplacesARemoteBackend` in `tofu` shows it with the real tofu, on a root whose backend can't be reached. A `terraform_remote_state` that names that backend still reads the state there, below. The file is written for a root with no backend block too, and the run of `examples/cluster-basic`, which has none, shows that.
 - **No override file of yours takes the backend back.** tofu merges a root's override files in the order of their names, and one that sorts after Virga's would win. So the step fails, before tofu runs, on a file of the root named `virga_override` with any extension tofu loads, and on any other override file that sets a `backend` or a `cloud` block or can't be read. One that sets neither is merged as ever. After `tofu init` the step reads the backend tofu recorded and applies nothing unless that is `local` at Virga's state file. The error gives the backend's type alone, since its configuration may hold a password.
 - **tofu's own files stay outside the copy.** `TF_DATA_DIR` is `scratch/data`, and the state is in `scratch/` too. A `.terraform/` that your repository fails to ignore is then copied and never read.
@@ -2319,7 +2332,7 @@ On the machine that runs Virga:
 | the provider plugins tofu fetched, section 6.6 | `<cache>/virga/tofu/plugins` | until removed. Deleting it costs a download of 10 MB. |
 | operation records | `<state>/virga/operations/<id>/` | until `virga operation delete` |
 | run logs | `<state>/virga/runs/<id>/` | until removed |
-| a run's workspace | `<state>/virga/runs/<id>/workspace/`, the staged copy in `copy/` and the tool's own files in `scratch/`, section 7.3 | with the run's log. After an apply that was cut short or whose state is over the allowance, `scratch/` holds the only copy of that state, section 5.5. Deleting it then costs the state, and the next apply fails until a layer is restored. An `errored.tfstate` there, section 6.6, is the only copy of what tofu couldn't save. Deleting it costs that state, and the next apply needn't fail. |
+| a run's workspace | `<state>/virga/runs/<id>/workspace/`, the staged copy in `copy/` and the tool's own files in `scratch/`, section 7.3 | with the run's log. After an apply that was cut short or whose state is over the allowance, `scratch/` holds the only copy of that state in `terraform.tfstate`, section 5.5. When one that was cut short had started from a state over the allowance, `terraform.tfstate.started` holds that one, and the document names it. Deleting them then costs the state, and the next apply fails until a layer is restored. An `errored.tfstate` there, section 6.6, is the only copy of what tofu couldn't save. Deleting it costs that state, and the next apply needn't fail. |
 | what modules keep about a real cluster | `<state>/virga/clusters/<fingerprint>/`, and `clusters/remote:<name>/` until bootstrap has formed it, section 5.6 | until removed. Section 5.5 says what is lost with it. |
 | the client configuration an external command, `virga env shell` or tofu gets | `$TMPDIR/virga-incus-*/`, mode 0700, section 7.1 | removed when the command, the shell or tofu's step ends. A Virga that is killed leaves it behind, with the decrypted key when the client's key has a password. |
 | an install image | what `virga incusos media` was given as `--output`, mode 0600, section 6.2 | yours |
