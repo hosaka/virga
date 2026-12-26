@@ -159,6 +159,10 @@ func (b *bench) keep(owner string, doc any) error {
 		return fmt.Errorf("%s kept a %T", owner, doc)
 	}
 
+	before, _ := b.keptNow()
+	b.requireWhole(before.File)
+	b.requireWhole(kept.File)
+
 	b.kept = append(b.kept, keeping{doc: kept, calls: len(b.calls())})
 	b.doc = nil
 
@@ -171,6 +175,20 @@ func (b *bench) keep(owner string, doc any) error {
 	b.doc, err = json.Marshal(doc)
 
 	return err
+}
+
+// requireWhole fails the test unless file, one the document names while a kill may come, holds a state. It passes for "".
+func (b *bench) requireWhole(file string) {
+	b.t.Helper()
+
+	if file == "" {
+		return
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil || !json.Valid(data) {
+		b.t.Errorf("the document names %s, which has %d bytes that are no state, %v", file, len(data), err)
+	}
 }
 
 func (b *bench) keeps(_ context.Context, owner string) (json.RawMessage, error) {
@@ -240,6 +258,29 @@ func (b *bench) requireApplied(targets ...string) {
 	}
 }
 
+// kill has an apply killed once tofu has written its state, so the document and the scratch directory stay as they were then.
+func (b *bench) kill() {
+	b.t.Helper()
+
+	var doc json.RawMessage
+
+	then, copied := filepath.Join(b.t.TempDir(), "scratch"), errors.New("tofu never ended its apply")
+
+	b.onLog = func(line string) {
+		if strings.HasSuffix(line, "tofu ends its apply") {
+			doc, copied = b.doc, os.CopyFS(then, os.DirFS(b.scratch))
+		}
+	}
+
+	_ = b.apply(b.t.Context())
+	b.onLog, b.doc = nil, doc
+
+	err := errors.Join(copied, os.RemoveAll(b.scratch), os.Rename(then, b.scratch))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+}
+
 // writes has the fake write state from now on.
 func (b *bench) writes(state string) {
 	b.t.Helper()
@@ -280,8 +321,8 @@ func (b *bench) requireKept(state string) {
 	b.t.Helper()
 
 	kept, got := b.keptNow()
-	if got != state || kept.InFlight != "" {
-		b.t.Fatalf("the module keeps the state %q with %q in flight, want %q and none", got, kept.InFlight, state)
+	if got != state || kept.File != "" || kept.InFlight != "" {
+		b.t.Fatalf("the module keeps the state %q, the file %q and %q in flight, want %q alone", got, kept.File, kept.InFlight, state)
 	}
 }
 
@@ -589,24 +630,164 @@ func TestApplyOverTheAllowance(t *testing.T) {
 		t.Fatalf("the state file holds %d bytes, %v, want the state", len(left), err)
 	}
 
-	kept, state := b.keptNow()
-	if kept.InFlight != b.path() || state != "" {
-		t.Fatalf("the module keeps a state of %d bytes with %q in flight, want what it kept before tofu ran", len(state), kept.InFlight)
+	first := tofu.Kept{File: b.path()}
+
+	kept, _ := b.keptNow()
+	if kept != first {
+		t.Fatalf("the module keeps %+v, want %+v", kept, first)
 	}
 
 	b.writes(repeated)
-	b.scratch = t.TempDir()
+	b.scratch, b.said = t.TempDir(), nil
 	b.requireApplied()
 
 	if b.calls()[2].state != large {
 		t.Fatal("the next apply didn't start from the state in the file")
 	}
 
-	if b.kept[1].doc != (tofu.Kept{InFlight: b.path()}) {
-		t.Fatal("the next apply kept a state over the allowance")
+	if !slices.Equal(b.said, []string{"tofu ends its apply"}) {
+		t.Fatalf("the next apply said %q, want nothing of one that was cut short", b.said)
+	}
+
+	started := b.path() + ".started"
+
+	marked := tofu.Kept{File: started, InFlight: b.path()}
+	if b.kept[2].doc != marked {
+		t.Fatalf("the next apply was marked with %+v, want %+v", b.kept[2].doc, marked)
 	}
 
 	b.requireKept(repeated)
+
+	_, err = os.Stat(started)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s: %v, want it gone once another state is kept", started, err)
+	}
+}
+
+func TestApplyLosesNoStateOverTheAllowance(t *testing.T) {
+	large := overAllowance()
+
+	for name, next := range map[string]func(b *bench){
+		"killed once tofu emptied the file": (*bench).kill,
+		"the state can't be put back": func(b *bench) {
+			away := filepath.Join(b.t.TempDir(), "scratch")
+			moved := errors.New("tofu never ended its apply")
+
+			b.onLog = func(line string) {
+				if strings.HasSuffix(line, "tofu ends its apply") {
+					moved = os.Rename(b.scratch, away)
+				}
+			}
+
+			requireParts(b.t, b.apply(b.t.Context()), "tofu left the state file empty", "can't be put back in "+b.path()+": ")
+
+			b.onLog = nil
+
+			err := errors.Join(moved, os.Rename(away, b.scratch))
+			if err != nil {
+				b.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.writes(large)
+			requireParts(t, b.apply(t.Context()), "over the allowance")
+
+			b.writes("")
+			next(b)
+
+			left, err := os.ReadFile(b.path())
+			if err != nil || len(left) != 0 {
+				t.Fatalf("the state file has %d bytes, %v, want it as tofu emptied it", len(left), err)
+			}
+
+			b.writes(later)
+			b.requireApplied()
+
+			calls := b.calls()
+			if calls[len(calls)-1].state != large {
+				t.Fatalf("the apply after it started from a state of %d bytes, want the %d kept before", len(calls[len(calls)-1].state), len(large))
+			}
+
+			b.requireKept(later)
+		})
+	}
+}
+
+func TestApplyWhoseStateFileIsGone(t *testing.T) {
+	dir := t.TempDir()
+	gone, broken := filepath.Join(dir, "gone"), filepath.Join(dir, "broken")
+
+	err := os.WriteFile(broken, []byte(cut), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		kept tofu.Kept
+		is   string
+	}{
+		"gone":                     {tofu.Kept{File: gone}, gone + ", which held it, is gone"},
+		"gone after one cut short": {tofu.Kept{File: gone, InFlight: filepath.Join(dir, "absent")}, gone + ", which held it, is gone"},
+		"cut off":                  {tofu.Kept{File: broken}, broken + ", which held it, holds none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+
+			doc, err := json.Marshal(tc.kept)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b.doc = doc
+
+			want := "tofu's state is over the allowance and " + tc.is + ", so the cluster may hold resources that no state names. Restore a layer with virga env snapshot restore"
+
+			err = b.apply(t.Context())
+			if err == nil || err.Error() != want {
+				t.Fatalf("the apply = %v, want %q", err, want)
+			}
+
+			b.requireNothingRan()
+
+			if len(b.said) != 0 {
+				t.Fatalf("the step said %q, want nothing", b.said)
+			}
+		})
+	}
+}
+
+func TestApplyReadsAnOlderDocument(t *testing.T) {
+	large, file := overAllowance(), filepath.Join(t.TempDir(), "terraform.tfstate")
+
+	err := os.WriteFile(file, []byte(large), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := newBench(t)
+	b.doc = json.RawMessage(`{"in_flight": "` + file + `"}`)
+	b.requireApplied()
+
+	if b.calls()[0].state != large {
+		t.Fatalf("tofu started from a state of %d bytes, want the %d in the file", len(b.calls()[0].state), len(large))
+	}
+
+	b.requireKept(written)
+}
+
+func TestApplyPassesWithAStartedFileItCannotRemove(t *testing.T) {
+	b := newBench(t)
+
+	// A directory with something in it can't be removed as a file is.
+	err := os.MkdirAll(filepath.Join(b.path()+".started", "in"), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.requireApplied()
+	b.requireKept(written)
 }
 
 func TestApplyKeepsAStateThatTofuEmptied(t *testing.T) {

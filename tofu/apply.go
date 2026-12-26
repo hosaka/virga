@@ -68,9 +68,10 @@ type ApplyArgs struct {
 	Targets []string `flag:"target" help:"Apply this resource and what it depends on alone, as tofu's -target"`
 }
 
-// Kept is what the module keeps: tofu's state, and the file it is in while an apply runs.
+// Kept is what the module keeps: tofu's state, in itself or in a file, and the file tofu is writing while an apply runs.
 type Kept struct {
 	State    string `json:"state,omitempty"`     // the state file's content, gzip then base64
+	File     string `json:"file,omitempty"`      // the file that holds the state when it is over the allowance
 	InFlight string `json:"in_flight,omitempty"` // the state file tofu is writing, set until the state it left is kept
 }
 
@@ -207,31 +208,56 @@ func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat st
 		}
 	}
 
-	if kept.State == "" {
-		caveat = fromNoState
-	}
+	var left []byte
 
 	if kept.InFlight != "" {
-		left, err := leftState(kept.InFlight)
-
-		switch {
-		case err != nil || isState(left):
+		left, err = leftState(kept.InFlight)
+		if err != nil || isState(left) {
 			return left, "", err
-		case len(left) > 0 && kept.State == "":
-			return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
-		case len(left) > 0:
-			a.Say(fmt.Sprintf("an apply never kept its state and what %s holds isn't a state, so this one starts from the state kept before it", kept.InFlight))
-
-			caveat = fromOlderState
 		}
 	}
 
-	state, err = unpack(kept.State)
-	if err != nil {
-		return nil, "", fmt.Errorf("the state tofu kept: %w", err)
+	state, err = keptState(kept)
+
+	switch {
+	case err != nil:
+		return nil, "", err
+	case len(state) == 0 && len(left) > 0:
+		return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
+	case len(state) == 0:
+		return nil, fromNoState, nil
+	case len(left) > 0:
+		a.Say(fmt.Sprintf("an apply never kept its state and what %s holds isn't a state, so this one starts from the state kept before it", kept.InFlight))
+
+		return state, fromOlderState, nil
+	default:
+		return state, "", nil
+	}
+}
+
+// keptState is the state that kept has, in itself or in its file, empty for none. It fails when the file doesn't hold it any more.
+func keptState(kept Kept) ([]byte, error) {
+	if kept.File == "" {
+		state, err := unpack(kept.State)
+		if err != nil {
+			return nil, fmt.Errorf("the state tofu kept: %w", err)
+		}
+
+		return state, nil
 	}
 
-	return state, caveat, nil
+	state, err := os.ReadFile(kept.File)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("tofu's state is over the allowance and %s, which held it, is gone, so %s", kept.File, unnamed)
+	case err != nil:
+		return nil, err
+	case !isState(state):
+		return nil, fmt.Errorf("tofu's state is over the allowance and %s, which held it, holds none, so %s", kept.File, unnamed)
+	default:
+		return state, nil
+	}
 }
 
 // leftState is the content of the state file of an apply that never kept its state, empty when tofu wrote none. It fails when the file's directory is gone.
@@ -249,20 +275,17 @@ func leftState(file string) ([]byte, error) {
 	return nil, err
 }
 
-// markInFlight makes state the content of file, which is removed for none, and keeps that tofu is writing it. A state over the allowance is in the file alone.
+// markInFlight makes state the content of file, which is removed for none, and keeps that tofu is writing it. A state over the allowance is also written to a second file, which the document names, so tofu never writes the only copy.
 func markInFlight(a *plan.Action, file string, state []byte) error {
+	mark := Kept{InFlight: file}
+
 	if len(state) == 0 {
 		err := os.Remove(file)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 
-		return a.Keep(moduleName, Kept{InFlight: file})
-	}
-
-	err := writeState(file, state)
-	if err != nil {
-		return err
+		return a.Keep(moduleName, mark)
 	}
 
 	stored, err := pack(state)
@@ -271,10 +294,27 @@ func markInFlight(a *plan.Action, file string, state []byte) error {
 	}
 
 	if len(stored) > allowance {
-		stored = ""
+		mark.File = startedFile(file)
+
+		err = writeState(mark.File, state)
+		if err != nil {
+			return err
+		}
+	} else {
+		mark.State = stored
 	}
 
-	return a.Keep(moduleName, Kept{State: stored, InFlight: file})
+	err = writeState(file, state)
+	if err != nil {
+		return err
+	}
+
+	return a.Keep(moduleName, mark)
+}
+
+// startedFile is where a state over the allowance is while an apply that started from it has tofu write file.
+func startedFile(file string) string {
+	return file + ".started"
 }
 
 // writeState makes state the content of file, whole or not at all, through a temporary file of mode 0600 renamed over it.
@@ -301,7 +341,7 @@ func isState(content []byte) bool {
 	return json.Valid(content) && bytes.HasPrefix(bytes.TrimSpace(content), []byte("{"))
 }
 
-// keepState keeps the state tofu left in file. A state over the allowance fails and leaves what is kept, which names the file.
+// keepState keeps the state tofu left in file. One over the allowance stays there, which is what is kept of it, and fails the apply.
 func keepState(a *plan.Action, file string, started []byte) error {
 	state, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -317,11 +357,31 @@ func keepState(a *plan.Action, file string, started []byte) error {
 		return err
 	}
 
+	kept := Kept{State: stored}
+
+	var over error
+
 	if len(stored) > allowance {
-		return fmt.Errorf("tofu's state takes %d bytes as stored, over the allowance of %d KiB. The state stays in %s", len(stored), allowance/1024, file)
+		kept = Kept{File: file}
+		over = fmt.Errorf("tofu's state takes %d bytes as stored, over the allowance of %d KiB. The state stays in %s", len(stored), allowance/1024, file)
 	}
 
-	return a.Keep(moduleName, Kept{State: stored})
+	err = a.Keep(moduleName, kept)
+	if err != nil {
+		return errors.Join(over, err)
+	}
+
+	removeStarted(a, startedFile(file))
+
+	return over
+}
+
+// removeStarted removes file, the state an apply started from, once the document names another. One that stays does no harm, so it is only logged.
+func removeStarted(a *plan.Action, file string) {
+	err := os.Remove(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.Log(fmt.Sprintf("tofu apply: the state the apply started from stays: %v", err))
+	}
 }
 
 // keepWithoutState ends an apply whose tofu left no state in file: content that isn't one, or none when file is empty or gone.
