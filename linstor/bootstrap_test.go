@@ -377,7 +377,7 @@ func TestControllerAtAnotherVersionFailsAtOnce(t *testing.T) {
 	check := entryOf(t, p, "the controller answers").Wait.Check
 
 	err := check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.36.0"}))
-	requireError(t, err, "node-1 has satellite 1.35.3 staged, the controller is 1.36.0")
+	requireError(t, err, "node-1 has satellite 1.35.3 staged while the controller is 1.36.0")
 	requireWontRecover(t, err, true)
 
 	err = check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.35.3"}))

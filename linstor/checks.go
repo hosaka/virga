@@ -35,6 +35,8 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 
 	var errs []error
 
+	down := map[string]int{} // by node, the links to it that its satellite's status explains
+
 	for _, node := range slices.Sorted(maps.Keys(s.Satellites)) {
 		if s.Satellites[node].Connection != versionMismatch {
 			errs = append(errs, satelliteOnline(s, node))
@@ -48,10 +50,23 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 			}
 
 			satellite, listed := s.Satellites[replica.Node]
-			if !listed || satellite.Connection == online {
-				errs = append(errs, inSync(r.Name, replica)...)
+			if listed && satellite.Connection != online {
+				continue
+			}
+
+			errs = append(errs, inSync(s, r.Name, replica)...)
+
+			for peer := range replica.Connections {
+				if downWithPeer(s, replica, peer) {
+					down[peer]++
+				}
 			}
 		}
+	}
+
+	for _, node := range slices.Sorted(maps.Keys(down)) {
+		links, verb := count(down[node], "connection")
+		errs = append(errs, fmt.Errorf("%s to %s %s down", links, node, verb))
 	}
 
 	return report(errs)
@@ -79,14 +94,40 @@ var Idle = onCluster(func(c *model.Cluster, s *State) error {
 
 	for _, r := range s.Resources {
 		for _, replica := range r.Replicas {
-			switch {
-			case replica.InUse == nil:
-				status := cmp.Or(s.Satellites[replica.Node].Connection, "not listed")
-				errs = append(errs, fmt.Errorf("whether %s is in use on %s is unknown, its satellite is %s", r.Name, replica.Node, status))
-			case *replica.InUse:
+			if replica.InUse != nil && *replica.InUse {
 				errs = append(errs, fmt.Errorf("%s is in use on %s", r.Name, replica.Node))
 			}
 		}
+	}
+
+	unknown := unknownUse(s)
+	for _, node := range slices.Sorted(maps.Keys(unknown)) {
+		errs = append(errs, useUnknown(s, node, unknown[node]))
+	}
+
+	return report(errs)
+})
+
+// UseKnown holds when it is known of every replica whether it is in use.
+var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	unknown := unknownUse(s)
+	for _, node := range slices.Sorted(maps.Keys(unknown)) {
+		if s.Satellites[node].Connection != versionMismatch {
+			errs = append(errs, useUnknown(s, node, unknown[node]))
+
+			continue
+		}
+
+		replicas, _ := count(unknown[node], "replica")
+		errs = append(errs, model.WontRecover(fmt.Errorf("%s's satellite is %s and gives no state of its %s. Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version",
+			node, versionMismatch, replicas, node)))
 	}
 
 	return report(errs)
@@ -228,14 +269,23 @@ func satelliteOnline(s *State, node string) error {
 	case satellite.Connection == versionMismatch:
 		return fmt.Errorf("%s runs another satellite than the controller until it reboots", node)
 	case satellite.Connection == offline:
-		return fmt.Errorf("%s is OFFLINE, which a satellite of another version than the controller's reads for a moment too", node)
+		return fmt.Errorf("%s is OFFLINE (one of another version than the controller's reads so for up to 10 seconds at a time)", node)
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
 }
 
-// inSync are what keeps replica of resource's disks and links from being in sync.
-func inSync(resource string, replica Replica) []error {
+// downWithPeer holds for a link that is down as LINSTOR says of the peer's satellite, which one DRBD gave up isn't.
+func downWithPeer(s *State, replica Replica, peer string) bool {
+	satellite, listed := s.Satellites[peer]
+	state, linked := replica.Connections[peer]
+
+	return listed && satellite.Connection != online && satellite.Connection != versionMismatch &&
+		linked && state != connected && state != standAlone
+}
+
+// inSync are what keeps replica of resource's disks and links from being in sync, but the links that are down with their peer.
+func inSync(s *State, resource string, replica Replica) []error {
 	var errs []error
 
 	for _, disk := range replica.Disks {
@@ -256,7 +306,7 @@ func inSync(resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Connections)) {
 		state := replica.Connections[peer]
-		if state == connected {
+		if state == connected || downWithPeer(s, replica, peer) {
 			continue
 		}
 
@@ -270,12 +320,44 @@ func inSync(resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Replication)) {
 		state := replica.Replication[peer]
-		if state != established {
+		if state != established && !downWithPeer(s, replica, peer) {
 			errs = append(errs, fmt.Errorf("%s's replication from %s to %s is %s", resource, replica.Node, peer, cmp.Or(state, "unknown")))
 		}
 	}
 
 	return errs
+}
+
+// unknownUse counts by node the replicas of which it isn't known whether they are in use.
+func unknownUse(s *State) map[string]int {
+	unknown := map[string]int{}
+
+	for _, r := range s.Resources {
+		for _, replica := range r.Replicas {
+			if replica.InUse == nil {
+				unknown[replica.Node]++
+			}
+		}
+	}
+
+	return unknown
+}
+
+// useUnknown is the failure of a check on n replicas on node of unknown use.
+func useUnknown(s *State, node string, n int) error {
+	replicas, verb := count(n, "replica")
+	status := cmp.Or(s.Satellites[node].Connection, "not listed")
+
+	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
+}
+
+// count is n of noun, and the verb that goes with them.
+func count(n int, noun string) (counted, verb string) {
+	if n == 1 {
+		return "1 " + noun, "is"
+	}
+
+	return fmt.Sprintf("%d %ss", n, noun), "are"
 }
 
 // incusNames are the volumes and snapshots of resources that Incus made, by the names State.Incus has.
@@ -334,7 +416,7 @@ func stagedMatches(s *State, member string) error {
 	}
 
 	if version != s.Controller.Version {
-		return fmt.Errorf("%s has satellite %s staged, the controller is %s", member, version, s.Controller.Version)
+		return fmt.Errorf("%s has satellite %s staged while the controller is %s", member, version, s.Controller.Version)
 	}
 
 	return nil
