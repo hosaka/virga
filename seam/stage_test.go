@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -69,16 +70,20 @@ func stage(t *testing.T, m seam.Manifest, repo, dir string, staged []seam.Entry,
 	}
 }
 
-func TestStage(t *testing.T) {
+func TestStage(t *testing.T) { stageCopies(t, unreadable) }
+
+func stageCopies(t *testing.T, forbid forbidding) {
+	t.Helper()
+
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "secret\n")
 	write(t, repo, "main.tf", "structure")
 	write(t, repo, "sub/run.sh", "script")
 	must(t, os.Chmod(filepath.Join(repo, "sub/run.sh"), 0o700)) //nolint:gosec // the test's point is its exec bit
 	write(t, repo, "environment.auto.tfvars", "production")
-	must(t, os.Chmod(filepath.Join(repo, "environment.auto.tfvars"), 0))
+	forbid(t, filepath.Join(repo, "environment.auto.tfvars"))
 	write(t, repo, "secret", "production")
-	must(t, os.Chmod(filepath.Join(repo, "secret"), 0))
+	forbid(t, filepath.Join(repo, "secret"))
 	must(t, os.Symlink("secret", filepath.Join(repo, "link")))
 
 	dir := filepath.Join(t.TempDir(), "copy")
@@ -106,11 +111,17 @@ func TestStage(t *testing.T) {
 
 // TestStageWritesASecretsFileGitIgnores has a real secrets file that no one can open and its listed example, which is a file like any other.
 func TestStageWritesASecretsFileGitIgnores(t *testing.T) {
+	stageWritesASecretsFile(t, unreadable)
+}
+
+func stageWritesASecretsFile(t *testing.T, forbid forbidding) {
+	t.Helper()
+
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "secrets.auto.tfvars\n")
 	write(t, repo, "secrets.auto.tfvars.example", "example")
 	write(t, repo, "secrets.auto.tfvars", "production")
-	must(t, os.Chmod(filepath.Join(repo, "secrets.auto.tfvars"), 0))
+	forbid(t, filepath.Join(repo, "secrets.auto.tfvars"))
 
 	manifest := seam.Manifest{Environment: environment("secrets.auto.tfvars")}
 	entries := list(t, repo)
@@ -236,6 +247,77 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 			_, err = seam.Sum(repo, changed)
 			wantError(t, err, want)
 		})
+	}
+}
+
+func TestStageUnderASwap(t *testing.T) {
+	repo := newCheckout(t)
+	write(t, repo, "infra/a.tf", "mine")
+
+	entries := list(t, repo)
+	outside, spare := t.TempDir(), t.TempDir()
+	write(t, outside, "secret", "secret")
+
+	file, next := filepath.Join(repo, "infra/a.tf"), filepath.Join(spare, "next")
+	swaps := []func() error{
+		func() error { return os.Symlink(filepath.Join(outside, "secret"), next) },
+		func() error { return os.WriteFile(next, []byte("mine"), 0o600) },
+	}
+
+	var swapping sync.WaitGroup
+
+	stop := make(chan struct{})
+	swapping.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+
+			err := swaps[i%len(swaps)]()
+			if err == nil {
+				err = os.Rename(next, file)
+			}
+
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+		}
+	})
+
+	defer swapping.Wait()
+	defer close(stop)
+
+	manifest := seam.Manifest{Root: "infra"}
+	dir := t.TempDir()
+	copies := 0
+
+	for range 200 {
+		_, stageErr := manifest.Stage(repo, dir, entries, seam.Facts{}, nil)
+
+		content, err := os.ReadFile(filepath.Join(dir, "infra/a.tf")) //nolint:gosec // a file of this test's own directory
+		if string(content) == "secret" {
+			t.Fatalf("the copy holds the file outside the repository, Stage = %v", stageErr)
+		}
+
+		if stageErr != nil {
+			wantError(t, stageErr, "infra/a.tf changed while it was staged")
+
+			continue
+		}
+
+		if err != nil || string(content) != "mine" {
+			t.Fatalf("the copy = %q, %v, want mine", content, err)
+		}
+
+		copies++
+	}
+
+	if copies == 0 {
+		t.Error("no staging left a copy")
 	}
 }
 

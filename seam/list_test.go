@@ -135,7 +135,21 @@ func TestListTakesAFileThatReplacedADirectory(t *testing.T) {
 	wantPaths(t, list(t, repo), "dir")
 }
 
-func TestListSkipsFilesBehindALink(t *testing.T) {
+// forbidding fails the test that goes on to open path or, for a directory, anything in it.
+type forbidding func(t *testing.T, path string)
+
+// unreadable forbids by mode, which doesn't hold as root.
+func unreadable(t *testing.T, path string) {
+	t.Helper()
+	must(t, os.Chmod(path, 0))
+	t.Cleanup(func() { must(t, os.Chmod(path, 0o700)) }) //nolint:gosec // the owner needs a directory back to remove it
+}
+
+func TestListSkipsFilesBehindALink(t *testing.T) { listSkipsFilesBehindALink(t, unreadable) }
+
+func listSkipsFilesBehindALink(t *testing.T, forbid forbidding) {
+	t.Helper()
+
 	repo := newCheckout(t)
 	write(t, repo, "a/b/c.tf", "a")
 	commit(t, repo)
@@ -145,9 +159,7 @@ func TestListSkipsFilesBehindALink(t *testing.T) {
 	must(t, os.Symlink("ignored", filepath.Join(repo, "a")))
 
 	// A stat through the link would fail on a directory nothing may search.
-	ignored := filepath.Join(repo, "ignored")
-	must(t, os.Chmod(ignored, 0))
-	t.Cleanup(func() { must(t, os.Chmod(ignored, 0o700)) }) //nolint:gosec // the owner needs it back to remove it
+	forbid(t, filepath.Join(repo, "ignored"))
 
 	wantPaths(t, list(t, repo), ".gitignore", "a")
 }
@@ -178,11 +190,15 @@ func TestListOfASubdirectory(t *testing.T) {
 	wantPaths(t, list(t, filepath.Join(top, "repo")), "main.tf", "new.tf")
 }
 
-func TestListNeverOpensAnIgnoredFile(t *testing.T) {
+func TestListNeverOpensAnIgnoredFile(t *testing.T) { listNeverOpensAnIgnoredFile(t, unreadable) }
+
+func listNeverOpensAnIgnoredFile(t *testing.T, forbid forbidding) {
+	t.Helper()
+
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "secret\n")
 	write(t, repo, "secret", "a")
-	must(t, os.Chmod(filepath.Join(repo, "secret"), 0))
+	forbid(t, filepath.Join(repo, "secret"))
 
 	wantPaths(t, list(t, repo), ".gitignore")
 }
@@ -269,13 +285,17 @@ func TestListRefusesWhenGitWarns(t *testing.T) {
 }
 
 func TestListTakesAnIgnoredDirectoryNothingMayRead(t *testing.T) {
+	listTakesAnIgnoredDirectory(t, unreadable)
+}
+
+func listTakesAnIgnoredDirectory(t *testing.T, forbid forbidding) {
+	t.Helper()
+
 	repo := newCheckout(t)
 	write(t, repo, ".gitignore", "ignored/\n")
 	write(t, repo, "ignored/secret", "a")
 
-	ignored := filepath.Join(repo, "ignored")
-	must(t, os.Chmod(ignored, 0))
-	t.Cleanup(func() { must(t, os.Chmod(ignored, 0o700)) }) //nolint:gosec // the owner needs it back to remove it
+	forbid(t, filepath.Join(repo, "ignored"))
 
 	wantPaths(t, list(t, repo), ".gitignore")
 }
