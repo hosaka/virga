@@ -195,6 +195,57 @@ func TestFindInstanceThatIsKnown(t *testing.T) {
 	next(several, 1, app)
 }
 
+func TestFindInstanceAfterAnIncompleteAnswer(t *testing.T) {
+	const unread = "Incus gives no state of infra/ctl, which may have the controller's address"
+
+	app, ctl := running("default", "app", "10.171.0.99"), running("infra", "ctl", "127.0.0.1")
+
+	// Its interface has no address but the one for itself alone.
+	starting := running("infra", "ctl", "127.0.0.1")
+	delete(starting.State.Network, "eth0")
+
+	stopped := api.InstanceFull{Instance: api.Instance{Project: "infra", Name: "ctl", Location: "node-1", Status: "Stopped"}, State: &api.InstanceState{}}
+
+	for _, tc := range []struct {
+		name   string
+		listed api.InstanceFull // as the cluster module read it before
+		answer []api.InstanceFull
+		unread string
+		asks   int // the requests for instances of the run's next observation
+	}{
+		{"left out, as one that moves", ctl, []api.InstanceFull{app}, unread, 1},
+		{"left out and listed as stopped", stopped, []api.InstanceFull{app}, "", 0},
+		{"stopped meanwhile, and started again", ctl, []api.InstanceFull{app, stopped}, "", 1},
+		{"without an address yet", starting, []api.InstanceFull{app, starting}, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := threeNodes(t)
+			connection := serveController(t, recorded(t, "app")).URL
+			target := newTarget(t)
+
+			first := with(nodes[0], formed(t, nodes, connection), app, tc.listed)
+			nodes[0].Handle("/1.0/instances", tc.answer)
+
+			got := observe(t, target, first).Controller
+			if got.Version != "1.35.3" || got.Instance != "" || got.InstanceUnread != tc.unread {
+				t.Errorf("the controller is %+v, want no instance, unread %q", got, tc.unread)
+			}
+
+			before := len(searches(nodes[0]))
+			target.Earlier = first
+			next := with(nodes[0], formed(t, nodes, connection), app, tc.listed)
+			nodes[0].Handle("/1.0/instances", []api.InstanceFull{app, ctl})
+
+			got = observe(t, target, next).Controller
+
+			asked := len(searches(nodes[0])) - before
+			if asked != tc.asks || (got.Instance == "ctl") != (tc.asks == 1) {
+				t.Errorf("the next observation has %+v after %d requests for instances, want %d", got, asked, tc.asks)
+			}
+		})
+	}
+}
+
 func TestFindInstanceWithoutAnAnswer(t *testing.T) {
 	nodes := threeNodes(t)
 	connection := serveController(t, recorded(t, "app")).URL
