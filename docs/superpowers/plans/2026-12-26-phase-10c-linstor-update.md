@@ -4,7 +4,7 @@
 
 **Goal:** `virga incusos update` and `virga incusos reboot` take a cluster on LINSTOR through a change of satellite version, with every app running again at the end and no volume behind.
 
-**Architecture:** linstor implements the hooks of the update and the reboot in two new files. The satellites are staged on every member after the operating system, the controller is upgraded once, then the members reboot one by one. `incusos` gets three things for it: a hook before anything is staged, a hook that decides how a member evacuates, and a way to bring a member back `Online` with nothing started on it. How a new controller version is installed stays with the repository's own module, as in a bootstrap.
+**Architecture:** linstor implements the hooks of the update and the reboot in two new files. The satellites are staged on every member after the operating system, the controller is upgraded once, then the members reboot one by one. `incusos` gets four things for it: a hook before anything is staged, a hook that has a member rebooted although it runs the target, a hook that decides how a member evacuates, and a way to bring a member back `Online` with nothing started on it. How a new controller version is installed stays with the repository's own module, as in a bootstrap.
 
 **Tech Stack:** Go 1.26.12, Incus 7.8.0's client, golinstor v0.66.0.
 
@@ -65,7 +65,7 @@ On `examples/cluster-linstor`, from release 202612192303 with LINSTOR 1.35.3 to 
 5. **A node that joins can't run an older satellite.** The first start of a service that was never on takes the staged version. Only a node whose satellite ran before can, it reads `VERSION_MISMATCH`, and a reboot fixes it. The gate stays as it is.
 6. **The join refuses another storage pool,** and names the fixed name as the reason. The gate reads LINSTOR's resource group. That locks out a cluster that wasn't set up by Virga and has names of its own for the two pools, so the other option of section 14, the names as settings of the linstor section, becomes an item of phase 10d.
 7. **`place_count` above the number of nodes with storage is refused by the gate `the linstor section`,** after the default of 2. A topology of one node has to say `place_count: 1`.
-8. **A tie breaker counts as one of the two peers of the remedy,** next to a peer with an up-to-date disk. With `place_count` 2 the spec's two up-to-date peers never exist, so the remedy would never run. It was tried with exactly that.
+8. **The remedy picks a replica only when its peers are a majority without it:** those that stay connected to each other, an up-to-date one among them, are more than half of the resource's replicas, the tie breaker counted. With `place_count` 2 the spec's two up-to-date peers never exist, so the remedy would never run. A pass re-attaches at most one replica of a resource, since the next can be spared only once that one is connected again. A remedy that fixed something doesn't run again in its wait.
 9. **The sizes are judged before anything goes down.** The gates judge the plan's model, so a resume passes whatever containers are gone. The clearing goes by the newest model right before a member's evacuation, while its containers run, and is left out once that evacuation began.
 10. **The scenario of the update starts on the older release** and is offered the release under test. The driver takes both from `test/pick`. For this phase's proof that is the pair above, which differs in LINSTOR.
 11. **`TestUpdateFromThePreviousStable` keeps an environment of its own,** and with it the step `delete`. The key of `clustered` covers every package reachable from what builds it, `incusos` and the engine among them, and those are the changes that have this area run. A kept environment would be rebuilt nearly every time, and the runner deletes it before every run.
@@ -182,7 +182,7 @@ A stable release after 202612192303 has shipped, so the entry of 202612182214 go
 
 ### Task 6: linstor's part in a member's reboot
 
-The gate `no node runs incus-linstor` stays until Task 7, so the tests build the plan from the hooks.
+The gate `no node runs incus-linstor` refuses with the linstor module too until Task 7, so the tests build the plan from the hooks.
 
 **Files:** Create `linstor/reboot.go`, `linstor/reattach.go`, `linstor/reboot_test.go`, `linstor/reattach_test.go`. Modify `linstor/power.go` (`clearStep`'s `Do`, shared).
 
@@ -202,11 +202,11 @@ What the hooks add for `<member>`, in this order:
 | after | wait `<member>'s satellite is back`, 5 minutes | `SatelliteOnline(member)` |
 | after | wait `<member> has its storage pools`, 5 minutes | `cluster.PoolsCreatedOn(member)` |
 | after | wait `<member> can be restored`, 15 minutes | `Synced`. Or an instance that ran on the member in the plan's model is stopped there, and every replica on the member is usable. The remedy `re-attach the replicas that are behind` runs after 5 minutes without change |
-| after the restore | wait `LINSTOR is in sync with <member> back`, 15 minutes | `Synced`, with the same remedy after 5 minutes. Left out on a resume when another member's evacuation began and its restore didn't, since that one is down and its own wait covers this |
+| after the restore | wait `LINSTOR is in sync with <member> back`, 15 minutes | `Synced`, with the same remedy after 5 minutes. Left out on a resume when a later member's evacuation began and its restore didn't, since that one is down and its own wait covers this |
 
 A replica is usable when it and its connected peers are more than half of the resource's replicas, and either its own disks are `UpToDate` or a connected peer with a disk isn't known to be behind. A peer whose satellite is on another version gives no state, and counts as not behind.
 
-All of "after" is left out once `RestoreBegan`. Without a connection to a controller there is none of it.
+All of "after" is left out once `RestoreBegan`, and on a resume with a later member's evacuation begun as above. Without a connection to a controller there is none of it.
 
 - [ ] **Step 1: Write the failing tests** of the plan.
   - `TestRebootPart` wants the names above for `node-2`, and for `node-1`, where the controller runs, the two more.
@@ -219,19 +219,19 @@ All of "after" is left out once `RestoreBegan`. Without a connection to a contro
   - `TestResumeWithTheControllersMemberDown`: `node-1` is `Evacuated`, the controller's lists are unread. The gate and the wait before the reboot hold, and `node-1 can be restored` doesn't.
   - `TestResumeWhileAnotherMemberComesBack`: a resumed update with `node-2` rebooted and not yet in sync. No gate refuses, `LINSTOR is in sync before node-2 reboots` holds and `LINSTOR is in sync before node-3 reboots` doesn't.
 - [ ] **Step 2: Write the failing test** `TestEvacuationModeOfLINSTOR`: `""` with every satellite `ONLINE`. `stop` with `node-3's satellite is VERSION_MISMATCH, and no app on LINSTOR can start there` while `node-2` evacuates, and `""` when only `node-2`'s own satellite is so. `stop` for the controller's member while a diskless `node-4` is still on the old version. `stop` when the lists are unread. `stop` when the controller's instance is on the member and `Stays` is false, with `LINSTOR's controller default/linstor-controller would move with the others. With cluster.evacuate=stop on it the others move`.
-- [ ] **Step 3: Write the failing tests** of the remedy in `TestReattachable`. A replica is picked when its disk is behind, `InUse` is false, it has a disk and isn't being deleted, no replication state is another than `Established`, its satellite is `ONLINE`, and two of its peers are connected to each other, one of them with an `UpToDate` disk. One case each leaves it out: in use, use unknown, `SyncTarget`, satellite at `VERSION_MISMATCH`, one peer alone, two peers of which none is up to date. `TestReattach` wants `deactivate` then `activate` for it. When `activate` fails, the error has `Run linstor resource activate node-2 <resource> where the controller runs`.
+- [ ] **Step 3: Write the failing tests** of the remedy in `TestReattachable`. A replica is picked when its disk is behind, `InUse` is false, it has a disk and isn't being deleted, no replication state is another than `Established`, its satellite is `ONLINE`, and its peers can spare it, decision 8. One case each leaves it out: in use, use unknown, `SyncTarget`, satellite at `VERSION_MISMATCH`, two copies without a tie breaker, four copies with a link down, peers without a link, no peer up to date. Of two replicas of one resource that are behind it picks one. `TestReattach` wants `deactivate` then `activate` for it. When `activate` fails, the error has `Run linstor resource activate node-2 <resource> where the controller runs`.
 - [ ] **Step 4:** `go test ./linstor` fails on each.
 - [ ] **Step 5: Implement.** The clear step reads the newest model in its `Do` and says each volume it clears with the size it keeps. The start step takes the instance from the plan's model and uses `cluster.StartInstance`. The remedy uses golinstor's `Resources.Deactivate` and `Resources.Activate`, one replica after another, and reports `fixed` when it did one.
 - [ ] **Step 6:** `go test ./linstor ./cluster ./incusos` passes.
 - [ ] **Step 7:** Commit `linstor: Re-attach a replica that stays behind`, `linstor: Take part in a member's reboot`.
 
-### Task 7: linstor's part in the update, and the gate goes
+### Task 7: linstor's part in the update, and the gate goes for a Virga with the module
 
-**Files:** Create `linstor/update.go`, `linstor/update_test.go`. Modify `linstor/bootstrap.go:29` (`TakesPartThrough`), `incusos/reboot.go:370` (`noLinstor`, deleted), `incusos/update.go` and `reboot.go` where they gate on it. Test `incusos/update_test.go`, `incusos/reboot_test.go`.
+**Files:** Create `linstor/update.go`, `linstor/update_test.go`. Modify `linstor/bootstrap.go:29` (`TakesPartThrough`), `incusos/reboot.go` (`gateLinstor`) and `incusos/update.go` where they gate on `incus-linstor`, and the roll in `incusos/update.go`. Test `incusos/update_test.go`, `incusos/reboot_test.go`.
 
 **Interfaces:**
 - Consumes: `incusos.Updater`, `Orderer`, `Target`, `EvacuationBegan`, `Client.Within`, `linstor.Version`, `ControllerAnswers`.
-- Produces: `type ControllerUpgrader interface { UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) }`, for the module that installs a new controller version. The version is known once the members staged it, so its step takes `linstor.Version` of the newest model. `func ControllerUpgraded(c *model.Cluster) error`, a check for that step's `Done`: every member has staged the target's satellite and the controller answers with that version.
+- Produces: `type ControllerUpgrader interface { UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) }`, for the module that installs a new controller version. The version is known once the members staged it, so its step takes `linstor.Version` of the newest model. `func ControllerUpgraded(c *model.Cluster) error`, a check for that step's `Done`: every member has staged the target's satellite and the controller answers with that version. In `incusos`, `type RebootRequirer interface { NeedsReboot(c *model.Cluster, member string) bool }`: the roll also takes a member that runs the target when a module says that it needs a reboot. linstor's three conditions are in SPEC.md 6.4.
 
 What the hooks add:
 
@@ -247,6 +247,7 @@ What the hooks add:
   - `TestMemberOrderOfLINSTOR`: the controller on `node-1` and `node-4` diskless give `node-2`, `node-3`, `node-1`, `node-4`.
   - `TestResumeOfAnUpdateOnLINSTOR`: with `evacuate node-2` begun, no satellite is staged and no controller upgraded.
   - `TestTakesPartThrough` gains `incusos.Update` for a `ControllerUpgrader`.
+  - `TestUpdateRebootsWhomAModuleNeedsRebooted` in `incusos` and `TestUpdateRebootsForTheSatelliteAlone` in `linstor`, for a member that runs the target.
 - [ ] **Step 2: Write the failing tests** of the steps.
   - `TestStageSatellitePinsAgain`: the fake gets PUT with `false`, the check, PUT with `true`. The last one goes out too when the check fails with 500, and when the context is cancelled during the check. The step is done when the member pins it and `Applications["incus-linstor"].Version` is at least the target.
   - `TestStagedSatellitesDiffer`: `node-1` with 1.36.0 and `node-2` with 1.37.0 end the wait at once, with `A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again`.
@@ -254,11 +255,11 @@ What the hooks add:
   - `TestNoOneUpgradesTheController`: no hook, controller 1.35.3, 1.36.0 staged. The last wait ends at once with `Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted`. A controller that doesn't answer yet is waited for.
 - [ ] **Step 3:** `go test ./linstor` fails on each.
 - [ ] **Step 4: Implement.** The application's check runs with `Client.Within(30*time.Minute)`, and the second pin with `context.WithoutCancel` and a minute of its own. The controller that is newer is judged by the wait `the members staged one satellite version`, with `numbers`.
-- [ ] **Step 5:** Delete `noLinstor`, `linstorApplication`, both gates and their tests. The gates lists in `TestRebootPlan` and `TestUpdateGates` lose the name.
+- [ ] **Step 5:** The gate `no node runs incus-linstor` stays for a Virga without the linstor module, `cmd/virga` outside a repository among them, since that one has nothing that waits for `Synced`. `gateLinstor` adds it only when no module named `linstor` is in the plan, and `TestUpdateGates` has both cases.
 - [ ] **Step 6:** `go test ./linstor ./incusos ./cluster ./runtime` passes, and `just check` too.
 - [ ] **Step 7:** Commit `linstor: Take part in an update`, `incusos: Update and reboot a cluster on LINSTOR`, and `docs:`:
   - 6.4, "Its part in the OS update" at full depth in place of contract depth, from the tables of Tasks 6 and 7, with why the evacuation stops the apps, how the controller's member comes back, why the restore comes before the resync when apps are down and what still holds it back, and the remedy's peers. What it costs is that a member's apps are down for as long as its reboot takes, and no number of seconds, since the 33 above are a virtual node's.
-  - 6.2 without the two rows of the gate. 5.6's order. The introduction of 6.4.
+  - 6.2 with the gate for a Virga without the linstor module alone, and the roll's `RebootRequirer`. 5.6's order. The introduction of 6.4.
   - 12: an update that changes LINSTOR's version stops in place every instance of each member that evacuates while another member's satellite is still on the old version, for as long as that member's reboot takes. Only the last member to reboot moves its apps, so the controller's member does when no diskless one follows it. The controller's instance should have `cluster.evacuate=stop`. A volume without a second replica is away while its member reboots. Of several controllers the update judges and upgrades the one that answers first.
   - 15.2: an app can't start where the satellite is on another version, a restore that failed can lose that an app ran, and mode `skip`.
 
@@ -296,7 +297,7 @@ What the hooks add:
 
 | Item | Task |
 |---|---|
-| the parts in update and reboot, the controller's upgrade, the gate that goes | 6, 7 |
+| the parts in update and reboot, the controller's upgrade, the gate that goes for a Virga with the module | 6, 7 |
 | the gate on `Synced` rides out a reconnect | 7, 8 |
 | `UseKnown` names the command | 5 |
 | an old size without links | 5, and the reboot's gate in 6 |
