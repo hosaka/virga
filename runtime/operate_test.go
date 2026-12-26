@@ -733,7 +733,7 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 	}
 }
 
-func TestAWaitNeedsTheListOfARealCluster(t *testing.T) {
+func TestAWaitNeedsTheListOfTheMembers(t *testing.T) {
 	for name, virtual := range map[string]bool{"a real cluster": false, "an environment": true} {
 		t.Run(name, func(t *testing.T) {
 			remote, _, nodes := home(t)
