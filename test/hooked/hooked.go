@@ -16,12 +16,13 @@ import (
 
 // Module is a module with an empty part and no checks that adds a gate, a step and a postcondition at each moment of every hook.
 type Module struct {
-	Label string                                         // its name
-	After []string                                       // its Reads
-	Log   *Log                                           // nil: logs nothing.
-	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
-	Infra []cluster.Instance                             // what it names as infrastructure
-	Order func(c *model.Cluster) []plan.Before           // what it says of the order among members. nil: nothing.
+	Label string                                                   // its name
+	After []string                                                 // its Reads
+	Log   *Log                                                     // nil: logs nothing.
+	OnDo  func(ctx context.Context, moment string) error           // called by each of its steps. nil: nothing.
+	Infra []cluster.Instance                                       // what it names as infrastructure
+	Order func(c *model.Cluster) []plan.Before                     // what it says of the order among members. nil: nothing.
+	Mode  func(c *model.Cluster, member string) (mode, why string) // what it says of how a member evacuates. nil: nothing.
 }
 
 var (
@@ -35,6 +36,7 @@ var (
 	_ incusos.Updater        = Module{}
 	_ incusos.Orderer        = Module{}
 	_ incusos.Rebooter       = Module{}
+	_ incusos.Evacuator      = Module{}
 )
 
 // Name is its Label.
@@ -124,6 +126,15 @@ func (m Module) BeforeReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArg
 // AfterReboot adds the moment after reboot <member>.
 func (m Module) AfterReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
 	m.moment(p, "after reboot "+a.Member)
+}
+
+// EvacuationMode is what its Mode says of c and member, nothing when it is nil.
+func (m Module) EvacuationMode(c *model.Cluster, member string) (mode, why string) {
+	if m.Mode == nil {
+		return "", ""
+	}
+
+	return m.Mode(c, member)
 }
 
 // Infrastructure is its Infra.

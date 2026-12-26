@@ -103,10 +103,20 @@ func TestContradictingOrdersFailAGate(t *testing.T) {
 	requireHolds(t, "Validate", p.Validate())
 }
 
+// evacuator only says how a member evacuates.
+type evacuator struct {
+	incusos.Module
+	incusos.Evacuator
+}
+
 func TestTakesPart(t *testing.T) {
 	for _, d := range []op.Definition{incusos.Update, incusos.Reboot} {
 		if !d.TakesPart(hooked.Module{}) || !d.TakesPart(cluster.Module{}) || d.TakesPart(incusos.Module{}) {
 			t.Fatalf("%s takes part: hooked %t, cluster %t, incusos %t, want hooked and cluster", d.Name(), d.TakesPart(hooked.Module{}), d.TakesPart(cluster.Module{}), d.TakesPart(incusos.Module{}))
+		}
+
+		if !d.TakesPart(evacuator{}) {
+			t.Fatalf("%s takes no part with a module that only says how a member evacuates, want it to", d.Name())
 		}
 	}
 }

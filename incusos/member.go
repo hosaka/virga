@@ -1,6 +1,7 @@
 package incusos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,11 +23,11 @@ const memberUnavailable = "Target cluster member is unavailable"
 // memberRetry is how long a change of a member's state waits before it asks the cluster again. Tests shorten it.
 var memberRetry = 5 * time.Second
 
-// evacuate evacuates member through the cluster's API. An evacuation under way already is waited for instead, until no read has answered for rebootDeadline, and nothing is asked. It says after each rebootDeadline that member still evacuates, since Incus never shows a member that died meanwhile as Offline.
-func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member string) error {
+// evacuate evacuates member through the cluster's API, as p's modules have it. An evacuation under way already is waited for instead, until no read has answered for rebootDeadline, and nothing is asked. It says after each rebootDeadline that member still evacuates, since Incus never shows a member that died meanwhile as Offline.
+func evacuate(ctx context.Context, a *plan.Action, p *plan.Plan, c *model.Cluster, member string) error {
 	status, err := memberStatus(ctx, a, c, member)
 	if err != nil || status != model.Evacuating {
-		return memberState(ctx, a, c, member, "evacuate", "the evacuation of "+member)
+		return memberState(ctx, a, c, member, evacuation(a, p, c, member), "the evacuation of "+member)
 	}
 
 	a.Say(member + " is evacuating already, waiting for it")
@@ -61,6 +62,16 @@ func evacuate(ctx context.Context, a *plan.Action, c *model.Cluster, member stri
 	return nil
 }
 
+// evacuation is the change that evacuates member in the mode p's modules give for the run's newest model, before any the plan's, c. It says when that stops every instance on member.
+func evacuation(a *plan.Action, p *plan.Plan, c *model.Cluster, member string) api.ClusterMemberStatePost {
+	mode, why := EvacuationMode(p, cmp.Or(a.Target.Earlier, c), member)
+	if mode != "" {
+		a.Say(fmt.Sprintf("every instance on %s stops where it is: %s", member, why))
+	}
+
+	return api.ClusterMemberStatePost{Action: "evacuate", Mode: mode}
+}
+
 // memberStatus is member's status as the cluster's API gives it within RequestTimeout.
 func memberStatus(ctx context.Context, a *plan.Action, c *model.Cluster, member string) (model.MemberStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
@@ -79,14 +90,14 @@ func memberStatus(ctx context.Context, a *plan.Action, c *model.Cluster, member 
 	return model.MemberStatus(m.Status), nil
 }
 
-// memberState asks the cluster's API for action on member, evacuate or restore, and waits for its operation, what, for as long as it runs.
-func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member, action, what string) error {
+// memberState asks the cluster's API for change on member, an evacuation or a restore, and waits for its operation, what, for as long as it runs.
+func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member string, change api.ClusterMemberStatePost, what string) error {
 	srv, err := a.Target.Cluster(ctx, c)
 	if err != nil {
 		return err
 	}
 
-	o, err := asked(ctx, srv, member, action)
+	o, err := asked(ctx, srv, member, change)
 	if err != nil {
 		return answered(err)
 	}
@@ -94,13 +105,13 @@ func memberState(ctx context.Context, a *plan.Action, c *model.Cluster, member, 
 	return waited(ctx, a, o, what)
 }
 
-// asked is the operation of action on member. It asks again within rebootDeadline while Incus answers that the others don't reach member yet, as after its boot, which its status hides while it is Evacuated.
-func asked(ctx context.Context, srv incus.InstanceServer, member, action string) (incus.Operation, error) {
+// asked is the operation of change on member. It asks again within rebootDeadline while Incus answers that the others don't reach member yet, as after its boot, which its status hides while it is Evacuated.
+func asked(ctx context.Context, srv incus.InstanceServer, member string, change api.ClusterMemberStatePost) (incus.Operation, error) {
 	ctx, cancel := context.WithTimeout(ctx, rebootDeadline)
 	defer cancel()
 
 	for {
-		o, err := srv.UpdateClusterMemberState(member, api.ClusterMemberStatePost{Action: action})
+		o, err := srv.UpdateClusterMemberState(member, change)
 		if !unreached(err) || !paused(ctx) {
 			return o, err
 		}

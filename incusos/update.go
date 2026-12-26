@@ -87,9 +87,8 @@ virga incusos update then rolls the release they staged.`,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
 		_, orderer := m.(Orderer)
-		_, rebooter := m.(Rebooter)
 
-		return updater || orderer || rebooter
+		return updater || orderer || takesPartInReboot(m)
 	},
 })
 
