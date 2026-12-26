@@ -1034,7 +1034,7 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
 - **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, and its part in the update those that implement `linstor.ControllerUpgrader`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
-- An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, section 6.3. Bootstrap and join have one more, for the drives a module's pools are on, section 6.3 too.
+- An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot, and it asks one which members need a reboot although they run the target. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, section 6.3. Bootstrap and join have one more, for the drives a module's pools are on, section 6.3 too.
 - Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
 
 The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain ZFS loads incusos and cluster only, and its remove is the cluster module's entries alone.
@@ -1188,7 +1188,7 @@ The target comes from the model, in this order:
 2. **Else what the members' provider offers on their channel,** the part's offer for their `server_url` and channel, read when the run starts.
 3. **Else the target is unknown:** with a provider other than `images`, with members that name no channel, since IncusOS then takes a release of any, and with an index that couldn't be read or verified. The update is then refused, with the hint that `--stage-only` stages what the provider offers and a second run rolls it. `--stage-only` checks every member and waits for each check to finish.
 
-Two offers refuse the update, with `--stage-only` too: none, when no release carries the channel, and a release older than what a member runs, since IncusOS installs no older one. Where every member runs and has staged the target already, a note says so, `every member runs <release>, the newest on <channel>, nothing to update`, the plan has no step and the operation ends done.
+Two offers refuse the update, with `--stage-only` too: none, when no release carries the channel, and a release older than what a member runs, since IncusOS installs no older one. Where every member runs and has staged the target already, and no hook needs one rebooted, a note says so, `every member runs <release>, the newest on <channel>, nothing to update`, the plan has no step and the operation ends done.
 
 An `images` provider with no `server_url` follows upstream's server, `https://images.linuxcontainers.org/os`, incus-osd's default, and the texts name that server. A virtual cluster is pinned, section 5.3, so its update is refused until a test offers it a release, and the refusal names `c.Offer`.
 
@@ -1216,7 +1216,7 @@ After the last member, a note that Incus restarts on each member as its check up
 
 `--stage-only` stops here. Its postconditions: every member staged the target, or with the target unknown the members staged one release, and every member is `Online`.
 
-**Roll**, once a member doesn't run the target: the hooks' entries once before the first reboot, then the reboot below for each member that doesn't run the target, in the order among members. The gates the hooks add for each member's reboot are checked up front with the others.
+**Roll**, of each member that doesn't run the target and of each that a hook needs rebooted all the same, `incusos.RebootRequirer`. linstor's does so for a member whose satellite is behind, section 6.4. The hook is asked on the plan's model alone, so a resume rolls the same members. First come the hooks' entries once before the first reboot, then the reboot below for each of these members, in the order among members and with the same entries for either kind. The gates the hooks add for each member's reboot are checked up front with the others.
 
 After each member's restore, and the hooks' entries that follow it, a wait `<member> runs <target>`, 15 minutes, fails at once when the member booted another release: `<member> booted <release>, not <target>. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu`. The roll stops there with the member `Online` and what ran on it back. A resume doesn't evacuate or reboot that member again, so it stops at the same wait, or before it at the member's check. The way on is `virga operation abandon` and a new update.
 
@@ -1224,7 +1224,7 @@ After the last member a wait `every member reaches the others`, section 5.8, so 
 
 Postconditions: every member runs the target, every member is `Online`, and what ran on each member before its reboot runs again.
 
-Hooks: `incusos.Updater`, once before anything is staged, before a member's check and once before the first reboot. `incusos.Orderer`, the order among members. `incusos.Rebooter`, the reboot's, before a member's reboot, after it and after the member's restore. `incusos.Evacuator`, the reboot's too, how a member evacuates.
+Hooks: `incusos.Updater`, once before anything is staged, before a member's check and once before the first reboot. `incusos.Orderer`, the order among members. `incusos.RebootRequirer`, whether a member needs a reboot although it runs the target. `incusos.Rebooter`, the reboot's, before a member's reboot, after it and after the member's restore. `incusos.Evacuator`, the reboot's too, how a member evacuates.
 
 #### `virga incusos reboot <member>`
 
@@ -1666,7 +1666,7 @@ With `--stage-only` that is all. A note says that the satellites are staged by t
    - The controller is the newer one: `LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back`, since LINSTOR's database goes back only from a copy.
 3. A wait `LINSTOR is in sync before its controller is upgraded` for `Synced`, 15 minutes.
 4. The entries of the modules that implement `linstor.ControllerUpgrader`, below.
-5. A wait `LINSTOR's controller runs the staged version`, 5 minutes. A controller that gives no answer is waited for, as one that restarts. One that answers with an older version ends the wait at once: `Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted`.
+5. A wait `LINSTOR's controller runs the staged version`, 5 minutes. A controller that gives no answer is waited for, as one that restarts. One that answers with an older version ends the wait at once: `Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted`. A newer one ends it as in entry 2.
 
 These five are left out once an earlier run began to evacuate a member, since the controller is upgraded by then. An update gets one more postcondition, `every member's satellite is online`.
 
@@ -1681,6 +1681,13 @@ type ControllerUpgrader interface {
 The version isn't known when the plan is made, so its step takes `linstor.Version` of the run's newest model, the one version every member has staged. `linstor.ControllerUpgraded` is the check for its `Done`: every member has staged the satellite of the update's target or of a newer release, and the controller answers with that version. Without a module that answers the hook the update stops at the wait of entry 5, and is resumed once the version it names is installed. That is how a cluster whose controller Virga can't reach is updated.
 
 Of several controllers in `storage.linstor.controller_connection` the update judges the one that answers first.
+
+**The members it reboots** are the update's, those that don't run the target, and two more kinds that do:
+
+- **One whose staged satellite is from an older release than the one the update stages.** It got the release without this update, as from `virga incusos reboot` after `--stage-only`. Left out it would stay on the old satellite, with the controller on the new version.
+- **One whose satellite is at `VERSION_MISMATCH`,** as an abandoned update can leave it. The new update then reboots that member alone.
+
+Whether the satellite of the newer release is of another LINSTOR version is known only once it is staged, so a member of the first kind can be rebooted for one of the same version. That happens to it once, since it has the release's satellite from then on.
 
 **The order among members:** those with LINSTOR storage come first, the controller's member last among them, then the diskless ones. A diskless member needs its peers on the controller's version to attach its volumes again. While the controller's lists weren't read there is no such order.
 
