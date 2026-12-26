@@ -215,6 +215,17 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 		t.Fatalf("on a resume before any power-off the gate = %v, want a refusal without %q", err, goOn)
 	}
 
+	for what, c := range map[string]*model.Cluster{"silent": memberAs(poweredOn(), "node-3", cluster.Online, false), "unresolved": memberAs(poweredOn(), "node-3", cluster.Online, false)} {
+		if what == "unresolved" {
+			cluster.From(c).Nodes["node-3"] = cluster.Node{Unresolved: "node-3.home"}
+		}
+
+		err = gateOf(t, p, "every member answers at its address")(c)
+		if err == nil || strings.Contains(err.Error(), "An Incus that starts") {
+			t.Fatalf("every member answers at its address with node-3 %s = %v, want a refusal without the way out for a starting Incus", what, err)
+		}
+	}
+
 	// Once no member answers none is listed, and node-2 is the one no earlier run asked.
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3")
 	off := dark(nodes(3))

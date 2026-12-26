@@ -278,7 +278,7 @@ func answeringOrPoweredOff(p *plan.Plan, members []string, began bool) model.Che
 	}
 }
 
-// answersOrRefused is incusAnswers of member. For one that is silent after it refused its power-off in an earlier run, it is what it answered and how to go on. Another that doesn't answer once a power-off began also gets how to go on.
+// answersOrRefused is incusAnswers of member. For one that is silent after it refused its power-off in an earlier run, it is what it answered and how to go on. Once a power-off began, one whose address answers and whose Incus gives none also gets how to go on.
 func answersOrRefused(p *plan.Plan, c *model.Cluster, member string, began bool) error {
 	n, ok := From(c).Nodes[member]
 	answer := p.Answered(powerOffName(member))
@@ -289,7 +289,8 @@ func answersOrRefused(p *plan.Plan, c *model.Cluster, member string, began bool)
 	}
 
 	err := incusAnswers(c, member)
-	if err != nil && ok && began {
+	// Only an Incus that runs can be one that waits for the others.
+	if began && n.Answers && n.Unresolved == "" && n.Unread != "" {
 		return fmt.Errorf("%w. An Incus that starts while the others are off waits for them. Switch the others on and resume the operation, or abandon it and power %s off by hand", err, member)
 	}
 
