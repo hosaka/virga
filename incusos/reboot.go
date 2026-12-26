@@ -34,6 +34,8 @@ type Rebooter interface {
 	BeforeReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
 	// AfterReboot adds what the module does once the member is back, before it is restored.
 	AfterReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
+	// AfterRestore adds what the module does right after the member is restored, such as a wait that mustn't keep down what ran on it.
+	AfterRestore(p *plan.Plan, c *model.Cluster, a RebootArgs)
 }
 
 // Evacuator is a module that can have every instance on a member stop where it is, for one when what runs there couldn't start on another member.
@@ -105,7 +107,7 @@ func lastWait(done string) plan.Wait {
 	return w
 }
 
-// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, two waits, the hooks, restore.
+// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, two waits, the hooks, restore, the hooks.
 func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -147,6 +149,10 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	p.Step(restoreStep(c, member))
+
+	for _, h := range plan.Hooks[Rebooter](p) {
+		h.AfterRestore(p, c, a)
+	}
 }
 
 // reachedWait is the wait until member and the other members pass requests to each other, which they may not yet once it is back.

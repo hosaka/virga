@@ -286,7 +286,7 @@ func (u *updateTest) hooks(t *testing.T) {
 
 	want := []string{"a before first reboot"}
 	for _, m := range u.order {
-		want = append(want, "a before reboot "+m, "evacuate "+m, "reboot "+m, "a after reboot "+m, "restore "+m)
+		want = append(want, "a before reboot "+m, "evacuate "+m, "reboot "+m, "a after reboot "+m, "restore "+m, "a after the restore of "+m)
 	}
 
 	if !slices.Equal(done, want) {

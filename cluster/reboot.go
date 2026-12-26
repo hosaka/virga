@@ -39,6 +39,9 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 	p.Post("what ran on "+a.Member+" runs again", runsAgain(c, a.Member))
 }
 
+// AfterRestore adds nothing, since the postcondition waits for what ran on the member.
+func (Module) AfterRestore(*plan.Plan, *model.Cluster, incusos.RebootArgs) {}
+
 // evacuationNotes say what evacuating member does to the instances c has on it. One note says it when a module of p stops them all. Else each is stopped already or starts where it moves, stops by its cluster.evacuate or by a device, may fail, or moves with or without a copy of its data.
 func evacuationNotes(p *plan.Plan, c *model.Cluster, member string) []string {
 	mode, why := incusos.EvacuationMode(p, c, member)

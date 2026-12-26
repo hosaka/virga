@@ -26,6 +26,7 @@ func hookedRolled(member string) []string {
 		"wait " + member + " and the others reach each other",
 		"step a after reboot " + member,
 		"step restore " + member,
+		"step a after the restore of " + member,
 	}
 }
 

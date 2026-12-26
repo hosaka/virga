@@ -128,6 +128,11 @@ func (m Module) AfterReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs
 	m.moment(p, "after reboot "+a.Member)
 }
 
+// AfterRestore adds the moment after the restore of <member>.
+func (m Module) AfterRestore(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
+	m.moment(p, "after the restore of "+a.Member)
+}
+
 // EvacuationMode is what its Mode says of c and member, nothing when it is nil.
 func (m Module) EvacuationMode(c *model.Cluster, member string) (mode, why string) {
 	if m.Mode == nil {
