@@ -21,11 +21,13 @@ const reconnectTime = 10 * time.Second
 
 // The deadlines of the waits, before a power-off's first member goes off and before a power-on's first app starts.
 const (
-	stoppedDeadline    = 5 * time.Minute  // in sync once the apps have stopped
-	idleDeadline       = 2 * time.Minute  // no replica in use
-	satellitesDeadline = 5 * time.Minute  // every satellite online
-	resyncDeadline     = 15 * time.Minute // in sync once every member is back
+	stoppedDeadline = 5 * time.Minute  // in sync once the apps have stopped
+	idleDeadline    = 2 * time.Minute  // no replica in use
+	resyncDeadline  = 15 * time.Minute // in sync once every member is back
 )
+
+// satellitesDeadline is how long a power-on waits for every member's satellite, before the wait on Synced. Tests shorten it.
+var satellitesDeadline = 5 * time.Minute
 
 // syncName is the name of the gate and the waits on Synced.
 const syncName = "LINSTOR is in sync"
@@ -55,7 +57,7 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	s := From(c)
 
 	if s.Controller.Instance == "" && s.Controller.InstanceUnread == "" {
-		p.Note(inNoInstance(s.Controller))
+		p.Note(inNoInstance(s.Controller.Connection))
 	}
 
 	p.GateWithin("LINSTOR's controller is known", reconnectTime, controllerLeftRunning(p, c))
@@ -95,8 +97,17 @@ func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.Po
 		return
 	}
 
-	p.Wait(plan.Wait{Name: "every member's satellite is online", Check: everySatelliteOnline, Deadline: satellitesDeadline})
-	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: resyncDeadline})
+	p.Wait(plan.Wait{Name: "every member's satellite is online", Check: everySatelliteOnline, Deadline: satellitesDeadline, OnTimeout: startController})
+	p.Wait(plan.Wait{Name: syncName, Check: Synced, Deadline: resyncDeadline, OnTimeout: startController})
+}
+
+// startController is how to go on after a power-on's wait whose last report is that the controller wasn't read. The power-off may have stopped it as an app, and no app starts before the wait holds.
+func startController(report error) string {
+	if !errors.Is(report, errListsUnread) {
+		return ""
+	}
+
+	return "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and resume the operation"
 }
 
 // powersOff reports whether the module has a part in p, a power-off of c: c's Incus uses a controller, and no earlier run began to power a member off.
@@ -104,21 +115,16 @@ func powersOff(p *plan.Plan, c *model.Cluster) bool {
 	return From(c).Controller.Connection != "" && !cluster.PowerOffBegan(p, c)
 }
 
-// inNoInstance is the note on the controller ctl, whose address no instance has.
-func inNoInstance(ctl Controller) string {
+// inNoInstance is the note on the controller at connection, whose address no instance shows.
+func inNoInstance(connection string) string {
 	var hosts []string
 
-	urls, _ := controllerURLs(ctl.Connection) // the observation reached one of them
+	urls, _ := controllerURLs(connection) // the observation reached one of them
 	for _, u := range urls {
 		hosts = append(hosts, u.Hostname())
 	}
 
-	note := fmt.Sprintf("LINSTOR's controller at %s is no instance of this cluster, so this leaves it as it is", strings.Join(hosts, " or "))
-	if ctl.InstanceUnsettled {
-		note += ", or its instance shows no address yet"
-	}
-
-	return note
+	return fmt.Sprintf("no instance of this cluster shows the address of LINSTOR's controller, %s. If one runs it all the same, it is stopped as an app", strings.Join(hosts, " or "))
 }
 
 // controllerLeftRunning holds when it is known which instance the controller runs in, if any, and p, planned from planned, leaves that one running.

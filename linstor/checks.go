@@ -228,8 +228,9 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 })
 
 var (
-	errUnset      = errors.New(connectionKey + " is unset")
-	errNoneStaged = errors.New("has no satellite staged")
+	errUnset       = errors.New(connectionKey + " is unset")
+	errNoneStaged  = errors.New("has no satellite staged")
+	errListsUnread = errors.New("the controller's lists weren't read")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
@@ -246,7 +247,7 @@ func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
 
 // listsUnread is the failure of a check on lists that weren't read.
 func listsUnread(s *State) error {
-	return fmt.Errorf("the controller's lists weren't read: %s", s.Unread)
+	return fmt.Errorf("%w: %s", errListsUnread, s.Unread)
 }
 
 // listsRead holds when the lists were read, or the cluster has no controller and its topology asks for none.

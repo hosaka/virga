@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -215,7 +218,8 @@ func (namer) Infrastructure(*model.Cluster) []cluster.Instance {
 }
 
 func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
-	const outside = " is no instance of this cluster, so this leaves it as it is"
+	const shown = "no instance of this cluster shows the address of LINSTOR's controller, "
+	const stopped = ". If one runs it all the same, it is stopped as an app"
 
 	for _, tc := range []struct {
 		connection string
@@ -223,9 +227,9 @@ func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
 		unread     string
 		want       string // "" for none
 	}{
-		{"http://10.171.0.101:3370", false, "", "LINSTOR's controller at 10.171.0.101" + outside},
-		{"http://10.171.0.101:3370", true, "", "LINSTOR's controller at 10.171.0.101" + outside + ", or its instance shows no address yet"},
-		{"ctl-1.home,https://ctl-2.home:3371", false, "", "LINSTOR's controller at ctl-1.home or ctl-2.home" + outside},
+		{"http://10.171.0.101:3370", false, "", shown + "10.171.0.101" + stopped},
+		{"http://10.171.0.101:3370", true, "", shown + "10.171.0.101" + stopped},
+		{"ctl-1.home,https://ctl-2.home:3371", false, "", shown + "ctl-1.home or ctl-2.home" + stopped},
 		{"http://10.171.0.101:3370", false, "no route", ""},
 	} {
 		c := withVolume(t, exact)
@@ -515,4 +519,127 @@ func TestPowerOnPlan(t *testing.T) {
 
 	*linstor.From(c) = linstor.State{}
 	requireNames(t, "entries without a connection", added(entryNames(p), entryNames(planOf(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{})))), []string{"every member's satellite is online", syncName})
+}
+
+// startController is what both of a power-on's waits say while the controller isn't read.
+const startController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and resume the operation"
+
+func TestPowerOnWaitsSayHowToGoOn(t *testing.T) {
+	c := withVolume(t, exact)
+	p := planOf(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}))
+
+	silent := changed(t, func(s *linstor.State) {
+		*s = linstor.State{Controller: linstor.Controller{Connection: s.Controller.Connection, Unread: "no route"}, Unread: "no route"}
+	})
+
+	for _, name := range []string{"every member's satellite is online", syncName} {
+		w := entryOf(t, p, name).Wait
+
+		for want, live := range map[string]*model.Cluster{startController: silent, "": memberDown(t)} {
+			report := w.Check(live)
+			if report == nil || w.OnTimeout(report) != want {
+				t.Errorf("after %v the timeout of the wait %s says %q, want %q", report, name, w.OnTimeout(report), want)
+			}
+		}
+	}
+}
+
+// A power-off that stopped the controller as an app kept it with the apps, and no start step runs before linstor's waits.
+func TestPowerOnOfAControllerKeptAsAnApp(t *testing.T) {
+	const controllerPath = "/1.0/instances/linstor-controller"
+
+	used := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+
+	var ctlRuns, appRuns atomic.Bool
+
+	instance := func(name string, runs *atomic.Bool) api.Instance {
+		i := api.Instance{Name: name, Project: "default", Type: "container", Location: "node-1", Status: api.Stopped.String(), LastUsedAt: used}
+		if runs.Load() {
+			i.Status, i.LastUsedAt = api.Running.String(), used.Add(time.Hour)
+		}
+
+		return i
+	}
+
+	node, target := fake.NewNode(t), newTarget(t)
+	target.ID, target.Addresses, target.Keeper = "env:test:1", map[string]string{"node-1": node.Addr()}, runtime.FileKeeper(t.TempDir())
+
+	node.Handle("/1.0", server("node-1", nil))
+	node.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: node.URL(), Status: "Online"}})
+	node.Handle("/1.0/certificates", []api.Certificate{})
+	node.Handle("/1.0/storage-pools", []api.StoragePool{})
+	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) {
+		return http.StatusOK, []api.Instance{instance("app", &appRuns), instance("linstor-controller", &ctlRuns)}
+	})
+	node.HandleFunc("/1.0/instances/app", func(*http.Request) (int, any) { return http.StatusOK, instance("app", &appRuns) })
+	node.HandleFunc(controllerPath, func(*http.Request) (int, any) { return http.StatusOK, instance("linstor-controller", &ctlRuns) })
+	node.Operation("/1.0/instances/app/state", nil)
+	node.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
+		appRuns.Store(true)
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
+	})
+
+	connection := linstor.Controller{Connection: "http://10.171.0.101:3370"}
+	silent, answering := connection, connection
+	silent.Unread = "no route"
+	answering.Version, answering.Project, answering.Instance, answering.Member = "1.35.3", "default", "linstor-controller", "node-1"
+
+	parts := []*linstor.State{{Controller: silent, Unread: silent.Unread}}
+	modules := []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}
+
+	c, err := module.Observe(t.Context(), target, modules)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+
+	err = target.Keeper.Save(t.Context(), target.Identity(c), "cluster", []byte(`{"stopped":[{"project":"default","name":"app","last_used":"2026-12-23T22:00:00Z"},{"project":"default","name":"linstor-controller","last_used":"2026-12-23T22:00:00Z","autostart_priority":"100"}]}`))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	state := t.TempDir()
+
+	powerOn := func(resume string) (string, string, error) {
+		var out bytes.Buffer
+
+		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: modules})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweron", Resume: resume, Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
+
+		return r.ID, out.String(), errors.Join(err, r.Close())
+	}
+
+	linstor.SetSatellitesDeadline(t, time.Second)
+
+	id, out, err := powerOn("")
+	requireContains(t, err, "wait every member's satellite is online: ", "the controller's lists weren't read: no route. "+startController+". Operation "+id+" is unfinished")
+
+	if !errors.Is(err, runtime.ErrTimeout) || appRuns.Load() {
+		t.Fatalf("Operate() = %v with app started: %t, want ErrTimeout before any start:\n%s", err, appRuns.Load(), out)
+	}
+
+	// As after incus start linstor-controller.
+	ctlRuns.Store(true)
+
+	parts[0] = &linstor.State{Controller: answering, Satellites: map[string]linstor.Satellite{"node-1": {Connection: "ONLINE"}}}
+
+	linstor.SetSatellitesDeadline(t, time.Minute)
+
+	_, out, err = powerOn(id)
+	if err != nil || !appRuns.Load() || !strings.Contains(out, "operation "+id+": done") {
+		t.Fatalf("the resume = %v with app started: %t, want it done:\n%s", err, appRuns.Load(), out)
+	}
+
+	if slices.ContainsFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, "PUT "+controllerPath) }) {
+		t.Fatalf("the resume started linstor-controller, which runs: %q", node.Requests())
+	}
+
+	docs, err := target.Keeper.Load(t.Context(), target.Identity(c))
+	if err != nil || len(docs["cluster"]) != 0 {
+		t.Fatalf("after the resume Load() = %s, %v, want no list kept", docs["cluster"], err)
+	}
 }
