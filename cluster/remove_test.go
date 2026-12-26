@@ -148,7 +148,12 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 	}
 
 	c := justDown()
-	requireFails(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3. Nothing answers for node-4 or node-5")
+
+	// Incus lists these two as they are, and something answers at both.
+	memberAs(c, "node-4", cluster.Offline, true)
+	memberAs(c, "node-5", cluster.Evacuated, true)
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
 
 	// As through one forwarded port, which leads to no member's own address.
 	forwarded := justDown()
