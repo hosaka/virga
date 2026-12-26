@@ -65,6 +65,22 @@ func TestPlanKeepsOrder(t *testing.T) {
 	}
 }
 
+func TestGateWithin(t *testing.T) {
+	p := plan.New(nil)
+	p.Gate("a", holds)
+	p.GateWithin("b", 10*time.Second, holds)
+	p.Gate("c", holds)
+
+	gates := checkNames(p.Gates())
+	if !slices.Equal(gates, []string{"a", "b", "c"}) {
+		t.Errorf("Gates() = %v, want [a b c]", gates)
+	}
+
+	if p.Within("a") != 0 || p.Within("b") != 10*time.Second {
+		t.Errorf("Within() = %s for a and %s for b, want 0s and 10s", p.Within("a"), p.Within("b"))
+	}
+}
+
 func TestValidate(t *testing.T) {
 	valid := plan.New(nil)
 	valid.Gate("a", holds)

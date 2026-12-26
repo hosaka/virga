@@ -21,6 +21,7 @@ const DefaultStepDeadline = time.Minute
 type Plan struct {
 	modules  []module.Module
 	gates    []model.NamedCheck
+	within   map[string]time.Duration // how long each gate of GateWithin may take to hold, by name
 	entries  []Entry
 	posts    []model.NamedCheck
 	notes    []string
@@ -31,7 +32,7 @@ type Plan struct {
 
 // New is an empty plan whose hooks come from modules, given in module order.
 func New(modules []module.Module) *Plan {
-	return &Plan{modules: modules}
+	return &Plan{modules: modules, within: map[string]time.Duration{}}
 }
 
 // Resumed reports whether an earlier run of the operation left it unfinished.
@@ -72,6 +73,12 @@ func (p *Plan) Gate(name string, check model.Check) {
 	p.gates = append(p.gates, model.NamedCheck{Name: name, Check: check})
 }
 
+// GateWithin adds a gate whose failure can pass by itself, so it refuses only once within has passed.
+func (p *Plan) GateWithin(name string, within time.Duration, check model.Check) {
+	p.Gate(name, check)
+	p.within[name] = within
+}
+
 // Step adds a step after the entries added so far.
 func (p *Plan) Step(s Step) {
 	p.entries = append(p.entries, Entry{Step: &s})
@@ -95,6 +102,11 @@ func (p *Plan) Note(text string) {
 // Gates are the plan's gates, in the order they were added.
 func (p *Plan) Gates() []model.NamedCheck {
 	return p.gates
+}
+
+// Within is how long the gate may take to hold, 0 for one that refuses at once.
+func (p *Plan) Within(gate string) time.Duration {
+	return p.within[gate]
 }
 
 // Entries are the plan's steps and waits, in the order they were added.
