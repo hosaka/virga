@@ -1668,3 +1668,15 @@ func TestResumePowerOffSkipsAMemberThatWentOff(t *testing.T) {
 		"wait nothing answers at any member's address: done", "post no member answers: ok", "operation " + id + ": done",
 	})
 }
+
+func TestACarriedPowerOffWithInstancesUnreadKeepsTheOlderList(t *testing.T) {
+	c := poweredOn()
+	cluster.From(c).Unread = "boom"
+	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{entry("y", t0)}}
+
+	for _, e := range powerOffPlan(c).Entries() {
+		if e.Step != nil && e.Step.Keeps {
+			t.Fatalf("the plan has the step %s, which would keep a list of unread instances", e.Name())
+		}
+	}
+}

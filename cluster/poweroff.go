@@ -98,7 +98,10 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 			}
 		}
 
-		p.Step(noteStep(p, c))
+		// Unread instances refuse a plan's own run at its gate, and a carried run keeps the older list.
+		if instancesRead(c) == nil {
+			p.Step(noteStep(p, c))
+		}
 	}
 
 	// Every stop comes before the first power-off, so once one began they all ran.
@@ -334,8 +337,9 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 
 	return plan.Step{
-		Name: "note the running apps",
-		Say:  "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
+		Name:  "note the running apps",
+		Keeps: true,
+		Say:   "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
 		Do: func(ctx context.Context, a *plan.Action) error {
 			all := readInError(ctx, a.Target, members, apps(p, c))
 
