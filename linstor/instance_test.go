@@ -82,7 +82,7 @@ func TestFindInstance(t *testing.T) {
 				connection = strings.Replace(connection, "127.0.0.1", tc.host, 1)
 			}
 
-			want := linstor.Controller{Connection: connection, Version: "1.35.3", InstanceUnread: tc.unread}
+			want := linstor.Controller{Connection: connection, Version: "1.35.3", InstanceUnread: tc.unread, InstanceSettled: tc.want == "" && tc.unread == ""}
 			if tc.want != "" {
 				want.Project, want.Instance, _ = strings.Cut(tc.want, "/")
 				want.Member = "node-1"
@@ -170,14 +170,25 @@ func TestFindInstanceThatIsKnown(t *testing.T) {
 		t.Errorf("on another member the controller is %+v, want %+v", got, want)
 	}
 
-	none := linstor.Controller{Connection: connection, Version: "1.35.3"}
+	none := linstor.Controller{Connection: connection, Version: "1.35.3", InstanceSettled: true}
 
-	for _, asks := range []int{1, 0} {
+	for _, asks := range []int{1, 0, 0} {
 		got = next(connection, asks, app)
 		if got != none {
 			t.Errorf("without its instance the controller is %+v, want %+v", got, none)
 		}
 	}
+
+	// A record of v0.1.0 has no instance for one outside the project default, which was all it searched.
+	linstor.From(target.Earlier).Controller.InstanceSettled = false
+	cluster.From(target.Earlier).Instances = []cluster.Instance{{Project: "default", Name: "app", Status: "Running"}, {Project: "infra", Name: "ctl", Status: "Running"}}
+
+	got = next(connection, 1, app, ctl)
+	if got != want {
+		t.Errorf("after an earlier model that settled nothing the controller is %+v, want %+v", got, want)
+	}
+
+	next(connection, 1, app)
 
 	got = next(connection, 1, app, ctl)
 	if got != want {

@@ -23,8 +23,10 @@ func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, host 
 	}
 
 	i, known := knownInstance(t, local.Instances, ctl.Connection)
+	ctl.InstanceSettled = known && i == nil
+
 	if !known && len(running(local.Instances)) > 0 {
-		i, ctl.InstanceUnsettled, ctl.InstanceUnread = instanceAt(ctx, t, c, host)
+		i, ctl.InstanceSettled, ctl.InstanceUnread = instanceAt(ctx, t, c, host)
 	}
 
 	if i != nil {
@@ -41,11 +43,11 @@ func knownInstance(t *module.Target, instances []cluster.Instance, connection st
 	earlier := From(t.Earlier).Controller
 
 	switch {
-	case earlier.Connection != connection || earlier.InstanceUnread != "" || earlier.InstanceUnsettled:
+	case earlier.Connection != connection || earlier.InstanceUnread != "":
 		return nil, false
 	case earlier.Instance == "":
 		// A controller that didn't answer may be an instance that had no address yet.
-		return nil, earlier.Unread == "" && slices.Equal(running(cluster.From(t.Earlier).Instances), running(instances))
+		return nil, earlier.InstanceSettled && earlier.Unread == "" && slices.Equal(running(cluster.From(t.Earlier).Instances), running(instances))
 	}
 
 	at := slices.IndexFunc(instances, func(i cluster.Instance) bool { return i.Project == earlier.Project && i.Name == earlier.Instance })
@@ -76,8 +78,8 @@ func refOf(i cluster.Instance) string {
 	return i.Project + "/" + i.Name
 }
 
-// instanceAt is the instance that has an address of host, nil when none has, within RequestTimeout. unsettled is set when none has and one that runs showed no address, and unread is why it isn't known.
-func instanceAt(ctx context.Context, t *module.Target, c *model.Cluster, host string) (i *cluster.Instance, unsettled bool, unread string) {
+// instanceAt is the instance that has an address of host, nil when none has, within RequestTimeout. settled is set when none has and every one that runs showed its addresses, and unread is why it isn't known.
+func instanceAt(ctx context.Context, t *module.Target, c *model.Cluster, host string) (i *cluster.Instance, settled bool, unread string) {
 	addresses, unread := resolve(ctx, host)
 	if unread != "" {
 		return nil, false, "the controller's address isn't known: " + unread
@@ -100,12 +102,12 @@ func instanceAt(ctx context.Context, t *module.Target, c *model.Cluster, host st
 
 	switch len(holders) {
 	case 0:
-		stateless, unsettled := unseen(cluster.From(c).Instances, answer)
+		stateless, settled := unseen(cluster.From(c).Instances, answer)
 		if len(stateless) > 0 {
 			return nil, false, fmt.Sprintf("Incus gives no state of %s, which may have the controller's address", strings.Join(stateless, ", "))
 		}
 
-		return nil, unsettled, ""
+		return nil, settled, ""
 	case 1:
 		return &holders[0], false, ""
 	default:
@@ -131,8 +133,8 @@ func holdersOf(addresses []string, answer []api.InstanceFull) []cluster.Instance
 	return holders
 }
 
-// unseen are the instances that run and that answer has no state of, as project/name in order. Incus leaves one that moves out of its answer. unsettled is set when answer shows no address of one that listed has as running.
-func unseen(listed []cluster.Instance, answer []api.InstanceFull) (stateless []string, unsettled bool) {
+// unseen are the instances that run and that answer has no state of, as project/name in order. Incus leaves one that moves out of its answer. settled is set when answer shows an address of every one that listed has as running.
+func unseen(listed []cluster.Instance, answer []api.InstanceFull) (stateless []string, settled bool) {
 	addressed := map[string]bool{} // by project/name, whether answer has an address of it
 
 	for _, i := range answer {
@@ -144,9 +146,11 @@ func unseen(listed []cluster.Instance, answer []api.InstanceFull) (stateless []s
 		}
 	}
 
+	settled = true
+
 	for _, ref := range running(listed) {
 		has, answered := addressed[ref]
-		unsettled = unsettled || !has
+		settled = settled && has
 
 		if !answered {
 			stateless = append(stateless, ref)
@@ -155,7 +159,7 @@ func unseen(listed []cluster.Instance, answer []api.InstanceFull) (stateless []s
 
 	slices.Sort(stateless)
 
-	return stateless, unsettled
+	return stateless, settled
 }
 
 // addressesIn are the addresses of an instance in state but those for itself alone or its link, none without a state.

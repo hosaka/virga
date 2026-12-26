@@ -264,17 +264,17 @@ func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
 
 	for _, tc := range []struct {
 		connection string
-		unsettled  bool
+		settled    bool
 		unread     string
 		want       string // "" for none
 	}{
-		{"http://10.171.0.101:3370", false, "", shown + "10.171.0.101" + stopped},
 		{"http://10.171.0.101:3370", true, "", shown + "10.171.0.101" + stopped},
-		{"ctl-1.home,https://ctl-2.home:3371", false, "", shown + "ctl-1.home or ctl-2.home" + stopped},
+		{"http://10.171.0.101:3370", false, "", shown + "10.171.0.101" + stopped},
+		{"ctl-1.home,https://ctl-2.home:3371", true, "", shown + "ctl-1.home or ctl-2.home" + stopped},
 		{"http://10.171.0.101:3370", false, "no route", ""},
 	} {
 		c := withVolume(t, exact)
-		linstor.From(c).Controller = linstor.Controller{Connection: tc.connection, Version: "1.35.3", InstanceUnread: tc.unread, InstanceUnsettled: tc.unsettled}
+		linstor.From(c).Controller = linstor.Controller{Connection: tc.connection, Version: "1.35.3", InstanceUnread: tc.unread, InstanceSettled: tc.settled}
 
 		notes := slices.DeleteFunc(powerOffPlan(t, c).Notes(), func(n string) bool { return strings.HasPrefix(n, "the apps it stops") })
 
