@@ -2,6 +2,7 @@ package linstor
 
 import (
 	"fmt"
+	"slices"
 
 	"hosaka.cc/virga/model"
 )
@@ -71,10 +72,33 @@ type Replica struct {
 
 // VolumeDefinition is a volume of a resource.
 type VolumeDefinition struct {
-	Resource string `json:"resource"`
-	Number   int    `json:"number"`
-	SizeKiB  int64  `json:"size_kib"`
-	Exact    bool   `json:"exact"` // the resource definition's DrbdOptions/ExactSize
+	Resource      string            `json:"resource"`
+	Number        int               `json:"number"`
+	SizeKiB       int64             `json:"size_kib"`
+	Exact         bool              `json:"exact"`                    // the resource definition's DrbdOptions/ExactSize
+	Minor         int               `json:"minor"`                    // of its DRBD device, the same on every member
+	Devices       map[string]int64  `json:"devices,omitempty"`        // an exact volume's device size in KiB, by node, where it was read
+	DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn't, by the other nodes with a replica
+}
+
+// resource is the resource definition name, one with nothing in it when the lists have none.
+func (s *State) resource(name string) Resource {
+	i := slices.IndexFunc(s.Resources, func(r Resource) bool { return r.Name == name })
+	if i < 0 {
+		return Resource{}
+	}
+
+	return s.Resources[i]
+}
+
+// volumeName is what a person knows resource's volumes by: "containers/incus-volume-app" for one that Incus made, and else resource itself.
+func (s *State) volumeName(resource string) string {
+	r := s.resource(resource)
+	if r.IncusType == "" {
+		return resource
+	}
+
+	return r.IncusType + "/" + r.IncusName
 }
 
 // From is the module's part of c, and panics when c has none.

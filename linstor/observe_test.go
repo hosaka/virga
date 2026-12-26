@@ -447,9 +447,10 @@ func TestObserveReadsTheController(t *testing.T) {
 		t.Errorf("the resources are\n%+v, want\n%+v", s.Resources, resources)
 	}
 
+	unread := map[string]string{"node-1": noContainer, "node-2": noContainer, "node-3": noContainer}
 	volumes := []linstor.VolumeDefinition{
-		{Resource: appResource, SizeKiB: 10485760, Exact: true},
-		{Resource: imageResource, SizeKiB: 10485760, Exact: true},
+		{Resource: appResource, SizeKiB: 10485760, Exact: true, Minor: 1001, DevicesUnread: unread},
+		{Resource: imageResource, SizeKiB: 10485760, Exact: true, Minor: 1000, DevicesUnread: unread},
 	}
 
 	if !reflect.DeepEqual(s.Volumes, volumes) {

@@ -163,6 +163,32 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
+// SizesRead holds when the device of every volume with an exact size was read on a member with a replica. One is enough, since DRBD gives each connected replica the same size.
+var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	return report(sizesUnread(s))
+})
+
+// NoDrift holds when SizesRead does and no device is larger than the exact size of its volume.
+var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	errs := sizesUnread(s)
+
+	for _, v := range grown(s) {
+		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), largest(v)-v.SizeKiB))
+	}
+
+	return report(errs)
+})
+
 // StagedMatchesController holds when the satellite member starts at its next boot is the controller's version.
 func StagedMatchesController(member string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
@@ -351,6 +377,63 @@ func useUnknown(s *State, node string, n int) error {
 	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
 }
 
+// sizesUnread are the failures of the volumes with an exact size and a replica whose device was read on no node.
+func sizesUnread(s *State) []error {
+	var errs []error
+
+	for _, v := range s.Volumes {
+		if v.Exact && len(v.Devices) == 0 && len(s.resource(v.Resource).Replicas) > 0 {
+			errs = append(errs, sizeUnread(s, v))
+		}
+	}
+
+	return errs
+}
+
+// sizeUnread is why v's device was read on no node: the reads that failed, or without one the nodes to start a container on.
+func sizeUnread(s *State, v VolumeDefinition) error {
+	unread := fmt.Sprintf("the size of %s wasn't read", s.volumeName(v.Resource))
+	nodes := slices.Sorted(maps.Keys(v.DevicesUnread))
+
+	var failed []string
+
+	for _, node := range nodes {
+		if v.DevicesUnread[node] != noContainer {
+			failed = append(failed, node+": "+v.DevicesUnread[node])
+		}
+	}
+
+	switch {
+	case len(nodes) == 0:
+		return errors.New(unread)
+	case len(failed) > 0:
+		return fmt.Errorf("%s (%s)", unread, strings.Join(failed, " and "))
+	}
+
+	where := "it"
+	if len(nodes) > 1 {
+		where = "one of them"
+	}
+
+	return fmt.Errorf("%s, no container runs on %s. Start any container on %s", unread, strings.Join(nodes, " or "), where)
+}
+
+// grown are the volumes with an exact size and a device larger than it.
+func grown(s *State) []VolumeDefinition {
+	return slices.DeleteFunc(slices.Clone(s.Volumes), func(v VolumeDefinition) bool { return !v.Exact || largest(v) <= v.SizeKiB })
+}
+
+// largest is the size in KiB of the largest of v's devices, 0 when none was read.
+func largest(v VolumeDefinition) int64 {
+	var size int64
+
+	for _, s := range v.Devices {
+		size = max(size, s)
+	}
+
+	return size
+}
+
 // count is n of noun, and the verb that goes with them.
 func count(n int, noun string) (counted, verb string) {
 	if n == 1 {
@@ -422,12 +505,12 @@ func stagedMatches(s *State, member string) error {
 	return nil
 }
 
-// report is the errors that aren't nil on one line, marked as one that waiting won't fix when one of them is, nil when there are none.
+// report is the errors that aren't nil on one line, each text once, marked as one that waiting won't fix when one of them is, nil when there are none.
 func report(errs []error) error {
 	var texts []string
 
 	for _, err := range errs {
-		if err != nil {
+		if err != nil && !slices.Contains(texts, err.Error()) {
 			texts = append(texts, err.Error())
 		}
 	}

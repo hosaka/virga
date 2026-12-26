@@ -39,7 +39,7 @@ const (
 	established = "Established"
 )
 
-// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout. What can't be read is recorded with the reason.
+// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout, and after the controller's lists the sizes of the DRBD devices. What can't be read is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	s := &State{}
 
@@ -190,7 +190,7 @@ func emptyLists() lists {
 	return lists{satellites: map[string]Satellite{}, resources: []Resource{}, volumes: []VolumeDefinition{}}
 }
 
-// observeController reads the controller c's Incus uses, its lists and then the instance it runs in. When one list can't be read all are empty, and unread says why.
+// observeController reads the controller c's Incus uses, its lists, and then the instance it runs in beside the devices of its volumes. When one list can't be read all are empty, and unread says why.
 func observeController(ctx context.Context, t *module.Target, c *model.Cluster) (ctl Controller, l lists, unread string) {
 	ctl.Connection = connectionOf(c)
 	if ctl.Connection == "" {
@@ -207,7 +207,12 @@ func observeController(ctx context.Context, t *module.Target, c *model.Cluster) 
 
 	ctl.Version, l, ctl.Unread, unread = readController(ctx, client)
 
-	findInstance(ctx, t, c, client.BaseURL().Hostname(), &ctl)
+	var wg sync.WaitGroup
+
+	wg.Go(func() { findInstance(ctx, t, c, client.BaseURL().Hostname(), &ctl) })
+	wg.Go(func() { observeDevices(ctx, t, c, l) })
+
+	wg.Wait()
 
 	return ctl, l, unread
 }
@@ -385,6 +390,13 @@ func volumesOf(d golinstor.ResourceDefinitionWithVolumeDefinition) []VolumeDefin
 
 		if v.VolumeNumber != nil {
 			volume.Number = int(*v.VolumeNumber)
+		}
+
+		for _, layer := range v.LayerData {
+			drbd, ok := layer.Data.(*golinstor.DrbdVolumeDefinition)
+			if ok {
+				volume.Minor = int(drbd.MinorNumber)
+			}
 		}
 
 		volumes = append(volumes, volume)

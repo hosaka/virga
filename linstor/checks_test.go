@@ -141,7 +141,7 @@ func TestChecksWithoutACluster(t *testing.T) {
 
 	for name, check := range map[string]model.Check{
 		"Synced": linstor.Synced, "Idle": linstor.Idle, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers,
-		"UseKnown":        linstor.UseKnown,
+		"UseKnown": linstor.UseKnown, "SizesRead": linstor.SizesRead, "NoDrift": linstor.NoDrift,
 		"SatelliteOnline": linstor.SatelliteOnline("node-1"), "StagedMatchesController": linstor.StagedMatchesController("node-1"),
 	} {
 		err := check(c)
@@ -308,7 +308,10 @@ func TestSyncedWithASatelliteStillToReboot(t *testing.T) {
 
 // The key being unset matters on a cluster that should have a controller.
 func TestChecksWithoutAController(t *testing.T) {
-	checks := map[string]model.Check{"Synced": linstor.Synced, "Idle": linstor.Idle, "UseKnown": linstor.UseKnown, "Agrees": linstor.Agrees}
+	checks := map[string]model.Check{
+		"Synced": linstor.Synced, "Idle": linstor.Idle, "UseKnown": linstor.UseKnown, "Agrees": linstor.Agrees,
+		"SizesRead": linstor.SizesRead, "NoDrift": linstor.NoDrift,
+	}
 
 	// A section SettingsOf refuses is a section all the same.
 	for section, want := range map[string]string{"": "", "{drives: [linstor]}": "storage.linstor.controller_connection is unset"} {
@@ -327,7 +330,7 @@ func TestChecksWithoutAController(t *testing.T) {
 func TestSyncedWhenUnread(t *testing.T) {
 	c := changed(t, func(s *linstor.State) { *s = linstor.State{Unread: "no route"} })
 
-	for _, check := range []model.Check{linstor.Synced, linstor.Idle, linstor.UseKnown, linstor.Agrees, linstor.SatelliteOnline("node-1")} {
+	for _, check := range []model.Check{linstor.Synced, linstor.Idle, linstor.UseKnown, linstor.Agrees, linstor.SizesRead, linstor.NoDrift, linstor.SatelliteOnline("node-1")} {
 		requireError(t, check(c), "the controller's lists weren't read: no route")
 	}
 }
