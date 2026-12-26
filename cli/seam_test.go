@@ -104,10 +104,18 @@ func TestASetupWhoseModuleNeedsASeamIsRefused(t *testing.T) {
 	}
 }
 
+func TestASetupWhoseModulesNeedNoSeamIsAccepted(t *testing.T) {
+	code, _, stderr := virga(t, "--help")
+	if code != 0 {
+		t.Fatalf("a setup of Virga's modules with no seam manifest = %d, %q, want 0", code, stderr)
+	}
+}
+
 func TestASeamThatDoesNotValidateIsRefused(t *testing.T) {
 	m := &seam.Manifest{Root: "../elsewhere"}
+	c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Seam: m}
 
-	code, _, stderr := runWith(t, staging("", m), "--help")
+	code, _, stderr := runWith(t, c, "--help")
 	if code != 2 || !strings.Contains(stderr, m.Validate().Error()) {
 		t.Fatalf("a setup whose seam leaves the repository = %d, %q, want 2 with %v", code, stderr, m.Validate())
 	}
