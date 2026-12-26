@@ -274,10 +274,10 @@ IncusOS needs firmware that reports a Secure Boot state, and which value of `sec
 | `true` | uses its Secure Boot firmware | Where the generic firmware has no Secure Boot at all, as on Void Linux. On a host of the first kind it loads Microsoft's keys and IncusOS can't enroll its own. |
 
 - **Virga finds it when it creates an environment,** before anything is downloaded, and stores it in `user.virga.host`. An environment that exists keeps its own.
-  - It starts an empty machine on the generic firmware, in a project of its own, and reads the UEFI variables the firmware writes. Firmware built with Secure Boot writes `CustomMode`, and before `BootOrder`. So `CustomMode` says `false`, and `BootOrder` without it says `true`. That takes 2 seconds, and after 30 the create fails.
-  - The project is deleted before the create goes on, after an interrupt too. One that a killed process left is deleted the next time, once it is a minute old.
+  - It starts an empty machine on the generic firmware, in a project of its own, and reads the UEFI variables the firmware writes. Firmware built with Secure Boot writes `CustomMode`, and before `BootOrder`. So `CustomMode` says `false`, and `BootOrder` without it says `true`. That takes 2 seconds, and after 30 the create fails. Deleting the project gets another 30, and an error names one that stays behind.
+  - The project is deleted before the create goes on, after an interrupt too, which then ends a test run as at any other time. One that a killed process left is deleted the next time, once it is 2 minutes old.
 - **A value that is given wins,** and nothing is started: `--secureboot` or `--secureboot=false` at `virga env create`, `VIRGA_SECUREBOOT` for a test run.
-- **An Incus without the API extension `instance_nvram`** can't say what the firmware wrote. The setting is `false` there unless it is given.
+- **An Incus without the API extension `instance_nvram`** can't say what the firmware wrote. The setting is `false` there unless it is given, and the log says why.
 - **A wrong `false` is detected.** IncusOS's initrd then stops at `Unable to determine SecureBoot state` on the console and the agent never comes up. Install step 3 reads the console log, section 5.4, and fails with an error that says how to delete the environment and create it again, since it keeps its setting.
 - **A wrong `true` isn't.** On a host that takes `false` the firmware then refuses IncusOS's boot loader, the agent never comes up, and install step 3 fails after its 5 minutes with the console log, section 5.4. Its last lines hold `Access Denied -- rejected probably by Secure Boot`, and no error names the setting.
 
