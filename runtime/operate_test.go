@@ -1202,6 +1202,47 @@ func TestResume(t *testing.T) {
 	}
 }
 
+func TestResumeRunsAStepThatRunsAgain(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	ran := map[string]int{}
+	fixed := false
+
+	count := func(key string) func(context.Context, *plan.Action) error {
+		return func(context.Context, *plan.Action) error {
+			ran[key]++
+			if key == "c" && !fixed {
+				return errors.New("boom")
+			}
+
+			return nil
+		}
+	}
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: count("a"), Again: true})
+		p.Step(plan.Step{Name: "b", Do: count("b")})
+		p.Step(plan.Step{Name: "c", Do: count("c")})
+	}
+
+	id := unfinished(t, state, w, build)
+	fixed = true
+
+	out, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || !maps.Equal(ran, map[string]int{"a": 2, "b": 1, "c": 2}) {
+		t.Fatalf("the resume's Operate() = %v with the Dos run %v, want nil, b once and a and c twice", err, ran)
+	}
+
+	want := []string{
+		"plan test.op on lab: 0 nodes", "step a: to do", "step b: done already", "step c: to do",
+		"step a: done", "step b: done already", "step c: done", "operation " + id + ": done",
+	}
+
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
 func TestResumeSkipsWhatTheRecordSaysRan(t *testing.T) {
 	state := t.TempDir()
 	w := newWorld()

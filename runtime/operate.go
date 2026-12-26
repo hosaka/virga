@@ -389,13 +389,18 @@ func (o *operation) entries(c *model.Cluster) {
 	}
 }
 
-// doneAlready reports whether s needn't run: its Done holds on c, or it has none and the record's log has it done in an earlier run.
+// doneAlready reports whether s needn't run: its Done holds on c, or it has none and doneByRecord holds.
 func (o *operation) doneAlready(s *plan.Step, c *model.Cluster) bool {
 	if s.Done == nil {
-		return o.ran[s.Name]
+		return o.doneByRecord(s)
 	}
 
 	return s.Done(c) == nil
+}
+
+// doneByRecord reports whether the record's log has s done in an earlier run and s doesn't run again.
+func (o *operation) doneByRecord(s *plan.Step) bool {
+	return o.ran[s.Name] && !s.Again
 }
 
 // header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
@@ -588,7 +593,7 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 
 // step logs that s started and runs its Do unless it is done already, then decides from Do's error and its probe, or without one its Done, whether it took effect.
 func (o *operation) step(ctx context.Context, s *plan.Step) error {
-	if s.Done == nil && o.ran[s.Name] {
+	if s.Done == nil && o.doneByRecord(s) {
 		return o.skipped(s)
 	}
 
