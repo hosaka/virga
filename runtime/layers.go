@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/signal"
 	"slices"
 	"strings"
@@ -427,8 +428,6 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 			return nil, err
 		}
 
-		r.Log(fmt.Sprintf("found security.secureboot=%t from the host's firmware", settings.SecureBoot))
-
 		// The setting is part of every key.
 		wanted, err = want()
 		if err != nil {
@@ -585,12 +584,53 @@ func (r *Run) openLocked(h *substrate.Host, name, command string) (*env.Env, err
 	return e, nil
 }
 
-// findSecureBoot calls find with a context the signals that end a run cancel, since a test's process ends on one without cleaning up.
+// findSecureBoot calls find with a context the signals that end a run cancel, since a test's process ends on one without cleaning up. Once find has, that process gets the signal again and ends.
 func findSecureBoot(ctx context.Context, find func(context.Context) (bool, error)) (bool, error) {
-	ctx, stop := signal.NotifyContext(ctx, Interrupts()...)
-	defer stop()
+	finding, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	return find(ctx)
+	signals, taken := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(signals, Interrupts()...)
+
+	var got os.Signal
+
+	go func() {
+		defer close(taken)
+
+		got = <-signals // nil once signals is closed
+
+		cancel()
+	}()
+
+	secureBoot, err := find(finding)
+
+	signal.Stop(signals)
+	close(signals)
+	<-taken
+
+	if got != nil {
+		passOn(ctx, got)
+	}
+
+	return secureBoot, err
+}
+
+// passOn sends this process the signal s again, unless a handler of the caller's took it too and ended ctx.
+func passOn(ctx context.Context, s os.Signal) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	self, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = self.Signal(s)
+	}
+
+	if err == nil {
+		time.Sleep(time.Second) // the signal ends the process meanwhile
+	}
 }
 
 // keyedHost is the release and the host settings the keys are made of: e's, the wanted release resolved over its own, or with no e a new environment's.

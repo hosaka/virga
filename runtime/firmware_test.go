@@ -3,9 +3,13 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,25 +72,67 @@ func TestEnsureKeepsAnEnvironmentsSecureBoot(t *testing.T) {
 	}
 }
 
-func TestFindSecureBootTakesAnInterrupt(t *testing.T) {
-	_, err := runtime.FindSecureBoot(t.Context(), func(ctx context.Context) (bool, error) {
-		self, err := os.FindProcess(os.Getpid())
-		if err == nil {
-			err = self.Signal(os.Interrupt)
-		}
+// signalledEnv has TestFindSecureBootEndsAProcessWithoutAHandler look for the setting, in the process it starts.
+const signalledEnv = "VIRGA_TEST_SIGNALLED"
 
+// signalled is a check during which this process gets the signal s, and which calls cleanUp once its context has ended.
+func signalled(s syscall.Signal, cleanUp func()) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		err := syscall.Kill(os.Getpid(), s)
 		if err != nil {
 			return false, err
 		}
 
 		select {
 		case <-ctx.Done():
+			cleanUp()
+
 			return false, ctx.Err()
 		case <-time.After(10 * time.Second):
 			return false, errors.New("the context goes on")
 		}
-	})
+	}
+}
+
+func TestFindSecureBootReturnsToAHandler(t *testing.T) {
+	// As virga.Run takes them.
+	ctx, stop := signal.NotifyContext(t.Context(), runtime.Interrupts()...)
+	defer stop()
+
+	context.AfterFunc(ctx, stop)
+
+	_, err := runtime.FindSecureBoot(ctx, signalled(syscall.SIGINT, func() {}))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("FindSecureBoot = %v, want context.Canceled", err)
+	}
+}
+
+func TestFindSecureBootEndsAProcessWithoutAHandler(t *testing.T) {
+	// Not SIGINT, which a shell has its background jobs ignore.
+	const sent = syscall.SIGTERM
+
+	if os.Getenv(signalledEnv) != "" {
+		_, err := runtime.FindSecureBoot(t.Context(), signalled(sent, func() { _, _ = fmt.Println("cleaned up") }))
+		t.Fatalf("the process goes on after FindSecureBoot = %v", err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+
+	child := exec.CommandContext(t.Context(), exe, "-test.run=^"+t.Name()+"$")
+	child.Env = append(os.Environ(), signalledEnv+"=1")
+
+	out, err := child.CombinedOutput()
+
+	exit, isExit := errors.AsType[*exec.ExitError](err)
+	if !isExit {
+		t.Fatalf("the process ended with %v, want %s to end it:\n%s", err, sent, out)
+	}
+
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok || status.Signal() != sent || !strings.Contains(string(out), "cleaned up") {
+		t.Errorf("the process ended with %v, want %s to end it once it cleaned up:\n%s", err, sent, out)
 	}
 }
