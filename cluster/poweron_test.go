@@ -715,6 +715,28 @@ func TestStartTheApps(t *testing.T) {
 	}
 }
 
+func TestStartInstance(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		starts int
+	}{{"Stopped", 1}, {"Running", 0}} {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		served(node, "db", tc.status, t0)
+		node.Operation("/1.0/instances/db/state", nil)
+
+		act, _ := action(envTarget(t, []*fake.Node{node}))
+		c := at(formed(nodes(3), "node-1", "node-2", "node-3"), "node-1", node)
+
+		err := cluster.StartInstance(t.Context(), act, c, cluster.Instance{Project: "apps", Name: "db"})
+		puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return r != "PUT /1.0/instances/db/state?project=apps" })
+
+		if err != nil || len(puts) != tc.starts || len(posts(node)) != 0 {
+			t.Fatalf("with db %s StartInstance = %v and the node saw %v, want %d starts in project apps", tc.status, err, node.Requests(), tc.starts)
+		}
+	}
+}
+
 func TestStartCountsARunningApp(t *testing.T) {
 	cluster.ShortenStart(t, time.Second, 10*time.Millisecond)
 
