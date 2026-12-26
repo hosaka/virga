@@ -318,3 +318,18 @@ func TestValidateProbes(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRefusesAKeepingStepWithADone(t *testing.T) {
+	do := func(context.Context, *plan.Action) error { return nil }
+	holds := func(*model.Cluster) error { return nil }
+
+	p := plan.New(nil)
+	p.Step(plan.Step{Name: "note", Do: do, Done: holds, Keeps: true})
+
+	err := p.Validate()
+
+	const want = "step note keeps a fact and has a Done, which only a step that changes something has"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Validate() = %v, want %q", err, want)
+	}
+}

@@ -250,9 +250,10 @@ type Step struct {
 	Again    bool          // without a Done, runs again on a resume though the record has it as done
 	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
 	Probe    Probe         // asked in place of Done, before the step and after Do at once and then every 2 seconds, with no observation
+	Keeps    bool          // it only keeps a fact, so a run whose steps a command or a person carries out runs it first
 }
 
-// validate refuses a step without Do, a probe without Done and a step with a Done that runs again.
+// validate refuses a step without Do, a probe without Done, and a step with a Done that runs again or only keeps a fact.
 func (s *Step) validate() error {
 	switch {
 	case s.Do == nil:
@@ -261,6 +262,8 @@ func (s *Step) validate() error {
 		return fmt.Errorf("step %s has a probe and no Done", s.Name)
 	case s.Again && s.Done != nil:
 		return fmt.Errorf("step %s runs again and has a Done", s.Name)
+	case s.Keeps && s.Done != nil:
+		return fmt.Errorf("step %s keeps a fact and has a Done, which only a step that changes something has", s.Name)
 	}
 
 	return nil
