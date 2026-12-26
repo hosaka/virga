@@ -64,7 +64,7 @@ func (h *Host) tryFirmware(ctx context.Context, pool string) (secureBoot bool, e
 	limited, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 
-	p, err := h.within(limited).CreateProject(name, map[string]string{firmwareKey: time.Now().UTC().Format(time.RFC3339)})
+	p, err := h.within(limited).createProject(name, "A Virga check of the host's firmware for Secure Boot", map[string]string{firmwareKey: time.Now().UTC().Format(time.RFC3339)})
 	if err != nil {
 		return false, err
 	}
@@ -149,11 +149,11 @@ func (p *Project) createFirmwareMachine(ctx context.Context, pool string) (*Mach
 
 // awaitSetting reads until settingOf knows or deadline, passing over reads that fail, since the firmware writes meanwhile.
 func awaitSetting(ctx context.Context, deadline time.Time, read func() (variables, error)) (bool, error) {
-	last := errors.New("it wrote neither CustomMode nor BootOrder")
+	var last error
 
 	for time.Now().Before(deadline) {
 		vars, err := read()
-		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, context.DeadlineExceeded) {
 			last = err
 		}
 
@@ -167,6 +167,10 @@ func awaitSetting(ctx context.Context, deadline time.Time, read func() (variable
 			return false, ctx.Err()
 		case <-time.After(firmwarePoll):
 		}
+	}
+
+	if last == nil {
+		last = errors.New("it wrote neither CustomMode nor BootOrder")
 	}
 
 	return false, fmt.Errorf("the firmware didn't tell within %s: %w", firmwareLimit, last)

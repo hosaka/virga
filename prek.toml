@@ -16,14 +16,14 @@ name = "spelling"
 language = "system"
 entry = "typos --force-exclude"
 
-# Of what it checks, only the spelling reads markdown
+# Skipped when all that is staged is markdown, which only the spelling reads. A hook's own file patterns pass over deleted files
 [[repos.hooks]]
 id = "check"
 name = "static analysis"
 language = "system"
-entry = "just check"
+entry = '''bash -c 'git diff --cached --quiet -- ":!*.md" && ! git diff --cached --quiet || just check' '''
 pass_filenames = false
-exclude = '\.md$'
+always_run = true
 
 [[repos]]
 repo = "local"

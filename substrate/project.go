@@ -44,6 +44,11 @@ type Bridge struct {
 
 // CreateProject creates a marked project with the given keys, refused with ErrProjectExists when the host has one of its name.
 func (h *Host) CreateProject(name string, keys map[string]string) (*Project, error) {
+	return h.createProject(name, "A Virga environment", keys)
+}
+
+// createProject is CreateProject with a description.
+func (h *Host) createProject(name, description string, keys map[string]string) (*Project, error) {
 	config := map[string]string{
 		"features.profiles":        "true",
 		"features.storage.volumes": "true",
@@ -55,7 +60,7 @@ func (h *Host) CreateProject(name string, keys map[string]string) (*Project, err
 
 	err := h.server.CreateProject(api.ProjectsPost{
 		Name:       name,
-		ProjectPut: api.ProjectPut{Config: config, Description: "A Virga environment"},
+		ProjectPut: api.ProjectPut{Config: config, Description: description},
 	})
 	if api.StatusErrorCheck(err, http.StatusConflict) {
 		return nil, fmt.Errorf("creating project %s: %w", name, ErrProjectExists)

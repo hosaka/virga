@@ -66,7 +66,7 @@ func checkSoon(t *testing.T, limit time.Duration) {
 	t.Cleanup(func() { firmwarePoll, firmwareLimit = poll, before })
 }
 
-// firmwareHost is a connected host whose generic firmware has Secure Boot, and its projects by name. The operation hangs, one of create, start and delete, never ends.
+// firmwareHost is a connected host whose generic firmware has Secure Boot, and its projects' descriptions by name. The operation hangs, one of create, start and delete, never ends.
 func firmwareHost(t *testing.T, hangs string) (*Host, *sync.Map) {
 	t.Helper()
 
@@ -98,7 +98,7 @@ func firmwareHost(t *testing.T, hangs string) (*Host, *sync.Map) {
 		var created api.ProjectsPost
 
 		_ = json.NewDecoder(r.Body).Decode(&created)
-		projects.Store(created.Name, true)
+		projects.Store(created.Name, created.Description)
 
 		node.HandleFunc("/1.0/projects/"+created.Name, func(r *http.Request) (int, any) {
 			if r.Method == http.MethodDelete {
@@ -195,9 +195,13 @@ func TestSecureBootTakesNoLongerThanItsLimit(t *testing.T) {
 				}
 			}
 
-			projects.Range(func(name, _ any) bool {
+			projects.Range(func(name, description any) bool {
 				if hangs != "delete" {
 					t.Errorf("SecureBoot left project %s", name)
+				}
+
+				if description != "A Virga check of the host's firmware for Secure Boot" {
+					t.Errorf("project %s is described as %q, want what it is for", name, description)
 				}
 
 				return true
@@ -228,16 +232,33 @@ func TestAwaitSettingReadsAgain(t *testing.T) {
 	}
 }
 
-func TestAwaitSettingGivesUp(t *testing.T) {
+func TestAwaitSettingGivesUpWithWhatItReadLast(t *testing.T) {
 	checkSoon(t, 20*time.Millisecond)
 
-	_, err := awaitSetting(t.Context(), time.Now().Add(20*time.Millisecond), func() (variables, error) { return nil, errors.New("Unexpected data") })
-	if err == nil {
-		t.Fatal("awaitSetting succeeded, want its deadline")
-	}
+	const failed, silent = "Unexpected data", "it wrote neither CustomMode nor BootOrder"
 
-	if !strings.Contains(err.Error(), "Unexpected data") {
-		t.Errorf("awaitSetting = %v, want what the last read said", err)
+	for name, tt := range map[string]struct {
+		fails func(read int) bool
+		want  string
+	}{
+		"reads that all fail":        {func(int) bool { return true }, failed},
+		"a first read that fails":    {func(read int) bool { return read == 1 }, silent},
+		"reads that fail in the end": {func(read int) bool { return read > 1 }, failed},
+	} {
+		reads := 0
+
+		_, err := awaitSetting(t.Context(), time.Now().Add(20*time.Millisecond), func() (variables, error) {
+			reads++
+
+			if tt.fails(reads) {
+				return nil, errors.New(failed)
+			}
+
+			return wrote(early), nil
+		})
+		if err == nil || !strings.HasSuffix(err.Error(), tt.want) || reads < 2 {
+			t.Errorf("%s: awaitSetting = %v after %d reads, want it to end in %q", name, err, reads, tt.want)
+		}
 	}
 }
 
