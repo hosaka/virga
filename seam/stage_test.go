@@ -296,7 +296,8 @@ func TestStageEmptiesOnlyACopy(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			repo, copied := newCheckout(t), t.TempDir()
+			// Neither repo nor the directory around it holds the .git.
+			repo, copied := filepath.Join(newCheckout(t), "projects", "repo"), t.TempDir()
 			write(t, repo, "main.tf", "a")
 			write(t, copied, "main.tf", "a")
 
@@ -310,6 +311,52 @@ func TestStageEmptiesOnlyACopy(t *testing.T) {
 			if !maps.Equal(tree(t, repo), before[0]) || !maps.Equal(tree(t, copied), before[1]) {
 				t.Error("Stage changed a directory it refused")
 			}
+		})
+	}
+}
+
+func TestStageRefusesACopyThatIsACheckout(t *testing.T) {
+	tests := map[string]func(t *testing.T) string{
+		"a .git directory": func(t *testing.T) string {
+			t.Helper()
+
+			repo := newCheckout(t)
+			write(t, repo, "main.tf", "a")
+
+			return repo
+		},
+		"a worktree's .git file": func(t *testing.T) string {
+			t.Helper()
+
+			main := newCheckout(t)
+			write(t, main, "main.tf", "a")
+			commit(t, main)
+
+			worktree := filepath.Join(t.TempDir(), "worktree")
+			git(t, main, "worktree", "add", "--quiet", worktree)
+
+			return worktree
+		},
+	}
+
+	for name, checkout := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := checkout(t)
+			// The two are swapped: an earlier copy inside another checkout stands where the repository goes.
+			copied := filepath.Join(newCheckout(t), "copy")
+			write(t, copied, "main.tf", "a")
+
+			entries := list(t, copied)
+			before := tree(t, dir)
+
+			_, err := seam.Manifest{}.Stage(copied, dir, entries, seam.Facts{}, nil)
+
+			after := tree(t, dir)
+			if !maps.Equal(after, before) {
+				t.Errorf("the checkout has %d files, want the %d it had", len(after), len(before))
+			}
+
+			wantError(t, err, "the staged copy "+dir+" has a .git, so it is a checkout and staging would empty it")
 		})
 	}
 }
