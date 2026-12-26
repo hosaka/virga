@@ -63,7 +63,9 @@ func start(t *testing.T, o runtime.Options) (*runtime.Run, *bytes.Buffer) {
 	}
 
 	out := &bytes.Buffer{}
-	o.Out = out
+	if o.Out == nil {
+		o.Out = out
+	}
 
 	r, err := runtime.Start(o)
 	if err != nil {

@@ -35,7 +35,7 @@ type Carrier interface {
 	// event is its line with status and message.
 	event(status, message string) Event
 
-	// carry carries q's operation out on the cluster q.Observed models, p being its plan, and prints how it ended. left is what it left running, nil for nothing.
+	// carry carries q's operation out on the cluster q.Observed models, p being its plan, and prints how it ended. left is what it left running that no interrupt has reached, nil for nothing.
 	carry(ctx context.Context, r *Run, q Request, p *plan.Plan) (left *process.Group, err error)
 }
 
@@ -57,13 +57,13 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	q.Observed = c
 
 	left, err := o.by.carry(ctx, o.r, q, o.p)
-	if err != nil {
-		return err
-	}
-
 	if left != nil {
 		stop := endLeft(ctx, *left)
 		defer stop()
+	}
+
+	if err != nil {
+		return err
 	}
 
 	err = o.posts(ctx)
@@ -147,7 +147,7 @@ func (c Command) carry(ctx context.Context, r *Run, q Request, _ *plan.Plan) (le
 	return left, c.ended(ctx, r, stderr, err)
 }
 
-// run runs the command with the configuration in dir and the intent's JSON on stdin, and is what it left running, its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
+// run runs the command with the configuration in dir and the intent's JSON on stdin, and is what it left running that no interrupt has reached, its stderr's last lines and its error. Its stdout's messages print, and every other line of its output goes to the run's log.
 func (c Command) run(ctx context.Context, r *Run, q Request, dir string) (left *process.Group, stderr []string, err error) {
 	name := c.Path
 	if r.commandDir != "" && !filepath.IsAbs(name) {
@@ -171,6 +171,7 @@ func (c Command) run(ctx context.Context, r *Run, q Request, dir string) (left *
 	r.Log(fmt.Sprintf("command %s: runs with INCUS_CONF %s, VIRGA_OPERATION %s and VIRGA_TARGET %s, and %s on stdin", c.Path, dir, q.Name, target, q.Intent.JSON()))
 
 	tail := process.NewTail(stderrTail)
+	interrupted := false
 
 	err = process.Run(ctx, cmd, process.Options{
 		Stdout: func(line string) { c.stdout(r, line) },
@@ -179,12 +180,17 @@ func (c Command) run(ctx context.Context, r *Run, q Request, dir string) (left *
 			tail.Add(line)
 		},
 		// An interrupt tells the command and every process it started to end.
-		Interrupt: func(cmd *exec.Cmd) error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) },
-		Grace:     commandGrace,
+		Interrupt: func(cmd *exec.Cmd) error {
+			interrupted = true
+
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		},
+		Grace: commandGrace,
 	})
 
+	// What the interrupt reached gets no second signal, at which a tofu that saves its state would quit.
 	group, ok := process.Left(cmd)
-	if ok {
+	if ok && !interrupted {
 		left = &group
 	}
 

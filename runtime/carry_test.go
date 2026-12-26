@@ -310,9 +310,15 @@ func childOf(t *testing.T, dir string) int {
 	return pid
 }
 
-// runs reports whether process pid runs.
-func runs(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
+// ends fails the test unless process pid ends within 5 seconds.
+func ends(t *testing.T, pid int) {
+	t.Helper()
+
+	for deadline := time.Now().Add(5 * time.Second); fake.Runs(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the child still runs after 5s")
+		}
+	}
 }
 
 // leavesAChild is a script's body that leaves a child holding its stdout and exits with 0.
@@ -334,8 +340,134 @@ func TestCommandThatLeavesAChildIsDone(t *testing.T) {
 		t.Fatalf("Operate() = %v after %s with the output %q, want nil within 5s and %q", err, took, lines(out), want)
 	}
 
-	if !runs(child) {
+	if !fake.Runs(child) {
 		t.Fatal("the child ended with a run that nothing interrupted, want it left running")
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestChildOutlivesARunThatEnded(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		t.Run("exit "+exit, func(t *testing.T) {
+			target, _ := served(t)
+			script, dir := carryScript(t, leavesAChild+"exit "+exit+"\n")
+
+			r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+			if (err == nil) != (exit == "0") {
+				t.Fatalf("Operate() = %v for exit %s", err, exit)
+			}
+
+			child := childOf(t, dir)
+			cancel()
+
+			// A watch that outlived the run would end the child at once.
+			time.Sleep(200 * time.Millisecond)
+
+			if !fake.Runs(child) {
+				t.Fatal("the child ended with a context that ended after the run, want it left running")
+			}
+		})
+	}
+}
+
+// writer is a function as an io.Writer.
+type writer func(p []byte)
+
+func (w writer) Write(p []byte) (int, error) {
+	w(p)
+
+	return len(p), nil
+}
+
+func TestInterruptAsACommandExits(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		t.Run("exit "+exit, func(t *testing.T) {
+			target, tmp := served(t)
+			script, dir := carryScript(t, leavesAChild+"echo '{\"message\":\"leaving\"}'\nexit "+exit+"\n")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			// The script has exited by the time ctx ends, and the run hasn't seen its last line through.
+			out := writer(func(p []byte) {
+				if strings.Contains(string(p), "leaving") {
+					time.Sleep(200 * time.Millisecond)
+					cancel()
+				}
+			})
+
+			r, _ := start(t, runtime.Options{Out: out, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Post("p", fails("it never holds"))
+			})})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Operate() = %v, want the context's error", err)
+			}
+
+			ends(t, childOf(t, dir))
+			gone(t, dir, tmp)
+		})
+	}
+}
+
+func TestInterruptSignalsAChildOnce(t *testing.T) {
+	target, tmp := served(t)
+
+	// The script ends at its SIGTERM, and its child notes each one and goes on. The child forks nothing, since a signal that comes as dash forks can end it in spite of its trap.
+	script, dir := carryScript(t, `(
+	trap 'echo TERM >> "$DIR/signals"' TERM
+	: > "$DIR/trapped"
+	while [ -d "$DIR" ] && [ ! -e "$DIR/release" ]; do :; done
+) &
+echo $! > "$DIR/child"
+while [ ! -e "$DIR/trapped" ]; do sleep 0.01; done
+touch "$DIR/ready"
+wait
+`)
+
+	// The child notes the first signal while the run prints that the command failed, so a second isn't merged into it.
+	out := writer(func(p []byte) {
+		if strings.Contains(string(p), "failed") {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+
+	r, _ := start(t, runtime.Options{Out: out, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+	}()
+
+	appears(t, filepath.Join(dir, "ready"))
+
+	child := childOf(t, dir)
+	cancel()
+
+	err := <-ended
+	if !errors.Is(err, context.Canceled) || !fake.Runs(child) {
+		t.Fatalf("Operate() = %v with the child running %t, want the context's error and true", err, fake.Runs(child))
+	}
+
+	err = os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	if err != nil {
+		t.Fatalf("releasing the child: %v", err)
+	}
+
+	ends(t, child)
+
+	signals, err := os.ReadFile(filepath.Join(dir, "signals"))
+	if err != nil || string(signals) != "TERM\n" {
+		t.Fatalf("the child got the signals %q, %v, want one TERM", signals, err)
 	}
 
 	gone(t, dir, tmp)
@@ -366,11 +498,7 @@ func TestInterruptEndsWhatACommandLeft(t *testing.T) {
 	child := childOf(t, dir)
 	cancel()
 
-	for deadline := time.Now().Add(5 * time.Second); runs(child); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the child runs 5s after the interrupt")
-		}
-	}
+	ends(t, child)
 
 	err := <-ended
 	if !errors.Is(err, context.Canceled) {
@@ -403,8 +531,8 @@ func TestCommandThatIgnoresSIGTERMIsKilled(t *testing.T) {
 
 	select {
 	case err := <-ended:
-		if !errors.Is(err, context.Canceled) || runs(command) {
-			t.Fatalf("Operate() = %v with the command running %t, want the context's error and false", err, runs(command))
+		if !errors.Is(err, context.Canceled) || fake.Runs(command) {
+			t.Fatalf("Operate() = %v with the command running %t, want the context's error and false", err, fake.Runs(command))
 		}
 
 	case <-time.After(5 * time.Second):
