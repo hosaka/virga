@@ -25,7 +25,7 @@ func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	return failed.err()
 }
 
-// AskPeer is AskPeers for the pairs of member and each other member that is Online. The address the member list came from is asked through whichever member's it is.
+// AskPeer is AskPeers among member and each other member that is Online, without the failures between two others. The address the member list came from is asked through whichever member's it is.
 func (t *Target) AskPeer(ctx context.Context, member string) error {
 	failed, answered, err := t.askPeers(ctx, func(c *model.Cluster) []string { return notOnlineBeside(c, member) }, nil)
 	if err != nil {
@@ -183,7 +183,7 @@ func failures(requests []peerRequest) peerFailures {
 	return failed
 }
 
-// peerFailures is the error of AskPeers when members don't reach each other: its requests that failed, one or more.
+// peerFailures is the error of AskPeers and AskPeer when members don't reach each other: its requests that failed, one or more.
 type peerFailures []peerRequest
 
 // err is f as an error, nil when no request failed.
@@ -243,7 +243,7 @@ func (f peerFailures) named() []string {
 	return inEvery
 }
 
-// Unreached names, sorted, the members that don't reach the others by err, an error of AskPeers: those that couldn't be asked themselves, and of the failures that name none of these the members in every one, or all they name when none is in every one. It is empty for an error that names no member.
+// Unreached names, sorted, the members that don't reach the others by err, an error of AskPeers or AskPeer: those that couldn't be asked themselves, and of the failures that name none of these the members in every one, or all they name when none is in every one. It is empty for an error that names no member.
 func Unreached(err error) []string {
 	failed, _ := errors.AsType[peerFailures](err)
 
