@@ -260,6 +260,11 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("the TLS configuration of %s: %w", t.Name, err)
 	}
 
+	return t.HTTPClientOver(config)
+}
+
+// HTTPClientOver is HTTPClient with config for its TLS in place of the target's own, for a server that isn't one of the cluster's.
+func (t *Target) HTTPClientOver(config *tls.Config) (*http.Client, error) {
 	base := &http.Transport{
 		TLSClientConfig:     config,
 		Proxy:               nodeProxy,
