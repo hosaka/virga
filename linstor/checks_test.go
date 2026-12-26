@@ -379,6 +379,17 @@ func TestSyncedWhenUnread(t *testing.T) {
 	}
 }
 
+// booted is stateless for node-2 at VERSION_MISMATCH, which has the satellite staged and booted while the controller is another.
+func booted(t *testing.T, staged, controller string) *model.Cluster {
+	t.Helper()
+
+	c := stateless(t, "node-2", "VERSION_MISMATCH")
+	linstor.From(c).Controller.Version = controller
+	linstor.From(c).Members["node-2"] = linstor.Member{Staged: staged}
+
+	return c
+}
+
 func TestSatelliteOnline(t *testing.T) {
 	check := linstor.SatelliteOnline("node-2")
 
@@ -393,6 +404,15 @@ func TestSatelliteOnline(t *testing.T) {
 		"CONNECTED":        "node-2 is CONNECTED",
 	} {
 		requireError(t, check(changed(t, func(s *linstor.State) { setConnection(s, "node-2", connection) })), want)
+	}
+
+	// After a power cut a member runs what it had staged, and another reboot changes nothing.
+	for versions, want := range map[[2]string]string{
+		{"1.36.0", "1.35.3"}: "node-2's satellite is 1.36.0 and the controller 1.35.3. Bring the controller to 1.36.0",
+		{"1.9.3", "1.10.0"}:  "node-2's satellite is 1.9.3 and the controller 1.10.0. Bring node-2's satellite to 1.10.0",
+		{"", "1.35.3"}:       "node-2 runs another satellite than the controller until it reboots",
+	} {
+		requireError(t, check(booted(t, versions[0], versions[1])), want)
 	}
 
 	requireError(t, check(changed(t, func(s *linstor.State) { delete(s.Satellites, "node-2") })), "LINSTOR has no node node-2")
@@ -443,6 +463,10 @@ func TestUseKnown(t *testing.T) {
 	c := stateless(t, "node-2", "VERSION_MISMATCH")
 	linstor.From(c).Resources = linstor.From(c).Resources[:1]
 	requireError(t, linstor.UseKnown(c), rebootFirst("1 replica"))
+
+	err = linstor.UseKnown(booted(t, "1.36.0", "1.35.3"))
+	requireError(t, err, "node-2's satellite is VERSION_MISMATCH and gives no state of its 2 replicas. It is 1.36.0 and the controller 1.35.3. Bring the controller to 1.36.0")
+	requireWontRecover(t, err, true)
 
 	err = linstor.UseKnown(stateless(t, "node-2", "OFFLINE"))
 	requireError(t, err, "whether 2 replicas on node-2 are in use is unknown while its satellite is OFFLINE")
@@ -544,6 +568,8 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 		{linstor.Idle, stateless(t, "node-2", "VERSION_MISMATCH"), 1},
 		{linstor.UseKnown, stateless(t, "node-2", "VERSION_MISMATCH"), 1},
 		{linstor.UseKnown, stateless(t, "node-2", "OFFLINE"), 1},
+		{linstor.UseKnown, booted(t, "1.36.0", "1.35.3"), 1},
+		{linstor.SatelliteOnline("node-2"), booted(t, "1.36.0", "1.35.3"), 1},
 		{linstor.ControllerAnswers, unread, 1},
 		{linstor.ControllerAnswers, older, 3},
 		{linstor.SizesRead, down, 1},

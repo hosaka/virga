@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"hosaka.cc/virga/model"
@@ -124,8 +125,14 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 		}
 
 		replicas, _ := count(unknown[node], "replica")
-		errs = append(errs, model.WontRecover(fmt.Errorf("%s's satellite is %s and gives no state of its %s. Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version",
-			node, versionMismatch, replicas, node)))
+		way := fmt.Sprintf("Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version", node)
+
+		version, other := bootedOther(s, node)
+		if other {
+			way = fmt.Sprintf("It is %s and the controller %s. %s", version, s.Controller.Version, toOneVersion(node, version, s.Controller.Version))
+		}
+
+		errs = append(errs, model.WontRecover(fmt.Errorf("%s's satellite is %s and gives no state of its %s. %s", node, versionMismatch, replicas, way)))
 	}
 
 	return report(errs)
@@ -285,12 +292,15 @@ func satelliteOf(s *State, node string) (Satellite, error) {
 // satelliteOnline holds when node's satellite is ONLINE.
 func satelliteOnline(s *State, node string) error {
 	satellite, err := satelliteOf(s, node)
+	version, other := bootedOther(s, node)
 
 	switch {
 	case err != nil:
 		return err
 	case satellite.Connection == online:
 		return nil
+	case satellite.Connection == versionMismatch && other:
+		return fmt.Errorf("%s's satellite is %s and the controller %s. %s", node, version, s.Controller.Version, toOneVersion(node, version, s.Controller.Version))
 	case satellite.Connection == versionMismatch:
 		return fmt.Errorf("%s runs another satellite than the controller until it reboots", node)
 	case satellite.Connection == offline:
@@ -298,6 +308,34 @@ func satelliteOnline(s *State, node string) error {
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
+}
+
+// bootedOther is the version node has staged, and whether that is known and another than the controller's. A satellite at VERSION_MISMATCH then runs it, as after a power cut, and a reboot doesn't help.
+func bootedOther(s *State, node string) (version string, other bool) {
+	version = s.Members[node].Staged
+
+	return version, version != "" && s.Controller.Version != "" && version != s.Controller.Version
+}
+
+// toOneVersion says which of node's satellite and the controller to change, the older one.
+func toOneVersion(node, satellite, controller string) string {
+	if slices.Compare(numbers(satellite), numbers(controller)) < 0 {
+		return fmt.Sprintf("Bring %s's satellite to %s", node, controller)
+	}
+
+	return "Bring the controller to " + satellite
+}
+
+// numbers are the numbers in version, 1, 35 and 3 in "1.35.3".
+func numbers(version string) []int {
+	var found []int
+
+	for _, digits := range strings.FieldsFunc(version, func(r rune) bool { return r < '0' || r > '9' }) {
+		n, _ := strconv.Atoi(digits)
+		found = append(found, n)
+	}
+
+	return found
 }
 
 // satelliteSynced holds when node's satellite is ONLINE, or a member's that only has to reboot into the controller's version. Of a node that is no member it can't tell one that is gone, which LINSTOR lists until it is told, from one that only reboots.
