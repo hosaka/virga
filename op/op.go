@@ -30,7 +30,7 @@ type Spec[A any] struct {
 	TakesPart   func(m module.Module) bool   // whether m implements one of the operation's hooks. nil: none does.
 	Forms       bool                         // it forms its cluster, so --cluster may name a remote the Incus client doesn't have yet
 
-	// Observe reads what the operation needs beyond the observation into its module's part of c, and changes nothing. It runs once per run, on the live model the run starts with, before Plan or Command. nil reads nothing.
+	// Observe reads what the operation needs beyond the observation into its module's part of c, and changes nothing. It runs once per run, on the live model the run starts with, before Plan or Command, and again on each model that is observed while a gate waits to hold. nil reads nothing.
 	Observe func(ctx context.Context, t *module.Target, c *model.Cluster) error
 }
 
