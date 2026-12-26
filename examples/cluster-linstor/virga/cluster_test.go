@@ -127,9 +127,7 @@ type grownVolume struct {
 	marker string // what the grown part starts with
 }
 
-// growAppVolume moves the app to the member without a disk of its volume, where a stop alone would already take a grown device back, and grows the device over the size LINSTOR has of it.
-//
-// Nothing but the operation under test may follow, since LINSTOR takes the device back when it next writes the volume's configuration.
+// growAppVolume grows the device of the app's volume over the size LINSTOR has of it, with the app on the member without a disk of it, where a stop alone takes the device back. A write to LINSTOR does too, so none may come before the operation under test.
 func growAppVolume(t *testing.T, c *harness.Cluster) grownVolume {
 	t.Helper()
 
