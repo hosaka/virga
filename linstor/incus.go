@@ -7,8 +7,8 @@ import (
 	"maps"
 	"slices"
 
-	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
+	"golang.org/x/sync/errgroup"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
@@ -23,6 +23,9 @@ const (
 	prefixKey     = "linstor.volume.prefix"
 	defaultPrefix = "incus-volume-"
 )
+
+// snapshotReads is how many volumes' snapshots are asked for at once.
+const snapshotReads = 10
 
 // The types Incus gives a volume.
 const (
@@ -55,15 +58,10 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	srv, err := t.Cluster(ctx, c)
-	if err != nil {
-		return []string{}, module.WhyUnread(ctx, "the read of Incus's volumes", err)
-	}
-
 	names = []string{}
 
 	for _, pool := range pools {
-		volumes, err := readVolumes(srv, pool)
+		volumes, err := readVolumes(ctx, t, c, pool)
 		if err != nil {
 			return []string{}, module.WhyUnread(ctx, "the read of Incus's volumes", fmt.Errorf("pool %s: %w", pool, err))
 		}
@@ -76,8 +74,17 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 	return names, ""
 }
 
-// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names.
-func readVolumes(srv incus.InstanceServer, pool string) ([]string, error) {
+// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names. It asks for the snapshots of snapshotReads volumes at once, and for no more after one failed.
+func readVolumes(ctx context.Context, t *module.Target, c *model.Cluster, pool string) ([]string, error) {
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(snapshotReads)
+
+	// Within the group's ctx, so a failure ends the reads beside it.
+	srv, err := t.Cluster(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
 	p, _, err := srv.GetStoragePool(pool)
 	if err != nil {
 		return nil, err
@@ -88,22 +95,40 @@ func readVolumes(srv incus.InstanceServer, pool string) ([]string, error) {
 		return nil, fmt.Errorf("the volumes: %w", err)
 	}
 
-	var names []string
+	snapshots := make([][]string, len(volumes)) // by the volume's place in volumes
 
-	for _, v := range volumes {
-		name := linstorName(cmp.Or(p.Config[prefixKey], defaultPrefix), v)
-		names = append(names, name)
-
+	for i, v := range volumes {
 		if v.Type == imageVolume {
 			continue
 		}
 
-		snapshots, err := srv.UseProject(v.Project).GetStoragePoolVolumeSnapshotNames(pool, v.Type, v.Name)
-		if err != nil {
-			return nil, fmt.Errorf("the snapshots of %s %s: %w", v.Type, v.Name, err)
-		}
+		g.Go(func() error {
+			err := ctx.Err()
+			if err != nil {
+				return err
+			}
 
-		for _, snapshot := range snapshots {
+			snapshots[i], err = srv.UseProject(v.Project).GetStoragePoolVolumeSnapshotNames(pool, v.Type, v.Name)
+			if err != nil {
+				return fmt.Errorf("the snapshots of %s %s: %w", v.Type, v.Name, err)
+			}
+
+			return nil
+		})
+	}
+
+	err = g.Wait()
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+
+	for i, v := range volumes {
+		name := linstorName(cmp.Or(p.Config[prefixKey], defaultPrefix), v)
+		names = append(names, name)
+
+		for _, snapshot := range snapshots[i] {
 			names = append(names, name+"/"+snapshot)
 		}
 	}

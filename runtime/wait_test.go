@@ -267,7 +267,7 @@ func TestWaitHonoursCancel(t *testing.T) {
 
 // remedy is a remedy named unstick that counts its runs and returns fixed and err.
 func remedy(runs *int, fixed bool, err error) *plan.Remedy {
-	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action) (bool, error) {
+	return &plan.Remedy{Name: "unstick", Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) {
 		*runs++
 
 		return fixed, err
@@ -335,7 +335,7 @@ func TestWaitGivesItsRemedyTimeToSettle(t *testing.T) {
 		r, out := start(t, runtime.Options{})
 		runtime.SetInterval(t, 10*time.Millisecond)
 
-		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action) (bool, error) {
+		fix := &plan.Remedy{Name: "unstick", Settle: settle, Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) {
 			runs++
 			fixedAt = time.Now()
 
@@ -493,29 +493,59 @@ func TestDiagnosisFallsBackToTheMachine(t *testing.T) {
 	}
 }
 
-func TestATimeoutSaysHowToGoOn(t *testing.T) {
-	var asked error
+func TestAFailedWaitSaysHowToGoOn(t *testing.T) {
+	off := errors.New("node-2 is off")
+	fixes := &plan.Remedy{Name: "wake", Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) { return true, nil }}
 
-	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
-		p.Wait(plan.Wait{
-			Name:     "w",
-			Probe:    func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
-			Deadline: 50 * time.Millisecond,
-			OnTimeout: func(report error) string {
+	for _, tc := range []struct {
+		wait   plan.Wait
+		report error
+		is     error
+		want   string
+	}{
+		{plan.Wait{Deadline: 50 * time.Millisecond}, off, runtime.ErrTimeout, "the wait's deadline passed, the last report: node-2 is off"},
+		{plan.Wait{Deadline: time.Minute, Remedy: fixes, Stall: time.Nanosecond}, off, runtime.ErrStalled, "the wait's remedy changed nothing, the last report: node-2 is off"},
+		{plan.Wait{Deadline: time.Minute}, model.WontRecover(off), model.ErrWontRecover, "node-2 is off"},
+	} {
+		var asked error
+
+		_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			w := tc.wait
+			w.Name = "w"
+			w.Probe = func(context.Context, *plan.Action) error { return tc.report }
+			w.OnFailure = func(report error) string {
 				asked = report
 
 				return "node-3 is a member already"
-			},
+			}
+
+			p.Wait(w)
+		})
+
+		want := fmt.Sprintf("wait w: %s. node-3 is a member already. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", tc.want, r.ID, r.ID, r.ID)
+		if !errors.Is(err, tc.is) || err.Error() != want {
+			t.Errorf("Operate() = %v, want %v as\n%s", err, tc.is, want)
+		}
+
+		if !errors.Is(asked, off) {
+			t.Errorf("the wait that ended by %v was asked how to go on after %v, want %v", tc.is, asked, off)
+		}
+	}
+}
+
+func TestAFailedWaitWithNothingToSayAddsNothing(t *testing.T) {
+	_, r, err := operate(t, lab(), newWorld(), runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Wait(plan.Wait{
+			Name:      "w",
+			Probe:     func(context.Context, *plan.Action) error { return errors.New("node-2 is off") },
+			Deadline:  50 * time.Millisecond,
+			OnFailure: func(error) string { return "" },
 		})
 	})
 
-	want := fmt.Sprintf("wait w: the wait's deadline passed, the last report: node-2 is off. node-3 is a member already. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", r.ID, r.ID, r.ID)
+	want := fmt.Sprintf("wait w: the wait's deadline passed, the last report: node-2 is off. Operation %s is unfinished. Go on with virga operation resume %s, or give it up with virga operation abandon %s", r.ID, r.ID, r.ID)
 	if !errors.Is(err, runtime.ErrTimeout) || err.Error() != want {
 		t.Fatalf("Operate() = %v, want ErrTimeout as\n%s", err, want)
-	}
-
-	if asked == nil || asked.Error() != "node-2 is off" {
-		t.Fatalf("OnTimeout got the report %v, want node-2 is off", asked)
 	}
 }
 

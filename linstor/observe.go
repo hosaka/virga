@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,9 +14,7 @@ import (
 	apiconsts "github.com/LINBIT/golinstor"
 	golinstor "github.com/LINBIT/golinstor/client"
 	osapi "github.com/lxc/incus-os/incus-osd/api"
-	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -42,7 +39,7 @@ const (
 	established = "Established"
 )
 
-// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout. What can't be read is recorded with the reason.
+// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout, and after the controller's lists the sizes of the DRBD devices. What can't be read is recorded with the reason.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	s := &State{}
 
@@ -193,24 +190,29 @@ func emptyLists() lists {
 	return lists{satellites: map[string]Satellite{}, resources: []Resource{}, volumes: []VolumeDefinition{}}
 }
 
-// observeController reads the controller c's Incus uses, its lists and then the instance it runs in. When one list can't be read all are empty, and unread says why.
+// observeController reads the controller c's Incus uses, its lists, and then the instance it runs in beside the devices of its volumes. When one list can't be read all are empty, and unread says why.
 func observeController(ctx context.Context, t *module.Target, c *model.Cluster) (ctl Controller, l lists, unread string) {
-	if c.Server == nil || c.Server.Config[connectionKey] == "" {
+	ctl.Connection = connectionOf(c)
+	if ctl.Connection == "" {
 		return Controller{}, emptyLists(), ""
 	}
 
-	ctl.Connection = c.Server.Config[connectionKey]
-
-	client, err := newControllerClient(t, ctl.Connection)
+	client, err := newControllerClient(ctx, t, c)
 	if err != nil {
-		ctl.Unread, ctl.InstanceUnread = err.Error(), err.Error()
+		reason := module.WhyUnread(ctx, "the controller's read", err)
+		ctl.Unread, ctl.InstanceUnread = reason, reason
 
-		return ctl, emptyLists(), err.Error()
+		return ctl, emptyLists(), reason
 	}
 
 	ctl.Version, l, ctl.Unread, unread = readController(ctx, client)
 
-	findInstance(ctx, t, c, client.BaseURL().Hostname(), &ctl)
+	var wg sync.WaitGroup
+
+	wg.Go(func() { findInstance(ctx, t, c, client.BaseURL().Hostname(), &ctl) })
+	wg.Go(func() { observeDevices(ctx, t, c, l) })
+
+	wg.Wait()
 
 	return ctl, l, unread
 }
@@ -390,105 +392,15 @@ func volumesOf(d golinstor.ResourceDefinitionWithVolumeDefinition) []VolumeDefin
 			volume.Number = int(*v.VolumeNumber)
 		}
 
+		for _, layer := range v.LayerData {
+			drbd, ok := layer.Data.(*golinstor.DrbdVolumeDefinition)
+			if ok {
+				volume.Minor = int(drbd.MinorNumber)
+			}
+		}
+
 		volumes = append(volumes, volume)
 	}
 
 	return volumes
-}
-
-// findInstance sets the instance of the default project that has the controller's address on ctl, or why it couldn't be found. It reads the instances' addresses only while the run's last observation doesn't have the instance.
-func findInstance(ctx context.Context, t *module.Target, c *model.Cluster, host string, ctl *Controller) {
-	if net.ParseIP(host) == nil {
-		ctl.InstanceUnread = fmt.Sprintf("the connection names the host %s, and an instance is found by its IP address alone", host)
-
-		return
-	}
-
-	local := cluster.From(c)
-	if local.Unread != "" {
-		ctl.InstanceUnread = "the instances weren't read: " + local.Unread
-
-		return
-	}
-
-	i := knownInstance(t, local.Instances, ctl.Connection)
-	if i == nil {
-		ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
-		defer cancel()
-
-		var err error
-
-		i, err = instanceAt(ctx, t, c, local.Instances, host)
-		if err != nil {
-			ctl.InstanceUnread = module.WhyUnread(ctx, "the read of the instances' addresses", err)
-		}
-	}
-
-	if i != nil {
-		ctl.Project, ctl.Instance, ctl.Member = i.Project, i.Name, i.Member
-	}
-}
-
-// knownInstance is the one of instances the run's last observation had for the controller at connection, nil when it had none, or when connection lists several, of which another may answer now.
-func knownInstance(t *module.Target, instances []cluster.Instance, connection string) *cluster.Instance {
-	if t.Earlier == nil || !t.Earlier.HasPart(moduleName) || strings.Contains(connection, ",") {
-		return nil
-	}
-
-	earlier := From(t.Earlier).Controller
-	if earlier.Instance == "" || earlier.Connection != connection {
-		return nil
-	}
-
-	i := slices.IndexFunc(instances, func(i cluster.Instance) bool { return i.Project == earlier.Project && i.Name == earlier.Instance })
-	if i < 0 {
-		return nil
-	}
-
-	return &instances[i]
-}
-
-// instanceAt is the one of instances in the default project that has address, nil when none has. Its error is why one that may have it couldn't be read.
-func instanceAt(ctx context.Context, t *module.Target, c *model.Cluster, instances []cluster.Instance, address string) (*cluster.Instance, error) {
-	candidates := slices.DeleteFunc(slices.Clone(instances), func(i cluster.Instance) bool {
-		return i.Project != api.ProjectDefaultName || i.Status == api.Stopped.String()
-	})
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	srv, err := t.Cluster(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-
-	var reasons []error
-
-	for _, i := range candidates {
-		state, _, err := srv.UseProject(i.Project).GetInstanceState(i.Name)
-		if err != nil {
-			reasons = append(reasons, fmt.Errorf("instance %s: %w", i.Name, err))
-
-			continue
-		}
-
-		if hasAddress(state, address) {
-			return &i, nil
-		}
-	}
-
-	return nil, errors.Join(reasons...)
-}
-
-// hasAddress reports whether an instance in state has address, other than for itself alone.
-func hasAddress(state *api.InstanceState, address string) bool {
-	for _, network := range state.Network {
-		for _, a := range network.Addresses {
-			if a.Address == address && a.Scope == "global" {
-				return true
-			}
-		}
-	}
-
-	return false
 }

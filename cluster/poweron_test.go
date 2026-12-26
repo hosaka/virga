@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -204,7 +205,7 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 		t.Fatalf("Do = %v and kept %#v for cluster, want nil and the entries of x and z", err, got.kept)
 	}
 
-	requireNames(t, "lines the step said", got.said, []string{"kept for the next poweron: default/x, it is Error", "kept for the next poweron: default/z, it is Stopped. Abandon this operation and run poweron again to start it"})
+	requireNames(t, "lines the step said", got.said, []string{"kept for the next power-on: default/x, it is Error", "kept for the next power-on: default/z, it is Stopped. Resume this operation to start it"})
 
 	// A read that fails for another reason than a gone app leaves the whole list.
 	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
@@ -274,6 +275,12 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 			t.Fatalf("run %d: Operate() = %v and Close() = %v, want done:\n%s", run+1, err, closed, out.String())
 		}
 
+		for _, line := range []string{"step start the apps of priority 0: to do", "step start the apps of priority 0: left alone: default/x, it is Error"} {
+			if !strings.Contains(out.String(), line+"\n") {
+				t.Fatalf("run %d: the output lacks the line %q:\n%s", run+1, line, out.String())
+			}
+		}
+
 		docs, err := keeper.Load(t.Context(), name)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
@@ -324,6 +331,79 @@ func TestPowerOnLeavesInfrastructure(t *testing.T) {
 	err := check(c)
 	if err != nil {
 		t.Fatalf("with ctl running the wait reports %v, want it to hold", err)
+	}
+}
+
+func TestPowerOnKnowsTheInfrastructure(t *testing.T) {
+	const wait = "every infrastructure instance is running"
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+	served(node, "a", "Stopped", t0)
+
+	c := listed(node, "a")
+	s := cluster.From(c)
+	s.Instances = append(s.Instances, stoppedApp("linstor-controller", ""))
+	s.Kept.Infrastructure = []cluster.KeptInstance{{Project: "default", Name: "linstor-controller"}, {Project: "default", Name: "gone"}}
+
+	for _, a := range []cluster.PowerOnArgs{{}, {AllStopped: true}} {
+		p := powerOnPlan(c, a)
+		if strings.Contains(planText(p), "linstor-controller") {
+			t.Fatalf("with --all-stopped %t the plan names linstor-controller:\n%s", a.AllStopped, planText(p))
+		}
+	}
+
+	p := powerOnPlan(c, cluster.PowerOnArgs{})
+	requireError(t, waitOf(t, p, wait).Check(c), "default/linstor-controller is Stopped")
+
+	// A module that names it too has it reported once.
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "linstor-controller"}}}
+	requireError(t, waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}, named), wait).Check(c), "default/linstor-controller is Stopped")
+
+	act, got := action(envTarget(t, []*fake.Node{node}))
+
+	err := stepOf(t, p, "clear the list of stopped apps").Do(t.Context(), act)
+	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0)}}) {
+		t.Fatalf("Do = %v and kept %+v for cluster, want nil and the entry of a alone", err, got.kept)
+	}
+
+	// The clear of an earlier run took it out of the live document, and a resume still waits for it.
+	live := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("linstor-controller", ""))
+	requireError(t, waitOf(t, p, wait).Check(live), "default/linstor-controller is Stopped")
+
+	cluster.From(live).Instances[0].Status = "Running"
+
+	err = waitOf(t, p, wait).Check(live)
+	if err != nil {
+		t.Fatalf("with linstor-controller running the wait reports %v, want it to hold", err)
+	}
+}
+
+func TestTheWaitForTheInfrastructureSaysHowToGoOn(t *testing.T) {
+	const start = "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
+
+	infra := []cluster.Instance{{Project: "default", Name: "ctl"}, {Project: "default", Name: "db"}}
+	w := waitOf(t, powerOnPlan(poweredOff(), cluster.PowerOnArgs{}, hooked.Module{Label: "i", Infra: infra}), "every infrastructure instance is running")
+
+	unread := poweredOff()
+	cluster.From(unread).Unread = "boom"
+
+	for _, tc := range []struct {
+		c            *model.Cluster
+		report, want string
+	}{
+		{withInstances(poweredOff(), stoppedApp("ctl", ""), stoppedApp("db", "")), "default/ctl is Stopped, default/db is Stopped", start},
+		{withInstances(poweredOff(), stoppedApp("ctl", "")), "default/ctl is Stopped, default/db isn't in the cluster", start},
+		// Neither is there to start.
+		{poweredOff(), "default/ctl isn't in the cluster, default/db isn't in the cluster", ""},
+		{unread, "the cluster's instances weren't read: boom", ""},
+	} {
+		report := w.Check(tc.c)
+		requireError(t, report, tc.report)
+
+		if w.OnFailure(report) != tc.want {
+			t.Errorf("after %v the wait says %q, want %q", report, w.OnFailure(report), tc.want)
+		}
 	}
 }
 
@@ -431,7 +511,7 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		}
 
 		a, got := action(envTarget(t, fakes))
-		fixed, err := w.Remedy.Do(t.Context(), a)
+		fixed, err := w.Remedy.Do(t.Context(), a, last)
 
 		restart := []string{"POST /os/1.0/applications/incus/:restart"}
 		if !fixed || err != nil || len(posts(fakes[0])) != 0 || !slices.Equal(posts(fakes[1]), restart) {
@@ -441,6 +521,58 @@ func TestRestartWhereTheLeaderIsLost(t *testing.T) {
 		if len(got.said) != 1 || !strings.Contains(got.said[0], "node-2") {
 			t.Fatalf("case %d: the remedy said %q, want one line that names node-2", n, got.said)
 		}
+	}
+}
+
+func TestRestartWithoutTheMemberList(t *testing.T) {
+	const wait = "every member is online and answers for its pools"
+
+	for name, of := range map[string]func(*module.Target) *module.Target{
+		"a real cluster": func(target *module.Target) *module.Target { return target },
+		"an environment": asEnv,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newNamed(t, 3)
+
+			r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: t.Output(), Target: of(h.target()), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			t.Cleanup(func() { _ = r.Close() })
+
+			c, err := r.Observe(t.Context())
+			if err != nil {
+				t.Fatalf("Observe: %v", err)
+			}
+
+			// Every member was online at the wait's last check, and then node-2 lost the leader and the cluster its quorum.
+			w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), wait)
+			requireHold(t, []model.NamedCheck{{Name: wait, Check: w.Check}}, c)
+			h.loseList()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			for _, node := range h.nodes {
+				journal(node, "Started Incus")
+				node.HandleFunc("/os/1.0/applications/incus/:restart", func(*http.Request) (int, any) {
+					cancel()
+
+					return http.StatusOK, nil
+				})
+			}
+
+			journal(h.nodes[1], "Failed to get leader cluster member address: context deadline exceeded")
+
+			w.Stall, w.Deadline = time.Nanosecond, 5*time.Second
+			err = r.Wait(ctx, *w)
+
+			restart := []string{"POST /os/1.0/applications/incus/:restart"}
+			if !errors.Is(err, context.Canceled) || len(posts(h.nodes[0])) != 0 || !slices.Equal(posts(h.nodes[1]), restart) || len(posts(h.nodes[2])) != 0 {
+				t.Fatalf("Wait() without the list = %v after the POSTs %v, %v and %v, want node-2's Incus alone restarted", err, posts(h.nodes[0]), posts(h.nodes[1]), posts(h.nodes[2]))
+			}
+		})
 	}
 }
 
@@ -459,7 +591,7 @@ func TestRestartFindsNoLeaderLost(t *testing.T) {
 	w := waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "every member is online and answers for its pools")
 
 	a, _ := action(envTarget(t, fakes))
-	fixed, err := w.Remedy.Do(t.Context(), a)
+	fixed, err := w.Remedy.Do(t.Context(), a, nil)
 
 	if fixed || err != nil {
 		t.Fatalf("Do = %v, %v, want false and nil", fixed, err)
@@ -556,9 +688,15 @@ func TestStartTheApps(t *testing.T) {
 		node.Operation("/1.0/instances/b/state", nil)
 		failingStarts(node, tc.failures)
 
-		step := stepOf(t, powerOnPlan(listed(node, "a", "b"), cluster.PowerOnArgs{}), "start the apps of priority 0")
+		p := powerOnPlan(listed(node, "a", "b"), cluster.PowerOnArgs{})
+
+		step := stepOf(t, p, "start the apps of priority 0")
 		if step.Done != nil {
 			t.Fatalf("the step %s has a Done", step.Name)
+		}
+
+		if !step.Again || !stepOf(t, p, "clear the list of stopped apps").Again {
+			t.Fatalf("the start step or the one that clears the list doesn't run again on a resume")
 		}
 
 		act, _ := action(envTarget(t, []*fake.Node{node}))

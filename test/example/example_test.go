@@ -44,28 +44,33 @@ const (
 
 // shape is what the steps expect of one example.
 type shape struct {
-	layers  []string // the lowest first
-	test    string   // the name of its scenario
-	applied string   // in tofu's state as the last layer's manifest keeps it
-	module  string   // a file of the example's own module, "" for none
-	hashed  string   // what an edit of it changes in the last layer
-	model   string   // the file its cluster's model is recorded in, "" for none
+	layers     []string // the lowest first
+	fromCopy   []string // those built from the staged copy
+	tests      []string // the names of its scenarios
+	applied    string   // in tofu's state as the last layer's manifest keeps it
+	module     string   // a file of the example's own module, "" for none
+	hashed     string   // what an edit of it changes in the layers of fromCopy
+	model      string   // the file its cluster's model is recorded in, "" for none
+	unreadSize bool     // a power-off is refused for the size of its app's volume, which the last scenario leaves with an exact size
 }
 
 // shapes are the examples by name.
 var shapes = map[string]shape{
 	"cluster-basic": {
-		layers:  []string{"empty", "installed", "clustered", "platform"},
-		test:    "TestPlacementMovesTheApp",
-		applied: writtenToken,
+		layers:   []string{"empty", "installed", "clustered", "platform"},
+		fromCopy: []string{"platform"},
+		tests:    []string{"TestPlacementMovesTheApp"},
+		applied:  writtenToken,
 	},
 	"cluster-linstor": {
-		layers:  []string{"empty", "installed", "clustered"},
-		test:    "TestAppRunsOnLINSTOR",
-		applied: "storage.linstor.controller_connection",
-		module:  "virga/controller/module.go",
-		hashed:  "package cluster-linstor/virga/controller changed",
-		model:   "linstor.json",
+		layers:     []string{"empty", "installed", "clustered", "platform"},
+		fromCopy:   []string{"clustered", "platform"},
+		tests:      []string{"TestPowerOffKeepsAGrownVolume", "TestAppRunsOnLINSTOR"},
+		applied:    "storage.linstor.controller_connection",
+		module:     "virga/controller/module.go",
+		hashed:     "package cluster-linstor/virga/controller changed",
+		model:      "linstor.json",
+		unreadSize: true,
 	},
 }
 
@@ -189,6 +194,7 @@ func (e *exampleTest) run(t *testing.T) {
 		{"marker", e.marker},
 		{"scenario", e.scenario},
 		{"record", e.record},
+		{"unread size", e.refusedUnread},
 		{"nowhere", e.nowhere},
 		{"stale", e.stale},
 		{"delete", e.delete},
@@ -287,8 +293,10 @@ func (e *exampleTest) marker(t *testing.T) {
 
 func (e *exampleTest) scenario(t *testing.T) {
 	code, stdout, _ := e.virga(t, "test")
-	if code != 0 || !strings.Contains(stdout, e.passed()) {
-		t.Fatalf("virga test = %d, want 0 with %q printed", code, e.passed())
+	missing := slices.ContainsFunc(e.tests, func(test string) bool { return !strings.Contains(stdout, passed(test)) })
+
+	if code != 0 || missing {
+		t.Fatalf("virga test = %d, want 0 with each of %q passed", code, e.tests)
 	}
 }
 
@@ -332,7 +340,7 @@ func (e *exampleTest) nowhere(t *testing.T) {
 		{"the listed file's name", listedName, manifest},
 		{"tofu's record of its backend", `"backend"`, run + "/workspace/scratch/data/*"},
 		{"tofu's summary", "Apply complete!", run + "/log"},
-		{"the scenario's result", e.passed(), "virga's output"},
+		{"a scenario's result", passed(e.tests[0]), "virga's output"},
 	} {
 		if !slices.ContainsFunc(left, func(p place) bool { return p.named(known.in) && p.has(known.text) }) {
 			t.Errorf("the search doesn't find %s in %s, so what it doesn't find proves nothing", known.what, known.in)
@@ -354,7 +362,7 @@ func (e *exampleTest) nowhere(t *testing.T) {
 	t.Logf("searched %d files, keys and outputs", len(left))
 }
 
-// stale edits a file of the root and one of the example's own module, which the last layer is built from, then a scenario, which nothing is.
+// stale edits a file of the root and one of the example's own module, which the layers of fromCopy are built from, then a scenario, which nothing is.
 func (e *exampleTest) stale(t *testing.T) {
 	e.changed(t)
 
@@ -374,7 +382,7 @@ func (e *exampleTest) stale(t *testing.T) {
 	e.changed(t, want...)
 }
 
-// changed holds the environment to its last layer being stale for the reasons in want, or current without any, and every layer below being current.
+// changed holds the environment to the layers of fromCopy being stale for the reasons in want, or current without any, and every other being current.
 func (e *exampleTest) changed(t *testing.T, want ...string) {
 	t.Helper()
 
@@ -382,12 +390,12 @@ func (e *exampleTest) changed(t *testing.T, want ...string) {
 
 	for _, s := range states {
 		var reasons []string
-		if s.Layer == e.last() {
+		if slices.Contains(e.fromCopy, s.Layer) {
 			reasons = want
 		}
 
 		if s.Current != (len(reasons) == 0) || !slices.Equal(slices.Sorted(slices.Values(s.Changed)), slices.Sorted(slices.Values(reasons))) {
-			t.Fatalf("the layers are %+v, want %s changed by %q and every other current", states, e.last(), want)
+			t.Fatalf("the layers are %+v, want %q changed by %q and every other current", states, e.fromCopy, want)
 		}
 	}
 }
@@ -451,8 +459,8 @@ func (e *exampleTest) project(t *testing.T) (map[string]string, bool) {
 	return nil, false
 }
 
-// passed is what go test prints of the example's scenario when it passes.
-func (e *exampleTest) passed() string { return "--- PASS: " + e.test + " (" }
+// passed is what go test prints of the scenario test when it passes.
+func passed(test string) string { return "--- PASS: " + test + " (" }
 
 // last is the example's last layer.
 func (e *exampleTest) last() string { return e.layers[len(e.layers)-1] }

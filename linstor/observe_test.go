@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -89,7 +90,7 @@ func (c *controller) asked() []string {
 	return slices.Clone(c.changes)
 }
 
-// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists.
+// serveController is a controller that gives each request URI its answer, and takes the nodes and storage pools posted to it into its lists and the properties to delete out of them.
 func serveController(t *testing.T, answers map[string][]byte) *controller {
 	t.Helper()
 
@@ -110,7 +111,12 @@ func serveController(t *testing.T, answers map[string][]byte) *controller {
 		c.changes = append(c.changes, r.Method+" "+r.RequestURI+" "+string(bytes.TrimSpace(body)))
 
 		status, said := http.StatusInternalServerError, c.refusal
-		if said == "" {
+
+		switch {
+		case said != "":
+		case r.Method == http.MethodPut:
+			status, said = modify(answers, r, body)
+		default:
 			status, said = create(answers, r, body)
 		}
 
@@ -161,6 +167,40 @@ func create(answers map[string][]byte, r *http.Request, body []byte) (status int
 	return http.StatusCreated, "created"
 }
 
+// modify deletes the properties that r lists from its resource definition in answers as a controller does.
+func modify(answers map[string][]byte, r *http.Request, body []byte) (status int, said string) {
+	const list = "/v1/resource-definitions?with_volume_definitions=true"
+
+	var (
+		put    map[string][]string
+		listed []map[string]json.RawMessage
+		props  map[string]string
+	)
+
+	err := errors.Join(json.Unmarshal(body, &put), json.Unmarshal(answers[list], &listed))
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+
+	name, ofDefinition := strings.CutPrefix(r.URL.Path, "/v1/resource-definitions/")
+
+	i := slices.IndexFunc(listed, func(l map[string]json.RawMessage) bool { return string(l["name"]) == strconv.Quote(name) })
+	if !ofDefinition || i < 0 {
+		return http.StatusNotFound, "no such definition"
+	}
+
+	_ = json.Unmarshal(listed[i]["props"], &props)
+
+	for _, key := range put["delete_props"] {
+		delete(props, key)
+	}
+
+	listed[i]["props"], _ = json.Marshal(props)
+	answers[list], _ = json.Marshal(listed)
+
+	return http.StatusOK, "modified"
+}
+
 func answering(answers map[string][]byte) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer, ok := answers[r.RequestURI]
@@ -180,17 +220,23 @@ func threeNodes(t *testing.T) []*fake.Node {
 
 	nodes := fake.NewCluster(t, 3)
 	for i, n := range nodes {
-		s := api.Server{}
-		s.APIExtensions = []string{"clustering", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
-		s.Auth = "trusted"
-		s.Environment.ServerClustered = true
-		s.Environment.ServerName = fmt.Sprintf("node-%d", i+1)
-
-		n.Handle("/1.0", s)
+		n.Handle("/1.0", server(fmt.Sprintf("node-%d", i+1), nil))
 		n.Handle("/os/1.0/services/linstor", osapi.ServiceLinstor{Config: osapi.ServiceLinstorConfig{Enabled: true}})
 	}
 
 	return nodes
+}
+
+// server is what the member name answers on GET /1.0 in a cluster with config.
+func server(name string, config map[string]string) api.Server {
+	s := api.Server{}
+	s.APIExtensions = []string{"clustering", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
+	s.Auth = "trusted"
+	s.Config = config
+	s.Environment.ServerClustered = true
+	s.Environment.ServerName = name
+
+	return s
 }
 
 // formed is the model of a formed cluster of nodes, node-1 first and node-3 diskless, each with satellite 1.35.3 staged and pinned, whose controller is at connection, "" for none.
@@ -441,9 +487,10 @@ func TestObserveReadsTheController(t *testing.T) {
 		t.Errorf("the resources are\n%+v, want\n%+v", s.Resources, resources)
 	}
 
+	unread := map[string]string{"node-1": noContainer, "node-2": noContainer, "node-3": noContainer}
 	volumes := []linstor.VolumeDefinition{
-		{Resource: appResource, SizeKiB: 10485760, Exact: true},
-		{Resource: imageResource, SizeKiB: 10485760, Exact: true},
+		{Resource: appResource, SizeKiB: 10485760, Exact: true, Minor: 1001, DevicesUnread: unread},
+		{Resource: imageResource, SizeKiB: 10485760, Exact: true, Minor: 1000, DevicesUnread: unread},
 	}
 
 	if !reflect.DeepEqual(s.Volumes, volumes) {
@@ -515,83 +562,6 @@ func TestObserveAResourceOfTwoVolumes(t *testing.T) {
 	got := replicaOf(t, s, appResource, "node-1")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the replica is %+v, want %+v", got, want)
-	}
-}
-
-func TestObserveFindsTheControllersInstance(t *testing.T) {
-	nodes := threeNodes(t)
-	ctl := serveController(t, recorded(t, "app"))
-
-	at := func(address, scope string) api.InstanceState {
-		return api.InstanceState{Network: map[string]api.InstanceStateNetwork{"eth0": {Addresses: []api.InstanceStateNetworkAddress{{Address: address, Scope: scope}}}}}
-	}
-
-	nodes[0].Handle("/1.0/instances/app/state", at("127.0.0.1", "local")) // its loopback
-	nodes[0].Handle("/1.0/instances/linstor-controller/state", at("127.0.0.1", "global"))
-
-	c := formed(t, nodes, ctl.URL)
-	cluster.From(c).Instances = []cluster.Instance{
-		{Project: "default", Name: "app", Member: "node-2", Status: "Running"},
-		{Project: "default", Name: "off", Member: "node-2", Status: "Stopped"},
-		{Project: "team", Name: "other", Member: "node-2", Status: "Running"},
-		{Project: "default", Name: "linstor-controller", Member: "node-1", Status: "Running"},
-	}
-
-	target := newTarget(t)
-
-	want := linstor.Controller{Connection: ctl.URL, Version: "1.35.3", Project: "default", Instance: "linstor-controller", Member: "node-1"}
-
-	got := observe(t, target, c).Controller
-	if got != want {
-		t.Fatalf("the controller is %+v, want %+v", got, want)
-	}
-
-	states := func() []string {
-		return slices.DeleteFunc(nodes[0].Requests(), func(r string) bool { return !strings.Contains(r, "/state") })
-	}
-
-	asked := states()
-	if len(asked) != 2 || !strings.Contains(asked[0], "/instances/app/") || !strings.Contains(asked[1], "/instances/linstor-controller/") {
-		t.Fatalf("the states asked for are %v, want the running instances of the project default alone", asked)
-	}
-
-	// Known from the run's last observation, and on another member since.
-	target.Earlier = c
-	moved := formed(t, nodes, ctl.URL)
-	cluster.From(moved).Instances = slices.Clone(cluster.From(c).Instances)
-	cluster.From(moved).Instances[3].Member = "node-2"
-	want.Member = "node-2"
-
-	got = observe(t, target, moved).Controller
-	if got != want || len(states()) != 2 {
-		t.Fatalf("once known the controller is %+v with the states %v asked for, want %+v and no other", got, states(), want)
-	}
-
-	nodes[0].HandleFunc("/1.0/instances/linstor-controller/state", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
-
-	got = observe(t, newTarget(t), c).Controller
-	if got.Instance != "" || got.Unread != "" || !strings.Contains(got.InstanceUnread, "linstor-controller: boom") {
-		t.Fatalf("with an instance's state failing the controller is %+v, want its version read and why its instance isn't known", got)
-	}
-}
-
-func TestObserveAControllerByItsHostName(t *testing.T) {
-	fake.Names(t)
-
-	nodes := threeNodes(t)
-	connection := strings.Replace(serveController(t, recorded(t, "app")).URL, "127.0.0.1", "linstor.test", 1)
-
-	c := formed(t, nodes, connection)
-	cluster.From(c).Instances = []cluster.Instance{{Project: "default", Name: "linstor-controller", Member: "node-1", Status: "Running"}}
-
-	got := observe(t, newTarget(t), c).Controller
-	if got.Version != "1.35.3" || got.Instance != "" || !strings.Contains(got.InstanceUnread, "linstor.test") {
-		t.Errorf("the controller is %+v, want its version read and why its instance can't be looked for", got)
-	}
-
-	asked := nodes[0].Requests()
-	if slices.ContainsFunc(asked, func(r string) bool { return strings.Contains(r, "/1.0/instances") }) {
-		t.Errorf("the requests are %v, want no instance asked", asked)
 	}
 }
 
@@ -728,6 +698,104 @@ func TestObserveNamesIncusVolumesAsLINSTORDoes(t *testing.T) {
 	s = observe(t, newTarget(t), c)
 	if !strings.Contains(s.IncusUnread, "no answer") {
 		t.Errorf("with the pools unread Incus is unread %q, want why", s.IncusUnread)
+	}
+}
+
+func TestReadVolumesOfALargePool(t *testing.T) {
+	const (
+		volumes = "/1.0/storage-pools/remote/volumes"
+		count   = 200
+	)
+
+	var (
+		listed []api.StorageVolume
+		want   []string
+
+		mu         sync.Mutex
+		busy, most int // the requests for snapshots at once, now and at most
+	)
+
+	nodes := threeNodes(t)
+
+	for i := range count {
+		name := fmt.Sprintf("app-%03d", i)
+		listed = append(listed, api.StorageVolume{Type: "container", Name: name, Project: "default"})
+		want = append(want, "containers/incus-volume-"+name, "containers/incus-volume-"+name+"/s1")
+
+		nodes[0].HandleFunc(volumes+"/container/"+name+"/snapshots", func(r *http.Request) (int, any) {
+			mu.Lock()
+			busy++
+			most = max(most, busy)
+			mu.Unlock()
+
+			time.Sleep(50 * time.Millisecond)
+
+			mu.Lock()
+			busy--
+			mu.Unlock()
+
+			return http.StatusOK, []string{r.URL.Path + "/s1"}
+		})
+	}
+
+	nodes[0].Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor"})
+	nodes[0].Handle(volumes, listed)
+
+	c := formed(t, nodes, "")
+	cluster.From(c).Drivers = map[string]cluster.Driver{"remote": {Name: "linstor"}}
+
+	s := observe(t, newTarget(t), c)
+
+	if !slices.Equal(s.Incus, want) || s.IncusUnread != "" {
+		t.Errorf("Incus has %d names, unread %q, want the %d of %d volumes and their snapshots", len(s.Incus), s.IncusUnread, len(want), count)
+	}
+
+	if most < 2 || most > 10 {
+		t.Errorf("the observation had %d requests at once, want several and 10 at most", most)
+	}
+}
+
+func TestReadVolumesStopsAtTheFirstFailure(t *testing.T) {
+	saved := module.RequestTimeout
+
+	t.Cleanup(func() { module.RequestTimeout = saved })
+
+	module.RequestTimeout = 2 * time.Second
+
+	const volumes = "/1.0/storage-pools/remote/volumes"
+
+	nodes := threeNodes(t)
+
+	var listed []api.StorageVolume
+
+	for i := range 200 {
+		name := fmt.Sprintf("app-%03d", i)
+		listed = append(listed, api.StorageVolume{Type: "container", Name: name, Project: "default"})
+
+		// All but one hang, until Virga gives them up.
+		nodes[0].HandleFunc(volumes+"/container/"+name+"/snapshots", func(r *http.Request) (int, any) {
+			if name != "app-005" {
+				<-r.Context().Done()
+			}
+
+			return http.StatusInternalServerError, "boom"
+		})
+	}
+
+	nodes[0].Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor"})
+	nodes[0].Handle(volumes, listed)
+
+	c := formed(t, nodes, "")
+	cluster.From(c).Drivers = map[string]cluster.Driver{"remote": {Name: "linstor"}}
+
+	s := observe(t, newTarget(t), c)
+	if len(s.Incus) != 0 || s.IncusUnread != "pool remote: the snapshots of container app-005: boom" {
+		t.Errorf("Incus has %d names, unread %q, want none and the first failure", len(s.Incus), s.IncusUnread)
+	}
+
+	asked := slices.DeleteFunc(nodes[0].Requests(), func(r string) bool { return !strings.Contains(r, "/snapshots") })
+	if len(asked) > 10 {
+		t.Errorf("%d volumes were asked for their snapshots, want none after the failure among the first 10", len(asked))
 	}
 }
 

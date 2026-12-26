@@ -30,6 +30,18 @@ func ShortenStart(t *testing.T, deadline, retry time.Duration) {
 	})
 }
 
+// ShortenStop sets how long a stop waits between reads of an app and how long it waits beyond the app's shutdown timeout, for the test.
+func ShortenStop(t *testing.T, read, margin time.Duration) {
+	t.Helper()
+
+	savedRead, savedMargin := stopRead, stopMargin
+	stopRead, stopMargin = read, margin
+
+	t.Cleanup(func() {
+		stopRead, stopMargin = savedRead, savedMargin
+	})
+}
+
 // SetOffDeadline sets how long a member has to go off once it is asked, and all of them at the end, for the rest of the test.
 func SetOffDeadline(t *testing.T, d time.Duration) {
 	t.Helper()

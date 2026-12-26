@@ -3,6 +3,7 @@ package incusos_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -590,4 +591,44 @@ func requestsOf(nodes []*fake.Node) []string {
 	}
 
 	return seen
+}
+
+func TestTheLastWaitSaysThatTheWorkIsDone(t *testing.T) {
+	for want, p := range map[string]*plan.Plan{
+		"node-2 has rebooted and is restored. Only this wait is left": rebootPlan(updatable(t), "node-2"),
+		"every member runs B. Only this wait is left":                 updatePlan(stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{}, nil),
+	} {
+		w := waitOf(t, p, "every member reaches the others")
+		if w.OnFailure == nil {
+			t.Errorf("the last wait says nothing when it fails, want %q", want)
+
+			continue
+		}
+
+		got := w.OnFailure(errors.New("node-1 to node-3: no route"))
+		if got != want {
+			t.Errorf("the last wait says %q when it fails, want %q", got, want)
+		}
+	}
+}
+
+func TestTheFirstWaitOfAResumedRebootNamesAWayOnByItsReport(t *testing.T) {
+	first := waitOf(t, rebootPlan(updatable(t), "node-2", "evacuate node-2"), "every member but node-2 is online")
+
+	offline := func() *model.Cluster { return withStatus(updatable(t), "node-3", model.Offline) }
+
+	for what, tc := range map[string]struct {
+		report error
+		want   string // "" for no text
+	}{
+		"node-2 listed Evacuated": {first.Check(withStatus(offline(), "node-2", model.Evacuated)), "node-2 is still Evacuated. Once"},
+		"an unread list":          {first.Check(listless(updatable(t))), "node-2 may still be Evacuated. Once"},
+		"node-2 listed Online":    {first.Check(offline()), ""},
+		"no observation in time":  {errors.New("no observation finished within 15m0s"), ""},
+	} {
+		got := first.OnFailure(tc.report)
+		if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+			t.Errorf("with %s the wait's failure says %q, want %q", what, got, tc.want)
+		}
+	}
 }

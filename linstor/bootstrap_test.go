@@ -67,7 +67,7 @@ func withoutStorage(nodes ...string) linstor.Settings {
 
 // founded is c with node-1 the one member of its cluster, whose Incus uses the controller ctl.
 func founded(c *model.Cluster, ctl linstor.Controller) *model.Cluster {
-	c.Server = &model.Server{Config: map[string]string{}}
+	c.Server = &model.Server{Config: map[string]string{connectionKey: ctl.Connection}}
 	c.Members = map[string]model.Member{"node-1": {Status: model.Online}}
 	linstor.From(c).Controller = ctl
 
@@ -377,7 +377,7 @@ func TestControllerAtAnotherVersionFailsAtOnce(t *testing.T) {
 	check := entryOf(t, p, "the controller answers").Wait.Check
 
 	err := check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.36.0"}))
-	requireError(t, err, "node-1 has satellite 1.35.3 staged, the controller is 1.36.0")
+	requireError(t, err, "node-1 has satellite 1.35.3 staged while the controller is 1.36.0")
 	requireWontRecover(t, err, true)
 
 	err = check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.35.3"}))
@@ -631,7 +631,7 @@ func TestRegisterRefusesANodeAtAnotherAddress(t *testing.T) {
 		a.Target.Earlier = live
 
 		requireContains(t, step.Done(live), want)
-		requireNotDone(t, step, a, true, want, "linstor node lost node-1")
+		requireNotDone(t, step, a, true, want, "If that is a node that is gone, remove it with linstor node lost node-1 and resume the operation")
 	}
 
 	requireNames(t, "changes", ctl.asked(), nil)

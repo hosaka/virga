@@ -69,7 +69,15 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
-	p.Wait(plan.PeersWait())
+	p.Wait(lastWait(member + " has rebooted and is restored"))
+}
+
+// lastWait is the wait that every member reaches the others, whose failure says that the work, done, is over.
+func lastWait(done string) plan.Wait {
+	w := plan.PeersWait()
+	w.OnFailure = func(error) string { return done + ". Only this wait is left" }
+
+	return w
 }
 
 // rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
@@ -90,13 +98,21 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 
 	first := plan.Wait{Name: othersOnlineName(member), Check: others, Deadline: rebootDeadline}
 	if evacuatedBefore(p, c, member) {
-		first.OnTimeout = wayOut
+		first.OnFailure = func(report error) string {
+			// A list that was read without member as Evacuated leaves nothing to go on from.
+			_, listed := errors.AsType[evacuatedError](report)
+			if !listed && !errors.Is(report, model.ErrMembersUnread) {
+				return ""
+			}
+
+			return wayOut(report)
+		}
 	}
 
 	p.Wait(first)
 	p.Step(evacuateStep(c, member))
 	// An evacuation can take long enough for another member to go down meanwhile.
-	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnTimeout: wayOut})
+	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
 
@@ -253,7 +269,7 @@ func memberOf(c *model.Cluster, member string) (model.Member, error) {
 	return m, nil
 }
 
-// unreadInReboot is check, and holds without a list of the members when an earlier run of p's operation began a reboot of one of members, the plan's, and evacuated none since. Nothing then takes a member down before the wait after that reboot has read the list.
+// unreadInReboot is check, and holds without a list of the members when an earlier run of p's operation began a reboot of one of members, the plan's, and evacuated none since. Nothing then takes a member down before a wait has read the list.
 func unreadInReboot(p *plan.Plan, members []string, check model.Check) model.Check {
 	return func(c *model.Cluster) error {
 		_, err := c.MemberNames()

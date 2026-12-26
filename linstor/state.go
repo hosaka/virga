@@ -2,6 +2,7 @@ package linstor
 
 import (
 	"fmt"
+	"slices"
 
 	"hosaka.cc/virga/model"
 )
@@ -21,13 +22,14 @@ type State struct {
 
 // Controller is the LINSTOR controller the cluster uses, empty without a connection.
 type Controller struct {
-	Connection     string `json:"connection"` // storage.linstor.controller_connection, "" when unset and when no member of the cluster answered
-	Version        string `json:"version"`    // "" when Unread is set
-	Project        string `json:"project"`    // of the instance it runs in, "" when InstanceUnread is set, and when no instance has its address that is in the project default and not stopped
-	Instance       string `json:"instance"`
-	Member         string `json:"member"`
-	Unread         string `json:"unread,omitempty"`
-	InstanceUnread string `json:"instance_unread,omitempty"` // why its instance couldn't be looked for, or one that may be it couldn't be read
+	Connection      string `json:"connection"` // storage.linstor.controller_connection, "" when unset and when no member of the cluster answered
+	Version         string `json:"version"`    // "" when Unread is set
+	Project         string `json:"project"`    // of the instance it runs in, "" when InstanceUnread is set, and when no instance has its address
+	Instance        string `json:"instance"`
+	Member          string `json:"member"`
+	Unread          string `json:"unread,omitempty"`
+	InstanceUnread  string `json:"instance_unread,omitempty"`  // why its instance isn't known: it couldn't be looked for, one that may be it couldn't be read, or several have its address
+	InstanceSettled bool   `json:"instance_settled,omitempty"` // no instance has its address, by a search in which every one that runs showed its own. Without it and without an instance the run's next observation looks again
 }
 
 // Member is a node's part in LINSTOR: its satellite as its IncusOS has it, what the topology's section says of its storage, and where LINSTOR may have it.
@@ -70,10 +72,33 @@ type Replica struct {
 
 // VolumeDefinition is a volume of a resource.
 type VolumeDefinition struct {
-	Resource string `json:"resource"`
-	Number   int    `json:"number"`
-	SizeKiB  int64  `json:"size_kib"`
-	Exact    bool   `json:"exact"` // the resource definition's DrbdOptions/ExactSize
+	Resource      string            `json:"resource"`
+	Number        int               `json:"number"`
+	SizeKiB       int64             `json:"size_kib"`
+	Exact         bool              `json:"exact"`                    // the resource definition's DrbdOptions/ExactSize
+	Minor         int               `json:"minor"`                    // of its DRBD device, the same on every member. 0 when LINSTOR gives none
+	Devices       map[string]int64  `json:"devices,omitempty"`        // an exact volume's device size in KiB, by node, where it was read
+	DevicesUnread map[string]string `json:"devices_unread,omitempty"` // why it wasn't, by the other nodes with a replica
+}
+
+// resource is the resource definition name, one with nothing in it when the lists have none.
+func (s *State) resource(name string) Resource {
+	i := slices.IndexFunc(s.Resources, func(r Resource) bool { return r.Name == name })
+	if i < 0 {
+		return Resource{}
+	}
+
+	return s.Resources[i]
+}
+
+// volumeName is what a person knows resource's volumes by: "containers/incus-volume-app" for one that Incus made, and else resource itself.
+func (s *State) volumeName(resource string) string {
+	r := s.resource(resource)
+	if r.IncusType == "" {
+		return resource
+	}
+
+	return r.IncusType + "/" + r.IncusName
 }
 
 // From is the module's part of c, and panics when c has none.

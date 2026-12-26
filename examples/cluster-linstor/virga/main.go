@@ -18,10 +18,13 @@ import (
 //go:embed topology.yaml
 var topologyYAML []byte
 
+// platform is the cluster with the repository's root applied.
+var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))
+
 var setup = virga.Setup{
 	Modules:  []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tofu.Module{}, controller.Module{}},
 	Topology: virga.Topology("topology.yaml", topologyYAML),
-	Layers:   []layer.Layer{cluster.Clustered},
+	Layers:   []layer.Layer{cluster.Clustered, platform},
 	Seam:     &seamManifest,
 }
 

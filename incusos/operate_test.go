@@ -297,6 +297,24 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 	}
 }
 
+func TestARebootNeedsTheListRightBefore(t *testing.T) {
+	for name, remote := range map[string]bool{"an environment": false, "a real cluster": true} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, remote)
+			l.printed = func(line string) {
+				if line == "wait every member but node-2 is still up: done" {
+					l.listed = func() bool { return false }
+				}
+			}
+
+			_, err := l.reboot(t, "")
+			if err == nil || !strings.Contains(err.Error(), "step reboot node-2: the cluster gives no list of its members") || len(l.rebootsAsked()) > 0 {
+				t.Fatalf("a reboot whose list is lost right before it = %v after %q, want its step failed for the list and no reboot", err, l.rebootsAsked())
+			}
+		})
+	}
+}
+
 func TestTheWayOutOfAStoppedRebootWorks(t *testing.T) {
 	t.Run("of a member it evacuated", func(t *testing.T) {
 		l := newLab(t, false)
@@ -380,6 +398,35 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	}
 }
 
+func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
+	l := newLab(t, false)
+	l.nodes[0].HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
+		return http.StatusBadRequest, "no member can take the instances"
+	})
+
+	r, err := l.reboot(t, "")
+	if err == nil || !strings.Contains(err.Error(), "no member can take the instances") {
+		t.Fatalf("a reboot whose evacuation is refused = %v, want it failed with Incus's answer", err)
+	}
+
+	l.printed = func(line string) {
+		if strings.HasPrefix(line, "gate the instances on node-2 were read") {
+			l.lose(2)
+		}
+	}
+
+	// Enough for a whole observation.
+	incusos.ShortenReboot(t, 3*time.Second)
+
+	_, err = l.reboot(t, r.ID)
+
+	// The operation's own ways out follow the report at once.
+	want := "node-3 is Offline: as the lab has it. Operation " + r.ID + " is unfinished."
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Evacuated") {
+		t.Fatalf("its resume with node-3 off = %v, want its first wait run out with %q and no word on an evacuation", err, want)
+	}
+}
+
 func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	incusos.ShortenReboot(t, time.Second)
 
@@ -399,22 +446,22 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	}
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume before node-2 has rebooted = %v after %q, want its first wait run out with the ways on and no other reboot", err, l.rebootsAsked())
 	}
 
 	l.booted["node-2"] = time.Now()
 	asked := 0
 
-	// The list is back once the waits before the reboot have passed on node-2's new boot alone.
+	// The list is back once the gates have passed on an observation that asked each member for it.
 	l.listed = func() bool {
 		asked++
 
-		return asked > 3*4
+		return asked > len(l.nodes)
 	}
 
 	_, err = l.reboot(t, r.ID)
 	if err != nil || len(l.rebootsAsked()) != 1 {
-		t.Fatalf("its resume with the list unread until node-2 is back = %v after %q, want it done with no other reboot", err, l.rebootsAsked())
+		t.Fatalf("its resume with the list back after its gates = %v after %q, want it done with no other reboot", err, l.rebootsAsked())
 	}
 }

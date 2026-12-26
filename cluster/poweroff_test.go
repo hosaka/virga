@@ -123,6 +123,57 @@ func TestPowerOffPlan(t *testing.T) {
 	}
 }
 
+func TestAPowerOffNotesTheInfrastructureThatStaysDown(t *testing.T) {
+	ctl, db := app("ctl", "Running", ""), app("db", "Running", "")
+	ctl.Autostart, db.Autostart = "false", "true"
+
+	b := app("b", "Running", "")
+	b.Autostart = "false"
+
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), ctl, db, b)
+	infra := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "ctl"}, {Project: "default", Name: "db"}}}
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, infra})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, c)
+
+	requireNames(t, "notes", p.Notes(), []string{
+		"the apps it stops: default/b. The infrastructure it leaves running: default/ctl, default/db",
+		"default/ctl has boot.autostart=false, so it won't start with its member. The power-on waits until someone starts it with incus start",
+	})
+}
+
+func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
+	members := []string{"power off node-1", "power off node-3", "power off node-2"}
+	entries := slices.Concat([]string{"note the running apps"}, members, []string{"nothing answers at any member's address"})
+
+	const (
+		stops   = "the apps it stops: default/a, default/b, default/c. No module names any infrastructure"
+		stopped = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
+	)
+
+	for _, member := range members {
+		p := powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10", "stop the apps of priority 0", member)
+		requireNames(t, "entries once "+member+" began", entryNames(p), entries)
+		requireNames(t, "notes once "+member+" began", p.Notes(), []string{stopped + ". No module names any infrastructure"})
+	}
+
+	requireNames(t, "notes of a first run", powerOffPlan(poweredOn()).Notes(), []string{stops})
+	requireNames(t, "notes of a resume before any power-off", powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10").Notes(), []string{stops})
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}}}})
+	p.SetBegan([]string{"power off node-1"})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
+	requireNames(t, "notes with infrastructure once node-1's power-off began", p.Notes(), []string{stopped + ". The infrastructure it leaves running: default/c"})
+
+	c := poweredOn()
+
+	for step, want := range map[string]bool{"power off node-2": true, "stop the apps of priority 0": false, "power off node-9": false} {
+		if cluster.PowerOffBegan(powerOffPlan(c, step), c) != want {
+			t.Errorf("PowerOffBegan() after a run that began %s = %t, want %t", step, !want, want)
+		}
+	}
+}
+
 func TestPowerOffGates(t *testing.T) {
 	unread := poweredOn()
 	cluster.From(unread).Unread = "boom"
@@ -169,6 +220,30 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	starting := startingUp(poweredOn(), "node-3")
 	requireFails(t, gateOf(t, p, "every member answers at its address")(starting), "node-3's Incus doesn't answer: starting up")
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-3").Gates(), starting)
+
+	// node-3's Incus restarted while the others are off.
+	const goOn = "An Incus that starts while the others are off waits for them. Switch the others on and resume the operation, or abandon it and power node-3 off by hand"
+
+	err = gateOf(t, p, "every member answers at its address")(starting)
+	if err == nil || !strings.HasSuffix(err.Error(), goOn) {
+		t.Fatalf("every member answers at its address with node-3's Incus starting = %v, want it to end with %q", err, goOn)
+	}
+
+	err = gateOf(t, powerOffPlan(poweredOn(), "note the running apps"), "every member answers at its address")(starting)
+	if err == nil || strings.Contains(err.Error(), goOn) {
+		t.Fatalf("on a resume before any power-off the gate = %v, want a refusal without %q", err, goOn)
+	}
+
+	for what, c := range map[string]*model.Cluster{"silent": memberAs(poweredOn(), "node-3", cluster.Online, false), "unresolved": memberAs(poweredOn(), "node-3", cluster.Online, false)} {
+		if what == "unresolved" {
+			cluster.From(c).Nodes["node-3"] = cluster.Node{Unresolved: "node-3.home"}
+		}
+
+		err = gateOf(t, p, "every member answers at its address")(c)
+		if err == nil || strings.Contains(err.Error(), "An Incus that starts") {
+			t.Fatalf("every member answers at its address with node-3 %s = %v, want a refusal without the way out for a starting Incus", what, err)
+		}
+	}
 
 	// Once no member answers none is listed, and node-2 is the one no earlier run asked.
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3")
@@ -350,6 +425,28 @@ func TestNoteTheRunningApps(t *testing.T) {
 	list, _ = noted(t, earlier(t1.In(time.FixedZone("CET", 3600))))
 	if !slices.ContainsFunc(list, func(e cluster.StoppedApp) bool { return e.Name == "z" }) {
 		t.Fatalf("with z's entry in another zone the step kept %+v, want z in it", list)
+	}
+}
+
+func TestNoteTheInfrastructure(t *testing.T) {
+	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}, {Project: "default", Name: "gone"}}}
+	c := poweredOn()
+	cluster.From(c).Kept = &cluster.Kept{Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "b"}}}
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, named})
+	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, c)
+
+	a, got := action(nil)
+
+	err := stepOf(t, p, "note the running apps").Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	// b was infrastructure at an earlier power-off, and is an app now.
+	want := cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0)}, Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "c"}}}
+	if !reflect.DeepEqual(got.kept["cluster"], want) {
+		t.Fatalf("the step kept %+v, want %+v", got.kept["cluster"], want)
 	}
 }
 
@@ -681,13 +778,11 @@ func TestStopTheApps(t *testing.T) {
 	cases := []struct {
 		status string // a's, as GET /1.0/instances/a answers
 		fails  bool   // every stop of a ends in failure
-		began  []string
 		puts   []api.InstanceStatePut
 	}{
-		{"Running", false, nil, []api.InstanceStatePut{stop}},
-		{"Running", true, nil, []api.InstanceStatePut{stop, force}},
-		{"Stopped", false, nil, nil},
-		{"Running", false, []string{"power off node-1"}, nil},
+		{"Running", false, []api.InstanceStatePut{stop}},
+		{"Running", true, []api.InstanceStatePut{stop, force}},
+		{"Stopped", false, nil},
 	}
 
 	for _, tc := range cases {
@@ -709,19 +804,19 @@ func TestStopTheApps(t *testing.T) {
 		c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), a), "node-1", node)
 
 		act, got := action(envTarget(t, []*fake.Node{node}))
-		err := stepOf(t, powerOffPlan(c, tc.began...), "stop the apps of priority 0").Do(t.Context(), act)
+		err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
 
 		switch {
 		case tc.fails && (!plan.IsFinal(err) || !strings.Contains(err.Error(), "it didn't stop in time")):
 			t.Fatalf("with every stop failing Do = %v, want the failure, final", err)
 		case !tc.fails && err != nil:
-			t.Fatalf("with a %s and the steps %q begun Do = %v", tc.status, tc.began, err)
+			t.Fatalf("with a %s Do = %v", tc.status, err)
 		case tc.fails && (len(got.said) != 1 || !strings.Contains(got.said[0], "default/a")):
 			t.Fatalf("with the clean stop failing the step said %q, want one line that names default/a", got.said)
 		}
 
 		if !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
-			t.Fatalf("with a %s and the steps %q begun the PUTs carry %+v, want %+v", tc.status, tc.began, stopsOf(t, node), tc.puts)
+			t.Fatalf("with a %s the PUTs carry %+v, want %+v", tc.status, stopsOf(t, node), tc.puts)
 		}
 
 		if tc.puts != nil && !slices.Contains(node.Requests(), "PUT /1.0/instances/a/state?project=default") {
@@ -759,6 +854,115 @@ var deletedUnder = []func(*fake.Node){
 		n.HandleFunc("/1.0/instances/a/state", func(*http.Request) (int, any) { return http.StatusNotFound, "Instance not found" })
 	},
 	func(n *fake.Node) { n.FailedOperation("/1.0/instances/a/state", "Instance not found") },
+}
+
+// cutCleanStop makes node cut the connection of each wait for a's stop until a stop with force came.
+func cutCleanStop(node *fake.Node) {
+	var forced atomic.Bool
+
+	node.Operation("/1.0/instances/a/state", nil)
+	node.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
+		if !forced.Load() {
+			panic(http.ErrAbortHandler)
+		}
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
+	})
+	node.HandleFunc("/1.0/instances/a/state", func(r *http.Request) (int, any) {
+		var put api.InstanceStatePut
+		if json.NewDecoder(r.Body).Decode(&put) == nil && put.Force {
+			forced.Store(true)
+		}
+
+		return http.StatusAccepted, api.Operation{ID: "state", Status: api.Running.String(), StatusCode: api.Running}
+	})
+}
+
+func TestStopAppAfterACutConnection(t *testing.T) {
+	stop := api.InstanceStatePut{Action: "stop"}
+	force := api.InstanceStatePut{Action: "stop", Force: true}
+
+	running := func() (int, any) {
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Running", ExpandedConfig: map[string]string{"boot.host_shutdown_timeout": "0"}}
+	}
+
+	stopped := func() (int, any) {
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped"}
+	}
+
+	unread := func() (int, any) { return http.StatusInternalServerError, "boom" }
+	missing := func() (int, any) { return http.StatusNotFound, "Instance not found" }
+
+	const broke = "the connection broke while default/a was stopping, reading on until it is stopped"
+
+	cases := []struct {
+		name   string
+		reads  []func() (int, any) // a's GETs in turn, the last one again for every later one
+		cancel int                 // the GET that cancels the step's context, none when 0
+		puts   []api.InstanceStatePut
+		said   []string // the beginnings of the lines
+	}{
+		{"stopped two reads later", []func() (int, any){running, running, stopped}, 0, []api.InstanceStatePut{stop}, []string{broke}},
+		{"unread for a moment", []func() (int, any){running, unread, stopped}, 0, []api.InstanceStatePut{stop}, []string{broke}},
+		{"gone", []func() (int, any){running, running, missing}, 0, []api.InstanceStatePut{stop}, []string{broke, "passed over default/a, Incus no longer has it"}},
+		{"never stops", []func() (int, any){running}, 0, []api.InstanceStatePut{stop, force}, []string{broke, "default/a didn't stop cleanly, stopping it by force"}},
+		{"cancelled while it reads", []func() (int, any){running}, 3, []api.InstanceStatePut{stop}, []string{broke}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Only the clean stop that a forced one follows has to run out.
+			deadline := time.Minute
+			if len(tc.puts) == 2 {
+				deadline = time.Second
+			}
+
+			cluster.ShortenStop(t, 10*time.Millisecond, deadline)
+
+			node := fake.NewNode(t)
+			node.Handle("/1.0", server("node-1", true))
+			cutCleanStop(node)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var gets atomic.Int32
+
+			node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+				n := int(gets.Add(1))
+				if n == tc.cancel {
+					cancel()
+				}
+
+				return tc.reads[min(n, len(tc.reads))-1]()
+			})
+
+			var wantErr error
+			if tc.cancel > 0 {
+				wantErr = context.Canceled
+			}
+
+			a := app("a", "Running", "")
+			a.HostShutdownTimeout = "0"
+			c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), a), "node-1", node)
+
+			act, got := action(envTarget(t, []*fake.Node{node}))
+			began := time.Now()
+
+			err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(ctx, act)
+			if !errors.Is(err, wantErr) || !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
+				t.Fatalf("Do = %v and the PUTs carry %+v, want %v and %+v", err, stopsOf(t, node), wantErr, tc.puts)
+			}
+
+			if !slices.EqualFunc(got.said, tc.said, strings.HasPrefix) {
+				t.Fatalf("the step said %q, want lines that begin %q", got.said, tc.said)
+			}
+
+			if len(tc.puts) == 2 && time.Since(began) < deadline {
+				t.Fatalf("the forced stop came after %s, want it once the clean stop's %s had passed", time.Since(began), deadline)
+			}
+		})
+	}
 }
 
 // servedOnce makes node answer the first GET of a with it in status, last used at t0, and every later one with 404.
@@ -816,30 +1020,22 @@ func TestStopTheAppsDone(t *testing.T) {
 
 	requireFails(t, done(withA("Running")), "default/a")
 	requireFails(t, done(withA("Error")), "default/a")
-
-	// node-1 was asked to power off, and a went down with it.
-	done = stepOf(t, powerOffPlan(withA("Running"), "power off node-1"), "stop the apps of priority 0").Done
-
-	err := done(withA("Error"))
-	if err != nil {
-		t.Fatalf("Done with node-1's power-off begun and a in Error: %v, want it to hold", err)
-	}
+	requireFails(t, done(dark(nodes(3))), "the cluster wasn't read, so whether the apps are stopped can't be told")
 }
 
 // named is a real cluster whose members are fakes at the names node-1.home and up, with the app a on node-1.
 type named struct {
-	nodes       []*fake.Node
-	target      func() *module.Target
-	state       string
-	forget      func()                       // no name resolves after it
-	appsStopped func()                       // called once a has stopped
-	poweredOff  map[string]func() (int, any) // what a member answers to :poweroff, 200 without an entry
+	nodes      []*fake.Node
+	target     func() *module.Target
+	state      string
+	forget     func()                       // no name resolves after it
+	poweredOff map[string]func() (int, any) // what a member answers to :poweroff, 200 without an entry
 }
 
 func newNamed(t *testing.T, n int) *named {
 	t.Helper()
 
-	h := &named{nodes: fake.NewCluster(t, n), state: t.TempDir(), forget: fake.Names(t), appsStopped: func() {}, poweredOff: map[string]func() (int, any){}}
+	h := &named{nodes: fake.NewCluster(t, n), state: t.TempDir(), forget: fake.Names(t), poweredOff: map[string]func() (int, any){}}
 
 	var (
 		entries []string
@@ -877,7 +1073,6 @@ func newNamed(t *testing.T, n int) *named {
 		node.Operation("/1.0/instances/a/state", nil)
 		node.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
 			stopped.Store(true)
-			h.appsStopped()
 
 			return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
 		})
@@ -900,6 +1095,18 @@ func newNamed(t *testing.T, n int) *named {
 	}
 
 	return h
+}
+
+// asEnv is an environment's target with target's entries as node-1, node-2 and on.
+func asEnv(target *module.Target) *module.Target {
+	env := &module.Target{Name: "test", Virtual: true, Insecure: true, ID: "env:test:1", Addresses: map[string]string{}, Keeper: target.Keeper}
+	env.ClientCertificate, env.ClientKey = target.ClientCertificate, target.ClientKey
+
+	for i, entry := range target.Entries {
+		env.Addresses[fmt.Sprintf("node-%d", i+1)] = strings.TrimPrefix(entry, "https://")
+	}
+
+	return env
 }
 
 // powerOff runs a power-off of the cluster, or goes on with the operation resume, and is what it printed, its run's id and its error.
@@ -967,15 +1174,16 @@ func (p person) Continued() (bool, error) {
 	return true, nil
 }
 
-// untilWaiting is an output that calls stop once a line says that the postconditions don't hold yet.
-type untilWaiting struct {
+// onLine is an output that calls do at each line that has text.
+type onLine struct {
 	bytes.Buffer
-	stop func()
+	text string
+	do   func()
 }
 
-func (w *untilWaiting) Write(line []byte) (int, error) {
-	if bytes.Contains(line, []byte("wait postconditions: waiting")) {
-		w.stop()
+func (w *onLine) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(w.text)) {
+		w.do()
 	}
 
 	return w.Buffer.Write(line)
@@ -1000,7 +1208,7 @@ func TestPowerOffByHand(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 
-			out := &untilWaiting{stop: stop}
+			out := &onLine{text: "wait postconditions: waiting", do: stop}
 			_, err := h.operate(ctx, t, out, runtime.Request{By: runtime.ByHand{Env: person(func() { tc.person(h) })}})
 			held := strings.Contains(out.String(), "post no member answers: ok")
 
@@ -1090,11 +1298,11 @@ func TestPowerOffOfAMemberThatStaysOn(t *testing.T) {
 
 func TestAMemberNeverAskedIsNotOff(t *testing.T) {
 	h := newNamed(t, 3)
-	h.appsStopped = h.forget
+	out := &onLine{text: "step stop the apps of priority 0: done", do: h.forget}
 
-	out, _, err := h.powerOff(t, "")
+	_, err := h.operate(t.Context(), t, out, runtime.Request{})
 
-	requireNames(t, "lines that say off", saidOff(out), []string{})
+	requireNames(t, "lines that say off", saidOff(out.String()), []string{})
 	requireFails(t, err, "step power off node-1", "lookup node-1.home")
 }
 
@@ -1212,16 +1420,7 @@ func TestResumePowerOffWithoutAQuorum(t *testing.T) {
 		"a remote with every address": func(target *module.Target) *module.Target { return target },
 		"a remote with node-3's":      func(target *module.Target) *module.Target { return at(target, 2) },
 		"a remote with node-1's":      func(target *module.Target) *module.Target { return at(target, 0) },
-		"an environment": func(target *module.Target) *module.Target {
-			env := &module.Target{Name: "test", Virtual: true, Insecure: true, ID: "env:test:1", Addresses: map[string]string{}, Keeper: target.Keeper}
-			env.ClientCertificate, env.ClientKey = target.ClientCertificate, target.ClientKey
-
-			for i, entry := range target.Entries {
-				env.Addresses[fmt.Sprintf("node-%d", i+1)] = strings.TrimPrefix(entry, "https://")
-			}
-
-			return env
-		},
+		"an environment":              asEnv,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newNamed(t, 3)
@@ -1330,6 +1529,48 @@ func TestPowerOffOfARealClusterThatLosesItsList(t *testing.T) {
 		if slices.Contains(node.Requests(), "POST /os/1.0/system/:poweroff") {
 			t.Errorf("a member was powered off with the app running, want none")
 		}
+	}
+}
+
+func TestPowerOffStopsNoAppUnseen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose func(h *named)
+		want string
+	}{
+		"no member gives the list": {(*named).loseList, "the cluster gives no list of its members"},
+		"no member answers as one": {func(h *named) {
+			for _, node := range h.nodes {
+				node.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })
+			}
+		}, "starting"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newNamed(t, 3)
+			whole := h.target
+			h.target = func() *module.Target {
+				target := asEnv(whole())
+				target.Keeper = losingKeeper{target.Keeper, func() { tc.lose(h) }}
+
+				return target
+			}
+
+			for i, node := range h.nodes {
+				h.poweredOff[fmt.Sprintf("node-%d", i+1)] = stops(node)
+			}
+
+			out, _, err := h.powerOff(t, "")
+			requireFails(t, err, "step stop the apps of priority 0", tc.want)
+
+			if strings.Contains(out, "step stop the apps of priority 0: done already") {
+				t.Errorf("the run printed\n%s\nwant no app taken for stopped", out)
+			}
+
+			for _, node := range h.nodes {
+				if len(powerOffsAsked(node)) > 0 {
+					t.Errorf("a member was powered off with the app running, want none")
+				}
+			}
+		})
 	}
 }
 

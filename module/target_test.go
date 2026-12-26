@@ -65,6 +65,28 @@ func TestRehome(t *testing.T) {
 	}
 }
 
+func TestHTTPClientOverAConfiguration(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", nil)
+
+	wrapped := 0
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "test", ClientCertificate: cert, ClientKey: key, Insecure: true, Wrap: func(next http.RoundTripper) http.RoundTripper {
+		wrapped++
+
+		return next
+	}}
+
+	_, err := target.HTTPClientOver(&tls.Config{}).Get(node.URL() + "/1.0")
+	if err == nil || !strings.Contains(err.Error(), "failed to verify certificate") || wrapped != 1 {
+		t.Fatalf("Get() of an environment's node over a configuration that verifies = %v through %d of the run's transports, want it refused and 1", err, wrapped)
+	}
+
+	if len(node.Requests()) != 0 {
+		t.Fatalf("the node saw %v, want nothing", node.Requests())
+	}
+}
+
 // posted is the error of a POST of body to url once prepare has had its connection, how many bytes the POST takes at least, and by how much Written of the connection has grown since the POST got it.
 func posted(t *testing.T, url, body string, prepare func(conn net.Conn) error) (size int64, grown func() int64, err error) {
 	t.Helper()

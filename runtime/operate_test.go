@@ -37,6 +37,7 @@ type world struct {
 	mu           sync.Mutex
 	keys         map[string]bool
 	observations int
+	during       func(n int, c *model.Cluster) error // runs in the nth observation, from 1, of the core c and fails it with its error, nil for none
 }
 
 func newWorld(keys ...string) *world {
@@ -53,6 +54,16 @@ func (w *world) put(key string) {
 	defer w.mu.Unlock()
 
 	w.keys[key] = true
+}
+
+// become replaces what the world has with keys.
+func (w *world) become(keys ...string) {
+	next := newWorld(keys...).keys
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.keys = next
 }
 
 func (w *world) has(key string) bool {
@@ -102,11 +113,21 @@ func (worldModule) Name() string {
 	return "world"
 }
 
-func (m worldModule) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+func (m worldModule) Observe(_ context.Context, _ *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
+	m.w.mu.Lock()
+	m.w.observations++
+	n := m.w.observations
+	m.w.mu.Unlock()
+
+	if m.w.during != nil {
+		err := m.w.during(n, c)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	m.w.mu.Lock()
 	defer m.w.mu.Unlock()
-
-	m.w.observations++
 
 	return maps.Clone(m.w.keys), nil
 }
@@ -212,6 +233,301 @@ func TestGatesAllRunBeforeAnyStep(t *testing.T) {
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
+}
+
+// from is a world's during that runs do in the nth observation and in each later one.
+func from(n int, do func() error) func(int, *model.Cluster) error {
+	return func(now int, _ *model.Cluster) error {
+		if now < n {
+			return nil
+		}
+
+		return do()
+	}
+}
+
+func TestAGateObservesAgain(t *testing.T) {
+	t.Run("and goes on from the plan it had once it holds", func(t *testing.T) {
+		w := newWorld()
+		w.during = from(2, func() error { w.put("synced"); return nil })
+
+		plans := 0
+
+		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, c *model.Cluster) {
+			plans++
+
+			p.GateWithin("synced", time.Minute, is("synced"))
+			p.Gate("formed", holds)
+
+			if is("synced")(c) != nil {
+				p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("synced")})
+			}
+		})
+
+		// The step's Done holds on the newest model without another observation.
+		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate formed: ok", "step a: done already", done(r)}
+		if err != nil || plans != 1 || w.observed() != 2 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d plans and %d observations, printing %q, want nil, 1, 2 and %q", err, plans, w.observed(), lines(out), want)
+		}
+
+		recorded, err := r.Records().Model(r.ID, module.Codec([]module.Module{worldModule{w: w}}))
+		if err != nil || is("synced")(recorded) == nil {
+			t.Fatalf("Model() = %+v, %v, want the model the plan was made from, without synced", recorded, err)
+		}
+	})
+
+	t.Run("until every gate holds on one model", func(t *testing.T) {
+		w := newWorld()
+		w.during = func(n int, _ *model.Cluster) error {
+			w.become([][]string{{"a"}, {"b"}, {"a", "b"}}[min(n, 3)-1]...)
+
+			return nil
+		}
+
+		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("a", time.Minute, is("a"))
+			p.GateWithin("b", time.Minute, is("b"))
+		})
+
+		want := []string{"gate b: waiting, the world lacks b", "gate a: waiting, the world lacks a", "gate a: ok", "gate b: ok", done(r)}
+		if err != nil || w.observed() != 3 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after three and %q", err, w.observed(), lines(out), want)
+		}
+	})
+
+	t.Run("and refuses once one that held can't hold again", func(t *testing.T) {
+		for what, gate := range map[string]func(p *plan.Plan){
+			"without a time": func(p *plan.Plan) { p.Gate("formed", is("formed")) },
+			"that waiting won't help": func(p *plan.Plan) {
+				p.GateWithin("formed", time.Minute, func(c *model.Cluster) error { return model.WontRecover(is("formed")(c)) })
+			},
+		} {
+			w := newWorld("formed")
+			w.during = from(2, func() error { w.become("synced"); return nil })
+
+			out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+				p.GateWithin("synced", time.Minute, is("synced"))
+				gate(p)
+			})
+
+			want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate formed: refused, the world lacks formed"}
+			if !errors.Is(err, runtime.ErrRefused) || w.observed() != 2 || !slices.Equal(lines(out), want) {
+				t.Fatalf("with a gate %s Operate() = %v after %d observations, printing %q, want ErrRefused after two and %q", what, err, w.observed(), lines(out), want)
+			}
+		}
+	})
+
+	t.Run("and refuses after the longest time", func(t *testing.T) {
+		const within = 50 * time.Millisecond
+
+		var first, last time.Time
+
+		w := newWorld()
+		w.during = func(n int, _ *model.Cluster) error {
+			last = time.Now()
+
+			if n == 1 {
+				first = last
+			} else {
+				time.Sleep(30 * time.Millisecond) // the second to last ends after within and began before it
+			}
+
+			return nil
+		}
+
+		asked := 0
+
+		out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("long", within, func(*model.Cluster) error { asked++; return fmt.Errorf("asked %d times", asked) })
+			p.GateWithin("short", time.Millisecond, fails("no"))
+			p.Step(plan.Step{Name: "a", Do: w.set("a")})
+		})
+
+		report := fmt.Sprintf("asked %d times", asked)
+		if !errors.Is(err, runtime.ErrRefused) || err.Error() != "refused, nothing changed: gate long: "+report+", gate short: no" || w.has("a") {
+			t.Fatalf("Operate() = %v with a %t, want ErrRefused with %s and no, and no a", err, w.has("a"), report)
+		}
+
+		want := []string{"gate long: waiting, asked 1 times", "gate short: waiting, no", "gate long: refused, " + report, "gate short: refused, no"}
+		if !slices.Equal(lines(out), want) {
+			t.Fatalf("the output is %q, want %q", lines(out), want)
+		}
+
+		if last.Sub(first) < within {
+			t.Fatalf("the last observation began %s after the first, want %s or more", last.Sub(first), within)
+		}
+	})
+
+	t.Run("but not beside one that refuses at once", func(t *testing.T) {
+		for what, gate := range map[string]func(p *plan.Plan){
+			"without a time": func(p *plan.Plan) { p.Gate("formed", fails("no")) },
+			"that waiting won't help": func(p *plan.Plan) {
+				p.GateWithin("formed", time.Minute, func(*model.Cluster) error { return model.WontRecover(errors.New("no")) })
+			},
+		} {
+			w := newWorld()
+
+			out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+				p.GateWithin("synced", time.Minute, fails("not yet"))
+				gate(p)
+			})
+			if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "gate synced: not yet, gate formed: no") || w.observed() != 1 {
+				t.Fatalf("beside a gate %s Operate() = %v after %d observations, want ErrRefused with both reports after one", what, err, w.observed())
+			}
+
+			want := []string{"gate synced: refused, not yet", "gate formed: refused, no"}
+			if !slices.Equal(lines(out), want) {
+				t.Fatalf("beside a gate %s the output is %q, want %q", what, lines(out), want)
+			}
+		}
+	})
+
+	t.Run("until it says that waiting won't help", func(t *testing.T) {
+		w := newWorld()
+		check := reports("not yet", "StandAlone")
+
+		out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", time.Minute, func(c *model.Cluster) error {
+				err := check(c)
+				if err != nil && err.Error() == "StandAlone" {
+					return model.WontRecover(err)
+				}
+
+				return err
+			})
+		})
+
+		want := []string{"gate synced: waiting, not yet", "gate synced: refused, StandAlone"}
+		if !errors.Is(err, runtime.ErrRefused) || w.observed() != 2 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d observations, printing %q, want ErrRefused after two and %q", err, w.observed(), lines(out), want)
+		}
+	})
+
+	t.Run("until it is interrupted", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		w := newWorld()
+		w.during = from(2, func() error { cancel(); return nil })
+
+		r, _ := start(t, runtime.Options{Target: lab(), Modules: []module.Module{worldModule{w: w}}})
+
+		err := r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", time.Minute, fails("not yet"))
+		})})
+		if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrRefused) || w.observed() != 2 {
+			t.Fatalf("Operate() = %v after %d observations, want the context's error after two", err, w.observed())
+		}
+	})
+
+	t.Run("past an observation that fails", func(t *testing.T) {
+		w := newWorld()
+		w.during = func(n int, c *model.Cluster) error {
+			switch n {
+			case 2:
+				return errors.New("no answer")
+			case 3:
+				c.MembersUnread = "no quorum"
+			case 4:
+				w.put("synced")
+			}
+
+			return nil
+		}
+
+		out, r, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", time.Minute, is("synced"))
+			p.Gate("listed", func(c *model.Cluster) error {
+				if c.MembersUnread != "" {
+					return errors.New(c.MembersUnread)
+				}
+
+				return nil
+			})
+		})
+
+		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate listed: ok", done(r)}
+		if err != nil || w.observed() != 4 || !slices.Equal(lines(out), want) {
+			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after four and %q", err, w.observed(), lines(out), want)
+		}
+
+		w = newWorld()
+		w.during = from(2, func() error { return errors.New("no answer") })
+
+		out, _, err = operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", 50*time.Millisecond, is("synced"))
+		})
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "gate synced: the world lacks synced") || !strings.Contains(err.Error(), "no answer") || w.observed() < 3 {
+			t.Fatalf("with no further answer Operate() = %v after %d observations, want ErrRefused with the gate's report and no answer, after more than two", err, w.observed())
+		}
+
+		want = []string{"gate synced: waiting, the world lacks synced", "gate synced: refused, the world lacks synced"}
+		if !slices.Equal(lines(out), want) {
+			t.Fatalf("with no further answer the output is %q, want %q", lines(out), want)
+		}
+	})
+
+	t.Run("on the resume's own cluster alone", func(t *testing.T) {
+		state := t.TempDir()
+		f := &flaky{w: newWorld()}
+		id := unfinished(t, state, f.w, f.build)
+
+		w, target := newWorld(), lab()
+		w.during = from(2, func() error { target.ID = "another"; return nil })
+
+		_, _, err := operateIn(t, state, target, w, runtime.Request{Resume: id, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", time.Minute, fails("not yet"))
+		})})
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "not of lab, another") || w.observed() != 2 {
+			t.Fatalf("Operate() = %v after %d observations, want ErrRefused naming the other cluster after two", err, w.observed())
+		}
+	})
+
+	t.Run("with what the operation reads itself", func(t *testing.T) {
+		calls := 0
+
+		reading := op.New(op.Spec[struct{}]{
+			Name: "op",
+			Observe: func(_ context.Context, _ *module.Target, c *model.Cluster) error {
+				calls++
+
+				c.SetPart("world", map[string]bool{"offered": calls == 2})
+
+				return nil
+			},
+			Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+				p.GateWithin("offered", time.Minute, is("offered"))
+			},
+		}).With(struct{}{})
+
+		_, _, err := operateIn(t, "", lab(), newWorld(), runtime.Request{Intent: reading})
+		if err != nil || calls != 2 {
+			t.Fatalf("Operate() = %v with %d calls of the operation's Observe, want nil and two", err, calls)
+		}
+	})
+
+	t.Run("in a dry run, which notes an unfinished operation once", func(t *testing.T) {
+		state := t.TempDir()
+		f := &flaky{w: newWorld()}
+		id := unfinished(t, state, f.w, f.build)
+
+		w := newWorld()
+		w.during = from(3, func() error { w.put("synced"); return nil })
+
+		out, _, err := operateIn(t, state, lab(), w, runtime.Request{DryRun: true, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("synced", time.Minute, is("synced"))
+		})})
+
+		var notes []string
+
+		for _, line := range lines(out) {
+			if strings.HasPrefix(line, "note ") {
+				notes = append(notes, line)
+			}
+		}
+
+		if err != nil || w.observed() != 3 || len(notes) != 1 || !strings.Contains(notes[0], id) {
+			t.Fatalf("Operate() = %v after %d observations with the notes %q, want nil after three and one that names %s", err, w.observed(), notes, id)
+		}
+	})
 }
 
 func TestStepAlreadyDone(t *testing.T) {
@@ -718,7 +1034,7 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 	}
 
 	_, r, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true})
-	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members: ") || w.has("b") {
+	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members. ") || w.has("b") {
 		t.Fatalf("Operate() with the list lost before b = %v with b's Do run %t, want b failed for the list and not run", err, w.has("b"))
 	}
 
@@ -733,20 +1049,59 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 	}
 }
 
-func TestAWaitNeedsTheListOfARealCluster(t *testing.T) {
-	remote, _, nodes := home(t)
-	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Target: remote()})
+func TestAWaitNeedsTheListOfTheMembers(t *testing.T) {
+	for name, virtual := range map[string]bool{"a real cluster": false, "an environment": true} {
+		t.Run(name, func(t *testing.T) {
+			remote, _, nodes := home(t)
 
-	_, err := r.Observe(t.Context())
-	if err != nil {
-		t.Fatalf("Observe: %v", err)
-	}
+			target := remote()
+			if virtual {
+				target = nodesAt(t, nodes[0].Addr(), nodes[1].Addr(), nodes[2].Addr())
+			}
 
-	listless(nodes)
+			r, out := start(t, runtime.Options{StateDir: t.TempDir(), Target: target})
+			runtime.SetInterval(t, 10*time.Millisecond)
 
-	err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: 100 * time.Millisecond})
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members") {
-		t.Errorf("Wait() for a check that holds on every model = %v, want ErrTimeout for the list", err)
+			_, err := r.Observe(t.Context())
+			if err != nil {
+				t.Fatalf("Observe: %v", err)
+			}
+
+			// Each answer is another text, and the remedy still comes.
+			var asked atomic.Int32
+
+			for _, n := range nodes {
+				n.HandleFunc("/1.0/cluster/members", func(*http.Request) (int, any) {
+					return http.StatusServiceUnavailable, fmt.Sprintf("no quorum, answer %d", asked.Add(1))
+				})
+			}
+
+			runs, onAModel := 0, 0
+			unstick := &plan.Remedy{Name: "unstick", Do: func(_ context.Context, _ *plan.Action, c *model.Cluster) (bool, error) {
+				runs++
+
+				if c != nil {
+					onAModel++
+				}
+
+				return true, nil
+			}}
+
+			// It stalls only on a report that stays the same.
+			err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: time.Minute, Remedy: unstick, Stall: 50 * time.Millisecond})
+			if !errors.Is(err, runtime.ErrStalled) || !strings.HasSuffix(err.Error(), "the last report: the cluster gives no list of its members") {
+				t.Errorf("Wait() for a check that holds on every model = %v, want ErrStalled for the list alone", err)
+			}
+
+			if runs != 1 || onAModel > 0 || strings.Count(out.String(), "wait w: waiting") != 1 {
+				t.Errorf("the remedy ran %d times, %d of them on a model, and the output is\n%s\nwant it run once on none after a single report", runs, onAModel, out)
+			}
+
+			log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+			if err != nil || !strings.Contains(string(log), "the cluster gives no list of its members: "+nodes[0].URL()+": no quorum, answer ") {
+				t.Errorf("the run's log is %v\n%s\nwant why the list wasn't read", err, log)
+			}
+		})
 	}
 }
 
@@ -1161,6 +1516,47 @@ func TestResume(t *testing.T) {
 	rec, err := r.Records().Get(id)
 	if err != nil || rec.Status != runtime.Done || len(rec.Args) != 2 || !slices.Equal(rec.Runs, []string{id, r.ID}) {
 		t.Fatalf("Get() = %+v, %v, want it done with both runs and their arguments", rec, err)
+	}
+}
+
+func TestResumeRunsAStepThatRunsAgain(t *testing.T) {
+	state := t.TempDir()
+	w := newWorld()
+	ran := map[string]int{}
+	fixed := false
+
+	count := func(key string) func(context.Context, *plan.Action) error {
+		return func(context.Context, *plan.Action) error {
+			ran[key]++
+			if key == "c" && !fixed {
+				return errors.New("boom")
+			}
+
+			return nil
+		}
+	}
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Step(plan.Step{Name: "a", Do: count("a"), Again: true})
+		p.Step(plan.Step{Name: "b", Do: count("b")})
+		p.Step(plan.Step{Name: "c", Do: count("c")})
+	}
+
+	id := unfinished(t, state, w, build)
+	fixed = true
+
+	out, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
+	if err != nil || !maps.Equal(ran, map[string]int{"a": 2, "b": 1, "c": 2}) {
+		t.Fatalf("the resume's Operate() = %v with the Dos run %v, want nil, b once and a and c twice", err, ran)
+	}
+
+	want := []string{
+		"plan test.op on lab: 0 nodes", "step a: to do", "step b: done already", "step c: to do",
+		"step a: done", "step b: done already", "step c: done", "operation " + id + ": done",
+	}
+
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
 }
 

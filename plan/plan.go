@@ -21,6 +21,7 @@ const DefaultStepDeadline = time.Minute
 type Plan struct {
 	modules  []module.Module
 	gates    []model.NamedCheck
+	within   map[string]time.Duration // how long each gate of GateWithin may take to hold, by name
 	entries  []Entry
 	posts    []model.NamedCheck
 	notes    []string
@@ -31,7 +32,7 @@ type Plan struct {
 
 // New is an empty plan whose hooks come from modules, given in module order.
 func New(modules []module.Module) *Plan {
-	return &Plan{modules: modules}
+	return &Plan{modules: modules, within: map[string]time.Duration{}}
 }
 
 // Resumed reports whether an earlier run of the operation left it unfinished.
@@ -72,6 +73,12 @@ func (p *Plan) Gate(name string, check model.Check) {
 	p.gates = append(p.gates, model.NamedCheck{Name: name, Check: check})
 }
 
+// GateWithin adds a gate whose failure can pass by itself, so it refuses only once within has passed.
+func (p *Plan) GateWithin(name string, within time.Duration, check model.Check) {
+	p.Gate(name, check)
+	p.within[name] = within
+}
+
 // Step adds a step after the entries added so far.
 func (p *Plan) Step(s Step) {
 	p.entries = append(p.entries, Entry{Step: &s})
@@ -95,6 +102,11 @@ func (p *Plan) Note(text string) {
 // Gates are the plan's gates, in the order they were added.
 func (p *Plan) Gates() []model.NamedCheck {
 	return p.gates
+}
+
+// Within is how long the gate may take to hold, 0 for one that refuses at once.
+func (p *Plan) Within(gate string) time.Duration {
+	return p.within[gate]
 }
 
 // Entries are the plan's steps and waits, in the order they were added.
@@ -235,17 +247,20 @@ type Step struct {
 	Say      string // what it does, as a runbook's line
 	Do       func(ctx context.Context, a *Action) error
 	Done     model.Check   // nil: the operation's record decides whether it ran
+	Again    bool          // without a Done, runs again on a resume though the record has it as done
 	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
 	Probe    Probe         // asked in place of Done, before the step and after Do at once and then every 2 seconds, with no observation
 }
 
-// validate refuses a step without Do and a probe without Done.
+// validate refuses a step without Do, a probe without Done and a step with a Done that runs again.
 func (s *Step) validate() error {
 	switch {
 	case s.Do == nil:
 		return fmt.Errorf("step %s has no Do", s.Name)
 	case s.Probe != nil && s.Done == nil:
 		return fmt.Errorf("step %s has a probe and no Done", s.Name)
+	case s.Again && s.Done != nil:
+		return fmt.Errorf("step %s runs again and has a Done", s.Name)
 	}
 
 	return nil
@@ -339,14 +354,14 @@ type Wait struct {
 	Stall    time.Duration
 	Probe    Probe // in place of Check, asked every 2 seconds
 
-	OnTimeout func(report error) string // what the wait's timeout says after its last report, nil for nothing more
+	OnFailure func(report error) string // how to go on, said after the last report at the deadline, once the remedy changed nothing or when waiting won't help. nil or "" for nothing more
 }
 
 // Remedy is what a wait runs to fix what keeps its check from holding.
 type Remedy struct {
 	Name string
-	Say  string // what it does
-	Do   func(ctx context.Context, a *Action) (fixed bool, err error)
+	Say  string                                                                         // what it does
+	Do   func(ctx context.Context, a *Action, c *model.Cluster) (fixed bool, err error) // c is the model the check failed on last, nil when the last observation failed or a probe was asked
 
 	Settle time.Duration // how long the report may stay the same once the remedy fixed something, the wait's Stall when 0
 }

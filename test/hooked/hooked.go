@@ -82,6 +82,11 @@ func (m Module) RemoveMember(p *plan.Plan, _ *model.Cluster, a cluster.RemoveArg
 	m.moment(p, "remove "+a.Member)
 }
 
+// AppsRunning adds the moment apps running.
+func (m Module) AppsRunning(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOffArgs) {
+	m.moment(p, "apps running")
+}
+
 // AppsStopped adds the moment apps stopped.
 func (m Module) AppsStopped(p *plan.Plan, _ *model.Cluster, _ cluster.PowerOffArgs) {
 	m.moment(p, "apps stopped")

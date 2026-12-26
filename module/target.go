@@ -260,6 +260,11 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("the TLS configuration of %s: %w", t.Name, err)
 	}
 
+	return t.HTTPClientOver(config), nil
+}
+
+// HTTPClientOver is HTTPClient with config for its TLS in place of the target's own, for a server that isn't one of the cluster's.
+func (t *Target) HTTPClientOver(config *tls.Config) *http.Client {
 	base := &http.Transport{
 		TLSClientConfig:     config,
 		Proxy:               nodeProxy,
@@ -273,7 +278,7 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 		transport = wrapped{RoundTripper: t.Wrap(base), transport: base}
 	}
 
-	return &http.Client{Transport: transport, Timeout: RequestTimeout}, nil
+	return &http.Client{Transport: transport, Timeout: RequestTimeout}
 }
 
 // Written is how many bytes conn, a connection of an HTTPClient, has taken, what TLS writes on its own included. It is 0 for any other connection, which nothing counts.

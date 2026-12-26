@@ -65,6 +65,22 @@ func TestPlanKeepsOrder(t *testing.T) {
 	}
 }
 
+func TestGateWithin(t *testing.T) {
+	p := plan.New(nil)
+	p.Gate("a", holds)
+	p.GateWithin("b", 10*time.Second, holds)
+	p.Gate("c", holds)
+
+	gates := checkNames(p.Gates())
+	if !slices.Equal(gates, []string{"a", "b", "c"}) {
+		t.Errorf("Gates() = %v, want [a b c]", gates)
+	}
+
+	if p.Within("a") != 0 || p.Within("b") != 10*time.Second {
+		t.Errorf("Within() = %s for a and %s for b, want 0s and 10s", p.Within("a"), p.Within("b"))
+	}
+}
+
 func TestValidate(t *testing.T) {
 	valid := plan.New(nil)
 	valid.Gate("a", holds)
@@ -98,10 +114,10 @@ func TestValidate(t *testing.T) {
 			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds})
 		}, "replicas in sync"},
 		{"a wait with a remedy and no stall", func(p *plan.Plan) {
-			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }}})
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) { return true, nil }}})
 		}, "replicas in sync"},
 		{"a wait whose remedy has a negative settle time", func(p *plan.Plan) {
-			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Stall: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action) (bool, error) { return true, nil }, Settle: -time.Second}})
+			p.Wait(plan.Wait{Name: "replicas in sync", Check: holds, Deadline: time.Second, Stall: time.Second, Remedy: &plan.Remedy{Name: "reattach", Do: func(context.Context, *plan.Action, *model.Cluster) (bool, error) { return true, nil }, Settle: -time.Second}})
 		}, "replicas in sync"},
 		{"a gate without a check", func(p *plan.Plan) {
 			p.Gate("one release", nil)
@@ -285,9 +301,13 @@ func TestValidateProbes(t *testing.T) {
 	}{
 		"a step with a probe and a Done": {func(p *plan.Plan) { p.Step(plan.Step{Name: "s", Do: do, Done: holds, Probe: probe}) }, ""},
 		"a step with a probe alone":      {func(p *plan.Plan) { p.Step(plan.Step{Name: "s", Do: do, Probe: probe}) }, "step s has a probe and no Done"},
-		"a wait with a probe alone":      {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Probe: probe, Deadline: time.Second}) }, ""},
-		"a wait with both":               {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Check: holds, Probe: probe, Deadline: time.Second}) }, "wait w has a check and a probe"},
-		"a wait with neither":            {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Deadline: time.Second}) }, "wait w has no check"},
+		"a step that runs again":         {func(p *plan.Plan) { p.Step(plan.Step{Name: "s", Do: do, Again: true}) }, ""},
+		"a step again with a Done": {func(p *plan.Plan) {
+			p.Step(plan.Step{Name: "s", Do: do, Done: holds, Again: true})
+		}, "step s runs again and has a Done"},
+		"a wait with a probe alone": {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Probe: probe, Deadline: time.Second}) }, ""},
+		"a wait with both":          {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Check: holds, Probe: probe, Deadline: time.Second}) }, "wait w has a check and a probe"},
+		"a wait with neither":       {func(p *plan.Plan) { p.Wait(plan.Wait{Name: "w", Deadline: time.Second}) }, "wait w has no check"},
 	} {
 		p := plan.New(nil)
 		c.build(p)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"hosaka.cc/virga/model"
@@ -26,7 +27,7 @@ const (
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
 
-// Synced holds when every satellite is ONLINE or VERSION_MISMATCH, and on the online ones every replica is in sync with its peers.
+// Synced holds when every satellite is ONLINE, or a member's VERSION_MISMATCH, no replica is being deleted, and every disk and connection that an ONLINE satellite reports is in sync.
 var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -35,19 +36,36 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 
 	var errs []error
 
+	down := map[string]int{} // by node, the links to it that its satellite's status explains
+
 	for _, node := range slices.Sorted(maps.Keys(s.Satellites)) {
-		if s.Satellites[node].Connection != versionMismatch {
-			errs = append(errs, satelliteOnline(s, node))
-		}
+		errs = append(errs, satelliteSynced(c, s, node))
 	}
 
 	for _, r := range s.Resources {
 		for _, replica := range r.Replicas {
+			if replica.Deleting {
+				errs = append(errs, fmt.Errorf("%s on %s is being deleted", r.Name, replica.Node))
+			}
+
 			satellite, listed := s.Satellites[replica.Node]
-			if !listed || satellite.Connection == online {
-				errs = append(errs, inSync(r.Name, replica)...)
+			if listed && satellite.Connection != online {
+				continue
+			}
+
+			errs = append(errs, inSync(s, r.Name, replica)...)
+
+			for peer := range replica.Connections {
+				if downWithPeer(s, replica, peer) {
+					down[peer]++
+				}
 			}
 		}
+	}
+
+	for _, node := range slices.Sorted(maps.Keys(down)) {
+		links, verb := count(down[node], "connection")
+		errs = append(errs, fmt.Errorf("%s to %s %s down", links, node, verb))
 	}
 
 	return report(errs)
@@ -75,14 +93,46 @@ var Idle = onCluster(func(c *model.Cluster, s *State) error {
 
 	for _, r := range s.Resources {
 		for _, replica := range r.Replicas {
-			switch {
-			case replica.InUse == nil:
-				status := cmp.Or(s.Satellites[replica.Node].Connection, "not listed")
-				errs = append(errs, fmt.Errorf("whether %s is in use on %s is unknown, its satellite is %s", r.Name, replica.Node, status))
-			case *replica.InUse:
+			if replica.InUse != nil && *replica.InUse {
 				errs = append(errs, fmt.Errorf("%s is in use on %s", r.Name, replica.Node))
 			}
 		}
+	}
+
+	unknown := unknownUse(s)
+	for _, node := range slices.Sorted(maps.Keys(unknown)) {
+		errs = append(errs, useUnknown(s, node, unknown[node]))
+	}
+
+	return report(errs)
+})
+
+// UseKnown holds when it is known of every replica whether it is in use.
+var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	unknown := unknownUse(s)
+	for _, node := range slices.Sorted(maps.Keys(unknown)) {
+		if s.Satellites[node].Connection != versionMismatch {
+			errs = append(errs, useUnknown(s, node, unknown[node]))
+
+			continue
+		}
+
+		replicas, _ := count(unknown[node], "replica")
+		way := fmt.Sprintf("Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version", node)
+
+		version, other := bootedOther(s, node)
+		if other {
+			way = fmt.Sprintf("It is %s and the controller %s. %s", version, s.Controller.Version, toOneVersion(node, version, s.Controller.Version))
+		}
+
+		errs = append(errs, model.WontRecover(fmt.Errorf("%s's satellite is %s and gives no state of its %s. %s", node, versionMismatch, replicas, way)))
 	}
 
 	return report(errs)
@@ -113,6 +163,32 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 		if !slices.Contains(inLinstor, name) {
 			errs = append(errs, fmt.Errorf("LINSTOR lacks %s", name))
 		}
+	}
+
+	return report(errs)
+})
+
+// SizesRead holds when the device of every volume with an exact size was read on a member whose replica is connected to its peers. One is enough, since DRBD gives each connected replica the same size.
+var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	return report(sizesUnread(s))
+})
+
+// NoDrift holds when SizesRead does and no device whose size counts is larger than the exact size of its volume.
+var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
+	err := listsRead(c, s)
+	if err != nil {
+		return err
+	}
+
+	errs := sizesUnread(s)
+
+	for _, v := range grown(s) {
+		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), s.largest(v)-v.SizeKiB))
 	}
 
 	return report(errs)
@@ -159,8 +235,9 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 })
 
 var (
-	errUnset      = errors.New(connectionKey + " is unset")
-	errNoneStaged = errors.New("has no satellite staged")
+	errUnset       = errors.New(connectionKey + " is unset")
+	errNoneStaged  = errors.New("has no satellite staged")
+	errListsUnread = errors.New("the controller's lists weren't read")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
@@ -177,7 +254,7 @@ func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
 
 // listsUnread is the failure of a check on lists that weren't read.
 func listsUnread(s *State) error {
-	return fmt.Errorf("the controller's lists weren't read: %s", s.Unread)
+	return fmt.Errorf("%w: %s", errListsUnread, s.Unread)
 }
 
 // listsRead holds when the lists were read, or the cluster has no controller and its topology asks for none.
@@ -215,32 +292,89 @@ func satelliteOf(s *State, node string) (Satellite, error) {
 // satelliteOnline holds when node's satellite is ONLINE.
 func satelliteOnline(s *State, node string) error {
 	satellite, err := satelliteOf(s, node)
+	version, other := bootedOther(s, node)
 
 	switch {
 	case err != nil:
 		return err
 	case satellite.Connection == online:
 		return nil
+	case satellite.Connection == versionMismatch && other:
+		return fmt.Errorf("%s's satellite is %s and the controller %s. %s", node, version, s.Controller.Version, toOneVersion(node, version, s.Controller.Version))
 	case satellite.Connection == versionMismatch:
 		return fmt.Errorf("%s runs another satellite than the controller until it reboots", node)
 	case satellite.Connection == offline:
-		return fmt.Errorf("%s is OFFLINE, which a satellite of another version than the controller's reads for a moment too", node)
+		return fmt.Errorf("%s is OFFLINE (one of another version than the controller's reads so for up to 10 seconds at a time)", node)
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
 }
 
-// inSync are what keeps replica of resource from being in sync.
-func inSync(resource string, replica Replica) []error {
-	var errs []error
+// bootedOther is the version node has staged, and whether that is known and another than the controller's. A satellite at VERSION_MISMATCH then runs it, as after a power cut, and a reboot doesn't help.
+func bootedOther(s *State, node string) (version string, other bool) {
+	version = s.Members[node].Staged
 
-	if replica.Deleting {
-		errs = append(errs, fmt.Errorf("%s on %s is being deleted", resource, replica.Node))
+	return version, version != "" && s.Controller.Version != "" && version != s.Controller.Version
+}
+
+// toOneVersion says which of node's satellite and the controller to change, the older one.
+func toOneVersion(node, satellite, controller string) string {
+	if slices.Compare(numbers(satellite), numbers(controller)) < 0 {
+		return fmt.Sprintf("Bring %s's satellite to %s", node, controller)
 	}
+
+	return "Bring the controller to " + satellite
+}
+
+// numbers are the numbers in version, 1, 35 and 3 in "1.35.3".
+func numbers(version string) []int {
+	var found []int
+
+	for _, digits := range strings.FieldsFunc(version, func(r rune) bool { return r < '0' || r > '9' }) {
+		n, _ := strconv.Atoi(digits)
+		found = append(found, n)
+	}
+
+	return found
+}
+
+// satelliteSynced holds when node's satellite is ONLINE, or a member's VERSION_MISMATCH, since DRBD replicates without its satellite. Of a node that is no member it can't tell one that is gone, which LINSTOR lists until it is told, from one that only reboots.
+func satelliteSynced(c *model.Cluster, s *State, node string) error {
+	_, member := c.Members[node]
+	connection := s.Satellites[node].Connection
+
+	switch {
+	case !member && connection != online:
+		return fmt.Errorf("%s is %s and no member of the cluster. If that is a node that is gone remove it with linstor node lost %s", node, connection, node)
+	case connection == versionMismatch:
+		return nil
+	}
+
+	return satelliteOnline(s, node)
+}
+
+// downWithPeer holds for a link that is down because the peer's satellite is, which the satellite's report covers. One that DRBD gave up as StandAlone stays down when the satellite is back.
+func downWithPeer(s *State, replica Replica, peer string) bool {
+	satellite, listed := s.Satellites[peer]
+	state, linked := replica.Connections[peer]
+
+	return listed && satellite.Connection != online && satellite.Connection != versionMismatch &&
+		linked && state != connected && state != standAlone
+}
+
+// inSync are what keeps replica of resource's disks and links from being in sync, but the links that are down with their peer.
+func inSync(s *State, resource string, replica Replica) []error {
+	var errs []error
 
 	for _, disk := range replica.Disks {
 		switch disk {
-		case upToDate, diskless:
+		case upToDate:
+		case diskless:
+			// A replica that isn't meant to be diskless reads so when its disk failed, and while it is being made.
+			if !replica.Diskless {
+				errs = append(errs, fmt.Errorf("%s on %s has lost its disk", resource, replica.Node))
+			}
+
 		case "":
 			errs = append(errs, fmt.Errorf("%s on %s has a disk with no state", resource, replica.Node))
 		default:
@@ -250,7 +384,7 @@ func inSync(resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Connections)) {
 		state := replica.Connections[peer]
-		if state == connected {
+		if state == connected || downWithPeer(s, replica, peer) {
 			continue
 		}
 
@@ -264,12 +398,159 @@ func inSync(resource string, replica Replica) []error {
 
 	for _, peer := range slices.Sorted(maps.Keys(replica.Replication)) {
 		state := replica.Replication[peer]
-		if state != established {
+		if state != established && !downWithPeer(s, replica, peer) {
 			errs = append(errs, fmt.Errorf("%s's replication from %s to %s is %s", resource, replica.Node, peer, cmp.Or(state, "unknown")))
 		}
 	}
 
 	return errs
+}
+
+// unknownUse counts by node the replicas of which it isn't known whether they are in use.
+func unknownUse(s *State) map[string]int {
+	unknown := map[string]int{}
+
+	for _, r := range s.Resources {
+		for _, replica := range r.Replicas {
+			if replica.InUse == nil {
+				unknown[replica.Node]++
+			}
+		}
+	}
+
+	return unknown
+}
+
+// useUnknown is the failure of a check on n replicas on node of unknown use.
+func useUnknown(s *State, node string, n int) error {
+	replicas, verb := count(n, "replica")
+	status := cmp.Or(s.Satellites[node].Connection, "not listed")
+
+	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
+}
+
+// sizesUnread are the failures of the volumes with an exact size and a replica that no node has a size of that counts.
+func sizesUnread(s *State) []error {
+	var errs []error
+
+	for _, v := range s.Volumes {
+		if !v.Exact || len(s.resource(v.Resource).Replicas) == 0 {
+			continue
+		}
+
+		sizes, reasons := s.readings(v)
+		if len(sizes) == 0 {
+			errs = append(errs, sizeUnread(s.volumeName(v.Resource), reasons))
+		}
+	}
+
+	return errs
+}
+
+// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size counts neither when it was read nor when a container started there could read it.
+func (s *State) readings(v VolumeDefinition) (sizes map[string]int64, reasons map[string]string) {
+	sizes, reasons = maps.Clone(v.Devices), maps.Clone(v.DevicesUnread)
+	if reasons == nil {
+		reasons = map[string]string{}
+	}
+
+	replicas := s.resource(v.Resource).Replicas
+
+	for _, r := range replicas {
+		_, read := sizes[r.Node]
+		lost := lostPeers(replicas, r.Node)
+
+		if len(lost) > 0 && (read || reasons[r.Node] == noContainer) {
+			delete(sizes, r.Node)
+			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+		}
+	}
+
+	return sizes, reasons
+}
+
+// lostPeers are the peers that the one of replicas on node isn't connected to, in order. Of a satellite that gives no connections they are what its peers say.
+func lostPeers(replicas []Replica, node string) []string {
+	var lost []string
+
+	for _, r := range replicas {
+		if r.Node != node {
+			state, linked := r.Connections[node]
+			if linked && state != connected {
+				lost = append(lost, r.Node)
+			}
+
+			continue
+		}
+
+		for peer, state := range r.Connections {
+			if state != connected {
+				lost = append(lost, peer)
+			}
+		}
+	}
+
+	slices.Sort(lost)
+
+	return slices.Compact(lost)
+}
+
+// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes without a container as the ones to start one on.
+func sizeUnread(name string, reasons map[string]string) error {
+	var failed, without []string
+
+	for _, node := range slices.Sorted(maps.Keys(reasons)) {
+		if reasons[node] == noContainer {
+			without = append(without, node)
+		} else {
+			failed = append(failed, node+": "+reasons[node])
+		}
+	}
+
+	text := fmt.Sprintf("the size of %s wasn't read", name)
+	if len(failed) > 0 {
+		text += fmt.Sprintf(" (%s)", strings.Join(failed, " and "))
+	}
+
+	nodes, where := strings.Join(without, " or "), "there"
+	if len(without) > 1 {
+		where = "on one of them"
+	}
+
+	switch {
+	case len(without) == 0:
+		return errors.New(text)
+	case len(failed) == 0:
+		return fmt.Errorf("%s, no container runs on %s. Start any container %s", text, nodes, where)
+	default:
+		return fmt.Errorf("%s. No container runs on %s. Start any container %s", text, nodes, where)
+	}
+}
+
+// grown are the volumes with an exact size and a device larger than it, of the devices whose size counts.
+func grown(s *State) []VolumeDefinition {
+	return slices.DeleteFunc(slices.Clone(s.Volumes), func(v VolumeDefinition) bool { return !v.Exact || s.largest(v) <= v.SizeKiB })
+}
+
+// largest is the largest size in KiB of v's devices that counts, 0 when none does.
+func (s *State) largest(v VolumeDefinition) int64 {
+	var largest int64
+
+	sizes, _ := s.readings(v)
+	for _, size := range sizes {
+		largest = max(largest, size)
+	}
+
+	return largest
+}
+
+// count is n of noun, and the verb that goes with them.
+func count(n int, noun string) (counted, verb string) {
+	if n == 1 {
+		return "1 " + noun, "is"
+	}
+
+	return fmt.Sprintf("%d %ss", n, noun), "are"
 }
 
 // incusNames are the volumes and snapshots of resources that Incus made, by the names State.Incus has.
@@ -328,18 +609,18 @@ func stagedMatches(s *State, member string) error {
 	}
 
 	if version != s.Controller.Version {
-		return fmt.Errorf("%s has satellite %s staged, the controller is %s", member, version, s.Controller.Version)
+		return fmt.Errorf("%s has satellite %s staged while the controller is %s", member, version, s.Controller.Version)
 	}
 
 	return nil
 }
 
-// report is the errors that aren't nil on one line, marked as one that waiting won't fix when one of them is, nil when there are none.
+// report is the errors that aren't nil on one line, each text once, marked as one that waiting won't fix when one of them is, nil when there are none.
 func report(errs []error) error {
 	var texts []string
 
 	for _, err := range errs {
-		if err != nil {
+		if err != nil && !slices.Contains(texts, err.Error()) {
 			texts = append(texts, err.Error())
 		}
 	}

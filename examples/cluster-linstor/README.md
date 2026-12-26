@@ -21,7 +21,7 @@ The files of the root are of three kinds:
 
 `virga/seam.go` names the last two, and `virga/topology.yaml` describes the machines.
 
-`virga test`, from this directory, runs its scenario and keeps the environment and its snapshots for the next run. The scenario starts from a new cluster with LINSTOR up, applies the root, moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
+`virga test`, from this directory, runs its scenarios and keeps the environment and its snapshots for the next run. Both start from a new cluster with LINSTOR up and the root applied. One has Incus move the stopped app to the member without a disk of its volume, makes the volume grow and powers the cluster off and on, and the other moves the app to another member by editing the placement and applies again. It needs a Linux x86_64 machine with `virga`, `go`, `git` and `tofu` on the path, KVM, swtpm and about 12 GiB of memory for the nodes, and an Incus daemon that `incus remote add virga unix://` has made the remote `virga`.
 
 A run asks these hosts outside:
 
@@ -36,11 +36,16 @@ When Debian's mirror or LINBIT's repository can't be reached, the step `install 
 
 The last lines a failed install prints on stderr go into the operation's record and the run's log, in Virga's state directory on the machine that ran it. If you point `install.sh` at a repository of your own, keep credentials out of its URL, or they end up there too.
 
-There is no `platform` layer yet, as `cluster-basic` has one. Its build would power off a cluster whose volumes are on LINSTOR, and Virga has no part for that so far. So the scenario starts from the layer `clustered`, where LINSTOR holds no volume, and applies the root itself.
+`virga cluster poweroff` and `poweron`, which `virga env stop` and `virga env start` run, look after LINSTOR:
+
+- **A power-off refuses** while LINSTOR isn't in sync, before it stops anything. It leaves the controller running until its member goes off.
+- **It reads the size of each volume with an exact size** in LINSTOR, as Incus makes them, through a container that runs on a member with a replica of it. When it says that none runs there, start any container on one of the members it names.
+- **A volume that grew past its exact size loses that size for good,** before the first app stops, since the volume would shrink back otherwise. LINSTOR takes one only before a volume has a replica. Incus removes it itself when it resizes a volume.
+- **A power-on starts the apps** once every satellite is online and LINSTOR is in sync.
 
 Two things are right for a test and wrong for a real cluster:
 
-- **The controller's API is plain `http` with no authentication,** `storage.linstor.controller_connection` in `main.tf`, so anything on the members' network can change the storage. With `https` Virga can't read the controller of a real cluster whose certificate the Incus client has stored, since it doesn't use `storage.linstor.ca_cert`, and it then refuses every `virga cluster join`.
+- **The controller's API is plain `http` with no authentication,** `storage.linstor.controller_connection` in `main.tf`, so anything on the members' network can change the storage. A real cluster's belongs on `https`, where Virga verifies it by `storage.linstor.ca_cert` and presents `storage.linstor.client_cert`, as Incus does.
 - **`linstor-client` isn't pinned to a version** in `install.sh`, so an install takes the newest one. The line for LINBIT's repository there is `http`, and apt verifies what it fetches against the key the script fetches over `https`.
 
 To start a repository of your own from a copy of this directory, run these two commands in the copy's `virga/`, since the example's `virga/go.mod` points at the checkout it sits in and a copy takes Virga as any Go module:

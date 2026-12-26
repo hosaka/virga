@@ -128,6 +128,51 @@ func TestRemoveGates(t *testing.T) {
 	requireFails(t, p.Posts()[1].Check(removed), "connection refused")
 }
 
+func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
+	names := []string{"node-1", "node-2", "node-3", "node-4", "node-5"}
+	majority := "the database keeps a majority without node-1"
+
+	// justDown is five voters with node-1 lost, and node-4 and node-5 still listed Online with nothing answering at their addresses.
+	justDown := func() *model.Cluster {
+		c := formed(nodes(5), names...)
+		for _, name := range names {
+			m := c.Members[name]
+			m.Roles = []string{"database"}
+			c.Members[name] = m
+		}
+
+		lost(c, "node-1")
+		memberAs(c, "node-4", cluster.Online, false)
+
+		return memberAs(c, "node-5", cluster.Online, false)
+	}
+
+	c := justDown()
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3. Nothing answers for node-4 or node-5")
+
+	// Incus lists these two as they are, and something answers at both.
+	memberAs(c, "node-4", cluster.Offline, true)
+	memberAs(c, "node-5", cluster.Evacuated, true)
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
+
+	// As through one forwarded port, which leads to no member's own address.
+	forwarded := justDown()
+	for _, name := range names {
+		memberAs(forwarded, name, forwarded.Members[name].Status, false)
+	}
+
+	unasked := justDown()
+	delete(cluster.From(unasked).Nodes, "node-4")
+	cluster.From(unasked).Nodes["node-5"] = cluster.Node{Unresolved: "node-5.lan"}
+
+	for what, c := range map[string]*model.Cluster{"no member's address answering": forwarded, "node-4 and node-5 not asked": unasked} {
+		err := gateOf(t, removePlan(c, "node-1"), majority)(c)
+		if err != nil {
+			t.Errorf("with %s the gate = %v, want it to go by the list", what, err)
+		}
+	}
+}
+
 func TestRemoveNotesWhatItDeletes(t *testing.T) {
 	c := withInstances(lost(voters(), "node-1"),
 		on("db", "node-1", "local"), on("ctl", "node-1", "linstor"), on("mix", "node-1", "linstor", "local"),

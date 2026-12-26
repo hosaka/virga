@@ -86,14 +86,9 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		r.target.Pin(c)
 	}
 
-	err = o.checkCluster(c)
+	err = o.prepare(ctx, c)
 	if err != nil {
 		return err
-	}
-
-	err = q.Intent.Observe(ctx, r.target, c)
-	if err != nil {
-		return fmt.Errorf("what %s reads: %w", q.Name, err)
 	}
 
 	o.p.SetResumed(o.rec != nil)
@@ -110,7 +105,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	// No gate is evaluated for a carrier: a command refuses on its own, and a person checks them first. It runs no step, so it stages nothing either.
 	if o.by == nil {
-		err = o.gates(c)
+		err = o.gates(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -270,6 +265,21 @@ func errorAnswers(log []Outcome) map[string]string {
 	return answers
 }
 
+// prepare refuses the cluster as checkCluster does, then has the operation read what else it needs into c.
+func (o *operation) prepare(ctx context.Context, c *model.Cluster) error {
+	err := o.checkCluster(c)
+	if err != nil {
+		return err
+	}
+
+	err = o.q.Intent.Observe(ctx, o.r.target, c)
+	if err != nil {
+		return fmt.Errorf("what %s reads: %w", o.q.Name, err)
+	}
+
+	return nil
+}
+
 // checkCluster refuses a cluster without a name, a resume on another cluster than its record's, a first run checkForming refuses, and one on a cluster with an unfinished operation, which a dry run notes instead.
 func (o *operation) checkCluster(c *model.Cluster) error {
 	identity := o.r.target.Identity(c)
@@ -294,13 +304,15 @@ func (o *operation) checkCluster(c *model.Cluster) error {
 	}
 
 	text := fmt.Sprintf("%s has the unfinished operation %s, %s. %s", o.r.target.Name, rec.ID, rec.Operation, GoOn(rec.ID))
-	if o.q.DryRun {
-		o.p.Note(text)
 
-		return nil
+	switch {
+	case !o.q.DryRun:
+		return refused(text)
+	case !slices.Contains(o.p.Notes(), text): // it is noted already when a gate observes again
+		o.p.Note(text)
 	}
 
-	return refused(text)
+	return nil
 }
 
 // checkForming refuses an operation that forms its cluster through a remote whose server isn't clustered. Its record would name the cluster as one begun on the topology's nodes does, and resume on those without the remote's certificate.
@@ -333,20 +345,100 @@ func refused(reason string) error {
 	return fmt.Errorf("%w: %s", ErrRefused, reason)
 }
 
-// gates evaluates every gate on c and prints each, and refuses with every reason when any fails.
-func (o *operation) gates(c *model.Cluster) error {
+// gates asks every gate on c, prints how each ended, and refuses with every reason when any fails. While each that fails may take time to hold, it observes and asks every gate again, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves the gates their last reports.
+func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
+	var (
+		began   = time.Now()
+		waited  time.Duration        // from began to the start of the last observation, 0 for c
+		unread  error                // why the last observation gave no model
+		reports = map[string]error{} // what each gate said of the last model, by name
+		waiting = map[string]bool{}  // the gates printed as waiting, by name
+	)
+
+	ticker := time.NewTicker(probeInterval)
+	defer ticker.Stop()
+
+	for {
+		if unread == nil {
+			for _, g := range o.p.Gates() {
+				reports[g.Name] = g.Check(c)
+			}
+		}
+
+		if waited >= o.patience(reports) {
+			return o.decided(reports, unread)
+		}
+
+		for _, g := range o.p.Gates() {
+			report := reports[g.Name]
+			if report != nil && !waiting[g.Name] {
+				waiting[g.Name] = true
+				o.r.event(Event{Kind: "gate", Name: g.Name, Status: "waiting", Message: report.Error()})
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+
+		waited = time.Since(began)
+
+		c, unread = o.r.observeListed(ctx)
+		if unread == nil {
+			unread = o.prepare(ctx, c)
+		}
+
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(unread, ErrRefused):
+			return unread
+		case unread == nil:
+			o.newest = c
+		}
+	}
+}
+
+// patience is how long the gates may take until all of them hold, the longest of the times of those that failed by reports. It is 0 when none did, and when one has no time or reports that waiting won't help.
+func (o *operation) patience(reports map[string]error) time.Duration {
+	var longest time.Duration
+
+	for name, report := range reports {
+		if report == nil {
+			continue
+		}
+
+		within := o.p.Within(name)
+		if within == 0 || errors.Is(report, model.ErrWontRecover) {
+			return 0
+		}
+
+		longest = max(longest, within)
+	}
+
+	return longest
+}
+
+// decided prints each gate as ok or refused by reports, and refuses with every one that failed and with why the last observation gave no model.
+func (o *operation) decided(reports map[string]error, unread error) error {
 	var reasons []string
 
 	for _, g := range o.p.Gates() {
-		err := g.Check(c)
-		if err != nil {
-			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "refused", Message: err.Error()})
-			reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, err))
+		report := reports[g.Name]
+		if report != nil {
+			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "refused", Message: report.Error()})
+			reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, report))
 
 			continue
 		}
 
 		o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
+	}
+
+	if unread != nil {
+		reasons = append(reasons, fmt.Sprintf("the last observation: %v", unread))
 	}
 
 	if len(reasons) > 0 {
@@ -389,13 +481,18 @@ func (o *operation) entries(c *model.Cluster) {
 	}
 }
 
-// doneAlready reports whether s needn't run: its Done holds on c, or it has none and the record's log has it done in an earlier run.
+// doneAlready reports whether s needn't run: its Done holds on c, or it has none and doneByRecord holds.
 func (o *operation) doneAlready(s *plan.Step, c *model.Cluster) bool {
 	if s.Done == nil {
-		return o.ran[s.Name]
+		return o.doneByRecord(s)
 	}
 
 	return s.Done(c) == nil
+}
+
+// doneByRecord reports whether the record's log has s done in an earlier run and s doesn't run again.
+func (o *operation) doneByRecord(s *plan.Step) bool {
+	return o.ran[s.Name] && !s.Again
 }
 
 // header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
@@ -588,7 +685,7 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 
 // step logs that s started and runs its Do unless it is done already, then decides from Do's error and its probe, or without one its Done, whether it took effect.
 func (o *operation) step(ctx context.Context, s *plan.Step) error {
-	if s.Done == nil && o.ran[s.Name] {
+	if s.Done == nil && o.doneByRecord(s) {
 		return o.skipped(s)
 	}
 

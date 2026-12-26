@@ -754,9 +754,9 @@ func TestJoinSaysHowToGoOnWhenAMemberIsNotReached(t *testing.T) {
 				t.Fatalf("the wait %s holds, want it to report", last.Name)
 			}
 
-			got := last.OnTimeout(report)
+			got := last.OnFailure(report)
 			if got != tc.want {
-				t.Fatalf("after the report\n%v\nthe wait's timeout says\n%s\nwant\n%s", report, got, tc.want)
+				t.Fatalf("after the report\n%v\nthe wait's failure says\n%s\nwant\n%s", report, got, tc.want)
 			}
 		})
 	}

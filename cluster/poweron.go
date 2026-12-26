@@ -58,7 +58,7 @@ other. Then it waits until every member passes a request to the others and for e
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
 stopped, one boot.autostart.priority at a time from the highest, and removes that list,
 but for the apps it couldn't start, those in Error or still stopped as the power-off left
-them, which the next poweron finds there. Other stopped apps, and those started since the
+them, which the next power-on finds there. Other stopped apps, and those started since the
 power-off, are named and left alone. --all-stopped starts every stopped app.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
@@ -70,12 +70,18 @@ power-off, are named and left alone. --all-stopped starts every stopped app.`,
 	},
 })
 
-// planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept.
+// planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept. What that power-off noted as infrastructure is no app, since a module may name it only once it runs.
 func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	p.Gate("the cluster is formed and its instances were read", formedAndRead)
 
-	all := apps(p, c)
 	kept := From(c).Kept
+
+	var infra []KeptInstance
+	if kept != nil {
+		infra = kept.Infrastructure
+	}
+
+	all := slices.DeleteFunc(apps(p, c), func(i Instance) bool { return slices.Contains(infra, KeptInstance{Project: i.Project, Name: i.Name}) })
 	list := listOf(c, all, kept, a)
 	toStart := starting(c, all, list)
 
@@ -90,7 +96,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	p.Wait(membersOnline(c))
 	p.Wait(plan.PeersWait())
-	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p), Deadline: infraDeadline})
+	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, infra), Deadline: infraDeadline, OnFailure: startInfrastructure})
 
 	for _, h := range plan.Hooks[PowerOner](p) {
 		h.InfrastructureRunning(p, c, a)
@@ -193,31 +199,21 @@ func named(list []StoppedApp, i Instance) bool {
 	return slices.ContainsFunc(list, func(e StoppedApp) bool { return e.Project == i.Project && e.Name == i.Name })
 }
 
-// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster, whose remedy passes over the members that answered at its last check.
+// membersOnline is the wait for every member of c to be online and answer for its pools through the cluster.
 func membersOnline(c *model.Cluster) plan.Wait {
-	var last *model.Cluster
-
 	return plan.Wait{
-		Name: "every member is online and answers for its pools",
-		Check: func(now *model.Cluster) error {
-			last = now
-
-			return everyMemberAnswers(now)
-		},
+		Name:     "every member is online and answers for its pools",
+		Check:    everyMemberAnswers,
 		Deadline: membersDeadline,
-		Remedy:   restartRemedy(c, func(member string) bool { return last != nil && memberAnswers(last, member) == nil }),
+		Remedy:   restartRemedy(c),
 		Stall:    leaderStall,
 	}
 }
 
-// everyMemberAnswers holds when the members were read and memberAnswers holds for each. It leaves out why an environment's weren't read, as memberAnswers does, so a wait's report stays the same. A real cluster's observation fails then, with the reason.
+// everyMemberAnswers holds when the members were read and memberAnswers holds for each.
 func everyMemberAnswers(c *model.Cluster) error {
 	members, err := c.MemberNames()
-
-	switch {
-	case errors.Is(err, model.ErrMembersUnread):
-		return model.ErrMembersUnread
-	case err != nil:
+	if err != nil {
 		return err
 	}
 
@@ -253,20 +249,20 @@ func memberAnswers(c *model.Cluster, member string) error {
 	return join(errs)
 }
 
-// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless answers says it is Online and answers for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
-func restartRemedy(c *model.Cluster, answers func(member string) bool) *plan.Remedy {
+// restartRemedy restarts Incus, through the IncusOS API, on each member of c whose journal shows it lost the leader, unless the wait's last model has it Online and answering for its pools. A member whose journal can't be read is passed over. It fixed something once it asked for a restart, answered or not.
+func restartRemedy(c *model.Cluster) *plan.Remedy {
 	return &plan.Remedy{
 		Settle: restartSettle,
 		Name:   "restart Incus where it lost the leader",
 		Say:    fmt.Sprintf("restart Incus with POST /1.0/applications/incus/:restart on the IncusOS API of each member that isn't online or doesn't answer for its pools, and whose journal has %s", leaderLost),
-		Do: func(ctx context.Context, a *plan.Action) (bool, error) {
+		Do: func(ctx context.Context, a *plan.Action, last *model.Cluster) (bool, error) {
 			var (
 				fixed bool
 				errs  []error
 			)
 
 			for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-				if answers(member) {
+				if last != nil && memberAnswers(last, member) == nil {
 					continue
 				}
 
@@ -290,15 +286,36 @@ func restartRemedy(c *model.Cluster, answers func(member string) bool) *plan.Rem
 	}
 }
 
-// infrastructureRunning holds when the cluster's instances were read and every instance a module of p names as infrastructure is Running.
-func infrastructureRunning(p *plan.Plan) model.Check {
+// notRunning is the report on infrastructure of which an instance the cluster has doesn't run.
+type notRunning struct{ error }
+
+// Unwrap gives the report.
+func (n notRunning) Unwrap() error {
+	return n.error
+}
+
+// startInfrastructure is how to go on after report, "" when it names no instance that can be started.
+func startInfrastructure(report error) string {
+	_, startable := errors.AsType[notRunning](report)
+	if !startable {
+		return ""
+	}
+
+	return "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
+}
+
+// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure is Running and so is each of kept that the cluster still has.
+func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 	return func(c *model.Cluster) error {
 		err := formedAndRead(c)
 		if err != nil {
 			return err
 		}
 
-		var errs []error
+		var (
+			errs []error
+			down bool // one is there and doesn't run
+		)
 
 		for _, h := range plan.Hooks[Infrastructure](p) {
 			for _, i := range h.Infrastructure(c) {
@@ -308,9 +325,24 @@ func infrastructureRunning(p *plan.Plan) model.Check {
 				case now == nil:
 					errs = append(errs, fmt.Errorf("%s isn't in the cluster", i.ref()))
 				case now.Status != api.Running.String():
+					down = true
 					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 				}
 			}
+		}
+
+		named := infrastructureNames(p, c)
+
+		for _, k := range kept {
+			now := instanceOf(From(c).Instances, k.Project, k.Name)
+			if now != nil && !named[now.ref()] && now.Status != api.Running.String() {
+				down = true
+				errs = append(errs, fmt.Errorf("%s is %s", now.ref(), now.Status))
+			}
+		}
+
+		if down {
+			return notRunning{join(errs)}
 		}
 
 		return join(errs)
@@ -344,8 +376,9 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 	members := memberAddresses(c)
 
 	return plan.Step{
-		Name: fmt.Sprintf("start the apps of priority %d", priority),
-		Say:  fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Name:  fmt.Sprintf("start the apps of priority %d", priority),
+		Say:   fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Again: true,
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
@@ -465,8 +498,9 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	members := memberAddresses(c)
 
 	return plan.Step{
-		Name: "clear the list of stopped apps",
-		Say:  "remove the list of the apps the power-off stopped, so another poweron starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
+		Name:  "clear the list of stopped apps",
+		Again: true,
+		Say:   "remove the list of the apps the power-off stopped, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
 		Do: func(ctx context.Context, a *plan.Action) error {
 			left, statuses, err := unstarted(ctx, a, members, kept.Stopped)
 
@@ -491,11 +525,11 @@ func clearListStep(c *model.Cluster, kept Kept) plan.Step {
 	}
 }
 
-// keptLine says that e stays listed with its app in status, and for a stopped one how to start it, as a resume passes over the start steps.
+// keptLine says that e stays listed with its app in status, and for a stopped one how to start it.
 func keptLine(e StoppedApp, status string) string {
-	line := fmt.Sprintf("kept for the next poweron: %s, it is %s", e.ref(), status)
+	line := fmt.Sprintf("kept for the next power-on: %s, it is %s", e.ref(), status)
 	if status == api.Stopped.String() {
-		line += ". Abandon this operation and run poweron again to start it"
+		line += ". Resume this operation to start it"
 	}
 
 	return line
