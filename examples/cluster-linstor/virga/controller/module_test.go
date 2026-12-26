@@ -99,7 +99,7 @@ func TestPlacementMustNameTheFounder(t *testing.T) {
 	}
 }
 
-// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages half installed. READS_STDIN has apt-get and dpkg read all of their stdin.
+// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages half installed. NO_ROOM is a disk that dpkg can't unpack LINSTOR's packages on. READS_STDIN has apt-get and dpkg read all of their stdin.
 const stub = `#!/bin/sh
 ran="${0##*/} $*"
 echo "$ran" >> "$HOST/ran"
@@ -118,7 +118,13 @@ esac
 case "$ran" in
 "dpkg --configure -a") : > "$HOST/configured" ;;
 "tee /etc/apt/sources.list.d/"*) read -r list; echo "$list" > "$HOST/list" ;;
-"apt-get install "*) [ -z "$INTERRUPTED" ] || [ -e "$HOST/configured" ] || fail "E: dpkg was interrupted" ;;
+"apt-get install "*)
+	[ -z "$INTERRUPTED" ] || [ -e "$HOST/configured" ] || fail "E: dpkg was interrupted"
+	case "$NO_ROOM $ran" in
+	"1 "*" linstor-controller="*)
+		echo "failed to write (No space left on device)"
+		fail "E: Sub-process /usr/bin/dpkg returned an error code (1)" ;;
+	esac ;;
 "apt-get update"*)
 	[ -n "$UNREACHABLE" ] && [ -e "$HOST/list" ] || exit 0
 	[ "$ran" = "apt-get update --error-on=any" ] && fail "E: Failed to fetch http://packages.linbit.com/public"
@@ -181,7 +187,7 @@ func stubHost(t *testing.T, env ...string) string {
 func TestInstallScript(t *testing.T) {
 	const lacks = "packages.linbit.com has no linstor-controller 1.35.3"
 
-	installed := []string{"apt-get install -y linstor-controller=1.35.3-1 linstor-common=1.35.3-1 linstor-client", "systemctl enable --now linstor-controller"}
+	installed := []string{"apt-get install -y -o Dpkg::Use-Pty=0 linstor-controller=1.35.3-1 linstor-common=1.35.3-1 linstor-client", "systemctl enable --now linstor-controller"}
 
 	for _, tc := range []struct {
 		name      string
@@ -194,6 +200,7 @@ func TestInstallScript(t *testing.T) {
 		{name: "only near versions are listed", env: []string{"LISTED=1.36.0-1 1.35.30-1 1.35.2-1"}, err: "exited with 3. Its stderr ended with: " + lacks},
 		{name: "the repository can't be reached", env: []string{"LISTED=1.35.3-1", "UNREACHABLE=1"}, err: "exited with 100. Its stderr ended with: E: Failed to fetch http://packages.linbit.com/public"},
 		{name: "an earlier run was interrupted", env: []string{"LISTED=1.35.3-1", "INTERRUPTED=1"}, installed: installed, logged: "install.sh stderr: waiting for the apt-get that is already running"},
+		{name: "the disk is full", env: []string{"LISTED=1.35.3-1", "NO_ROOM=1"}, installed: installed[:1], err: "failed to write (No space left on device)\nE: Sub-process /usr/bin/dpkg returned an error code (1)"},
 		{name: "apt-get and dpkg read all of stdin", env: []string{"LISTED=1.35.3-1", "READS_STDIN=1"}, installed: installed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +221,9 @@ func TestInstallScript(t *testing.T) {
 			}
 
 			got := slices.DeleteFunc(strings.Split(string(ran), "\n"), func(line string) bool {
-				return !strings.HasPrefix(line, "systemctl ") && !strings.HasPrefix(line, "apt-get install -y linstor")
+				installs := strings.HasPrefix(line, "apt-get install -y ") && !strings.HasSuffix(line, " ca-certificates curl gpg")
+
+				return !installs && !strings.HasPrefix(line, "systemctl ")
 			})
 			if !slices.Equal(got, tc.installed) {
 				t.Errorf("the script installed with %q, want %q", got, tc.installed)
