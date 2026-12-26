@@ -69,6 +69,11 @@ func connections(node *fake.Node) []string {
 	return slices.Sorted(slices.Values(slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.Contains(r, "/sftp") })))
 }
 
+// sftpOf is the request for SFTP to the container name of the project default.
+func sftpOf(name string) string {
+	return "GET /1.0/instances/" + name + "/sftp?project=default"
+}
+
 // requireDevices fails the test unless the volume of resource has the device sizes read and the reasons unread, by node.
 func requireDevices(t *testing.T, s *linstor.State, resource string, read map[string]int64, unread map[string]string) {
 	t.Helper()
@@ -380,6 +385,40 @@ func TestObserveSizesOverAConnectionThatBreaks(t *testing.T) {
 		if !maps.Equal(v.Devices, map[string]int64{"node-1": 10485760}) || len(v.DevicesUnread) != 1 || !strings.HasPrefix(v.DevicesUnread["node-2"], "default/a-broken: ") {
 			t.Errorf("the device of %s has the sizes %v, unread %v, want node-1's from the second container and why node-2's broke", v.Resource, v.Devices, v.DevicesUnread)
 		}
+	}
+
+	// A connection that breaks after the handshake isn't tried again.
+	want := []string{sftpOf("a-broken"), sftpOf("a-broken"), sftpOf("b-whole")}
+
+	got := connections(nodes[0])
+	if !slices.Equal(got, want) {
+		t.Errorf("the connections are %v, want one to each container of a node, %v", got, want)
+	}
+}
+
+func TestObserveSizesOverAConnectionThatEndsInTheHandshake(t *testing.T) {
+	nodes := threeNodes(t)
+	files := map[string]string{imageSize: "20971520\n", appSize: "20971520\n"}
+
+	for name, hangUps := range map[string]int{"once": 1, "twice": 2, "twice-too": 2, "web": 0} {
+		nodes[0].Files("default", name, files)
+		nodes[0].HangUp("default", name, hangUps)
+	}
+
+	s := observe(t, newTarget(t), sized(t, nodes,
+		container("once", "node-1"),
+		container("twice", "node-2"),
+		container("twice-too", "node-3"), container("web", "node-3")))
+
+	requireDevices(t, s, appResource, map[string]int64{"node-1": 10485760, "node-3": 10485760}, map[string]string{
+		"node-2": "default/twice: error receiving version packet from server: server unexpectedly closed connection: unexpected EOF",
+	})
+
+	want := []string{sftpOf("once"), sftpOf("once"), sftpOf("twice-too"), sftpOf("twice-too"), sftpOf("twice"), sftpOf("twice"), sftpOf("web")}
+
+	got := connections(nodes[0])
+	if !slices.Equal(got, want) {
+		t.Errorf("the connections are %v, want %v", got, want)
 	}
 }
 

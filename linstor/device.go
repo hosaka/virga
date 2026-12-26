@@ -213,16 +213,7 @@ func (f *instanceFiles) devicesIn(ctx context.Context, container cluster.Instanc
 
 // readDevices is what devicesIn reads, for as long as ctx lasts.
 func (f *instanceFiles) readDevices(ctx context.Context, container cluster.Instance, volumes []*VolumeDefinition) ([]device, error) {
-	conn, err := f.open(ctx, container)
-	if err != nil {
-		return nil, err
-	}
-
-	// The transport watches ctx only until the server's answer.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	files, err := sftp.NewClientPipe(conn, conn)
+	files, err := f.connect(ctx, container)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +235,24 @@ func (f *instanceFiles) readDevices(ctx context.Context, container cluster.Insta
 	}
 
 	return devices, g.Wait()
+}
+
+// connect is a client of container's SFTP server, until ctx is over. It tries a handshake that fails once more, since Incus can connect to the container's old server as that exits, and starts a new one for the next connection.
+func (f *instanceFiles) connect(ctx context.Context, container cluster.Instance) (*sftp.Client, error) {
+	for tries := 1; ; tries++ {
+		conn, err := f.open(ctx, container)
+		if err != nil {
+			return nil, err
+		}
+
+		// The transport watches ctx only until the server's answer.
+		context.AfterFunc(ctx, func() { _ = conn.Close() })
+
+		files, err := sftp.NewClientPipe(conn, conn)
+		if err == nil || tries == 2 {
+			return files, err
+		}
+	}
 }
 
 // open is a new connection to container's SFTP server, bound to ctx until it is there, which one of Incus's client isn't.
