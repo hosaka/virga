@@ -30,7 +30,7 @@ const (
 
 // ControllerUpgrader is a module that installs a new version of the LINSTOR controller, since where it runs is the repository's to decide.
 type ControllerUpgrader interface {
-	// UpgradeController adds what brings the controller to the satellite version every member has staged. That is known only once they staged it, so a step takes Version of the run's newest model, and ControllerUpgraded as its Done.
+	// UpgradeController adds what brings the controller to the satellite version every member has staged. That is known only once they staged it, so a step takes Version of the run's newest model, and ControllerUpgraded as its Done. Its Deadline should be the 5 minutes that the wait after it gives the new controller to answer.
 	UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs)
 }
 
@@ -69,7 +69,7 @@ func (Module) MemberOrder(c *model.Cluster) []plan.Before {
 	return order
 }
 
-// NeedsReboot reports whether the satellite member runs isn't the one an update leaves it with, judged by the release its staged one is from, that one's version next to the controller's, and LINSTOR's word on the running one.
+// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with.
 func (Module) NeedsReboot(c *model.Cluster, member string) bool {
 	s := From(c)
 	if s.Controller.Connection == "" {
@@ -128,7 +128,7 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says")
 }
 
-// ControllerUpgraded holds when every member has staged the satellite of the release the update brings it to and the controller runs that version. Before the satellites are staged the controller runs the version of the old ones, which isn't it.
+// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Where no offer names a target, the release each member has staged itself takes its place.
 func ControllerUpgraded(c *model.Cluster) error {
 	release, _, unknown := incusos.Target(c)
 

@@ -17,7 +17,7 @@ type State struct {
 	Volumes        []VolumeDefinition   `json:"volumes"`                // by resource, then number
 	Incus          []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
 	ResourceGroups map[string]string    `json:"resource_groups"`        // by Incus pool on LINSTOR, the name of its resource group
-	PlacesOn       map[string][]string  `json:"places_on"`              // by Incus pool, the storage pools its resource group places on, empty for any. A pool without an entry has a group that LINSTOR didn't list
+	PlacesOn       map[string][]string  `json:"places_on"`              // by Incus pool, the storage pools its resource group places on, empty for any. A pool has no entry when LINSTOR didn't list its group and when the lists weren't read
 	Unread         string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
 	IncusUnread    string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
 }
