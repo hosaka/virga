@@ -58,6 +58,9 @@ func SetRemoveConfig(remove func(dir string) error) {
 	removeConfig = remove
 }
 
+// HowToDelete is howToDelete.
+var HowToDelete = howToDelete
+
 // VersionOf is versionOf.
 var VersionOf = versionOf
 

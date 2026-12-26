@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"
@@ -136,6 +137,15 @@ Exit codes:
 	return cmd
 }
 
+// howToDelete is err of a create that left the environment name, with how to delete it unless err says that itself.
+func howToDelete(err error, name string) error {
+	if errors.Is(err, install.ErrSecureBoot) {
+		return err
+	}
+
+	return fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, name, name)
+}
+
 // envCreate creates the environment w names with its lock at the release version, builds it to w's layer, starts it and unlocks it.
 func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) error {
 	h, r, err := a.hostRun()
@@ -163,7 +173,7 @@ func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) err
 	unlockErr := e.Unlock()
 
 	if err != nil {
-		return errors.Join(fmt.Errorf("%w. Environment %s is left as the failure left it, virga env delete %s removes it", err, w.Name, w.Name), unlockErr)
+		return errors.Join(howToDelete(err, w.Name), unlockErr)
 	}
 
 	if unlockErr != nil {

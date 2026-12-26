@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -670,6 +672,27 @@ func TestEnvCreateFindsOnlyASettingNotGiven(t *testing.T) {
 
 		if strings.Contains(project.Config["user.virga.host"], `"secureboot":true`) != want.secureBoot {
 			t.Errorf("env create %s stores %s, want secureboot %t", flag, project.Config["user.virga.host"], want.secureBoot)
+		}
+	}
+}
+
+func TestEnvCreateSaysOnceHowToDelete(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err  error
+		want string
+	}{
+		"an error that says nothing of it": {
+			errors.New("the pool is full"),
+			"the pool is full. Environment lab is left as the failure left it, virga env delete lab removes it",
+		},
+		"the firmware's, whose own text has it": {
+			fmt.Errorf("node-1: %w. Delete the environment with virga env delete lab", install.ErrSecureBoot),
+			"node-1: " + install.ErrSecureBoot.Error() + ". Delete the environment with virga env delete lab",
+		},
+	} {
+		err := cli.HowToDelete(tt.err, "lab")
+		if !errors.Is(err, tt.err) || err.Error() != tt.want {
+			t.Errorf("%s: howToDelete = %q, want %q", name, err, tt.want)
 		}
 	}
 }
