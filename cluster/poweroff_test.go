@@ -791,6 +791,94 @@ var deletedUnder = []func(*fake.Node){
 	func(n *fake.Node) { n.FailedOperation("/1.0/instances/a/state", "Instance not found") },
 }
 
+// cutCleanStop makes node cut the connection of each wait for a's stop until a stop with force came.
+func cutCleanStop(node *fake.Node) {
+	var forced atomic.Bool
+
+	node.Operation("/1.0/instances/a/state", nil)
+	node.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
+		if !forced.Load() {
+			panic(http.ErrAbortHandler)
+		}
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
+	})
+	node.HandleFunc("/1.0/instances/a/state", func(r *http.Request) (int, any) {
+		var put api.InstanceStatePut
+		if json.NewDecoder(r.Body).Decode(&put) == nil && put.Force {
+			forced.Store(true)
+		}
+
+		return http.StatusAccepted, api.Operation{ID: "state", Status: api.Running.String(), StatusCode: api.Running}
+	})
+}
+
+func TestStopAppAfterACutConnection(t *testing.T) {
+	const deadline = 300 * time.Millisecond
+
+	cluster.ShortenStop(t, 10*time.Millisecond, deadline)
+
+	stop := api.InstanceStatePut{Action: "stop"}
+	force := api.InstanceStatePut{Action: "stop", Force: true}
+
+	running := func() (int, any) {
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Running", ExpandedConfig: map[string]string{"boot.host_shutdown_timeout": "0"}}
+	}
+
+	stopped := func() (int, any) {
+		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped"}
+	}
+
+	unread := func() (int, any) { return http.StatusInternalServerError, "boom" }
+	missing := func() (int, any) { return http.StatusNotFound, "Instance not found" }
+
+	cases := []struct {
+		name  string
+		reads []func() (int, any) // a's GETs in turn, the last one again for every later one
+		puts  []api.InstanceStatePut
+		said  []string
+	}{
+		{"stopped two reads later", []func() (int, any){running, running, stopped}, []api.InstanceStatePut{stop}, nil},
+		{"unread for a moment", []func() (int, any){running, unread, stopped}, []api.InstanceStatePut{stop}, nil},
+		{"gone", []func() (int, any){running, running, missing}, []api.InstanceStatePut{stop}, []string{"passed over default/a, Incus no longer has it"}},
+		{"never stops", []func() (int, any){running}, []api.InstanceStatePut{stop, force}, []string{"default/a didn't stop cleanly, stopping it by force"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := fake.NewNode(t)
+			node.Handle("/1.0", server("node-1", true))
+			cutCleanStop(node)
+
+			var gets atomic.Int32
+
+			node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+				return tc.reads[min(int(gets.Add(1)), len(tc.reads))-1]()
+			})
+
+			a := app("a", "Running", "")
+			a.HostShutdownTimeout = "0"
+			c := at(withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), a), "node-1", node)
+
+			act, got := action(envTarget(t, []*fake.Node{node}))
+			began := time.Now()
+
+			err := stepOf(t, powerOffPlan(c), "stop the apps of priority 0").Do(t.Context(), act)
+			if err != nil || !reflect.DeepEqual(stopsOf(t, node), tc.puts) {
+				t.Fatalf("Do = %v and the PUTs carry %+v, want nil and %+v", err, stopsOf(t, node), tc.puts)
+			}
+
+			if len(got.said) != len(tc.said) || (len(tc.said) > 0 && !strings.HasPrefix(got.said[0], tc.said[0])) {
+				t.Fatalf("the step said %q, want lines that begin %q", got.said, tc.said)
+			}
+
+			if len(tc.puts) == 2 && time.Since(began) < deadline {
+				t.Fatalf("the forced stop came after %s, want it once the clean stop's %s had passed", time.Since(began), deadline)
+			}
+		})
+	}
+}
+
 // servedOnce makes node answer the first GET of a with it in status, last used at t0, and every later one with 404.
 func servedOnce(node *fake.Node, status string) {
 	var gets atomic.Int32

@@ -26,6 +26,12 @@ import (
 // offDeadline is how long a member has to go off once it is asked, and all of them at the end. Tests shorten it.
 var offDeadline = 15 * time.Minute
 
+// A stop reads an app every stopRead after a cut connection, and waits stopMargin beyond its shutdown timeout. Tests shorten both.
+var (
+	stopRead   = 2 * time.Second
+	stopMargin = time.Minute
+)
+
 // PowerOffArgs are the arguments of virga cluster poweroff, of which it has none.
 type PowerOffArgs struct{}
 
@@ -448,7 +454,7 @@ func stopStep(c *model.Cluster, priority int, group []Instance) plan.Step {
 		names[n] = i.ref()
 	}
 
-	deadline := time.Duration(longest)*time.Second + time.Minute
+	deadline := time.Duration(longest)*time.Second + stopMargin
 	members := onlineMembers(c)
 
 	var broken sync.Map // the ref of each app this run's Do left in Error
@@ -505,7 +511,7 @@ func appsStopped(group []Instance, broken *sync.Map) model.Check {
 	}
 }
 
-// stopApp stops i unless it is stopped or gone: cleanly within the shutdown timeout it has now, then by force. Each waits within deadline, or longer for a longer timeout. One in Error whose forced stop Incus answered with an error is added to broken.
+// stopApp stops i unless it is stopped or gone: cleanly within the shutdown timeout it has now, then by force. Each waits within deadline, or longer for a longer timeout. A clean stop that got no answer is read until its deadline first. One in Error whose forced stop Incus answered with an error is added to broken.
 func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i Instance, deadline time.Duration, broken *sync.Map) error {
 	now, _, err := srv.GetInstance(i.Name)
 
@@ -521,11 +527,23 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 	}
 
 	timeout := instanceFrom(*now).shutdownTimeout()
-	deadline = max(deadline, time.Duration(timeout)*time.Second+time.Minute)
+	deadline = max(deadline, time.Duration(timeout)*time.Second+stopMargin)
 	put := api.InstanceStatePut{Action: "stop", Timeout: timeout}
+
+	end := time.Now().Add(deadline)
 
 	err = changeState(ctx, srv, i.Name, put, deadline)
 	if err == nil || ctx.Err() != nil {
+		return err
+	}
+
+	// An error that isn't final got no answer, so the clean stop may still be under way.
+	if !plan.IsFinal(err) && stoppedBy(ctx, srv, i.Name, end) {
+		return nil
+	}
+
+	// An interrupted read leaves an app that may well be stopping.
+	if ctx.Err() != nil {
 		return err
 	}
 
@@ -558,6 +576,28 @@ func stopApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, i In
 	}
 
 	return nil
+}
+
+// stoppedBy reads instance name every stopRead until end, and reports whether it was read as Stopped. It gives up on one that is gone.
+func stoppedBy(ctx context.Context, srv incus.InstanceServer, name string, end time.Time) bool {
+	for {
+		now, _, err := srv.GetInstance(name)
+
+		switch {
+		case api.StatusErrorCheck(err, http.StatusNotFound):
+			return false
+		case err == nil && now.Status == api.Stopped.String():
+			return true
+		case time.Until(end) <= 0:
+			return false
+		}
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(min(stopRead, time.Until(end))):
+		}
+	}
 }
 
 // passedOver says that a stop step passes over i, which Incus no longer has.
