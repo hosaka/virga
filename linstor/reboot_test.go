@@ -439,7 +439,7 @@ func TestEvacuationModeOfLINSTOR(t *testing.T) {
 	}
 
 	movable := inSync(t)
-	setInstance(movable, "linstor-controller", func(i *cluster.Instance) { i.FixedBy = nil })
+	setInstance(movable, "linstor-controller", func(i *cluster.Instance) { i.Evacuate, i.FixedBy = "", nil })
 
 	unlisted := inSync(t)
 	delete(linstor.From(unlisted).Satellites, "node-3")
