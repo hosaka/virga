@@ -68,7 +68,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	p.Gate("a cluster to power off", clusterToPowerOff(began))
 	p.Gate("every member is online", onlineOrPoweredOff(p, members, began))
-	p.Gate("every member answers at its address", answeringOrPoweredOff(p, members))
+	p.Gate("every member answers at its address", answeringOrPoweredOff(p, members, began))
 	p.Gate("the cluster's instances were read", instancesRead)
 
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
@@ -263,14 +263,14 @@ func onlineOrPoweredOff(p *plan.Plan, members []string, began bool) model.Check 
 	}
 }
 
-// answeringOrPoweredOff holds when the Incus of each of members whose power-off no earlier run of p's operation began answers at its address. It says what a silent one answered to its power-off, when an earlier run got an error.
-func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
+// answeringOrPoweredOff holds when the Incus of each of members whose power-off no earlier run of p's operation began answers at its address. It says what a silent one answered to its power-off, when an earlier run got an error, and once a power-off began, as began says, how to go on.
+func answeringOrPoweredOff(p *plan.Plan, members []string, began bool) model.Check {
 	return func(c *model.Cluster) error {
 		var errs []error
 
 		for _, member := range members {
 			if !p.Began(powerOffName(member)) {
-				errs = append(errs, answersOrRefused(p, c, member))
+				errs = append(errs, answersOrRefused(p, c, member, began))
 			}
 		}
 
@@ -278,17 +278,22 @@ func answeringOrPoweredOff(p *plan.Plan, members []string) model.Check {
 	}
 }
 
-// answersOrRefused is incusAnswers of member, and for one that is silent after it refused its power-off in an earlier run, what it answered and how to go on.
-func answersOrRefused(p *plan.Plan, c *model.Cluster, member string) error {
+// answersOrRefused is incusAnswers of member. For one that is silent after it refused its power-off in an earlier run, it is what it answered and how to go on. Another that doesn't answer once a power-off began also gets how to go on.
+func answersOrRefused(p *plan.Plan, c *model.Cluster, member string, began bool) error {
 	n, ok := From(c).Nodes[member]
 	answer := p.Answered(powerOffName(member))
 
 	// Whether a member is off can't be told when its name doesn't resolve.
-	if !ok || n.Answers || n.Unresolved != "" || answer == "" {
-		return incusAnswers(c, member)
+	if ok && !n.Answers && n.Unresolved == "" && answer != "" {
+		return fmt.Errorf("%s answered %s to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it", member, answer)
 	}
 
-	return fmt.Errorf("%s answered %s to its power-off and doesn't answer now. Switch it on and resume the operation, or abandon it", member, answer)
+	err := incusAnswers(c, member)
+	if err != nil && ok && began {
+		return fmt.Errorf("%w. An Incus that starts while the others are off waits for them. Switch the others on and resume the operation, or abandon it and power %s off by hand", err, member)
+	}
+
+	return err
 }
 
 // instancesRead holds when the cluster's instances were read, or its server wasn't, which other gates judge.

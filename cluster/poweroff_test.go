@@ -202,6 +202,19 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 	requireFails(t, gateOf(t, p, "every member answers at its address")(starting), "node-3's Incus doesn't answer: starting up")
 	requireHold(t, powerOffPlan(poweredOn(), "power off node-3").Gates(), starting)
 
+	// node-3's Incus restarted while the others are off.
+	const goOn = "An Incus that starts while the others are off waits for them. Switch the others on and resume the operation, or abandon it and power node-3 off by hand"
+
+	err = gateOf(t, p, "every member answers at its address")(starting)
+	if err == nil || !strings.HasSuffix(err.Error(), goOn) {
+		t.Fatalf("every member answers at its address with node-3's Incus starting = %v, want it to end with %q", err, goOn)
+	}
+
+	err = gateOf(t, powerOffPlan(poweredOn(), "note the running apps"), "every member answers at its address")(starting)
+	if err == nil || strings.Contains(err.Error(), goOn) {
+		t.Fatalf("on a resume before any power-off the gate = %v, want a refusal without %q", err, goOn)
+	}
+
 	// Once no member answers none is listed, and node-2 is the one no earlier run asked.
 	p = powerOffPlan(poweredOn(), "power off node-1", "power off node-3")
 	off := dark(nodes(3))
