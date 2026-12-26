@@ -300,14 +300,14 @@ func satelliteOnline(s *State, node string) error {
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
 }
 
-// satelliteSynced holds when node's satellite is ONLINE, or a member's that only has to reboot into the controller's version. LINSTOR keeps a node that was removed from the cluster until it is told to lose it.
+// satelliteSynced holds when node's satellite is ONLINE, or a member's that only has to reboot into the controller's version. Of a node that is no member it can't tell one that is gone, which LINSTOR lists until it is told, from one that only reboots.
 func satelliteSynced(c *model.Cluster, s *State, node string) error {
 	_, member := c.Members[node]
 	connection := s.Satellites[node].Connection
 
 	switch {
 	case !member && connection != online:
-		return model.WontRecover(fmt.Errorf("%s is %s and no member of the cluster. Remove it from LINSTOR with linstor node lost %s", node, connection, node))
+		return fmt.Errorf("%s is %s and no member of the cluster. If that is a node that is gone remove it with linstor node lost %s", node, connection, node)
 	case connection == versionMismatch:
 		return nil
 	}

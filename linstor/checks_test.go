@@ -257,7 +257,7 @@ func TestSyncedOfAMemberThatIsDown(t *testing.T) {
 	requireError(t, linstor.Synced(c), offline+", 1 connection to node-2 is down")
 }
 
-// A lost node stays in LINSTOR after its removal from the cluster, and no wait brings it back.
+// A lost node stays in LINSTOR after its removal from the cluster. One that was never a member may only be rebooting, so a wait goes on.
 func TestSyncedOfANodeThatIsNoMember(t *testing.T) {
 	lost := func(connection string) *model.Cluster {
 		c := memberDown(t)
@@ -268,13 +268,13 @@ func TestSyncedOfANodeThatIsNoMember(t *testing.T) {
 	}
 
 	err := linstor.Synced(lost("OFFLINE"))
-	requireError(t, err, "node-2 is OFFLINE and no member of the cluster. Remove it from LINSTOR with linstor node lost node-2, 4 connections to node-2 are down")
-	requireWontRecover(t, err, true)
+	requireError(t, err, "node-2 is OFFLINE and no member of the cluster. If that is a node that is gone remove it with linstor node lost node-2, 4 connections to node-2 are down")
+	requireWontRecover(t, err, false)
 
 	for _, connection := range []string{"VERSION_MISMATCH", "UNKNOWN"} {
 		err = linstor.Synced(lost(connection))
-		requireContains(t, err, "node-2 is "+connection+" and no member of the cluster. Remove it from LINSTOR with linstor node lost node-2")
-		requireWontRecover(t, err, true)
+		requireContains(t, err, "node-2 is "+connection+" and no member of the cluster. If that is a node that is gone remove it with linstor node lost node-2")
+		requireWontRecover(t, err, false)
 	}
 
 	// A node may be a satellite and no member, as one that joins is.

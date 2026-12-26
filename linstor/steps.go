@@ -221,7 +221,7 @@ func isAt(node, listed string, addresses []string) error {
 		return nil
 	}
 
-	return fmt.Errorf("LINSTOR lists %s at %s, not at %s. If that is a node that is gone, remove it from LINSTOR with linstor node lost %s and resume the operation", node, cmp.Or(listed, "no address"), strings.Join(addresses, " or "), node)
+	return fmt.Errorf("LINSTOR lists %s at %s, not at %s. If that is a node that is gone, remove it with linstor node lost %s and resume the operation", node, cmp.Or(listed, "no address"), strings.Join(addresses, " or "), node)
 }
 
 // storagePoolStep creates LINSTOR's storage pool on node's volume for it.
