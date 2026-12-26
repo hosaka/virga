@@ -297,6 +297,26 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 	}
 }
 
+func TestARebootNeedsTheListRightBefore(t *testing.T) {
+	for name, remote := range map[string]bool{"an environment": false, "a real cluster": true} {
+		t.Run(name, func(t *testing.T) {
+			incusos.ShortenReboot(t, time.Second)
+
+			l := newLab(t, remote)
+			l.printed = func(line string) {
+				if line == "wait every member but node-2 is still up: done" {
+					l.listed = func() bool { return false }
+				}
+			}
+
+			_, err := l.reboot(t, "")
+			if err == nil || !strings.Contains(err.Error(), "step reboot node-2: the cluster gives no list of its members") || len(l.rebootsAsked()) > 0 {
+				t.Fatalf("a reboot whose list is lost right before it = %v after %q, want its step failed for the list and no reboot", err, l.rebootsAsked())
+			}
+		})
+	}
+}
+
 func TestTheWayOutOfAStoppedRebootWorks(t *testing.T) {
 	t.Run("of a member it evacuated", func(t *testing.T) {
 		l := newLab(t, false)

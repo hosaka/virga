@@ -253,7 +253,7 @@ func memberOf(c *model.Cluster, member string) (model.Member, error) {
 	return m, nil
 }
 
-// unreadInReboot is check, and holds without a list of the members when an earlier run of p's operation began a reboot of one of members, the plan's, and evacuated none since. Nothing then takes a member down before the wait after that reboot has read the list.
+// unreadInReboot is check, and holds without a list of the members when an earlier run of p's operation began a reboot of one of members, the plan's, and evacuated none since. Nothing then takes a member down before a wait has read the list.
 func unreadInReboot(p *plan.Plan, members []string, check model.Check) model.Check {
 	return func(c *model.Cluster) error {
 		_, err := c.MemberNames()
