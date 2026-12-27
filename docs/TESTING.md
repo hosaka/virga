@@ -223,4 +223,4 @@ Excessive unit tests are discouraged.
 
 ## Examples
 
-`just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and the runs' logs are under `$TMPDIR/virga-example/state`.
+`just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and each example's logs are under `$TMPDIR/virga-example/<name>/state`, until its next run starts.
