@@ -423,6 +423,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 		instance := instanceFrom(i)
 		instance.Pools = instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}])
 		instance.FixedBy = fixedBy(i, drivers, nets, custom, volumeProjects)
+		instance.Networks = instanceNetworks(i.ExpandedDevices)
 		instances = append(instances, instance)
 	}
 
@@ -459,6 +460,21 @@ func instancePools(devices map[string]map[string]string, owned []string) []strin
 	slices.Sort(pools)
 
 	return slices.Compact(pools)
+}
+
+// instanceNetworks are the managed networks an instance's NICs name, in order and none twice.
+func instanceNetworks(devices map[string]map[string]string) []string {
+	var names []string
+
+	for _, d := range devices {
+		if d["type"] == "nic" && d["network"] != "" {
+			names = append(names, d["network"])
+		}
+	}
+
+	slices.Sort(names)
+
+	return slices.Compact(names)
 }
 
 // driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so.

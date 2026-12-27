@@ -76,6 +76,7 @@ type Instance struct {
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
 	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
 	FixedBy             []string  `json:"fixed_by"`              // the devices that keep it on its member when it evacuates by auto, by name
+	Networks            []string  `json:"networks,omitempty"`    // the managed networks its NICs name, in order
 }
 
 // Pool is a storage pool's status on one member.
