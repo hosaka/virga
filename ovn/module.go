@@ -1,4 +1,4 @@
-// Package ovn is the module that reads a cluster's OVN.
+// Package ovn is the module that reads and judges a cluster's OVN.
 package ovn
 
 import (
@@ -36,7 +36,7 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks are none.
+// Checks are ovn.raft, ovn.chassis and ovn.networks.
 func (Module) Checks() []model.NamedCheck {
-	return nil
+	return []model.NamedCheck{{Name: "ovn.raft", Check: RaftComplete}, {Name: "ovn.chassis", Check: ChassisComplete}, {Name: "ovn.networks", Check: NetworksStarted}}
 }

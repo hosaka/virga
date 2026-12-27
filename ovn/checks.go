@@ -1,0 +1,296 @@
+package ovn
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/model"
+)
+
+// clusterMember is the status of a raft's server that takes part in it.
+const clusterMember = "cluster member"
+
+var (
+	errUnset     = errors.New(connectionKey + " is unset, so this cluster has no OVN")
+	errOutside   = errors.New("OVN's centrals run in no instance of this cluster, so their databases can't be read")
+	errNoCentral = errors.New("no central of OVN was read")
+)
+
+// RaftComplete holds when on every central both databases say they are a cluster member, name a leader and list a server for each address of the key.
+var RaftComplete = onDatabases(func(_ *model.Cluster, s *State) error {
+	var errs []error
+
+	for _, central := range s.Centrals {
+		for _, db := range central.databases() {
+			errs = append(errs, central.vouches(db), central.listsServers(db, len(s.Centrals)))
+		}
+	}
+
+	return report(errs)
+})
+
+// HasLeader holds when each database has a leader by the word of one central.
+var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
+	byDatabase := map[string][]error{}
+
+	for _, central := range s.Centrals {
+		for _, db := range central.databases() {
+			byDatabase[db.name] = append(byDatabase[db.name], central.vouches(db))
+		}
+	}
+
+	var errs []error
+
+	for _, name := range []string{northboundName, southboundName} {
+		if slices.Contains(byDatabase[name], nil) {
+			continue
+		}
+
+		errs = append(errs, fmt.Errorf("OVN's %s database has no leader: %w", name, report(byDatabase[name])))
+	}
+
+	return report(errs)
+})
+
+// ChassisComplete holds when every member is a chassis and no chassis is of a host that is no member.
+var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
+	var (
+		errs  []error
+		hosts = map[string]bool{}
+		known = true
+	)
+
+	members, _ := c.MemberNames() // onChassis has read them
+
+	for _, member := range members {
+		errs = append(errs, isChassis(s, member))
+		host := s.Nodes[member].Hostname
+		hosts[host], known = true, known && host != ""
+	}
+
+	// Without every member's host name a member's chassis would pass for one of no member.
+	if !known {
+		return report(errs)
+	}
+
+	for _, chassis := range s.Chassis {
+		if !hosts[chassis.Hostname] {
+			errs = append(errs, fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with ovn-sbctl chassis-del %s in a central", chassis.Name, chassis.Hostname, chassis.Name))
+		}
+	}
+
+	return report(errs)
+})
+
+// ChassisOn holds when member has its OVN service on and a chassis of its host name.
+func ChassisOn(member string) model.Check {
+	return onChassis(func(_ *model.Cluster, s *State) error {
+		return isChassis(s, member)
+	})
+}
+
+// NetworksStarted holds when on every member that is online no OVN network is Unavailable and each has its port to the uplink.
+var NetworksStarted = onOVN(func(c *model.Cluster, s *State) error {
+	members, _ := c.MemberNames() // onOVN has read them
+
+	return networksStarted(c, s, members)
+})
+
+// NetworksStartedOn is NetworksStarted for member alone, which has to be online.
+func NetworksStartedOn(member string) model.Check {
+	return onOVN(func(c *model.Cluster, s *State) error {
+		err := cluster.MemberIs(member, model.Online)(c)
+		if err != nil {
+			return err
+		}
+
+		return networksStarted(c, s, []string{member})
+	})
+}
+
+// onOVN is check on a model of a cluster whose members were read and that uses OVN.
+func onOVN(check func(c *model.Cluster, s *State) error) model.Check {
+	return func(c *model.Cluster) error {
+		_, err := c.MemberNames()
+		if err != nil {
+			return err
+		}
+
+		s := From(c)
+		if s.Connection == "" {
+			return errUnset
+		}
+
+		return check(c, s)
+	}
+}
+
+// onDatabases is check once the key tells the centrals and they can be in the cluster's instances.
+func onDatabases(check func(c *model.Cluster, s *State) error) model.Check {
+	return onOVN(func(c *model.Cluster, s *State) error {
+		switch {
+		case s.Unread != "":
+			return errors.New(s.Unread)
+		case s.Outside:
+			return errOutside
+		case len(s.Centrals) == 0:
+			return errNoCentral
+		}
+
+		return check(c, s)
+	})
+}
+
+// onChassis is check once the chassis were read.
+func onChassis(check func(c *model.Cluster, s *State) error) model.Check {
+	return onDatabases(func(c *model.Cluster, s *State) error {
+		if s.ChassisUnread != "" {
+			return fmt.Errorf("OVN's chassis weren't read: %s", s.ChassisUnread)
+		}
+
+		return check(c, s)
+	})
+}
+
+// The names of a central's databases.
+const (
+	northboundName = "northbound"
+	southboundName = "southbound"
+)
+
+// database is one of a central's databases by name.
+type database struct {
+	name string
+	raft Raft
+}
+
+func (central Central) databases() []database {
+	return []database{{northboundName, central.Northbound}, {southboundName, central.Southbound}}
+}
+
+// called is what a failure names central by.
+func (central Central) called() string {
+	if central.Instance == "" {
+		return "OVN's central at " + central.Address
+	}
+
+	return central.Project + "/" + central.Instance
+}
+
+// vouches is why central doesn't say that db has a leader, nil when it does.
+func (central Central) vouches(db database) error {
+	switch {
+	case db.raft.Unread != "" && central.Northbound.Unread == central.Southbound.Unread:
+		return fmt.Errorf("%s isn't read: %s", central.called(), db.raft.Unread)
+	case db.raft.Unread != "":
+		return fmt.Errorf("%s's %s database isn't read: %s", central.called(), db.name, db.raft.Unread)
+	case db.raft.Status != clusterMember:
+		return fmt.Errorf("%s's %s database has no leader, %s", central.called(), db.name, db.raft.Status)
+	case !db.raft.led():
+		return fmt.Errorf("%s's %s database has no leader", central.called(), db.name)
+	}
+
+	return nil
+}
+
+// listsServers is why central's server of db doesn't list one server for each of the centrals, nil when it does or wasn't read.
+func (central Central) listsServers(db database, centrals int) error {
+	if db.raft.Unread != "" || len(db.raft.Servers) == centrals {
+		return nil
+	}
+
+	return fmt.Errorf("%s's %s database lists %s, and OVN has %s", central.called(), db.name, counted(len(db.raft.Servers), "server"), counted(centrals, "central"))
+}
+
+// counted is n of noun, "1 server" and "3 servers".
+func counted(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+// isChassis is why member isn't a chassis, nil when it is one.
+func isChassis(s *State, member string) error {
+	node := s.Nodes[member]
+
+	switch {
+	case node.Unread != "":
+		return fmt.Errorf("%s isn't read: %s", member, node.Unread)
+	case node.Hostname == "":
+		return fmt.Errorf("%s gives no host name, so its chassis can't be told", member)
+	case !node.Service.Enabled:
+		return fmt.Errorf("%s's OVN service is off", member)
+	case !slices.ContainsFunc(s.Chassis, func(chassis Chassis) bool { return chassis.Hostname == node.Hostname }):
+		return fmt.Errorf("%s has no chassis of its host name, %s", member, node.Hostname)
+	}
+
+	return nil
+}
+
+// networksStarted is why OVN networks haven't started on those of members that are online, nil when all have.
+func networksStarted(c *model.Cluster, s *State, members []string) error {
+	if s.NetworksUnread != "" {
+		return fmt.Errorf("the OVN networks weren't read: %s", s.NetworksUnread)
+	}
+
+	var errs []error
+
+	for _, n := range s.Networks {
+		if !n.starts() {
+			continue
+		}
+
+		for _, member := range members {
+			if c.Members[member].Status == model.Online {
+				errs = append(errs, startedOn(n, member))
+			}
+		}
+	}
+
+	return report(errs)
+}
+
+// startedOn is why n hasn't started on member, nil when it has.
+func startedOn(n Network, member string) error {
+	on, read := n.Members[member]
+	notStarted := func(why string) error {
+		return fmt.Errorf("%s/%s hasn't started on %s: %s. Incus tries again every minute", n.Project, n.Name, member, why)
+	}
+
+	switch {
+	case !read:
+		return fmt.Errorf("%s/%s on %s isn't read", n.Project, n.Name, member)
+	case on.Unread != "":
+		return fmt.Errorf("%s/%s on %s isn't read: %s", n.Project, n.Name, member, on.Unread)
+	case on.Status == api.NetworkStatusUnavailable:
+		return notStarted("Incus has it as " + on.Status)
+	case on.PortMissing:
+		return notStarted("its port to the uplink isn't there")
+	}
+
+	return nil
+}
+
+// report is the errors that aren't nil on one line, each text once, nil when there are none.
+func report(errs []error) error {
+	var texts []string
+
+	for _, err := range errs {
+		if err != nil && !slices.Contains(texts, err.Error()) {
+			texts = append(texts, err.Error())
+		}
+	}
+
+	if len(texts) == 0 {
+		return nil
+	}
+
+	return errors.New(strings.Join(texts, ", "))
+}
