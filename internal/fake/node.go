@@ -34,6 +34,9 @@ type Node struct {
 	bodies   map[string][]string          // by path
 	files    map[string]map[string]string // what Files has, by the request it answers
 	hangUps  map[string]int               // how many connections HangUp still ends, by the same
+	execs    map[string]execFunc          // by project/instance
+	upgrades map[string]http.HandlerFunc  // by path, for a request that takes the connection over
+	started  int                          // how many commands Exec has started
 	peer     string
 }
 
@@ -61,7 +64,7 @@ func NewCluster(t testing.TB, n int) []*Node {
 }
 
 func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
-	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}, files: map[string]map[string]string{}, hangUps: map[string]int{}}
+	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}, files: map[string]map[string]string{}, hangUps: map[string]int{}, execs: map[string]execFunc{}, upgrades: map[string]http.HandlerFunc{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
 	_ = n.server.Listener.Close()
@@ -211,6 +214,7 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fn := n.routes[r.URL.Path]
+	upgrade := n.upgrades[r.URL.Path]
 	files, overSFTP := n.files[r.RequestURI]
 
 	hangUp := overSFTP && n.hangUps[r.RequestURI] > 0
@@ -219,6 +223,12 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n.mu.Unlock()
+
+	if upgrade != nil {
+		upgrade(w, r)
+
+		return
+	}
 
 	if overSFTP && r.Header.Get("Upgrade") == "sftp" {
 		serveFiles(w, files, hangUp)
