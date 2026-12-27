@@ -681,7 +681,7 @@ func TestStartTheController(t *testing.T) {
 func TestRebootWaitsSayHowToGoOn(t *testing.T) {
 	const (
 		controller = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and "
-		restore    = "See to what the report names and resume the operation, which restores node-2 and what ran on it. incus cluster restore <remote>:node-2 brings back what can't wait"
+		restore    = "See to what the report names and resume the operation, which restores node-2. incus cluster restore <remote>:node-2 brings back what can't wait"
 		journal    = "The satellite may not run. GET /1.0/debug/log?unit=linstor-satellite on node-2's IncusOS API has its journal. "
 	)
 

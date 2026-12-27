@@ -121,7 +121,7 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 		p.Step(startControllerStep(c, member, ctl))
 	}
 
-	wayOn := beforeRestore(member)
+	wayOn := beforeRestore(p, member)
 
 	p.Wait(plan.Wait{Name: member + "'s satellite is back", Check: SatelliteOnline(member), Deadline: backDeadline, OnFailure: wayOn})
 	p.Wait(plan.Wait{Name: member + " has its storage pools", Check: cluster.PoolsCreatedOn(member), Deadline: backDeadline, OnFailure: wayOn})
@@ -457,14 +457,14 @@ func withController(report error) string {
 }
 
 // beforeRestore is how a wait between member's boot and its restore goes on when it fails. What ran on member may be down until the restore.
-func beforeRestore(member string) func(report error) string {
+func beforeRestore(p *plan.Plan, member string) func(report error) string {
 	return func(report error) string {
 		controller := withController(report)
 		if controller != "" {
 			return controller
 		}
 
-		way := fmt.Sprintf("See to what the report names and resume the operation, which restores %s and what ran on it. incus cluster restore <remote>:%s brings back what can't wait", member, member)
+		way := incusos.BeforeRestore(p, member, "")
 
 		journal := journalOf(member)(report)
 		if journal != "" {

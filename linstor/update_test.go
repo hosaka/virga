@@ -94,6 +94,25 @@ func readyToUpgrade(t *testing.T) *model.Cluster {
 	return c
 }
 
+// ahead is c with LINSTOR's controller on 1.36.0 before the members reboot into its satellite, so it takes no satellite's word on disks and links.
+func ahead(c *model.Cluster) *model.Cluster {
+	s := linstor.From(c)
+	s.Controller.Version = "1.36.0"
+
+	for name, satellite := range s.Satellites {
+		satellite.Connection = "VERSION_MISMATCH"
+		s.Satellites[name] = satellite
+	}
+
+	for _, resource := range s.Resources {
+		for i, r := range resource.Replicas {
+			resource.Replicas[i] = linstor.Replica{Node: r.Node, Diskless: r.Diskless, Disks: []string{""}, Connections: map[string]string{}}
+		}
+	}
+
+	return c
+}
+
 // silent is c with a controller that gives no answer, as while it restarts.
 func silent(c *model.Cluster) *model.Cluster {
 	s := linstor.From(c)
@@ -955,7 +974,7 @@ func TestAnUpgradeThatIsNotDoneGoesOn(t *testing.T) {
 		return c
 	}
 
-	unread := at("1.36.0")
+	unread := ahead(at("1.35.3"))
 	linstor.From(unread).Members["node-2"] = linstor.Member{Unread: "refused"}
 
 	// The run goes on with the resume of its plan.
@@ -965,10 +984,10 @@ func TestAnUpgradeThatIsNotDoneGoesOn(t *testing.T) {
 		c, mended *model.Cluster
 		want      string
 	}{
-		"an older controller": {at("1.35.3"), at("1.36.0"), "LINSTOR's controller is 1.35.3 and the members staged satellite 1.36.0. Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted"},
-		"a silent controller": {silent(at("1.35.3")), at("1.36.0"), "the controller wasn't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation"},
+		"an older controller": {at("1.35.3"), ahead(at("1.35.3")), "LINSTOR's controller is 1.35.3 and the members staged satellite 1.36.0. Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted"},
+		"a silent controller": {silent(at("1.35.3")), ahead(at("1.35.3")), "the controller wasn't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation"},
 		"a newer controller":  {at("1.37.0"), nil, newerController},
-		"an unread satellite": {unread, at("1.36.0"), "node-2's satellite wasn't read: refused"},
+		"an unread satellite": {unread, ahead(at("1.35.3")), "node-2's satellite wasn't read: refused"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireError(t, linstor.ControllerUpgraded(tc.c), tc.want)
@@ -987,9 +1006,7 @@ func TestAnUpgradeThatIsNotDoneGoesOn(t *testing.T) {
 
 func TestAMemberThatStagedALaterReleaseByItself(t *testing.T) {
 	// node-1's own check staged later once the update had staged target, so the pin left it the satellite of target.
-	c := toStage(readyToUpgrade(t))
-	linstor.From(c).Controller.Version = "1.36.0"
-
+	c := ahead(toStage(readyToUpgrade(t)))
 	requireError(t, linstor.ControllerUpgraded(c), "node-1 has staged the incus-linstor of "+target+", not that of "+later+". No member was rebooted. Run virga operation abandon and the update again, which stages it")
 
 	const stage = "stage node-1's satellite"
@@ -997,7 +1014,18 @@ func TestAMemberThatStagedALaterReleaseByItself(t *testing.T) {
 	resume := updating(t, outdated(t), incusos.UpdateArgs{}, []string{stage, upgrade}, linstor.Module{}, upgrader{})
 	requireHolds(t, "node-1's step on a resume, which has nothing to stage", entryOf(t, resume, stage).Step.Done, c, true)
 
-	next := updating(t, offering(c, later), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	const exact = 10485760
+
+	linstor.From(c).Volumes = []linstor.VolumeDefinition{{Resource: "app", SizeKiB: exact, Exact: true, Devices: map[string]int64{"node-1": exact, "node-2": exact}, DevicesUnread: map[string]string{"node-3": noContainer}}}
+	again := func() *plan.Plan {
+		return updating(t, offering(c, later), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	}
+
+	requireError(t, checkOf(t, again().Gates(), "the sizes of node-1's volumes were read")(c), "the size of containers/incus-volume-app wasn't read, no satellite gives its links and no container runs on node-3. Start a container on it whose disks aren't on LINSTOR")
+
+	linstor.From(c).Volumes[0].Devices["node-3"] = exact
+
+	next := again()
 	requireHold(t, next.Gates(), c)
 	requireHolds(t, "node-1's step of the next update", entryOf(t, next, stage).Step.Done, c, false)
 }
