@@ -33,7 +33,7 @@ Separate commits should be used for:
 - Tests (`tests: Add test for XYZ` for scenarios and system tests)
 - Examples (`examples: Add XYZ` for an example's HCL and adapter under `examples/`)
 - Dependencies (`go.mod: Update XYZ` for `go.mod` and `go.sum`, nothing else)
-- Tools (`tools: Change XYZ` for `mise.toml`, `justfile`, `prek.toml`, `.golangci.yml`, `.goreleaser.yml` and `test/lint/`)
+- Tools (`tools: Change XYZ` for `mise.toml`, `justfile` and its modules, `prek.toml`, `.golangci.yml`, `.goreleaser.yml` and `test/lint/`)
 - CI (`ci: Change XYZ` for anything related to CI changes)
 
 The prefix is the package path, and a change that spans packages is split into a commit per package where it can be. Generated files never go in the commit that changes the code.
