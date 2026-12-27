@@ -395,33 +395,48 @@ func startStep(c *model.Cluster, planned Kept, priority int, group []StoppedApp)
 				return err
 			}
 
-			errs := make([]error, len(picked))
+			started, errs := make([]StoppedApp, len(picked)), make([]error, len(picked))
 
 			var wg sync.WaitGroup
 			for n, e := range picked {
-				wg.Go(func() { errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
+				wg.Go(func() { started[n], errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
 			}
 
 			wg.Wait()
 
-			var failed []StoppedApp
+			var failed, changed []StoppedApp
 
 			for n, e := range picked {
-				if errs[n] != nil {
+				switch {
+				case errs[n] != nil:
 					failed = append(failed, e)
+				case !started[n].LastUsed.Equal(e.LastUsed):
+					changed = append(changed, started[n])
 				}
 			}
 
-			return errors.Join(append(errs, keepFailed(ctx, a, members, kept, failed))...)
+			if len(failed) == 0 {
+				// The step has done its work, so an entry that can't be kept doesn't fail it.
+				err = keepEntries(a, kept, changed)
+				if err != nil {
+					a.Say(err.Error())
+				}
+
+				return nil
+			}
+
+			read, err := changedSince(ctx, a, members, failed)
+
+			return errors.Join(append(errs, err, keepEntries(a, kept, append(changed, read...)))...)
 		},
 	}
 }
 
-// keepFailed keeps in kept the entry of each of failed whose app has another last_used_at, with that one, read through members. Each entry counted before its start, so the start is what changed it. It fails when it can't keep them, and for each app that can't be read, whose entry stays as it was.
-func keepFailed(ctx context.Context, a *plan.Action, members []string, kept Kept, failed []StoppedApp) error {
+// changedSince are the entries of failed whose app has another last_used_at, with that one, read through members. Each entry counted before its start, so the start is what changed it. It fails for each app that can't be read.
+func changedSince(ctx context.Context, a *plan.Action, members []string, failed []StoppedApp) ([]StoppedApp, error) {
 	read, err := readEach(ctx, a.Target, members, refsOf(failed))
 	if err != nil {
-		return staleEntries(failed, "couldn't be read after the start", err)
+		return nil, staleEntries(failed, "couldn't be read after the start", err)
 	}
 
 	var (
@@ -431,25 +446,32 @@ func keepFailed(ctx context.Context, a *plan.Action, members []string, kept Kept
 
 	for _, e := range failed {
 		now := read[instanceRef{e.Project, e.Name}]
+		after := e.usedAt(now.instance.LastUsed)
 
 		switch {
 		case api.StatusErrorCheck(now.err, http.StatusNotFound):
 		case now.err != nil:
 			errs = append(errs, staleEntries([]StoppedApp{e}, "couldn't be read after the start", now.err))
-		case !now.instance.LastUsed.IsZero() && !now.instance.LastUsed.Equal(e.LastUsed):
-			e.LastUsed = now.instance.LastUsed
-			changed = append(changed, e)
+		case !after.LastUsed.Equal(e.LastUsed):
+			changed = append(changed, after)
 		}
 	}
 
-	if len(changed) > 0 {
-		err = a.Keep(moduleName, kept.with(changed))
-		if err != nil {
-			errs = append(errs, staleEntries(changed, "couldn't be kept with a new last_used_at", err))
-		}
+	return changed, errors.Join(errs...)
+}
+
+// keepEntries keeps kept with changed in it, and nothing when changed is empty.
+func keepEntries(a *plan.Action, kept Kept, changed []StoppedApp) error {
+	if len(changed) == 0 {
+		return nil
 	}
 
-	return errors.Join(errs...)
+	err := a.Keep(moduleName, kept.with(changed))
+	if err != nil {
+		return staleEntries(changed, "couldn't be kept with a new last_used_at", err)
+	}
+
+	return nil
 }
 
 // staleEntries is the error of apps whose entries stay as they were after a start, since they couldn't be read or kept for reason, and what follows from it.
@@ -507,8 +529,8 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline, and waits startGrace more for the end of a last start that got no answer. It is what Incus last answered a start, else the last start's error, and says when that start may go on.
-func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline, and waits startGrace more for the end of a last start that got no answer. It is e, with the last_used_at of an app that runs though Incus didn't say that its start worked. Its error is what Incus last answered a start, else the last start's error, and says when that start may go on.
+func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) (StoppedApp, error) {
 	end := time.Now().Add(startDeadline)
 
 	var (
@@ -538,24 +560,28 @@ func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e S
 			said = err
 		}
 
+		if err == nil || ctx.Err() != nil {
+			return e, err
+		}
+
+		now, _, unread := srv.GetInstance(e.Name)
+
 		switch {
-		case err == nil || ctx.Err() != nil:
-			return err
-		case runs(srv, e.Name):
-			return nil
+		case unread == nil && now.Status == api.Running.String():
+			return e.usedAt(now.LastUsedAt), nil
 		case gone(srv, e.Name):
 			leftGone(a, e)
 
-			return nil
+			return e, nil
 		case over && open:
-			return fmt.Errorf("%s: %w. Incus didn't say that its last start ended, so a %s", e.ref(), cmp.Or(said, err), resumeMay)
+			return e, fmt.Errorf("%s: %w. Incus didn't say that its last start ended, so a %s", e.ref(), cmp.Or(said, err), resumeMay)
 		case over:
-			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
+			return e, fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return e, ctx.Err()
 		case <-time.After(startRetry):
 		}
 	}
@@ -685,7 +711,7 @@ func keptLine(e StoppedApp, status string) string {
 	return line
 }
 
-// unstarted are the entries of list whose instance is in Error or that still count on it, with each one's status, read through members. It fails when one can't be read, but for an instance that is gone.
+// unstarted are the entries of list whose instance is in Error, each with its last_used_at, and those that still count, with each one's status, read through members. It fails when one can't be read, but for an instance that is gone.
 func unstarted(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, []string, error) {
 	read, err := readEach(ctx, a.Target, members, refsOf(list))
 	if err != nil {
@@ -705,7 +731,10 @@ func unstarted(ctx context.Context, a *plan.Action, members []string, list []Sto
 		case api.StatusErrorCheck(now.err, http.StatusNotFound):
 		case now.err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", e.ref(), answered(nil, now.err)))
-		case now.instance.inError() || e.counts(&now.instance):
+		case now.instance.inError():
+			left = append(left, e.usedAt(now.instance.LastUsed))
+			statuses = append(statuses, now.instance.Status)
+		case e.counts(&now.instance):
 			left = append(left, e)
 			statuses = append(statuses, now.instance.Status)
 		}
@@ -808,6 +837,15 @@ func (k Kept) with(entries []StoppedApp) Kept {
 	}
 
 	return k
+}
+
+// usedAt is e with t as its last_used_at, e as it is when t is empty.
+func (e StoppedApp) usedAt(t time.Time) StoppedApp {
+	if !t.IsZero() {
+		e.LastUsed = t
+	}
+
+	return e
 }
 
 // sameApp reports whether other is an entry of e's app.

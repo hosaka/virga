@@ -45,7 +45,7 @@ type KeptInstance struct {
 	Name    string `json:"name"`
 }
 
-// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it, or one a power-on failed to start, with its LastUsed after that.
+// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it, or one a power-on tried to start, with its LastUsed after that.
 type StoppedApp struct {
 	Project           string    `json:"project"`
 	Name              string    `json:"name"`

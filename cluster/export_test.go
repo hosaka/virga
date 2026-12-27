@@ -22,7 +22,7 @@ func (e StoppedApp) Counts(i *Instance) bool {
 }
 
 // StartApp starts e's instance on srv as a start step does.
-func StartApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
+func StartApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) (StoppedApp, error) {
 	return startApp(ctx, a, srv, e)
 }
 
