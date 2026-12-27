@@ -144,6 +144,30 @@ func TestPowerOnPlan(t *testing.T) {
 	}
 }
 
+func TestAppStartsBegan(t *testing.T) {
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("a", "10"), stoppedApp("b", ""))
+
+	for _, tc := range []struct {
+		began []string // by an earlier run
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"i infrastructure running"}, false},
+		{[]string{"start the apps of priority 10"}, true},
+		{[]string{"i infrastructure running", "start the apps of priority 10", "start the apps of priority 0"}, true},
+	} {
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i"}})
+		p.SetBegan(tc.began)
+		cluster.PowerOn.With(cluster.PowerOnArgs{AllStopped: true}).Plan(p, c)
+
+		requireNames(t, "steps", entryNames(p)[3:6], []string{"i infrastructure running", "start the apps of priority 10", "start the apps of priority 0"})
+
+		if cluster.AppStartsBegan(p) != tc.want {
+			t.Errorf("AppStartsBegan() after a run that began %q = %t, want %t", tc.began, !tc.want, tc.want)
+		}
+	}
+}
+
 func TestPowerOnWithoutAList(t *testing.T) {
 	c := poweredOff()
 	cluster.From(c).Kept = nil

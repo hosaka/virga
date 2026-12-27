@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ var (
 
 // resumeMay is what a resume may do about an app whose start it can't tell from someone else's, and the way out.
 const resumeMay = "resume may take that start for someone else's and leave the app stopped. incus start starts it then"
+
+// startsApps begins the name of each step that starts apps, and their priority ends it.
+const startsApps = "start the apps of priority "
 
 // leaderLost is the journal line of a member whose Incus stays stuck until it restarts.
 const leaderLost = "Failed to get leader cluster member address"
@@ -116,6 +120,11 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	}
 
 	p.Post("no app of its list is left to start", nothingLeftToStart(p, planned, toStart))
+}
+
+// AppStartsBegan reports whether an earlier run of p's operation, a power-on, began to start apps. It goes by p's entries, so it tells nothing while p is being planned.
+func AppStartsBegan(p *plan.Plan) bool {
+	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return strings.HasPrefix(e.Name(), startsApps) && p.Began(e.Name()) })
 }
 
 // formedAndRead holds when the cluster is formed and its instances were read.
@@ -376,7 +385,7 @@ func startStep(c *model.Cluster, planned Kept, priority int, group []StoppedApp)
 	members := memberAddresses(c)
 
 	return plan.Step{
-		Name:  fmt.Sprintf("start the apps of priority %d", priority),
+		Name:  startsApps + strconv.Itoa(priority),
 		Say:   fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off or a failed start left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
 		Again: true,
 		Do: func(ctx context.Context, a *plan.Action) error {

@@ -49,6 +49,28 @@ func TestApps(t *testing.T) {
 	requireNames(t, "apps", refs(cluster.Apps(p, c)), []string{"default/a", "default/ctl", "infra/a"})
 }
 
+func TestInfrastructureOf(t *testing.T) {
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"),
+		cluster.Instance{Project: "infra", Name: "central", Status: "Stopped"},
+		cluster.Instance{Project: "default", Name: "app", Status: "Running"},
+		cluster.Instance{Project: "default", Name: "ctl", Status: "Running", Networks: []string{"lan"}},
+	)
+
+	p := plan.New([]module.Module{
+		incusos.Module{},
+		cluster.Module{},
+		hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "infra", Name: "central"}, {Project: "default", Name: "gone"}}},
+		hooked.Module{Label: "j", Infra: []cluster.Instance{{Project: "default", Name: "ctl"}, {Project: "infra", Name: "central"}}},
+	})
+
+	got := cluster.InfrastructureOf(p, c)
+	requireNames(t, "infrastructure", refs(got), []string{"default/ctl", "infra/central"})
+	requireNames(t, "controller's networks, as the cluster has them", got[0].Networks, []string{"lan"})
+
+	p = plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	requireNames(t, "infrastructure no module names", refs(cluster.InfrastructureOf(p, c)), nil)
+}
+
 func TestIsRunning(t *testing.T) {
 	for status, want := range map[string]bool{"Running": true, "Ready": true, "Frozen": false, "Starting": false, "Stopping": false, "Stopped": false, "Error": false, "": false} {
 		if cluster.IsRunning(status) != want {

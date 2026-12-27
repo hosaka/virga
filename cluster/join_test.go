@@ -850,3 +850,15 @@ func TestPoolsCreatedOn(t *testing.T) {
 
 	requireFails(t, cluster.PoolsCreatedOn("node-2")(formed(nodes(3), "node-1")), "data", "node-2")
 }
+
+func TestEnumerated(t *testing.T) {
+	for want, names := range map[string][]string{
+		"node-1":                    {"node-1"},
+		"node-1 and node-2":         {"node-1", "node-2"},
+		"node-1, node-2 and node-3": {"node-1", "node-2", "node-3"},
+	} {
+		if cluster.Enumerated(names) != want {
+			t.Errorf("Enumerated(%q) = %q, want %q", names, cluster.Enumerated(names), want)
+		}
+	}
+}
