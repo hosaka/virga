@@ -168,6 +168,16 @@ func TestInterruptibleEndsAProcessWithoutAHandler(t *testing.T) {
 
 			return syscall.Kill(os.Getpid(), sent)
 		}},
+		{"one after the work ended its goroutine", func(t *testing.T, _ context.Context) error {
+			t.Cleanup(func() {
+				cleanUp()
+				interrupt(t, sent)
+				time.Sleep(10 * time.Second)
+			})
+			t.SkipNow()
+
+			return nil
+		}},
 		{"one within another", func(t *testing.T, ctx context.Context) error {
 			taken := make(chan os.Signal, 2)
 			signal.Notify(taken, sent)

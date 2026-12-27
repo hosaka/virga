@@ -18,7 +18,7 @@ func Interrupts() []os.Signal {
 	return signals
 }
 
-// Interruptible is f's error, with a context that ends at the first of Interrupts. It holds every one of them until f returns. A process that handles none of them itself then ends by the one it got, without its cleanups.
+// Interruptible is f's error, with a context that ends at the first of Interrupts. It holds every one of them until f ends. A process that handles none of them itself then ends by the one it got, without its cleanups.
 func Interruptible(ctx context.Context, f func(ctx context.Context) error) error {
 	working, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -36,18 +36,19 @@ func Interruptible(ctx context.Context, f func(ctx context.Context) error) error
 		cancel()
 	}()
 
-	err := f(working)
+	// f can end the goroutine too, as a failed test does.
+	defer func() {
+		// Stop returns once every signal that came before it is in the channel.
+		signal.Stop(signals)
+		close(signals)
+		<-taken
 
-	// Stop returns once every signal that came before it is in the channel.
-	signal.Stop(signals)
-	close(signals)
-	<-taken
+		if first != nil {
+			passOn(ctx, first)
+		}
+	}()
 
-	if first != nil {
-		passOn(ctx, first)
-	}
-
-	return err
+	return f(working)
 }
 
 // passOn sends this process the signal s again, unless a handler of the caller's took it too and ended ctx.
