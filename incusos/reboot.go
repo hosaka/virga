@@ -144,8 +144,8 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	// An evacuation can take long enough for another member to go down meanwhile.
 	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
-	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
-	p.Wait(reachedWait(member))
+	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline, OnFailure: beforeRestore(p, member, "Once its Incus answers, ")})
+	p.Wait(reachedWait(p, member))
 
 	for _, h := range plan.Hooks[Rebooter](p) {
 		h.AfterReboot(p, c, a)
@@ -165,11 +165,23 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 }
 
 // reachedWait is the wait until member and the other members pass requests to each other, which they may not yet once it is back.
-func reachedWait(member string) plan.Wait {
+func reachedWait(p *plan.Plan, member string) plan.Wait {
 	return plan.Wait{
-		Name:     member + " and the others reach each other",
-		Probe:    func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
-		Deadline: rebootDeadline,
+		Name:      member + " and the others reach each other",
+		Probe:     func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
+		Deadline:  rebootDeadline,
+		OnFailure: beforeRestore(p, member, ""),
+	}
+}
+
+// beforeRestore is how a wait between member's boot and its restore goes on when it fails, with when a restore by hand can work. It says nothing once an earlier run brought member back, which Incus then restores no more.
+func beforeRestore(p *plan.Plan, member, when string) func(report error) string {
+	return func(error) string {
+		if RestoreBegan(p, member) || p.Began(readmitName(member)) {
+			return ""
+		}
+
+		return fmt.Sprintf("See to what the report names and resume the operation, which restores %s. %sincus cluster restore <remote>:%s brings back what can't wait", member, when, member)
 	}
 }
 

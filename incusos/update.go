@@ -186,7 +186,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	for _, name := range rolled {
 		rebootEntries(p, c, RebootArgs{Member: name})
-		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
+		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(c, name, release), Deadline: rebootDeadline, OnFailure: startsOver})
 	}
 
 	if len(rolled) > 0 {
@@ -342,8 +342,64 @@ func joinOnce(errs []error) error {
 	return err
 }
 
+// missedError is a check's failure on a model that a resume fails on again, since a member of it is past the update's target or has to boot once more.
+type missedError struct {
+	error
+
+	startOver string // how the next update is reached from that model
+}
+
+// Unwrap gives the check's failure.
+func (e missedError) Unwrap() error {
+	return e.error
+}
+
+// startsOver is how a wait goes on that failed with a missedError, "" after any other report.
+func startsOver(report error) string {
+	missed, ok := errors.AsType[missedError](report)
+	if !ok {
+		return ""
+	}
+
+	return missed.startOver + ", which brings every member to the newest release"
+}
+
+// missed is err as a missedError on c, in an update planned from planned. A member whose restore is left is brought back first, since no update starts with one Evacuated.
+func missed(planned, c *model.Cluster, err error) error {
+	var first []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+		switch {
+		case c.Members[name].Status != model.Evacuated:
+		case Rebooted(planned, name)(c) == nil:
+			first = append(first, "incus cluster restore <remote>:"+name)
+		default:
+			first = append(first, "virga incusos reboot "+name)
+		}
+	}
+
+	return missedError{err, StartOver(c, first...)}
+}
+
+// StartOver says to give an update up, to do first, and to run the next one, which needs --stage-only before it where c's provider doesn't say what it offers.
+func StartOver(c *model.Cluster, first ...string) string {
+	read := membersRead(c)
+	if len(read) > 0 {
+		_, staged := stagedByAll(c, read)
+		if !staged && neverSaid(From(c).Nodes[read[0]]) != "" {
+			first = append(first, "virga incusos update --stage-only")
+		}
+	}
+
+	if len(first) == 0 {
+		return "Run virga operation abandon and the update again"
+	}
+
+	return fmt.Sprintf("Run virga operation abandon, then %s, then the update again", strings.Join(first, ", then "))
+}
+
 // bootedTarget holds when member runs release. It won't recover once member is read running another.
-func bootedTarget(member, release string) model.Check {
+func bootedTarget(planned *model.Cluster, member, release string) model.Check {
 	return func(c *model.Cluster) error {
 		n, err := readOf(c, member)
 		if err != nil {
@@ -351,7 +407,9 @@ func bootedTarget(member, release string) model.Check {
 		}
 
 		if n.Release != release {
-			return model.WontRecover(fmt.Errorf("%s booted %s, not %s. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu", member, n.Release, release))
+			err = fmt.Errorf("%s booted %s, not %s. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu", member, n.Release, release)
+
+			return model.WontRecover(missed(planned, c, err))
 		}
 
 		return nil
@@ -369,7 +427,18 @@ func upToDate(c *model.Cluster, release string) bool {
 func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	var checked bool
 
-	for _, name := range slices.Sorted(maps.Keys(c.Members)) {
+	members := slices.Sorted(maps.Keys(c.Members))
+	rebooted := slices.ContainsFunc(members, func(name string) bool { return p.Began(rebootName(name)) })
+	wayOn := func(report error) string {
+		way := startsOver(report)
+		if way == "" || rebooted {
+			return way
+		}
+
+		return "No member was rebooted. " + way
+	}
+
+	for _, name := range members {
 		if release != "" && Staged(c, name) == release {
 			continue
 		}
@@ -383,7 +452,7 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 		if release == "" {
 			p.Wait(plan.Wait{Name: name + " finished its check", Check: checkFinished(c, name), Deadline: stageDeadline})
 		} else {
-			p.Wait(plan.Wait{Name: name + " staged " + release, Check: hasStaged(c, name, release), Deadline: stageDeadline})
+			p.Wait(plan.Wait{Name: name + " staged " + release, Check: hasStaged(c, name, release), Deadline: stageDeadline, OnFailure: wayOn})
 		}
 
 		checked = true
@@ -418,13 +487,10 @@ func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	url, channel := serverURL(n), n.Update.Channel
 	i := slices.IndexFunc(s.Offers, func(o Offer) bool { return o.ServerURL == url && o.Channel == channel })
 
-	var why string
+	why := neverSaid(n)
 
 	switch {
-	case n.Provider.Name != imagesProvider:
-		why = fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
-	case channel == "":
-		why = "the members name no channel, and IncusOS takes a release of any, so what the provider offers isn't known"
+	case why != "":
 	case i < 0:
 		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
 	case s.Offers[i].Unread != "":
@@ -441,6 +507,18 @@ func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	}
 
 	return "", true, errors.New(virtualHint(s, why+stageOnlyHint))
+}
+
+// neverSaid is why what n's provider offers is never known, "" where its index says it.
+func neverSaid(n Node) string {
+	switch {
+	case n.Provider.Name != imagesProvider:
+		return fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
+	case n.Update.Channel == "":
+		return "the members name no channel, and IncusOS takes a release of any, so what the provider offers isn't known"
+	default:
+		return ""
+	}
 }
 
 // noneNewer holds when no member of read runs a release newer than o's, since IncusOS installs no older one.
@@ -557,7 +635,7 @@ func checkName(member string) string {
 	return "check " + member
 }
 
-// checkStep checks member for updates, done once it has staged release, or a check since planned is running or, with release unknown, has finished.
+// checkStep checks member for updates, done once it has staged release, or a check since planned is running or, with release unknown or a later one staged, has finished.
 func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	before := lastCheck(planned, member)
 
@@ -577,7 +655,7 @@ func checkStep(planned *model.Cluster, member, release string) plan.Step {
 				return nil
 			case !n.Update.LastCheck.After(before):
 				return fmt.Errorf("%s hasn't begun a check since the plan read it", member)
-			case ended(n, before) && (release != "" || !finished(n.Update.Status)):
+			case ended(n, before) && (!finished(n.Update.Status) || Staged(c, member) < release):
 				return endedOn(member, n)
 			}
 
@@ -603,7 +681,12 @@ func hasStaged(planned *model.Cluster, member, release string) model.Check {
 		case staged == release:
 			return nil
 		case over && finished(n.Update.Status):
-			return model.WontRecover(fmt.Errorf("%s finished its check and staged %s, not %s", member, staged, release))
+			err = fmt.Errorf("%s finished its check and staged %s, not %s", member, staged, release)
+			if staged > release {
+				err = missed(planned, c, err)
+			}
+
+			return model.WontRecover(err)
 		case over:
 			return model.WontRecover(endedOn(member, n))
 		}

@@ -765,6 +765,90 @@ func TestRollStopsAtAMemberThatBootsAnotherRelease(t *testing.T) {
 	}
 }
 
+func TestTheWayToTheNextUpdate(t *testing.T) {
+	// The nodes' provider never says what it offers.
+	mute := func(c *model.Cluster) *model.Cluster {
+		for _, name := range threeNodes {
+			withNode(c, name, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+		}
+
+		return c
+	}
+
+	// A resume finds that node-2, which was rolled, has checked for updates by itself, and node-3 as change leaves it.
+	left := func(change func(c *model.Cluster)) *model.Cluster {
+		c := rebootedOnto(stagedOnAll(offered(updatable(t), "C"), "B"), "B", "node-2")
+		withNode(lastChecked(c, "node-2", checked.Add(time.Hour), "OS update check completed"), "node-2", func(n *incusos.Node) { n.NextRelease = "C" })
+		change(c)
+
+		return withStatus(c, "node-3", model.Evacuated)
+	}
+
+	began := slices.Concat([]string{"check node-1", "check node-2", "check node-3"}, roll("node-2"), []string{"evacuate node-3"})
+
+	for name, tc := range map[string]struct {
+		planned, live *model.Cluster
+		began         []string
+		wait, gate    string // where the update stops, and which of the next one's gates refuses at once
+		first         string // what comes before the next update
+		run           func(live *model.Cluster)
+	}{
+		"with a member Evacuated that hasn't rebooted": {
+			planned: updatable(t),
+			live:    left(func(*model.Cluster) {}),
+			began:   began,
+			wait:    "node-2 staged B",
+			gate:    "no member is evacuated",
+			first:   "virga incusos reboot node-3",
+			run:     func(live *model.Cluster) { act(t, live, "reboot node-3"); act(t, live, "restore node-3") },
+		},
+		"with a member Evacuated that has": {
+			planned: updatable(t),
+			live:    left(func(c *model.Cluster) { rebootedOnto(c, "B", "node-3") }),
+			began:   append(began, "reboot node-3"),
+			wait:    "node-2 staged B",
+			gate:    "no member is evacuated",
+			first:   "incus cluster restore <remote>:node-3",
+			run:     func(live *model.Cluster) { act(t, live, "restore node-3") },
+		},
+		"with a provider that doesn't say what it offers": {
+			planned: mute(stagedOnAll(updatable(t), "B")),
+			live:    mute(rebootedOnto(stagedOnAll(updatable(t), "B"), "C", "node-2")),
+			wait:    "node-2 runs B",
+			gate:    "the provider offers a release",
+			first:   "virga incusos update --stage-only",
+			run:     func(live *model.Cluster) { stagedOnAll(live, "C") },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := func() *plan.Plan { return updatePlan(tc.live, incusos.UpdateArgs{}, nil) }
+
+			w := waitOf(t, updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began), tc.wait)
+			if w.OnFailure == nil {
+				t.Fatalf("the wait %s says nothing when it fails with %v", w.Name, w.Check(tc.live))
+			}
+
+			got, want := w.OnFailure(w.Check(tc.live)), "Run virga operation abandon, then "+tc.first+", then the update again, which brings every member to the newest release"
+			if got != want {
+				t.Errorf("the way on is %q, want %q", got, want)
+			}
+
+			err := gateOf(t, next(), tc.gate)(tc.live)
+			if err == nil {
+				t.Errorf("the next update's gate %s holds at once, want it to need %s", tc.gate, tc.first)
+			}
+
+			tc.run(tc.live)
+			requireGatesHold(t, next(), tc.live)
+
+			again := incusos.StartOver(tc.live)
+			if again != "Run virga operation abandon and the update again" {
+				t.Errorf("once that is done the way on is %q, want the update alone", again)
+			}
+		})
+	}
+}
+
 // orderer constrains the order an update reboots the members in.
 type orderer struct {
 	incusos.Module
@@ -1443,8 +1527,17 @@ func TestResumeChecksAgainAfterACheckThatStagedNothing(t *testing.T) {
 	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
 	live := checkedSince(t, "OS update check completed", nil)
 
-	ran := toDo(updatePlan(planned, incusos.UpdateArgs{}, []string{"check node-1"}), live)
+	p := updatePlan(planned, incusos.UpdateArgs{}, []string{"check node-1"})
+
+	ran := toDo(p, live)
 	if !slices.Contains(ran, "check node-1") {
 		t.Fatalf("the resume would run %q, want check node-1 among them", ran)
+	}
+
+	w := waitOf(t, p, "node-1 staged B")
+
+	way := w.OnFailure(w.Check(live))
+	if way != "" {
+		t.Errorf("the wait goes on with %q, want nothing beside the resume", way)
 	}
 }

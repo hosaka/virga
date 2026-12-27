@@ -699,3 +699,16 @@ func TestTheFirstWaitOfAResumedRebootNamesAWayOnByItsReport(t *testing.T) {
 		}
 	}
 }
+
+func TestARestoreThatBeganIsNotAskedForByHand(t *testing.T) {
+	for _, began := range []string{"readmit node-2", "restore node-2"} {
+		p := rebootPlan(updatable(t), "node-2", "evacuate node-2", "reboot node-2", began)
+
+		for _, name := range []string{"node-2 is ready and back in the cluster", "node-2 and the others reach each other"} {
+			got := waitOf(t, p, name).OnFailure(errors.New("node-2 isn't ready yet"))
+			if got != "" {
+				t.Errorf("once an earlier run began to %s the wait %s says %q, want nothing", began, name, got)
+			}
+		}
+	}
+}
