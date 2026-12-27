@@ -535,9 +535,35 @@ func linked(a, b Replica) bool {
 	return (given || givenByPeer) && (!given || near == connected) && (!givenByPeer || far == connected)
 }
 
-// isMajority reports whether n of all replicas of a resource are more than half of them, which DRBD needs to open one.
+// isMajority reports whether n of all are more than half of them.
 func isMajority(n, all int) bool {
 	return 2*n > all
+}
+
+// haveTheVotes reports whether some of all replicas of a resource are more than half of those with a disk, the ones DRBD counts for its quorum. With tie, exactly half of them and more than half of those without a disk are enough too.
+func haveTheVotes(some, all []Replica, tie bool) bool {
+	disks, allDisks := tally(some, hasDisk), tally(all, hasDisk)
+	tied := 2*disks == allDisks && isMajority(len(some)-disks, len(all)-allDisks)
+
+	return isMajority(disks, allDisks) || tie && tied
+}
+
+// hasDisk reports whether r is meant to have a disk, also when it lost it.
+func hasDisk(r Replica) bool {
+	return !r.Diskless
+}
+
+// tally is how many of replicas are as is has it.
+func tally(replicas []Replica, is func(Replica) bool) int {
+	n := 0
+
+	for _, r := range replicas {
+		if is(r) {
+			n++
+		}
+	}
+
+	return n
 }
 
 // sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else each whose links aren't known.

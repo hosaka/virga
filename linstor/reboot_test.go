@@ -1,6 +1,7 @@
 package linstor_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -396,6 +397,38 @@ func TestRestoreWithoutTheResync(t *testing.T) {
 	away := back("node-2", "Stopped")
 	setConnection(linstor.From(away), "node-2", "OFFLINE")
 	requireError(t, check(away), offline)
+}
+
+// A tie breaker keeps a quorum and gives none, so a member that has just booted needs more than half of the disks.
+func TestRestoreNeedsMoreThanHalfOfTheDisks(t *testing.T) {
+	const missing = "containers/incus-volume-app on %s needs more than half of its 2 replicas with a disk and doesn't reach node-1"
+
+	for name, tc := range map[string]struct {
+		member string
+		lost   string // the peer that member isn't connected to
+		want   string // of the failure
+	}{
+		"one of two":                            {"node-2", "node-1", fmt.Sprintf(missing, "node-2")},
+		"one of two on a member without a disk": {"node-3", "node-1", fmt.Sprintf(missing, "node-3")},
+		"both":                                  {"node-2", "node-3", ""},
+		"both on a member without a disk":       {"node-3", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := entryOf(t, rolled(t, appOn(inSync(t), tc.member, "Running"), nil, tc.member), tc.member+" can be restored").Wait.Check
+
+			// The image still syncs, so the wait goes by the member's own replicas.
+			c := syncing(appOn(inSync(t), tc.member, "Stopped"), "node-2")
+			if tc.lost != "" {
+				connect(c, tc.member, tc.lost, "Connecting")
+			}
+
+			if tc.want == "" {
+				requireHolds(t, "the wait", check, c, true)
+			} else {
+				requireError(t, check(c), tc.want)
+			}
+		})
+	}
 }
 
 func TestSyncedAfterTheRestore(t *testing.T) {

@@ -382,19 +382,32 @@ func syncing(s *State) []error {
 	return errs
 }
 
-// usable holds when r's replica can be opened on its node: with its connected peers it is a majority, and it or one of them has the data.
+// usable holds when r's replica can be opened on its node: with its connected peers it is a majority and has the votes, and it or one of them has the data. A tie isn't enough, since a tie breaker keeps a quorum and gives none.
 func (s *State) usable(r Resource, replica Replica) error {
 	name, all := s.volumeName(r.Name), len(r.Replicas)
 
-	peers := slices.DeleteFunc(slices.Clone(r.Replicas), func(p Replica) bool {
-		return p.Node == replica.Node || replica.Connections[p.Node] != connected
-	})
+	var (
+		peers []Replica // those it is connected to
+		lost  []string  // the nodes of the others with a disk
+	)
+
+	for _, p := range r.Replicas {
+		switch {
+		case p.Node == replica.Node:
+		case replica.Connections[p.Node] == connected:
+			peers = append(peers, p)
+		case hasDisk(p):
+			lost = append(lost, p.Node)
+		}
+	}
 
 	switch {
 	case !isMajority(len(peers)+1, all):
 		counted, _ := count(all-1, "peer")
 
 		return fmt.Errorf("%s on %s reaches %d of its %s", name, replica.Node, len(peers), counted)
+	case !haveTheVotes(append(peers, replica), r.Replicas, false):
+		return fmt.Errorf("%s on %s needs more than half of its %d replicas with a disk and doesn't reach %s", name, replica.Node, tally(r.Replicas, hasDisk), strings.Join(lost, " and "))
 	case !isUpToDate(replica) && !slices.ContainsFunc(peers, mayBeUpToDate):
 		return fmt.Errorf("%s on %s isn't up to date and reaches no peer that is", name, replica.Node)
 	}

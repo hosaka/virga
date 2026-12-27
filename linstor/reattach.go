@@ -55,7 +55,7 @@ func (s *State) reattachableOf(r Resource) []string {
 	var nodes []string
 
 	for _, replica := range r.Replicas {
-		unused := replica.InUse != nil && !*replica.InUse && !replica.Deleting
+		unused := !mayBeInUse(replica) && !replica.Deleting
 		reports := s.Satellites[replica.Node].Connection == online
 
 		if reports && unused && isBehind(replica) && !syncsUnseen(replica) && spared(replica, r.Replicas) {
@@ -64,6 +64,11 @@ func (s *State) reattachableOf(r Resource) []string {
 	}
 
 	return nodes
+}
+
+// mayBeInUse reports whether r is in use or its satellite doesn't say.
+func mayBeInUse(r Replica) bool {
+	return r.InUse == nil || *r.InUse
 }
 
 // isBehind reports whether r has a disk that is attached and not up to date.
@@ -88,19 +93,19 @@ func hasPercentage(disk string) bool {
 	return strings.HasPrefix(disk, syncTarget+"(")
 }
 
-// spared reports whether r's peers among replicas have the data and a majority without it: some that are all linked to each other, one of them up to date.
+// spared reports whether a group of r's peers among replicas keeps the data and the quorum without it, with each that may be in use in it. A tie is enough, since the quorum is there already.
 func spared(r Replica, replicas []Replica) bool {
-	peers := slices.DeleteFunc(slices.Clone(replicas), func(p Replica) bool { return p.Node == r.Node })
+	peers := slices.DeleteFunc(slices.Clone(replicas), func(p Replica) bool { return p.Node == r.Node || p.Deleting })
 
-	return suffices(nil, peers, len(replicas))
+	return suffices(nil, peers, func(group []Replica) bool {
+		return slices.ContainsFunc(group, isUpToDate) &&
+			tally(group, mayBeInUse) == tally(replicas, mayBeInUse) &&
+			isMajority(len(group), len(replicas)) && haveTheVotes(group, replicas, true)
+	})
 }
 
-// suffices reports whether group, or group with some of more that are all linked to each other, is a majority of all replicas with one up to date. Each of group is linked to every other of group and of more.
-func suffices(group, more []Replica, all int) bool {
-	enough := func(replicas []Replica) bool {
-		return isMajority(len(replicas), all) && slices.ContainsFunc(replicas, isUpToDate)
-	}
-
+// suffices reports whether group, or group with some of more that are all linked to each other, is enough, which it stays with another in it. Each of group is linked to every other of group and of more.
+func suffices(group, more []Replica, enough func(group []Replica) bool) bool {
 	switch {
 	case enough(group):
 		return true
@@ -111,7 +116,7 @@ func suffices(group, more []Replica, all int) bool {
 	for i, peer := range more {
 		rest := slices.DeleteFunc(slices.Clone(more[i+1:]), func(p Replica) bool { return !linked(peer, p) })
 
-		if suffices(slices.Concat(group, []Replica{peer}), rest, all) {
+		if suffices(slices.Concat(group, []Replica{peer}), rest, enough) {
 			return true
 		}
 	}

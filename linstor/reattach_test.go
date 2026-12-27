@@ -129,18 +129,31 @@ func orders(replicas []linstor.Replica) iter.Seq[[]linstor.Replica] {
 	}
 }
 
+// linkedReplica is an unused replica on node with disk that is connected to peers.
+func linkedReplica(node, disk string, peers ...string) linstor.Replica {
+	r := replica(node, disk, false)
+	r.Connections = map[string]string{}
+
+	for _, peer := range peers {
+		r.Connections[peer] = "Connected"
+	}
+
+	return r
+}
+
+// appOf is what the controller lists with the app's replicas alone, every node's satellite online.
+func appOf(replicas []linstor.Replica) *linstor.State {
+	s := &linstor.State{Satellites: map[string]linstor.Satellite{}, Resources: []linstor.Resource{{Name: "app", Replicas: replicas}}}
+	for _, r := range replicas {
+		setConnection(s, r.Node, "ONLINE")
+	}
+
+	return s
+}
+
 // Of the five peers of node-1's replica node-2 is up to date and linked to each, node-3 to node-2 alone, and the last three to each other.
 func TestSparedByTheLargestGroup(t *testing.T) {
 	picked := []linstor.Reattach{{Resource: "app", Node: "node-1"}}
-
-	diskless := func(node string, linked ...string) linstor.Replica {
-		r := linstor.Replica{Node: node, Diskless: true, Disks: []string{"Diskless"}, Connections: map[string]string{}}
-		for _, peer := range linked {
-			r.Connections[peer] = "Connected"
-		}
-
-		return r
-	}
 
 	for name, tc := range map[string]struct {
 		change func(peers []linstor.Replica)
@@ -148,32 +161,108 @@ func TestSparedByTheLargestGroup(t *testing.T) {
 	}{
 		"four of six":  {func([]linstor.Replica) {}, picked},
 		"three of six": {func(peers []linstor.Replica) { peers[4].Connections["node-5"] = "Connecting" }, nil},
-		"four of six without the data": {func(peers []linstor.Replica) {
-			peers[0].Disks = []string{"Outdated"}
+		"four of six, the data on the other": {func(peers []linstor.Replica) {
+			peers[0].Disks = []string{""}
 			peers[1].Diskless, peers[1].Disks = false, []string{"UpToDate"}
+			peers[2].Diskless, peers[2].Disks = false, []string{""}
 		}, nil},
-		"four of six, none with a disk": {func(peers []linstor.Replica) { peers[0].Diskless = true }, nil},
+		"four of six, the data on one without a disk": {func(peers []linstor.Replica) {
+			peers[0].Diskless = true
+			peers[2].Diskless, peers[2].Disks = false, []string{""}
+		}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			peers := []linstor.Replica{
-				{Node: "node-2", InUse: new(true), Disks: []string{"UpToDate"}},
-				diskless("node-3", "node-2"),
-				diskless("node-4", "node-2"),
-				diskless("node-5", "node-2", "node-4"),
-				diskless("node-6", "node-2", "node-4", "node-5"),
+				linkedReplica("node-2", "UpToDate"),
+				linkedReplica("node-3", "Diskless", "node-2"),
+				linkedReplica("node-4", "Diskless", "node-2"),
+				linkedReplica("node-5", "Diskless", "node-2", "node-4"),
+				linkedReplica("node-6", "Diskless", "node-2", "node-4", "node-5"),
 			}
 
 			tc.change(peers)
 
-			s := &linstor.State{Satellites: map[string]linstor.Satellite{"node-1": {Connection: "ONLINE"}}}
-
 			for order := range orders(peers) {
-				s.Resources = []linstor.Resource{{Name: "app", Replicas: append(order, replica("node-1", "Outdated", false))}}
-
-				got := linstor.Reattachable(s, "")
+				got := linstor.Reattachable(appOf(append(order, linkedReplica("node-1", "Outdated"))), "")
 				if !reflect.DeepEqual(got, tc.want) {
 					t.Fatalf("Reattachable() = %+v, want %+v, with the peers in the order %+v", got, tc.want, order)
 				}
+			}
+		})
+	}
+}
+
+// DRBD counts the replicas with a disk, and those without one only when exactly half of the others are reached.
+func TestReattachableKeepsTheQuorum(t *testing.T) {
+	// Three copies with node-3's cut off, and the app on node-4.
+	cutOff := func(change func(third *linstor.Replica)) []linstor.Replica {
+		replicas := []linstor.Replica{
+			linkedReplica("node-1", "Outdated", "node-2", "node-4", "node-5"),
+			linkedReplica("node-2", "UpToDate", "node-4", "node-5"),
+			linkedReplica("node-3", "UpToDate"),
+			linkedReplica("node-4", "Diskless", "node-5"),
+			linkedReplica("node-5", "Diskless"),
+		}
+
+		*replicas[3].InUse = true
+
+		change(&replicas[2])
+
+		return replicas
+	}
+
+	// Four copies and a tie breaker, with node-2 linked to node-1 and node-3 alone.
+	aside := func(inUse *bool) []linstor.Replica {
+		replicas := []linstor.Replica{
+			linkedReplica("node-1", "Outdated", "node-2", "node-3", "node-4", "node-5"),
+			linkedReplica("node-2", "UpToDate", "node-3"),
+			linkedReplica("node-3", "UpToDate", "node-4", "node-5"),
+			linkedReplica("node-4", "Outdated", "node-5"),
+			linkedReplica("node-5", "Diskless"),
+		}
+
+		replicas[1].InUse = inUse
+
+		return replicas
+	}
+
+	deleting := []linstor.Replica{
+		linkedReplica("node-1", "Outdated", "node-2", "node-3", "node-4"),
+		linkedReplica("node-2", "UpToDate", "node-3", "node-4"),
+		linkedReplica("node-3", "UpToDate", "node-4"),
+		linkedReplica("node-4", "UpToDate"),
+	}
+
+	deleting[3].Deleting = true
+
+	for name, tc := range map[string]struct {
+		replicas []linstor.Replica
+		want     string // the node whose replica is picked
+	}{
+		"one of three disks, the third lost": {cutOff(func(third *linstor.Replica) { third.InUse, third.Disks = nil, []string{""} }), ""},
+		"one of three disks":                 {cutOff(func(*linstor.Replica) {}), ""},
+		"two of three disks but not half of all": {[]linstor.Replica{
+			linkedReplica("node-1", "Outdated", "node-2", "node-3"),
+			linkedReplica("node-2", "UpToDate", "node-3"),
+			linkedReplica("node-3", "UpToDate"),
+			linkedReplica("node-4", "Diskless"),
+			linkedReplica("node-5", "Diskless"),
+			linkedReplica("node-6", "Diskless"),
+		}, ""},
+		"the peer in use outside the group":       {aside(new(true)), "node-4"},
+		"a peer of unknown use outside the group": {aside(nil), "node-4"},
+		"an unused peer outside the group":        {aside(new(bool)), "node-1"},
+		"two of four, the third being deleted":    {deleting, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want []linstor.Reattach
+			if tc.want != "" {
+				want = []linstor.Reattach{{Resource: "app", Node: tc.want}}
+			}
+
+			got := linstor.Reattachable(appOf(tc.replicas), "")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("Reattachable() = %+v, want %+v", got, want)
 			}
 		})
 	}
