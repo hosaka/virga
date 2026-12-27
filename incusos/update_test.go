@@ -1002,6 +1002,10 @@ func TestAnUpdateAsksAgainWhoReboots(t *testing.T) {
 	away := errors.New("node-3 is away")
 	old := map[string]error{"node-2": errors.New("it is old")}
 
+	const later = " once a newer release is out"
+
+	waits := map[string]error{"node-2": incusos.WaitsFor(errors.New("it is old"), "a newer release is out")}
+
 	for name, tc := range map[string]struct {
 		now        needing
 		gate, post string // "" when it holds
@@ -1013,7 +1017,14 @@ func TestAnUpdateAsksAgainWhoReboots(t *testing.T) {
 		"still unknown":                     {needing{why: map[string]error{"node-2": errors.New("no lists")}}, "no lists" + runAgain, "no lists", false},
 		"to reboot":                         {needing{members: []string{"node-2"}}, planned + runAgain, "node-2 has to reboot" + nextOne, true},
 		"to reboot, and why":                {needing{members: []string{"node-2"}, why: old}, planned + ": it is old" + runAgain, "node-2 has to reboot: it is old" + nextOne, true},
-		"to reboot, and another too":        {needing{members: []string{"node-2", "node-3"}}, planned + runAgain, "node-2 has to reboot, node-3 has to reboot" + nextOne, true},
+		"to reboot, and not yet":            {needing{members: []string{"node-2"}, why: waits}, planned + ": it is old" + runAgain + later, "node-2 has to reboot: it is old" + nextOne + later, true},
+		"to reboot, and another not yet": {
+			needing{members: []string{"node-2", "node-3"}, why: waits},
+			planned + ": it is old" + runAgain + later,
+			"node-2 has to reboot: it is old, node-3 has to reboot" + nextOne + later,
+			true,
+		},
+		"to reboot, and another too": {needing{members: []string{"node-2", "node-3"}}, planned + runAgain, "node-2 has to reboot, node-3 has to reboot" + nextOne, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hook := &needing{why: map[string]error{"node-2": errors.New("node-2 is away")}}

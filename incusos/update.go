@@ -248,6 +248,33 @@ func needsReboot(p *plan.Plan, c *model.Cluster, member, release string) (needed
 	return false, unknown
 }
 
+// WaitsFor is why, which NeedsReboot returns of a member that has to reboot, where no update can reboot it before condition holds. The update names it as "once <condition>" in how it goes on.
+func WaitsFor(why error, condition string) error {
+	return waiting{error: why, condition: condition}
+}
+
+// waiting is an error with what an update that takes it away waits for.
+type waiting struct {
+	error
+
+	condition string
+}
+
+// Unwrap is the error alone.
+func (w waiting) Unwrap() error {
+	return w.error
+}
+
+// nextUpdate is err with way, which says how the update after this one goes on, and with what that one waits for first.
+func nextUpdate(err error, way string) error {
+	first, waits := errors.AsType[waiting](err)
+	if waits {
+		way += " once " + first.condition
+	}
+
+	return fmt.Errorf("%w. %s", err, way)
+}
+
 // leftToReboot is why members have to reboot on c in an update to release, each as said of it and why, and why that isn't known of others.
 func leftToReboot(p *plan.Plan, c *model.Cluster, members []string, release, said string) (left, unknown error) {
 	var needing, reasons []error
@@ -295,7 +322,7 @@ func noneLeftToReboot(p *plan.Plan, release string) model.Check {
 
 		left, unknown := leftToReboot(p, c, members, release, "has to reboot")
 		if left != nil {
-			left = fmt.Errorf("%w. The next update does that", left)
+			left = nextUpdate(left, "The next update does that")
 		}
 
 		return join(left, unknown)
@@ -308,7 +335,7 @@ func runAgain(err error) error {
 		return nil
 	}
 
-	again := fmt.Errorf("%w. Run the update again", err)
+	again := nextUpdate(err, "Run the update again")
 
 	gate, unjudged := model.WaitsOn(err)
 	if unjudged {
