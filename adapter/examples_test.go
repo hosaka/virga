@@ -40,6 +40,21 @@ var examples = map[string]kept{
 		Modules: []string{"linstor.Module{}", "tofu.Module{}", "controller.Module{}"},
 		Layers:  []string{"platform"},
 	},
+	"cluster-ovn": {
+		Main: []string{
+			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"\t\"cluster-ovn/virga/centrals\" // this repository's own module",
+			"",
+			"\t\"hosaka.cc/virga/ovn\"",
+			"\t\"hosaka.cc/virga/tofu\"",
+			"// platform is the cluster with OVN up and the repository's root applied.",
+			`var platform = layer.New("platform", cluster.Clustered, centrals.Setup.With(centrals.SetupArgs{}))`,
+			"",
+			"\tSeam:     &seamManifest,",
+		},
+		Modules: []string{"ovn.Module{}", "tofu.Module{}", "centrals.Module{}"},
+		Layers:  []string{"platform"},
+	},
 }
 
 // TestExamplesKeepWhatInitWrites holds each example's virga directory to what init writes for the example's name.
