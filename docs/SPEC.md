@@ -2047,7 +2047,7 @@ The nodes, the networks and the instances are read side by side, then the centra
 | `ChassisComplete` | Every member has its OVN service on and a chassis of its host name, and no chassis is of a host that is no member: `OVN lists the chassis 3fb7e1d5-… of node-3.virga.test, which is no member. Remove it with ovn-sbctl chassis-del 3fb7e1d5-… in a central`. |
 | `ChassisOn(member)` | the first half of `ChassisComplete` for one member |
 | `NetworksStarted` | On every member that is `Online` no OVN network is `Unavailable`, and each has its port to the uplink. |
-| `NetworksStartedOn(member)` | the same for one member |
+| `NetworksStartedOn(member)` | the same for one member, which has to be `Online` |
 
 - **`ovn.raft`, `ovn.chassis` and `ovn.networks`** are the checks the module lists as commands, `RaftComplete`, `ChassisComplete` and `NetworksStarted`, section 9.
 - **Without a formed cluster every check fails,** as it does when what it needs wasn't read, and while `network.ovn.northbound_connection` is unset.
