@@ -1,0 +1,42 @@
+// Package ovn is the module that reads a cluster's OVN.
+package ovn
+
+import (
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+)
+
+// moduleName is the key of the module's part in the model.
+const moduleName = "ovn"
+
+// Module is Virga's ovn module.
+type Module struct{}
+
+var _ module.Module = Module{}
+
+// Name is the key of its part in the model.
+func (Module) Name() string {
+	return moduleName
+}
+
+// Reads names incusos and cluster, so it observes after them.
+func (Module) Reads() []string {
+	return []string{"incusos", "cluster"}
+}
+
+// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
+func (Module) DecodePart(data []byte) (any, error) {
+	var s State
+
+	err := model.UnmarshalStrict(data, &s)
+	if err != nil {
+		return nil, err
+	}
+
+	return &s, nil
+}
+
+// Checks are none.
+func (Module) Checks() []model.NamedCheck {
+	return nil
+}
