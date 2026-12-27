@@ -116,9 +116,6 @@ func TestExample(t *testing.T) {
 	t.Setenv("VIRGA_ENV", "")
 	t.Setenv("VIRGA_REUSE_STALE", "")
 
-	state := filepath.Join(os.TempDir(), "virga-example", "state")
-	t.Setenv("XDG_STATE_HOME", state)
-
 	checkout, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -133,6 +130,7 @@ func TestExample(t *testing.T) {
 			t.Fatalf("shapes doesn't say what to expect of the example %s", name)
 		}
 
+		state := filepath.Join(os.TempDir(), "virga-example", name, "state")
 		e := &exampleTest{shape: expected, ctx: ctx, name: name, checkout: checkout, state: state}
 
 		// A failed example leaves its machines running, so the next one isn't started beside them.
@@ -175,6 +173,14 @@ func (e *exampleTest) run(t *testing.T) {
 	if taken {
 		t.Fatalf("the environment %s exists, and this test makes and deletes its own. virga env delete %s makes way for it", e.name, e.name)
 	}
+
+	// An environment's lock and records are in the state directory, so it's emptied only without one.
+	err := os.RemoveAll(e.state)
+	if err != nil {
+		t.Fatalf("emptying the state directory: %v", err)
+	}
+
+	t.Setenv("XDG_STATE_HOME", e.state)
 
 	tmp := t.TempDir()
 	e.launcher, e.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, e.name)
