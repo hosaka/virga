@@ -69,7 +69,7 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 
 	p.GateWithin("LINSTOR's controller is known", reconnectTime, unjudgedWithout(syncName, controllerLeftRunning(p, c)))
 	p.Gate("no infrastructure has a volume on LINSTOR", resumable(p, noInfrastructureOnLINSTOR(p)))
-	p.GateWithin(syncName, reconnectTime, syncedOrWayOn(p))
+	p.GateWithin(syncName, syncedWithin(c), syncedOrWayOn(p))
 	p.Gate("every member starts the controller's satellite", unjudgedWithout(syncName, resumable(p, ControllerAnswers)))
 	p.GateWithin("whether each replica is in use is known", reconnectTime, unjudgedWithout(syncName, resumable(p, UseKnown)))
 	p.Gate("the size of every exact volume was read", unjudgedWithout(syncName, sizesPlanned(p, c)))
@@ -268,11 +268,11 @@ func noInfrastructureOnLINSTOR(p *plan.Plan) model.Check {
 	})
 }
 
-// sizesPlanned is SizesRead on planned, the model p was planned from, whatever model it is asked on. By a resume no container may be left to read a size through, and none started since changes the record. Lists read since don't change the plan either.
+// sizesPlanned is SizesRead on planned, the model p was planned from, whatever model it is asked on. By a resume no container may be left to read a size through, and none started since changes the record.
 func sizesPlanned(p *plan.Plan, planned *model.Cluster) model.Check {
 	return func(*model.Cluster) error {
 		err := SizesRead(planned)
-		if gaveNothing(err) || err != nil && p.Resumed() {
+		if err != nil && p.Resumed() {
 			return fmt.Errorf("%w. %s", err, startAgain(p))
 		}
 

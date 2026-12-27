@@ -682,9 +682,30 @@ func TestRebootNamesTheControllerOnce(t *testing.T) {
 
 	c := silent(inSync(t))
 	requireUnjudged(t, rebooting(t, c, "node-2"), c, ready, lists+"If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", sizes)
+}
 
-	// The plan was made without the lists, which the live model has.
-	for _, live := range []*model.Cluster{inSync(t), memberDown(t)} {
-		requireJudged(t, rebooting(t, c, "node-2"), live, sizes, lists+"Start this again")
+// What was planned without the lists can't pass once they are read.
+func TestSyncedHasNoTimeWithoutTheLists(t *testing.T) {
+	const rebootGate = "LINSTOR is in sync for node-2's reboot"
+
+	powerOff := func(c *model.Cluster) *plan.Plan { return powerOffPlan(t, c) }
+	reboot := func(c *model.Cluster) *plan.Plan { return rebooting(t, c, "node-2") }
+	update := func(c *model.Cluster) *plan.Plan {
+		return updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	}
+
+	for name, tc := range map[string]struct {
+		plan func(c *model.Cluster) *plan.Plan
+		gate string
+	}{
+		"a power-off":       {powerOff, syncName},
+		"a reboot":          {reboot, rebootGate},
+		"an update":         {update, syncName},
+		"a reboot it plans": {update, rebootGate},
+	} {
+		with, without := tc.plan(outdated(t)).Within(tc.gate), tc.plan(silent(outdated(t))).Within(tc.gate)
+		if with != 10*time.Second || without != 0 {
+			t.Errorf("the gate %s of %s has %s to hold and %s without the lists, want 10 seconds and none", tc.gate, name, with, without)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"hosaka.cc/virga/model"
 )
@@ -248,6 +249,15 @@ func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
 
 		return check(c, From(c))
 	}
+}
+
+// syncedWithin is how long a gate on Synced waits in a plan made from planned. One made without the controller's lists can't pass once they are read, so it doesn't wait for them.
+func syncedWithin(planned *model.Cluster) time.Duration {
+	if From(planned).Unread != "" {
+		return 0
+	}
+
+	return reconnectTime
 }
 
 // unjudgedWithout is check for a gate that needs the controller. While that gives no answer or no lists it waits on the plan's gate waitsOn, which reports why.

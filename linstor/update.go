@@ -89,7 +89,7 @@ func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs
 	}
 
 	p.Gate(application+" is pinned on every member", everyMemberPins)
-	p.GateWithin(syncName, reconnectTime, syncedOrResumed(p))
+	p.GateWithin(syncName, syncedWithin(c), syncedOrResumed(p))
 
 	if a.StageOnly {
 		p.Note("the LINSTOR satellites are staged by the update that reboots the members")

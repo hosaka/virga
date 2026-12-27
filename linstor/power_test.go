@@ -338,6 +338,13 @@ func (r replaying) Observe(context.Context, *module.Target, *model.Cluster, json
 func dryPowerOff(t *testing.T, parts ...*linstor.State) (string, error) {
 	t.Helper()
 
+	return dryPowerOffFrom(t, nil, parts...)
+}
+
+// dryPowerOffFrom is dryPowerOff, as a resume of an operation planned with LINSTOR as recorded unless that is nil.
+func dryPowerOffFrom(t *testing.T, recorded *linstor.State, parts ...*linstor.State) (string, error) {
+	t.Helper()
+
 	nodes, target := threeNodes(t), newTarget(t)
 	target.ID, target.Addresses = "env:test:1", map[string]string{}
 
@@ -356,16 +363,33 @@ func dryPowerOff(t *testing.T, parts ...*linstor.State) (string, error) {
 		n.Handle("/1.0/storage-pools", []api.StoragePool{})
 	}
 
-	var out bytes.Buffer
+	state := t.TempDir()
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
+	run := func(q runtime.Request, parts []*linstor.State) (string, error) {
+		var out bytes.Buffer
+
+		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		q.Name, q.Intent = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{})
+		err = r.Operate(t.Context(), q)
+
+		return out.String(), errors.Join(err, r.Close())
 	}
 
-	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweroff", Intent: cluster.PowerOff.With(cluster.PowerOffArgs{}), DryRun: true})
+	var id string
 
-	return out.String(), errors.Join(err, r.Close())
+	if recorded != nil {
+		// A detached run ends once its record is written.
+		out, err := run(runtime.Request{Yes: true, Detach: func(began string) { id = began }}, []*linstor.State{recorded})
+		if err != nil {
+			t.Fatalf("the operation to resume: %v\n%s", err, out)
+		}
+	}
+
+	return run(runtime.Request{DryRun: true, Resume: id}, parts)
 }
 
 func TestPowerOffRidesOutASatellite(t *testing.T) {
@@ -504,26 +528,32 @@ func TestPowerOffHidesNoReasonBehindTheController(t *testing.T) {
 	c := unreadLists(t)
 	linstor.From(c).Controller.InstanceUnread = "several instances have the address 10.171.0.101: a/x and b/y"
 	requireJudged(t, powerOffPlan(t, c), c, controllerGate, "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y")
-
-	// The plan was made without the lists, which the live model has.
-	for _, live := range []*model.Cluster{withVolume(t, exact), memberDown(t)} {
-		requireJudged(t, powerOffPlan(t, unreadLists(t)), live, sizeGate, "the controller's lists weren't read: no route. Start the power-off again")
-	}
 }
 
 func TestPowerOffRidesOutTheController(t *testing.T) {
-	waits := ": not judged, it waits on the gate " + syncName + "\n"
+	const waits = ": not judged, it waits on the gate " + syncName + "\n"
 
-	first, back := linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact))
-	first.Controller.Project, first.Controller.Instance, first.Controller.Member = back.Controller.Project, back.Controller.Instance, back.Controller.Member
+	unread, back := linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact))
 
-	out, err := dryPowerOff(t, first, back)
-	requireError(t, err, "refused, nothing changed: gate "+sizeGate+": the controller's lists weren't read: no route. Start the power-off again")
+	out, err := dryPowerOffFrom(t, back, unread, back)
+	if err != nil || !strings.Contains(out, "gate "+syncName+": waiting, the controller's lists weren't read: no route. ") {
+		t.Fatalf("a resume with the controller back = %v, want it to go on after a wait:\n%s", err, out)
+	}
 
 	for _, gate := range []string{satelliteGate, useGate, grownGate} {
 		if !strings.Contains(out, "gate "+gate+waits) || !strings.Contains(out, "gate "+gate+": ok\n") {
 			t.Errorf("the output lacks that the gate %s isn't judged and then holds:\n%s", gate, out)
 		}
+	}
+}
+
+// What was planned without the lists can't pass once they are read.
+func TestPowerOffWithoutTheListsRefusesAtOnce(t *testing.T) {
+	out, err := dryPowerOff(t, linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact)))
+	requireContains(t, err, "refused, nothing changed: gate "+syncName+": the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start and start the power-off again", "gate "+sizeGate+": not judged, it waits on the gate "+syncName)
+
+	if strings.Contains(out, ": waiting") || strings.Contains(out, "gate "+syncName+": ok") {
+		t.Fatalf("the refused power-off waited for the lists:\n%s", out)
 	}
 }
 

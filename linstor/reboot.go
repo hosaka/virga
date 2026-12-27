@@ -86,7 +86,7 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	p.Gate("the sizes of "+member+"'s volumes were read", unjudgedWithout(syncGate, sizesPlannedOn(c, member)))
 
 	// An update has the gate syncName before those of its reboots.
-	p.GateWithin(syncGate, reconnectTime, unjudgedWithout(syncName, syncedOrResumed(p)))
+	p.GateWithin(syncGate, syncedWithin(c), unjudgedWithout(syncName, syncedOrResumed(p)))
 
 	p.Wait(plan.Wait{
 		Name:      syncedBefore(member),
@@ -175,11 +175,7 @@ func controllerOn(c *model.Cluster, member string) (ctl cluster.Instance, found 
 func sizesPlannedOn(planned *model.Cluster, member string) model.Check {
 	read := onCluster(func(c *model.Cluster, s *State) error {
 		err := listsRead(c, s)
-
-		switch {
-		case gaveNothing(err):
-			return fmt.Errorf("%w. Start this again", err)
-		case err != nil:
+		if err != nil {
 			return err
 		}
 
