@@ -33,7 +33,7 @@ Every operation observes the cluster, decides a plan and only then acts, and the
 The spec is written at two depths.
 
 - **Full depth** for everything the reference topology and the examples `cluster-basic` and `cluster-linstor` exercise: the substrate, installing IncusOS, the model, operations and the module API, the incusos and cluster modules, what the linstor module observes and checks, its parts in bootstrap and join, in the OS update and in powering off and on, layers, environments, bindings, the CLI, the harness, the adapter, the seam and the tofu module. A builder can plan from these sections without asking.
-- **Contract depth** for OVN, and for LINSTOR's part in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
+- **Contract depth** for LINSTOR's and OVN's parts in removing a node: what each must do, its gates and steps, and the upstream facts it rests on. Their internals are written into this file when their roadmap phase is planned.
 
 Sections at contract depth say so in their first line. The module API is designed against LINSTOR's and OVN's parts from the start, so filling them in later doesn't change it.
 
@@ -244,7 +244,7 @@ On the host, Virga creates a project and a bridge per environment and, when no p
 
 The bridge's name is `vg-` and eight characters of a hash of the environment's name, because an interface name stops at 15 characters.
 
-The bridge has MTU 9000 for OVN's Geneve tunnels: its southbound raft never settles at 1500. A fixed lease in `raw.dnsmasq`, one line per instance, keeps the address of anything the configuration reaches by IP across restores.
+The bridge has MTU 9000. IncusOS leaves its own interface at 1500, so OVN's tunnels run over 1500, and an app on an OVN network has 1442. The centrals are on the LAN itself, where their rafts settle within seconds, section 6.5. A fixed lease in `raw.dnsmasq`, one line per instance, keeps the address of anything the configuration reaches by IP across restores.
 
 #### One machine per node
 
@@ -1582,7 +1582,7 @@ What the power-off kept as infrastructure is no app of the power-on. A module ma
 
 Postcondition: no entry it set out to start still counts. It can't tell an app that stopped right after its start from one that was left alone, since both are stopped with another `last_used_at`.
 
-The hooks are `PowerOffer.AppsRunning`, while every app still runs and before their list is kept, `PowerOffer.AppsStopped`, once the apps have stopped and before any member goes off, and `PowerOner.InfrastructureRunning`, once the infrastructure runs and before any app starts. A power-off calls both of its hooks also when no cluster was read and on a resume after a member's power-off began, which `cluster.PowerOffBegan` tells, and the module decides what it adds then. A module that implements `Infrastructure` takes part in both: poweroff leaves its instances running and poweron waits for them. So one it names that isn't in the cluster fails the power-on, and one with a volume on LINSTOR refuses the power-off, section 6.4. ovn has no power hook, yet poweroff leaves its centrals running, so both operations' help names it.
+The hooks are `PowerOffer.AppsRunning`, while every app still runs and before their list is kept, `PowerOffer.AppsStopped`, once the apps have stopped and before any member goes off, and `PowerOner.InfrastructureRunning`, once the infrastructure runs and before any app starts. A power-off calls both of its hooks also when no cluster was read and on a resume after a member's power-off began, which `cluster.PowerOffBegan` tells, and the module decides what it adds then. A module that implements `Infrastructure` takes part in both: poweroff leaves its instances running and poweron waits for them. So one it names that isn't in the cluster fails the power-on, and one with a volume on LINSTOR refuses the power-off, section 6.4. A module that only names infrastructure and has no power hook is named in both operations' help all the same.
 
 `virga env stop` and `virga env start` run these two operations on a virtual cluster, section 5.8. The engine imports no module, so it defines an interface, `op.Power`, that gives it the two intents, and the cluster module implements it. Nodes that aren't clustered are stopped and started through the host. A layer's snapshot is taken with the members stopped, so every layer build from `clustered` up exercises both.
 
@@ -1986,36 +1986,139 @@ The example's module makes the controller's instance and points Incus at it by a
 
 ### 6.5 ovn
 
-Contract depth. Written in full when the roadmap reaches OVN.
+Written for phase 11, section 14, which builds it. Until then Virga has no ovn module. The part in removing a node is at contract depth and comes with phase 12.
+
+The ovn module reads the cluster's OVN, judges it, names its centrals as infrastructure, and takes OVN through a join, a member's reboot, an OS update, a power-off and a power-on.
+
+A repository that uses OVN lists `ovn.Module{}` with incusos and cluster, whose parts it reads. `examples/cluster-ovn` is one. The module has no section in the topology, since the cluster says all it needs: its centrals are the ones `network.ovn.northbound_connection` names. While that key is unset the module adds nothing to any operation.
+
+#### What runs where
+
+- **A chassis runs on every member.** IncusOS has it as its OVN service, `PUT /1.0/services/ovn`, which starts Open vSwitch and `ovn-controller`. The service needs the addresses of the southbound database.
+- **A central is an instance of yours,** with the northbound and the southbound database and `ovn-northd` in it. IncusOS runs none itself. Where the centrals run and what installs them is your repository's to decide.
+- **Three centrals on three members** is what the module is made for. Each database is a raft of its own, and it takes writes while most of its servers are up. With three, one member can be down.
+
+OVN comes up in this order, once every member has joined:
+
+1. The centrals' instances, with OVN's packages in them.
+2. Each member's OVN service, with the southbound addresses of the centrals.
+3. `network.ovn.northbound_connection`. Incus connects each member to its own Open vSwitch when the key is set, and refuses the key while a member has none: `Failed to connect to OVS`.
+4. The uplink and the networks on it.
+
+That is the layer `platform` and no part of a bootstrap, since no join needs OVN. The module brings the second step, for a module of your repository to put between its own:
+
+```go
+// package ovn
+// ServiceEntries adds a step for each member of c that switches its OVN service on, with the southbound database that southbound gives once the first of them runs.
+func ServiceEntries(p *plan.Plan, c *model.Cluster, southbound func(ctx context.Context, a *plan.Action) (string, error))
+```
+
+- **Each step is** `enable <member>'s OVN service`: read the service, `GET /1.0/services/ovn` on the member's IncusOS API, and send it back by `PUT` switched on with that database, every other field as the member gave it. A tunnel address and a protocol that are unset stay so. IncusOS then takes the address of the interface with the role `cluster`, and Geneve.
+- **A service that is on with that database is left alone,** since IncusOS answers any `PUT` with `enabled` by restarting `ovn-controller`.
+- **The module adds nothing to a node's seeds.** The service wants the centrals' addresses, which a virtual cluster has only once its LAN is made, and a node that joins needs the step anyway. A real node's seeds can switch the service on by `hardware.services.ovn`, section 8.1.
+- **IncusOS's own control plane isn't used.** The action `ovn-initialize` of its application `incus` makes three centrals, and sets the key before it switches a service on. On a cluster that never had OVN it fails there, with the refusal above. Seen on release 202612240411, section 15.2.
 
 #### What it observes
 
-- The centrals: the instances that own the addresses in `network.ovn.northbound_connection`, and the member each runs on.
-- Both rafts on every central, from `ovs-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound` and the same for the southbound database, run in the central through the Incus exec API.
-- Every chassis the southbound database lists.
-- Per member: the IncusOS OVN service's configuration, `GET /1.0/services/ovn`.
+- The centrals, one for each address in `network.ovn.northbound_connection`: the instance that has the address, its member and the networks its NICs are on.
+- Both rafts on every central, by `ovs-appctl --timeout=5 -t /run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound` and the same for the southbound database, `ovnsb_db.ctl` and `OVN_Southbound`: the status, the leader and the servers' addresses.
+- Every chassis the southbound database lists: its name, its host name and its tunnel addresses.
+- Per node of the model: its host name, and its OVN service, whether that is on, its database, its tunnel address and protocol, and whether it has a TLS key.
+- Every OVN network of every project, with its uplink, and per member that is `Online` the status Incus gives it there and whether its port to the uplink is there.
 
-Incus's own OVN client lives under `internal/` and can't be imported, which is why exec comes first and generated libovsdb bindings later.
+The nodes, the networks and the instances are read side by side, then the centrals, each read within 30 seconds. What can't be read is recorded with the reason, and the rest is read all the same. Without a formed cluster the part has the nodes alone.
+
+- **A central's instance is looked for as LINSTOR's controller is,** section 6.4: by one request over all projects, `default` before the others, from the run's earlier observation while the key is the same and the cluster lists the instance. So a central that is stopped later in a run, or whose operation is resumed, is still known.
+- **An address in no instance** is a stopped central or one that runs elsewhere. Where at least one other address is found it counts as stopped, `no running instance has the address 10.0.0.103`. Where none is found and every instance that runs showed its addresses, the centrals run outside the cluster, `outside`.
+- **The commands run in the central through Incus's exec API,** over a websocket, which leaves no file on the member. Incus's own OVN client lives under `internal/` and can't be imported. Generated libovsdb bindings are for later, section 13.
+- **The chassis come from one central,** the first whose southbound database has a leader, by `ovn-sbctl --no-leader-only --format=json` on its local socket. A database without a leader refuses the connection.
+- **The service's TLS key is read and never kept.** IncusOS gives `tls_client_key` in clear. It reaches no model, record, log line or error, and neither does `network.ovn.client_key`, section 5.5.
+- **A network's port to its uplink** is a veth Incus puts on the uplink's bridge as it starts the network, `incusovn<id>a`. The module looks for it in the bridge's `upper_devices`, `GET /1.0/networks/<parent>/state?target=<member>`. The veth is gone after a boot. Where the uplink's `parent` is no bridge there is nothing to look for, and the status alone is judged.
 
 #### Checks
 
 | Check | Holds when |
 |---|---|
-| `RaftComplete` | on every central, both databases show a leader and as many servers as there are centrals |
-| `ChassisComplete` | every member that should have a chassis has one, and no chassis belongs to a member that is gone |
+| `RaftComplete` | On every central both databases say `cluster member`, name a leader and list as many servers as the key has addresses. A central that wasn't read fails it with the reason. |
+| `HasLeader` | Both databases have a leader, by the word of one central. It is what a change to OVN needs, and holds with one of three centrals down. |
+| `ChassisComplete` | Every member has its OVN service on and a chassis of its host name, and no chassis is of a host that is no member: `OVN lists the chassis 3fb7e1d5-… of node-3.virga.test, which is no member. Remove it with ovn-sbctl chassis-del 3fb7e1d5-… in a central`. |
+| `ChassisOn(member)` | the first half of `ChassisComplete` for one member |
+| `NetworksStarted` | On every member that is `Online` no OVN network is `Unavailable`, and each has its port to the uplink. |
+| `NetworksStartedOn(member)` | the same for one member |
 
-#### Its parts
+- **`ovn.raft`, `ovn.chassis` and `ovn.networks`** are the checks the module lists as commands, `RaftComplete`, `ChassisComplete` and `NetworksStarted`, section 9.
+- **Without a formed cluster every check fails,** as it does when what it needs wasn't read, and while `network.ovn.northbound_connection` is unset.
+- **`Created` doesn't say that a network has started.** Incus starts a member's networks before its instances. After a power-off no central answers then, and the first try fails as Incus loads the network. That failure leaves no warning and the status `Created`. Incus tries again after a minute. Until then the member's apps start and reach each other, and nothing on the uplink. The port is what tells.
+- **`Unknown` is fine.** It is the status of an OVN network on a member that joined after the network was made, for good.
+- **A chassis is matched to its member by host name,** IncusOS's `environment.hostname`, which the service hands to OVN. So `ChassisComplete` can't tell the row of a lost node from the one of the node reinstalled under its name. The join refuses that case, below.
+- **Centrals outside the cluster's instances aren't judged.** `RaftComplete`, `HasLeader` and `ChassisComplete` fail and say so. The parts below leave out what rests on the three, and a note says it: `OVN's centrals run in no instance of this cluster, 10.0.0.5, 10.0.0.6 and 10.0.0.7, so Virga doesn't judge their databases`.
 
-| Operation | What ovn adds |
-|---|---|
-| seeds | the IncusOS OVN service: enabled, the southbound database, the tunnel address and protocol |
-| join | before the join, enable the node's OVN service. A new central joins the existing databases and never makes its own. |
-| remove | A gate that the other centrals keep a majority. Then kick the lost member's central from both rafts and delete its chassis. |
-| reboot and update | before a member's reboot, a wait for `RaftComplete`, so two centrals are never down together |
-| poweron | once the infrastructure is running, a wait for `RaftComplete` |
-| infrastructure | its centrals' instances |
+#### What it refuses and what it notes
 
-The test LAN's MTU of 9000 is for ovn: the southbound raft never settles over Geneve at 1500.
+| Gate | In | Refuses when |
+|---|---|---|
+| `OVN's centrals are known`, within 10 seconds | a power-off, a reboot, an update | It isn't known which instance has an address of the key: several have it, or Incus gives no state of one that may. Or one is known now that the plan was made without, which the power-off would stop as an app. |
+| `no central is on an OVN network` | as above | A central has a NIC on a network of the type `ovn`: `default/ovn-central-1 is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's`. After a power-off neither would come up. |
+| `OVN is complete`, within 10 seconds | as above | `RaftComplete` fails. The time is for a central that restarts. |
+| `OVN keeps its majority without <member>` | a reboot, an update for each member it reboots | The centrals on the other members are less than a majority: `node-1 runs 2 of OVN's 3 centrals, and the databases take no change while it reboots. Move one to another member`. Of the only central it says `node-1 runs OVN's only central, and the databases take no change while it reboots. Run three centrals on three members`. |
+| `OVN has a leader`, within 10 seconds | a join | `HasLeader` fails, so the node couldn't become a chassis. |
+| `a member has OVN's database` | a join | No member that is `Online` has its OVN service on, so there is none to take the settings from. |
+| `OVN lists no old chassis of <node>` | a join | The node's own service is off, and a chassis has its host name or its address. The refusal is below. |
+
+- **Every central on the member counts as lost.** One that stays on its member, by `cluster.evacuate` or by a device that can't move, stops with it. One that the evacuation moves is down while it moves, out and back, and what the members' networks do meanwhile isn't known, section 12. So the refusal of the only central doesn't offer `cluster.evacuate=migrate`.
+- **A central with a volume on LINSTOR** is refused by linstor's gate `no infrastructure has a volume on LINSTOR`, section 6.4.
+- **Other infrastructure on an OVN network is noted,** in a power-off: `default/linstor-controller is infrastructure on the OVN network apps, which comes up after a power-on only once Incus has tried it again, up to a minute after the centrals run`. It works, only later.
+- **Centrals outside the cluster's instances are noted,** above. In a power-off the note goes on `If one runs in an instance all the same, it is stopped as an app unless a module names it as infrastructure`.
+
+#### Its part in powering off and on
+
+The module names the instances of its centrals as infrastructure whenever it knows them. So a power-off leaves them running and a power-on waits for them, section 6.3.
+
+**In a power-off** it adds the first three gates above and nothing else. A power-on starts no app before OVN is complete, so a power-off that begins without a complete OVN could leave the apps down. It adds nothing to a resume once a member's power-off began.
+
+- **Virga stops no central.** Each goes down with its member, after the apps, and Incus stops a member's networks after its instances.
+- **The members after the first take longer.** Once two of three centrals are gone the databases take no change, and Incus waits for one before it lets a network go. In three power-offs the first member was off after 2 seconds, the second after 32 to 39 and the last after 4 to 41. The power-off gives a member 15 minutes.
+- **LINSTOR's controller and the centrals have no order between them.** Neither may need the other: linstor refuses a central on LINSTOR, and this module only notes a controller on an OVN network.
+
+**In a power-on,** once the infrastructure is running and before the first app starts, three waits:
+
+1. `OVN is complete`, for `RaftComplete`, 5 minutes.
+2. `every member is a chassis`, for `ChassisOn` of every member, 5 minutes.
+3. `every OVN network has started`, for `NetworksStarted`, 5 minutes. It is the one that takes time, up to a minute from Incus's start, above. An app that starts before it has no uplink.
+
+When one runs out it says `No app was started. OVN has to be up first. See to what the report names and resume the operation. incus start starts an app that can't wait`, without its first sentence once an earlier run began to start apps.
+
+#### Its part in a member's reboot and in the OS update
+
+An update reboots its members one after the other and calls the same hooks for each. Before the first one it adds the gates above.
+
+1. Before the member is evacuated a wait `OVN is ready for <member>'s reboot`, 5 minutes: `RaftComplete`, `ChassisOn` every member that is `Online`, and `NetworksStarted`. So two centrals are never down together, and the member's apps move to members whose networks are up. Left out on a resume once the member's evacuation began, since its central may be stopped.
+2. Once the member is back and before its restore, a wait `OVN has a leader before <member>'s restore`, for `HasLeader`, 5 minutes. The restore starts the member's networks in one try, and moves its apps back onto them. An app whose network didn't start stays stopped. The failure ends as `incusos.BeforeRestore` has it, section 6.2.
+3. After the restore a wait `OVN is ready with <member> back`, 5 minutes, for what the first one wants. When it runs out: `<member> is restored, and OVN has to be complete before a member goes down again. See to what the report names and resume the operation`. Left out on a resume for a member whose restore was done before another member's evacuation began.
+
+- **A central should stay on its member,** by `cluster.evacuate` or by a device that can't move, such as a volume on a local pool. An evacuation stops those last, after the apps have moved, whichever of the two keeps them.
+- **What a reboot costs the apps** was seen on three virtual nodes: between two apps on the other members no packet of 95 was lost, and 4 of 95 to the uplink while the gateway moved from the member to another.
+- **The centrals' packages are yours to update, after the members.** `ovn-northd` must not be newer than the members' `ovn-controller`. So the members are updated first, which an IncusOS update does, and the centrals after, one at a time.
+- **A release's manifest says which OVN its members run,** as the version of the package `ovn-host`, `1:26.09.0-…` in 202612240411. The centrals take the same series, `26.09`. After its first release a series gets fixes, and a feature only by exception, so a central may have a later one of the same series. While the members run several releases the oldest counts.
+- **No check compares the two.** IncusOS's API doesn't give the version its `ovn-controller` has, section 12.
+
+#### Its part in a join
+
+A bootstrap has none, since the key is unset while the nodes join. In a join the three gates above, then before the node's storage:
+
+1. `enable <node>'s OVN service`: read the service of the first member by name that is `Online` and has it on, and send it to the node with the member's database, protocol and TLS fields. The tunnel address stays the node's own. A node whose service is on with that database is left alone. The TLS key goes from one node to the other within the step.
+
+After the join, two waits: `<node> is a chassis`, for `ChassisOn`, 2 minutes, and `<node>'s OVN networks have started`, for `NetworksStartedOn`, 5 minutes.
+
+- **The service comes before the join,** since Incus starts the cluster's networks on the node as it joins, and connects to the node's Open vSwitch for them.
+- **An old chassis keeps the node out.** OVN lets no two chassis have the same tunnel address. A node that was reinstalled has a new chassis name, and `ovn-controller` then only logs `already has encap ip '10.0.0.13' and type 'geneve', cannot duplicate`. Everything else looks well: the join is done, a chassis of the node's host name is listed, and an app on the node gets no address. So the gate refuses: `OVN still lists the chassis 3fb7e1d5-… of node-3, from before it was reinstalled, and node-3 can't become one beside it. Remove it with ovn-sbctl chassis-del 3fb7e1d5-… in a central and run this again`. Once it is gone the node's own is there within a second. From phase 12 on the removal of the lost node deletes it.
+- **A node whose service was on already,** by its seeds, may have made the row itself. The gate holds for it.
+- **A join makes no central.** One for the new node is an instance of your repository. It has to join the databases there are and must never make its own, which would split OVN in two.
+- **The cluster's `physical` networks** want an answer for the joining member, their `parent`. That is the cluster module's and comes with phase 12, section 14. Until then Incus refuses a join to a cluster that has one, as the uplink is.
+
+#### Its part in removing a node
+
+At contract depth: a gate that the other centrals keep a majority, then the lost member's central is kicked from both rafts and its chassis deleted. The operation's record has which server and which chassis were the member's.
 
 ### 6.6 tofu
 
@@ -2799,6 +2902,8 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **Virga doesn't restore a member that hasn't rebooted.** With one member lost for good and another `Evacuated` by a reboot that stopped, no Virga command gets the cluster out. The reboot waits for the lost member, and the removal of the lost one is refused when both vote in the database, since an `Evacuated` voter isn't `Online`. `incus cluster restore` is the way, and the refusals name it in its place among the commands, section 6.2.
 - **A member that dies while it evacuates stays `Evacuating`.** Incus gives the maintenance state before it looks at the heartbeat, `ToAPI` in `internal/server/db/node.go` at 7.8.0, so the member never shows as `Offline`. A resume waits for it and says `<member> still evacuates` every 15 minutes, until the member's Incus is back or the run is interrupted.
 - **A password on the `virga` remote's own client key isn't asked for.** Every command on an environment and `harness.Start` fail with the Incus client's `Private key is password protected and no helper was configured`. Virga asks for the password of a real cluster's key alone, section 7.1. The `virga` remote needs a key without one.
+- **Whether OVN's central can move with an evacuation isn't known.** It is down while it moves, out and back, and Incus moves the member's apps in the same evacuation, whose networks need the databases to start elsewhere. So a member with OVN's only central, or with most of them, isn't rebooted or updated, section 6.5. Three centrals on three members are.
+- **A central newer than the members isn't noticed.** `ovn-northd` must not be newer than the members' `ovn-controller`, and IncusOS's API doesn't give that one's version, section 6.5. The release's manifest has it.
 - **An old index may stop verifying.** A node checks the index's signature with the certificates of the time it boots, and `virga incusos media` with those of the time it runs. The certificate that signs upstream's index in December 2026 is valid until 2027-10-20, so a release kept in the store past that may fail to install.
 - **A pinned release outlives upstream only in the release store.** Upstream lists three stable releases at a time. An older one can be installed for as long as its directory is kept.
 - **A LINSTOR controller on `http` has no authentication.** Anything that reaches its port can change the cluster's storage. `examples/cluster-linstor` has it that way, which is right for a test and wrong for a real cluster.
@@ -2853,6 +2958,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **What the forge does with a run that waits when another is started in its group.** The workflows that run the system tests share one concurrency group, section 10.2. The case that matters is a merge during a run while a nightly waits. If the forge keeps one waiting run a group, the merge's run displaces the nightly, and that night's daily build goes untested. Whether more than one can wait isn't known. It wasn't tried, and is looked at the first time it happens.
 - **A wrong `true` for Secure Boot detected** from the console's `Access Denied -- rejected probably by Secure Boot`, as a wrong `false` is from its line, section 5.2.
 - **Typed OVN database access** through generated libovsdb bindings.
+- **A reinstalled node's chassis told from the one it had before,** where the two have the same host name. `ChassisComplete` can't, and only the join's gate refuses it, section 6.5. An OVN network with an uplink has a gateway group in the northbound database, whose members Incus names by the chassis each member really has. One that the southbound database doesn't list would show it.
 - **A daemon with an API,** on top of the library, if environments ever need to outlive their users' sessions.
 - **A run for each new stable release that starts by itself,** and on a pull request the tests quick enough for it. A stable release is tested by the first run of System tests after it, which a push to `main` or someone by hand starts, section 10.2.
 - **System tests on a hosted runner,** with nested KVM or with a remote Incus server, for a repository that has no runner of its own.
@@ -3638,13 +3744,18 @@ The unit tests and the driver of `just example`, section 10.2:
 
 ### Phase 11: OVN
 
-**Delivers:** the ovn module's observer, checks, seed and parts, its centrals named as infrastructure among them. Until then a poweroff of a cluster with OVN stops the centrals as apps.
+**Delivers:** the ovn module as section 6.5 has it: its observer, its checks, its centrals named as infrastructure, and its parts in a power-off, a power-on, a reboot, an update and a join. Until then a poweroff of a cluster with OVN stops the centrals as apps.
+
+- **`examples/cluster-ovn`,** an example of its own. `cluster-basic` stays the smallest repository a user can copy, and `cluster-linstor` keeps to storage. No example carries both, so Virga's own tests cover what linstor's and ovn's infrastructure do to each other.
+  - IncusOS runs only the chassis. Three centrals run in instances, one on each member, which the example's own module sets up as `cluster-linstor`'s does the controller.
+  - The scenario is a bootstrap, an app on an OVN network that reaches another member's app and the uplink, a member's reboot, and a power-off and power-on. It has no update.
+- **An area `ovn` of the system tests,** section 10.2, for what the example doesn't have: centrals in a project of their own, a network without an uplink beside one with it, and a node that is lost, reinstalled and joined again.
 
 Each example is another copy that can fall behind, and this comes before a further one:
 
 - **The test that holds an example to what `virga init` writes misses nothing,** `TestExamplesKeepWhatInitWrites` in `adapter/examples_test.go`. It misses a line that init's template dropped and the example keeps, a module or a layer that init gains, the order of the lines, and init's `cluster_test.go`. Nothing holds an example's values files, `secrets.auto.tfvars.example` among them, to the variables its `variables.tf` declares, and with the fix the test does.
 
-**Proven by:** its checks hold on a bootstrapped example with OVN and through a member's reboot. Which example carries OVN is decided when the phase is planned.
+**Proven by:** the module's checks hold on `examples/cluster-ovn` once it is bootstrapped, through a member's reboot and through a power-off and a power-on, with its apps reaching each other and the uplink each time. The area `ovn` passes.
 
 ### Phase 12: node loss on an example
 
@@ -3656,6 +3767,7 @@ These come with the phase, on how a node is installed, joins and leaves, and on 
 - **LINSTOR's leftovers of a node name the command that clears them.** The refusal of `register <node> in LINSTOR` names `linstor node lost <node>`, and with linstor's part in remove it names `virga cluster remove <node>`. A join that was given up after the registration leaves a node in LINSTOR that is no member. A removal of that name clears it too, and the phase decides how, since a removal refuses a name that isn't a member, section 6.3. A decide test of each.
 - **What a run does with a controller that has a kept database.** A run that begins while `storage.linstor.controller_connection` is unset, a first bootstrap or a single join, passes linstor's gates before there is a controller. The nodes that such a controller lists at one of their own addresses are then taken as registered, with their storage pools, on new datasets. The step that creates LINSTOR's storage pool also takes one that is there whatever its kind or its dataset, so a kept `ZFS` one stands in for `ZFS_THIN`. The phase decides what a run does with either. A test of each.
 - **A join answers for the cluster's networks,** the `parent` of a `physical` one, section 6.3. Incus refuses a join that doesn't, and by then it has made the node's local pool in the node's own Incus, so every later try fails with `Config key "source" is cluster member specific` until that pool is deleted there. The join answers with the member's interface from the topology, and its clear step deletes a pool that an earlier, failed join left. A join on `examples/cluster-linstor` with such a network, failed once and run again.
+- **A central that was lost with its node,** on `examples/cluster-ovn`. The new one joins the databases there are and never makes its own. The removal kicks the old one from both rafts and deletes the member's chassis, which until then a join refuses to go on beside, section 6.5.
 - **A node installed again has the modules' part of its seeds, and a test fails when it hasn't.** `virga env reinstall` in `cli/shell.go` and `c.Reinstall` in `harness/harness.go` hand the run's modules to the install. No test fails when one of them stops, and the node then comes back without `incus-linstor`. For a layer's build, `runtime/layers.go`, only the run of `examples/cluster-linstor` shows it.
 - **An install that runs out of time says what its machine shows.** The wait for the node to be ready, `waitReady` in `install/install.go`, ends after 15 minutes with the node's last answer and the last lines of the incus-osd journal, which it reads through the VM's agent. `virga env start` ends with the same wait. When the agent doesn't answer, the error leaves those lines empty and doesn't say why. It has nothing of the machine's console, and a test deletes the environment afterwards, so nothing is left to look at. That happened once in `TestEnvCreateRace`, phase 10d. The phase decides whether this wait prints the whole diagnosis of section 7.4 or only that the agent gave no answer and the console's last lines. A test of an install whose node and agent never answer.
 - **An image trusts the certificate a bootstrap will present.** A bootstrap with `--cluster <name>` presents `clientcerts/<name>.crt` when the client has it with its key, and `virga incusos media --remote <name>` refuses a remote the client lacks, section 7.2, so no image can trust that certificate before the cluster is formed. The command takes a name with such a pair too.
@@ -3684,7 +3796,7 @@ These are on LINSTOR through an update and a reboot:
 - **An install of the controller that was cut short is finished before its update is given up.** A resume of such an update can stop at `<member> staged <target>`, when a member staged a later release by itself meanwhile, and says to abandon. The next update is refused by `LINSTOR is in sync`, since the package is half installed and the controller doesn't answer, and that gate says only how to start an instance that is stopped. No text there says to finish the install first, as linstor's own waits do, section 6.4. The phase decides how linstor adds it to a wait of the `incusos` module. A test of such a resume.
 - **A reboot ends although an app was deleted meanwhile.** The postcondition `what ran on <member> runs again` fails with `<app> is gone`, on every resume too, so only an abandon ends the operation, that of an update as well. The step `start what stopped on <member>` leaves such an app alone and says so. The phase decides whether the postcondition does the same. A decide test of an app that is gone.
 
-**Proven by:** the node-loss scenario from DESIGN.md on `examples/cluster-linstor`: the controller's member is lost, removed, the controller is moved in the placement, the root is applied, and the data is intact. The central's move is part of it once phase 11's example has OVN.
+**Proven by:** the node-loss scenario from DESIGN.md on `examples/cluster-linstor`: the controller's member is lost, removed, the controller is moved in the placement, the root is applied, and the data is intact. A lost central is replaced on `examples/cluster-ovn` the same way.
 
 ## 15. Appendix
 
@@ -3707,7 +3819,7 @@ The reference topology's virtual node, in one place. Every value is from the sec
 
 ### 15.2 Assumptions about upstream
 
-Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last fifteen, whose rows say what happens in its place.
+Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last twenty-two, whose rows say what happens in its place.
 
 | Assumption | Where upstream | How Virga notices |
 |---|---|---|
@@ -3744,6 +3856,11 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | Mode `skip` of a restore makes the member `Online` and starts nothing itself. Incus looks every 15 seconds for a pool it missed at its start, and once it finds one it starts what ran on the member, unless that is `Evacuated`. It tries an instance up to three times, 5 seconds apart, and then leaves it. One whose container ended during the start is recorded as stopped, and a restore leaves that stopped too. Read at 7.8.0 and seen there, but for a start that Incus tries again. | `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go`, `storageStartup` in `cmd/incusd/storage.go`, `instancesStart` and `instanceStart` in `cmd/incusd/instances.go` | The step `readmit <member>` fails on the member that runs LINSTOR's controller, since its apps can't start before the controller does, section 6.4. |
 | An Incus whose member is `Evacuated` passes a request with `?target=` on, section 6.2. Seen on release 202612240411, in `TestClusterPowerOffAndOn`'s `evacuated` step, where node-3 answered through the evacuated node-2 with the boot it gives at its own address. | `apiOSProxy`, `forwardedResponseToNode` and `ResolveTarget`, read at 7.8.0 | From a machine that dials only the member being rebooted, the wait `every member but <member> is still up` times out with the others unread. |
 | Incus serves a container's files over SFTP from a process of its own, forkfile, which exits 5 to 20 seconds after its last connection. Until Incus has cleaned up after it, a new connection still goes to the old socket. Incus has answered 101 by then, and the client's connection ends before SFTP's handshake does. The next connection starts a new forkfile. Read at 7.8.0 and not seen on a cluster. In a copy of Incus's relay the client saw the connection's end, `unexpected EOF`, and never a reset. | the inactivity check in `cmd/incusd/main_forkfile.go`, `FileSFTPConn` in `internal/server/instance/drivers/driver_lxc.go` and `Render` of `upgradeResponse` in `internal/server/response/response.go` | Virga tries the same container once more, section 6.4. When that fails too and no other container runs on the member, its sizes are unread, and a power-off is refused with the container's name and the reason. |
+| `ovs-appctl cluster/status` prints a raft's `Status`, `Leader` and `Servers` in lines of their own, `cluster member` and a leader other than `unknown` on a server in a quorum. Without one the status is `disconnected from the cluster (election timeout)`. Seen with OVN 26.09.0 and Open vSwitch 3.7.1 from Zabbly's repository. | `raft_unixctl_status` in Open vSwitch's `ovsdb/raft.c` | `RaftComplete` fails and has the lines it couldn't read, section 6.5. |
+| IncusOS gives OVN its own host name for the chassis, the configured one with the domain, which `GET /1.0` has as `environment.hostname`. Seen on release 202612240411, `node-1.virga.test`. | `incus-osd/internal/services/service_ovn.go` | `ChassisComplete` finds no chassis of a member. |
+| An OVN network that fails to load as Incus starts keeps the status `Created` and has no warning, and Incus tries it again every minute. Incus starts a member's networks before its instances, so that happens on every member after a power-off when the centrals are instances of the cluster. Until the next try the member has no port `incusovn<id>a` on the uplink's bridge, and an app on it reaches other apps and not the uplink. Seen in three power-ons on release 202612240411, 45 seconds after the power-on had ended without a wait for it, and read at 7.8.0. The port was also read on a real cluster of four members on Incus 7.8 with a routed network, on the uplink's bridge of every member. | `networkStartup` in `cmd/incusd/networks.go`, and `startUplinkPortBridgeNative` in `internal/server/network/driver_ovn.go` | `NetworksStarted` fails where the port has another name, so the power-on's last wait on OVN runs out, section 6.5. |
+| Incus lets a member's OVN networks go within minutes when the northbound database takes no change, after a wait of 30 seconds and 5 more for each further request. Seen in three power-offs, where the second and the third member took 4 to 41 seconds, and read at 7.8.0. | `Stop` in `internal/server/network/driver_ovn.go` and `timeoutClient` in `internal/server/network/ovn/client.go` | The step `power off <member>` runs out of its 15 minutes. |
+| A joining member connects to OVN and starts the cluster's OVN networks by itself, when its Open vSwitch runs. Incus ignores a failure there. Seen on release 202612240411 on a network without an uplink, and read at 7.8.0. | `clusterPutJoin` in `cmd/incusd/api_cluster.go` | The wait `<node>'s OVN networks have started` runs out, section 6.5. |
 | DRBD names a replica's peers by host name, and LINSTOR has each node's in the property `NodeUname`. Seen with LINSTOR 1.35.3, `node-3.virga.test` for node-3. | LINSTOR's `GET /v1/view/resources` and `GET /v1/nodes` | A peer that no `NodeUname` names keeps the name DRBD has for it, and `Synced` reports its connection under that one. `SizesRead` finds no link between two such peers, so it refuses a volume at its exact size unless the device of every replica was read, and a power-off and a member's reboot are refused with it. |
 | The provider at 1.2.1 plans a changed `target` as destroy and create, and from the release that carries `fed2cd9` as a move in place, section 6.6. The replacement was seen in `examples/cluster-basic`, section 14, the move wasn't. | the `target` attribute in `internal/instance/resource_instance.go` of terraform-provider-incus | Nothing fails. The example's lock file pins 1.2.1, and its scenario asserts the member the instance runs on alone. |
 | Upstream promotes a build by adding a channel to it, and doesn't promote a daily build. In its index on 2026-12-23 each of the three stable releases was on `testing` and `stable`, and each of the three daily builds on `daily` alone. | upstream's `index.sjson` | Nothing fails. A nightly whose build was on `stable` too would write `passed-stable` and read `passed-daily`, so it would test the build again every night, section 10.2. |
@@ -3759,6 +3876,13 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | A pool that fails to load as Incus starts, as one on LINSTOR does while the DRBD module isn't loaded, leaves a window until Incus tries it again, by the row on mode `skip` above. Once the module is there an instance on that pool can start before the try. When the pool loads, Incus registers the disks of every running instance on it, and counts a second mount for one that was started since Incus came up. Each later stop then leaves the volume mounted, with no error, and a delete fails with `is still in use`. The API shows nothing of it, since the pool reads `Created` on that member once the module is there. Restarting Incus and then unmounting the container's directory by hand cleared it, and the delete worked. A pool that loads and fails to mount leaves no such window, since no instance on it starts before. Read at 7.8.0 and seen there: 2 of 2 containers started before the try had it, and 1 of 1 started after it didn't. | `storageStartup` in `cmd/incusd/storage.go`, `devicesRegisterPools` in `cmd/incusd/devices.go` and `Register` in `internal/server/device/disk.go` | Nothing fails as the app starts, and nothing in Virga guards against it, which phase 10e changes, section 14. An app that a power-on, a member's restore or the step `start what stopped on <member>` of a resume starts in that window can't be moved or deleted afterwards. |
 | LINSTOR gives the disk of a replica that syncs as `SyncTarget(75.23%)`, and leaves out its replication with a peer whose satellite hasn't connected since the controller started. Seen on 1.36.0 while the other satellites were at `VERSION_MISMATCH`. | `disk_state` and `replication_states` in LINSTOR's `GET /v1/view/resources` | Nothing fails. The remedy `re-attach the replicas that are behind` takes a sync whose percentage stood still for 5 minutes for one that is stuck, section 6.4. Without the percentage it would leave a stuck one out, and re-attach one that advances where LINSTOR leaves out the replication too. |
 | Incus reports an instance as `Stopped` for as long as a start of it runs, and as `Running` while it stops it or cleans up after one that ended. One that runs and whose guest has said that it is ready is `Ready`. It ends a second start only with the first. Read at 7.8.0. | `statusCode` and `start` in `driver_lxc.go` and `driver_qemu.go`, and `onStopOperationSetup` in `driver_common.go`, in `internal/server/instance/drivers`, and `createWaitGet` in `internal/server/instance/operationlock` | Nothing fails. A power-on could take a start for ended that goes on, and a resume take that one for someone else's and leave the app stopped, section 6.3. |
+| Incus refuses `network.ovn.northbound_connection` while a member has no Open vSwitch, and IncusOS starts one only with its OVN service. IncusOS's action `ovn-initialize` sets the key first, so it fails on a cluster that never had OVN, once its three centrals run. Seen on release 202612240411. | `setupOVN` in `cmd/incusd/daemon.go`, and `InitializeCluster` in `incus-osd/internal/ovn/ovn.go` | Nothing fails. The services are switched on before the key is set, which would be right in the other order too, section 6.5. |
+| IncusOS restarts `ovn-controller` on each `PUT` of its OVN service with `enabled`, and gives the service's TLS key in clear. Read at release 202612240411. | `incus-osd/internal/services/service_ovn.go` | Nothing fails. Virga sends no `PUT` to a service that is right already, and keeps no key, section 6.5. |
+| An OVN network reads `Unknown` on a member that joined after the network was made, and works there. Seen on release 202612240411 and read at 7.8.0. | `LocalStatus` in `internal/server/network/driver_common.go`, and the join in `internal/server/cluster/cluster.go` | Nothing fails. `NetworksStarted` takes `Unavailable` alone for a failure, section 6.5. |
+| `ovn-controller` can't register a chassis while another one has its tunnel address and type. It logs that and tries again, and registers within a second once the other is deleted. Seen with a reinstalled node on release 202612240411. | `controller/chassis.c` of OVN | Nothing fails. The join refuses a node whose old chassis is listed, section 6.5. |
+| A chassis keeps its name through a reboot and an OS update, since IncusOS keeps `/etc/openvswitch`. Seen through a reboot and three power cycles on release 202612240411, and read for an update. | `incus-osd/cmd/initrd-utils/cleanup.go` | Nothing fails. With a new name the member would be kept out by its own old chassis, by the row above. |
+| A restore starts a member's networks in one try before its instances, and leaves an instance stopped whose network is `Unavailable`. Read at 7.8.0. | `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go`, and `networkStartup` | Nothing fails. A reboot waits for a leader before it restores the member, section 6.5. |
+| `ovn-northd` must not be newer than the members' `ovn-controller`, by OVN's own upgrade guide. IncusOS has the OVN its release was built with, from Zabbly's repository, and that repository moves on, so centrals installed later on an older release can be ahead of it. An `ovn-controller` skips a logical flow with a match or an action it doesn't know, and only logs `error parsing actions`. Read in OVN's `branch-26.09` and at release 202612240411. Not seen, since the repository's newest series was the release's own. | `Documentation/intro/install/ovn-upgrades.rst` and `controller/lflow.c` of OVN, and `mkosi.images/base/mkosi.conf.d/03-core-packages.conf` of IncusOS | Nothing fails. The databases, the chassis and the networks read as they should, and what the skipped flows were for doesn't happen to the apps' traffic. `examples/cluster-ovn` installs the series of `ovn-host` in the manifest of the members' release, and its install fails when the repository no longer has that series. |
 
 ### 15.3 Where this departs from DESIGN.md
 
@@ -3785,3 +3909,5 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | An override file swaps the backend and the providers (The seam). | It swaps the backend alone, and your provider block takes the cluster's remote name and address from inputs (7.3). | By contract your code reads everything environment-specific from inputs, so there is no provider left to swap. |
 | A scenario applies the code with `c.Apply(t)` (Tests are plain Go). | An apply is an operation, `tofu.Apply`, which a scenario runs with `c.Do` (6.6, 7.3). | Bindings, refusals and `c.Fails` work on it as on any other operation. |
 | LINSTOR, OVN and the seam are proven on the first real user config, its own tooling bound first and the modules second (First steps). | They are proven on the examples under `examples/` (14). | An example is a complete repository that anyone can run and copy. |
+| The bridge needs MTU 9000, since the southbound raft never settles over Geneve at 1500. | The centrals are on the LAN and not behind a tunnel, and OVN runs with 1500 under its tunnels (5.2, 6.5). | A central on an OVN network would need itself to start. |
+| Bootstrap switches the members' OVN service on, by the seed `services.yml` (A.5). | It comes on in the layer `platform`, by a step for each member, once the centrals run (6.5). | The service needs the centrals' addresses, and no join needs OVN. |
