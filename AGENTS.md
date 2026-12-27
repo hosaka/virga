@@ -30,7 +30,7 @@
 
  - Only the user makes a release. Never create, move, delete or push a tag.
  - A build takes its version from the tag through Go's build info. Never write a version into a file or a linker flag.
- - `CONTRIBUTING.md` says how a release is made and `README.md` how one is installed.
+ - `.forgejo/README.md` says how a release is made and `README.md` how one is installed.
 
 # Testing / validation
 

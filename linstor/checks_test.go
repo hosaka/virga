@@ -14,7 +14,7 @@ import (
 	"hosaka.cc/virga/tofu"
 )
 
-// bootstrapped is the model that just example cluster-linstor recorded of its cluster: LINSTOR up on three members and the app on it, running on node-3.
+// bootstrapped is the model that just test example cluster-linstor recorded of its cluster: LINSTOR up on three members and the app on it, running on node-3.
 func bootstrapped(t *testing.T) *model.Cluster {
 	t.Helper()
 

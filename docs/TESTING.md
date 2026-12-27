@@ -6,11 +6,12 @@ This is how Virga's tests are run and written. It isn't part of the specificatio
 
 ```bash
 just check
-just test
-just system <area>...
+just test unit
+just test system <area>...
 ```
 
-- **`just system <area>...`** runs the areas the branch touches, on the development workstation.
+- **`just test unit`** runs the unit tests. `just test` alone does the same.
+- **`just test system <area>...`** runs the areas the branch touches, on the development workstation.
 - **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
 - **A change to any other package** of SPEC.md section 5.1 is a change to the engine and touches every area.
 - **A change under `test/system/`** touches the area of its directory, and one to `test/suite`, the helpers the areas share, touches every area.
@@ -19,14 +20,14 @@ just system <area>...
 
 ## Where the full run happens
 
-The whole suite runs on the CI runner after a merge, by the Full run workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
+The whole suite runs on the CI runner after a merge, by the System tests workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
 
-Two more workflows run the whole suite:
+The whole suite runs in two more ways:
 
-- **Nightly** starts by itself, on the newest build of the daily channel.
-- **Test release** is started by hand for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
+- **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
+- **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start Test release when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
 
 ### How many environments to give the runner
 
@@ -90,19 +91,19 @@ What some of the tests do. The older release is the newest stable one before the
 ## Running them
 
 ```bash
-just system cluster                                            # one area
-just system layer cluster                                      # two areas
-just system cluster -run TestClusterBootstrap                  # one test
-just system env install -run 'TestEnvCLI|TestInstallOneNode'   # tests of two areas
-just system cluster -failfast                                  # stop at the first failure
-VIRGA_SYSTEM_ENVS=2 just system cluster                        # in two environments at once
-just system                                                    # the whole suite
+just test system cluster                                            # one area
+just test system layer cluster                                      # two areas
+just test system cluster -run TestClusterBootstrap                  # one test
+just test system env install -run 'TestEnvCLI|TestInstallOneNode'   # tests of two areas
+just test system cluster -failfast                                  # stop at the first failure
+VIRGA_SYSTEM_ENVS=2 just test system cluster                        # in two environments at once
+just test system                                                    # the whole suite
 ```
 
-- **The areas come first and go test's arguments after them.** The recipe refuses with exit code 2, before any test starts, an area it doesn't know, an area's name after the first flag, any other word that is neither a flag nor a flag's value, one of the five flags below without its value, `-args` and `--`, and a `VIRGA_SYSTEM_ENVS` that isn't a whole number from 1 up. So `just system nosuch` and `just system -v layers` run nothing, and neither does `just system -run host`, since an area's name is refused as a flag's value too.
+- **The areas come first and go test's arguments after them.** The recipe refuses with exit code 2, before any test starts, an area it doesn't know, an area's name after the first flag, any other word that is neither a flag nor a flag's value, one of the five flags below without its value, `-args` and `--`, and a `VIRGA_SYSTEM_ENVS` that isn't a whole number from 1 up. So `just test system nosuch` and `just test system -v layers` run nothing, and neither does `just test system -run host`, since an area's name is refused as a flag's value too.
 - **A flag's value is written `-flag=value`,** `-shuffle=on` for one. Only `-run`, `-skip`, `-list`, `-count` and `-timeout` can have theirs as the next word.
 - **`-run` and `-skip` pick among the tests of the areas named.** With no area named, every package is built and started, also those in which they pick nothing. So name the areas too.
-- **`just system` alone is a full run.** `ci` runs first and by itself, in any run that has it, and the other packages start longest first. `TestCIClean` deletes the kept environments, so a full run starts from nothing. Where that test skips they stay, and its SKIP line names the environments it skipped for.
+- **`just test system` alone is a full run.** `ci` runs first and by itself, in any run that has it, and the other packages start longest first. `TestCIClean` deletes the kept environments, so a full run starts from nothing. Where that test skips they stay, and its SKIP line names the environments it skipped for.
 - **`-failfast` stops a package at its first failed test and starts no further package.** Those that run already go on, and after a failed `ci` none of the others start. The failed test's environment is left for a look when it is a kept one, since no later test restores over it. A test that makes its own environment deletes it when it fails too, and leaves its log.
 - **`VIRGA_SYSTEM_ENVS` is how many environments the tests use at once.** It is 1 when unset, since an environment takes 12 GiB of memory. "How many environments to give the runner" above has what more of them save.
   - The host has as many places as the number says, numbered from 1. A package's process takes the lowest free one when a test first asks for an environment, and holds it until the process ends. A process whose tests ask for none takes none.
@@ -138,14 +139,14 @@ The variables a run reads:
 A new environment takes the lowest free 10.171.N.0/24, and the committed models of the system tests are all on 10.171.0.0/24. To record them there again, start with no environment on the host, use one environment at a time, and run the tests that make their own environment before the one that builds the kept one:
 
 ```bash
-just system ci     # deletes the kept environments
-VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just system env cluster update -run 'TestEnvCLI|TestClusterBootstrap|TestUpdateFromThePreviousStable'
-VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just system cluster -run TestClusterRemoveAndRejoin
+just test system ci     # deletes the kept environments
+VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just test system env cluster update -run 'TestEnvCLI|TestClusterBootstrap|TestUpdateFromThePreviousStable'
+VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just test system cluster -run TestClusterRemoveAndRejoin
 ```
 
 What a run leaves is under `$TMPDIR/virga-system`, `/tmp/virga-system` when `TMPDIR` is unset:
 
-- **The tests' output,** in `events/<time>-<pid>.json`, as the events of `go test -json`. `just system` prints it as it comes, each line behind its package, `[cluster/remove]` for one. Each package's own lines are in the directory of the same name without `.json`, in `cluster-remove.log` for that one, and can be followed there during the run. At the end it names each test that failed or didn't finish, and on the last line the file. `go run ./test/ci summary <file>` prints what the tests did and how long each package took. It takes the release, the channel and the number of environments from `VIRGA_RELEASE`, `VIRGA_CHANNEL` and `VIRGA_SYSTEM_ENVS` of its own call, so give it the run's. With no `VIRGA_RELEASE` it names the release that is the newest when you call it. It lists only the packages that had started, so after `-failfast` or an interrupt the others aren't in it. A full run is one with 36 tests.
+- **The tests' output,** in `events/<time>-<pid>.json`, as the events of `go test -json`. `just test system` prints it as it comes, each line behind its package, `[cluster/remove]` for one. Each package's own lines are in the directory of the same name without `.json`, in `cluster-remove.log` for that one, and can be followed there during the run. At the end it names each test that failed or didn't finish, and on the last line the file. `go run ./test/ci summary <file>` prints what the tests did and how long each package took. It takes the release, the channel and the number of environments from `VIRGA_RELEASE`, `VIRGA_CHANNEL` and `VIRGA_SYSTEM_ENVS` of its own call, so give it the run's. With no `VIRGA_RELEASE` it names the release that is the newest when you call it. It lists only the packages that had started, so after `-failfast` or an interrupt the others aren't in it. A full run is one with 36 tests.
 - **The logs of the runs of Virga that the tests start,** apart from the runs of real clusters. Each place has a state directory of its own, `state/<place>`, and a log is `virga/runs/<id>/log` in it. A test that fails in a harness call or in `suite.KeptAt` prints the path of its own. `state/0` has those of tests in no place and of the stops of kept environments.
 
 ## The kept environments
@@ -162,7 +163,7 @@ A kept environment is on the reference topology and outlasts a run. Each place h
 
 Four things delete it:
 
-- `TestCIClean`, before it runs `clean`, unless the test skips. So `just system` and `just system ci` delete every kept environment.
+- `TestCIClean`, before it runs `clean`, unless the test skips. So `just test system` and `just test system ci` delete every kept environment.
 - `test/ci clean`, on the runner before every run
 - the engine, when the layer `empty` is stale, which is when the topology changed or the code that creates an environment. It creates it again.
 - you, with the command below. After a change of `env.Schema` you have to, before any system test runs. Until then every test that needs an environment fails, with an error that names the kept environment and says to delete it. The same goes for one whose stored topology has a field the checkout doesn't know, as after a switch to an older branch. `virga env delete` can't read that one either, so delete it on the branch that created it.
@@ -209,7 +210,7 @@ func TestMain(m *testing.M) {
 
 - **A package is what runs beside others.** Its tests run one after another in one place, so none calls `t.Parallel`. A package of its own lets a long test run beside the rest, and short ones share one.
 - **A package's tests all start from the kept environment, or all make their own.** A test on the kept environment leaves its machines running until the process ends, so an environment that a later test makes would take its 12 GiB beside them, in one place.
-- **A new package that takes minutes goes into `system_order`,** in the `justfile`, at the place its time gives it. One that isn't there runs after those that are.
+- **A new package that takes minutes goes into `system_order`,** in `test/test.just`, at the place its time gives it. One that isn't there runs after those that are.
 - **A test starts with `suite.KeptAt(t, <layer>)`** and leans on nothing another test left. `suite.KeptAt` leaves the environment stopped and unlocked. `harness.Start` starts its cluster, and so does `suite.Kept(t).RequireCode(t, 0, "env", "start")` for a test of command lines.
 - **Steps are for one story on one cluster,** each working on what the ones before it left. They are never a place to add an unrelated check.
 - **It makes its own environment under the name `suite.Name(t)` gives** only when the creation, the build or the deletion is what it checks, and then it deletes it.
@@ -223,4 +224,4 @@ Excessive unit tests are discouraged.
 
 ## Examples
 
-`just example <name>` runs an example under `examples/` on a virtual cluster, and `just example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and each example's logs are under `$TMPDIR/virga-example/<name>/state`, until its next run starts.
+`just test example <name>` runs an example under `examples/` on a virtual cluster, and `just test example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just test system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and each example's logs are under `$TMPDIR/virga-example/<name>/state`, until its next run starts.
