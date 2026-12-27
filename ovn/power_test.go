@@ -549,6 +549,17 @@ func TestTheGatesWhereNoAppIsStopped(t *testing.T) {
 	requireRefusals(t, p, changedTo(func(_ *model.Cluster, s *ovn.State) { down(s, 2) }), map[string]string{completeName: down3})
 }
 
+// A power-off asks for all of it, whatever a member's status.
+func TestPowerOffWithAMemberThatIsntOnline(t *testing.T) {
+	for _, status := range []model.MemberStatus{model.Evacuated, model.Blocked} {
+		c := changedTo(func(c *model.Cluster, s *ovn.State) {
+			c.Members["node-3"] = model.Member{Status: status}
+			down(s, 2)
+		})
+		requireRefusals(t, powerOff(t, powered(), nil), c, map[string]string{"every member is online": fmt.Sprintf("node-3 is %s: ", status), completeName: down3})
+	}
+}
+
 // afterPowerOff is powered with the app stopped by a power-off that kept it, after change.
 func afterPowerOff(change func(c *model.Cluster, s *ovn.State)) *model.Cluster {
 	c := changedTo(change)

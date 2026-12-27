@@ -160,3 +160,63 @@ func TestPowerOnWithBoth(t *testing.T) {
 		}
 	})
 }
+
+func TestRebootWithBoth(t *testing.T) {
+	gates := map[string][]string{
+		"linstor": {"the sizes of node-1's volumes were read", "LINSTOR is in sync for node-1's reboot", "node-1 starts the controller's satellite"},
+		"ovn":     {knownGate, networkGate, completeName, majorityGate("node-1")},
+	}
+
+	before := map[string][]string{
+		"linstor": {"LINSTOR is in sync before node-1 reboots", "keep the size of node-1's volumes that grew", "note what runs on node-1"},
+		"ovn":     {readyWait("node-1")},
+	}
+
+	after := map[string][]string{
+		"linstor": {"readmit node-1", "start LINSTOR's controller on node-1", "node-1's satellite is back", "node-1 has its storage pools", "node-1 can be restored"},
+		"ovn":     {leaderWait("node-1")},
+	}
+
+	last := map[string][]string{
+		"linstor": {"start what stopped on node-1", "LINSTOR is in sync with node-1 back"},
+		"ovn":     {backWait("node-1")},
+	}
+
+	// The controller and one of the centrals run on node-1.
+	c := withBoth(t)
+
+	inEitherOrder(t, c, reboot("node-1"), func(t *testing.T, p *plan.Plan, first, second string) {
+		requireNames(t, "gates", gateNames(p), slices.Concat(
+			[]string{"node-1 is a member and answers", "node-1 is online or evacuated", "every member but node-1 is online", "the instances on node-1 were read"},
+			ofModules(gates, first, second),
+		))
+		requireRefusals(t, p, c, map[string]string{})
+		requireNames(t, "entries", entryNames(p), slices.Concat(
+			ofModules(before, first, second),
+			[]string{
+				"every member but node-1 is online",
+				"evacuate node-1",
+				"every member but node-1 is still up",
+				"reboot node-1",
+				"node-1 is ready and back in the cluster",
+				"node-1 and the others reach each other",
+			},
+			ofModules(after, first, second),
+			[]string{"restore node-1"},
+			ofModules(last, first, second),
+			[]string{"every member reaches the others"},
+		))
+	})
+}
+
+// The controller runs on node-1, so linstor's gates hold for another member that an abandoned reboot left Evacuated.
+func TestRebootOfAMemberLeftEvacuatedWithBoth(t *testing.T) {
+	c := withBoth(t)
+	c.Members["node-2"] = model.Member{Status: model.Evacuated}
+	hide(ovn.From(c), 1, "no running instance has the address 10.0.0.102")
+
+	inEitherOrder(t, c, reboot("node-2"), func(t *testing.T, p *plan.Plan, _, _ string) {
+		requireRefusals(t, p, c, map[string]string{})
+		requireReport(t, p, readyWait("node-2"), c, "")
+	})
+}

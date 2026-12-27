@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	waitDeadline = 5 * time.Minute  // of each wait for OVN
+	waitDeadline = 5 * time.Minute  // of each wait for OVN but
+	bootDeadline = 15 * time.Minute // of one that a member can still boot in, as incusos has it
 	restartTime  = 10 * time.Second // how long a gate rides out a central that restarts
 )
 
@@ -72,22 +73,22 @@ func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.Po
 	if s.Outside {
 		p.Note(outsideNote(s))
 	} else {
-		p.Wait(plan.Wait{Name: completeName, Check: unlessOutside(RaftComplete), Deadline: waitDeadline, OnFailure: beforeStarts(p)})
-		p.Wait(plan.Wait{Name: "every member is a chassis", Check: unlessOutside(everyMemberIsChassis), Deadline: waitDeadline, OnFailure: beforeStarts(p)})
+		p.Wait(plan.Wait{Name: completeName, Check: unlessLeftOutside(RaftComplete), Deadline: waitDeadline, OnFailure: beforeStarts(p)})
+		p.Wait(plan.Wait{Name: "every member is a chassis", Check: unlessLeftOutside(everyMemberIsChassis), Deadline: waitDeadline, OnFailure: beforeStarts(p)})
 	}
 
 	p.Wait(plan.Wait{Name: "every OVN network has started", Check: NetworksStarted, Deadline: waitDeadline, OnFailure: beforeStarts(p)})
 }
 
-// centralGates adds the gates on the centrals to p, planned from c, once however often it is asked. stopsApps says that p is a power-off, which would stop a central it was planned without and has to say how its apps run again.
+// centralGates adds the gates on the centrals to p, planned from c, once however often it is asked. stopsApps says that p is a power-off, which would stop a central it was planned without and has to say how its apps run again. Any other operation finishes one that was abandoned, so it asks less beside a member that is Evacuated or Blocked.
 func centralGates(p *plan.Plan, c *model.Cluster, stopsApps bool) {
 	if slices.ContainsFunc(p.Gates(), func(gate model.NamedCheck) bool { return gate.Name == knownGate }) {
 		return
 	}
 
-	known, offOVN, complete := centralsKnown, model.Check(centralsOffOVN), model.Check(databasesComplete)
+	known, offOVN, complete := unlessBlocked(centralsKnown), unlessBlocked(centralsOffOVN), unlessBlocked(completeBesideEvacuated)
 	if stopsApps {
-		known, offOVN, complete = centralsLeftRunning(p, c), resumable(p, offOVN), resumable(p, complete)
+		known, offOVN, complete = centralsLeftRunning(p, c), resumable(p, centralsOffOVN), resumable(p, databasesComplete)
 	}
 
 	p.GateWithin(knownGate, restartTime, known)
@@ -240,14 +241,25 @@ func databasesComplete(c *model.Cluster) error {
 	return model.Unjudged(unknown, knownGate)
 }
 
-// unlessOutside is check for a wait of a power-on, met where the centrals run outside the cluster. The plan can be made before anything runs that would tell.
+// unlessOutside is check, met where the centrals run outside the cluster. A plan can be made before a search settles that.
 func unlessOutside(check model.Check) model.Check {
 	return onOVN(func(c *model.Cluster, s *State) error {
-		if s.Outside || leftNoCentral(c, s) {
+		if s.Outside {
 			return nil
 		}
 
 		return check(c)
+	})
+}
+
+// unlessLeftOutside is unlessOutside for a wait of a power-on, which the list of the power-off meets too, since nothing may run yet that would tell.
+func unlessLeftOutside(check model.Check) model.Check {
+	return onOVN(func(c *model.Cluster, s *State) error {
+		if leftNoCentral(c, s) {
+			return nil
+		}
+
+		return unlessOutside(check)(c)
 	})
 }
 
@@ -268,9 +280,14 @@ func everyMemberIsChassis(c *model.Cluster) error {
 		return err
 	}
 
-	var errs []error
-	for _, member := range members {
-		errs = append(errs, ChassisOn(member)(c))
+	return areChassis(c, members)
+}
+
+// areChassis holds when ChassisOn does for each of members.
+func areChassis(c *model.Cluster, members []string) error {
+	errs := make([]error, len(members))
+	for i, member := range members {
+		errs[i] = ChassisOn(member)(c)
 	}
 
 	return report(errs)
