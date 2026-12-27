@@ -290,7 +290,7 @@ func TestAnUpdateByACommandLeavesNoMemberToReboot(t *testing.T) {
 		"no lists at first and node-2 VERSION_MISMATCH at the end": {reads(""), reads("VERSION_MISMATCH"), mismatch},
 		"nothing to do": {reads("ONLINE"), reads("ONLINE"), ""},
 		"nothing done with node-2 on an older release's satellite": {has("1.36.0", before), has("1.36.0", before), "node-2 has to reboot: " + olderStaged + nextOne},
-		"nothing done with node-2 on another version's satellite":  {has("1.35.3", target), has("1.35.3", target), "node-2 has to reboot: " + otherStaged + nextOne},
+		"nothing done with node-2 on another version's satellite":  {has("1.35.3", target), has("1.35.3", target), "node-2 has to reboot: " + otherStaged + noWayBack + nextOne + withNewerOne},
 		"nothing done with node-2 at VERSION_MISMATCH":             {reads("VERSION_MISMATCH"), reads("VERSION_MISMATCH"), mismatch},
 		"everything done": {func() *model.Cluster { return outdated(t) }, reads("ONLINE"), ""},
 		"everything done and a newer release staged by every member":  {func() *model.Cluster { return outdated(t) }, stagedLater, ""},

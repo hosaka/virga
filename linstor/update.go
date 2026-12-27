@@ -96,12 +96,22 @@ func notBehind(c *model.Cluster, s *State, member, release string) error {
 	case staged != "" && staged < needed:
 		return stagedFrom(c, member, needed)
 	case other:
-		return stagedMatches(s, member)
+		return otherStaged(s, member)
 	case s.Satellites[member].Connection == versionMismatch:
 		return satelliteOnline(s, member)
 	}
 
 	return nil
+}
+
+// otherStaged is why member, which has another version staged than the controller's, has to reboot. Where the controller is the newer one, no update goes on before a release has a satellite as new.
+func otherStaged(s *State, member string) error {
+	why := stagedMatches(s, member)
+	if !older(s.Members[member].Staged, s.Controller.Version) {
+		return why
+	}
+
+	return incusos.WaitsFor(fmt.Errorf("%w, and %w", why, errNewerController), "a release has the satellite "+s.Controller.Version+" or a newer one")
 }
 
 // releaseNeeded is the release whose satellite member has to have after an update to release: that one, or a newer one that another member staged a satellite of another version from. One of member's own version is no reason to reboot it.
