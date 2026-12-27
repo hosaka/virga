@@ -24,8 +24,11 @@ const (
 // satellitesDeadline is how long a power-on waits for every member's satellite, before the wait on Synced. Tests shorten it.
 var satellitesDeadline = 5 * time.Minute
 
-// syncName is the name of the gate and the waits on Synced.
-const syncName = "LINSTOR is in sync"
+// The names of the gate and the waits on Synced, and of the gate on the instance the controller runs in.
+const (
+	syncName     = "LINSTOR is in sync"
+	instanceGate = "LINSTOR's controller is known"
+)
 
 // The ways on of a power-off that began and of a power-on.
 const (
@@ -67,8 +70,8 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 		p.Note(inNoInstance(s.Controller.Connection))
 	}
 
-	p.GateWithin("LINSTOR's controller is known", reconnectTime, unjudgedWithout(syncName, controllerLeftRunning(p, c)))
-	p.Gate("no infrastructure has a volume on LINSTOR", resumable(p, noInfrastructureOnLINSTOR(p)))
+	p.GateWithin(instanceGate, reconnectTime, unjudgedWithout(syncName, controllerLeftRunning(p, c)))
+	p.Gate("no infrastructure has a volume on LINSTOR", unjudgedWithoutInstance(p, resumable(p, noInfrastructureOnLINSTOR(p))))
 	p.GateWithin(syncName, syncedWithin(c), syncedOrWayOn(p))
 	p.Gate("every member starts the controller's satellite", unjudgedWithout(syncName, resumable(p, ControllerAnswers)))
 	p.GateWithin("whether each replica is in use is known", reconnectTime, unjudgedWithout(syncName, resumable(p, UseKnown)))
@@ -236,6 +239,20 @@ func instanceKnown(p *plan.Plan) model.Check {
 		}
 
 		return fmt.Errorf("%w. Delete it if it is broken for good and start the power-off again", err)
+	}
+}
+
+// unjudgedWithoutInstance is check, of p's infrastructure. While it isn't known which instance the controller runs in, one that holds hasn't looked at that instance and waits on instanceGate.
+func unjudgedWithoutInstance(p *plan.Plan, check model.Check) model.Check {
+	known := instanceKnown(p)
+
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if err != nil {
+			return err
+		}
+
+		return model.Unjudged(known(c), instanceGate)
 	}
 }
 

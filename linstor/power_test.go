@@ -252,6 +252,23 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 	cluster.From(unread).PoolsUnread, cluster.From(unread).Drivers = "no route", nil
 	requireError(t, gate(unread), "which pools are on LINSTOR isn't known: no route")
 
+	// The controller can have a volume there too while its instance isn't known, on a resume as well.
+	const (
+		several = "several instances have the address 10.171.0.101: a/x and b/y"
+		unknown = "the instance it runs in isn't known and could be stopped as an app: " + several
+	)
+
+	first, resumed := powerOffPlan(t, planned), powerOffPlan(t, planned, "note the running apps")
+
+	hidden := on("data")
+	linstor.From(hidden).Controller.InstanceUnread = several
+	requireUnjudged(t, first, hidden, controllerGate, unknown, infrastructureGate)
+	requireUnjudged(t, resumed, hidden, controllerGate, unknown+". "+seeTo, infrastructureGate)
+
+	hidden = on("remote")
+	linstor.From(hidden).Controller.InstanceUnread = several
+	requireJudged(t, p, hidden, infrastructureGate, "default/ovn-central"+onLinstor)
+
 	// No module names it here, so it is an app and is stopped.
 	err := checkOf(t, powerOffPlan(t, planned).Gates(), infrastructureGate)(on("remote"))
 	if err != nil {
@@ -304,10 +321,12 @@ func TestPowerOffRefusesWhatItCouldNotFinish(t *testing.T) {
 		}
 	}
 
+	unknown := "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y"
 	want := map[string]string{
-		controllerGate: "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y",
-		useGate:        rebootFirst("2 replicas"),
-		sizeGate:       "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR",
+		controllerGate:     unknown,
+		infrastructureGate: unknown,
+		useGate:            rebootFirst("2 replicas"),
+		sizeGate:           "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR",
 	}
 
 	if !reflect.DeepEqual(refused, want) {
@@ -517,11 +536,11 @@ func TestPowerOffNamesTheControllerOnce(t *testing.T) {
 
 	// Of several controllers that all give no answer none has an address to find its instance by.
 	linstor.From(c).Controller.InstanceUnread = "no route"
-	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, controllerGate, satelliteGate, useGate, sizeGate, grownGate)
+	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, controllerGate, infrastructureGate, satelliteGate, useGate, sizeGate, grownGate)
 	requireError(t, checkOf(t, powerOffPlan(t, c).Gates(), controllerGate)(c), "the instance it runs in isn't known and could be stopped as an app: the controller wasn't read: no route")
 
 	// The record of a resume has the sizes.
-	requireUnjudged(t, powerOffPlan(t, withVolume(t, exact), "note the running apps"), c, syncName, reason+abandonAndPowerOn, controllerGate, satelliteGate, useGate, grownGate)
+	requireUnjudged(t, powerOffPlan(t, withVolume(t, exact), "note the running apps"), c, syncName, reason+abandonAndPowerOn, controllerGate, infrastructureGate, satelliteGate, useGate, grownGate)
 }
 
 func TestPowerOffHidesNoReasonBehindTheController(t *testing.T) {
