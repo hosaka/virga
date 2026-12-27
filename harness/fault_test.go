@@ -70,7 +70,7 @@ func losing(t *testing.T, clustered bool, still []string) (c *Cluster, nodes []*
 	}
 
 	server := api.Server{ServerUntrusted: api.ServerUntrusted{APIExtensions: []string{"clustering"}, Auth: "trusted"}}
-	server.Environment.ServerClustered = clustered
+	server.Environment.ServerClustered, server.Environment.Certificate = clustered, nodes[0].Certificate()
 
 	for _, n := range nodes {
 		n.Handle("/1.0/cluster/members", listed)

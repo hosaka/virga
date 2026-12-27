@@ -15,6 +15,7 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -424,6 +425,11 @@ func (coder) Code(roots [][]string) ([][]layer.Input, error) {
 	return code, nil
 }
 
+// boundTo is staged as layer.Data takes it, with the test's context.
+func boundTo(t *testing.T, staged func(context.Context) ([]layer.Input, []string, error)) func() ([]layer.Input, []string, error) {
+	return func() ([]layer.Input, []string, error) { return staged(t.Context()) }
+}
+
 func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	const release = "202612151427"
 
@@ -441,7 +447,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 
 	checkedOut := checkout(t, infraFiles())
 
-	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: runtime.Staged(infra(), checkedOut)}, modules, coder{})
+	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, runtime.Staged(infra(), checkedOut))}, modules, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}
@@ -458,7 +464,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	refusal := filepath.Dir(outside) + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing"
 
 	for dir, stale := range map[string][]string{checkedOut: nil, outside: {"platform", "above", "mine"}} {
-		states, err := runtime.LayerStates(e, modules, dir, layersFrom(dir))
+		states, err := runtime.LayerStates(t.Context(), e, modules, dir, layersFrom(dir))
 		if err != nil || len(states) != 6 {
 			t.Fatalf("LayerStates() = %+v, %v, want the six layers", states, err)
 		}
@@ -498,7 +504,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 			return r.RestoreLayer(t.Context(), e, layersFrom(outside), "platform", false)
 		},
 		"a prune": func(r *runtime.Run) error {
-			_, err := r.PruneLayers(e, layersFrom(outside))
+			_, err := r.PruneLayers(t.Context(), e, layersFrom(outside))
 
 			return err
 		},
@@ -567,6 +573,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		build func(t *testing.T, root string, stage func() error) error // the layer's one step
+		bound bool                                                      // whether a command is bound to the poweroff
 		want  string                                                    // in the build's error, "" for a snapshot
 	}{
 		"another branch at the staging and the keyed one at the end": {
@@ -589,7 +596,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 				return staged
 			},
-			want: "step s: staging the workspace: file infra/main.tf changed, file infra/x.tf is new, file infra/y.tf is new and 1 more since the layer's key was taken, so nothing was applied from the copy",
+			want: "step s: staging the workspace: file infra/main.tf changed, file infra/x.tf is new, file infra/y.tf is new and 1 more since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform. Operation ",
 		},
 		"an edit after the staging": {
 			build: func(t *testing.T, root string, stage func() error) error {
@@ -615,7 +622,17 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 				return stage()
 			},
-			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy",
+			want: "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again, or virga env rebuild platform. Operation ",
+		},
+		"an edit before the staging, with a bound command": {
+			build: func(t *testing.T, root string, stage func() error) error {
+				t.Helper()
+				write(t, filepath.Join(root, "main.tf"), "an edit")
+
+				return stage()
+			},
+			bound: true,
+			want:  "step s: staging the workspace: file infra/main.tf changed since the layer's key was taken, so nothing was applied from the copy. Run virga test again. Operation ",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -632,11 +649,22 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 					return w.Close()
 				})
 			})
-			modules := []module.Module{s}
+
+			planned := func(p *plan.Plan, _ *model.Cluster, _ struct{}) { p.Post("p", holds) }
+			off := op.New(op.Spec[struct{}]{Name: "poweroff", Plan: planned})
+			on := op.New(op.Spec[struct{}]{Name: "poweron", Plan: planned})
+			modules := []module.Module{s, powerModule{worldModule: s.worldModule, off: off.With(struct{}{}), on: on.With(struct{}{})}}
+
+			files, commands := map[op.Definition]string{}, map[op.Definition]runtime.Command{}
+			if tc.bound {
+				script, _ := carryScript(t, "")
+				files[off], commands[off] = script, runtime.Command{Path: script}
+			}
+
 			platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
 			staged := runtime.Staged(infra(), dir)
 
-			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: staged}, modules, coder{})
+			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: files, Staged: boundTo(t, staged)}, modules, coder{})
 			if err != nil {
 				t.Fatalf("Wanted: %v", err)
 			}
@@ -655,7 +683,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 			}
 
 			target, _ := served(t)
-			r, _ := start(t, runtime.Options{Target: target, Modules: modules, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}})
+			r, _ := start(t, runtime.Options{Target: target, Modules: modules, Dir: dir, Seam: infra(), Facts: &seam.Facts{Name: "lab"}, Bound: commands})
 
 			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{platform}, Topology: top, Staged: staged}, wanted[2])
 			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
@@ -676,5 +704,230 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 
 			t.Cleanup(func() { _ = w.Close() })
 		})
+	}
+}
+
+func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
+	const (
+		release = "202612151427"
+		since   = " changed since the layer's key was taken, so it wasn't run. Run virga test again"
+	)
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+
+	for name, tc := range map[string]struct {
+		bound  string // the operation a command is bound to, "" for none
+		edited string // the operation whose command is edited once the key is taken, "" for none
+		want   string // how the build's error ends, "" for a snapshot
+	}{
+		"no edit":                    {bound: "poweroff"},
+		"an edit to a bound command": {"poweroff", "poweroff", "the command bound to world.poweroff" + since},
+		"an edit to an intent's own": {"poweroff", "form", "command carry.sh" + since},
+		"an edit to an intent's own above a layer with a bound command": {"bootstrap", "form", "command carry.sh" + since},
+		"an edit to an intent's own without a bound command":            {"", "form", "command carry.sh" + since + ", or virga env rebuild platform"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			formScript, formDir := carryScript(t, "")
+			boundScript, boundDir := carryScript(t, "")
+			scripts := map[string]string{"form": formScript, tc.bound: boundScript}
+
+			posts := func(struct{}) []model.NamedCheck { return []model.NamedCheck{{Name: "p", Check: holds}} }
+			form := op.New(op.Spec[struct{}]{Name: "form", Command: filepath.Base(formScript), Posts: posts})
+
+			planned := func(p *plan.Plan, _ *model.Cluster, _ struct{}) { p.Post("p", holds) }
+			off := op.New(op.Spec[struct{}]{Name: "poweroff", Plan: planned})
+			on := op.New(op.Spec[struct{}]{Name: "poweron", Plan: planned})
+			bootstrap := op.New(op.Spec[struct{}]{Name: "bootstrap", Plan: planned})
+
+			files, commands := map[op.Definition]string{}, map[op.Definition]runtime.Command{}
+			if tc.bound != "" {
+				bound := map[string]op.Definition{"poweroff": off, "bootstrap": bootstrap}[tc.bound]
+				files[bound], commands[bound] = boundScript, runtime.Command{Path: boundScript}
+			}
+
+			world := worldModule{w: newWorld()}
+			modules := []module.Module{
+				named{worldModule: world, name: "former", ops: []op.Definition{bootstrap, form}},
+				powerModule{worldModule: world, off: off.With(struct{}{}), on: on.With(struct{}{})},
+			}
+
+			clustered := layer.New("clustered", layer.Installed, bootstrap.With(struct{}{}))
+			platform := layer.New("platform", clustered, form.With(struct{}{}))
+
+			wanted, err := layer.Wanted(platform, layer.Data{
+				Topology: top, Release: release, Host: env.Settings{}, Dir: formDir, Bound: files,
+			}, modules, coder{})
+			if err != nil {
+				t.Fatalf("Wanted: %v", err)
+			}
+
+			h, connected := hostOf(t, top, release, wanted[:3])
+			powered(h, "node-1", true)
+
+			e, err := env.Open(connected, "lab")
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+
+			// A build neither starts nor waits for a lost node, and powers off the cluster of one that runs.
+			err = e.SetLost([]string{"node-1"})
+			if err != nil {
+				t.Fatalf("SetLost: %v", err)
+			}
+
+			ran := filepath.Join(t.TempDir(), "ran")
+			if tc.edited != "" {
+				write(t, scripts[tc.edited], "#!/bin/sh\n: > '"+ran+"'\n")
+			}
+
+			target, _ := members(t, 0)
+			r, out := start(t, runtime.Options{Target: target, Modules: modules, Dir: formDir, Bound: commands})
+
+			err = r.Build(t.Context(), e, runtime.Layers{Known: []layer.Layer{clustered, platform}, Topology: top}, wanted[3])
+			if (err == nil) != (tc.want == "") || err != nil && (!strings.HasSuffix(err.Error(), tc.want) || errors.Is(err, runtime.ErrRefused)) {
+				t.Errorf("the build = %v with the output %q, want the failure %q", err, lines(out), tc.want)
+			}
+
+			taken := slices.Contains(h.snapshots, env.SnapshotName(env.LayerRef{Name: "platform", Key: wanted[3].Key}))
+			if taken != (tc.want == "") {
+				t.Errorf("the build took the snapshot %t, want %t", taken, tc.want == "")
+			}
+
+			if tc.edited == "" {
+				if exists(filepath.Join(formDir, "conf"))(nil) != nil || exists(filepath.Join(boundDir, "conf"))(nil) != nil {
+					t.Errorf("the build printed %q, want both commands run", lines(out))
+				}
+
+				return
+			}
+
+			if exists(ran)(nil) == nil {
+				t.Error("the build ran the edited command")
+			}
+
+			err = errors.Join(
+				r.Operate(t.Context(), runtime.Request{Name: "former.form", Intent: form.With(struct{}{})}),
+				r.StopEnv(t.Context(), e, false),
+			)
+			if err != nil || exists(ran)(nil) != nil {
+				t.Errorf("the operations outside a build = %v with the output %q, want the edited command run", err, lines(out))
+			}
+		})
+	}
+}
+
+func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
+	const release = "202612151427"
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "")
+
+	form := op.New(op.Spec[struct{}]{Name: "form", Plan: func(p *plan.Plan, _ *model.Cluster, _ struct{}) {
+		p.Step(plan.Step{Name: "s", Do: func(context.Context, *plan.Action) error {
+			t.Error("the build ran a step beside the bound command")
+
+			return nil
+		}})
+		p.Post("p", holds)
+	}})
+	modules := []module.Module{former{worldModule{w: newWorld()}, form}}
+	clustered := layer.New("clustered", layer.Installed, form.With(struct{}{}))
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	known := runtime.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: coder{}}
+
+	wantedWith := func(bound map[op.Definition]string) []layer.Manifest {
+		wanted, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: bound}, modules, coder{})
+		if err != nil {
+			t.Fatalf("Wanted: %v", err)
+		}
+
+		return wanted
+	}
+
+	// The environment has the layer as the CLI builds it, and one a test took on the layer that the binding builds.
+	built := wantedWith(map[op.Definition]string{form: script})[2]
+	code := []layer.Input{{Name: "the tests", Hash: "t"}}
+	mine := layer.NamedManifest("mine", built, code)
+	_, connected := hostOf(t, top, release, append(wantedWith(nil), mine))
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// A build neither starts nor waits for a lost node.
+	err = e.SetLost([]string{"node-1"})
+	if err != nil {
+		t.Fatalf("SetLost: %v", err)
+	}
+
+	// run is a new run with the binding, started without a target as Ensure wants it.
+	run := func(target *module.Target) (*runtime.Run, *bytes.Buffer) {
+		out := &bytes.Buffer{}
+
+		r, err := runtime.Start(runtime.Options{
+			StateDir: t.TempDir(), Out: out, Target: target, Modules: modules,
+			Bound: map[op.Definition]runtime.Command{form: {Path: filepath.Base(script), Dir: dir}},
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		t.Cleanup(func() { _ = r.Close() })
+
+		return r, out
+	}
+
+	r, _ := run(target)
+
+	err = r.Build(t.Context(), e, known, built)
+	if err != nil || exists(filepath.Join(dir, "conf"))(nil) != nil {
+		t.Fatalf("the build = %v, want the bound command run", err)
+	}
+
+	ensure := func(w runtime.Want) func(r *runtime.Run) error {
+		return func(r *runtime.Run) error {
+			w.Name, w.Command, w.Layers = "lab", "a test", known
+			_, err := r.Ensure(t.Context(), connected, w)
+
+			return err
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		do   func(r *runtime.Run) error
+		want layer.Manifest
+	}{
+		"a restore of clustered": {func(r *runtime.Run) error { return r.RestoreLayer(t.Context(), e, known, "clustered", false) }, built},
+		"a test at clustered":    {ensure(runtime.Want{Layer: "clustered"}), built},
+		"a test at mine":         {ensure(runtime.Want{Layer: "mine", Named: &runtime.Named{Below: "clustered", Code: code}}), mine},
+	} {
+		r, out := run(nil)
+		err := tc.do(r)
+
+		restored := "layer " + tc.want.Layer + ": restored, key " + tc.want.Key[:12]
+		if err != nil || !slices.Equal(lines(out), []string{restored}) {
+			t.Errorf("%s with the binding = %v with the output %q, want %q alone", name, err, lines(out), restored)
+		}
+	}
+
+	states, err := runtime.LayerStates(t.Context(), e, modules, "", known)
+	if err != nil || len(states) != 5 {
+		t.Fatalf("LayerStates() = %+v, %v, want empty, installed, clustered twice and mine", states, err)
+	}
+
+	for _, state := range states {
+		throughTheBinding := state.Key == built.Key || state.Key == mine.Key
+		if state.Current == throughTheBinding || throughTheBinding && !slices.Equal(state.Changed, []string{"the command bound to former.form is gone"}) {
+			t.Errorf("the CLI, which has no binding, has %+v, want stale %t, naming the command", state, throughTheBinding)
+		}
+	}
+
+	r, _ = run(nil)
+
+	deleted, err := r.PruneLayers(t.Context(), e, known)
+	if err != nil || len(deleted) != 1 || deleted[0].Key == built.Key || deleted[0].Name != "clustered" {
+		t.Errorf("a prune with the binding deleted %v, %v, want the CLI's clustered alone", deleted, err)
 	}
 }

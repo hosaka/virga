@@ -263,6 +263,21 @@ func TakingPart(modules []module.Module, d Definition) []module.Module {
 	return slices.DeleteFunc(slices.Clone(modules), func(m module.Module) bool { return !taking[m.Name()] })
 }
 
+// Working are the modules d's run is made of, its owner and those that take part, in module order.
+func Working(modules []module.Module, d Definition) []module.Module {
+	working := map[string]bool{}
+	for _, m := range TakingPart(modules, d) {
+		working[m.Name()] = true
+	}
+
+	owner, _, ok := OwnerOf(modules, d)
+	if ok {
+		working[owner.Name()] = true
+	}
+
+	return slices.DeleteFunc(slices.Clone(modules), func(m module.Module) bool { return !working[m.Name()] })
+}
+
 // ErrRefused marks a local command's refusal, exit code 2.
 var ErrRefused = errors.New("refused")
 

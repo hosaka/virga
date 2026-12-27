@@ -1,12 +1,14 @@
 package incusos_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	osapi "github.com/lxc/incus-os/incus-osd/api"
+	"github.com/lxc/incus-os/incus-osd/api/images"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
@@ -27,7 +31,7 @@ import (
 	"hosaka.cc/virga/test/hooked"
 )
 
-// lab is a cluster of three fakes that do what an evacuation, a restore, a reboot and a removal ask of them. A field is set before a run, or by listed, evacuated and printed, which are called one at a time.
+// lab is a cluster of three fakes that do what an update, an evacuation, a restore, a reboot and a removal ask of them. A field is set before a run, or by listed, evacuated and printed, which are called one at a time.
 type lab struct {
 	nodes     []*fake.Node
 	hooks     []module.Module // that a run has beside incusos and cluster
@@ -36,6 +40,12 @@ type lab struct {
 	mu        sync.Mutex
 	status    map[string]string // of each member
 	booted    map[string]time.Time
+	offers    string            // the release the provider has, which a check stages
+	runs      map[string]string // the release of each member, as the next two
+	staged    map[string]string
+	picked    map[string]string // what it boots in place of the staged one, "" for that
+	checked   map[string]time.Time
+	starting  bool        // whether node-2 isn't ready yet once it has booted again
 	listed    func() bool // whether the member that is asked gives the list of the members
 	evacuated func()      // as node-2's evacuation ends
 	printed   func(line string)
@@ -60,6 +70,11 @@ func newLab(t *testing.T, remote bool) *lab {
 		state:     t.TempDir(),
 		status:    map[string]string{},
 		booted:    map[string]time.Time{},
+		offers:    release,
+		runs:      map[string]string{},
+		staged:    map[string]string{},
+		picked:    map[string]string{},
+		checked:   map[string]time.Time{},
 		listed:    func() bool { return true },
 		evacuated: func() {},
 		printed:   func(string) {},
@@ -84,11 +99,19 @@ func newLab(t *testing.T, remote bool) *lab {
 	}
 
 	for i := range l.nodes {
-		l.status[l.name(i)], l.booted[l.name(i)] = "Online", time.Now().Add(-time.Hour)
+		l.status[l.name(i)], l.booted[l.name(i)], l.runs[l.name(i)] = "Online", time.Now().Add(-time.Hour), release
 	}
 
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		_, _ = w.Write(fake.SignedIndex(t, images.Index{Format: "1.0", Updates: []images.UpdateFull{releaseOn(l.offers, "stable")}}))
+	}))
+	t.Cleanup(index.Close)
+
 	for i := range l.nodes {
-		l.serve(t, i)
+		l.serve(t, i, index.URL+"/os")
 	}
 
 	return l
@@ -98,17 +121,13 @@ func (l *lab) name(i int) string {
 	return fmt.Sprintf("node-%d", i+1)
 }
 
-// serve makes node i answer as a member.
-func (l *lab) serve(t *testing.T, i int) {
+// serve makes node i answer as a member whose images provider is at url.
+func (l *lab) serve(t *testing.T, i int, url string) {
 	t.Helper()
 
 	n := l.nodes[i]
 
-	root := incusRoot(l.name(i))
-	root.APIExtensions = append(root.APIExtensions, "instance_all_projects", "storage", "storage_volumes_all_projects")
-	root.Environment.CertificateFingerprint = "f1"
-
-	n.Handle("/1.0", root)
+	n.Handle("/1.0", l.root(l.name(i)))
 	n.Handle("/1.0/instances", []api.Instance{})
 	n.Handle("/1.0/certificates", []api.Certificate{})
 	n.Handle("/1.0/storage-pools", []string{})
@@ -144,32 +163,14 @@ func (l *lab) serve(t *testing.T, i int) {
 		})
 	}
 
-	n.HandleFunc("/1.0/cluster/members/node-2/state", func(r *http.Request) (int, any) {
-		var post api.ClusterMemberStatePost
-
-		err := json.NewDecoder(r.Body).Decode(&post)
-		if err != nil {
-			return http.StatusBadRequest, err.Error()
-		}
-
-		return http.StatusAccepted, api.Operation{ID: post.Action, Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
-	})
-
-	for action, status := range map[string]string{"evacuate": "Evacuated", "restore": "Online"} {
-		n.HandleFunc("/1.0/operations/"+action+"/wait", func(*http.Request) (int, any) {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-
-			l.status["node-2"] = status
-			if action == "evacuate" {
-				l.evacuated()
-			}
-
-			return http.StatusOK, api.Operation{ID: action, Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success}
-		})
+	for m := range l.nodes {
+		l.serveState(n, l.name(m))
 	}
 
-	for path, metadata := range installedAPI(t, l.target()) {
+	served := installedAPI(t, l.target())
+	served["/os/1.0/system/provider"], served["/os/1.0/debug/log"] = provider("images", url), nil
+
+	for path, metadata := range served {
 		n.HandleFunc(path, func(r *http.Request) (int, any) { return l.incusOS(i, r, metadata) })
 	}
 
@@ -177,10 +178,59 @@ func (l *lab) serve(t *testing.T, i int) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
-		l.booted[l.name(i)] = time.Now()
+		name := l.name(i)
+		l.booted[name], l.runs[name] = time.Now(), cmp.Or(l.picked[name], l.staged[name], l.runs[name])
 
 		return http.StatusOK, nil
 	})
+
+	n.HandleFunc("/os/1.0/system/update/:check", func(*http.Request) (int, any) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		l.checked[l.name(i)], l.staged[l.name(i)] = time.Now(), l.offers
+
+		return http.StatusOK, nil
+	})
+}
+
+// root is what member's Incus answers at /1.0.
+func (*lab) root(member string) api.Server {
+	root := incusRoot(member)
+	root.APIExtensions = append(root.APIExtensions, "instance_all_projects", "storage", "storage_volumes_all_projects")
+	root.Environment.CertificateFingerprint = "f1"
+
+	return root
+}
+
+// serveState makes n take the evacuation and the restore of member, each done once it is waited for.
+func (l *lab) serveState(n *fake.Node, member string) {
+	n.HandleFunc("/1.0/cluster/members/"+member+"/state", func(r *http.Request) (int, any) {
+		var post api.ClusterMemberStatePost
+
+		err := json.NewDecoder(r.Body).Decode(&post)
+		if err != nil {
+			return http.StatusBadRequest, err.Error()
+		}
+
+		return http.StatusAccepted, api.Operation{ID: post.Action + "-" + member, Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	})
+
+	for action, status := range map[string]string{"evacuate": "Evacuated", "restore": "Online"} {
+		id := action + "-" + member
+
+		n.HandleFunc("/1.0/operations/"+id+"/wait", func(*http.Request) (int, any) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+
+			l.status[member] = status
+			if action == "evacuate" {
+				l.evacuated()
+			}
+
+			return http.StatusOK, api.Operation{ID: id, Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success}
+		})
+	}
 }
 
 // member is node i as the list has it.
@@ -191,7 +241,7 @@ func (l *lab) member(i int) api.ClusterMember {
 	return m
 }
 
-// incusOS is what node i answers r with, or the member it passes r on to: metadata, and at the root since when that one is up.
+// incusOS is what node i answers r with, or the member it passes r on to: metadata, and what the lab has of that one's boot, releases and checks.
 func (l *lab) incusOS(i int, r *http.Request, metadata any) (int, any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -207,10 +257,18 @@ func (l *lab) incusOS(i int, r *http.Request, metadata any) (int, any) {
 		return http.StatusServiceUnavailable, "Cluster member \"" + name + "\" is offline"
 	}
 
-	if r.URL.Path == "/os/1.0" {
+	switch r.URL.Path {
+	case "/os/1.0":
 		return http.StatusOK, map[string]any{"environment": map[string]any{
-			"os_version": release, "system_is_ready": true, "uptime": int(time.Since(l.booted[name]).Seconds()),
+			"os_version": l.runs[name], "os_version_next": l.staged[name], "system_is_ready": name != "node-2" || !l.starting, "uptime": int(time.Since(l.booted[name]).Seconds()),
 		}}
+	case "/os/1.0/debug/log":
+		return http.StatusOK, []map[string]string{{"_BOOT_ID": l.booted[name].String()}}
+	case "/os/1.0/system/update":
+		return http.StatusOK, osapi.SystemUpdate{
+			Config: osapi.SystemUpdateConfig{Channel: "stable", CheckFrequency: "never"},
+			State:  osapi.SystemUpdateState{LastCheck: l.checked[name], Status: "OS update check completed"},
+		}
 	}
 
 	return http.StatusOK, metadata
@@ -247,6 +305,13 @@ func (l *lab) reboot(t *testing.T, resume string) (*runtime.Run, error) {
 	t.Helper()
 
 	return l.operate(t, "incusos.reboot", incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}), resume)
+}
+
+// update updates the cluster, or goes on with the operation resume.
+func (l *lab) update(t *testing.T, resume string) (*runtime.Run, error) {
+	t.Helper()
+
+	return l.operate(t, "incusos.update", incusos.Update.With(incusos.UpdateArgs{}), resume)
 }
 
 // rebootsAsked are the requests of a reboot any of the fakes saw.
@@ -324,11 +389,7 @@ func TestTheClusterReachesAMemberThatIsBack(t *testing.T) {
 			}
 		}
 
-		root := incusRoot("node-1")
-		root.APIExtensions = append(root.APIExtensions, "instance_all_projects", "storage", "storage_volumes_all_projects")
-		root.Environment.CertificateFingerprint = "f1"
-
-		return http.StatusOK, root
+		return http.StatusOK, l.root("node-1")
 	})
 
 	l.hooks = []module.Module{hooked.Module{Label: "a", OnDo: func(_ context.Context, moment string) error {
@@ -479,6 +540,68 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	}
 }
 
+func TestARebootStoppedBeforeTheRestoreGoesOn(t *testing.T) {
+	const see = "See to what the report names and resume the operation, which restores node-2. "
+
+	// node-1 passes no request to node-2 while apart says so.
+	parted := func(l *lab, apart *atomic.Bool) {
+		apart.Store(true)
+		l.nodes[0].HandleFunc("/1.0", func(r *http.Request) (int, any) {
+			if r.URL.Query().Get("target") == "node-2" && apart.Load() {
+				return http.StatusServiceUnavailable, "node-2 isn't reached"
+			}
+
+			return http.StatusOK, l.root("node-1")
+		})
+	}
+
+	for wait, tc := range map[string]struct {
+		broken func(l *lab) (mend func())
+		want   string
+	}{
+		"node-2 is ready and back in the cluster": {
+			func(l *lab) func() {
+				l.evacuated = func() { l.starting = true }
+
+				return func() { l.starting = false }
+			},
+			see + "Once its Incus answers, incus cluster restore <remote>:node-2 brings back what can't wait",
+		},
+		"node-2 and the others reach each other": {
+			func(l *lab) func() {
+				var apart atomic.Bool
+
+				parted(l, &apart)
+
+				return func() { apart.Store(false) }
+			},
+			see + "Through a member that reaches it, incus cluster restore <remote>:node-2 brings back what can't wait",
+		},
+	} {
+		t.Run(wait, func(t *testing.T) {
+			incusos.ShortenReboot(t, 3*time.Second)
+
+			l := newLab(t, false)
+			mend := tc.broken(l)
+
+			r, err := l.reboot(t, "")
+			requireFails(t, err, "wait "+wait+": ")
+			requireFails(t, err, ". "+tc.want+". Operation "+r.ID+" is unfinished.")
+
+			if l.status["node-2"] != "Evacuated" {
+				t.Errorf("node-2 is %s once the reboot stopped, want it Evacuated", l.status["node-2"])
+			}
+
+			mend()
+
+			_, err = l.reboot(t, r.ID)
+			if err != nil || len(l.rebootsAsked()) != 1 || l.status["node-2"] != "Online" {
+				t.Fatalf("its resume = %v after %q, node-2 %s, want it done with no other reboot and node-2 Online", err, l.rebootsAsked(), l.status["node-2"])
+			}
+		})
+	}
+}
+
 func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
 	l := newLab(t, false)
 	l.nodes[0].HandleFunc("/1.0/cluster/members/node-2/state", func(*http.Request) (int, any) {
@@ -544,5 +667,79 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	_, err = l.reboot(t, r.ID)
 	if err != nil || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume with the list back after its gates = %v after %q, want it done with no other reboot", err, l.rebootsAsked())
+	}
+}
+
+// The releases that the lab's provider has after the one its members run.
+const (
+	newer  = "209901010000"
+	newest = "209902010000"
+)
+
+func TestAnUpdateThatMissedItsTargetStartsOver(t *testing.T) {
+	const startOver = "Run virga operation abandon and the update again, which brings every member to the newest release"
+
+	for name, tc := range map[string]struct {
+		line      string // of the first run, at which the cluster changes
+		change    func(l *lab)
+		want, end string // how the run stops, and the release of every member after the next update
+	}{
+		"a member booted a later release": {
+			line:   "wait every member is online: done",
+			change: func(l *lab) { l.offers, l.staged["node-1"] = newest, newest },
+			want:   "wait node-1 runs " + newer + ": node-1 booted " + newest + ", not " + newer + ". IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu. " + startOver,
+			end:    newest,
+		},
+		"a member booted the older image": {
+			line:   "wait node-1 staged " + newer + ": done",
+			change: func(l *lab) { l.picked["node-1"] = release },
+			want:   "wait node-1 runs " + newer + ": node-1 booted " + release + ", not " + newer + ". IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu. " + startOver,
+			end:    newer,
+		},
+		"a check staged a later release": {
+			line:   "wait node-1 staged " + newer + ": done",
+			change: func(l *lab) { l.offers = newest },
+			want:   "wait node-2 staged " + newer + ": node-2 finished its check and staged " + newest + ", not " + newer + ". No member was rebooted. " + startOver,
+			end:    newest,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			l := newLab(t, false)
+			l.offers = newer
+			l.printed = func(line string) {
+				if line == tc.line {
+					tc.change(l)
+				}
+			}
+
+			r, err := l.update(t, "")
+			requireFails(t, err, tc.want+". Operation "+r.ID+" is unfinished.")
+
+			asked := len(l.rebootsAsked())
+			l.printed, l.picked = func(string) {}, map[string]string{}
+
+			_, err = l.update(t, r.ID)
+			requireFails(t, err, startOver+". Operation "+r.ID+" is unfinished.")
+
+			if len(l.rebootsAsked()) != asked {
+				t.Errorf("the resume asked for %q, want no other reboot", l.rebootsAsked())
+			}
+
+			err = r.Records().Abandon(r.ID)
+			if err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+
+			_, err = l.update(t, "")
+			requireHolds(t, "the next update", err)
+
+			for member, runs := range l.runs {
+				if runs != tc.end || l.status[member] != "Online" {
+					t.Errorf("after the next update %s runs %s and is %s, want %s and Online", member, runs, l.status[member], tc.end)
+				}
+			}
+		})
 	}
 }

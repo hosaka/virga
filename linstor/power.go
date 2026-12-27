@@ -24,8 +24,11 @@ const (
 // satellitesDeadline is how long a power-on waits for every member's satellite, before the wait on Synced. Tests shorten it.
 var satellitesDeadline = 5 * time.Minute
 
-// syncName is the name of the gate and the waits on Synced.
-const syncName = "LINSTOR is in sync"
+// The names of the gate and the waits on Synced, and of the gate on the instance the controller runs in.
+const (
+	syncName     = "LINSTOR is in sync"
+	instanceGate = "LINSTOR's controller is known"
+)
 
 // The ways on of a power-off that began and of a power-on.
 const (
@@ -67,13 +70,13 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 		p.Note(inNoInstance(s.Controller.Connection))
 	}
 
-	p.GateWithin("LINSTOR's controller is known", reconnectTime, controllerLeftRunning(p, c))
-	p.Gate("no infrastructure has a volume on LINSTOR", resumable(p, noInfrastructureOnLINSTOR(p)))
-	p.GateWithin(syncName, reconnectTime, syncedOrWayOn(p))
-	p.Gate("every member starts the controller's satellite", resumable(p, ControllerAnswers))
-	p.GateWithin("whether each replica is in use is known", reconnectTime, resumable(p, UseKnown))
-	p.Gate("the size of every exact volume was read", sizesPlanned(p, c))
-	p.Gate("no volume grew since this was planned", noneGrewBut(p, grown(s)))
+	p.GateWithin(instanceGate, reconnectTime, unjudgedWithout(syncName, controllerLeftRunning(p, c)))
+	p.Gate("no infrastructure has a volume on LINSTOR", unjudgedWithoutInstance(p, resumable(p, noInfrastructureOnLINSTOR(p))))
+	p.GateWithin(syncName, syncedWithin(c), syncedOrWayOn(p))
+	p.Gate("every member starts the controller's satellite", unjudgedWithout(syncName, resumable(p, ControllerAnswers)))
+	p.GateWithin("whether each replica is in use is known", reconnectTime, unjudgedWithout(syncName, resumable(p, UseKnown)))
+	p.Gate("the size of every exact volume was read", unjudgedWithout(syncName, sizesPlanned(p, c)))
+	p.Gate("no volume grew since this was planned", unjudgedWithout(syncName, noneGrewBut(p, grown(s))))
 
 	volumes := s.byName(grown(s))
 	for _, name := range slices.Sorted(maps.Keys(volumes)) {
@@ -212,12 +215,21 @@ func controllerLeftRunning(p *plan.Plan, planned *model.Cluster) model.Check {
 // instanceKnown holds when it is known which instance the controller runs in, if any. An app that is broken for good never has the state that would tell, so p goes on once it is gone.
 func instanceKnown(p *plan.Plan) model.Check {
 	return func(c *model.Cluster) error {
-		reason := From(c).Controller.InstanceUnread
+		s := From(c)
+
+		reason := s.Controller.InstanceUnread
 		if reason == "" {
 			return nil
 		}
 
-		err := fmt.Errorf("the instance it runs in isn't known and could be stopped as an app: %s", reason)
+		why := errors.New(reason)
+
+		// Without a controller that answers there was no address to look for.
+		if reason == s.Controller.Unread {
+			why = controllerRead(s)
+		}
+
+		err := fmt.Errorf("the instance it runs in isn't known and could be stopped as an app: %w", why)
 
 		switch {
 		case !strings.HasPrefix(reason, noState):
@@ -227,6 +239,20 @@ func instanceKnown(p *plan.Plan) model.Check {
 		}
 
 		return fmt.Errorf("%w. Delete it if it is broken for good and start the power-off again", err)
+	}
+}
+
+// unjudgedWithoutInstance is check, of p's infrastructure. While it isn't known which instance the controller runs in, one that holds hasn't looked at that instance and waits on instanceGate.
+func unjudgedWithoutInstance(p *plan.Plan, check model.Check) model.Check {
+	known := instanceKnown(p)
+
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if err != nil {
+			return err
+		}
+
+		return model.Unjudged(known(c), instanceGate)
 	}
 }
 
@@ -271,9 +297,14 @@ func sizesPlanned(p *plan.Plan, planned *model.Cluster) model.Check {
 	}
 }
 
-// noneGrewBut holds when every volume that grew has the definition of one of cleared, those whose exact size p clears. Any other would shrink back.
+// noneGrewBut holds when the lists were read and every volume that grew has the definition of one of cleared, those whose exact size p clears. Any other would shrink back.
 func noneGrewBut(p *plan.Plan, cleared []VolumeDefinition) model.Check {
-	return onCluster(func(_ *model.Cluster, s *State) error {
+	return onCluster(func(c *model.Cluster, s *State) error {
+		err := listsRead(c, s)
+		if err != nil {
+			return err
+		}
+
 		var names []string
 
 		for _, v := range grown(s) {

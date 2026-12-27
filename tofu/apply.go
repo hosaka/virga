@@ -15,10 +15,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/process"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -49,6 +49,9 @@ const unnamed = "the cluster may hold resources that no state names. " + restore
 // fromOlderState ends the error of an apply that started from the state before one that was cut short.
 const fromOlderState = "the apply started from the state kept before one that was cut short, so " + unnamed
 
+// fromLeftState ends the error of an apply that started from what one that was cut short left.
+const fromLeftState = "the apply started from what one that was cut short left, so " + unnamed
+
 // passed are the variables tofu gets of the workspace's environment: what it, git and its plugins need to run and to fetch a provider, and the client configuration made for the step.
 var passed = []string{
 	"PATH", "HOME", "TMPDIR",
@@ -68,9 +71,10 @@ type ApplyArgs struct {
 	Targets []string `flag:"target" help:"Apply this resource and what it depends on alone, as tofu's -target"`
 }
 
-// Kept is what the module keeps: tofu's state, and the file it is in while an apply runs.
+// Kept is what the module keeps: tofu's state, in itself or in a file, and the file tofu is writing while an apply runs.
 type Kept struct {
 	State    string `json:"state,omitempty"`     // the state file's content, gzip then base64
+	File     string `json:"file,omitempty"`      // the file that holds the state when it is over the allowance
 	InFlight string `json:"in_flight,omitempty"` // the state file tofu is writing, set until the state it left is kept
 }
 
@@ -99,10 +103,21 @@ func Entries(p *plan.Plan, _ *model.Cluster, a ApplyArgs) {
 	name := strings.Join(append([]string{"tofu apply"}, targets...), " ")
 
 	p.Step(plan.Step{
-		Name: name,
+		Name: stepName(p, name),
 		Say:  "run " + name + " on a staged copy of the repository",
 		Do:   func(ctx context.Context, act *plan.Action) error { return plan.Final(apply(ctx, act, targets)) },
 	})
+}
+
+// stepName is name, or name with the first number after it that makes a name no entry of p has.
+func stepName(p *plan.Plan, name string) string {
+	free := name
+
+	for i := 2; slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Name() == free }); i++ {
+		free = fmt.Sprintf("%s (%d)", name, i)
+	}
+
+	return free
 }
 
 // gate adds a gate unless p has it, since a plan may hold more than one apply.
@@ -180,7 +195,7 @@ func apply(ctx context.Context, a *plan.Action, targets []string) (err error) {
 	return err
 }
 
-// startingState is the state an apply starts from, empty for none: the state that an apply that never kept it left in its file, else the kept one. caveat ends the apply's error when that state may lack what the cluster holds, "" when it doesn't.
+// startingState is the state an apply starts from: what an apply that never kept its state left in its file, else the state kept before it, else none, which is empty. After such an apply it says which of the first two it is, and it fails when a state there was can't be read. caveat ends the apply's error when the state may lack what the cluster holds, so after such an apply and for none.
 func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat string, err error) {
 	doc, err := a.Kept(ctx, moduleName)
 	if err != nil {
@@ -196,31 +211,67 @@ func startingState(ctx context.Context, a *plan.Action) (state []byte, caveat st
 		}
 	}
 
-	if kept.State == "" {
-		caveat = fromNoState
-	}
+	var left []byte
 
 	if kept.InFlight != "" {
-		left, err := leftState(kept.InFlight)
+		left, err = leftState(kept.InFlight)
+		if err != nil {
+			return nil, "", err
+		}
 
-		switch {
-		case err != nil || isState(left):
-			return left, "", err
-		case len(left) > 0 && kept.State == "":
-			return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
-		case len(left) > 0:
-			a.Say(fmt.Sprintf("an apply never kept its state and what %s holds isn't a state, so this one starts from the state kept before it", kept.InFlight))
+		if isState(left) {
+			a.Say("an apply never kept its state, so this one starts from what it left in " + kept.InFlight)
 
-			caveat = fromOlderState
+			return left, fromLeftState, nil
 		}
 	}
 
-	state, err = unpack(kept.State)
-	if err != nil {
-		return nil, "", fmt.Errorf("the state tofu kept: %w", err)
+	state, err = keptState(kept)
+
+	switch {
+	case err != nil:
+		return nil, "", err
+	case len(state) == 0 && len(left) > 0:
+		return nil, "", fmt.Errorf("an apply never kept its state and what %s holds isn't a state, so %s", kept.InFlight, unnamed)
+	case len(state) == 0:
+		return nil, fromNoState, nil
+	case kept.InFlight == "":
+		return state, "", nil
 	}
 
-	return state, caveat, nil
+	why := "left none in " + kept.InFlight
+	if len(left) > 0 {
+		why = fmt.Sprintf("what %s holds isn't a state", kept.InFlight)
+	}
+
+	a.Say(fmt.Sprintf("an apply never kept its state and %s, so this one starts from the state kept before it", why))
+
+	return state, fromOlderState, nil
+}
+
+// keptState is the state that kept has, in itself or in its file, empty for none. It fails when the file doesn't hold it any more.
+func keptState(kept Kept) ([]byte, error) {
+	if kept.File == "" {
+		state, err := unpack(kept.State)
+		if err != nil {
+			return nil, fmt.Errorf("the state tofu kept: %w", err)
+		}
+
+		return state, nil
+	}
+
+	state, err := os.ReadFile(kept.File)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("tofu's state is over the allowance and %s, which held it, is gone, so %s", kept.File, unnamed)
+	case err != nil:
+		return nil, err
+	case !isState(state):
+		return nil, fmt.Errorf("tofu's state is over the allowance and %s, which held it, holds none, so %s", kept.File, unnamed)
+	default:
+		return state, nil
+	}
 }
 
 // leftState is the content of the state file of an apply that never kept its state, empty when tofu wrote none. It fails when the file's directory is gone.
@@ -238,20 +289,17 @@ func leftState(file string) ([]byte, error) {
 	return nil, err
 }
 
-// markInFlight makes state the content of file, which is removed for none, and keeps that tofu is writing it. A state over the allowance is in the file alone.
+// markInFlight makes state the content of file, which is removed for none, and keeps that tofu is writing it. A state over the allowance is also written to a second file, which the document names, so tofu never writes the only copy.
 func markInFlight(a *plan.Action, file string, state []byte) error {
+	mark := Kept{InFlight: file}
+
 	if len(state) == 0 {
 		err := os.Remove(file)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 
-		return a.Keep(moduleName, Kept{InFlight: file})
-	}
-
-	err := writeState(file, state)
-	if err != nil {
-		return err
+		return a.Keep(moduleName, mark)
 	}
 
 	stored, err := pack(state)
@@ -260,10 +308,27 @@ func markInFlight(a *plan.Action, file string, state []byte) error {
 	}
 
 	if len(stored) > allowance {
-		stored = ""
+		mark.File = startedFile(file)
+
+		err = writeState(mark.File, state)
+		if err != nil {
+			return err
+		}
+	} else {
+		mark.State = stored
 	}
 
-	return a.Keep(moduleName, Kept{State: stored, InFlight: file})
+	err = writeState(file, state)
+	if err != nil {
+		return err
+	}
+
+	return a.Keep(moduleName, mark)
+}
+
+// startedFile is where a state over the allowance is while an apply that started from it has tofu write file.
+func startedFile(file string) string {
+	return file + ".started"
 }
 
 // writeState makes state the content of file, whole or not at all, through a temporary file of mode 0600 renamed over it.
@@ -290,7 +355,7 @@ func isState(content []byte) bool {
 	return json.Valid(content) && bytes.HasPrefix(bytes.TrimSpace(content), []byte("{"))
 }
 
-// keepState keeps the state tofu left in file. A state over the allowance fails and leaves what is kept, which names the file.
+// keepState keeps the state tofu left in file. One over the allowance stays there, which is what is kept of it, and fails the apply.
 func keepState(a *plan.Action, file string, started []byte) error {
 	state, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -306,11 +371,31 @@ func keepState(a *plan.Action, file string, started []byte) error {
 		return err
 	}
 
+	kept := Kept{State: stored}
+
+	var over error
+
 	if len(stored) > allowance {
-		return fmt.Errorf("tofu's state takes %d bytes as stored, over the allowance of %d KiB. The state stays in %s", len(stored), allowance/1024, file)
+		kept = Kept{File: file}
+		over = fmt.Errorf("tofu's state takes %d bytes as stored, over the allowance of %d KiB. The state stays in %s", len(stored), allowance/1024, file)
 	}
 
-	return a.Keep(moduleName, Kept{State: stored})
+	err = a.Keep(moduleName, kept)
+	if err != nil {
+		return errors.Join(over, err)
+	}
+
+	removeStarted(a, startedFile(file))
+
+	return over
+}
+
+// removeStarted removes file, the state an apply started from, once the document names another. One that stays does no harm, so it is only logged.
+func removeStarted(a *plan.Action, file string) {
+	err := os.Remove(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.Log(fmt.Sprintf("tofu apply: the state the apply started from stays: %v", err))
+	}
 }
 
 // keepWithoutState ends an apply whose tofu left no state in file: content that isn't one, or none when file is empty or gone.
@@ -510,36 +595,25 @@ func cacheDir() (string, error) {
 
 // run runs a subcommand of tofu in dir with env, logs every line it prints, and is the lines of its stdout. Its error has the last lines of stderr.
 func run(ctx context.Context, a *plan.Action, dir string, env []string, subcommand string, args ...string) (lines []string, err error) {
-	cmd := exec.CommandContext(ctx, command, append([]string{subcommand}, args...)...)
+	cmd := exec.Command(command, append([]string{subcommand}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 
-	var tail []string
+	tail := process.NewTail(stderrTail)
 
-	stdout := &lineWriter{line: func(line string) {
-		a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
+	err = process.Run(ctx, cmd, process.Options{
+		Stdout: func(line string) {
+			a.Log(fmt.Sprintf("tofu %s stdout: %s", subcommand, line))
 
-		lines = append(lines, line)
-	}}
-	stderr := &lineWriter{line: func(line string) {
-		a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
-
-		tail = append(tail, line)
-		if len(tail) > stderrTail {
-			tail = tail[1:]
-		}
-	}}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-
-	// In a group of its own tofu gets a terminal's interrupt from Cancel alone, and a second one would end it without saving its state.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = interruptGrace
-
-	err = cmd.Run()
-
-	stdout.flush()
-	stderr.flush()
-
+			lines = append(lines, line)
+		},
+		Stderr: func(line string) {
+			a.Log(fmt.Sprintf("tofu %s stderr: %s", subcommand, line))
+			tail.Add(line)
+		},
+		// tofu alone gets one interrupt, since a second one would end it without saving its state.
+		Interrupt: func(cmd *exec.Cmd) error { return cmd.Process.Signal(os.Interrupt) },
+		Grace:     interruptGrace,
+	})
 	if err == nil {
 		return lines, nil
 	}
@@ -548,38 +622,9 @@ func run(ctx context.Context, a *plan.Action, dir string, env []string, subcomma
 		err = ctx.Err()
 	}
 
-	if len(tail) > 0 {
-		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail, "\n"))
+	if len(tail.Lines()) > 0 {
+		err = fmt.Errorf("%w. Its stderr ended with: %s", err, strings.Join(tail.Lines(), "\n"))
 	}
 
 	return nil, fmt.Errorf("tofu %s: %w", subcommand, err)
-}
-
-// lineWriter calls line with each line written to it.
-type lineWriter struct {
-	line    func(text string)
-	partial []byte
-}
-
-// Write calls line with each line p completes.
-func (l *lineWriter) Write(p []byte) (int, error) {
-	l.partial = append(l.partial, p...)
-
-	for {
-		line, rest, found := bytes.Cut(l.partial, []byte("\n"))
-		if !found {
-			return len(p), nil
-		}
-
-		l.line(string(line))
-		l.partial = rest
-	}
-}
-
-// flush calls line with what was written after the last newline, if anything was.
-func (l *lineWriter) flush() {
-	if len(l.partial) > 0 {
-		l.line(string(l.partial))
-		l.partial = nil
-	}
 }

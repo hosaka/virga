@@ -14,6 +14,7 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
@@ -54,7 +55,14 @@ func upgradeStep(c *model.Cluster) plan.Step {
 		Name: "upgrade LINSTOR's controller",
 		Say:  fmt.Sprintf("install linstor-controller from packages.linbit.com in the instance %s, with install.sh, at the version of the satellites the members staged", instance),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			version, err := linstor.Version(cmp.Or(a.Target.Earlier, c))
+			now := cmp.Or(a.Target.Earlier, c)
+
+			version, err := linstor.Version(now)
+			if err != nil {
+				return plan.Final(err)
+			}
+
+			err = notStopped(now)
 			if err != nil {
 				return plan.Final(err)
 			}
@@ -64,6 +72,24 @@ func upgradeStep(c *model.Cluster) plan.Step {
 		Done:     linstor.ControllerUpgraded,
 		Deadline: answerDeadline,
 	}
+}
+
+// notStopped holds unless the controller's instance is stopped, and says how to start it. Incus starts none on a member that is Evacuated.
+func notStopped(c *model.Cluster) error {
+	for _, i := range cluster.From(c).Instances {
+		if i.Project != api.ProjectDefaultName || i.Name != instance || i.Status != api.Stopped.String() {
+			continue
+		}
+
+		start := "Start it with incus start <remote>:" + instance
+		if c.Members[i.Member].Status == model.Evacuated {
+			start = "Bring it back with incus cluster restore <remote>:" + i.Member
+		}
+
+		return fmt.Errorf("%s isn't running. %s, then resume the operation", instance, start)
+	}
+
+	return nil
 }
 
 // install runs install.sh in the controller's instance, its output going to the run's log.

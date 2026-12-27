@@ -22,6 +22,9 @@ const (
 	pinDeadline = time.Minute
 )
 
+// pinName is the name of the gate on the pins.
+const pinName = application + " is pinned on every member"
+
 // The waits around the entries that upgrade the controller.
 const (
 	beforeUpgrade = "LINSTOR is in sync before its controller is upgraded"
@@ -40,11 +43,11 @@ var (
 	_ incusos.RebootRequirer = Module{}
 )
 
-// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage.
-func (Module) MemberOrder(c *model.Cluster) []plan.Before {
+// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage. Only the controller's lists tell.
+func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	s := From(c)
 	if s.Unread != "" {
-		return nil
+		return nil, untoldWithoutLists(s)
 	}
 
 	stores := func(member string) bool { return len(s.Satellites[member].StoragePools) > 0 }
@@ -66,20 +69,98 @@ func (Module) MemberOrder(c *model.Cluster) []plan.Before {
 		}
 	}
 
-	return order
+	return order, nil
 }
 
-// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with.
-func (Module) NeedsReboot(c *model.Cluster, member string) bool {
+// NeedsReboot reports whether member has to reboot to run the satellite an update to release leaves it with, and why, or why that isn't known.
+func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool, why error) {
 	s := From(c)
 	if s.Controller.Connection == "" {
-		return false
+		return false, nil
 	}
 
-	release := releaseStaged(c, member)
+	err := notBehind(c, s, member, release)
+	if err != nil {
+		return true, err
+	}
+
+	return false, runsStaged(s, member)
+}
+
+// notBehind holds unless member is read with a satellite that a reboot changes, or that an update to release does first.
+func notBehind(c *model.Cluster, s *State, member, release string) error {
+	staged, needed := releaseStaged(c, member), releaseNeeded(c, s, member, release)
 	_, other := bootedOther(s, member)
 
-	return release != "" && release < releaseToStage(c) || other || s.Satellites[member].Connection == versionMismatch
+	switch {
+	case staged != "" && staged < needed:
+		return stagedFrom(c, member, needed)
+	case other:
+		return otherStaged(s, member)
+	case s.Satellites[member].Connection == versionMismatch:
+		return satelliteOnline(s, member)
+	}
+
+	return nil
+}
+
+// otherStaged is why member, which has another version staged than the controller's, has to reboot. Where the controller is the newer one, no update goes on before a release has a satellite as new.
+func otherStaged(s *State, member string) error {
+	why := stagedMatches(s, member)
+	if !older(s.Members[member].Staged, s.Controller.Version) {
+		return why
+	}
+
+	return incusos.WaitsFor(fmt.Errorf("%w, and %w", why, errNewerController), "a release has the satellite "+s.Controller.Version+" or a newer one")
+}
+
+// releaseNeeded is the release whose satellite member has to have after an update to release: that one, or a newer one that another member staged a satellite of another version from. One of member's own version is no reason to reboot it.
+func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
+	for other := range c.Members {
+		if s.Members[other].Staged != s.Members[member].Staged {
+			release = max(release, releaseStaged(c, other))
+		}
+	}
+
+	return release
+}
+
+// runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
+func runsStaged(s *State, member string) error {
+	const unknown = "whether %s has to reboot for its satellite isn't known, "
+
+	m := s.Members[member]
+	satellite, err := satelliteOf(s, member)
+
+	switch {
+	case s.Unread != "":
+		return untoldWithoutLists(s)
+	case m.Staged == "" && m.Unread != "":
+		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s", member, m.Unread), pinName)
+	case err != nil:
+		return fmt.Errorf(unknown+"%w. Register it with %s", member, err, createCommand(s, member))
+	case satellite.Connection != online:
+		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back", member, satellite.Connection), syncName)
+	}
+
+	return nil
+}
+
+// untoldWithoutLists is why an update can't tell what the controller's lists would.
+func untoldWithoutLists(s *State) error {
+	return model.Unjudged(fmt.Errorf("%w. %s", listsUnread(s), bringController), syncName)
+}
+
+// createCommand registers member in LINSTOR by hand, at the IP address that join registers it at where s has one.
+func createCommand(s *State, member string) string {
+	command := "linstor node create " + member
+
+	addresses, err := addressesOf(s, member)
+	if err != nil {
+		return command
+	}
+
+	return command + " " + addresses[0]
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
@@ -88,8 +169,8 @@ func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs
 		return
 	}
 
-	p.Gate(application+" is pinned on every member", everyMemberPins)
-	p.GateWithin(syncName, reconnectTime, syncedOrResumed(p))
+	p.Gate(pinName, everyMemberPins)
+	p.GateWithin(syncName, syncedWithin(c), syncedOrStartAgain)
 
 	if a.StageOnly {
 		p.Note("the LINSTOR satellites are staged by the update that reboots the members")
@@ -128,13 +209,33 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says")
 }
 
-// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Where no offer names a target, the release each member has staged itself takes its place.
-func ControllerUpgraded(c *model.Cluster) error {
+// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Its failure says how the update goes on.
+var ControllerUpgraded = onCluster(func(c *model.Cluster, s *State) error {
+	err := controllerRead(s)
+	if err == nil {
+		err = targetStaged(c)
+	}
+
+	if err == nil {
+		err = controllerRunsStaged(c)
+	}
+
+	way := beforeRoll(err)
+	if way == "" {
+		return err
+	}
+
+	return fmt.Errorf("%w. %s", err, way)
+})
+
+// targetStaged holds when every member has staged the satellite of the update's target or of a newer release. Where no offer names a target, the release each member has staged itself takes its place. A resume stages what its first run would have, so the satellite of a release that shipped since takes another update.
+func targetStaged(c *model.Cluster) error {
 	release, _, unknown := incusos.Target(c)
+	members := slices.Sorted(maps.Keys(c.Members))
 
 	var errs []error
 
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, member := range members {
 		// A run's models have no offer, so once every member runs the target only what each has staged names it.
 		if unknown != nil {
 			release = incusos.Staged(c, member)
@@ -144,11 +245,11 @@ func ControllerUpgraded(c *model.Cluster) error {
 	}
 
 	err := report(errs)
-	if err != nil {
+	if err == nil || len(unstaged(c, members)) > 0 {
 		return err
 	}
 
-	return ControllerAnswers(c)
+	return fmt.Errorf("%w. No member was rebooted. %s, which stages it", err, incusos.StartOver(c))
 }
 
 // everyMemberPins holds when every member pins the application.

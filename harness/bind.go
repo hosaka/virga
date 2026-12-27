@@ -1,9 +1,11 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 
@@ -32,15 +34,20 @@ func Command(path string) Binding {
 // ByHand binds an operation to a person, who carries it out and runs virga env continue.
 var ByHand Binding = byHand{}
 
-// carrierOf is who carries an operation bound to b out on e, nil for none.
-func carrierOf(b Binding, e *env.Env) runtime.Carrier {
+// carrierOf is who carries an operation bound to b out on e, nil for none. A command's relative path is from the working directory, which go test sets to the test's package.
+func carrierOf(b Binding, e *env.Env) (runtime.Carrier, error) {
 	switch b := b.(type) {
 	case command:
-		return runtime.Command{Path: b.path}
+		dir, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("the directory of the command %s: %w", b.path, err)
+		}
+
+		return runtime.Command{Path: b.path, Dir: dir}, nil
 	case byHand:
-		return runtime.ByHand{Env: e}
+		return runtime.ByHand{Env: e}, nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 
@@ -51,7 +58,7 @@ func (c *Cluster) Do(t testing.TB, i op.Intent) {
 	restore := c.out.to(t)
 	defer restore()
 
-	err := c.run.Operate(t.Context(), c.request(t, i))
+	err := c.operate(t, c.request(t, i))
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -65,7 +72,7 @@ func (c *Cluster) Refused(t testing.TB, i op.Intent) error {
 	defer restore()
 
 	q := c.request(t, i)
-	err := c.run.Operate(t.Context(), q)
+	err := c.operate(t, q)
 
 	switch {
 	case err == nil:
@@ -91,7 +98,7 @@ func (c *Cluster) Fails(t testing.TB, i op.Intent) *Unfinished {
 		c.fail(t, fmt.Errorf("c.Fails needs the record a plan's run keeps, and %s is carried out by %s, which keeps none", q.Name, by))
 	}
 
-	err := c.run.Operate(t.Context(), q)
+	err := c.operate(t, q)
 
 	switch {
 	case err == nil:
@@ -147,10 +154,17 @@ func (u *Unfinished) Resume(t testing.TB, i op.Intent) {
 
 	q.Resume = u.ID
 
-	err = c.run.Operate(t.Context(), q)
+	err = c.operate(t, q)
 	if err != nil {
 		c.fail(t, err)
 	}
+}
+
+// operate carries q out. An interrupt ends what it runs, then this process.
+func (c *Cluster) operate(t testing.TB, q runtime.Request) error {
+	t.Helper()
+
+	return runtime.Interruptible(t.Context(), func(ctx context.Context) error { return c.run.Operate(ctx, q) })
 }
 
 // request is the request that carries i out through its binding, under the name of the module that owns it. It fails the test when none of the setup's modules does.
@@ -164,7 +178,12 @@ func (c *Cluster) request(t testing.TB, i op.Intent) runtime.Request {
 		c.fail(t, fmt.Errorf("no module of the setup owns the operation %s", d.Name()))
 	}
 
-	return runtime.Request{Name: name, Intent: i, By: carrierOf(c.bind[d], c.env)}
+	by, err := carrierOf(c.bind[d], c.env)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	return runtime.Request{Name: name, Intent: i, By: by}
 }
 
 // carriedBy is the entry of who carries q's operation out in place of its plan, "" when its plan does.

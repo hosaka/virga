@@ -390,6 +390,34 @@ func TestTakingPartThroughAnother(t *testing.T) {
 	}
 }
 
+func TestWorking(t *testing.T) {
+	alone := op.New(op.Spec[args]{Name: "alone", Plan: planNothing[args]})
+	among := op.New(op.Spec[args]{Name: "among", Plan: planNothing[args], TakesPart: func(m module.Module) bool { return m.Name() == "owner" || m.Name() == "storage" }})
+	modules := []module.Module{
+		plain{name: "controller"},
+		owner{plain: plain{name: "owner"}, ops: []op.Definition{alone, among}},
+		plain{name: "idle"},
+		opener{plain: plain{name: "storage"}, answerers: []string{"controller"}},
+	}
+
+	for _, tc := range []struct {
+		d    op.Definition
+		want []string
+	}{
+		{alone, []string{"owner"}},
+		{among, []string{"controller", "owner", "storage"}},
+	} {
+		var names []string
+		for _, m := range op.Working(modules, tc.d) {
+			names = append(names, m.Name())
+		}
+
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("Working(%s) = %q, want %q", tc.d.Name(), names, tc.want)
+		}
+	}
+}
+
 // power is a module that powers its cluster off and on.
 type power struct {
 	plain

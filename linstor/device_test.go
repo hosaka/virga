@@ -250,10 +250,10 @@ func TestObserveSizesWithoutAContainer(t *testing.T) {
 	nodes[0].Files("default", "app-1", files)
 	nodes[0].Files("default", "app-3", files)
 
-	machine, stopped := container("vm", "node-2"), container("off", "node-2")
-	machine.Type, stopped.Status = "virtual-machine", "Stopped"
+	machine, stopped, ready := container("vm", "node-2"), container("off", "node-2"), container("app-3", "node-3")
+	machine.Type, stopped.Status, ready.Status = "virtual-machine", "Stopped", "Ready"
 
-	c := sized(t, nodes, container("app-1", "node-1"), machine, stopped, container("app-3", "node-3"))
+	c := sized(t, nodes, container("app-1", "node-1"), machine, stopped, ready)
 
 	s := observe(t, newTarget(t), c)
 	requireDevices(t, s, appResource, map[string]int64{"node-1": 10485760, "node-3": 10485760}, map[string]string{"node-2": noContainer})
@@ -549,14 +549,14 @@ func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
 	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": exact}, DevicesUnread: map[string]string{"node-2": noContainer, "node-3": noContainer}})
 	connect(alone, "node-1", "node-2", "StandAlone")
 
-	// A container on node-2 would read a size that doesn't count either.
-	want := "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1). No container runs on node-3. Start any container there"
+	// node-3's size would count, but nothing goes on before LINSTOR is in sync, and then node-1's does.
+	want := "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1). Bring back the link between node-1 and node-2"
 	requireError(t, linstor.SizesRead(alone), want)
 	requireError(t, linstor.NoDrift(alone), want)
 
 	// node-3's replica has no disk, so node-1 lacks no size with it.
 	connect(alone, "node-1", "node-3", "Connecting")
-	requireError(t, linstor.SizesRead(alone), "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1 and node-3: its replica isn't connected to node-1)")
+	requireError(t, linstor.SizesRead(alone), "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1 and node-3: its replica isn't connected to node-1). Bring back the links between node-1 and node-2 and between node-1 and node-3")
 
 	connect(alone, "node-1", "node-2", "Connected")
 	requireNoError(t, "without a link to the diskless replica", linstor.SizesRead(alone), linstor.NoDrift(alone))
@@ -578,7 +578,102 @@ func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
 	requireNoError(t, "of a satellite of another version", linstor.SizesRead(mismatch), linstor.NoDrift(mismatch))
 
 	connect(mismatch, "node-2", "node-3", "Connecting")
-	requireError(t, linstor.SizesRead(mismatch), "the size of containers/incus-volume-app wasn't read (node-3: its replica isn't connected to node-2)")
+	requireError(t, linstor.SizesRead(mismatch), "the size of containers/incus-volume-app wasn't read (node-3: its replica isn't connected to node-2). Bring back the link between node-2 and node-3")
+}
+
+func TestASizeBehindALostLinkGoesOn(t *testing.T) {
+	const (
+		exact  = 10485760
+		unread = "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and "
+		apart  = "node-2: its replica isn't connected to node-1"
+	)
+
+	// The satellites of node-1 and node-3 are of another version than the controller's, so only node-2 gives links.
+	mismatched := func(c *model.Cluster) {
+		s := linstor.From(c)
+		connect(c, "node-2", "node-1", "Connecting")
+
+		for i, node := range map[int]string{0: "node-1", 2: "node-3"} {
+			setConnection(s, node, "VERSION_MISMATCH")
+			s.Resources[0].Replicas[i].Connections = map[string]string{}
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		unread map[string]string // why a node gave no size, node-1's device is read where it has no reason here
+		change func(c *model.Cluster)
+		want   string
+		then   string // what is left to say once the links are back, "" for nothing
+		read   string // the node whose device is read once that is followed
+	}{
+		"with every other link known": {
+			map[string]string{"node-2": noContainer, "node-3": noContainer},
+			func(*model.Cluster) {},
+			unread + apart + "). Bring back the link between node-1 and node-2", "", "",
+		},
+		"with both links lost": {
+			map[string]string{"node-2": noContainer, "node-3": noContainer},
+			func(c *model.Cluster) { connect(c, "node-1", "node-3", "StandAlone") },
+			strings.Replace(unread, "node-2 and", "node-2 or node-3 and", 1) + apart + " and node-3: its replica isn't connected to node-1). Bring back the links between node-1 and node-2 and between node-1 and node-3", "", "",
+		},
+		"with the other link unknown": {
+			map[string]string{"node-2": noContainer, "node-3": noContainer},
+			mismatched,
+			unread + apart + "). Bring back the link between node-1 and node-2, and start a container on node-2",
+			", no container runs on node-2. Start any container there", "node-2",
+		},
+		"with the other link unknown and node-3's read failed": {
+			map[string]string{"node-2": noContainer, "node-3": "boom"},
+			mismatched,
+			unread + apart + " and node-3: boom). Bring back the link between node-1 and node-2, and start a container on node-2",
+			" (node-3: boom). No container runs on node-2. Start any container there", "node-2",
+		},
+		// A container on node-3 would read a size that doesn't count.
+		"with the other link unknown and node-2's read failed": {
+			map[string]string{"node-2": "boom", "node-3": noContainer},
+			mismatched,
+			unread + "node-2: boom). Bring back the link between node-1 and node-2",
+			" (node-2: boom)", "node-2",
+		},
+		"with no container on any node": {
+			map[string]string{"node-1": noContainer, "node-2": noContainer, "node-3": noContainer},
+			func(c *model.Cluster) {
+				setConnection(linstor.From(c), "node-3", "VERSION_MISMATCH")
+				linstor.From(c).Resources[0].Replicas[2].Connections = map[string]string{}
+			},
+			unread + apart + "). Bring back the link between node-1 and node-2, and start a container on node-1 or node-2 or node-3 whose disks aren't on LINSTOR",
+			", no container runs on node-1 or node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR", "node-1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": exact}, DevicesUnread: tc.unread})
+			if tc.unread["node-1"] != "" {
+				linstor.From(c).Volumes[0].Devices = map[string]int64{}
+			}
+
+			third := &linstor.From(c).Resources[0].Replicas[2]
+			third.Diskless, third.Disks = false, []string{"UpToDate"}
+
+			connect(c, "node-1", "node-2", "StandAlone")
+			tc.change(c)
+			requireError(t, linstor.SizesRead(c), tc.want)
+
+			for _, r := range linstor.From(c).Resources[0].Replicas {
+				for peer := range r.Connections {
+					r.Connections[peer] = "Connected"
+				}
+			}
+
+			if tc.then != "" {
+				requireError(t, linstor.SizesRead(c), "the size of containers/incus-volume-app wasn't read"+tc.then)
+
+				linstor.From(c).Volumes[0].Devices[tc.read] = exact
+				delete(linstor.From(c).Volumes[0].DevicesUnread, tc.read)
+			}
+
+			requireHold(t, rebooting(t, c, "node-1").Gates(), c)
+		})
+	}
 }
 
 // requireNoError fails the test unless every one of checks returned nil.

@@ -49,6 +49,14 @@ func TestApps(t *testing.T) {
 	requireNames(t, "apps", refs(cluster.Apps(p, c)), []string{"default/a", "default/ctl", "infra/a"})
 }
 
+func TestIsRunning(t *testing.T) {
+	for status, want := range map[string]bool{"Running": true, "Ready": true, "Frozen": false, "Starting": false, "Stopping": false, "Stopped": false, "Error": false, "": false} {
+		if cluster.IsRunning(status) != want {
+			t.Errorf("an instance that is %q runs: %t, want %t", status, !want, want)
+		}
+	}
+}
+
 func TestCounts(t *testing.T) {
 	e := cluster.StoppedApp{Project: "default", Name: "a", LastUsed: t0}
 

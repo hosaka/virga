@@ -63,7 +63,7 @@ func (e *exampleTest) requireNothingChanged(t *testing.T) {
 	}
 
 	controller := slices.IndexFunc(c.Instances, func(i cluster.Instance) bool { return i.Name == "linstor-controller" })
-	if controller < 0 || c.Instances[controller].Status != "Running" {
+	if controller < 0 || !cluster.IsRunning(c.Instances[controller].Status) {
 		t.Fatalf("after the refusal the instances are %+v, want linstor-controller Running", c.Instances)
 	}
 }
@@ -107,6 +107,8 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 
 	// With it set LINSTOR puts a diskless replica back on node-1.
 	err = client.ResourceDefinitions.Modify(e.ctx, app.Name, golinstor.GenericPropsModify{OverrideProps: golinstor.OverrideProps{"DrbdOptions/auto-add-quorum-tiebreaker": "false"}})
+	e.uninterrupted(t)
+
 	if err != nil {
 		t.Fatalf("switching the tie breaker off: %v", err)
 	}
@@ -119,6 +121,8 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 
 	for _, node := range []string{"node-2", "node-3"} {
 		err := e.addDisk(client, app, node, state.Satellites[node].StoragePools[0])
+		e.uninterrupted(t)
+
 		if err != nil {
 			t.Fatalf("a disk of the app's volume on %s: %v", node, err)
 		}
@@ -127,6 +131,8 @@ func (e *exampleTest) leaveNode1(t *testing.T) {
 	e.waitSynced(t)
 
 	err = client.Resources.Delete(e.ctx, app.Name, "node-1")
+	e.uninterrupted(t)
+
 	if err != nil {
 		t.Fatalf("taking the app's volume off node-1: %v", err)
 	}

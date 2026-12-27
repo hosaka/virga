@@ -2,6 +2,7 @@ package layer
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,6 +43,9 @@ type Manifest struct {
 // argumentsOf and an operation's name make the name of the input that is the operation's arguments.
 const argumentsOf = "the arguments of "
 
+// boundTo and an operation's name make the name of the input that is the command bound to the operation.
+const boundTo = "the command bound to "
+
 // Built reports whether m is of a layer a setup declares and intents build, not the engine's or a named one.
 func (m Manifest) Built() bool {
 	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
@@ -53,6 +57,8 @@ type Data struct {
 	Release  string
 	Host     any    // the host settings, hashed as their JSON
 	Dir      string // where a command's relative path is from, "" for the working directory
+
+	Bound map[op.Definition]string // the file of the command bound to an operation, which carries it out in place of its spec
 
 	// Staged is the inputs of the staged copy and the roots of the code that builds it, nil for a setup without a seam.
 	Staged func() (inputs []Input, roots []string, err error)
@@ -197,29 +203,22 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	var inputs []Input
 
 	for _, i := range l.d.intents {
-		_, name, ok := op.OwnerOf(modules, i.Definition())
-		if !ok {
-			return nil, nil, fmt.Errorf("no module owns its operation %s", i.Definition().Name())
+		name, command, err := d.Command(modules, i.Definition())
+		if err != nil {
+			return nil, nil, err
 		}
 
 		inputs = append(inputs, hashed(argumentsOf+name, i.JSON()))
+		inputs = append(inputs, command...)
+	}
 
-		command := i.Definition().Command()
-		if command == "" {
-			continue
-		}
-
-		path := command
-		if d.Dir != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(d.Dir, path)
-		}
-
-		executable, err := os.ReadFile(path)
+	for _, o := range l.powerOperations(modules) {
+		_, command, err := d.Command(modules, o)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the command of %s: %w", name, err)
+			return nil, nil, err
 		}
 
-		inputs = append(inputs, hashed("command "+command, executable))
+		inputs = append(inputs, command...)
 	}
 
 	var roots []string
@@ -243,7 +242,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 	}
 
-	user := slices.IndexFunc(builders, usesStagedCopy)
+	user := slices.IndexFunc(builders, func(m module.Module) bool { return seam.IsUser(m) })
 	if user < 0 {
 		return inputs, roots, nil
 	}
@@ -253,7 +252,12 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	}
 
 	files, of, err := d.Staged()
-	if err != nil {
+
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The caller gave up, which says nothing of the repository.
+		return nil, nil, err
+	case err != nil:
 		return inputs, roots, fmt.Errorf("%w: %w", ErrNoStagedCopy, err)
 	}
 
@@ -268,34 +272,60 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	return append(inputs, sorted...), roots, nil
 }
 
-// usesStagedCopy reports whether m's steps work on the staged copy.
-func usesStagedCopy(m module.Module) bool {
-	_, ok := m.(seam.User)
+// Command is the name of the operation o, "<module>.<operation>", and the input that is the command bound to it, else its spec's own, none when its plan carries it out.
+func (d Data) Command(modules []module.Module, o op.Definition) (name string, inputs []Input, err error) {
+	_, name, ok := op.OwnerOf(modules, o)
+	if !ok {
+		return "", nil, fmt.Errorf("no module owns its operation %s", o.Name())
+	}
 
-	return ok
+	input, what := "command "+o.Command(), "the command of "+name
+	file, bound := d.Bound[o]
+
+	switch {
+	case bound:
+		input, what = boundTo+name, boundTo+name
+	case o.Command() == "":
+		return name, nil, nil
+	case d.Dir == "" || filepath.IsAbs(o.Command()):
+		file = o.Command()
+	default:
+		file = filepath.Join(d.Dir, o.Command())
+	}
+
+	executable, err := os.ReadFile(file)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s: %w", what, err)
+	}
+
+	return name, []Input{hashed(input, executable)}, nil
+}
+
+// powerOperations are the power operations a build of l runs that none of its intents is of.
+func (l Layer) powerOperations(modules []module.Module) []op.Definition {
+	p, ok := op.PowerOf(modules)
+	if !ok {
+		return nil
+	}
+
+	defs := []op.Definition{p.PowerOff().Definition(), p.PowerOn().Definition()}
+
+	return slices.DeleteFunc(defs, func(d op.Definition) bool {
+		return slices.ContainsFunc(l.d.intents, func(i op.Intent) bool { return i.Definition() == d })
+	})
 }
 
 // builders are the modules, in module order, that own or take part in one of l's intents or the power operations a build runs.
 func (l Layer) builders(modules []module.Module) []module.Module {
-	var defs []op.Definition
+	defs := l.powerOperations(modules)
 	for _, i := range l.d.intents {
 		defs = append(defs, i.Definition())
-	}
-
-	p, ok := op.PowerOf(modules)
-	if ok {
-		defs = append(defs, p.PowerOff().Definition(), p.PowerOn().Definition())
 	}
 
 	builds := map[string]bool{}
 
 	for _, d := range defs {
-		owner, _, ok := op.OwnerOf(modules, d)
-		if ok {
-			builds[owner.Name()] = true
-		}
-
-		for _, m := range op.TakingPart(modules, d) {
+		for _, m := range op.Working(modules, d) {
 			builds[m.Name()] = true
 		}
 	}

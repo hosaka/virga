@@ -20,3 +20,8 @@ func SetNodeProxy(t *testing.T, address string) {
 
 	t.Cleanup(func() { nodeProxy = saved })
 }
+
+// Silenced is next behind a silence of its own, as one observation has it.
+func Silenced(next http.RoundTripper) http.RoundTripper {
+	return newSilence().wrap(next)
+}

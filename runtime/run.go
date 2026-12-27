@@ -24,6 +24,7 @@ import (
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/seam"
 )
@@ -57,6 +58,8 @@ type Options struct {
 	Dir      string                    // the adapter's directory, where a command's relative path is from, "" for the working directory
 	Seam     *seam.Manifest            // the setup's, nil without one
 	Facts    *seam.Facts               // the environment's, without Address, nil for a real cluster
+
+	Bound map[op.Definition]Command // carries out these operations wherever the run starts them itself, a layer's build included
 }
 
 // Run is one invocation's work, its events printed and everything it did in its log.
@@ -73,12 +76,14 @@ type Run struct {
 	records *Records
 	named   bool // a record has the run's id, so the record of a later operation needs its own
 
-	commandDir string // Options.Dir
+	commandDir string                    // Options.Dir
+	bound      map[op.Definition]Command // Options.Bound
 
 	manifest  *seam.Manifest
 	facts     func() seam.Facts // the environment's as they are now, nil for a real cluster
 	placement []seam.Edit       // what each staging edits in the placement file
 	building  *layer.Manifest   // the layer that is being built, nil outside a build
+	running   op.Definition     // the operation Operate is carrying out, nil outside it
 
 	mu  sync.Mutex
 	log *os.File
@@ -89,7 +94,7 @@ type Event struct {
 	Time    time.Time `json:"time"`
 	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", "fault", "probe", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "not judged", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
 	Message string    `json:"message,omitempty"`
 }
 
@@ -148,6 +153,7 @@ func Start(o Options) (*Run, error) {
 		log:     log,
 
 		commandDir: o.Dir,
+		bound:      o.Bound,
 		manifest:   o.Seam,
 	}
 
@@ -347,17 +353,6 @@ func (l *lineWriter) Write(p []byte) (int, error) {
 
 		l.line(string(line))
 		l.partial = rest
-	}
-}
-
-// flush calls line with what was written after the last newline, if anything was.
-func (l *lineWriter) flush() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if len(l.partial) > 0 {
-		l.line(string(l.partial))
-		l.partial = nil
 	}
 }
 

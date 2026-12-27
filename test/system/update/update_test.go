@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lxc/incus/v7/shared/api"
-
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
@@ -411,7 +409,7 @@ func (u *updateTest) reboot(t *testing.T) {
 		t.Fatalf("the probe's container after the reboot: %v", err)
 	}
 
-	if inst.StatusCode != api.Running || inst.Location != "node-2" {
+	if !cluster.IsRunning(inst.Status) || inst.Location != "node-2" {
 		t.Fatalf("the probe's container is %s on %s after the reboot, want it Running on node-2", inst.Status, inst.Location)
 	}
 

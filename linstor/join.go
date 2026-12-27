@@ -20,6 +20,9 @@ var (
 	_ cluster.DriveOwner       = Module{}
 )
 
+// onControllersVersion ends the name of the gate on a joining node's satellite.
+const onControllersVersion = "'s satellite is the controller's version"
+
 // BeforeJoin brings the node's satellite up as one the controller places volumes on, since Incus creates its pool on LINSTOR as the node joins.
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := sectionGate(p, c, "the linstor section, for "+a.Node)
@@ -27,11 +30,25 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 		return
 	}
 
-	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
-	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(s, a.Node))
+	version, matches := a.Node+onControllersVersion, matchesControllerIfAny(a.Node)
 
-	if !s.isDiskless(a.Node) {
-		p.Gate(fmt.Sprintf("the pool %s can place on %s", s.Pool, a.Node), placesOnStoragePool(s.Pool, a.Node))
+	first := firstGate(p, func(name string) bool { return strings.HasSuffix(name, onControllersVersion) })
+	if first == "" {
+		first = version
+		p.Gate(version, withUnread(matches))
+	} else {
+		p.Gate(version, unjudgedWithout(first, matches))
+	}
+
+	p.Gate("LINSTOR lists no old storage pool on "+a.Node, unjudgedWithout(first, noOldStoragePool(s, a.Node)))
+
+	onPool := fmt.Sprintf("the pool %s ", s.Pool)
+	joins := joinsWithGroup(c, s, a.Node, firstGate(p, func(name string) bool { return strings.HasPrefix(name, onPool) }))
+
+	if s.isDiskless(a.Node) {
+		p.Gate(onPool+"has a source for "+a.Node, joins)
+	} else {
+		p.Gate(onPool+"can place on "+a.Node, unjudgedWithout(first, placesOnStoragePool(s, a.Node, joins)))
 	}
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
@@ -43,14 +60,19 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 // AfterJoin adds nothing, the cluster module waits for the member's pools.
 func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 
-// MemberConfig is the source of the Incus pool on LINSTOR, the resource group Incus names after the pool. A diskless node has it too.
+// MemberConfig is the source of the Incus pool on LINSTOR, a diskless node's too.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
 	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil
 	}
 
-	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: s.Pool}}
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: sourceOf(c, s.Pool)}}
+}
+
+// sourceOf is a member's source of the Incus pool on LINSTOR, its resource group, named after the pool while the model has none.
+func sourceOf(c *model.Cluster, pool string) string {
+	return cmp.Or(From(c).ResourceGroups[pool], pool)
 }
 
 // OwnDrives are the section's drives, none on a diskless node.
@@ -61,6 +83,29 @@ func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 	}
 
 	return s.Drives, nil
+}
+
+// firstGate is the first of p's gates whose name is one of those named, "" before there is one. The later ones wait on it for a reason they all have.
+func firstGate(p *plan.Plan, named func(name string) bool) string {
+	for _, g := range p.Gates() {
+		if named(g.Name) {
+			return g.Name
+		}
+	}
+
+	return ""
+}
+
+// withUnread is check, whose failure has why the controller gave no answer or no lists beside a reason of its own.
+func withUnread(check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err, s := check(c), From(c)
+		if err == nil || gaveNothing(err) || s.Unread == "" {
+			return err
+		}
+
+		return report([]error{listsUnread(s), err})
+	}
 }
 
 // matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
@@ -103,15 +148,15 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 		// A node that isn't ready may still have to import its pools.
 		err := incusos.NodeReady(node)(c)
 		if err != nil {
-			return fmt.Errorf("whether %s has the IncusOS pool %s isn't known, %w", node, osPool, err)
+			return fmt.Errorf("whether %s has the IncusOS pool %s isn't known, %w", node, settings.OSPool, err)
 		}
 
 		switch {
-		case slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == osPool }):
+		case slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == settings.OSPool }):
 			return nil
 		case s.Unread != "":
 			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
-		case !slices.Contains(s.Satellites[node].StoragePools, storagePool):
+		case !hasPool(s.Satellites[node].StoragePools, settings.StoragePool):
 			return nil
 		}
 
@@ -121,26 +166,60 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 		}
 
 		return fmt.Errorf("LINSTOR lists the storage pool %s on %s, and %s has no IncusOS pool %s. For data that exists nowhere else, import the old pool with its key, POST /1.0/system/storage/:import-pool, and run this again. Otherwise remove LINSTOR's entry and its replicas there with linstor node lost %s on the controller, and run this again%s",
-			storagePool, node, node, osPool, node, wipe)
+			settings.StoragePool, node, node, settings.OSPool, node, wipe)
 	}
 }
 
-// placesOnStoragePool holds when the resource group of the Incus pool places on the storage pool a join gives node, and when the model has no word on the group.
-func placesOnStoragePool(pool, node string) model.Check {
+// joinsWithGroup holds when the source that planned has for node is the resource group of the Incus pool, which Incus refuses any other for, and once node is a member. It waits on the gate first unless that is "".
+func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first string) model.Check {
 	return func(c *model.Cluster) error {
-		s := From(c)
+		s, source := From(c), sourceOf(planned, settings.Pool)
+		group, read := s.ResourceGroups[settings.Pool]
+		_, joined := c.Members[node]
 
-		places := s.PlacesOn[pool]
-		if len(places) == 0 || slices.Contains(places, storagePool) {
+		var err error
+
+		switch {
+		case joined:
+			return nil
+		case read && group != source:
+			err = fmt.Errorf("the plan joins %s with the source %s of the pool %s, whose resource group is %s, and Incus would refuse it. Abandon the operation and run it again, which plans with the group", node, source, settings.Pool, group)
+		case !read && s.IncusUnread != "":
+			err = fmt.Errorf("the resource group of the pool %s isn't known, %w", settings.Pool, incusUnread(s))
+		}
+
+		if first == "" {
+			return err
+		}
+
+		return model.Unjudged(err, first)
+	}
+}
+
+// placesOnStoragePool holds when joins does and the resource group of the Incus pool places on the storage pool a join gives node, or the controller's lists have no word on the group.
+func placesOnStoragePool(settings *Settings, node string, joins model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := joins(c)
+		if err != nil {
+			return err
+		}
+
+		s := From(c)
+		if s.Unread != "" {
+			return fmt.Errorf("whether the pool %s can place on %s isn't known, %w", settings.Pool, node, listsUnread(s))
+		}
+
+		places := s.PlacesOn[settings.Pool]
+		if len(places) == 0 || hasPool(places, settings.StoragePool) {
 			return nil
 		}
 
-		named, all := "pool "+places[0], "both"
+		named, way := "pool "+places[0], "Name it"
 		if len(places) > 1 {
-			named, all = "pools "+strings.Join(places, " and "), "all of them"
+			named, way = "pools "+strings.Join(places, " and "), "Name one of them"
 		}
 
-		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and a join gives %s one named %s, the only name Virga has for it, which %s would never place on. Have it place on %s first, with linstor resource-group modify %s --storage-pool %s %s where the controller runs",
-			pool, named, node, storagePool, pool, all, cmp.Or(s.ResourceGroups[pool], pool), strings.Join(places, " "), storagePool)
+		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and a join gives %s one named %s, which %s would never place on. %s in the linstor section, storage_pool: %s, with os_pool for the IncusOS pool it is on",
+			settings.Pool, named, node, settings.StoragePool, settings.Pool, way, places[0])
 	}
 }

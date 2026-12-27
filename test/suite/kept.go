@@ -111,7 +111,7 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 		Layers:   layers,
 	})
 	if err == nil {
-		err = dropOthers(r, e, layers)
+		err = dropOthers(t.Context(), r, e, layers)
 	}
 
 	if e != nil {
@@ -126,8 +126,8 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 }
 
 // dropOthers deletes every snapshot of e that isn't current, and every named one, with a line for each.
-func dropOthers(r *runtime.Run, e *env.Env, layers runtime.Layers) error {
-	pruned, err := r.PruneLayers(e, layers)
+func dropOthers(ctx context.Context, r *runtime.Run, e *env.Env, layers runtime.Layers) error {
+	pruned, err := r.PruneLayers(ctx, e, layers)
 	sayDeleted(r, pruned)
 
 	if err != nil {

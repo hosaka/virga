@@ -47,7 +47,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 
 		return err
 	})
-	p.Gate("LINSTOR lists no old storage pool on "+a.Founder, noOldStoragePool(s, a.Founder))
+	p.Gate("LINSTOR lists no old storage pool on "+a.Founder, unjudgedWithout(firstJoining(c, a.Founder)+onControllersVersion, noOldStoragePool(s, a.Founder)))
 
 	storageEntries(p, c, s, a.Founder, a.Wipe)
 	p.Step(enableStep(c, a.Founder))
@@ -62,6 +62,17 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 	p.Step(incusPoolStep(c, a.Founder, s))
 
 	p.Post("every member's satellite is online", everySatelliteOnline)
+}
+
+// firstJoining is the node a bootstrap on founder joins first, "" when there is no other.
+func firstJoining(c *model.Cluster, founder string) string {
+	for _, n := range c.Topology.Nodes {
+		if n.Name != founder {
+			return n.Name
+		}
+	}
+
+	return ""
 }
 
 // sectionGate adds the gate name over the topology's linstor section, none without a section. The settings are nil then, and when the gate fails on c.

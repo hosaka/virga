@@ -1,6 +1,7 @@
 package linstor_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ modules:
 func TestSettingsOf(t *testing.T) {
 	s, err := linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor]}"))
 
-	want := &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, PlaceCount: 2}
+	want := &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, PlaceCount: 2, OSPool: "linstor", StoragePool: "linstor"}
 	if err != nil || !reflect.DeepEqual(s, want) {
 		t.Fatalf("SettingsOf() = %+v, %v, want %+v", s, err, want)
 	}
@@ -101,6 +102,88 @@ func TestSeeds(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("Seeds(%s) with the section %q = %q, want %q", n.Name, section, got, want)
 			}
+		}
+	}
+}
+
+func TestSettingsNameThePools(t *testing.T) {
+	for section, want := range map[string][2]string{
+		"{pool: remote, drives: [linstor]}":                                          {"linstor", "linstor"},
+		"{pool: remote, drives: [linstor], os_pool: data, storage_pool: fast}":       {"data", "fast"},
+		"{pool: remote, drives: [linstor], os_pool: a.b_c-d:e, storage_pool: a_b-c}": {"a.b_c-d:e", "a_b-c"},
+	} {
+		s, err := linstor.SettingsOf(withSection(t, "bulk", section))
+		if err != nil || s.OSPool != want[0] || s.StoragePool != want[1] {
+			t.Errorf("SettingsOf() of %s = %+v, %v, want os_pool %s and storage_pool %s", section, s, err, want[0], want[1])
+		}
+	}
+
+	_, err := linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor], os_pool: data}"))
+	requireContains(t, err, "pool data of module cluster and LINSTOR's storage would both be the IncusOS pool data on a member")
+
+	_, err = linstor.SettingsOf(withSection(t, "linstor", "{pool: remote, drives: [linstor], os_pool: data}"))
+	requireNoError(t, "with a pool linstor of module cluster beside LINSTOR's pool data", err)
+}
+
+func TestSettingsRefuseAPoolName(t *testing.T) {
+	const (
+		characters  = ", and a ZFS pool's name begins with a letter and has only letters, digits, spaces and _ - . :"
+		reserved    = ", and ZFS reserves log and the names that begin with mirror, raidz, draid or spare"
+		linstorsAre = ", and LINSTOR takes a storage pool's name of 3 to 48 characters, the first a letter or _, the rest letters, digits, _ or -, and at least one a letter"
+		boot        = "os_pool is local, the pool IncusOS keeps on a node's boot drive. Name another pool for the section's drives, it needn't be the one the other members use, since a LINSTOR storage pool has a dataset of its own on each node"
+		diskless    = ", which LINSTOR has on every node for replicas without a disk"
+	)
+
+	longest := "a" + strings.Repeat("1", 47)
+
+	for names, want := range map[string]string{
+		`os_pool: 1data`:                      `os_pool is "1data"` + characters,
+		`os_pool: a/b`:                        `os_pool is "a/b"` + characters,
+		`os_pool: log`:                        `os_pool is "log"` + reserved,
+		`os_pool: mirrored`:                   `os_pool is "mirrored"` + reserved,
+		`os_pool: raidz2`:                     `os_pool is "raidz2"` + reserved,
+		`os_pool: draid`:                      `os_pool is "draid"` + reserved,
+		`os_pool: spare-1`:                    `os_pool is "spare-1"` + reserved,
+		`os_pool: local`:                      boot,
+		`storage_pool: DfltDisklessStorPool`:  "storage_pool is DfltDisklessStorPool" + diskless,
+		`storage_pool: dfltdisklessstorpool`:  "storage_pool is dfltdisklessstorpool" + diskless,
+		`storage_pool: ab`:                    `storage_pool is "ab"` + linstorsAre,
+		`storage_pool: abc`:                   "",
+		`storage_pool: ` + longest:            "",
+		`storage_pool: ` + longest + `a`:      `storage_pool is "` + longest + `a"` + linstorsAre,
+		`storage_pool: 1tank`:                 `storage_pool is "1tank"` + linstorsAre,
+		`storage_pool: tank.1`:                `storage_pool is "tank.1"` + linstorsAre,
+		`storage_pool: "fast pool"`:           `storage_pool is "fast pool"` + linstorsAre,
+		`storage_pool: ___`:                   `storage_pool is "___"` + linstorsAre,
+		`storage_pool: _a-1`:                  "",
+		`os_pool: logs, storage_pool: mirror`: "",
+	} {
+		_, err := linstor.SettingsOf(withSection(t, "bulk", "{pool: remote, drives: [linstor], "+names+"}"))
+		if want == "" {
+			requireNoError(t, "with "+names, err)
+
+			continue
+		}
+
+		if err == nil || !strings.HasSuffix(err.Error(), "the section of module linstor: "+want) {
+			t.Errorf("SettingsOf() with %s = %v, want it to end with %q", names, err, want)
+		}
+	}
+}
+
+func TestASectionWithoutTheNamesKeepsItsKey(t *testing.T) {
+	top := withSection(t, "data", "{pool: remote, drives: [linstor]}")
+
+	_, err := linstor.SettingsOf(top)
+	requireNoError(t, "of the section", err)
+
+	for what, v := range map[string]any{
+		"the topology": top,
+		"the settings": linstor.Settings{Pool: "remote", Drives: []string{"linstor"}},
+	} {
+		data, err := json.Marshal(v)
+		if err != nil || strings.Contains(string(data), "os_pool") || strings.Contains(string(data), "storage_pool") {
+			t.Errorf("the JSON of %s is %s, %v, want neither os_pool nor storage_pool", what, data, err)
 		}
 	}
 }

@@ -122,8 +122,8 @@ func TestPlacementFailsAtTheCall(t *testing.T) {
 	}
 
 	want := []seam.Edit{{Name: "proxy_member", Member: "node-1"}, {Name: "vault_member", Member: "node-3"}}
-	if !slices.Equal(c.placement, want) {
-		t.Errorf("the edits are %+v, want %+v, the later one of a name in place of the earlier", c.placement, want)
+	if !slices.Equal(c.run.Placement(), want) {
+		t.Errorf("the edits are %+v, want %+v, the later one of a name in place of the earlier", c.run.Placement(), want)
 	}
 
 	for _, tc := range []struct {
@@ -142,8 +142,8 @@ func TestPlacementFailsAtTheCall(t *testing.T) {
 		}
 	}
 
-	if !slices.Equal(c.placement, want) {
-		t.Errorf("the edits after the failures are %+v, want %+v still", c.placement, want)
+	if !slices.Equal(c.run.Placement(), want) {
+		t.Errorf("the edits after the failures are %+v, want %+v still", c.run.Placement(), want)
 	}
 
 	// A file git ignores isn't opened, so its content is in no failure.

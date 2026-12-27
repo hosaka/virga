@@ -132,7 +132,7 @@ func (c *powerTest) start(t *testing.T) {
 		t.Fatalf("the probe's container after the power-on: %v", err)
 	}
 
-	if probed.StatusCode != api.Running {
+	if !cluster.IsRunning(probed.Status) {
 		t.Fatalf("the probe's container is %s after the power-on, last used at %s, and the kept list was %s", probed.Status, probed.LastUsedAt, kept)
 	}
 
@@ -252,7 +252,7 @@ func (c *powerTest) noQuorum(t *testing.T) {
 			return err
 		}
 
-		if probed.StatusCode != api.Running {
+		if !cluster.IsRunning(probed.Status) {
 			return fmt.Errorf("the probe's container is %s after a start that no power-off came before", probed.Status)
 		}
 

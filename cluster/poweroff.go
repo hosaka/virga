@@ -98,7 +98,10 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 			}
 		}
 
-		p.Step(noteStep(p, c))
+		// Unread instances refuse a plan's own run at its gate, and a carried run keeps the older list.
+		if instancesRead(c) == nil {
+			p.Step(noteStep(p, c))
+		}
 	}
 
 	// Every stop comes before the first power-off, so once one began they all ran.
@@ -326,18 +329,18 @@ func instancesRead(c *model.Cluster) error {
 
 // noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count, after it read each app in Error again, and c's infrastructure beside it.
 func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
-	members := onlineMembers(c)
-
 	var left []KeptInstance
 	for _, i := range infrastructure(p, c) {
 		left = append(left, KeptInstance{Project: i.Project, Name: i.Name})
 	}
 
 	return plan.Step{
-		Name: "note the running apps",
-		Say:  "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
+		Name:  "note the running apps",
+		Keeps: true,
+		Say:   "keep the list of the apps that run, with those an earlier power-off stopped that no one started since, for virga cluster poweron to start",
 		Do: func(ctx context.Context, a *plan.Action) error {
-			all := readInError(ctx, a.Target, members, apps(p, c))
+			// An app that can't be read stays in Error, and noted names it.
+			all, _ := ReadInError(ctx, a.Target, c, apps(p, c))
 
 			// An interrupted read leaves an app in Error that may well run.
 			if ctx.Err() != nil {
@@ -358,22 +361,29 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 }
 
-// readInError is all with each app in Error as Incus has it now, read through members. An app that is gone is left out, and one that can't be read stays in Error.
-func readInError(ctx context.Context, t *module.Target, members []string, all []Instance) []Instance {
-	var refs []instanceRef
+// ReadInError is all with each instance in Error as Incus has it now, read through c's members, which pass a read on to the instance's own. One that is gone is left out, and one that can't be read stays in Error, with the reason in the error.
+func ReadInError(ctx context.Context, t *module.Target, c *model.Cluster, all []Instance) ([]Instance, error) {
+	var (
+		refs  []instanceRef
+		names []string
+	)
 
 	for _, i := range all {
 		if i.inError() {
 			refs = append(refs, instanceRef{i.Project, i.Name})
+			names = append(names, i.ref())
 		}
 	}
 
-	read, err := readEach(ctx, t, members, refs)
+	read, err := readEach(ctx, t, onlineMembers(c), refs)
 	if err != nil {
-		return all
+		return all, fmt.Errorf("%s: %w", strings.Join(names, ", "), err)
 	}
 
-	var left []Instance
+	var (
+		left   []Instance
+		unread []error
+	)
 
 	for _, i := range all {
 		now := read[instanceRef{i.Project, i.Name}]
@@ -384,12 +394,13 @@ func readInError(ctx context.Context, t *module.Target, members []string, all []
 		case api.StatusErrorCheck(now.err, http.StatusNotFound):
 		case now.err != nil:
 			left = append(left, i)
+			unread = append(unread, fmt.Errorf("%s: %w", i.ref(), now.err))
 		default:
 			left = append(left, now.instance)
 		}
 	}
 
-	return left
+	return left, errors.Join(unread...)
 }
 
 // noted is the list a power-off keeps, by project and name: the apps of all that run, and the entries of the earlier list that still count or whose app is in Error, each that counts with its app's boot.autostart.priority. It also says how many of each, how many of that list it dropped and which apps in Error may have run unlisted.
@@ -641,12 +652,19 @@ func passedOver(a *plan.Action, i Instance) {
 
 // changeState sends the state change put to instance name and waits for its operation within deadline.
 func changeState(ctx context.Context, srv incus.InstanceServer, name string, put api.InstanceStatePut, deadline time.Duration) error {
+	_, err := sendState(ctx, srv, name, put, deadline)
+
+	return err
+}
+
+// sendState is changeState with the change's operation, nil when its request failed.
+func sendState(ctx context.Context, srv incus.InstanceServer, name string, put api.InstanceStatePut, deadline time.Duration) (incus.Operation, error) {
 	o, err := srv.UpdateInstanceState(name, put, "")
 	if err != nil {
-		return answered(nil, err)
+		return nil, answered(nil, err)
 	}
 
-	return wait(ctx, o, deadline)
+	return o, wait(ctx, o, deadline)
 }
 
 // shutdownTimeout is i's boot.host_shutdown_timeout in seconds, 30 when it has none or one that isn't a number.

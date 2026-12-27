@@ -195,7 +195,7 @@ Exit codes:
   virga env snapshot list -c ls
   virga env snapshot list lab --format json`,
 		Args: cobra.MaximumNArgs(1),
-		RunE: a.runs(func(_ *cobra.Command, args []string) error {
+		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			h, err := substrate.Connect()
 			if err != nil {
 				return err
@@ -206,7 +206,7 @@ Exit codes:
 				return err
 			}
 
-			states, err := runtime.LayerStates(e, a.modules, a.dir, a.layersAt(nil, ""))
+			states, err := runtime.LayerStates(cmd.Context(), e, a.modules, a.dir, a.layersAt(nil, ""))
 			if err != nil {
 				return err
 			}
@@ -286,7 +286,7 @@ Exit codes:
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *runtime.Run, e *env.Env) error {
-				deleted, err := r.PruneLayers(e, a.layersAt(r, ""))
+				deleted, err := r.PruneLayers(cmd.Context(), e, a.layersAt(r, ""))
 				a.sayDeleted(deleted)
 
 				if err == nil && len(deleted) == 0 {

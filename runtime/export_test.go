@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -39,6 +40,23 @@ func (r *Run) Workspace(ctx context.Context) (*seam.Workspace, error) {
 	return r.workspace(ctx)
 }
 
+// Unstageable reports whether err says why the repository can't be staged.
+func Unstageable(err error) bool {
+	_, ok := errors.AsType[unstageable](err)
+
+	return ok
+}
+
+// SetListDeadline sets how long git may take to list a repository, for the rest of the test.
+func SetListDeadline(t *testing.T, d time.Duration) {
+	before := listDeadline
+	listDeadline = d
+
+	t.Cleanup(func() {
+		listDeadline = before
+	})
+}
+
 // SetPostDeadline sets the postconditions' deadline for the rest of the test.
 func SetPostDeadline(t *testing.T, d time.Duration) {
 	before := postDeadline
@@ -63,9 +81,6 @@ func RouteTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) Route {
 
 	return Route{Recreate: r.recreate, Restore: r.restore, Stale: r.stale, Build: r.build}
 }
-
-// FindSecureBoot is findSecureBoot.
-var FindSecureBoot = findSecureBoot
 
 // RouteToNamed is the stored manifest of want's named layer to restore, and what changed when it is stale.
 func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
@@ -134,6 +149,16 @@ func SetPauseInterval(t *testing.T, d time.Duration) {
 	})
 }
 
+// SetCommandGrace sets how long an interrupted command may take to end before it is killed, for the rest of the test.
+func SetCommandGrace(t *testing.T, d time.Duration) {
+	before := commandGrace
+	commandGrace = d
+
+	t.Cleanup(func() {
+		commandGrace = before
+	})
+}
+
 // CheckNoneLost refuses a layer of the environment name while any node is lost.
 func CheckNoneLost(name string, lost []string) error {
 	return checkNoneLost(name, lost)
@@ -151,5 +176,15 @@ func SetWaitInterval(t *testing.T, d time.Duration) {
 
 	t.Cleanup(func() {
 		waitInterval = before
+	})
+}
+
+// SetRemoveAll sets how a client configuration's directory is removed, for the rest of the test.
+func SetRemoveAll(t *testing.T, remove func(string) error) {
+	before := removeAll
+	removeAll = remove
+
+	t.Cleanup(func() {
+		removeAll = before
 	})
 }

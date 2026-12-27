@@ -35,16 +35,7 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 	}
 
 	node := fake.NewNode(t)
-	member := server(true)
-	member.APIExtensions = []string{"clustering", "instance_all_projects", "projects", "storage", "storage_volumes_all_projects"}
-	member.Environment.ServerName = "node-1"
-	member.Environment.CertificateFingerprint = "f1"
-
-	node.Handle("/1.0", member)
-	node.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: node.URL(), Status: "Online"}})
-	node.Handle("/1.0/certificates", []api.Certificate{})
-	node.Handle("/1.0/storage-pools", []api.StoragePool{})
-	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusOK, []api.Instance{now()} })
+	oneMember(node, now)
 	node.HandleFunc("/1.0/instances/x", func(*http.Request) (int, any) {
 		read := now()
 		left.Store(true)
@@ -127,5 +118,91 @@ func TestAResumedPowerOnStartsWhatIsLeft(t *testing.T) {
 	_, out, err = powerOn("")
 	if err != nil || starts() != 1 {
 		t.Fatalf("a further power-on = %v with %d starts of x in all, want nil and no further one:\n%s", err, starts(), out)
+	}
+}
+
+// oneMember has node answer as node-1, the only member of its cluster, with the instance x as now reads it.
+func oneMember(node *fake.Node, now func() api.Instance) {
+	member := server(true)
+	member.Auth = "trusted"
+	member.APIExtensions = []string{"clustering", "instance_all_projects", "projects", "storage", "storage_volumes_all_projects"}
+	member.Environment.Certificate = node.Certificate()
+	member.Environment.ServerName = "node-1"
+	member.Environment.CertificateFingerprint = "f1"
+
+	node.Handle("/1.0", member)
+	node.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: node.URL(), Status: "Online"}})
+	node.Handle("/1.0/certificates", []api.Certificate{})
+	node.Handle("/1.0/storage-pools", []api.StoragePool{})
+	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusOK, []api.Instance{now()} })
+}
+
+func TestACarriedPowerOffKeepsTheAppsThatRan(t *testing.T) {
+	var started atomic.Bool
+
+	used := time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)
+	x := func(status api.StatusCode) api.Instance {
+		return api.Instance{Name: "x", Project: "default", Type: "container", Location: "node-1", Status: status.String(), LastUsedAt: used}
+	}
+
+	// The member goes off for good, and another node at another address is it once it is back on.
+	members := fake.NewCluster(t, 2)
+	before, after := members[0], members[1]
+
+	oneMember(before, func() api.Instance { return x(api.Running) })
+	now := func() api.Instance {
+		if started.Load() {
+			return x(api.Running)
+		}
+
+		return x(api.Stopped)
+	}
+
+	oneMember(after, now)
+	after.HandleFunc("/1.0/instances/x", func(*http.Request) (int, any) { return http.StatusOK, now() })
+	after.Operation("/1.0/instances/x/state", nil)
+	after.HandleFunc("/1.0/operations/state/wait", func(*http.Request) (int, any) {
+		started.Store(true)
+
+		return http.StatusOK, api.Operation{ID: "state", Status: api.Success.String(), StatusCode: api.Success}
+	})
+
+	script, _ := carryScript(t, "")
+	state := t.TempDir()
+	keeper := runtime.FileKeeper(state)
+	modules := []module.Module{incusos.Module{}, cluster.Module{}}
+
+	operate := func(node *fake.Node, out *strings.Builder, q runtime.Request) error {
+		target := nodesAt(t, node.Addr())
+		target.Keeper = keeper
+
+		r, _ := start(t, runtime.Options{StateDir: state, Out: writer(func(p []byte) {
+			out.Write(p)
+
+			if strings.Contains(string(p), "command "+script+": done") {
+				before.Stop()
+			}
+		}), Target: target, Modules: modules})
+		q.Yes = true
+		err := r.Operate(t.Context(), q)
+
+		closed := r.Close()
+		if closed != nil {
+			t.Fatalf("Close: %v", closed)
+		}
+
+		return err
+	}
+
+	var off, on strings.Builder
+
+	err := operate(before, &off, runtime.Request{Name: "cluster.poweroff", By: runtime.Command{Path: script}, Intent: cluster.PowerOff.With(cluster.PowerOffArgs{})})
+	if err != nil {
+		t.Fatalf("the power-off = %v:\n%s", err, &off)
+	}
+
+	err = operate(after, &on, runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(cluster.PowerOnArgs{})})
+	if err != nil || !started.Load() {
+		t.Fatalf("the power-on = %v with x started %t, want nil and started:\n%s", err, started.Load(), &on)
 	}
 }

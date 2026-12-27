@@ -534,6 +534,167 @@ func TestWantedReadsACommandFromItsDirectory(t *testing.T) {
 	}
 }
 
+// script writes an executable of that text at path in a new directory, which it is.
+func script(t *testing.T, path, text string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	err := os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0o750)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, path), []byte(text), 0o700)
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
+// booted is clustered built by the bootstrap of a module cluster, which has the operations ops, by name. Each is carried out by its command in commands, or plans nothing without one.
+func booted(commands map[string]string) (l layer.Layer, modules []module.Module, ops map[string]op.Definition) {
+	intents, m := map[string]op.Intent{}, mod{name: "cluster"}
+	ops = map[string]op.Definition{}
+
+	for _, name := range []string{"bootstrap", "join", "poweroff", "poweron"} {
+		o := operation(name)
+		if commands[name] != "" {
+			o = op.New(op.Spec[args]{Name: name, Command: commands[name]})
+		}
+
+		intents[name], ops[name], m.ops = o.With(args{}), o, append(m.ops, o)
+	}
+
+	modules = []module.Module{power{mod: m, off: intents["poweroff"], on: intents["poweron"]}}
+
+	return layer.New("clustered", layer.Installed, intents["bootstrap"]), modules, ops
+}
+
+func TestKeyWithoutABindingIsPinned(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	const command = "scripts/boot.sh"
+
+	l, modules, _ := booted(map[string]string{"bootstrap": command})
+	d := layer.Data{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n")), Release: "202612010000", Dir: script(t, command, "#!/bin/sh\n")}
+	got := wanted(t, l, d, modules, fakeCoder{})[2]
+
+	// Another key than this one builds every environment's layers again.
+	const want = "6e221b7ed851f518da16a483d7b65d3c505513495dc32a13f48765f197d2ff9d"
+	if got.Key != want {
+		t.Errorf("clustered's key = %s of the inputs %q, want %s", got.Key, names(got), want)
+	}
+}
+
+func TestKeyTakesABoundCommand(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	const path = "scripts/x.sh"
+
+	l, modules, ops := booted(nil)
+	unbound := wanted(t, l, data(), modules, fakeCoder{})[2]
+
+	// boundTo is clustered with a command of that text bound to the operation, from a directory of its own.
+	boundTo := func(operation, text string) layer.Manifest {
+		d := data()
+		d.Bound = map[op.Definition]string{ops[operation]: filepath.Join(script(t, path, text), path)}
+
+		return wanted(t, l, d, modules, fakeCoder{})[2]
+	}
+
+	for _, name := range []string{"bootstrap", "poweroff", "poweron"} {
+		first, again, edited := boundTo(name, "one"), boundTo(name, "one"), boundTo(name, "two")
+		input := "the command bound to cluster." + name
+
+		want := []string{"the arguments of cluster.bootstrap", input, "package example.test/cluster"}
+		if !slices.Equal(names(first), want) {
+			t.Errorf("clustered's inputs with a command bound to %s = %q, want %q", name, names(first), want)
+		}
+
+		if first.Key == unbound.Key || again.Key != first.Key || edited.Key == first.Key {
+			t.Errorf("clustered's key = %s, with a command bound to %s %s, from another directory %s, with an edit of it %s, want three keys, the directory changing none",
+				unbound.Key, name, first.Key, again.Key, edited.Key)
+		}
+
+		diff := layer.Diff(first, unbound)
+		if !slices.Equal(diff, []string{input + " is gone"}) {
+			t.Errorf("Diff of a layer built with a command bound to %s and one built with none = %q, want the command named", name, diff)
+		}
+	}
+
+	join := boundTo("join", "one")
+	if join.Key != unbound.Key {
+		t.Errorf("clustered's key with a command bound to an operation its build doesn't run = %s, want %s as without one", join.Key, unbound.Key)
+	}
+}
+
+func TestKeyTakesAPowerOperationsOwnCommand(t *testing.T) {
+	layer.SetPackageOf(t, byName)
+
+	const path = "scripts/on.sh"
+
+	l, modules, ops := booted(map[string]string{"poweron": path})
+	d := data()
+
+	keyOf := func(want ...string) string {
+		t.Helper()
+
+		m := wanted(t, l, d, modules, fakeCoder{})[2]
+
+		want = slices.Concat([]string{"the arguments of cluster.bootstrap"}, want, []string{"package example.test/cluster"})
+		if !slices.Equal(names(m), want) {
+			t.Errorf("clustered's inputs = %q, want %q", names(m), want)
+		}
+
+		return m.Key
+	}
+
+	d.Dir = script(t, path, "one")
+	own := keyOf("command " + path)
+
+	d.Dir = script(t, path, "two")
+	edited := keyOf("command " + path)
+
+	if edited == own {
+		t.Errorf("clustered's key after an edit to poweron's command = %s, want another", edited)
+	}
+
+	// A bound command replaces the spec's, whose file nothing reads.
+	d.Dir, d.Bound = t.TempDir(), map[op.Definition]string{ops["poweron"]: filepath.Join(d.Dir, path)}
+	keyOf("the command bound to cluster.poweron")
+}
+
+func TestKeyTakesAPowerOperationThatIsAnIntentOnce(t *testing.T) {
+	const path = "scripts/on.sh"
+
+	_, modules, _ := booted(map[string]string{"poweron": path})
+	l := layer.New("on", layer.Installed, modules[0].(power).on)
+
+	d := data()
+	d.Dir = script(t, path, "one")
+
+	got := slices.DeleteFunc(names(wanted(t, l, d, modules, fakeCoder{})[2]), func(name string) bool { return name != "command "+path })
+	if len(got) != 1 {
+		t.Errorf("the command of a power-on that is an intent too is %d inputs, want one", len(got))
+	}
+}
+
+func TestKeyOfAMissingBoundCommand(t *testing.T) {
+	l, modules, ops := booted(nil)
+	missing := filepath.Join(t.TempDir(), "off.sh")
+
+	d := data()
+	d.Bound = map[op.Definition]string{ops["poweroff"]: missing}
+
+	_, err := layer.Wanted(l, d, modules, fakeCoder{})
+
+	want := "layer clustered: the command bound to cluster.poweroff: open " + missing + ": no such file or directory"
+	if err == nil || err.Error() != want {
+		t.Errorf("Wanted with a bound command that isn't there = %v, want %s", err, want)
+	}
+}
+
 func TestNamedManifest(t *testing.T) {
 	m := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"}, nil)
 	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {

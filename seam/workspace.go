@@ -3,6 +3,13 @@ package seam
 // User is a module whose steps work on the staged copy, which is then data of every layer the module helps build.
 type User interface{ StagedCopy() }
 
+// IsUser reports whether v is a User.
+func IsUser(v any) bool {
+	_, ok := v.(User)
+
+	return ok
+}
+
 // Workspace is a run's staged copy and the directory beside it that a tool keeps its own files in.
 type Workspace struct {
 	Dir       string   // the staged repository

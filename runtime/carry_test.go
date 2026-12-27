@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -215,6 +217,52 @@ func TestCommandRefuses(t *testing.T) {
 	gone(t, dir, tmp)
 }
 
+func TestCommandRefusesWithABlankLastLine(t *testing.T) {
+	for stderr, reason := range map[string]string{
+		`the disk is full\n\n  \n`: "the disk is full",
+		`  the disk is full \t\n`:  "the disk is full",
+		`\n  \n`:                   "it gave no reason on stderr",
+	} {
+		t.Run(stderr, func(t *testing.T) {
+			target, _ := served(t)
+			script, _ := carryScript(t, "printf '"+stderr+"' >&2\nexit 2\n")
+
+			out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(*plan.Plan, *model.Cluster) {})
+
+			want := []string{"command " + script + ": refused, " + reason}
+			if !errors.Is(err, runtime.ErrRefused) || !slices.Equal(lines(out), want) {
+				t.Fatalf("Operate() = %v with the output %q, want ErrRefused and %q", err, lines(out), want)
+			}
+		})
+	}
+}
+
+func TestARefusalWhoseConfigurationStaysIsAFailure(t *testing.T) {
+	runtime.SetRemoveAll(t, func(string) error { return errors.New("it is busy") })
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "echo 'member answers' >&2\nexit 2\n")
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(*plan.Plan, *model.Cluster) {})
+
+	conf, readErr := os.ReadFile(filepath.Join(dir, "conf"))
+	if readErr != nil {
+		t.Fatalf("reading the script's INCUS_CONF: %v", readErr)
+	}
+
+	refusal := "the command " + script + " refused: member answers"
+	left := string(conf) + " holds the client key of lab and is left behind: it is busy"
+
+	if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != refusal+"\n"+left {
+		t.Fatalf("Operate() = %v, want a failure that is no refusal and says %q and %q", err, refusal, left)
+	}
+
+	want := []string{"command " + script + ": refused, member answers"}
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+}
+
 func TestCommandOnATargetNamedLocalIsRefused(t *testing.T) {
 	target, tmp := served(t)
 	target.Name = "local"
@@ -290,6 +338,259 @@ func TestCommandInterrupted(t *testing.T) {
 	gone(t, dir, tmp)
 }
 
+// childOf is the process whose id the script of dir wrote to $DIR/child. It is killed with the test when it still runs.
+func childOf(t *testing.T, dir string) int {
+	t.Helper()
+
+	written, err := os.ReadFile(filepath.Join(dir, "child"))
+	if err != nil {
+		t.Fatalf("reading the child's id: %v", err)
+	}
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(written)))
+	if err != nil {
+		t.Fatalf("the child's id: %v", err)
+	}
+
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	return pid
+}
+
+// ends fails the test unless process pid ends within 5 seconds.
+func ends(t *testing.T, pid int) {
+	t.Helper()
+
+	for deadline := time.Now().Add(5 * time.Second); fake.Runs(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the child still runs after 5s")
+		}
+	}
+}
+
+// leavesAChild is a script's body that leaves a child holding its stdout and exits with 0.
+const leavesAChild = "sleep 60 &\necho $! > \"$DIR/child\"\n"
+
+func TestCommandThatLeavesAChildIsDone(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, leavesAChild)
+
+	began := time.Now()
+	out, _, err := operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("ran", exists(filepath.Join(dir, "child")))
+	})
+	took := time.Since(began)
+	child := childOf(t, dir)
+
+	want := []string{"command " + script + ": done", "wait postconditions: done", "post ran: ok", "operation test.op: done"}
+	if err != nil || !slices.Equal(lines(out), want) || took > 5*time.Second {
+		t.Fatalf("Operate() = %v after %s with the output %q, want nil within 5s and %q", err, took, lines(out), want)
+	}
+
+	if !fake.Runs(child) {
+		t.Fatal("the child ended with a run that nothing interrupted, want it left running")
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestChildOutlivesARunThatEnded(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		t.Run("exit "+exit, func(t *testing.T) {
+			target, _ := served(t)
+			script, dir := carryScript(t, leavesAChild+"exit "+exit+"\n")
+
+			r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Post("p", holds)
+			})})
+			if (err == nil) != (exit == "0") {
+				t.Fatalf("Operate() = %v for exit %s", err, exit)
+			}
+
+			child := childOf(t, dir)
+			cancel()
+
+			// A watch that outlived the run would end the child at once.
+			time.Sleep(200 * time.Millisecond)
+
+			if !fake.Runs(child) {
+				t.Fatal("the child ended with a context that ended after the run, want it left running")
+			}
+		})
+	}
+}
+
+// writer is a function as an io.Writer.
+type writer func(p []byte)
+
+func (w writer) Write(p []byte) (int, error) {
+	w(p)
+
+	return len(p), nil
+}
+
+func TestInterruptAsACommandExits(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		t.Run("exit "+exit, func(t *testing.T) {
+			target, tmp := served(t)
+			script, dir := carryScript(t, leavesAChild+"echo '{\"message\":\"leaving\"}'\nexit "+exit+"\n")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			// The script has exited by the time ctx ends, and the run hasn't seen its last line through.
+			out := writer(func(p []byte) {
+				if strings.Contains(string(p), "leaving") {
+					time.Sleep(200 * time.Millisecond)
+					cancel()
+				}
+			})
+
+			r, _ := start(t, runtime.Options{Out: out, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Post("p", fails("it never holds"))
+			})})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Operate() = %v, want the context's error", err)
+			}
+
+			ends(t, childOf(t, dir))
+			gone(t, dir, tmp)
+		})
+	}
+}
+
+func TestInterruptSignalsAChildOnce(t *testing.T) {
+	target, tmp := served(t)
+
+	// The script ends at its SIGTERM, and its child notes each one and goes on. The child forks nothing, since a signal that comes as dash forks can end it in spite of its trap.
+	script, dir := carryScript(t, `(
+	trap 'echo TERM >> "$DIR/signals"' TERM
+	: > "$DIR/trapped"
+	while [ -d "$DIR" ] && [ ! -e "$DIR/release" ]; do :; done
+) &
+echo $! > "$DIR/child"
+while [ ! -e "$DIR/trapped" ]; do sleep 0.01; done
+touch "$DIR/ready"
+wait
+`)
+
+	// The child notes the first signal while the run prints that the command failed, so a second isn't merged into it.
+	out := writer(func(p []byte) {
+		if strings.Contains(string(p), "failed") {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+
+	r, _ := start(t, runtime.Options{Out: out, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+	}()
+
+	appears(t, filepath.Join(dir, "ready"))
+
+	child := childOf(t, dir)
+	cancel()
+
+	err := <-ended
+	if !errors.Is(err, context.Canceled) || !fake.Runs(child) {
+		t.Fatalf("Operate() = %v with the child running %t, want the context's error and true", err, fake.Runs(child))
+	}
+
+	err = os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+	if err != nil {
+		t.Fatalf("releasing the child: %v", err)
+	}
+
+	ends(t, child)
+
+	signals, err := os.ReadFile(filepath.Join(dir, "signals"))
+	if err != nil || string(signals) != "TERM\n" {
+		t.Fatalf("the child got the signals %q, %v, want one TERM", signals, err)
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestInterruptEndsWhatACommandLeft(t *testing.T) {
+	target, tmp := served(t)
+	script, dir := carryScript(t, leavesAChild)
+
+	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+			p.Post("p", fails("it never holds"))
+		})})
+	}()
+
+	until(t, "the command ended", func() bool {
+		log := runLog(t, r)
+
+		return strings.Contains(log, "command "+script+": done") || strings.Contains(log, "command "+script+": failed")
+	})
+
+	child := childOf(t, dir)
+	cancel()
+
+	ends(t, child)
+
+	err := <-ended
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Operate() = %v, want the context's error", err)
+	}
+
+	gone(t, dir, tmp)
+}
+
+func TestCommandThatIgnoresSIGTERMIsKilled(t *testing.T) {
+	runtime.SetCommandGrace(t, 200*time.Millisecond)
+
+	target, tmp := served(t)
+	script, dir := carryScript(t, "trap '' TERM\necho $$ > \"$DIR/child\"\ntouch \"$DIR/ready\"\nwhile [ -d \"$DIR\" ]; do sleep 0.05; done\n")
+
+	r, _ := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- r.Operate(ctx, runtime.Request{Name: "test.op", Intent: intent(func(*plan.Plan, *model.Cluster) {}), By: runtime.Command{Path: script}})
+	}()
+
+	appears(t, filepath.Join(dir, "ready"))
+
+	command := childOf(t, dir)
+	cancel()
+
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) || fake.Runs(command) {
+			t.Fatalf("Operate() = %v with the command running %t, want the context's error and false", err, fake.Runs(command))
+		}
+
+	case <-time.After(5 * time.Second):
+		t.Fatal("Operate() goes on 5s after its context ended")
+	}
+
+	gone(t, dir, tmp)
+}
+
 func TestCommandInterruptedTwice(t *testing.T) {
 	command := os.Getenv(commandEnv)
 	if command != "" {
@@ -303,32 +604,20 @@ func TestCommandInterruptedTwice(t *testing.T) {
 		t.Fatalf("Executable: %v", err)
 	}
 
-	// stays runs until interruptedTwice releases the script, or its directory is gone.
-	stays := "stays() { while [ -d \"$DIR\" ] && [ ! -e \"$DIR/release\" ]; do sleep 0.01; done; }\n"
+	// The command ignores its SIGTERM and runs until interruptedTwice releases it, or its directory is gone.
+	script, dir := carryScript(t, "trap '' TERM\ntouch \"$DIR/ready\"\nwhile [ -d \"$DIR\" ] && [ ! -e \"$DIR/release\" ]; do sleep 0.01; done\n")
+	tmp := t.TempDir()
 
-	tests := []struct{ name, body string }{
-		{"a command that ignores its SIGTERM", "trap '' TERM\ntouch \"$DIR/ready\"\nstays\n"},
-		// kill finds the script until its exit code was taken.
-		{"a command that ended, whose child holds its stdout", "{ while kill -0 $$ 2>/dev/null; do sleep 0.01; done; touch \"$DIR/ready\"; stays; } &\n"},
+	// A signal no one holds kills the process it's sent to, so the operation gets one of its own.
+	child := exec.CommandContext(t.Context(), exe, "-test.run=^TestCommandInterruptedTwice$")
+	child.Env = append(os.Environ(), commandEnv+"="+script, "TMPDIR="+tmp)
+
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Errorf("the interrupted process ended with %v, want it to end by itself:\n%s", err, out)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			script, dir := carryScript(t, stays+tt.body)
-			tmp := t.TempDir()
-
-			// A signal no one holds kills the process it's sent to, so the operation gets one of its own.
-			child := exec.CommandContext(t.Context(), exe, "-test.run=^TestCommandInterruptedTwice$")
-			child.Env = append(os.Environ(), commandEnv+"="+script, "TMPDIR="+tmp)
-
-			out, err := child.CombinedOutput()
-			if err != nil {
-				t.Errorf("the interrupted process ended with %v, want it to end by itself:\n%s", err, out)
-			}
-
-			gone(t, dir, tmp)
-		})
-	}
+	gone(t, dir, tmp)
 }
 
 // interruptedTwice carries an operation out by command, and interrupts this process once the command is ready and again once the run holds interrupts, which have their default effect back by then, as in virga.Run.
@@ -352,12 +641,12 @@ func interruptedTwice(t *testing.T, command string) {
 
 	dir := filepath.Dir(command)
 	appears(t, filepath.Join(dir, "ready"))
-	interrupt(t)
+	interrupt(t, syscall.SIGINT)
 	<-ctx.Done()
 	stop()
 
 	until(t, "the run holds interrupts", func() bool { return strings.Contains(runLog(t, r), "interrupts are held") })
-	interrupt(t)
+	interrupt(t, syscall.SIGINT)
 
 	// The kernel can hand the second over late, when the run is done and holds none.
 	late := make(chan os.Signal, 1)
@@ -370,15 +659,14 @@ func interruptedTwice(t *testing.T, command string) {
 		t.Fatalf("releasing the command: %v", err)
 	}
 
-	// A command that had ended by itself carried the operation out.
 	err = <-ended
-	if err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatalf("Operate() = %v, want nil or the context's error", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Operate() = %v, want the context's error", err)
 	}
 }
 
-// interrupt sends this process a SIGINT, and returns once a signal sent after it has come.
-func interrupt(t *testing.T) {
+// interrupt sends this process the signal s, and returns once a signal sent after it has come.
+func interrupt(t *testing.T, s syscall.Signal) {
 	t.Helper()
 
 	after := make(chan os.Signal, 1)
@@ -386,10 +674,10 @@ func interrupt(t *testing.T) {
 
 	defer signal.Stop(after)
 
-	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGUSR1} {
-		err := syscall.Kill(os.Getpid(), s)
+	for _, each := range []syscall.Signal{s, syscall.SIGUSR1} {
+		err := syscall.Kill(os.Getpid(), each)
 		if err != nil {
-			t.Fatalf("sending %s: %v", s, err)
+			t.Fatalf("sending %s: %v", each, err)
 		}
 	}
 
@@ -424,12 +712,14 @@ func TestCommandRunsFromTheRunsDirectory(t *testing.T) {
 	script, dir := carryScript(t, "pwd > \"$DIR/pwd\"\n")
 
 	for _, path := range []string{script, filepath.Base(script)} {
-		carry := op.New(op.Spec[struct{}]{Name: "op", Command: path})
+		carry := op.New(op.Spec[struct{}]{Name: "op", Command: path, Posts: func(struct{}) []model.NamedCheck {
+			return []model.NamedCheck{{Name: "p", Check: holds}}
+		}})
 		r, out := start(t, runtime.Options{Dir: dir, Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
 
 		err := r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: carry.With(struct{}{})})
 
-		want := []string{"command " + path + ": done", "operation test.op: done"}
+		want := []string{"command " + path + ": done", "wait postconditions: done", "post p: ok", "operation test.op: done"}
 		if err != nil || !slices.Equal(lines(out), want) {
 			t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
 		}
@@ -595,5 +885,190 @@ func TestByHand(t *testing.T) {
 	err = <-ended
 	if !errors.Is(err, context.Canceled) || env.value() != "" {
 		t.Fatalf("Operate() = %v with user.virga.continue %q once its context ended, want the context's error and none", err, env.value())
+	}
+}
+
+// unreadable is a pauser whose Continued fails failures times, then says true.
+type unreadable struct {
+	pauser
+
+	failures int
+}
+
+func (u *unreadable) Continued() (bool, error) {
+	if u.failures > 0 {
+		u.failures--
+
+		return false, errors.New("connection refused")
+	}
+
+	return true, nil
+}
+
+// unread is the line of a failed read of unreadable's Continued.
+const unread = "reading whether virga env continue ran: connection refused. Trying again"
+
+func TestByHandGoesOnAfterAFailedRead(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}, failures: 2}
+
+	out, _, err := operate(t, lab(), newWorld(), runtime.Request{By: runtime.ByHand{Env: env}}, func(p *plan.Plan, _ *model.Cluster) {
+		p.Post("p", holds)
+	})
+
+	got := lines(out)
+	printed := len(slices.DeleteFunc(slices.Clone(got), func(line string) bool { return line != unread }))
+
+	if err != nil || env.failures != 0 || printed != 1 || !slices.Contains(got, "operation test.op: done") {
+		t.Fatalf("Operate() = %v with the output %q, want it done with %q once", err, got, unread)
+	}
+}
+
+func TestByHandEndsWithItsContext(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	// The context ends once a read has failed.
+	out := writer(func(p []byte) {
+		if strings.Contains(string(p), unread) {
+			cancel()
+		}
+	})
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}, failures: math.MaxInt}
+	r, _ := start(t, runtime.Options{Out: out, Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+
+	err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.ByHand{Env: env}, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
+	if !errors.Is(err, context.Canceled) || env.value() != "" {
+		t.Fatalf("Operate() = %v with user.virga.continue %q, want the context's error and none", err, env.value())
+	}
+}
+
+func TestCarriedWithoutAPostconditionIsNotDone(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	target, _ := served(t)
+	script, _ := carryScript(t, "")
+
+	for name, by := range map[string]runtime.Carrier{
+		"by a command": runtime.Command{Path: script},
+		"by hand":      runtime.ByHand{Env: &unreadable{pauser: pauser{keys: map[string]string{}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(t.Context(), runtime.Request{Name: "member.set-role", By: by, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
+
+			want := "member.set-role: nothing was checked, since its plan has no postcondition. Whether it is done isn't known"
+			if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != want {
+				t.Fatalf("Operate() = %v, want a failure that says %q", err, want)
+			}
+
+			if strings.Contains(out.String(), "operation ") {
+				t.Fatalf("the output is %q, want no line of the operation", lines(out))
+			}
+		})
+	}
+}
+
+func TestCarriedRunsTheStepsThatKeep(t *testing.T) {
+	runtime.SetPauseInterval(t, 10*time.Millisecond)
+
+	target, _ := served(t)
+	script, dir := carryScript(t, "test -f \"$DIR/noted\"\n")
+	noted := filepath.Join(dir, "noted")
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		never := func(context.Context, *plan.Action) error {
+			t.Error("a step that keeps nothing ran")
+
+			return nil
+		}
+
+		p.Step(plan.Step{Name: "a", Say: "do a", Do: never})
+		p.Step(plan.Step{Name: "note", Say: "keep a fact", Keeps: true, Do: func(context.Context, *plan.Action) error {
+			return os.WriteFile(noted, nil, 0o600)
+		}})
+		p.Wait(plan.Wait{Name: "w", Check: fails("it was waited for"), Deadline: time.Minute})
+		p.Post("p", holds)
+	}
+
+	out, _, err := operate(t, target, newWorld(), runtime.Request{DryRun: true, By: runtime.Command{Path: script}}, build)
+
+	listed := []string{"step note: to do", "command " + script + ": to do", "post p: to check"}
+	if err != nil || !slices.Equal(lines(out)[1:], listed) {
+		t.Fatalf("Operate() of a dry run = %v with the output %q, want nil and %q after the header", err, lines(out), listed)
+	}
+
+	_, err = os.Stat(noted)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a dry run ran the step that keeps: %v", err)
+	}
+
+	out, _, err = operate(t, target, newWorld(), runtime.Request{By: runtime.Command{Path: script}}, build)
+	if err != nil || !slices.Contains(lines(out), "step note: done") {
+		t.Fatalf("Operate() by a command = %v with the output %q, want the step done before the script ran", err, lines(out))
+	}
+
+	err = os.Remove(noted)
+	if err != nil {
+		t.Fatalf("removing %s: %v", noted, err)
+	}
+
+	env := &unreadable{pauser: pauser{keys: map[string]string{}}}
+
+	out, _, err = operate(t, target, newWorld(), runtime.Request{By: runtime.ByHand{Env: env}}, build)
+
+	want := []string{
+		"step note: done",
+		"1. do a",
+		"2. wait until w, within 1m0s",
+		"then Virga checks: p",
+	}
+
+	if err != nil || len(lines(out)) < len(want) || !slices.Equal(lines(out)[:len(want)], want) {
+		t.Fatalf("Operate() by hand = %v with the output %q, want nil and it to begin with %q", err, lines(out), want)
+	}
+
+	_, err = os.Stat(noted)
+	if err != nil {
+		t.Fatalf("the step that keeps didn't run by hand: %v", err)
+	}
+}
+
+func TestCarriedStopsAtAStepThatCannotKeep(t *testing.T) {
+	target, _ := served(t)
+	script, dir := carryScript(t, "touch \"$DIR/ran\"\n")
+
+	for name, c := range map[string]struct {
+		do   func(cancel context.CancelFunc) error
+		want string
+	}{
+		"it fails":            {func(context.CancelFunc) error { return errors.New("boom") }, "step note: boom"},
+		"the run ends in it":  {func(cancel context.CancelFunc) error { cancel(); return context.Canceled }, "step note: context canceled"},
+		"the run ends by now": {func(cancel context.CancelFunc) error { cancel(); return nil }, "context canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			r, out := start(t, runtime.Options{Target: target, Modules: []module.Module{worldModule{w: newWorld()}}})
+
+			err := r.Operate(ctx, runtime.Request{Name: "test.op", By: runtime.Command{Path: script}, Intent: intent(func(p *plan.Plan, _ *model.Cluster) {
+				p.Step(plan.Step{Name: "note", Keeps: true, Do: func(context.Context, *plan.Action) error { return c.do(cancel) }})
+				p.Post("p", holds)
+			})})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("Operate() = %v, want %q", err, c.want)
+			}
+
+			_, err = os.Stat(filepath.Join(dir, "ran"))
+			if !errors.Is(err, os.ErrNotExist) || strings.Contains(out.String(), "command ") {
+				t.Fatalf("the command started: %v, with the output %q", err, lines(out))
+			}
+		})
 	}
 }

@@ -23,7 +23,7 @@ func (c *Cluster) Placement(t testing.TB, fn func(p *seam.Placement)) {
 
 	fn(&p)
 
-	edits := slices.Clone(c.placement)
+	edits := c.run.Placement()
 	for _, edit := range p.Edits() {
 		edits = slices.DeleteFunc(edits, func(e seam.Edit) bool { return e.Name == edit.Name })
 		edits = append(edits, edit)
@@ -34,7 +34,6 @@ func (c *Cluster) Placement(t testing.TB, fn func(p *seam.Placement)) {
 		c.fail(t, fmt.Errorf("editing the placement: %w", err))
 	}
 
-	c.placement = edits
 	c.run.SetPlacement(edits)
 }
 

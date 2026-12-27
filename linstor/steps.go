@@ -31,12 +31,9 @@ const (
 )
 
 const (
-	// osVolume is the volume for LINSTOR in osPool, and osUse what IncusOS calls that use.
+	// osVolume is the volume for LINSTOR in the IncusOS pool, and osUse what IncusOS calls that use.
 	osVolume = "linstor"
 	osUse    = "linstor"
-
-	// storagePool is the LINSTOR storage pool on a member's osVolume.
-	storagePool = "linstor"
 
 	// datasetProperty is the property of a storage pool with the ZFS dataset it is on.
 	datasetProperty = "StorDriver/StorPoolName"
@@ -72,7 +69,7 @@ func storageEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string, wi
 	}
 
 	// The IncusOS pool comes from drives and a layout as one of the cluster module's does.
-	local := cluster.Settings{Pools: []cluster.PoolSettings{{Name: osPool, Drives: s.Drives, Layout: s.Layout}}}
+	local := cluster.Settings{Pools: []cluster.PoolSettings{{Name: s.OSPool, Drives: s.Drives, Layout: s.Layout}}}
 
 	pools := local.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
 	pools[0].Volume, pools[0].Use = osVolume, osUse
@@ -98,7 +95,7 @@ func satelliteEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string) 
 	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline, OnFailure: journalOf(node)})
 
 	if !s.isDiskless(node) {
-		p.Step(storagePoolStep(c, node))
+		p.Step(storagePoolStep(c, node, s))
 	}
 }
 
@@ -290,12 +287,12 @@ func isAt(node, listed string, addresses []string) error {
 }
 
 // storagePoolStep creates LINSTOR's storage pool on node's volume for it.
-func storagePoolStep(c *model.Cluster, node string) plan.Step {
-	dataset := osPool + "/" + osVolume
+func storagePoolStep(c *model.Cluster, node string, s *Settings) plan.Step {
+	dataset := s.OSPool + "/" + osVolume
 
 	return plan.Step{
 		Name: "create LINSTOR's storage pool on " + node,
-		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", storagePool, node, dataset, node),
+		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", s.StoragePool, node, dataset, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			client, err := controllerOf(ctx, a, c, From(c).Members[node].Staged)
 			if err != nil {
@@ -307,12 +304,12 @@ func storagePoolStep(c *model.Cluster, node string) plan.Step {
 				return answered(err)
 			}
 
-			if slices.Contains(storagePools(node, pools), storagePool) {
+			if hasPool(storagePools(node, pools), s.StoragePool) {
 				return nil
 			}
 
 			return answered(client.Nodes.CreateStoragePool(ctx, node, golinstor.StoragePool{
-				StoragePoolName: storagePool,
+				StoragePoolName: s.StoragePool,
 				ProviderKind:    golinstor.ZFS_THIN,
 				Props:           map[string]string{datasetProperty: dataset},
 			}))
@@ -323,8 +320,8 @@ func storagePoolStep(c *model.Cluster, node string) plan.Step {
 				return err
 			}
 
-			if !slices.Contains(satellite.StoragePools, storagePool) {
-				return fmt.Errorf("LINSTOR has no storage pool %s on %s", storagePool, node)
+			if !hasPool(satellite.StoragePools, s.StoragePool) {
+				return fmt.Errorf("LINSTOR has no storage pool %s on %s", s.StoragePool, node)
 			}
 
 			return nil
@@ -332,13 +329,18 @@ func storagePoolStep(c *model.Cluster, node string) plan.Step {
 	}
 }
 
+// hasPool reports whether names has the storage pool name, which LINSTOR compares without case.
+func hasPool(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
 // incusPoolStep creates the Incus pool on LINSTOR on founder.
 func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
-	config := api.ConfigMap{storagePoolKey: storagePool, placeCountKey: strconv.Itoa(s.PlaceCount)}
+	config := api.ConfigMap{storagePoolKey: s.StoragePool, placeCountKey: strconv.Itoa(s.PlaceCount)}
 
 	return plan.Step{
 		Name: "create the Incus pool " + s.Pool,
-		Say:  fmt.Sprintf("create the Incus pool %s on LINSTOR's storage pool %s with %d replicas of a volume, first on %s, with POST /1.0/storage-pools", s.Pool, storagePool, s.PlaceCount, founder),
+		Say:  fmt.Sprintf("create the Incus pool %s on LINSTOR's storage pool %s with %d replicas of a volume, first on %s, with POST /1.0/storage-pools", s.Pool, s.StoragePool, s.PlaceCount, founder),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			post := api.StoragePoolsPost{Name: s.Pool, Driver: driver, StoragePoolPut: api.StoragePoolPut{Config: config}}
 

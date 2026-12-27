@@ -345,10 +345,11 @@ func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 	linstor.From(c).Controller = linstor.Controller{}
 	requireHold(t, gates, c)
 
-	// As a bootstrap resumed after it created the pool finds the controller's lists unread.
+	// As a bootstrap resumed after it created the pool finds the controller's lists unread. Only what the pool places on isn't known then.
 	resumed := bootstrapped(t)
 	linstor.From(resumed).Unread = "no route"
-	requireHold(t, gates, resumed)
+
+	requireHold(t, slices.DeleteFunc(slices.Clone(gates), func(g model.NamedCheck) bool { return strings.HasPrefix(g.Name, "the pool remote can place on ") }), resumed)
 }
 
 func TestVersion(t *testing.T) {
@@ -772,6 +773,49 @@ func TestCreateTheStoragePool(t *testing.T) {
 	answers["/v1/view/storage-pools"] = []byte("[]")
 	step, a = toDo(t, installed(t, remote), name, ctl.URL)
 	requireNotDone(t, step, a, true, ctl.refusal)
+}
+
+func TestStoragePoolUnderOtherNames(t *testing.T) {
+	answers := withoutNode1(t)
+	answers["/v1/nodes"] = recorded(t, "app")["/v1/nodes"]
+
+	ctl := serveController(t, answers)
+	c := underOtherNames(t, otherNames())
+	step, a := toDo(t, c, "create LINSTOR's storage pool on node-1", ctl.URL)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes/node-1/storage-pools {"storage_pool_name":"fast","provider_kind":"ZFS_THIN","props":{"StorDriver/StorPoolName":"data/linstor"}}`})
+
+	// LINSTOR compares names without case, so a pool listed as Fast is the section's.
+	answers["/v1/view/storage-pools"] = []byte(`[{"storage_pool_name":"Fast","node_name":"node-1"}]`)
+	ctl = serveController(t, answers)
+	step, a = toDo(t, c, "create LINSTOR's storage pool on node-1", ctl.URL)
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do with the storage pool there: %v", err)
+	}
+
+	requireNames(t, "changes with the storage pool there", ctl.asked(), nil)
+
+	node := threeNodes(t)[0]
+	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+	c.Nodes["node-1"] = model.Node{Address: node.Addr()}
+	step, a = toDo(t, c, "create the Incus pool remote", "")
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	posted := node.Bodies("/1.0/storage-pools")
+	if len(posted) != 2 || !strings.Contains(posted[1], `"linstor.resource_group.storage_pool":"fast"`) {
+		t.Errorf("the pools posted are %q, want the second with storage_pool fast", posted)
+	}
 }
 
 func TestCreateTheIncusPool(t *testing.T) {

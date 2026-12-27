@@ -358,6 +358,10 @@ func staging(version, release string) *model.Cluster {
 		Controller: linstor.Controller{Connection: "http://10.0.0.101:3370", Version: satellite},
 		Members:    members,
 	})
+	c.SetPart("cluster", &cluster.State{Instances: []cluster.Instance{
+		{Project: "other", Name: instance, Member: "node-2", Status: "Stopped"},
+		{Project: "default", Name: instance, Member: "node-1", Status: "Running"},
+	}})
 
 	return c
 }
@@ -418,5 +422,46 @@ func TestUpgradeController(t *testing.T) {
 	err = step.Do(t.Context(), a)
 	if !plan.IsFinal(err) || !strings.HasSuffix(err.Error(), strings.TrimSpace(stderr)) {
 		t.Errorf("with exit code 3 the step returned %v, want a final error that ends with %q", err, stderr)
+	}
+}
+
+func TestAnUpgradeInAStoppedInstance(t *testing.T) {
+	const starts = "linstor-controller isn't running. Start it with incus start <remote>:linstor-controller, then resume the operation"
+
+	planned := staging(satellite, "202612192303")
+
+	for name, tc := range map[string]struct {
+		status string
+		member model.MemberStatus // of node-1, where the instance is
+		want   string             // "" where the install runs
+	}{
+		"stopped":                               {"Stopped", model.Online, starts},
+		"stopped on a member that is Evacuated": {"Stopped", model.Evacuated, "linstor-controller isn't running. Bring it back with incus cluster restore <remote>:node-1, then resume the operation"},
+		"started again":                         {"Running", model.Online, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installed := false
+
+			setExecute(t, func(context.Context, []string, io.Reader, io.Writer, io.Writer) (int, error) {
+				installed = true
+
+				return 0, nil
+			})
+
+			a := action(t, "node-1")
+			a.Target.Earlier = staging("1.36.0", "202612240411")
+			a.Target.Earlier.Members["node-1"] = model.Member{Status: tc.member}
+			cluster.From(a.Target.Earlier).Instances[1].Status = tc.status
+
+			// The step is the same one on a resume.
+			err := upgradeStep(planned).Do(t.Context(), a)
+			if installed != (tc.want == "") {
+				t.Errorf("the install ran: %t, want %t", installed, tc.want == "")
+			}
+
+			if tc.want == "" && err != nil || tc.want != "" && (!plan.IsFinal(err) || err.Error() != tc.want) {
+				t.Errorf("the step returned %v, want a final %q", err, tc.want)
+			}
+		})
 	}
 }

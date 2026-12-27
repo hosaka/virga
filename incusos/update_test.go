@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -625,16 +626,23 @@ func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	return ran
 }
 
-// needing is a module that needs members rebooted and adds nothing else.
+// needing is a module that needs members rebooted, has why for some members or why it can't tell of them, and adds nothing else.
 type needing struct {
 	incusos.Module
+
 	members []string
+	why     map[string]error
+	asked   map[string]bool // each release it was asked for, unless nil
 }
 
 func (needing) Name() string { return "needing" }
 
-func (n needing) NeedsReboot(_ *model.Cluster, member string) bool {
-	return slices.Contains(n.members, member)
+func (n needing) NeedsReboot(_ *model.Cluster, member, release string) (needed bool, why error) {
+	if n.asked != nil {
+		n.asked[release] = true
+	}
+
+	return slices.Contains(n.members, member), n.why[member]
 }
 
 func TestResumeOfTheRoll(t *testing.T) {
@@ -712,13 +720,15 @@ func TestResumeOfTheRoll(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began, needing{members: tc.needs})
+			hook := &needing{members: tc.needs}
+			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began, hook)
 			requireGatesHold(t, p, tc.live)
 
 			listed := toDo(p, tc.live)
 			requireNames(t, "steps run", resumed(t, p, tc.live), tc.ran)
 			requireNames(t, "steps listed to do", listed, tc.ran)
 
+			hook.members = nil // each of them has rebooted
 			for _, post := range p.Posts() {
 				requireHolds(t, "the postcondition "+post.Name, post.Check(tc.live))
 			}
@@ -755,15 +765,100 @@ func TestRollStopsAtAMemberThatBootsAnotherRelease(t *testing.T) {
 	}
 }
 
+func TestTheWayToTheNextUpdate(t *testing.T) {
+	// The nodes' provider never says what it offers.
+	mute := func(c *model.Cluster) *model.Cluster {
+		for _, name := range threeNodes {
+			withNode(c, name, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
+		}
+
+		return c
+	}
+
+	// A resume finds that node-2, which was rolled, has checked for updates by itself, and node-3 as change leaves it.
+	left := func(change func(c *model.Cluster)) *model.Cluster {
+		c := rebootedOnto(stagedOnAll(offered(updatable(t), "C"), "B"), "B", "node-2")
+		withNode(lastChecked(c, "node-2", checked.Add(time.Hour), "OS update check completed"), "node-2", func(n *incusos.Node) { n.NextRelease = "C" })
+		change(c)
+
+		return withStatus(c, "node-3", model.Evacuated)
+	}
+
+	began := slices.Concat([]string{"check node-1", "check node-2", "check node-3"}, roll("node-2"), []string{"evacuate node-3"})
+
+	for name, tc := range map[string]struct {
+		planned, live *model.Cluster
+		began         []string
+		wait, gate    string // where the update stops, and which of the next one's gates refuses at once
+		first         string // what comes before the next update
+		run           func(live *model.Cluster)
+	}{
+		"with a member Evacuated that hasn't rebooted": {
+			planned: updatable(t),
+			live:    left(func(*model.Cluster) {}),
+			began:   began,
+			wait:    "node-2 staged B",
+			gate:    "no member is evacuated",
+			first:   "virga incusos reboot node-3 once every other member is Online",
+			run:     func(live *model.Cluster) { act(t, live, "reboot node-3"); act(t, live, "restore node-3") },
+		},
+		"with a member Evacuated that has": {
+			planned: updatable(t),
+			live:    left(func(c *model.Cluster) { rebootedOnto(c, "B", "node-3") }),
+			began:   append(began, "reboot node-3"),
+			wait:    "node-2 staged B",
+			gate:    "no member is evacuated",
+			first:   "incus cluster restore <remote>:node-3",
+			run:     func(live *model.Cluster) { act(t, live, "restore node-3") },
+		},
+		"with a provider that doesn't say what it offers": {
+			planned: mute(stagedOnAll(updatable(t), "B")),
+			live:    mute(rebootedOnto(stagedOnAll(updatable(t), "B"), "C", "node-2")),
+			wait:    "node-2 runs B",
+			gate:    "the provider offers a release",
+			first:   "virga incusos update --stage-only",
+			run:     func(live *model.Cluster) { stagedOnAll(live, "C") },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := func() *plan.Plan { return updatePlan(tc.live, incusos.UpdateArgs{}, nil) }
+
+			w := waitOf(t, updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began), tc.wait)
+			if w.OnFailure == nil {
+				t.Fatalf("the wait %s says nothing when it fails with %v", w.Name, w.Check(tc.live))
+			}
+
+			got, want := w.OnFailure(w.Check(tc.live)), "Run virga operation abandon, then "+tc.first+", then the update again, which brings every member to the newest release"
+			if got != want {
+				t.Errorf("the way on is %q, want %q", got, want)
+			}
+
+			err := gateOf(t, next(), tc.gate)(tc.live)
+			if err == nil {
+				t.Errorf("the next update's gate %s holds at once, want it to need %s", tc.gate, tc.first)
+			}
+
+			tc.run(tc.live)
+			requireGatesHold(t, next(), tc.live)
+
+			again := incusos.StartOver(tc.live)
+			if again != "Run virga operation abandon and the update again" {
+				t.Errorf("once that is done the way on is %q, want the update alone", again)
+			}
+		})
+	}
+}
+
 // orderer constrains the order an update reboots the members in.
 type orderer struct {
 	incusos.Module
 
 	before []plan.Before
+	err    error
 }
 
-func (o orderer) MemberOrder(*model.Cluster) []plan.Before {
-	return o.before
+func (o orderer) MemberOrder(*model.Cluster) ([]plan.Before, error) {
+	return o.before, o.err
 }
 
 func TestRollOrder(t *testing.T) {
@@ -797,6 +892,264 @@ func TestRollOrder(t *testing.T) {
 	p = updatePlan(c, incusos.UpdateArgs{}, nil, first, loop)
 	requireFails(t, gateOf(t, p, "the order among members holds")(c), "node-1 before node-2 (node-1 runs the controller), node-2 before node-1 (x)")
 	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-2", "reboot node-3", "reboot node-1"})
+}
+
+func TestAnOrderNotKnownFailsItsGate(t *testing.T) {
+	const gate = "the order among members holds"
+
+	c := updatable(t)
+	known := []plan.Before{{First: "node-1", Then: "node-2", Why: "x"}}
+	unknown := orderer{before: known, err: model.Unjudged(errors.New("no lists"), "the lists are read")}
+
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, unknown)
+	err := gateOf(t, p, gate)(c)
+	requireFails(t, err, "no lists")
+
+	on, _ := model.WaitsOn(err)
+	if on != "the lists are read" {
+		t.Errorf("the gate waits on %q, want the gate its module names", on)
+	}
+
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-3", "reboot node-1", "reboot node-2"})
+
+	// An order that can't hold and a module that only fails are refusals of their own.
+	for want, other := range map[string]orderer{
+		"the order among members can't hold: node-1 before node-2 (x), node-2 before node-1 (y)": {before: []plan.Before{{First: "node-2", Then: "node-1", Why: "y"}}},
+		"no lists, no route" + runAgain: {err: errors.New("no route")},
+	} {
+		err := gateOf(t, updatePlan(c, incusos.UpdateArgs{}, nil, unknown, other), gate)(c)
+
+		_, unjudged := model.WaitsOn(err)
+		if err == nil || err.Error() != want || unjudged {
+			t.Errorf("the gate returned %v, not judged: %t, want it judged and failed with %q", err, unjudged, want)
+		}
+	}
+}
+
+// The gate of an update with a module that can't tell whether a member has to reboot, and the postcondition.
+const (
+	rebootsKnown = "whether each member has to reboot is known"
+	noneLeft     = "no member is left to reboot"
+
+	runAgain = ". Run the update again" // the way on of the gate
+	nextOne  = ". The next update does that"
+)
+
+func TestAnUpdateThatCannotTellIsRefused(t *testing.T) {
+	const reported = "the satellites are up"
+
+	away := func(member string) error { return model.Unjudged(errors.New(member+" is away"), reported) }
+	unread := model.Unjudged(errors.New("no lists"), reported)
+
+	current := running(updatable(t), "B")
+	behind := withNode(running(updatable(t), "B"), "node-1", func(n *incusos.Node) { n.Release, n.NextRelease = "A", "B" })
+	staging := withNode(running(updatable(t), "B"), "node-1", func(n *incusos.Node) { n.NextRelease = "C" })
+
+	for name, tc := range map[string]struct {
+		c       *model.Cluster
+		needs   []string
+		unknown map[string]error
+		want    string // the gate's reason, "" without the gate
+		waitsOn string
+		reboots []string
+	}{
+		"one unknown":                             {c: current, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported},
+		"one reason for every member":             {c: current, unknown: map[string]error{"node-1": unread, "node-2": unread, "node-3": unread}, want: "no lists", waitsOn: reported},
+		"two reasons that one gate reports":       {c: current, unknown: map[string]error{"node-2": away("node-2"), "node-3": away("node-3")}, want: "node-2 is away, node-3 is away", waitsOn: reported},
+		"two reasons, one that no gate reports":   {c: current, unknown: map[string]error{"node-2": away("node-2"), "node-3": errors.New("not listed")}, want: "node-2 is away, not listed"},
+		"one unknown beside a member to reboot":   {c: behind, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported, reboots: []string{"reboot node-1"}},
+		"one unknown beside a member to stage":    {c: staging, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported},
+		"unknown of a member on another release":  {c: behind, unknown: map[string]error{"node-1": away("node-1")}, reboots: []string{"reboot node-1"}},
+		"unknown of a member that is needed also": {c: current, needs: []string{"node-1"}, unknown: map[string]error{"node-1": away("node-1")}, reboots: []string{"reboot node-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+				p, known := updatePlan(tc.c, a, nil, needing{members: tc.needs, why: tc.unknown}), updatePlan(tc.c, a, nil, needing{members: tc.needs})
+				requireNames(t, "entries", entryKinds(p), entryKinds(known))
+
+				requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(known.Posts()))
+
+				if !a.StageOnly {
+					requireNames(t, "reboots", stepsNamed(p, "reboot "), tc.reboots)
+				}
+
+				// --stage-only reboots no one, and says nothing of it where it has work.
+				if tc.want == "" || a.StageOnly && tc.c != current {
+					requireNames(t, "gates", checkNames(p.Gates()), checkNames(known.Gates()))
+
+					continue
+				}
+
+				err := gateOf(t, p, rebootsKnown)(tc.c)
+
+				on, _ := model.WaitsOn(err)
+				if err == nil || err.Error() != tc.want+runAgain || on != tc.waitsOn {
+					t.Errorf("with %+v the gate returned %v and waits on %q, want %q and %q", a, err, on, tc.want+runAgain, tc.waitsOn)
+				}
+
+				if p.Within(rebootsKnown) != 10*time.Second {
+					t.Errorf("with %+v the gate has %s to hold, want 10 seconds", a, p.Within(rebootsKnown))
+				}
+			}
+		})
+	}
+}
+
+func TestAnUpdateAsksAgainWhoReboots(t *testing.T) {
+	const planned = "node-2 has to reboot, which this update was planned without"
+
+	c := running(updatable(t), "B")
+	away := errors.New("node-3 is away")
+	old := map[string]error{"node-2": errors.New("it is old")}
+
+	const later = " once a newer release is out"
+
+	waits := map[string]error{"node-2": incusos.WaitsFor(errors.New("it is old"), "a newer release is out")}
+
+	for name, tc := range map[string]struct {
+		now        needing
+		gate, post string // "" when it holds
+		final      bool   // the gate refuses at once
+	}{
+		"known":                             {needing{}, "", "", false},
+		"known, and another unknown by now": {needing{why: map[string]error{"node-3": away}}, "", "node-3 is away", false},
+		"known, and another to reboot":      {needing{members: []string{"node-3"}}, "", "node-3 has to reboot" + nextOne, false},
+		"still unknown":                     {needing{why: map[string]error{"node-2": errors.New("no lists")}}, "no lists" + runAgain, "no lists", false},
+		"to reboot":                         {needing{members: []string{"node-2"}}, planned + runAgain, "node-2 has to reboot" + nextOne, true},
+		"to reboot, and why":                {needing{members: []string{"node-2"}, why: old}, planned + ": it is old" + runAgain, "node-2 has to reboot: it is old" + nextOne, true},
+		"to reboot, and not yet":            {needing{members: []string{"node-2"}, why: waits}, planned + ": it is old" + runAgain + later, "node-2 has to reboot: it is old" + nextOne + later, true},
+		"to reboot, and another not yet": {
+			needing{members: []string{"node-2", "node-3"}, why: waits},
+			planned + ": it is old" + runAgain + later,
+			"node-2 has to reboot: it is old, node-3 has to reboot" + nextOne + later,
+			true,
+		},
+		"to reboot, and another too": {needing{members: []string{"node-2", "node-3"}}, planned + runAgain, "node-2 has to reboot, node-3 has to reboot" + nextOne, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hook := &needing{why: map[string]error{"node-2": errors.New("node-2 is away")}}
+			first, resumed := updatePlan(c, incusos.UpdateArgs{}, nil, hook), updatePlan(c, incusos.UpdateArgs{}, []string{"check node-1"}, hook)
+
+			// What a first run's gate let pass is no refusal of its resume.
+			if slices.Contains(checkNames(resumed.Gates()), rebootsKnown) {
+				t.Errorf("a resume has the gates %q, want none named %s", checkNames(resumed.Gates()), rebootsKnown)
+			}
+
+			*hook = tc.now
+
+			requireSays(t, "the gate", gateOf(t, first, rebootsKnown)(c), tc.gate, tc.final)
+
+			// A member can still be on its way into a reboot when a postcondition is asked.
+			requireSays(t, "the postcondition", postOf(t, first, noneLeft)(c), tc.post, false)
+			requireSays(t, "a resume's postcondition", postOf(t, resumed, noneLeft)(c), tc.post, false)
+
+			unread := running(updatable(t), "B")
+			unread.MembersUnread = "no route"
+
+			if postOf(t, first, noneLeft)(unread) == nil {
+				t.Error("the postcondition holds without the member list, want it to fail")
+			}
+		})
+	}
+}
+
+// requireSays fails the test unless err, of what, has the text want, or is nil for "", and is marked as final or not.
+func requireSays(t *testing.T, what string, err error, want string, final bool) {
+	t.Helper()
+
+	got := ""
+	if err != nil {
+		got = err.Error()
+	}
+
+	if got != want || errors.Is(err, model.ErrWontRecover) != final {
+		t.Errorf("%s returned %q, for good: %t, want %q, for good: %t", what, got, errors.Is(err, model.ErrWontRecover), want, final)
+	}
+}
+
+// What isn't known of node-3 may take 10 seconds, and the reboot of node-2 is missing whatever comes of it.
+func TestAMemberToRebootBesideOneUnknown(t *testing.T) {
+	c := running(updatable(t), "B")
+	node3 := errors.New("node-3 is away")
+	hook := &needing{why: map[string]error{"node-2": errors.New("node-2 is away"), "node-3": node3}}
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, hook)
+
+	*hook = needing{members: []string{"node-2"}, why: map[string]error{"node-3": node3}}
+
+	requireSays(t, "the gate", gateOf(t, p, rebootsKnown)(c), "node-2 has to reboot, which this update was planned without"+runAgain, true)
+	requireSays(t, "the postcondition", postOf(t, p, noneLeft)(c), "node-2 has to reboot"+nextOne+", node-3 is away", false)
+}
+
+func TestAnUpdateLeavesNoMemberToReboot(t *testing.T) {
+	for what, c := range map[string]*model.Cluster{"nothing to do": running(updatable(t), "B"), "every member to update": updatable(t)} {
+		bare := checkNames(updatePlan(c, incusos.UpdateArgs{}, nil).Posts())
+		requireNames(t, "postconditions with "+what, checkNames(updatePlan(c, incusos.UpdateArgs{}, nil, needing{}).Posts()), append(bare, noneLeft))
+
+		if slices.Contains(bare, noneLeft) {
+			t.Errorf("with %s and no module that can need a reboot the postconditions are %q, want none named %s", what, bare, noneLeft)
+		}
+
+		staged := checkNames(updatePlan(c, incusos.UpdateArgs{StageOnly: true}, nil, needing{}).Posts())
+		if slices.Contains(staged, noneLeft) {
+			t.Errorf("with %s and --stage-only the postconditions are %q, want none named %s", what, staged, noneLeft)
+		}
+	}
+}
+
+// Where the members have staged a newer release by themselves, the target is still the one that was planned.
+func TestTheModulesAreAskedForThePlannedRelease(t *testing.T) {
+	c, now := running(updatable(t), "B"), stagedOnAll(running(updatable(t), "B"), "C")
+	incusos.From(now).Offers = nil
+
+	hook := &needing{why: map[string]error{"node-2": errors.New("node-2 is away")}, asked: map[string]bool{}}
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, hook)
+
+	for what, ask := range map[string]func(){
+		"the plan":          func() { updatePlan(c, incusos.UpdateArgs{}, nil, hook) },
+		"the gate":          func() { _ = gateOf(t, p, rebootsKnown)(now) },
+		"the postcondition": func() { _ = postOf(t, p, noneLeft)(now) },
+	} {
+		clear(hook.asked)
+		ask()
+
+		if !maps.Equal(hook.asked, map[string]bool{"B": true}) {
+			t.Errorf("%s asked for the releases %v, want B", what, hook.asked)
+		}
+	}
+}
+
+func TestAnOrderNotKnownForTheSameReason(t *testing.T) {
+	const order = "the order among members holds"
+
+	unread := model.Unjudged(errors.New("no lists"), "the lists are read")
+	loop := []plan.Before{{First: "node-1", Then: "node-2", Why: "x"}, {First: "node-2", Then: "node-1", Why: "y"}}
+
+	current := running(updatable(t), "B")
+
+	for name, tc := range map[string]struct {
+		c       *model.Cluster
+		orderer orderer
+		want    string
+		waitsOn string
+	}{
+		"the same reason":          {current, orderer{err: unread}, "no lists" + runAgain, rebootsKnown},
+		"another reason":           {current, orderer{err: errors.New("no route")}, "no route" + runAgain, ""},
+		"an order that can't hold": {current, orderer{before: loop, err: unread}, "the order among members can't hold: node-1 before node-2 (x), node-2 before node-1 (y)", ""},
+		"every member behind":      {updatable(t), orderer{err: unread}, "no lists" + runAgain, "the lists are read"},
+	} {
+		p := updatePlan(tc.c, incusos.UpdateArgs{}, nil, needing{why: map[string]error{"node-2": unread}}, tc.orderer)
+		err := gateOf(t, p, order)(tc.c)
+
+		on, _ := model.WaitsOn(err)
+		// The plan can't pass later, so the other gate doesn't wait either.
+		if p.Within(rebootsKnown) != 0 {
+			t.Errorf("with %s the gate %s has %s to hold, want none", name, rebootsKnown, p.Within(rebootsKnown))
+		}
+
+		if err == nil || err.Error() != tc.want || on != tc.waitsOn {
+			t.Errorf("with %s the gate returned %v and waits on %q, want %q and %q", name, err, on, tc.want, tc.waitsOn)
+		}
+	}
 }
 
 func TestUpdateGates(t *testing.T) {
@@ -1185,8 +1538,17 @@ func TestResumeChecksAgainAfterACheckThatStagedNothing(t *testing.T) {
 	planned := lastChecked(updatable(t), "node-1", checked, "OS update check completed")
 	live := checkedSince(t, "OS update check completed", nil)
 
-	ran := toDo(updatePlan(planned, incusos.UpdateArgs{}, []string{"check node-1"}), live)
+	p := updatePlan(planned, incusos.UpdateArgs{}, []string{"check node-1"})
+
+	ran := toDo(p, live)
 	if !slices.Contains(ran, "check node-1") {
 		t.Fatalf("the resume would run %q, want check node-1 among them", ran)
+	}
+
+	w := waitOf(t, p, "node-1 staged B")
+
+	way := w.OnFailure(w.Check(live))
+	if way != "" {
+		t.Errorf("the wait goes on with %q, want nothing beside the resume", way)
 	}
 }

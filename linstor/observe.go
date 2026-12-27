@@ -39,9 +39,16 @@ const (
 	established = "Established"
 )
 
-// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout, and after the controller's lists the sizes of the DRBD devices. What can't be read is recorded with the reason.
-func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
+// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout, and after the controller's lists the sizes of the DRBD devices, and what the module kept. What can't be read is recorded with the reason.
+func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	s := &State{}
+
+	if len(kept) > 0 {
+		err := json.Unmarshal(kept, &s.Kept)
+		if err != nil {
+			return nil, fmt.Errorf("what linstor kept: %w", err)
+		}
+	}
 
 	// The operations' gates report a section SettingsOf refuses.
 	s.Settings, _ = SettingsOf(c.Topology)

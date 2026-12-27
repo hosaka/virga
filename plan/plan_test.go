@@ -182,10 +182,15 @@ func TestBegan(t *testing.T) {
 	}
 
 	p.SetResumed(true)
-	p.SetBegan([]string{"a"})
+	p.SetBegan([]string{"a", "c"})
+	p.SetFinished(map[string]bool{"c": true})
+
+	if p.Finished("a") || !p.Finished("c") {
+		t.Errorf("after SetFinished(c) Finished(a) = %t and Finished(c) = %t, want false and true", p.Finished("a"), p.Finished("c"))
+	}
 
 	if !p.Began("a") || p.Began("b") || !p.Resumed() {
-		t.Errorf("after SetBegan([a]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
+		t.Errorf("after SetBegan([a c]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
 	}
 }
 
@@ -316,5 +321,20 @@ func TestValidateProbes(t *testing.T) {
 		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: Validate() = %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+func TestValidateRefusesAKeepingStepWithADone(t *testing.T) {
+	do := func(context.Context, *plan.Action) error { return nil }
+	holds := func(*model.Cluster) error { return nil }
+
+	p := plan.New(nil)
+	p.Step(plan.Step{Name: "note", Do: do, Done: holds, Keeps: true})
+
+	err := p.Validate()
+
+	const want = "step note keeps a fact and has a Done, which only a step that changes something has"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Validate() = %v, want %q", err, want)
 	}
 }

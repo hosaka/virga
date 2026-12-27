@@ -42,7 +42,7 @@ const (
 // Binding says who carries an operation out: Command, ByHand, or none for the operation as its spec declares it.
 type Binding interface{ binding() }
 
-// Bindings are a scenario's bindings, by operation.
+// Bindings are a scenario's bindings, by operation. Those that are a Command hold in a layer's build, PowerCycle and Snapshot too, where a ByHand is none.
 type Bindings map[op.Definition]Binding
 
 // Cluster is a test's virtual cluster.
@@ -55,8 +55,7 @@ type Cluster struct {
 	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
 	code    *layer.Hasher  // which keys a named layer on the test's code
 
-	seam      *seam.Manifest
-	placement []seam.Edit // every edit Placement made, one of a name
+	seam *seam.Manifest
 
 	mu      sync.Mutex
 	mirrors []*release.Mirror // what Offer started, closed when the test that called Start ends
@@ -100,7 +99,14 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal("the machines of layer empty have no system to start. Start from installed or a layer above it")
 	}
 
-	o, err := optionsFor(s.Topology)
+	v, err := variablesFor(s.Topology)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := &output{w: t.Output()}
+
+	o, err := options(s, bind, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +116,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	out := &output{w: t.Output()}
-
-	r, err := runtime.Start(runtime.Options{Out: out, Modules: s.Modules, Seam: s.Seam})
+	r, err := runtime.Start(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,20 +139,20 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Dir:      release.DefaultDir(),
 		Upstream: release.Upstream,
 		Client:   &http.Client{Transport: r.Transport(http.DefaultTransport)},
-		Channel:  o.channel,
+		Channel:  v.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: o.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, "")}
+	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, o.Dir)}
 
 	w := runtime.Want{
-		Name:       o.env,
-		Settings:   o.settings,
+		Name:       v.env,
+		Settings:   v.settings,
 		Layer:      l.Name(),
-		ReuseStale: o.reuseStale,
+		ReuseStale: v.reuseStale,
 		Command:    "go test " + t.Name(),
 		Layers:     c.layers,
 
-		FindSecureBoot: o.findSecureBoot,
+		FindSecureBoot: v.findSecureBoot,
 	}
 
 	if l.IsNamed() {
@@ -158,7 +162,11 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		}
 	}
 
-	c.env, err = r.Ensure(t.Context(), h, w)
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) (err error) {
+		c.env, err = r.Ensure(ctx, h, w)
+
+		return err
+	})
 	if c.env != nil {
 		t.Cleanup(func() {
 			err := c.env.Unlock()
@@ -172,7 +180,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, reuseHint(err))
 	}
 
-	err = r.StartEnv(t.Context(), c.env)
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -180,6 +188,53 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	t.Cleanup(c.closeMirrors)
 
 	return c
+}
+
+// options are what Start gives runtime.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
+func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, error) {
+	dir, err := adapterDir(s.Modules)
+	if err != nil {
+		return runtime.Options{}, err
+	}
+
+	o := runtime.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
+
+	for d, b := range bind {
+		by, err := carrierOf(b, nil)
+		if err != nil {
+			return runtime.Options{}, err
+		}
+
+		command, ok := by.(runtime.Command)
+		if ok {
+			o.Bound[d] = command
+		}
+	}
+
+	return o, nil
+}
+
+// adapterDir is the directory of the adapter the test is in, where the binary has the relative path of an operation's own command from. Outside an adapter it is "", and an error when an operation of modules has such a command.
+func adapterDir(modules []module.Module) (string, error) {
+	repo, adapter, err := seam.Locate("")
+	if err == nil {
+		return filepath.Join(repo, adapter), nil
+	}
+
+	for _, m := range modules {
+		owner, ok := m.(op.Owner)
+		if !ok {
+			continue
+		}
+
+		for _, d := range owner.Operations() {
+			if d.Command() != "" && !filepath.IsAbs(d.Command()) {
+				return "", fmt.Errorf("the command %s of %s.%s is from the adapter's directory: %w", d.Command(), m.Name(), d.Name(), err)
+			}
+		}
+	}
+
+	return "", nil
 }
 
 // reuseHint is err of Ensure, with what gets past it when the layer has no key.
@@ -373,12 +428,14 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 		c.fail(t, fmt.Errorf("layer %s: %w, so it can't key a layer", name, err))
 	}
 
-	err = c.run.SnapshotLayer(t.Context(), c.env, c.layers, name, code)
-	if err != nil {
-		c.fail(t, err)
-	}
+	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+		err := c.run.SnapshotLayer(ctx, c.env, c.layers, name, code)
+		if err != nil {
+			return err
+		}
 
-	err = c.run.StartEnv(t.Context(), c.env)
+		return c.run.StartEnv(ctx, c.env)
+	})
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -391,12 +448,14 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	restore := c.out.to(t)
 	defer restore()
 
-	err := c.run.StopEnv(t.Context(), c.env, false)
-	if err != nil {
-		c.fail(t, err)
-	}
+	err := runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+		err := c.run.StopEnv(ctx, c.env, false)
+		if err != nil {
+			return err
+		}
 
-	err = c.run.StartEnv(t.Context(), c.env)
+		return c.run.StartEnv(ctx, c.env)
+	})
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -515,8 +574,8 @@ func names(modules []module.Module) []string {
 	return list
 }
 
-// options are what a test run's environment variables ask for.
-type options struct {
+// variables are what a test run's environment variables ask for.
+type variables struct {
 	env        string // VIRGA_ENV, else the topology's name
 	release    string // VIRGA_RELEASE
 	channel    string // VIRGA_CHANNEL
@@ -526,14 +585,14 @@ type options struct {
 	findSecureBoot bool // VIRGA_SECUREBOOT is unset
 }
 
-// optionsFor reads the environment variables of a test run on the topology.
-func optionsFor(top *topology.Topology) (options, error) {
+// variablesFor reads the environment variables of a test run on the topology.
+func variablesFor(top *topology.Topology) (variables, error) {
 	settings, err := env.SettingsFromEnv()
 	if err != nil {
-		return options{}, err
+		return variables{}, err
 	}
 
-	o := options{
+	v := variables{
 		env:      cmp.Or(os.Getenv("VIRGA_ENV"), top.Name),
 		release:  os.Getenv("VIRGA_RELEASE"),
 		channel:  os.Getenv("VIRGA_CHANNEL"),
@@ -542,20 +601,20 @@ func optionsFor(top *topology.Topology) (options, error) {
 		findSecureBoot: !env.SecureBootGiven(),
 	}
 
-	err = env.CheckName(o.env)
+	err = env.CheckName(v.env)
 	if err != nil {
-		return options{}, err
+		return variables{}, err
 	}
 
 	value := os.Getenv("VIRGA_REUSE_STALE")
 	if value == "" {
-		return o, nil
+		return v, nil
 	}
 
-	o.reuseStale, err = strconv.ParseBool(value)
+	v.reuseStale, err = strconv.ParseBool(value)
 	if err != nil {
-		return options{}, fmt.Errorf("VIRGA_REUSE_STALE=%q: %w", value, err)
+		return variables{}, fmt.Errorf("VIRGA_REUSE_STALE=%q: %w", value, err)
 	}
 
-	return o, nil
+	return v, nil
 }

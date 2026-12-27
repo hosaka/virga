@@ -530,6 +530,141 @@ func TestAGateObservesAgain(t *testing.T) {
 	})
 }
 
+// noRoute is why the world of a test wasn't read.
+const noRoute = "the controller wasn't read: no route"
+
+// unjudged is fails(noRoute) of a gate that waits on another.
+func unjudged(waitsOn string) model.Check {
+	return func(*model.Cluster) error { return model.Unjudged(errors.New(noRoute), waitsOn) }
+}
+
+func TestAGateNotJudgedIsSaidOnce(t *testing.T) {
+	const waits = "not judged, it waits on the gate a"
+
+	build := func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("b", unjudged("a"))
+		p.GateWithin("a", 50*time.Millisecond, fails(noRoute))
+		p.Gate("c", unjudged("b"))
+		p.Gate("d", holds)
+	}
+
+	out, _, err := operate(t, lab(), newWorld(), runtime.Request{}, build)
+	if !errors.Is(err, runtime.ErrRefused) || err.Error() != "refused, nothing changed: gate b: "+waits+", gate a: "+noRoute+", gate c: "+waits {
+		t.Fatalf("Operate() = %v, want ErrRefused with the reason of a once, and b and c not judged", err)
+	}
+
+	want := []string{
+		"gate b: " + waits, "gate a: waiting, " + noRoute, "gate c: " + waits,
+		"gate b: " + waits, "gate a: refused, " + noRoute, "gate c: " + waits, "gate d: ok",
+	}
+
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	r, out := start(t, runtime.Options{JSON: true, Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
+	_ = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(build)})
+
+	var events []string
+
+	for _, line := range lines(out) {
+		var e runtime.Event
+
+		err = json.Unmarshal([]byte(line), &e)
+		if err != nil {
+			t.Fatalf("the event %q: %v", line, err)
+		}
+
+		events = append(events, fmt.Sprintf("%s %s: %s, %s", e.Kind, e.Name, e.Status, e.Message))
+	}
+
+	want[len(want)-1] += ", "
+	if !slices.Equal(events, want) {
+		t.Fatalf("the events are %q, want %q", events, want)
+	}
+}
+
+func TestAGateNotJudgedAloneRefuses(t *testing.T) {
+	refusal := func(gate string) string { return "gate " + gate + ": refused, " + noRoute }
+
+	for name, tc := range map[string]struct {
+		gates map[string]model.Check
+		want  []string
+	}{
+		"beside a gate that holds":              {map[string]model.Check{"a": holds, "b": unjudged("a")}, []string{"gate a: ok", refusal("b")}},
+		"without the gate":                      {map[string]model.Check{"b": unjudged("a")}, []string{refusal("b")}},
+		"on itself":                             {map[string]model.Check{"b": unjudged("b")}, []string{refusal("b")}},
+		"on each other":                         {map[string]model.Check{"a": unjudged("b"), "b": unjudged("a")}, []string{refusal("a"), refusal("b")}},
+		"on two that wait on each other":        {map[string]model.Check{"a": unjudged("b"), "b": unjudged("a"), "c": unjudged("a")}, []string{refusal("a"), refusal("b"), refusal("c")}},
+		"on one that waits on a gate not there": {map[string]model.Check{"b": unjudged("a"), "c": unjudged("b")}, []string{refusal("b"), "gate c: not judged, it waits on the gate b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld()
+
+			out, _, err := operate(t, lab(), w, runtime.Request{}, func(p *plan.Plan, _ *model.Cluster) {
+				for _, gate := range slices.Sorted(maps.Keys(tc.gates)) {
+					p.Gate(gate, tc.gates[gate])
+				}
+
+				p.Step(plan.Step{Name: "s", Do: w.set("s")})
+			})
+			if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "gate b: "+noRoute) || w.has("s") {
+				t.Fatalf("Operate() = %v with the step run %t, want ErrRefused with b's own reason and no step", err, w.has("s"))
+			}
+
+			if !slices.Equal(lines(out), tc.want) {
+				t.Fatalf("the output is %q, want %q", lines(out), tc.want)
+			}
+		})
+	}
+}
+
+func TestAGateNotJudgedHasPatience(t *testing.T) {
+	// Until the controller is read b waits on a, and then it needs version.
+	build := func(w *world) func(p *plan.Plan, _ *model.Cluster) {
+		return func(p *plan.Plan, _ *model.Cluster) {
+			p.GateWithin("a", 10*time.Second, is("controller"))
+			p.Gate("b", func(c *model.Cluster) error {
+				err := is("controller")(c)
+				if err != nil {
+					return model.Unjudged(err, "a")
+				}
+
+				return is("version")(c)
+			})
+			p.Step(plan.Step{Name: "s", Do: w.set("s")})
+		}
+	}
+
+	waiting := []string{"gate a: waiting, the world lacks controller", "gate b: not judged, it waits on the gate a", "gate a: ok"}
+
+	w := newWorld("version")
+	w.during = from(3, func() error { w.put("controller"); return nil })
+
+	out, r, err := operate(t, lab(), w, runtime.Request{}, build(w))
+	if err != nil || w.observed() != 3 || !w.has("s") {
+		t.Fatalf("Operate() = %v after %d observations with the step run %t, want nil after three and the step", err, w.observed(), w.has("s"))
+	}
+
+	want := append(slices.Clone(waiting), "gate b: ok", "step s: done", done(r))
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("the output is %q, want %q", lines(out), want)
+	}
+
+	w = newWorld()
+	w.during = from(3, func() error { w.put("controller"); return nil })
+
+	out, _, err = operate(t, lab(), w, runtime.Request{}, build(w))
+	if !errors.Is(err, runtime.ErrRefused) || err.Error() != "refused, nothing changed: gate b: the world lacks version" || w.observed() != 3 || w.has("s") {
+		t.Fatalf("with a reason of its own Operate() = %v after %d observations with the step run %t, want ErrRefused with it after three and no step", err, w.observed(), w.has("s"))
+	}
+
+	want = append(slices.Clone(waiting), "gate b: refused, the world lacks version")
+	if !slices.Equal(lines(out), want) {
+		t.Fatalf("with a reason of its own the output is %q, want %q", lines(out), want)
+	}
+}
+
 func TestStepAlreadyDone(t *testing.T) {
 	w := newWorld("a")
 	ran := false
@@ -1605,33 +1740,41 @@ func TestAResumeKnowsWhatBegan(t *testing.T) {
 	state := t.TempDir()
 	w := newWorld("a")
 
-	var began map[string]bool
+	var began, finished map[string]bool
 
 	fails := func(err error) func(context.Context, *plan.Action) error {
 		return func(context.Context, *plan.Action) error { return err }
 	}
 
 	build := func(p *plan.Plan, _ *model.Cluster) {
-		began = map[string]bool{}
-		for _, name := range []string{"a", "b", "c", "d"} {
-			began[name] = p.Began(name)
+		began, finished = map[string]bool{}, map[string]bool{}
+		for _, name := range []string{"a", "first", "b", "c", "d"} {
+			began[name], finished[name] = p.Began(name), p.Finished(name)
 		}
 
 		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "first", Do: w.set("first"), Done: is("first")})
 		p.Step(plan.Step{Name: "b", Do: fails(plan.Final(errors.New("boom"))), Done: is("b")})
 		p.Step(plan.Step{Name: "c", Do: fails(plan.Unsent(errors.New("boom"))), Done: is("c")})
 		p.Step(plan.Step{Name: "d", Do: w.set("d"), Done: is("d")})
 	}
 
 	id := unfinished(t, state, w, build)
-	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false, "d": false}) {
-		t.Fatalf("while the first run planned Began was %v, want false for all four", began)
+	none := map[string]bool{"a": false, "first": false, "b": false, "c": false, "d": false}
+
+	if !maps.Equal(began, none) || !maps.Equal(finished, none) {
+		t.Fatalf("while the first run planned Began was %v and Finished %v, want false for all", began, finished)
 	}
 
 	resume := func() {
 		_, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
-		if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false, "d": false}) {
-			t.Fatalf("a resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
+		if err == nil || !maps.Equal(began, map[string]bool{"a": false, "first": true, "b": true, "c": false, "d": false}) {
+			t.Fatalf("a resume's Operate() = %v and while it planned Began was %v, want boom again and first and b alone begun", err, began)
+		}
+
+		// b failed in the first run and is passed over since.
+		if !maps.Equal(finished, map[string]bool{"a": false, "first": true, "b": false, "c": false, "d": false}) {
+			t.Fatalf("while a resume planned Finished was %v, want first alone", finished)
 		}
 	}
 
@@ -1643,9 +1786,9 @@ func TestAResumeKnowsWhatBegan(t *testing.T) {
 	log, err := runtime.OpenRecords(state).Log(id)
 
 	want := []string{
-		"step a: skipped", "step b: started", "step b: failed",
-		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
-		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+		"step a: skipped", "step first: started", "step first: done", "step b: started", "step b: failed",
+		"step a: skipped", "step first: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+		"step a: skipped", "step first: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
 	}
 
 	if err != nil || !slices.Equal(outcomes(log), want) {

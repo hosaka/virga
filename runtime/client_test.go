@@ -233,6 +233,15 @@ func TestClientEnv(t *testing.T) {
 	}
 }
 
+func TestClientEnvLeavesTheCallersProject(t *testing.T) {
+	t.Setenv("INCUS_PROJECT", "mine")
+
+	environ := runtime.ClientEnv(t.TempDir())
+	if slices.ContainsFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "INCUS_PROJECT=") }) {
+		t.Fatal("ClientEnv() has the caller's INCUS_PROJECT, want none")
+	}
+}
+
 func TestClientConfigRefusesALocalName(t *testing.T) {
 	refusesName(t, "local")
 }

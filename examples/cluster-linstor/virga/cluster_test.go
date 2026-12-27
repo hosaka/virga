@@ -327,7 +327,7 @@ func appRunsOn(member string) model.Check {
 			return fmt.Errorf("the cluster has %d instances named app, want 1", len(apps))
 		}
 
-		if apps[0].Member != member || apps[0].Status != "Running" {
+		if apps[0].Member != member || !cluster.IsRunning(apps[0].Status) {
 			return fmt.Errorf("app is %s on %s, want Running on %s", apps[0].Status, apps[0].Member, member)
 		}
 

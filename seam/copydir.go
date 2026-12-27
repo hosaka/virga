@@ -20,6 +20,16 @@ func checkCopyDir(repo, dir string) error {
 		return fmt.Errorf("%s isn't a directory, and the staged copy needs one of its own", dir)
 	}
 
+	_, err = os.Lstat(filepath.Join(dir, ".git"))
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("staging into %s: %w", dir, err)
+	default:
+		return fmt.Errorf("the staged copy %s has a .git, so it is a checkout and staging would empty it", dir)
+	}
+
 	realRepo, err := realPath(repo)
 	if err != nil {
 		return fmt.Errorf("staging %s: %w", repo, err)

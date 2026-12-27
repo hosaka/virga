@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -25,11 +27,17 @@ const (
 	reattachStall  = 5 * time.Minute
 )
 
+// What stopped on a member is looked at every startRetry, and started again within startWithin. Tests shorten both.
+var (
+	startWithin = time.Minute
+	startRetry  = 10 * time.Second
+)
+
 // stopInPlace is the evacuation mode that stops every instance where it is, whatever its cluster.evacuate says.
 const stopInPlace = "stop"
 
 // bringController comes before what to do once a controller that gave no lists runs. Incus starts no instance on a member that is Evacuated.
-const bringController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and "
+const bringController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>"
 
 var (
 	_ incusos.Rebooter  = Module{}
@@ -81,8 +89,19 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 	member := a.Member
 
-	p.Gate("the sizes of "+member+"'s volumes were read", sizesPlannedOn(c, member))
-	p.GateWithin("LINSTOR is in sync for "+member+"'s reboot", reconnectTime, syncedOrResumed(p))
+	syncGate := "LINSTOR is in sync for " + member + "'s reboot"
+
+	p.Gate("the sizes of "+member+"'s volumes were read", unjudgedWithout(syncGate, sizesPlannedOn(c, member)))
+
+	// A resume can find any member of a roll on its way back, which the waits of that member judge.
+	if !p.Resumed() {
+		// An update has the gate syncName as well, which asks the same and gives the reason for each of its reboots.
+		p.GateWithin(syncGate, syncedWithin(c), func(c *model.Cluster) error { return model.Unjudged(syncedOrStartAgain(c), syncName) })
+
+		if !upgrades(p) {
+			p.Gate(member+" starts the controller's satellite", unjudgedWithout(syncGate, startsControllers(member)))
+		}
+	}
 
 	p.Wait(plan.Wait{
 		Name:      syncedBefore(member),
@@ -92,8 +111,15 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	})
 
 	// The member's containers, which the sizes are read through, are gone once it is evacuated.
-	if !incusos.EvacuationBegan(p, member) {
-		p.Step(keepSizesStep(c, member))
+	if incusos.EvacuationBegan(p, member) {
+		return
+	}
+
+	p.Step(keepSizesStep(c, member))
+
+	ctl, found := controllerOn(c, member)
+	if found {
+		p.Step(noteRanStep(c, member, ctl))
 	}
 }
 
@@ -110,30 +136,40 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 		p.Step(startControllerStep(c, member, ctl))
 	}
 
-	wayOn := beforeRestore(member)
+	wayOn := beforeRestore(p, member)
 
 	p.Wait(plan.Wait{Name: member + "'s satellite is back", Check: SatelliteOnline(member), Deadline: backDeadline, OnFailure: wayOn})
 	p.Wait(plan.Wait{Name: member + " has its storage pools", Check: cluster.PoolsCreatedOn(member), Deadline: backDeadline, OnFailure: wayOn})
-	p.Wait(plan.Wait{Name: member + " can be restored", Check: canBeRestored(c, member), Deadline: inSyncDeadline, Remedy: reattachRemedy, Stall: reattachStall, OnFailure: wayOn})
+	p.Wait(plan.Wait{Name: member + " can be restored", Check: canBeRestored(c, member), Deadline: inSyncDeadline, Remedy: reattachRemedy(member), Stall: reattachStall, OnFailure: wayOn})
 }
 
-// AfterRestore waits until LINSTOR is in sync with the member back.
+// AfterRestore starts what Incus's own start left stopped when the controller runs on the member, and waits until LINSTOR is in sync with the member back.
 func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	member := a.Member
 	if From(c).Controller.Connection == "" || laterUnderWay(p, c) {
 		return
 	}
 
+	_, found := controllerOn(c, member)
+	if found && !p.Finished(startStoppedName(member)) {
+		p.Step(startStoppedStep(c, member))
+	}
+
 	p.Wait(plan.Wait{
 		Name:     "LINSTOR is in sync with " + member + " back",
 		Check:    Synced,
 		Deadline: inSyncDeadline,
-		Remedy:   reattachRemedy,
+		Remedy:   reattachRemedy(""),
 		Stall:    reattachStall,
 		OnFailure: func(report error) string {
 			return cmp.Or(withController(report), fmt.Sprintf("%s is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation", member))
 		},
 	})
+}
+
+// upgrades reports whether p, an update, brings the satellites and the controller to one version before it reboots a member.
+func upgrades(p *plan.Plan) bool {
+	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Name() == afterUpgrade })
 }
 
 // syncedBefore is the name of the wait before member's reboot, which every member of a roll has.
@@ -181,20 +217,14 @@ func sizesPlannedOn(planned *model.Cluster, member string) model.Check {
 	return func(*model.Cluster) error { return read(planned) }
 }
 
-// syncedOrResumed is Synced on p's first run. A resume can find any member of a roll on its way back, which the waits of that member judge.
-func syncedOrResumed(p *plan.Plan) model.Check {
-	return func(c *model.Cluster) error {
-		if p.Resumed() {
-			return nil
-		}
-
-		err := Synced(c)
-		if errors.Is(err, errListsUnread) {
-			return fmt.Errorf("%w. %s", err, bringController+"start this again")
-		}
-
-		return err
+// syncedOrStartAgain is Synced, whose failure says how a first run goes on while the controller's lists weren't read.
+func syncedOrStartAgain(c *model.Cluster) error {
+	err := Synced(c)
+	if errors.Is(err, errListsUnread) {
+		return fmt.Errorf("%w. %s", err, bringController+", and start this again")
 	}
+
+	return err
 }
 
 // orRebootUnderWay is check, and holds too where nothing more can be done before member's reboot: once member has booted again since planned, and while it is Evacuated with the controller on it, which gives no lists then.
@@ -220,12 +250,24 @@ func readyToReboot(member string) model.Check {
 			return err
 		}
 
-		err = stagedForGood(s, member)
-		if errors.Is(err, model.ErrWontRecover) {
-			err = fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+		return report([]error{Synced(c), startsControllers(member)(c)})
+	})
+}
+
+// startsControllers holds when the satellite member starts at its next boot is the controller's version. When it is another its failure says which of the two to change.
+func startsControllers(member string) model.Check {
+	return onCluster(func(_ *model.Cluster, s *State) error {
+		err := controllerRead(s)
+		if err != nil {
+			return err
 		}
 
-		return report([]error{Synced(c), err})
+		err = stagedForGood(s, member)
+		if errors.Is(err, model.ErrWontRecover) {
+			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+		}
+
+		return err
 	})
 }
 
@@ -298,7 +340,9 @@ func startControllerStep(c *model.Cluster, member string, ctl cluster.Instance) 
 		Name: "start LINSTOR's controller on " + member,
 		Say:  fmt.Sprintf("start %s, the instance LINSTOR's controller runs in, through Incus, before anything else on %s", refOf(ctl), member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return cluster.StartInstance(ctx, a, c, ctl)
+			_, err := cluster.StartInstance(ctx, a, c, ctl)
+
+			return err
 		},
 		Done: func(c *model.Cluster) error {
 			local := cluster.From(c)
@@ -306,7 +350,7 @@ func startControllerStep(c *model.Cluster, member string, ctl cluster.Instance) 
 				return fmt.Errorf("the instances weren't read: %s", local.Unread)
 			}
 
-			if !slices.Contains(withStatus(local.Instances, api.Running), refOf(ctl)) {
+			if !slices.Contains(thatRun(local.Instances), refOf(ctl)) {
 				return fmt.Errorf("%s isn't running", refOf(ctl))
 			}
 
@@ -315,12 +359,186 @@ func startControllerStep(c *model.Cluster, member string, ctl cluster.Instance) 
 	}
 }
 
+// startStoppedName is the name of the step that starts what stopped on member.
+func startStoppedName(member string) string {
+	return "start what stopped on " + member
+}
+
+// noteRanStep keeps what runs on member beside ctl by the newest model, in place of any earlier list. It has no Keeps, since the list is for a step of the same plan, which a command or a person carries out too.
+func noteRanStep(c *model.Cluster, member string, ctl cluster.Instance) plan.Step {
+	return plan.Step{
+		Name:  "note what runs on " + member,
+		Say:   fmt.Sprintf("note the instances that run on %s beside %s", member, refOf(ctl)),
+		Again: true,
+		Do: func(ctx context.Context, a *plan.Action) error {
+			now := newest(a, c)
+
+			unread := cluster.From(now).Unread
+			if unread != "" {
+				return fmt.Errorf("the instances weren't read: %s", unread)
+			}
+
+			apps := slices.DeleteFunc(instancesOn(now, member), func(i cluster.Instance) bool { return refOf(i) == refOf(ctl) })
+
+			// Incus lists what is on a member it can't connect to in Error, whether it runs or not.
+			apps, err := cluster.ReadInError(ctx, a.Target, c, apps)
+			if err != nil {
+				return fmt.Errorf("what Incus lists in Error on %s wasn't read: %w", member, err)
+			}
+
+			apps = slices.DeleteFunc(apps, func(i cluster.Instance) bool { return i.Member != member })
+			refs := slices.Sorted(slices.Values(thatRun(apps)))
+
+			ran := make([]cluster.KeptInstance, len(refs))
+			for n, ref := range refs {
+				ran[n].Project, ran[n].Name, _ = strings.Cut(ref, "/")
+			}
+
+			said := "running on " + member + ": " + cmp.Or(strings.Join(refs, ", "), "none")
+
+			unknown := withStatus(apps, api.Error)
+			if len(unknown) > 0 {
+				said += ", not known whether they run: " + strings.Join(unknown, ", ")
+			}
+
+			a.Say(said)
+
+			if len(ran) == 0 {
+				return a.Keep(moduleName, nil)
+			}
+
+			return a.Keep(moduleName, Kept{Ran: map[string][]cluster.KeptInstance{member: ran}})
+		},
+	}
+}
+
+// startStoppedStep starts each instance that noteRanStep kept and that doesn't run, wherever it is now, and removes the list once all of them run. The record decides whether it ran, since they can run before it as after it.
+func startStoppedStep(c *model.Cluster, member string) plan.Step {
+	return plan.Step{
+		Name: startStoppedName(member),
+		Say:  fmt.Sprintf("start through Incus each instance that ran on %s before its evacuation and is still stopped, since the restore leaves one whose start failed before it", member),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			now := From(newest(a, c))
+			ran := now.Kept.Ran[member]
+			errs := make([]error, len(ran))
+
+			var wg sync.WaitGroup
+			for n, i := range ran {
+				wg.Go(func() { errs[n] = startUntilItRuns(ctx, a, c, cluster.Instance{Project: i.Project, Name: i.Name}) })
+			}
+
+			wg.Wait()
+
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			err := report(errs)
+			if err == nil {
+				return a.Keep(moduleName, nil)
+			}
+
+			// A resume has no wait on the controller before this step.
+			way := withController(controllerLists(now))
+			if way != "" {
+				return fmt.Errorf("%w. %s", err, way)
+			}
+
+			return err
+		},
+	}
+}
+
+// startUntilItRuns starts i unless it is gone, until two looks in a row find it running, since Incus lists one as Running too while it cleans up after one that ended. A start that fails or doesn't last is tried again within startWithin, since Incus may be trying i at that very time. After that it only looks, and ends at the first look that finds i stopped or the second that finds it running.
+func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) error {
+	end := time.Now().Add(startWithin)
+	started, ran := false, false
+	failure := fmt.Errorf("%s: it stopped again", refOf(i))
+
+	for over := false; ; over = !time.Now().Before(end) {
+		var (
+			asked, runs bool
+			err         error
+		)
+
+		if over {
+			runs, err = isRunning(ctx, a, c, i)
+		} else {
+			asked, err = cluster.StartInstance(ctx, a, c, i)
+			runs = err == nil && !asked
+		}
+
+		switch {
+		case runs && ran:
+			return nil
+		case err != nil && isGone(ctx, a, c, i):
+			a.Say(fmt.Sprintf("left alone: %s, it is gone", refOf(i)))
+
+			return nil
+		case err != nil:
+			failure = err
+		case asked:
+			failure = fmt.Errorf("%s: it was started and stopped again", refOf(i))
+
+			if !started {
+				a.Say(fmt.Sprintf("started: %s, it didn't run", refOf(i)))
+			}
+
+			started = true
+		}
+
+		if over && !runs {
+			return failure
+		}
+
+		ran = runs
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(startRetry):
+		}
+	}
+}
+
+// isRunning reports whether Incus reads i as an instance that runs.
+func isRunning(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) (bool, error) {
+	srv, err := a.Target.Cluster(ctx, c)
+	if err != nil {
+		return false, err
+	}
+
+	now, _, err := srv.UseProject(i.Project).GetInstance(i.Name)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", refOf(i), err)
+	}
+
+	return cluster.IsRunning(now.Status), nil
+}
+
+// isGone reports whether Incus answers that it has no instance i.
+func isGone(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) bool {
+	_, err := isRunning(ctx, a, c, i)
+
+	return api.StatusErrorCheck(err, http.StatusNotFound)
+}
+
 // withStatus are those of instances with status, as project/name.
 func withStatus(instances []cluster.Instance, status api.StatusCode) []string {
+	return refsWith(instances, func(s string) bool { return s == status.String() })
+}
+
+// thatRun are those of instances that run, as project/name.
+func thatRun(instances []cluster.Instance) []string {
+	return refsWith(instances, cluster.IsRunning)
+}
+
+// refsWith are those of instances for whose status has is true, as project/name.
+func refsWith(instances []cluster.Instance, has func(status string) bool) []string {
 	var refs []string
 
 	for _, i := range instances {
-		if i.Status == status.String() {
+		if has(i.Status) {
 			refs = append(refs, refOf(i))
 		}
 	}
@@ -335,7 +553,7 @@ func instancesOn(c *model.Cluster, member string) []cluster.Instance {
 
 // canBeRestored holds when LINSTOR is in sync, and while an instance that ran on member in planned is stopped there as soon as every replica on member can be opened, since what still syncs then only keeps that instance down.
 func canBeRestored(planned *model.Cluster, member string) model.Check {
-	ran := withStatus(instancesOn(planned, member), api.Running)
+	ran := thatRun(instancesOn(planned, member))
 
 	return onCluster(func(c *model.Cluster, s *State) error {
 		stopped := withStatus(instancesOn(c, member), api.Stopped)
@@ -382,19 +600,32 @@ func syncing(s *State) []error {
 	return errs
 }
 
-// usable holds when r's replica can be opened on its node: with its connected peers it is a majority, and it or one of them has the data.
+// usable holds when r's replica can be opened on its node: with its connected peers it is a majority and has the votes, and it or one of them has the data. A tie isn't enough, since a tie breaker keeps a quorum and gives none.
 func (s *State) usable(r Resource, replica Replica) error {
 	name, all := s.volumeName(r.Name), len(r.Replicas)
 
-	peers := slices.DeleteFunc(slices.Clone(r.Replicas), func(p Replica) bool {
-		return p.Node == replica.Node || replica.Connections[p.Node] != connected
-	})
+	var (
+		peers []Replica // those it is connected to
+		lost  []string  // the nodes of the others with a disk
+	)
+
+	for _, p := range r.Replicas {
+		switch {
+		case p.Node == replica.Node:
+		case replica.Connections[p.Node] == connected:
+			peers = append(peers, p)
+		case hasDisk(p):
+			lost = append(lost, p.Node)
+		}
+	}
 
 	switch {
 	case !isMajority(len(peers)+1, all):
 		counted, _ := count(all-1, "peer")
 
 		return fmt.Errorf("%s on %s reaches %d of its %s", name, replica.Node, len(peers), counted)
+	case !haveTheVotes(append(peers, replica), r.Replicas, false):
+		return fmt.Errorf("%s on %s needs more than half of its %d replicas with a disk and doesn't reach %s", name, replica.Node, tally(r.Replicas, hasDisk), strings.Join(lost, " and "))
 	case !isUpToDate(replica) && !slices.ContainsFunc(peers, mayBeUpToDate):
 		return fmt.Errorf("%s on %s isn't up to date and reaches no peer that is", name, replica.Node)
 	}
@@ -415,21 +646,21 @@ func gaveNothing(err error) bool {
 // withController is how a wait goes on when it failed because the controller gave no answer or no lists, "" after any other report.
 func withController(report error) string {
 	if gaveNothing(report) {
-		return bringController + "resume the operation"
+		return bringController + ", and resume the operation"
 	}
 
 	return ""
 }
 
 // beforeRestore is how a wait between member's boot and its restore goes on when it fails. What ran on member may be down until the restore.
-func beforeRestore(member string) func(report error) string {
+func beforeRestore(p *plan.Plan, member string) func(report error) string {
 	return func(report error) string {
 		controller := withController(report)
 		if controller != "" {
 			return controller
 		}
 
-		way := fmt.Sprintf("See to what the report names and resume the operation, which restores %s and what ran on it. incus cluster restore <remote>:%s brings back what can't wait", member, member)
+		way := incusos.BeforeRestore(p, member, "")
 
 		journal := journalOf(member)(report)
 		if journal != "" {

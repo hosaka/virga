@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -132,6 +133,71 @@ func TestJoinGates(t *testing.T) {
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:data", "node-2:data"}})
 	requireFails(t, gateOf(t, p, "topology")(c), "--wipe node-2:data")
 	requireOnlyTopology(t, p)
+}
+
+func TestJoinGateOnMembersWhoseReleaseWasNotRead(t *testing.T) {
+	const (
+		again = ". Run this again once every member that is Online answers on its IncusOS API. One that is down is passed over once Incus has it Offline"
+		older = "202612182214"
+	)
+
+	members := func(names ...string) *model.Cluster { return formed(nodes(4), names...) }
+	planned := gateOf(t, joinPlan(members("node-1", "node-2", "node-4"), cluster.JoinArgs{Node: "node-3"}), "release of node-3")
+
+	for name, tc := range map[string]struct {
+		c      *model.Cluster
+		unread []string
+		want   string // "" when the gate holds
+	}{
+		"one Online":                                     {members("node-1", "node-2", "node-4"), []string{"node-2"}, "node-2 is Online and its release wasn't read: no route" + again},
+		"every one Online":                               {members("node-1", "node-2"), []string{"node-1", "node-2"}, "node-1 is Online and its release wasn't read: no route, node-2 is Online and its release wasn't read: no route" + again},
+		"one Offline":                                    {memberAs(members("node-1", "node-2", "node-4"), "node-2", cluster.Offline, false), []string{"node-2"}, ""},
+		"one Evacuated":                                  {memberAs(members("node-1", "node-2", "node-4"), "node-2", cluster.Evacuated, false), []string{"node-2"}, ""},
+		"one that differs beside it":                     {released(members("node-1", "node-2", "node-4"), "node-4", older), []string{"node-2"}, "node-3 runs " + release + " and member node-4 runs " + older},
+		"an Evacuated one that differs":                  {released(memberAs(members("node-1", "node-2", "node-4"), "node-2", cluster.Evacuated, true), "node-2", older), nil, "node-3 runs " + release + " and member node-2 runs " + older},
+		"the node a member already":                      {members("node-1", "node-2", "node-3", "node-4"), []string{"node-2"}, ""},
+		"the node a member already and one that differs": {released(members("node-1", "node-2", "node-3", "node-4"), "node-4", older), []string{"node-2"}, "node-3 runs " + release + " and member node-4 runs " + older},
+	} {
+		for _, node := range tc.unread {
+			changeNode(tc.c, node, func(n *incusos.Node) { *n = incusos.Node{Unread: "no route"} })
+		}
+
+		err := planned(tc.c)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("with %s unread, %s: %v, want %q", tc.unread, name, err, tc.want)
+		}
+	}
+}
+
+func TestACarriedJoinOfAnUnknownNodeIsNotDone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	script, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("LookPath: %v", err)
+	}
+
+	cert, key := fake.ClientCertificate(t)
+	target := &module.Target{Name: "lab", Virtual: true, Entries: []string{"https://10.0.0.1:8443"}, ClientCertificate: cert, ClientKey: key}
+
+	var out bytes.Buffer
+
+	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	t.Cleanup(func() {
+		err := r.Close()
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+
+	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Observed: recorded(t, "clustered.json"), By: runtime.Command{Path: script}, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-9"})})
+	if err == nil || !strings.Contains(err.Error(), "cluster.join: nothing was checked") || strings.Contains(out.String(), "operation ") {
+		t.Fatalf("Operate() = %v with the output %q, want nothing checked and no line of the operation", err, out.String())
+	}
 }
 
 func TestWipeNamesADriveOfAnyModulesPool(t *testing.T) {
@@ -447,6 +513,16 @@ func unavailable(node *fake.Node, s api.Server, peers ...string) {
 	})
 }
 
+// answerOS makes node answer for its IncusOS as an installed one that is ready, but for its storage.
+func answerOS(node *fake.Node) {
+	node.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "system_is_ready": true}})
+	node.Handle("/os/1.0/system/update", osapi.SystemUpdate{})
+	node.Handle("/os/1.0/system/provider", osapi.SystemProvider{})
+	node.Handle("/os/1.0/applications", []string{})
+	node.Handle("/os/1.0/system/security", osapi.SystemSecurity{})
+	node.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{})
+}
+
 // answerJoining makes joining answer as an installed node that joins the cluster of members with the first PUT /1.0/cluster, under their certificate from then on. Its node-2 is listed as status, and none passes a request to it unless that is Online.
 func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, members ...*fake.Node) {
 	t.Helper()
@@ -485,12 +561,7 @@ func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, 
 		return http.StatusOK, s
 	}
 
-	joining.Handle("/os/1.0", map[string]any{"environment": map[string]any{"os_version": release, "system_is_ready": true}})
-	joining.Handle("/os/1.0/system/update", osapi.SystemUpdate{})
-	joining.Handle("/os/1.0/system/provider", osapi.SystemProvider{})
-	joining.Handle("/os/1.0/applications", []string{})
-	joining.Handle("/os/1.0/system/security", osapi.SystemSecurity{})
-	joining.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{})
+	answerOS(joining)
 	joining.HandleFunc("/os/1.0/system/storage", storage)
 	joining.HandleFunc("/os/1.0/system/storage/:create-volume", func(*http.Request) (int, any) {
 		mu.Lock()
@@ -529,6 +600,8 @@ func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, 
 			unavailable(n, s, "node-2")
 		}
 
+		answerOS(n)
+		n.Handle("/os/1.0/system/storage", osapi.SystemStorage{})
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
 		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})

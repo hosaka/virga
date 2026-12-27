@@ -51,17 +51,13 @@ func (Module) Reads() []string {
 
 // Observe reads every node in parallel with the cluster's pools and then its lists, once it's formed, each within RequestTimeout, and what the module kept.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
-	s := emptyLists()
-	s.Nodes = map[string]Node{}
-
-	if len(kept) > 0 {
-		s.Kept = &Kept{}
-
-		err := json.Unmarshal(kept, s.Kept)
-		if err != nil {
-			return nil, fmt.Errorf("what cluster kept: %w", err)
-		}
+	list, err := decodeKept(kept)
+	if err != nil {
+		return nil, err
 	}
+
+	s := emptyLists()
+	s.Nodes, s.Kept = map[string]Node{}, list
 
 	var (
 		mu sync.Mutex
@@ -101,12 +97,28 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	wg.Wait()
 
 	// A cancelled observation is no model, rather than one where nothing answered.
-	err := ctx.Err()
+	err = ctx.Err()
 	if err != nil {
 		return nil, err
 	}
 
 	return &s, nil
+}
+
+// decodeKept reads what the module kept, nil when it kept nothing.
+func decodeKept(doc json.RawMessage) (*Kept, error) {
+	if len(doc) == 0 {
+		return nil, nil
+	}
+
+	var kept Kept
+
+	err := json.Unmarshal(doc, &kept)
+	if err != nil {
+		return nil, fmt.Errorf("what cluster kept: %w", err)
+	}
+
+	return &kept, nil
 }
 
 // DecodePart reads the part from a recorded model, refusing a field it doesn't know.

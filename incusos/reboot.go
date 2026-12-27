@@ -144,8 +144,13 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	// An evacuation can take long enough for another member to go down meanwhile.
 	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
-	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
-	p.Wait(reachedWait(member))
+	p.Wait(plan.Wait{
+		Name:      member + " is ready and back in the cluster",
+		Check:     back(member),
+		Deadline:  rebootDeadline,
+		OnFailure: func(error) string { return BeforeRestore(p, member, "Once its Incus answers") },
+	})
+	p.Wait(reachedWait(p, member))
 
 	for _, h := range plan.Hooks[Rebooter](p) {
 		h.AfterReboot(p, c, a)
@@ -165,12 +170,31 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 }
 
 // reachedWait is the wait until member and the other members pass requests to each other, which they may not yet once it is back.
-func reachedWait(member string) plan.Wait {
+func reachedWait(p *plan.Plan, member string) plan.Wait {
 	return plan.Wait{
-		Name:     member + " and the others reach each other",
-		Probe:    func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
-		Deadline: rebootDeadline,
+		Name:      member + " and the others reach each other",
+		Probe:     func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
+		Deadline:  rebootDeadline,
+		OnFailure: func(error) string { return BeforeRestore(p, member, "Through a member that reaches it") }, // as the restore's request goes
 	}
+}
+
+// BeforeRestore is how a wait between member's boot and its restore goes on when it fails, with the condition that a restore by hand needs there, "" for none. It says nothing once an earlier run finished the restore. One that only began can have left member Online without all that ran on it, which a resume then passes over.
+func BeforeRestore(p *plan.Plan, member, condition string) string {
+	if p.Finished(restoreName(member)) {
+		return ""
+	}
+
+	resume := "See to what the report names and resume the operation"
+	if !RestoreBegan(p, member) {
+		resume += ", which restores " + member
+	}
+
+	if condition != "" {
+		condition += ", "
+	}
+
+	return fmt.Sprintf("%s. %sincus cluster restore <remote>:%s brings back what can't wait", resume, condition, member)
 }
 
 // evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.

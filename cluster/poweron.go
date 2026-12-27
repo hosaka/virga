@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -30,7 +31,11 @@ var (
 	infraDeadline   = 10 * time.Minute // every infrastructure instance running
 	startDeadline   = 10 * time.Minute // a group of apps started
 	startRetry      = 10 * time.Second // between tries of a start that failed
+	startGrace      = 30 * time.Second // for a start that goes on after them
 )
+
+// resumeMay is what a resume may do about an app whose start it can't tell from someone else's, and the way out.
+const resumeMay = "resume may take that start for someone else's and leave the app stopped. incus start starts it then"
 
 // leaderLost is the journal line of a member whose Incus stays stuck until it restarts.
 const leaderLost = "Failed to get leader cluster member address"
@@ -57,9 +62,10 @@ whose pools can't be read, when its journal shows it lost the cluster's leader, 
 other. Then it waits until every member passes a request to the others and for every
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
 stopped, one boot.autostart.priority at a time from the highest, and removes that list,
-but for the apps it couldn't start, those in Error or still stopped as the power-off left
-them, which the next power-on finds there. Other stopped apps, and those started since the
-power-off, are named and left alone. --all-stopped starts every stopped app.`,
+but for the apps it couldn't start, those in Error or still stopped as the power-off or a
+failed start left them, which the next power-on finds there. Other stopped apps, and those
+started since the power-off, are named and left alone. --all-stopped starts every stopped
+app, and one whose start fails after Incus has set its last_used_at joins that list.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -74,18 +80,16 @@ power-off, are named and left alone. --all-stopped starts every stopped app.`,
 func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	p.Gate("the cluster is formed and its instances were read", formedAndRead)
 
-	kept := From(c).Kept
+	hasList := From(c).Kept != nil
+	planned := keptIn(c)
 
-	var infra []KeptInstance
-	if kept != nil {
-		infra = kept.Infrastructure
-	}
-
-	all := slices.DeleteFunc(apps(p, c), func(i Instance) bool { return slices.Contains(infra, KeptInstance{Project: i.Project, Name: i.Name}) })
-	list := listOf(c, all, kept, a)
+	all := slices.DeleteFunc(apps(p, c), func(i Instance) bool {
+		return slices.Contains(planned.Infrastructure, KeptInstance{Project: i.Project, Name: i.Name})
+	})
+	list := listOf(c, all, planned, a)
 	toStart := starting(c, all, list)
 
-	if !a.AllStopped && kept == nil {
+	if !a.AllStopped && !hasList {
 		p.Note("no list of apps a power-off stopped is kept, so none is started. --all-stopped starts every stopped app")
 	}
 
@@ -96,7 +100,7 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	p.Wait(membersOnline(c))
 	p.Wait(plan.PeersWait())
-	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, infra), Deadline: infraDeadline, OnFailure: startInfrastructure})
+	p.Wait(plan.Wait{Name: "every infrastructure instance is running", Check: infrastructureRunning(p, planned.Infrastructure), Deadline: infraDeadline, OnFailure: startInfrastructure})
 
 	for _, h := range plan.Hooks[PowerOner](p) {
 		h.InfrastructureRunning(p, c, a)
@@ -104,14 +108,14 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	groups := byAutostartPriority(c, all, toStart)
 	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
-		p.Step(startStep(c, priority, groups[priority]))
+		p.Step(startStep(c, planned, priority, groups[priority]))
 	}
 
-	if kept != nil {
-		p.Step(clearListStep(c, *kept))
+	if hasList || len(toStart) > 0 {
+		p.Step(clearListStep(c))
 	}
 
-	p.Post("no app of its list is left to start", nothingLeftToStart(p, toStart))
+	p.Post("no app of its list is left to start", nothingLeftToStart(p, planned, toStart))
 }
 
 // formedAndRead holds when the cluster is formed and its instances were read.
@@ -125,12 +129,8 @@ func formedAndRead(c *model.Cluster) error {
 }
 
 // listOf is a power-on's list: what the power-off kept, or with --all-stopped every app of all that is Stopped, each with its LastUsed, and every other that isn't read yet, with none.
-func listOf(c *model.Cluster, all []Instance, kept *Kept, a PowerOnArgs) []StoppedApp {
+func listOf(c *model.Cluster, all []Instance, kept Kept, a PowerOnArgs) []StoppedApp {
 	if !a.AllStopped {
-		if kept == nil {
-			return nil
-		}
-
 		return kept.Stopped
 	}
 
@@ -304,7 +304,7 @@ func startInfrastructure(report error) string {
 	return "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
 }
 
-// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure is Running and so is each of kept that the cluster still has.
+// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure runs and so does each of kept that the cluster still has.
 func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 	return func(c *model.Cluster) error {
 		err := formedAndRead(c)
@@ -324,7 +324,7 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 				switch {
 				case now == nil:
 					errs = append(errs, fmt.Errorf("%s isn't in the cluster", i.ref()))
-				case now.Status != api.Running.String():
+				case !IsRunning(now.Status):
 					down = true
 					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 				}
@@ -335,7 +335,7 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 
 		for _, k := range kept {
 			now := instanceOf(From(c).Instances, k.Project, k.Name)
-			if now != nil && !named[now.ref()] && now.Status != api.Running.String() {
+			if now != nil && !named[now.ref()] && !IsRunning(now.Status) {
 				down = true
 				errs = append(errs, fmt.Errorf("%s is %s", now.ref(), now.Status))
 			}
@@ -366,8 +366,8 @@ func byAutostartPriority(c *model.Cluster, all []Instance, list []StoppedApp) ma
 	return groups
 }
 
-// startStep starts the apps of group that still count when it begins, all at once, reached at c's members.
-func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
+// startStep starts the apps of group that still count when it begins, all at once, reached at c's members, each by the entry kept now where that isn't the one planned has.
+func startStep(c *model.Cluster, planned Kept, priority int, group []StoppedApp) plan.Step {
 	names := make([]string, len(group))
 	for n, e := range group {
 		names[n] = e.ref()
@@ -377,31 +377,111 @@ func startStep(c *model.Cluster, priority int, group []StoppedApp) plan.Step {
 
 	return plan.Step{
 		Name:  fmt.Sprintf("start the apps of priority %d", priority),
-		Say:   fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
+		Say:   fmt.Sprintf("start %s at once with PUT /1.0/instances/<name>/state, those still stopped as the power-off or a failed start left them, trying a start that fails again every %s within %s", strings.Join(names, ", "), startRetry, startDeadline),
 		Again: true,
 		Do: func(ctx context.Context, a *plan.Action) error {
+			kept, err := keptNow(ctx, a)
+			if err != nil {
+				return err
+			}
+
 			srv, _, err := reach(ctx, a.Target, members)
 			if err != nil {
 				return err
 			}
 
-			picked, err := pick(a, srv, group)
+			picked, err := pick(a, srv, entriesNow(planned, kept, group))
 			if err != nil {
 				return err
 			}
 
-			errs := make([]error, len(picked))
+			started, errs := make([]StoppedApp, len(picked)), make([]error, len(picked))
 
 			var wg sync.WaitGroup
 			for n, e := range picked {
-				wg.Go(func() { errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
+				wg.Go(func() { started[n], errs[n] = startApp(ctx, a, srv.UseProject(e.Project), e) })
 			}
 
 			wg.Wait()
 
-			return errors.Join(errs...)
+			var failed, changed []StoppedApp
+
+			for n, e := range picked {
+				switch {
+				case errs[n] != nil:
+					failed = append(failed, e)
+				case !started[n].LastUsed.Equal(e.LastUsed):
+					changed = append(changed, started[n])
+				}
+			}
+
+			if len(failed) == 0 {
+				// The step has done its work, so an entry that can't be kept doesn't fail it.
+				err = keepEntries(a, kept, changed)
+				if err != nil {
+					a.Say(err.Error())
+				}
+
+				return nil
+			}
+
+			read, err := changedSince(ctx, a, members, failed)
+
+			return errors.Join(append(errs, err, keepEntries(a, kept, append(changed, read...)))...)
 		},
 	}
+}
+
+// changedSince are the entries of failed whose app has another last_used_at, with that one, read through members. Each entry counted before its start, so the start is what changed it. It fails for each app that can't be read.
+func changedSince(ctx context.Context, a *plan.Action, members []string, failed []StoppedApp) ([]StoppedApp, error) {
+	read, err := readEach(ctx, a.Target, members, refsOf(failed))
+	if err != nil {
+		return nil, staleEntries(failed, "couldn't be read after the start", err)
+	}
+
+	var (
+		changed []StoppedApp
+		errs    []error
+	)
+
+	for _, e := range failed {
+		now := read[instanceRef{e.Project, e.Name}]
+		after := e.usedAt(now.instance.LastUsed)
+
+		switch {
+		case api.StatusErrorCheck(now.err, http.StatusNotFound):
+		case now.err != nil:
+			errs = append(errs, staleEntries([]StoppedApp{e}, "couldn't be read after the start", now.err))
+		case !after.LastUsed.Equal(e.LastUsed):
+			changed = append(changed, after)
+		}
+	}
+
+	return changed, errors.Join(errs...)
+}
+
+// keepEntries keeps kept with changed in it, and nothing when changed is empty.
+func keepEntries(a *plan.Action, kept Kept, changed []StoppedApp) error {
+	if len(changed) == 0 {
+		return nil
+	}
+
+	err := a.Keep(moduleName, kept.with(changed))
+	if err != nil {
+		return staleEntries(changed, "couldn't be kept with a new last_used_at", err)
+	}
+
+	return nil
+}
+
+// staleEntries is the error of apps whose entries stay as they were after a start, since they couldn't be read or kept for reason, and what follows from it.
+func staleEntries(list []StoppedApp, what string, reason error) error {
+	refs := make([]string, len(list))
+	for n, e := range list {
+		refs[n] = e.ref()
+	}
+
+	return fmt.Errorf("%s %s: %w. A %s", strings.Join(refs, ", "), what, reason, resumeMay)
 }
 
 // memberAddresses are the addresses of c's members, the Online ones first, each by name. Every member is online once poweron's first wait holds.
@@ -417,7 +497,7 @@ func memberAddresses(c *model.Cluster) []string {
 	return addresses
 }
 
-// pick are the entries of group that still count as srv reads their instance now. Each it leaves that doesn't run gets a line that says why.
+// pick are the entries of group that still count as srv reads their instance now, each with its app's last_used_at. Each it leaves that doesn't run gets a line that says why.
 func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]StoppedApp, error) {
 	var picked []StoppedApp
 
@@ -437,10 +517,11 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 
 		switch {
 		case e.counts(&i):
+			e.LastUsed = i.LastUsed
 			picked = append(picked, e)
 		case i.stopped():
 			a.Say(fmt.Sprintf("left alone: %s, it was started since the power-off", e.ref()))
-		case i.Status != api.Running.String():
+		case !IsRunning(i.Status):
 			a.Say(fmt.Sprintf("left alone: %s, it is %s", e.ref(), i.Status))
 		}
 	}
@@ -448,57 +529,127 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
-func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline, and waits startGrace more for the end of a last start that got no answer. It is e, with the last_used_at of an app that runs though Incus didn't say that its start worked. Its error is what Incus last answered a start, else the last start's error, and says when that start may go on.
+func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) (StoppedApp, error) {
 	end := time.Now().Add(startDeadline)
 
-	var said error
+	var (
+		said error
+		last incus.Operation // of the last start that may go on, nil when its request got no answer
+		open bool            // whether there is such a start
+	)
 
 	for {
-		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+		o, err := sendState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+
+		switch {
+		case mayGoOn(o, err):
+			last, open = o, true
+		case o != nil:
+			// Incus ends a start only after the one before it.
+			open = false
+		}
+
+		over := time.Until(end) < startRetry
+		if over && open {
+			o, err = last, endOfStart(ctx, srv, e.Name, last, err)
+			open = mayGoOn(o, err)
+		}
+
 		if plan.IsFinal(err) {
 			said = err
 		}
 
+		if err == nil || ctx.Err() != nil {
+			return e, err
+		}
+
+		now, _, unread := srv.GetInstance(e.Name)
+
 		switch {
-		case err == nil || ctx.Err() != nil:
-			return err
-		case runs(srv, e.Name):
-			return nil
+		case unread == nil && IsRunning(now.Status):
+			return e.usedAt(now.LastUsedAt), nil
 		case gone(srv, e.Name):
 			leftGone(a, e)
 
-			return nil
-		case time.Until(end) < startRetry:
-			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
+			return e, nil
+		case over && open:
+			return e, fmt.Errorf("%s: %w. Incus didn't say that its last start ended, so a %s", e.ref(), cmp.Or(said, err), resumeMay)
+		case over:
+			return e, fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return e, ctx.Err()
 		case <-time.After(startRetry):
 		}
 	}
 }
 
-// StartInstance starts i in its project, reached at c's members, trying once within startDeadline. It is nil when i runs already.
-func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) error {
+// endOfStart waits up to startGrace for the start o of instance name to end, asking again every stopRead while no answer comes, and is how it ended. Of a start whose request got no answer, o is nil and unanswered its error, which stays while the instance doesn't run.
+func endOfStart(ctx context.Context, srv incus.InstanceServer, name string, o incus.Operation, unanswered error) error {
+	end := time.Now().Add(startGrace)
+
+	for {
+		err := unanswered
+		if o != nil {
+			err = wait(ctx, o, time.Until(end))
+		}
+
+		if !mayGoOn(o, err) || runs(srv, name) || time.Until(end) <= 0 {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(stopRead, time.Until(end))):
+		}
+	}
+}
+
+// mayGoOn reports whether a state change may go on by what Incus answered: o is its operation, nil when its request failed, and err how it ended. One whose request never left or was refused began nothing, and an operation that Incus no longer has is over. An error from 500 up can be of a member that passed the request on and lost the answer.
+func mayGoOn(o incus.Operation, err error) bool {
+	status, refused := api.StatusErrorMatch(err)
+
+	switch {
+	case err == nil:
+		return false
+	case o != nil:
+		return !o.Get().StatusCode.IsFinal() && status != http.StatusNotFound
+	case refused:
+		return status >= http.StatusInternalServerError
+	default:
+		return !undialed(err)
+	}
+}
+
+// undialed reports whether err is that no connection was made, so the request never left.
+func undialed(err error) bool {
+	failed, ok := errors.AsType[*net.OpError](err)
+
+	return ok && failed.Op == "dial"
+}
+
+// StartInstance starts i in its project unless it runs already, reached at c's members, trying once within startDeadline. asked is whether it asked Incus for the start.
+func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) (asked bool, err error) {
 	srv, _, err := reach(ctx, a.Target, memberAddresses(c))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	srv = srv.UseProject(i.Project)
 	if runs(srv, i.Name) {
-		return nil
+		return false, nil
 	}
 
 	err = changeState(ctx, srv, i.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
 	if err == nil || runs(srv, i.Name) {
-		return nil
+		return true, nil
 	}
 
-	return fmt.Errorf("%s: %w", i.ref(), err)
+	return true, fmt.Errorf("%s: %w", i.ref(), err)
 }
 
 // leftGone says that a start step leaves e's app alone, which Incus no longer has.
@@ -506,22 +657,27 @@ func leftGone(a *plan.Action, e StoppedApp) {
 	a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
 }
 
-// runs reports whether srv reads instance name as Running.
+// runs reports whether srv reads instance name as one that runs.
 func runs(srv incus.InstanceServer, name string) bool {
 	now, _, err := srv.GetInstance(name)
 
-	return err == nil && now.Status == api.Running.String()
+	return err == nil && IsRunning(now.Status)
 }
 
-// clearListStep removes the list kept of the apps a power-off stopped, but for the entries whose app is in Error or that still count, read at c's members.
-func clearListStep(c *model.Cluster, kept Kept) plan.Step {
+// clearListStep removes the list of stopped apps kept when it runs, but for the entries whose app is in Error or that still count, read at c's members.
+func clearListStep(c *model.Cluster) plan.Step {
 	members := memberAddresses(c)
 
 	return plan.Step{
 		Name:  "clear the list of stopped apps",
 		Again: true,
-		Say:   "remove the list of the apps the power-off stopped, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off left it",
+		Say:   "remove the kept list of stopped apps, so another power-on starts none of them, but keep the entry of each app that is in Error or still stopped as the power-off or a failed start left it",
 		Do: func(ctx context.Context, a *plan.Action) error {
+			kept, err := keptNow(ctx, a)
+			if err != nil {
+				return err
+			}
+
 			left, statuses, err := unstarted(ctx, a, members, kept.Stopped)
 
 			switch {
@@ -555,14 +711,9 @@ func keptLine(e StoppedApp, status string) string {
 	return line
 }
 
-// unstarted are the entries of list whose instance is in Error or that still count on it, with each one's status, read through members. It fails when one can't be read, but for an instance that is gone.
+// unstarted are the entries of list whose instance is in Error, each with its last_used_at, and those that still count, with each one's status, read through members. It fails when one can't be read, but for an instance that is gone.
 func unstarted(ctx context.Context, a *plan.Action, members []string, list []StoppedApp) ([]StoppedApp, []string, error) {
-	refs := make([]instanceRef, len(list))
-	for n, e := range list {
-		refs[n] = instanceRef{e.Project, e.Name}
-	}
-
-	read, err := readEach(ctx, a.Target, members, refs)
+	read, err := readEach(ctx, a.Target, members, refsOf(list))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -573,14 +724,17 @@ func unstarted(ctx context.Context, a *plan.Action, members []string, list []Sto
 		errs     []error
 	)
 
-	for n, e := range list {
-		now := read[refs[n]]
+	for _, e := range list {
+		now := read[instanceRef{e.Project, e.Name}]
 
 		switch {
 		case api.StatusErrorCheck(now.err, http.StatusNotFound):
 		case now.err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", e.ref(), answered(nil, now.err)))
-		case now.instance.inError() || e.counts(&now.instance):
+		case now.instance.inError():
+			left = append(left, e.usedAt(now.instance.LastUsed))
+			statuses = append(statuses, now.instance.Status)
+		case e.counts(&now.instance):
 			left = append(left, e)
 			statuses = append(statuses, now.instance.Status)
 		}
@@ -589,8 +743,18 @@ func unstarted(ctx context.Context, a *plan.Action, members []string, list []Sto
 	return left, statuses, errors.Join(errs...)
 }
 
-// nothingLeftToStart holds when no entry of toStart still counts on c, and when toStart is empty.
-func nothingLeftToStart(p *plan.Plan, toStart []StoppedApp) model.Check {
+// refsOf are the instances of list's entries.
+func refsOf(list []StoppedApp) []instanceRef {
+	refs := make([]instanceRef, len(list))
+	for n, e := range list {
+		refs[n] = instanceRef{e.Project, e.Name}
+	}
+
+	return refs
+}
+
+// nothingLeftToStart holds when no entry of toStart still counts on c, each by the one c has kept where that isn't the one planned has, and when toStart is empty.
+func nothingLeftToStart(p *plan.Plan, planned Kept, toStart []StoppedApp) model.Check {
 	return func(c *model.Cluster) error {
 		if len(toStart) == 0 {
 			return nil
@@ -602,12 +766,91 @@ func nothingLeftToStart(p *plan.Plan, toStart []StoppedApp) model.Check {
 		}
 
 		var errs []error
-		for _, e := range counting(apps(p, c), toStart) {
+		for _, e := range counting(apps(p, c), entriesNow(planned, keptIn(c), toStart)) {
 			errs = append(errs, fmt.Errorf("%s is still stopped", e.ref()))
 		}
 
 		return join(errs)
 	}
+}
+
+// keptIn is what the module kept as c has it, empty when it kept nothing.
+func keptIn(c *model.Cluster) Kept {
+	kept := From(c).Kept
+	if kept == nil {
+		return Kept{}
+	}
+
+	return *kept
+}
+
+// keptNow is what the module keeps now, empty when it keeps nothing.
+func keptNow(ctx context.Context, a *plan.Action) (Kept, error) {
+	doc, err := a.Kept(ctx, moduleName)
+	if err != nil {
+		return Kept{}, err
+	}
+
+	kept, err := decodeKept(doc)
+	if err != nil || kept == nil {
+		return Kept{}, err
+	}
+
+	return *kept, nil
+}
+
+// entriesNow is list, each entry as now has it where that isn't what planned has, as after a failed start. An entry of the power-off that the plan had is no reason to leave an app alone, since --all-stopped starts the ones started since too.
+func entriesNow(planned, now Kept, list []StoppedApp) []StoppedApp {
+	entries := slices.Clone(list)
+
+	for n, e := range list {
+		kept := now.entry(e)
+		if !kept.LastUsed.Equal(planned.entry(e).LastUsed) {
+			entries[n] = kept
+		}
+	}
+
+	return entries
+}
+
+// entry is the entry kept for e's app, e itself without one.
+func (k Kept) entry(e StoppedApp) StoppedApp {
+	n := slices.IndexFunc(k.Stopped, e.sameApp)
+	if n < 0 {
+		return e
+	}
+
+	return k.Stopped[n]
+}
+
+// with is k with each of entries in place of the one of its app, or at the end without one.
+func (k Kept) with(entries []StoppedApp) Kept {
+	k.Stopped = slices.Clone(k.Stopped)
+
+	for _, e := range entries {
+		n := slices.IndexFunc(k.Stopped, e.sameApp)
+		if n < 0 {
+			k.Stopped = append(k.Stopped, e)
+		} else {
+			k.Stopped[n] = e
+		}
+	}
+
+	return k
+}
+
+// usedAt is e with t as its last_used_at, e as it is when t is empty.
+func (e StoppedApp) usedAt(t time.Time) StoppedApp {
+	if !t.IsZero() {
+		e.LastUsed = t
+	}
+
+	return e
+}
+
+// sameApp reports whether other is an entry of e's app.
+func (e StoppedApp) sameApp(other StoppedApp) bool {
+	return e.Project == other.Project && e.Name == other.Name
 }
 
 // ref is the entry as <project>/<name>.

@@ -72,67 +72,160 @@ func TestEnsureKeepsAnEnvironmentsSecureBoot(t *testing.T) {
 	}
 }
 
-// signalledEnv has TestFindSecureBootEndsAProcessWithoutAHandler look for the setting, in the process it starts.
+// signalledEnv has TestInterruptibleEndsAProcessWithoutAHandler do its work, in the process it starts.
 const signalledEnv = "VIRGA_TEST_SIGNALLED"
 
-// signalled is a check during which this process gets the signal s, and which calls cleanUp once its context has ended.
-func signalled(s syscall.Signal, cleanUp func()) func(context.Context) (bool, error) {
-	return func(ctx context.Context) (bool, error) {
+// signalled is work during which this process gets the signal s, and which calls cleanUp once its context has ended.
+func signalled(s syscall.Signal, cleanUp func()) func(context.Context) error {
+	return func(ctx context.Context) error {
 		err := syscall.Kill(os.Getpid(), s)
 		if err != nil {
-			return false, err
+			return err
 		}
 
 		select {
 		case <-ctx.Done():
 			cleanUp()
 
-			return false, ctx.Err()
+			return ctx.Err()
 		case <-time.After(10 * time.Second):
-			return false, errors.New("the context goes on")
+			return errors.New("the context goes on")
 		}
 	}
 }
 
-func TestFindSecureBootReturnsToAHandler(t *testing.T) {
+func TestInterruptibleReturnsToAHandler(t *testing.T) {
 	// As virga.Run takes them.
 	ctx, stop := signal.NotifyContext(t.Context(), runtime.Interrupts()...)
 	defer stop()
 
 	context.AfterFunc(ctx, stop)
 
-	_, err := runtime.FindSecureBoot(ctx, signalled(syscall.SIGINT, func() {}))
+	err := runtime.Interruptible(ctx, signalled(syscall.SIGINT, func() { <-ctx.Done() }))
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("FindSecureBoot = %v, want context.Canceled", err)
+		t.Fatalf("Interruptible = %v, want context.Canceled", err)
 	}
 }
 
-func TestFindSecureBootEndsAProcessWithoutAHandler(t *testing.T) {
+func TestInterruptiblePassesOnTheFirstSignal(t *testing.T) {
+	// A handler that ends no context gets what Interruptible sends too.
+	taken := make(chan os.Signal, 3)
+	signal.Notify(taken, runtime.Interrupts()...)
+
+	defer signal.Stop(taken)
+
+	var got []os.Signal
+
+	err := runtime.Interruptible(t.Context(), signalled(syscall.SIGTERM, func() {
+		got = append(got, <-taken)
+
+		err := syscall.Kill(os.Getpid(), syscall.SIGINT)
+		if err != nil {
+			t.Errorf("sending the second signal: %v", err)
+
+			return
+		}
+
+		got = append(got, <-taken)
+	}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Interruptible = %v, want context.Canceled", err)
+	}
+
+	select {
+	case s := <-taken:
+		got = append(got, s)
+	case <-time.After(10 * time.Second):
+	}
+
+	want := []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGTERM}
+	if !slices.Equal(got, want) {
+		t.Errorf("the process got %v, want %v, the first one again at the end", got, want)
+	}
+}
+
+func TestInterruptibleEndsAProcessWithoutAHandler(t *testing.T) {
 	// Not SIGINT, which a shell has its background jobs ignore.
 	const sent = syscall.SIGTERM
 
-	if os.Getenv(signalledEnv) != "" {
-		_, err := runtime.FindSecureBoot(t.Context(), signalled(sent, func() { _, _ = fmt.Println("cleaned up") }))
-		t.Fatalf("the process goes on after FindSecureBoot = %v", err)
+	cleanUp := func() { _, _ = fmt.Println("cleaned up") }
+
+	cases := []struct {
+		name string
+		f    func(t *testing.T, ctx context.Context) error
+	}{
+		{"one signal", func(_ *testing.T, ctx context.Context) error {
+			return signalled(sent, cleanUp)(ctx)
+		}},
+		{"a second one meanwhile", func(t *testing.T, ctx context.Context) error {
+			return signalled(sent, func() {
+				interrupt(t, sent)
+				cleanUp()
+			})(ctx)
+		}},
+		{"one as the work ends", func(*testing.T, context.Context) error {
+			cleanUp()
+
+			return syscall.Kill(os.Getpid(), sent)
+		}},
+		{"one after the work ended its goroutine", func(t *testing.T, _ context.Context) error {
+			t.Cleanup(func() {
+				cleanUp()
+				interrupt(t, sent)
+				time.Sleep(10 * time.Second)
+			})
+			t.SkipNow()
+
+			return nil
+		}},
+		{"one within another", func(t *testing.T, ctx context.Context) error {
+			taken := make(chan os.Signal, 2)
+			signal.Notify(taken, sent)
+
+			err := runtime.Interruptible(ctx, signalled(sent, func() { <-ctx.Done() }))
+
+			signal.Stop(taken)
+
+			if len(taken) == 1 {
+				cleanUp()
+			} else {
+				_, _ = fmt.Printf("the process got %d signals while the outer one's work ran, want 1\n", len(taken))
+			}
+
+			return err
+		}},
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("Executable: %v", err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Getenv(signalledEnv) != "" {
+				err := runtime.Interruptible(t.Context(), func(ctx context.Context) error { return tc.f(t, ctx) })
 
-	child := exec.CommandContext(t.Context(), exe, "-test.run=^"+t.Name()+"$")
-	child.Env = append(os.Environ(), signalledEnv+"=1")
+				// The kernel can hand the signal over late.
+				time.Sleep(10 * time.Second)
+				t.Fatalf("the process goes on after Interruptible = %v", err)
+			}
 
-	out, err := child.CombinedOutput()
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatalf("Executable: %v", err)
+			}
 
-	exit, isExit := errors.AsType[*exec.ExitError](err)
-	if !isExit {
-		t.Fatalf("the process ended with %v, want %s to end it:\n%s", err, sent, out)
-	}
+			parent, name, _ := strings.Cut(t.Name(), "/")
+			child := exec.CommandContext(t.Context(), exe, "-test.run=^"+parent+"$/^"+name+"$")
+			child.Env = append(os.Environ(), signalledEnv+"=1")
 
-	status, ok := exit.Sys().(syscall.WaitStatus)
-	if !ok || status.Signal() != sent || !strings.Contains(string(out), "cleaned up") {
-		t.Errorf("the process ended with %v, want %s to end it once it cleaned up:\n%s", err, sent, out)
+			out, err := child.CombinedOutput()
+
+			exit, isExit := errors.AsType[*exec.ExitError](err)
+			if !isExit {
+				t.Fatalf("the process ended with %v, want %s to end it:\n%s", err, sent, out)
+			}
+
+			status, ok := exit.Sys().(syscall.WaitStatus)
+			if !ok || status.Signal() != sent || !strings.Contains(string(out), "cleaned up") {
+				t.Errorf("the process ended with %v, want %s to end it once it cleaned up:\n%s", err, sent, out)
+			}
+		})
 	}
 }

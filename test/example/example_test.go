@@ -44,6 +44,9 @@ const (
 	listedName   = "listed-by-git.txt"
 )
 
+// exampleBound is how long one example may take, more than the 120 minutes virga test gives a scenario.
+const exampleBound = 150 * time.Minute
+
 // shape is what the steps expect of one example.
 type shape struct {
 	layers     []string // the lowest first
@@ -85,7 +88,7 @@ var packed = regexp.MustCompile(`H4sI[A-Za-z0-9+/]+=*`)
 type exampleTest struct {
 	shape
 
-	ctx      context.Context // done once the driver is interrupted
+	ctx      context.Context // done once the driver is interrupted or the example is over exampleBound
 	name     string          // the example's, its topology's and its environment's
 	checkout string          // the Virga that the copy's virga/ is built with
 	launcher string          // the path of the built cmd/virga
@@ -93,8 +96,9 @@ type exampleTest struct {
 	state    string          // $XDG_STATE_HOME of every command
 	builds   string          // where the launcher builds the copy's virga/, "" until copy
 
-	ignored, listed trace        // of the file git ignores and of the one it lists
-	printed         bytes.Buffer // by every virga command
+	ignored, listed trace             // of the file git ignores and of the one it lists
+	copied          map[string]string // what the copy holds at the end of the step copy, from marker on with that step's two files
+	printed         bytes.Buffer      // by every virga command
 }
 
 // trace is what would show that a file was read. Its name isn't in it, since a staged copy has a secrets file of its own.
@@ -115,9 +119,6 @@ func TestExample(t *testing.T) {
 	t.Setenv("VIRGA_ENV", "")
 	t.Setenv("VIRGA_REUSE_STALE", "")
 
-	state := filepath.Join(os.TempDir(), "virga-example", "state")
-	t.Setenv("XDG_STATE_HOME", state)
-
 	checkout, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -132,10 +133,18 @@ func TestExample(t *testing.T) {
 			t.Fatalf("shapes doesn't say what to expect of the example %s", name)
 		}
 
-		e := &exampleTest{shape: expected, ctx: ctx, name: name, checkout: checkout, state: state}
+		state := filepath.Join(os.TempDir(), "virga-example", name, "state")
+		e := &exampleTest{shape: expected, name: name, checkout: checkout, state: state}
+
+		var cancel context.CancelFunc
+
+		e.ctx, cancel = context.WithTimeout(ctx, exampleBound)
+		passed := t.Run(name, e.run)
+
+		cancel()
 
 		// A failed example leaves its machines running, so the next one isn't started beside them.
-		if !t.Run(name, e.run) {
+		if !passed {
 			t.FailNow()
 		}
 	}
@@ -174,6 +183,14 @@ func (e *exampleTest) run(t *testing.T) {
 	if taken {
 		t.Fatalf("the environment %s exists, and this test makes and deletes its own. virga env delete %s makes way for it", e.name, e.name)
 	}
+
+	// An environment's lock and records are in the state directory, so it's emptied only without one.
+	err := os.RemoveAll(e.state)
+	if err != nil {
+		t.Fatalf("emptying the state directory: %v", err)
+	}
+
+	t.Setenv("XDG_STATE_HOME", e.state)
 
 	tmp := t.TempDir()
 	e.launcher, e.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, e.name)
@@ -249,6 +266,7 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	e.builds = filepath.Join(adapter.CacheDir(), builds)
+	e.copied = e.held(t)
 }
 
 // noCheckout has the launcher refuse the copy while git knows nothing of it.
@@ -293,6 +311,20 @@ func (e *exampleTest) marker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	e.copied = withOwn(e.copied, e.held(t), ignoredName, listedName)
+}
+
+// held is what the copy holds.
+func (e *exampleTest) held(t *testing.T) map[string]string {
+	t.Helper()
+
+	held, err := files(e.repo)
+	if err != nil {
+		t.Fatalf("reading the copy: %v", err)
+	}
+
+	return held
 }
 
 // scenario runs the example's scenarios, and leaves the layers of the release under test alone when one of them updates to it.
@@ -352,8 +384,13 @@ func (e *exampleTest) record(t *testing.T) {
 	}
 }
 
-// nowhere looks for the ignored file in everything the scenario left, once the same search has found the listed one.
+// nowhere finds no file of Virga's in the copy, and the ignored file in nothing the scenario left, once the same search has found the listed one.
 func (e *exampleTest) nowhere(t *testing.T) {
+	written := changes(e.copied, e.held(t))
+	if len(written) > 0 {
+		t.Errorf("the copy isn't as the steps copy and marker left it: %q", written)
+	}
+
 	left := e.left(t)
 	staged := "/workspace/copy/"
 
@@ -399,19 +436,19 @@ func (e *exampleTest) nowhere(t *testing.T) {
 func (e *exampleTest) stale(t *testing.T) {
 	e.changed(t)
 
-	appendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
+	suite.AppendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
 
 	want := []string{"file main.tf changed"}
 	e.changed(t, want...)
 
 	if e.module != "" {
-		appendLine(t, filepath.Join(e.repo, e.module), "// an edit")
+		suite.AppendLine(t, filepath.Join(e.repo, e.module), "// an edit")
 
 		want = append(want, e.hashed)
 		e.changed(t, want...)
 	}
 
-	appendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
+	suite.AppendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
 	e.changed(t, want...)
 }
 
@@ -507,13 +544,7 @@ func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
 		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
 	}
 
-	var states []runtime.LayerState
-
-	err := json.Unmarshal([]byte(stdout), &states)
-	if err != nil {
-		t.Fatalf("env snapshot list --format json: %v", err)
-	}
-
+	states := suite.LayerStates(t, stdout)
 	if !slices.EqualFunc(states, e.layers, func(s runtime.LayerState, name string) bool { return s.Layer == name }) {
 		t.Fatalf("the layers are %+v, want %q", states, e.layers)
 	}
@@ -611,11 +642,14 @@ func unpacked(content []byte) []byte {
 	return out
 }
 
-// uninterrupted fails the step once the driver is interrupted.
+// uninterrupted fails the step once the driver is interrupted or the example is over exampleBound.
 func (e *exampleTest) uninterrupted(t *testing.T) {
 	t.Helper()
 
-	if e.ctx.Err() != nil {
+	switch {
+	case errors.Is(e.ctx.Err(), context.DeadlineExceeded):
+		t.Fatalf("%s took over %.0f minutes", e.name, exampleBound.Minutes())
+	case e.ctx.Err() != nil:
 		t.Fatal("interrupted")
 	}
 }
@@ -638,21 +672,4 @@ func (e *exampleTest) command(t *testing.T, dir, name string, args ...string) []
 	}
 
 	return out
-}
-
-// appendLine appends line to the file at path, which has to exist.
-func appendLine(t *testing.T, path, line string) {
-	t.Helper()
-
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = f.WriteString(line + "\n")
-
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		t.Fatal(err)
-	}
 }

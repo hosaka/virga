@@ -61,7 +61,7 @@ if [ "$1" = apply ]; then
     if [ -n "${FAKE_TOFU_HANG:-}" ]; then
         sleep 60 &
         sleeping=$!
-        trap 'echo "signal: INT" >>"$FAKE_TOFU_LOG"; kill "$sleeping"; exit 1' INT
+        trap 'echo "signal: INT" >>"$FAKE_TOFU_LOG"; kill "$sleeping"; sleep "${FAKE_TOFU_LINGER:-0}"; exit 1' INT
         echo "tofu hangs"
         wait "$sleeping"
     fi

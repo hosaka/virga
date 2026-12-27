@@ -59,9 +59,12 @@ func clientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir 
 	return dir, addrs, nil
 }
 
+// removeAll removes a client configuration's directory, a test sets it to one that fails.
+var removeAll = os.RemoveAll
+
 // removeClientConfig removes the client configuration in dir, which reaches t's cluster.
 func removeClientConfig(dir string, t *module.Target) error {
-	err := os.RemoveAll(dir)
+	err := removeAll(dir)
 	if err != nil {
 		return fmt.Errorf("%s holds the client key of %s and is left behind: %w", dir, t.Name, err)
 	}
@@ -83,12 +86,12 @@ func reservedRemote(name string) string {
 	}
 }
 
-// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
+// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE or INCUS_PROJECT, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
 func ClientEnv(dir string) []string {
 	environ := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 
-		return name == "INCUS_REMOTE" || name == "INCUS_CONF" || name == "INCUS_GLOBAL_CONF"
+		return name == "INCUS_REMOTE" || name == "INCUS_PROJECT" || name == "INCUS_CONF" || name == "INCUS_GLOBAL_CONF"
 	})
 
 	return append(environ, "INCUS_CONF="+dir, "INCUS_GLOBAL_CONF="+filepath.Join(dir, globalDir))

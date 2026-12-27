@@ -2,6 +2,7 @@ package cluster_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -229,8 +230,9 @@ func requireOnlyTopology(t *testing.T, p *plan.Plan) {
 
 // acted is what a step's Do said and the last document it kept, by module.
 type acted struct {
-	said []string
-	kept map[string]any
+	said   []string
+	kept   map[string]any
+	before *cluster.Kept // what the module cluster keeps until the step keeps something else
 }
 
 // action is an action on target that records what the step says and keeps.
@@ -244,6 +246,18 @@ func action(target *module.Target) (*plan.Action, *acted) {
 			got.kept[owner] = doc
 
 			return nil
+		},
+		Kept: func(_ context.Context, owner string) (json.RawMessage, error) {
+			doc, kept := got.kept[owner]
+
+			switch {
+			case kept && doc != nil:
+				return json.Marshal(doc)
+			case !kept && got.before != nil:
+				return json.Marshal(got.before)
+			default:
+				return nil, nil
+			}
 		},
 	}, got
 }

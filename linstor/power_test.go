@@ -252,6 +252,23 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 	cluster.From(unread).PoolsUnread, cluster.From(unread).Drivers = "no route", nil
 	requireError(t, gate(unread), "which pools are on LINSTOR isn't known: no route")
 
+	// The controller can have a volume there too while its instance isn't known, on a resume as well.
+	const (
+		several = "several instances have the address 10.171.0.101: a/x and b/y"
+		unknown = "the instance it runs in isn't known and could be stopped as an app: " + several
+	)
+
+	first, resumed := powerOffPlan(t, planned), powerOffPlan(t, planned, "note the running apps")
+
+	hidden := on("data")
+	linstor.From(hidden).Controller.InstanceUnread = several
+	requireUnjudged(t, first, hidden, controllerGate, unknown, infrastructureGate)
+	requireUnjudged(t, resumed, hidden, controllerGate, unknown+". "+seeTo, infrastructureGate)
+
+	hidden = on("remote")
+	linstor.From(hidden).Controller.InstanceUnread = several
+	requireJudged(t, p, hidden, infrastructureGate, "default/ovn-central"+onLinstor)
+
 	// No module names it here, so it is an app and is stopped.
 	err := checkOf(t, powerOffPlan(t, planned).Gates(), infrastructureGate)(on("remote"))
 	if err != nil {
@@ -304,10 +321,12 @@ func TestPowerOffRefusesWhatItCouldNotFinish(t *testing.T) {
 		}
 	}
 
+	unknown := "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y"
 	want := map[string]string{
-		controllerGate: "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y",
-		useGate:        rebootFirst("2 replicas"),
-		sizeGate:       "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR",
+		controllerGate:     unknown,
+		infrastructureGate: unknown,
+		useGate:            rebootFirst("2 replicas"),
+		sizeGate:           "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR",
 	}
 
 	if !reflect.DeepEqual(refused, want) {
@@ -338,6 +357,13 @@ func (r replaying) Observe(context.Context, *module.Target, *model.Cluster, json
 func dryPowerOff(t *testing.T, parts ...*linstor.State) (string, error) {
 	t.Helper()
 
+	return dryPowerOffFrom(t, nil, parts...)
+}
+
+// dryPowerOffFrom is dryPowerOff, as a resume of an operation planned with LINSTOR as recorded unless that is nil.
+func dryPowerOffFrom(t *testing.T, recorded *linstor.State, parts ...*linstor.State) (string, error) {
+	t.Helper()
+
 	nodes, target := threeNodes(t), newTarget(t)
 	target.ID, target.Addresses = "env:test:1", map[string]string{}
 
@@ -356,16 +382,33 @@ func dryPowerOff(t *testing.T, parts ...*linstor.State) (string, error) {
 		n.Handle("/1.0/storage-pools", []api.StoragePool{})
 	}
 
-	var out bytes.Buffer
+	state := t.TempDir()
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
+	run := func(q runtime.Request, parts []*linstor.State) (string, error) {
+		var out bytes.Buffer
+
+		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		q.Name, q.Intent = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{})
+		err = r.Operate(t.Context(), q)
+
+		return out.String(), errors.Join(err, r.Close())
 	}
 
-	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweroff", Intent: cluster.PowerOff.With(cluster.PowerOffArgs{}), DryRun: true})
+	var id string
 
-	return out.String(), errors.Join(err, r.Close())
+	if recorded != nil {
+		// A detached run ends once its record is written.
+		out, err := run(runtime.Request{Yes: true, Detach: func(began string) { id = began }}, []*linstor.State{recorded})
+		if err != nil {
+			t.Fatalf("the operation to resume: %v\n%s", err, out)
+		}
+	}
+
+	return run(runtime.Request{DryRun: true, Resume: id}, parts)
 }
 
 func TestPowerOffRidesOutASatellite(t *testing.T) {
@@ -445,6 +488,92 @@ func unreadLists(t *testing.T) *model.Cluster {
 	return changed(t, func(s *linstor.State) {
 		*s = linstor.State{Controller: linstor.Controller{Connection: s.Controller.Connection, Unread: "no route"}, Unread: "no route"}
 	})
+}
+
+// requireUnjudged fails the test unless of p's gates on c the one of refused alone refuses, with reason, and those of waiting aren't judged for it, each waiting on it or on another of them.
+func requireUnjudged(t *testing.T, p *plan.Plan, c *model.Cluster, refused, reason string, waiting ...string) {
+	t.Helper()
+
+	var judged, unjudged []string
+
+	for _, gate := range p.Gates() {
+		err := gate.Check(c)
+		on, _ := model.WaitsOn(err)
+
+		switch {
+		case err == nil:
+		case on == refused || slices.Contains(waiting, on):
+			unjudged = append(unjudged, gate.Name)
+		default:
+			judged = append(judged, gate.Name)
+			requireError(t, err, reason)
+		}
+	}
+
+	requireNames(t, "gates that refuse", judged, []string{refused})
+	requireNames(t, "gates not judged", unjudged, waiting)
+}
+
+// requireJudged fails the test unless p's gate of name refuses c with want and waits on no other.
+func requireJudged(t *testing.T, p *plan.Plan, c *model.Cluster, name, want string) {
+	t.Helper()
+
+	err := checkOf(t, p.Gates(), name)(c)
+	requireError(t, err, want)
+
+	on, unjudged := model.WaitsOn(err)
+	if unjudged {
+		t.Fatalf("the gate %s waits on the gate %s, want it judged", name, on)
+	}
+}
+
+func TestPowerOffNamesTheControllerOnce(t *testing.T) {
+	const reason = "the controller's lists weren't read: no route. "
+
+	c := unreadLists(t)
+	first := reason + "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and start the power-off again"
+	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, satelliteGate, useGate, sizeGate, grownGate)
+
+	// Of several controllers that all give no answer none has an address to find its instance by.
+	linstor.From(c).Controller.InstanceUnread = "no route"
+	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, controllerGate, infrastructureGate, satelliteGate, useGate, sizeGate, grownGate)
+	requireError(t, checkOf(t, powerOffPlan(t, c).Gates(), controllerGate)(c), "the instance it runs in isn't known and could be stopped as an app: the controller wasn't read: no route")
+
+	// The record of a resume has the sizes.
+	requireUnjudged(t, powerOffPlan(t, withVolume(t, exact), "note the running apps"), c, syncName, reason+abandonAndPowerOn, controllerGate, infrastructureGate, satelliteGate, useGate, grownGate)
+}
+
+func TestPowerOffHidesNoReasonBehindTheController(t *testing.T) {
+	c := unreadLists(t)
+	linstor.From(c).Controller.InstanceUnread = "several instances have the address 10.171.0.101: a/x and b/y"
+	requireJudged(t, powerOffPlan(t, c), c, controllerGate, "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y")
+}
+
+func TestPowerOffRidesOutTheController(t *testing.T) {
+	const waits = ": not judged, it waits on the gate " + syncName + "\n"
+
+	unread, back := linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact))
+
+	out, err := dryPowerOffFrom(t, back, unread, back)
+	if err != nil || !strings.Contains(out, "gate "+syncName+": waiting, the controller's lists weren't read: no route. ") {
+		t.Fatalf("a resume with the controller back = %v, want it to go on after a wait:\n%s", err, out)
+	}
+
+	for _, gate := range []string{satelliteGate, useGate, grownGate} {
+		if !strings.Contains(out, "gate "+gate+waits) || !strings.Contains(out, "gate "+gate+": ok\n") {
+			t.Errorf("the output lacks that the gate %s isn't judged and then holds:\n%s", gate, out)
+		}
+	}
+}
+
+// What was planned without the lists can't pass once they are read.
+func TestPowerOffWithoutTheListsRefusesAtOnce(t *testing.T) {
+	out, err := dryPowerOff(t, linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact)))
+	requireContains(t, err, "refused, nothing changed: gate "+syncName+": the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start and start the power-off again", "gate "+sizeGate+": not judged, it waits on the gate "+syncName)
+
+	if strings.Contains(out, ": waiting") || strings.Contains(out, "gate "+syncName+": ok") {
+		t.Fatalf("the refused power-off waited for the lists:\n%s", out)
+	}
 }
 
 const (

@@ -27,6 +27,7 @@ type Plan struct {
 	notes    []string
 	resumed  bool
 	began    map[string]bool   // the steps an earlier run of the operation began, by name
+	finished map[string]bool   // the steps an earlier run of the operation carried out to their end, by name
 	answered map[string]string // the error answer each step's request got last in an earlier run, by name
 }
 
@@ -56,6 +57,16 @@ func (p *Plan) SetBegan(steps []string) {
 	for _, step := range steps {
 		p.began[step] = true
 	}
+}
+
+// Finished reports whether an earlier run of the operation carried out the step of that name to its end. One that failed and is passed over since its Done holds didn't finish.
+func (p *Plan) Finished(step string) bool {
+	return p.finished[step]
+}
+
+// SetFinished gives a resume's plan the steps its record has as done, before the intent plans.
+func (p *Plan) SetFinished(steps map[string]bool) {
+	p.finished = steps
 }
 
 // Answered is the error answer that a request of the step got last in an earlier run, "" when it got none.
@@ -250,9 +261,10 @@ type Step struct {
 	Again    bool          // without a Done, runs again on a resume though the record has it as done
 	Deadline time.Duration // for Done after Do, DefaultStepDeadline when 0
 	Probe    Probe         // asked in place of Done, before the step and after Do at once and then every 2 seconds, with no observation
+	Keeps    bool          // it only keeps a fact, so a run whose steps a command or a person carries out runs it first
 }
 
-// validate refuses a step without Do, a probe without Done and a step with a Done that runs again.
+// validate refuses a step without Do, a probe without Done, and a step with a Done that runs again or only keeps a fact.
 func (s *Step) validate() error {
 	switch {
 	case s.Do == nil:
@@ -261,6 +273,8 @@ func (s *Step) validate() error {
 		return fmt.Errorf("step %s has a probe and no Done", s.Name)
 	case s.Again && s.Done != nil:
 		return fmt.Errorf("step %s runs again and has a Done", s.Name)
+	case s.Keeps && s.Done != nil:
+		return fmt.Errorf("step %s keeps a fact and has a Done, which only a step that changes something has", s.Name)
 	}
 
 	return nil
