@@ -379,6 +379,27 @@ func TestAWholeUpdateLeavesNoMemberToReboot(t *testing.T) {
 	}
 }
 
+func TestAMemberNotListedIsRegisteredAtItsAddress(t *testing.T) {
+	const unlisted = "whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2"
+
+	c := updated(t)
+	c.Nodes["node-2"] = model.Node{Address: "node-2.example.org:8443"}
+	delete(linstor.From(c).Satellites, "node-2")
+
+	for want, addresses := range map[string][]string{unlisted + " 192.0.2.12": {"192.0.2.12", "192.0.2.13"}, unlisted: nil} {
+		m := linstor.From(c).Members["node-2"]
+		m.Addresses = addresses
+		linstor.From(c).Members["node-2"] = m
+
+		needed, why := linstor.Module{}.NeedsReboot(c, "node-2", target)
+		requireError(t, why, want)
+
+		if needed {
+			t.Errorf("with the addresses %v node-2 needs a reboot, want that it isn't known", addresses)
+		}
+	}
+}
+
 // A satellite that reads OFFLINE hides that its member has to reboot, and at VERSION_MISMATCH it is in sync.
 func TestAnUpdateLeavesNoSatelliteBehind(t *testing.T) {
 	for name, tc := range map[string]struct {

@@ -84,7 +84,7 @@ func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool
 		return true, err
 	}
 
-	return false, runsStaged(c, s, member)
+	return false, runsStaged(s, member)
 }
 
 // notBehind holds unless member is read with a satellite that a reboot changes, or that an update to release does first.
@@ -116,7 +116,7 @@ func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
 }
 
 // runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
-func runsStaged(c *model.Cluster, s *State, member string) error {
+func runsStaged(s *State, member string) error {
 	const unknown = "whether %s has to reboot for its satellite isn't known, "
 
 	m := s.Members[member]
@@ -128,7 +128,7 @@ func runsStaged(c *model.Cluster, s *State, member string) error {
 	case m.Staged == "" && m.Unread != "":
 		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s", member, m.Unread), pinName)
 	case err != nil:
-		return fmt.Errorf(unknown+"%w. Register it with linstor node create %s %s", member, err, member, hostOf(c.Nodes[member].Address))
+		return fmt.Errorf(unknown+"%w. Register it with %s", member, err, createCommand(s, member))
 	case satellite.Connection != online:
 		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back", member, satellite.Connection), syncName)
 	}
@@ -139,6 +139,18 @@ func runsStaged(c *model.Cluster, s *State, member string) error {
 // untoldWithoutLists is why an update can't tell what the controller's lists would.
 func untoldWithoutLists(s *State) error {
 	return model.Unjudged(fmt.Errorf("%w. %s", listsUnread(s), bringController), syncName)
+}
+
+// createCommand registers member in LINSTOR by hand, at the IP address that join registers it at where s has one.
+func createCommand(s *State, member string) string {
+	command := "linstor node create " + member
+
+	addresses, err := addressesOf(s, member)
+	if err != nil {
+		return command
+	}
+
+	return command + " " + addresses[0]
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
