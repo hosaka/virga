@@ -304,7 +304,7 @@ func startInfrastructure(report error) string {
 	return "Incus starts an instance with its member unless its boot.autostart is false. Start it with incus start and resume the operation"
 }
 
-// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure is Running and so is each of kept that the cluster still has.
+// infrastructureRunning holds when the cluster's instances were read, every instance a module of p names as infrastructure runs and so does each of kept that the cluster still has.
 func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 	return func(c *model.Cluster) error {
 		err := formedAndRead(c)
@@ -324,7 +324,7 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 				switch {
 				case now == nil:
 					errs = append(errs, fmt.Errorf("%s isn't in the cluster", i.ref()))
-				case now.Status != api.Running.String():
+				case !IsRunning(now.Status):
 					down = true
 					errs = append(errs, fmt.Errorf("%s is %s", i.ref(), now.Status))
 				}
@@ -335,7 +335,7 @@ func infrastructureRunning(p *plan.Plan, kept []KeptInstance) model.Check {
 
 		for _, k := range kept {
 			now := instanceOf(From(c).Instances, k.Project, k.Name)
-			if now != nil && !named[now.ref()] && now.Status != api.Running.String() {
+			if now != nil && !named[now.ref()] && !IsRunning(now.Status) {
 				down = true
 				errs = append(errs, fmt.Errorf("%s is %s", now.ref(), now.Status))
 			}
@@ -521,7 +521,7 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 			picked = append(picked, e)
 		case i.stopped():
 			a.Say(fmt.Sprintf("left alone: %s, it was started since the power-off", e.ref()))
-		case i.Status != api.Running.String():
+		case !IsRunning(i.Status):
 			a.Say(fmt.Sprintf("left alone: %s, it is %s", e.ref(), i.Status))
 		}
 	}
@@ -567,7 +567,7 @@ func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e S
 		now, _, unread := srv.GetInstance(e.Name)
 
 		switch {
-		case unread == nil && now.Status == api.Running.String():
+		case unread == nil && IsRunning(now.Status):
 			return e.usedAt(now.LastUsedAt), nil
 		case gone(srv, e.Name):
 			leftGone(a, e)
@@ -657,11 +657,11 @@ func leftGone(a *plan.Action, e StoppedApp) {
 	a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))
 }
 
-// runs reports whether srv reads instance name as Running.
+// runs reports whether srv reads instance name as one that runs.
 func runs(srv incus.InstanceServer, name string) bool {
 	now, _, err := srv.GetInstance(name)
 
-	return err == nil && now.Status == api.Running.String()
+	return err == nil && IsRunning(now.Status)
 }
 
 // clearListStep removes the list of stopped apps kept when it runs, but for the entries whose app is in Error or that still count, read at c's members.

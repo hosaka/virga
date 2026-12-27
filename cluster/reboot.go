@@ -145,10 +145,10 @@ func withDevices(i Instance) string {
 	return fmt.Sprintf("%s (device %s)", i.ref(), strings.Join(i.FixedBy, ", "))
 }
 
-// runsAgain holds when each instance planned has Running on member is Running in c, on any member.
+// runsAgain holds when each instance that runs on member in planned runs in c, on any member.
 func runsAgain(planned *model.Cluster, member string) model.Check {
 	ran := slices.DeleteFunc(sortedInstances(planned), func(i Instance) bool {
-		return i.Member != member || i.Status != api.Running.String()
+		return i.Member != member || !IsRunning(i.Status)
 	})
 
 	return func(c *model.Cluster) error {
@@ -165,7 +165,7 @@ func runsAgain(planned *model.Cluster, member string) model.Check {
 			switch {
 			case now == nil:
 				errs = append(errs, fmt.Errorf("%s is gone", i.ref()))
-			case now.Status != api.Running.String():
+			case !IsRunning(now.Status):
 				errs = append(errs, fmt.Errorf("%s is %s on %s", i.ref(), now.Status, now.Member))
 			}
 		}

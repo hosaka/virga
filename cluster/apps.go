@@ -82,6 +82,11 @@ func (i Instance) ref() string {
 	return i.Project + "/" + i.Name
 }
 
+// IsRunning reports whether status is that of an instance that runs, which Incus gives as Ready once its guest has said that it is. A Frozen one is paused and doesn't, though Incus refuses to start it as it does one that runs.
+func IsRunning(status string) bool {
+	return status == api.Running.String() || status == api.Ready.String()
+}
+
 // stopped reports whether Incus says the instance is stopped.
 func (i Instance) stopped() bool {
 	return i.Status == api.Stopped.String()

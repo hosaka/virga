@@ -817,11 +817,16 @@ func TestPowerOnKnowsTheInfrastructure(t *testing.T) {
 	live := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("linstor-controller", ""))
 	requireError(t, waitOf(t, p, wait).Check(live), "default/linstor-controller is Stopped")
 
-	cluster.From(live).Instances[0].Status = "Running"
+	for _, status := range []string{"Running", "Ready"} {
+		cluster.From(live).Instances[0].Status = status
 
-	err = waitOf(t, p, wait).Check(live)
-	if err != nil {
-		t.Fatalf("with linstor-controller running the wait reports %v, want it to hold", err)
+		// Kept by the power-off, and named by a module.
+		for _, p := range []*plan.Plan{p, powerOnPlan(live, cluster.PowerOnArgs{}, named)} {
+			err = waitOf(t, p, wait).Check(live)
+			if err != nil {
+				t.Errorf("with linstor-controller %s the wait reports %v, want it to hold", status, err)
+			}
+		}
 	}
 }
 
@@ -1409,6 +1414,7 @@ func TestStartInstance(t *testing.T) {
 	}{
 		"stopped":                         {before: "Stopped", after: "Running", starts: 1},
 		"running":                         {before: "Running", after: "Running"},
+		"ready":                           {before: "Ready", after: "Ready"},
 		"a failed start of one that runs": {before: "Stopped", after: "Running", refused: "The instance is already running", starts: 1},
 		"a failed start":                  {before: "Stopped", after: "Stopped", refused: "storage not ready", starts: 1, err: "apps/db: storage not ready"},
 	} {
@@ -1453,24 +1459,26 @@ func TestStartInstance(t *testing.T) {
 func TestStartCountsARunningApp(t *testing.T) {
 	cluster.ShortenStart(t, time.Second, 10*time.Millisecond)
 
-	// a was started between the pick and its start, so Incus answers its start as already running.
-	node := fake.NewNode(t)
-	node.Handle("/1.0", server("node-1", true))
-	node.FailedOperation("/1.0/instances/a/state", "The instance is already running")
-	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
-		status := "Stopped"
-		if len(startsOf(node, "a")) > 0 {
-			status = "Running"
+	for _, running := range []string{"Running", "Ready"} {
+		// a was started between the pick and its start, so Incus answers its start as already running.
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		node.FailedOperation("/1.0/instances/a/state", "The instance is already running")
+		node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+			status := "Stopped"
+			if len(startsOf(node, "a")) > 0 {
+				status = running
+			}
+
+			return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: status, LastUsedAt: t0}
+		})
+
+		act, _ := action(envTarget(t, []*fake.Node{node}))
+
+		err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+		if err != nil || len(startsOf(node, "a")) != 1 {
+			t.Errorf("with a %s after its start Do = %v and the node saw %v, want nil and one PUT of a's state", running, err, node.Requests())
 		}
-
-		return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: status, LastUsedAt: t0}
-	})
-
-	act, _ := action(envTarget(t, []*fake.Node{node}))
-
-	err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
-	if err != nil || len(startsOf(node, "a")) != 1 {
-		t.Fatalf("Do = %v and the node saw %v, want nil and one PUT of a's state", err, node.Requests())
 	}
 }
 
@@ -1661,11 +1669,12 @@ func TestStartPicksWhenItBegins(t *testing.T) {
 	served(node, "a", "Stopped", t0)
 	served(node, "b", "Stopped", t0.Add(time.Minute))
 	served(node, "r", "Running", t0)
+	served(node, "s", "Ready", t0)
 	served(node, "x", "Error", t0)
 	node.Operation("/1.0/instances/a/state", nil)
 
 	act, got := action(envTarget(t, []*fake.Node{node}))
-	err := stepOf(t, powerOnPlan(listed(node, "a", "b", "g", "r", "x"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
+	err := stepOf(t, powerOnPlan(listed(node, "a", "b", "g", "r", "s", "x"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
 
 	puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "PUT ") })
 	if err != nil || !slices.Equal(puts, startsOf(node, "a")) || len(puts) != 1 {

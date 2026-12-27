@@ -61,6 +61,14 @@ func TestRunsAgain(t *testing.T) {
 	unread := withInstances(threeFormed(), on("web", "node-2"))
 	cluster.From(unread).Unread = "boom"
 	requireFails(t, check(unread), "weren't read", "boom")
+
+	err = check(withInstances(threeFormed(), inStatus(on("web", "node-2"), "Ready")))
+	if err != nil {
+		t.Errorf("with web Ready on node-2: %v, want it to hold", err)
+	}
+
+	ready := postOf(t, rebootPlan(withInstances(threeFormed(), inStatus(on("web", "node-2"), "Ready")), "node-2"), "what ran on node-2 runs again")
+	requireFails(t, ready(withInstances(threeFormed(), inStatus(on("web", "node-2"), "Stopped"))), "default/web is Stopped on node-2")
 }
 
 func TestEvacuationNotes(t *testing.T) {
