@@ -52,9 +52,9 @@ gitea_urls:
 changelog:
   format: "{{ .Message }}"
   filters:
-    # The title .forgejo/default_merge_message gives a merge
+    # The title of a merge, with !N for a pull request on Forgejo and #N for one on GitHub
     include:
-      - ' \(#[0-9]+\)$'
+      - ' \([#!][0-9]+\)$'
 
 release:
   prerelease: auto
