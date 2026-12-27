@@ -44,6 +44,9 @@ const (
 	listedName   = "listed-by-git.txt"
 )
 
+// exampleBound is how long one example may take, more than the 120 minutes virga test gives a scenario.
+const exampleBound = 150 * time.Minute
+
 // shape is what the steps expect of one example.
 type shape struct {
 	layers     []string // the lowest first
@@ -85,7 +88,7 @@ var packed = regexp.MustCompile(`H4sI[A-Za-z0-9+/]+=*`)
 type exampleTest struct {
 	shape
 
-	ctx      context.Context // done once the driver is interrupted
+	ctx      context.Context // done once the driver is interrupted or the example is over exampleBound
 	name     string          // the example's, its topology's and its environment's
 	checkout string          // the Virga that the copy's virga/ is built with
 	launcher string          // the path of the built cmd/virga
@@ -131,10 +134,17 @@ func TestExample(t *testing.T) {
 		}
 
 		state := filepath.Join(os.TempDir(), "virga-example", name, "state")
-		e := &exampleTest{shape: expected, ctx: ctx, name: name, checkout: checkout, state: state}
+		e := &exampleTest{shape: expected, name: name, checkout: checkout, state: state}
+
+		var cancel context.CancelFunc
+
+		e.ctx, cancel = context.WithTimeout(ctx, exampleBound)
+		passed := t.Run(name, e.run)
+
+		cancel()
 
 		// A failed example leaves its machines running, so the next one isn't started beside them.
-		if !t.Run(name, e.run) {
+		if !passed {
 			t.FailNow()
 		}
 	}
@@ -631,11 +641,14 @@ func unpacked(content []byte) []byte {
 	return out
 }
 
-// uninterrupted fails the step once the driver is interrupted.
+// uninterrupted fails the step once the driver is interrupted or the example is over exampleBound.
 func (e *exampleTest) uninterrupted(t *testing.T) {
 	t.Helper()
 
-	if e.ctx.Err() != nil {
+	switch {
+	case errors.Is(e.ctx.Err(), context.DeadlineExceeded):
+		t.Fatalf("%s took over %.0f minutes", e.name, exampleBound.Minutes())
+	case e.ctx.Err() != nil:
 		t.Fatal("interrupted")
 	}
 }
