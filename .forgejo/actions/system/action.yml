@@ -1,5 +1,5 @@
 name: System tests
-description: Run just system on a runner set up as docs/SPEC.md section 3.3 says
+description: Run just test system on a runner set up as docs/SPEC.md section 3.3 says
 inputs:
   channel:
     description: The channel whose newest release is tested when none is named
@@ -56,7 +56,7 @@ runs:
         VIRGA_SECUREBOOT: ${{ inputs.secureboot }}
         VIRGA_POOL: ${{ inputs.pool }}
         VIRGA_SYSTEM_ENVS: ${{ inputs.envs }}
-      run: just system
+      run: just test system
 
     - name: Keep the run's events
       if: always() && steps.taken.outputs.release != '' && steps.taken.outputs.skip != 'true'

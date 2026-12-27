@@ -35,4 +35,4 @@ jobs:
         run: just check
 
       - name: Unit tests
-        run: just test
+        run: just test unit

@@ -2,9 +2,9 @@
 
 echo "Checking that every system test is named after its directory's area..."
 
-AREAS=$(sed -n 's/^system_areas := "\(.*\)"$/\1/p' justfile)
+AREAS=$(sed -n 's/^system_areas := "\(.*\)"$/\1/p' test/test.just)
 if [ -z "${AREAS}" ]; then
-    echo "ERROR: justfile has no system_areas line."
+    echo "ERROR: test/test.just has no system_areas line."
     exit 1
 fi
 
