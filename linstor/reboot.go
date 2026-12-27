@@ -370,7 +370,7 @@ func noteRanStep(c *model.Cluster, member string, ctl cluster.Instance) plan.Ste
 		Name:  "note what runs on " + member,
 		Say:   fmt.Sprintf("note the instances that run on %s beside %s", member, refOf(ctl)),
 		Again: true,
-		Do: func(_ context.Context, a *plan.Action) error {
+		Do: func(ctx context.Context, a *plan.Action) error {
 			now := newest(a, c)
 
 			unread := cluster.From(now).Unread
@@ -378,15 +378,30 @@ func noteRanStep(c *model.Cluster, member string, ctl cluster.Instance) plan.Ste
 				return fmt.Errorf("the instances weren't read: %s", unread)
 			}
 
-			refs := slices.DeleteFunc(withStatus(instancesOn(now, member), api.Running), func(ref string) bool { return ref == refOf(ctl) })
-			slices.Sort(refs)
+			apps := slices.DeleteFunc(instancesOn(now, member), func(i cluster.Instance) bool { return refOf(i) == refOf(ctl) })
+
+			// Incus lists what is on a member it can't connect to in Error, whether it runs or not.
+			apps, err := cluster.ReadInError(ctx, a.Target, c, apps)
+			if err != nil {
+				return fmt.Errorf("what Incus lists in Error on %s wasn't read: %w", member, err)
+			}
+
+			apps = slices.DeleteFunc(apps, func(i cluster.Instance) bool { return i.Member != member })
+			refs := slices.Sorted(slices.Values(withStatus(apps, api.Running)))
 
 			ran := make([]cluster.KeptInstance, len(refs))
 			for n, ref := range refs {
 				ran[n].Project, ran[n].Name, _ = strings.Cut(ref, "/")
 			}
 
-			a.Say("running on " + member + ": " + cmp.Or(strings.Join(refs, ", "), "none"))
+			said := "running on " + member + ": " + cmp.Or(strings.Join(refs, ", "), "none")
+
+			unknown := withStatus(apps, api.Error)
+			if len(unknown) > 0 {
+				said += ", not known whether they run: " + strings.Join(unknown, ", ")
+			}
+
+			a.Say(said)
 
 			if len(ran) == 0 {
 				return a.Keep(moduleName, nil)
@@ -434,24 +449,34 @@ func startStoppedStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
-// startUntilItRuns starts i unless it runs or is gone, and tries a start that fails again within startWithin, since Incus may be trying it at that very time. It looks twice at one that runs, since Incus lists one as Running too while it cleans up after one that ended.
+// startUntilItRuns starts i unless it is gone, until two looks in a row find it running, since Incus lists one as Running too while it cleans up after one that ended. A start that fails or doesn't last is tried again within startWithin, since Incus may be trying i at that very time.
 func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) error {
 	end := time.Now().Add(startWithin)
-	ran := false
+	started, ran := false, false
 
 	for {
-		_, err := cluster.StartInstance(ctx, a, c, i)
+		asked, err := cluster.StartInstance(ctx, a, c, i)
+		runs := err == nil && !asked
+		late := time.Until(end) < startRetry
 
 		switch {
+		case runs && ran:
+			return nil
 		case err != nil && isGone(ctx, a, c, i):
 			a.Say(fmt.Sprintf("left alone: %s, it is gone", refOf(i)))
 
 			return nil
-		case err == nil && ran, err != nil && time.Until(end) < startRetry:
+		case err != nil && late:
 			return err
+		case err == nil && asked && !started:
+			a.Say(fmt.Sprintf("started: %s, it didn't run", refOf(i)))
+
+			started = true
+		case err == nil && asked && late:
+			return fmt.Errorf("%s: it was started and stopped again", refOf(i))
 		}
 
-		ran = err == nil
+		ran = runs
 
 		select {
 		case <-ctx.Done():

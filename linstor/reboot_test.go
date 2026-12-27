@@ -15,6 +15,7 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -734,25 +735,64 @@ func TestStartTheController(t *testing.T) {
 	requireError(t, step.Done(c), "default/linstor-controller isn't running")
 }
 
+// on is c with its nodes and LINSTOR's controller at the fakes, node-1 first, so that nothing asked by it leaves them.
+func on(nodes []*fake.Node, c *model.Cluster) *model.Cluster {
+	for i, node := range []string{"node-1", "node-2", "node-3"} {
+		c.Nodes[node] = model.Node{Address: nodes[i].Addr()}
+	}
+
+	linstor.From(c).Controller.Connection = "http://" + nodes[0].Addr()
+
+	return c
+}
+
 func TestNoteWhatRuns(t *testing.T) {
-	step := entryOf(t, rolled(t, appOn(inSync(t), "node-3", "Running"), nil, "node-1"), noteRan).Step
+	const kept = `{"ran":{"node-1":[{"project":"default","name":"app"}]}}`
+
+	now := func(member string, status api.StatusCode) func() (int, any) {
+		return func() (int, any) {
+			return http.StatusOK, api.Instance{Name: "app", Project: "default", Location: member, Status: status.String()}
+		}
+	}
 
 	for name, tc := range map[string]struct {
-		live       *model.Cluster // the run's newest model
+		live       *model.Cluster    // the run's newest model
+		read       func() (int, any) // the answer to a read of the app alone, nil for one that isn't read
 		kept, said string
 		err        string // "" for none
 	}{
-		"an app that came later":     {appOn(inSync(t), "node-1", "Running"), `{"ran":{"node-1":[{"project":"default","name":"app"}]}}`, "running on node-1: default/app", ""},
-		"an app that is stopped":     {appOn(inSync(t), "node-1", "Stopped"), "null", "running on node-1: none", ""},
-		"an app on another":          {appOn(inSync(t), "node-2", "Running"), "null", "running on node-1: none", ""},
-		"the instances weren't read": {unreadInstances(t), "", "", "the instances weren't read: no route"},
+		"an app that came later":       {appOn(inSync(t), "node-1", "Running"), nil, kept, "running on node-1: default/app", ""},
+		"an app that is stopped":       {appOn(inSync(t), "node-1", "Stopped"), nil, "null", "running on node-1: none", ""},
+		"an app on another":            {appOn(inSync(t), "node-2", "Running"), nil, "null", "running on node-1: none", ""},
+		"an app in Error on another":   {appOn(inSync(t), "node-2", "Error"), nil, "null", "running on node-1: none", ""},
+		"the instances weren't read":   {unreadInstances(t), nil, "", "", "the instances weren't read: no route"},
+		"in Error, and it runs":        {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Running), kept, "running on node-1: default/app", ""},
+		"in Error, and it is stopped":  {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Stopped), "null", "running on node-1: none", ""},
+		"in Error, and it has moved":   {appOn(inSync(t), "node-1", "Error"), now("node-2", api.Running), "null", "running on node-1: none", ""},
+		"in Error, and it is gone":     {appOn(inSync(t), "node-1", "Error"), func() (int, any) { return http.StatusNotFound, "Instance not found" }, "null", "running on node-1: none", ""},
+		"in Error, as its member says": {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Error), "null", "running on node-1: none, not known whether they run: default/app", ""},
+		"in Error, and it isn't read": {
+			appOn(inSync(t), "node-1", "Error"),
+			func() (int, any) { return http.StatusServiceUnavailable, "no connection to node-1" },
+			"", "", "what Incus lists in Error on node-1 wasn't read: default/app: no connection to node-1",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			nodes := threeNodes(t)
+
+			read := 0
+			nodes[0].HandleFunc("/1.0/instances/app", func(*http.Request) (int, any) {
+				read++
+
+				return tc.read()
+			})
+
 			var kept, said string
 
 			target := newTarget(t)
-			target.Earlier = tc.live
+			target.Earlier = on(nodes, tc.live)
 
+			step := entryOf(t, rolled(t, on(nodes, appOn(inSync(t), "node-3", "Running")), nil, "node-1"), noteRan).Step
 			err := step.Do(t.Context(), &plan.Action{Target: target, Say: func(text string) { said = text }, Keep: func(_ string, doc any) error {
 				data, err := json.Marshal(doc)
 				kept = string(data)
@@ -767,6 +807,10 @@ func TestNoteWhatRuns(t *testing.T) {
 
 			if kept != tc.kept || said != tc.said {
 				t.Errorf("Do kept %s and said %q, want %s and %q", kept, said, tc.kept, tc.said)
+			}
+
+			if read > 0 != (tc.read != nil) {
+				t.Errorf("the app was read %d times alone, want it read: %t", read, tc.read != nil)
 			}
 		})
 	}
@@ -783,33 +827,77 @@ func unreadInstances(t *testing.T) *model.Cluster {
 }
 
 func TestStartWhatStopped(t *testing.T) {
+	const startedApp = "started: default/app, it didn't run"
+
 	// An instance reads as each of its statuses, one after the other and the last from then on, "" for one that is gone.
 	type instance struct {
 		reads   []string
-		refused string // why Incus ends its start in failure, "" for one that works
+		refused string   // why Incus ends its start in failure, "" for one that works
+		trace   []string // what it read as and each start, in turn, nil for one that is tried until the time is up
 	}
 
 	for name, tc := range map[string]struct {
 		instances map[string]instance
-		silent    bool     // whether LINSTOR's controller gives no answer
-		starts    []string // each instance that was asked to start
+		silent    bool // whether LINSTOR's controller gives no answer
 		said      []string
 		err       string // "" for none, and the list goes
 	}{
-		"one that Incus starts meanwhile":      {map[string]instance{"app": {[]string{"Stopped", "Stopped", "Stopped", "Running"}, "forkstart"}}, false, []string{"app"}, nil, ""},
-		"one that Incus still cleans up after": {map[string]instance{"app": {[]string{"Running", "Stopped", "Running"}, ""}}, false, []string{"app"}, nil, ""},
-		"one that is gone":                     {map[string]instance{"app": {[]string{""}, ""}, "db": {[]string{"Stopped", "Running"}, ""}}, false, []string{"db"}, []string{"left alone: default/app, it is gone"}, ""},
-		"one that fails beside others": {
-			map[string]instance{"app": {[]string{"Stopped"}, "forkstart"}, "db": {[]string{"Stopped", "Running"}, ""}, "web": {[]string{"Stopped"}, "no space left"}},
+		"one that runs": {map[string]instance{"app": {[]string{"Running"}, "", []string{"Running", "Running"}}}, false, nil, ""},
+		"one that Incus starts meanwhile": {
+			map[string]instance{"app": {
+				[]string{"Stopped", "Stopped", "Stopped", "Running"},
+				"forkstart",
+				[]string{"Stopped", "start", "Stopped", "Stopped", "Running", "Running"},
+			}},
+			false, nil, "",
+		},
+		"one that Incus still cleans up after": {
+			map[string]instance{"app": {[]string{"Running", "Stopped", "Running"}, "", []string{"Running", "Stopped", "start", "Running", "Running"}}},
 			false,
-			[]string{"app", "db", "web"},
-			nil, "default/app: forkstart, default/web: no space left",
+			[]string{startedApp},
+			"",
+		},
+		"one that ends after its first start": {
+			map[string]instance{"app": {[]string{"Stopped", "Stopped", "Running"}, "", []string{"Stopped", "start", "Stopped", "start", "Running", "Running"}}},
+			false,
+			[]string{startedApp},
+			"",
+		},
+		"one that Incus cleans up after its first start": {
+			map[string]instance{"app": {
+				[]string{"Stopped", "Running", "Stopped", "Running"},
+				"",
+				[]string{"Stopped", "start", "Running", "Stopped", "start", "Running", "Running"},
+			}},
+			false,
+			[]string{startedApp},
+			"",
+		},
+		"one that ends after each start": {
+			map[string]instance{"app": {[]string{"Stopped"}, "", nil}},
+			false,
+			[]string{startedApp},
+			"default/app: it was started and stopped again",
+		},
+		"one that is gone": {
+			map[string]instance{"app": {[]string{""}, "", nil}, "db": {[]string{"Stopped", "Running"}, "", []string{"Stopped", "start", "Running", "Running"}}},
+			false,
+			[]string{"left alone: default/app, it is gone", "started: default/db, it didn't run"},
+			"",
+		},
+		"one that fails beside others": {
+			map[string]instance{
+				"app": {[]string{"Stopped"}, "forkstart", nil},
+				"db":  {[]string{"Stopped", "Running"}, "", []string{"Stopped", "start", "Running", "Running"}},
+				"web": {[]string{"Stopped"}, "no space left", nil},
+			},
+			false,
+			[]string{"started: default/db, it didn't run"},
+			"default/app: forkstart, default/web: no space left",
 		},
 		"one that fails without the controller": {
-			map[string]instance{"app": {[]string{"Stopped"}, "forkstart"}},
-			true,
-			[]string{"app"},
-			nil,
+			map[string]instance{"app": {[]string{"Stopped"}, "forkstart", nil}},
+			true, nil,
 			"default/app: forkstart. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation",
 		},
 	} {
@@ -823,23 +911,27 @@ func TestStartWhatStopped(t *testing.T) {
 
 			nodes := threeNodes(t)
 
-			live := inSync(t)
+			live := on(nodes, inSync(t))
 			if tc.silent {
 				live = silent(live)
 			}
 
-			linstor.From(live).Kept.Ran = map[string][]cluster.KeptInstance{}
-
-			planned := inSync(t)
-			for i, node := range []string{"node-1", "node-2", "node-3"} {
-				planned.Nodes[node] = model.Node{Address: nodes[i].Addr()}
-			}
+			var (
+				mu      sync.Mutex
+				ran     []cluster.KeptInstance
+				said    []string
+				removed bool
+				traces  = map[string][]string{}
+			)
 
 			for _, name := range slices.Sorted(maps.Keys(tc.instances)) {
 				i, reads := tc.instances[name], 0
-				linstor.From(live).Kept.Ran["node-1"] = append(linstor.From(live).Kept.Ran["node-1"], cluster.KeptInstance{Project: "default", Name: name})
+				ran = append(ran, cluster.KeptInstance{Project: "default", Name: name})
 
 				nodes[0].HandleFunc("/1.0/instances/"+name, func(*http.Request) (int, any) {
+					mu.Lock()
+					defer mu.Unlock()
+
 					status := i.reads[min(reads, len(i.reads)-1)]
 					reads++
 
@@ -847,25 +939,30 @@ func TestStartWhatStopped(t *testing.T) {
 						return http.StatusNotFound, "Instance not found"
 					}
 
+					traces[name] = append(traces[name], status)
+
 					return http.StatusOK, api.Instance{Name: name, Status: status}
 				})
 
 				if i.reads[0] != "" {
-					nodes[0].HandleFunc("/1.0/instances/"+name+"/state", func(*http.Request) (int, any) { return goesOn(name) })
+					nodes[0].HandleFunc("/1.0/instances/"+name+"/state", func(*http.Request) (int, any) {
+						mu.Lock()
+						defer mu.Unlock()
+
+						traces[name] = append(traces[name], "start")
+
+						return goesOn(name)
+					})
 					nodes[0].Handle("/1.0/operations/"+name+"/wait", endedFor(i.refused))
 				}
 			}
 
-			var (
-				mu      sync.Mutex
-				said    []string
-				removed bool
-			)
+			linstor.From(live).Kept.Ran = map[string][]cluster.KeptInstance{"node-1": ran}
 
 			target := newTarget(t)
 			target.Earlier = live
 
-			step := entryOf(t, rolled(t, planned, nil, "node-1"), startStopped).Step
+			step := entryOf(t, rolled(t, on(nodes, inSync(t)), nil, "node-1"), startStopped).Step
 			err := step.Do(t.Context(), &plan.Action{
 				Target: target,
 				Say: func(text string) {
@@ -884,23 +981,20 @@ func TestStartWhatStopped(t *testing.T) {
 			if tc.err != "" {
 				requireError(t, err, tc.err)
 			} else if err != nil {
-				t.Fatalf("Do: %v", err)
+				t.Errorf("Do: %v", err)
 			}
 
 			if removed != (tc.err == "") {
 				t.Errorf("the list was removed: %t, want %t", removed, tc.err == "")
 			}
 
-			var starts []string
-
-			for name := range tc.instances {
-				if len(nodes[0].Bodies("/1.0/instances/"+name+"/state")) > 0 && tc.instances[name].reads[0] != "" {
-					starts = append(starts, name)
+			for name, i := range tc.instances {
+				if i.trace != nil {
+					requireNames(t, "reads and starts of "+name, traces[name], i.trace)
 				}
 			}
 
-			slices.Sort(starts)
-			requireNames(t, "starts", starts, tc.starts)
+			slices.Sort(said)
 			requireNames(t, "lines said", said, tc.said)
 		})
 	}

@@ -35,6 +35,8 @@ type rebootLab struct {
 	instances map[string]*api.Instance // by name
 	ran       map[string]bool          // the instances Incus starts on node-1 again
 	refused   string                   // why Incus ends a start of the app in failure, "" for one that works
+	ends      bool                     // whether the app ends again right after a start that works
+	hidden    bool                     // whether no member can connect to node-1, so its instances are in Error
 	printed   func(line string)        // called with each line of a run, holding mu
 	kill      context.CancelFunc       // ends the run under way
 }
@@ -95,14 +97,25 @@ func (l *rebootLab) serve(n *fake.Node, root api.Server) {
 	n.HandleFunc("/1.0/instances", l.locked(func(*http.Request) (int, any) {
 		var all []api.Instance
 		for _, i := range l.instances {
-			all = append(all, *i)
+			listed := *i
+			if l.hidden && i.Location == "node-1" {
+				listed.Status = api.Error.String()
+			}
+
+			all = append(all, listed)
 		}
 
 		return http.StatusOK, all
 	}))
 
 	for name := range l.instances {
-		n.HandleFunc("/1.0/instances/"+name, l.locked(func(*http.Request) (int, any) { return http.StatusOK, *l.instances[name] }))
+		n.HandleFunc("/1.0/instances/"+name, l.locked(func(*http.Request) (int, any) {
+			if l.hidden && l.instances[name].Location == "node-1" {
+				return http.StatusServiceUnavailable, "no connection to node-1"
+			}
+
+			return http.StatusOK, *l.instances[name]
+		}))
 		n.HandleFunc("/1.0/instances/"+name+"/state", l.locked(func(*http.Request) (int, any) {
 			l.start(name)
 
@@ -178,7 +191,7 @@ func (l *rebootLab) change(change api.ClusterMemberStatePost) {
 
 // start starts the instance name. With the controller LINSTOR's pool is there, so Incus starts what ran, and records the app, whose container ends, as stopped.
 func (l *rebootLab) start(name string) {
-	if name == "app" && l.refused != "" {
+	if name == "app" && (l.refused != "" || l.ends) {
 		return
 	}
 
@@ -271,7 +284,7 @@ func (l *rebootLab) run(t *testing.T, q runtime.Request) (id string, lines []str
 		l.printed(line)
 	})
 
-	c := inSync(t)
+	c := on(l.nodes, inSync(t))
 
 	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: out, Target: target, Modules: []module.Module{booting{lab: l, from: c}, cluster.Module{}, keeping{from: c}}})
 	if err != nil {
@@ -369,6 +382,10 @@ func TestAnAppThatFailedInIncussOwnStartIsStarted(t *testing.T) {
 
 	requireNames(t, "starts", l.starts(), []string{"linstor-controller", "app"})
 
+	if !slices.Contains(lines, "step "+startStopped+": started: default/app, it didn't run") {
+		t.Errorf("the reboot doesn't say that it started the app:\n%s", strings.Join(lines, "\n"))
+	}
+
 	if before != noted {
 		t.Errorf("node-1 was evacuated with %s kept, want %s", before, noted)
 	}
@@ -417,35 +434,76 @@ func TestTheListEndsWithTheReboot(t *testing.T) {
 }
 
 func TestAResumeStillStartsIt(t *testing.T) {
-	l := newRebootLab(t)
-	l.refused = "Failed to run: forkstart"
+	for name, tc := range map[string]struct {
+		refused string
+		ends    bool
+		why     string
+	}{
+		"one whose start fails":     {"Failed to run: forkstart", false, "Failed to run: forkstart"},
+		"one that ends right after": {"", true, "it was started and stopped again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newRebootLab(t)
+			l.refused, l.ends = tc.refused, tc.ends
 
-	// The app was started after the plan was made, so the check of what ran by the plan passes it over.
-	l.instances["app"].Status = "Stopped"
+			// The app was started after the plan was made, so the check of what ran by the plan passes it over.
+			l.instances["app"].Status = "Stopped"
+			l.printed = func(line string) {
+				if strings.HasPrefix(line, "gate ") && l.status == "Online" && l.boot == "first" {
+					l.instances["app"].Status = "Running"
+				}
+			}
+
+			id, lines, err := l.run(t, runtime.Request{})
+			l.printed = func(string) {}
+
+			requireContains(t, err, "step "+startStopped+": default/app: "+tc.why+". Operation "+id+" is unfinished")
+
+			if l.kept(t, "linstor") != noted {
+				t.Fatalf("after the failed start linstor keeps %s, want %s:\n%s", l.kept(t, "linstor"), noted, strings.Join(lines, "\n"))
+			}
+
+			_, _, err = l.run(t, runtime.Request{Resume: id})
+			requireContains(t, err, "step "+startStopped+": default/app: "+tc.why+". Operation "+id+" is unfinished")
+
+			l.refused, l.ends = "", false
+
+			_, lines, err = l.run(t, runtime.Request{Resume: id})
+			if err != nil || l.instances["app"].Status != "Running" || l.kept(t, "linstor") != "" {
+				t.Fatalf("the resume = %v with the app %s and %q kept, want it done, Running and nothing:\n%s", err, l.instances["app"].Status, l.kept(t, "linstor"), strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+func TestARebootThatCantReadWhatRunsEvacuatesNothing(t *testing.T) {
+	l := newRebootLab(t)
 	l.printed = func(line string) {
-		if strings.HasPrefix(line, "gate ") && l.status == "Online" && l.boot == "first" {
-			l.instances["app"].Status = "Running"
+		if strings.HasPrefix(line, "gate ") {
+			l.hidden = true
+		}
+
+		if strings.HasPrefix(line, "step evacuate node-1: ") {
+			l.kill()
 		}
 	}
 
 	id, lines, err := l.run(t, runtime.Request{})
-	l.printed = func(string) {}
+	requireContains(t, err, "step "+noteRan+": what Incus lists in Error on node-1 wasn't read: ")
+	requireContains(t, err, "default/app: no connection to node-1")
 
-	requireContains(t, err, "step "+startStopped+": default/app: Failed to run: forkstart. Operation "+id+" is unfinished")
-
-	if l.kept(t, "linstor") != noted {
-		t.Fatalf("after the failed start linstor keeps %s, want %s:\n%s", l.kept(t, "linstor"), noted, strings.Join(lines, "\n"))
+	if l.status != "Online" || l.kept(t, "linstor") != "" {
+		t.Fatalf("node-1 is %s with %q kept, want it Online and nothing:\n%s", l.status, l.kept(t, "linstor"), strings.Join(lines, "\n"))
 	}
 
-	_, _, err = l.run(t, runtime.Request{Resume: id})
-	requireContains(t, err, "step "+startStopped+": default/app: Failed to run: forkstart. Operation "+id+" is unfinished")
-
-	l.refused = ""
+	l.printed, l.hidden = func(string) {}, false
 
 	_, lines, err = l.run(t, runtime.Request{Resume: id})
-	if err != nil || l.instances["app"].Status != "Running" || l.kept(t, "linstor") != "" {
-		t.Fatalf("the resume = %v with the app %s and %q kept, want it done, Running and nothing:\n%s", err, l.instances["app"].Status, l.kept(t, "linstor"), strings.Join(lines, "\n"))
+	if err != nil {
+		t.Fatalf("the resume = %v, want it done:\n%s", err, strings.Join(lines, "\n"))
 	}
+
+	requireNames(t, "starts", l.starts(), []string{"linstor-controller", "app"})
 }
 
 func TestAKilledRebootStillStartsIt(t *testing.T) {
