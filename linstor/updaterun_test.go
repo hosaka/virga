@@ -222,6 +222,11 @@ func TestAnUpdateLooksAgain(t *testing.T) {
 					t.Errorf("the update looked %d times in %s, want %d times, or for 10 seconds at 0:\n%s", got.looks, got.took, tc.looks, got.out)
 				}
 
+				// No two gates give a reason that they both have.
+				if work == "node-1 to reboot" && tc.looks == 0 {
+					requireNames(t, "lines of the gate on node-1's reboot", linesOf(got.out, "gate LINSTOR is in sync for node-1's reboot: "), []string{notJudged, notJudged})
+				}
+
 				if tc.planned == "" && !slices.Contains(linesOf(got.out, "gate the order among members holds: "), "not judged, it waits on the gate "+map[string]string{"nothing to do": rebootsKnown, "node-1 to reboot": syncName}[work]) {
 					t.Errorf("the update printed\n%s\nwant the order among members not judged", got.out)
 				}

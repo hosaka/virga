@@ -85,9 +85,10 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 	p.Gate("the sizes of "+member+"'s volumes were read", unjudgedWithout(syncGate, sizesPlannedOn(c, member)))
 
-	// A resume can find any member of a roll on its way back, which the waits of that member judge. An update has the gate syncName before those of its reboots.
+	// A resume can find any member of a roll on its way back, which the waits of that member judge.
 	if !p.Resumed() {
-		p.GateWithin(syncGate, syncedWithin(c), unjudgedWithout(syncName, syncedOrStartAgain))
+		// An update has the gate syncName as well, which asks the same and gives the reason for each of its reboots.
+		p.GateWithin(syncGate, syncedWithin(c), func(c *model.Cluster) error { return model.Unjudged(syncedOrStartAgain(c), syncName) })
 
 		if !upgrades(p) {
 			p.Gate(member+" starts the controller's satellite", unjudgedWithout(syncGate, startsControllers(member)))

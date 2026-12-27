@@ -400,6 +400,23 @@ func TestAMemberNotListedIsRegisteredAtItsAddress(t *testing.T) {
 	}
 }
 
+func TestUpdateNamesASatelliteOnce(t *testing.T) {
+	const reason = "node-2 is OFFLINE (one of another version than the controller's reads so for up to 10 seconds at a time)"
+
+	reboot := func(member string) string { return "LINSTOR is in sync for " + member + "'s reboot" }
+
+	c := outdated(t)
+	setConnection(linstor.From(c), "node-2", "OFFLINE")
+	requireUnjudged(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{}), c, syncName, reason, reboot("node-3"), reboot("node-1"), reboot("node-2"))
+
+	c = toRoll(updated(t))
+	setConnection(linstor.From(c), "node-2", "OFFLINE")
+	requireUnjudged(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{}), c, syncName, reason, rebootsKnown, reboot("node-1"))
+
+	// A reboot alone has no other gate that gives it.
+	requireUnjudged(t, rebooting(t, c, "node-1"), c, reboot("node-1"), reason)
+}
+
 // A satellite that reads OFFLINE hides that its member has to reboot, and at VERSION_MISMATCH it is in sync.
 func TestAnUpdateLeavesNoSatelliteBehind(t *testing.T) {
 	for name, tc := range map[string]struct {
