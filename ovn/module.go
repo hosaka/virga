@@ -2,6 +2,9 @@
 package ovn
 
 import (
+	"slices"
+
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 )
@@ -12,7 +15,10 @@ const moduleName = "ovn"
 // Module is Virga's ovn module.
 type Module struct{}
 
-var _ module.Module = Module{}
+var (
+	_ module.Module          = Module{}
+	_ cluster.Infrastructure = Module{}
+)
 
 // Name is the key of its part in the model.
 func (Module) Name() string {
@@ -39,4 +45,19 @@ func (Module) DecodePart(data []byte) (any, error) {
 // Checks are ovn.raft, ovn.chassis and ovn.networks.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{Name: "ovn.raft", Check: RaftComplete}, {Name: "ovn.chassis", Check: ChassisComplete}, {Name: "ovn.networks", Check: NetworksStarted}}
+}
+
+// Infrastructure are the instances of the centrals, those whose instance is known.
+func (Module) Infrastructure(c *model.Cluster) []cluster.Instance {
+	var instances []cluster.Instance
+
+	for _, central := range From(c).Centrals {
+		i := cluster.Instance{Project: central.Project, Name: central.Instance}
+		listed := slices.ContainsFunc(instances, func(other cluster.Instance) bool { return other.Project == i.Project && other.Name == i.Name })
+		if i.Name != "" && !listed {
+			instances = append(instances, i)
+		}
+	}
+
+	return instances
 }

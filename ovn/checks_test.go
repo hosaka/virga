@@ -3,9 +3,11 @@ package ovn_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/ovn"
@@ -322,5 +324,37 @@ func TestChecksListed(t *testing.T) {
 	want := []string{"ovn.raft", "ovn.chassis", "ovn.networks"}
 	if !slices.Equal(names, want) {
 		t.Errorf("the checks are %v, want %v", names, want)
+	}
+}
+
+func TestInfrastructure(t *testing.T) {
+	named := func(i int) cluster.Instance {
+		return cluster.Instance{Project: "default", Name: fmt.Sprintf("ovn-central-%d", i)}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(s *ovn.State)
+		want   []cluster.Instance
+	}{
+		{"the three centrals", func(*ovn.State) {}, []cluster.Instance{named(1), named(2), named(3)}},
+		{"in the key's order", func(s *ovn.State) { slices.Reverse(s.Centrals) }, []cluster.Instance{named(3), named(2), named(1)}},
+		{"a stopped one that is known", func(s *ovn.State) { down(s, 1) }, []cluster.Instance{named(1), named(2), named(3)}},
+		{"one isn't known", func(s *ovn.State) {
+			down(s, 1)
+			s.Centrals[1].Project, s.Centrals[1].Instance = "", ""
+		}, []cluster.Instance{named(1), named(3)}},
+		{"two addresses of one instance", func(s *ovn.State) { s.Centrals[1].Instance = "ovn-central-1" }, []cluster.Instance{named(1), named(3)}},
+		{"the key unset", func(s *ovn.State) { *s = ovn.State{} }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := complete()
+			tc.change(ovn.From(c))
+
+			got := ovn.Module{}.Infrastructure(c)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Infrastructure is %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
