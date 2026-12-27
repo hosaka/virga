@@ -194,10 +194,6 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 		"a join resumed after its own pool step": {func(c *model.Cluster) {
 			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
 		}, ""},
-		"a join resumed after its own pool step, with unread lists": {func(c *model.Cluster) {
-			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
-			linstor.From(c).Unread = "no route"
-		}, ""},
 		"no controller": {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, ""},
 		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "whether LINSTOR still lists an old storage pool on node-3 isn't known, the controller's lists weren't read: no route"},
 		"an unread node": {func(c *model.Cluster) {
@@ -223,6 +219,48 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 			requireError(t, check(c), tc.want)
 		})
 	}
+
+	// The gate needs no lists of a join resumed after its own pool step, and the one on the resource group does.
+	c := rebuilt(t)
+	linstor.From(c).Unread = "no route"
+	changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
+
+	p := joinPlan(t, c)
+	requireNoError(t, "a join resumed after its own pool step, with unread lists", checkOf(t, p.Gates(), gate)(c))
+	requireUnjudged(t, p, c, "the pool remote can place on node-3", "whether the pool remote can place on node-3 isn't known, the controller's lists weren't read: no route")
+}
+
+func TestJoinNamesTheControllerOnce(t *testing.T) {
+	const (
+		version = "'s satellite is the controller's version"
+		pool    = "LINSTOR lists no old storage pool on "
+		places  = "the pool remote can place on "
+		unread  = "the controller wasn't read: no route"
+	)
+
+	c := silent(rebuilt(t))
+	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, unread, pool+"node-3", places+"node-3")
+
+	// A reason of the node's own comes with the controller's, which the others wait on.
+	linstor.From(c).Members["node-3"] = linstor.Member{}
+	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, "the controller's lists weren't read: no route, node-3 has no satellite staged"+getsApplication, pool+"node-3", places+"node-3")
+
+	changeNode(c, "node-3", func(n *incusos.Node) { n.Ready = false })
+	requireJudged(t, joinPlan(t, c), c, pool+"node-3", "whether node-3 has the IncusOS pool linstor isn't known, node-3 isn't ready yet")
+
+	// Every join of a bootstrap needs the controller, and those after the first have a reason of their own alone.
+	c = silent(bootstrapped(t))
+	p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
+	requireUnjudged(t, p, c, "node-2"+version, unread, places+"node-2", "node-3"+version, places+"node-3")
+
+	linstor.From(c).Members["node-3"] = linstor.Member{}
+	requireJudged(t, p, c, "node-3"+version, "node-3 has no satellite staged"+getsApplication)
+
+	// A controller that gives its version and no lists leaves the gate on the version nothing to wait for.
+	c = rebuilt(t)
+	linstor.From(c).Unread = "no route"
+	linstor.From(c).Members["node-3"] = linstor.Member{Staged: "1.0.0"}
+	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, "the controller's lists weren't read: no route, node-3 has satellite 1.0.0 staged while the controller is "+linstor.From(c).Controller.Version+". The join needs node-3 to have "+linstor.From(c).Controller.Version+" staged", pool+"node-3", places+"node-3")
 }
 
 func TestJoinGateOnTheResourceGroup(t *testing.T) {

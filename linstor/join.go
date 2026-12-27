@@ -20,6 +20,9 @@ var (
 	_ cluster.DriveOwner       = Module{}
 )
 
+// onControllersVersion ends the name of the gate on a joining node's satellite.
+const onControllersVersion = "'s satellite is the controller's version"
+
 // BeforeJoin brings the node's satellite up as one the controller places volumes on, since Incus creates its pool on LINSTOR as the node joins.
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := sectionGate(p, c, "the linstor section, for "+a.Node)
@@ -27,11 +30,20 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 		return
 	}
 
-	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
-	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(s, a.Node))
+	version, matches := a.Node+onControllersVersion, matchesControllerIfAny(a.Node)
+
+	first := firstOnVersion(p)
+	if first == "" {
+		first = version
+		p.Gate(version, withUnread(matches))
+	} else {
+		p.Gate(version, unjudgedWithout(first, matches))
+	}
+
+	p.Gate("LINSTOR lists no old storage pool on "+a.Node, unjudgedWithout(first, noOldStoragePool(s, a.Node)))
 
 	if !s.isDiskless(a.Node) {
-		p.Gate(fmt.Sprintf("the pool %s can place on %s", s.Pool, a.Node), placesOnStoragePool(s, a.Node))
+		p.Gate(fmt.Sprintf("the pool %s can place on %s", s.Pool, a.Node), unjudgedWithout(first, placesOnStoragePool(s, a.Node)))
 	}
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
@@ -63,6 +75,29 @@ func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 	}
 
 	return s.Drives, nil
+}
+
+// firstOnVersion is the name of p's first gate on a joining node's satellite, "" before there is one. The others that need the controller wait on it.
+func firstOnVersion(p *plan.Plan) string {
+	for _, g := range p.Gates() {
+		if strings.HasSuffix(g.Name, onControllersVersion) {
+			return g.Name
+		}
+	}
+
+	return ""
+}
+
+// withUnread is check, whose failure has why the controller gave no answer or no lists beside a reason of its own.
+func withUnread(check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err, s := check(c), From(c)
+		if err == nil || gaveNothing(err) || s.Unread == "" {
+			return err
+		}
+
+		return report([]error{listsUnread(s), err})
+	}
 }
 
 // matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
@@ -127,10 +162,15 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 	}
 }
 
-// placesOnStoragePool holds when the resource group of the Incus pool places on the storage pool a join gives node, and when the model has no word on the group.
+// placesOnStoragePool holds when the resource group of the Incus pool places on the storage pool a join gives node, and when the controller's lists have no word on the group.
 func placesOnStoragePool(settings *Settings, node string) model.Check {
 	return func(c *model.Cluster) error {
-		places := From(c).PlacesOn[settings.Pool]
+		s := From(c)
+		if s.Unread != "" {
+			return fmt.Errorf("whether the pool %s can place on %s isn't known, %w", settings.Pool, node, listsUnread(s))
+		}
+
+		places := s.PlacesOn[settings.Pool]
 		if len(places) == 0 || hasPool(places, settings.StoragePool) {
 			return nil
 		}

@@ -672,3 +672,19 @@ func TestRebootWaitsSayHowToGoOn(t *testing.T) {
 
 	requireError(t, checkOf(t, p.Gates(), "LINSTOR is in sync for node-2's reboot")(unreadLists(t)), "the controller's lists weren't read: no route. "+controller+"start this again")
 }
+
+func TestRebootNamesTheControllerOnce(t *testing.T) {
+	const (
+		sizes = "the sizes of node-2's volumes were read"
+		ready = "LINSTOR is in sync for node-2's reboot"
+		lists = "the controller's lists weren't read: no route. "
+	)
+
+	c := silent(inSync(t))
+	requireUnjudged(t, rebooting(t, c, "node-2"), c, ready, lists+"If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", sizes)
+
+	// The plan was made without the lists, which the live model has.
+	for _, live := range []*model.Cluster{inSync(t), memberDown(t)} {
+		requireJudged(t, rebooting(t, c, "node-2"), live, sizes, lists+"Start this again")
+	}
+}

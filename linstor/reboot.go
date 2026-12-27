@@ -81,8 +81,12 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 	member := a.Member
 
-	p.Gate("the sizes of "+member+"'s volumes were read", sizesPlannedOn(c, member))
-	p.GateWithin("LINSTOR is in sync for "+member+"'s reboot", reconnectTime, syncedOrResumed(p))
+	syncGate := "LINSTOR is in sync for " + member + "'s reboot"
+
+	p.Gate("the sizes of "+member+"'s volumes were read", unjudgedWithout(syncGate, sizesPlannedOn(c, member)))
+
+	// An update has the gate syncName before those of its reboots.
+	p.GateWithin(syncGate, reconnectTime, unjudgedWithout(syncName, syncedOrResumed(p)))
 
 	p.Wait(plan.Wait{
 		Name:      syncedBefore(member),
@@ -171,7 +175,11 @@ func controllerOn(c *model.Cluster, member string) (ctl cluster.Instance, found 
 func sizesPlannedOn(planned *model.Cluster, member string) model.Check {
 	read := onCluster(func(c *model.Cluster, s *State) error {
 		err := listsRead(c, s)
-		if err != nil {
+
+		switch {
+		case gaveNothing(err):
+			return fmt.Errorf("%w. Start this again", err)
+		case err != nil:
 			return err
 		}
 

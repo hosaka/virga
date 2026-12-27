@@ -447,6 +447,86 @@ func unreadLists(t *testing.T) *model.Cluster {
 	})
 }
 
+// requireUnjudged fails the test unless of p's gates on c the one of refused alone refuses, with reason, and those of waiting aren't judged for it, each waiting on it or on another of them.
+func requireUnjudged(t *testing.T, p *plan.Plan, c *model.Cluster, refused, reason string, waiting ...string) {
+	t.Helper()
+
+	var judged, unjudged []string
+
+	for _, gate := range p.Gates() {
+		err := gate.Check(c)
+		on, _ := model.WaitsOn(err)
+
+		switch {
+		case err == nil:
+		case on == refused || slices.Contains(waiting, on):
+			unjudged = append(unjudged, gate.Name)
+		default:
+			judged = append(judged, gate.Name)
+			requireError(t, err, reason)
+		}
+	}
+
+	requireNames(t, "gates that refuse", judged, []string{refused})
+	requireNames(t, "gates not judged", unjudged, waiting)
+}
+
+// requireJudged fails the test unless p's gate of name refuses c with want and waits on no other.
+func requireJudged(t *testing.T, p *plan.Plan, c *model.Cluster, name, want string) {
+	t.Helper()
+
+	err := checkOf(t, p.Gates(), name)(c)
+	requireError(t, err, want)
+
+	on, unjudged := model.WaitsOn(err)
+	if unjudged {
+		t.Fatalf("the gate %s waits on the gate %s, want it judged", name, on)
+	}
+}
+
+func TestPowerOffNamesTheControllerOnce(t *testing.T) {
+	const reason = "the controller's lists weren't read: no route. "
+
+	c := unreadLists(t)
+	first := reason + "If LINSTOR's controller runs in an instance that is stopped, start it with incus start and start the power-off again"
+	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, satelliteGate, useGate, sizeGate, grownGate)
+
+	// Of several controllers that all give no answer none has an address to find its instance by.
+	linstor.From(c).Controller.InstanceUnread = "no route"
+	requireUnjudged(t, powerOffPlan(t, c), c, syncName, first, controllerGate, satelliteGate, useGate, sizeGate, grownGate)
+	requireError(t, checkOf(t, powerOffPlan(t, c).Gates(), controllerGate)(c), "the instance it runs in isn't known and could be stopped as an app: the controller wasn't read: no route")
+
+	// The record of a resume has the sizes.
+	requireUnjudged(t, powerOffPlan(t, withVolume(t, exact), "note the running apps"), c, syncName, reason+abandonAndPowerOn, controllerGate, satelliteGate, useGate, grownGate)
+}
+
+func TestPowerOffHidesNoReasonBehindTheController(t *testing.T) {
+	c := unreadLists(t)
+	linstor.From(c).Controller.InstanceUnread = "several instances have the address 10.171.0.101: a/x and b/y"
+	requireJudged(t, powerOffPlan(t, c), c, controllerGate, "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y")
+
+	// The plan was made without the lists, which the live model has.
+	for _, live := range []*model.Cluster{withVolume(t, exact), memberDown(t)} {
+		requireJudged(t, powerOffPlan(t, unreadLists(t)), live, sizeGate, "the controller's lists weren't read: no route. Start the power-off again")
+	}
+}
+
+func TestPowerOffRidesOutTheController(t *testing.T) {
+	waits := ": not judged, it waits on the gate " + syncName + "\n"
+
+	first, back := linstor.From(unreadLists(t)), linstor.From(withVolume(t, exact))
+	first.Controller.Project, first.Controller.Instance, first.Controller.Member = back.Controller.Project, back.Controller.Instance, back.Controller.Member
+
+	out, err := dryPowerOff(t, first, back)
+	requireError(t, err, "refused, nothing changed: gate "+sizeGate+": the controller's lists weren't read: no route. Start the power-off again")
+
+	for _, gate := range []string{satelliteGate, useGate, grownGate} {
+		if !strings.Contains(out, "gate "+gate+waits) || !strings.Contains(out, "gate "+gate+": ok\n") {
+			t.Errorf("the output lacks that the gate %s isn't judged and then holds:\n%s", gate, out)
+		}
+	}
+}
+
 const (
 	// abandonAndPowerOn is how a power-off that began goes on while the controller isn't read.
 	abandonAndPowerOn = "Abandon this operation and run virga cluster poweron"

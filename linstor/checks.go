@@ -250,6 +250,20 @@ func onCluster(check func(c *model.Cluster, s *State) error) model.Check {
 	}
 }
 
+// unjudgedWithout is check for a gate that needs the controller. While that gives no answer or no lists it waits on the plan's gate waitsOn, which reports why.
+func unjudgedWithout(waitsOn string, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+
+		// A check on the plan's model fails so on a live one with the lists too, where no other gate says why.
+		if !gaveNothing(err) || From(c).Unread == "" {
+			return err
+		}
+
+		return model.Unjudged(err, waitsOn)
+	}
+}
+
 // listsUnread is the failure of a check on lists that weren't read.
 func listsUnread(s *State) error {
 	return fmt.Errorf("%w: %s", errListsUnread, s.Unread)

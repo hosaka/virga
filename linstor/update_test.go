@@ -186,6 +186,17 @@ func TestUpdatePart(t *testing.T) {
 	requireNames(t, "postconditions with --stage-only", checkNames(p.Posts()), checkNames(bare.Posts()))
 }
 
+func TestUpdateNamesTheControllerOnce(t *testing.T) {
+	c := silent(outdated(t))
+
+	var waiting []string
+	for _, member := range []string{"node-2", "node-3", "node-1"} {
+		waiting = append(waiting, "the sizes of "+member+"'s volumes were read", "LINSTOR is in sync for "+member+"'s reboot")
+	}
+
+	requireUnjudged(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{}), c, "LINSTOR is in sync", "the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", waiting...)
+}
+
 func TestUpdateWithoutLINSTOR(t *testing.T) {
 	for _, section := range []bool{true, false} {
 		c := outdated(t)

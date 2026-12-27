@@ -345,10 +345,11 @@ func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 	linstor.From(c).Controller = linstor.Controller{}
 	requireHold(t, gates, c)
 
-	// As a bootstrap resumed after it created the pool finds the controller's lists unread.
+	// As a bootstrap resumed after it created the pool finds the controller's lists unread. Only what the pool places on isn't known then.
 	resumed := bootstrapped(t)
 	linstor.From(resumed).Unread = "no route"
-	requireHold(t, gates, resumed)
+
+	requireHold(t, slices.DeleteFunc(slices.Clone(gates), func(g model.NamedCheck) bool { return strings.HasPrefix(g.Name, "the pool remote can place on ") }), resumed)
 }
 
 func TestVersion(t *testing.T) {
