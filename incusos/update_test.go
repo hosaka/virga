@@ -760,10 +760,11 @@ type orderer struct {
 	incusos.Module
 
 	before []plan.Before
+	err    error
 }
 
-func (o orderer) MemberOrder(*model.Cluster) []plan.Before {
-	return o.before
+func (o orderer) MemberOrder(*model.Cluster) ([]plan.Before, error) {
+	return o.before, o.err
 }
 
 func TestRollOrder(t *testing.T) {
@@ -797,6 +798,38 @@ func TestRollOrder(t *testing.T) {
 	p = updatePlan(c, incusos.UpdateArgs{}, nil, first, loop)
 	requireFails(t, gateOf(t, p, "the order among members holds")(c), "node-1 before node-2 (node-1 runs the controller), node-2 before node-1 (x)")
 	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-2", "reboot node-3", "reboot node-1"})
+}
+
+func TestAnOrderNotKnownFailsItsGate(t *testing.T) {
+	const gate = "the order among members holds"
+
+	c := updatable(t)
+	known := []plan.Before{{First: "node-1", Then: "node-2", Why: "x"}}
+	unknown := orderer{before: known, err: model.Unjudged(errors.New("no lists"), "the lists are read")}
+
+	p := updatePlan(c, incusos.UpdateArgs{}, nil, unknown)
+	err := gateOf(t, p, gate)(c)
+	requireFails(t, err, "no lists")
+
+	on, _ := model.WaitsOn(err)
+	if on != "the lists are read" {
+		t.Errorf("the gate waits on %q, want the gate its module names", on)
+	}
+
+	requireNames(t, "reboots", stepsNamed(p, "reboot "), []string{"reboot node-3", "reboot node-1", "reboot node-2"})
+
+	// An order that can't hold and a module that only fails are refusals of their own.
+	for want, other := range map[string]orderer{
+		"the order among members can't hold: node-1 before node-2 (x), node-2 before node-1 (y)": {before: []plan.Before{{First: "node-2", Then: "node-1", Why: "y"}}},
+		"no lists, no route": {err: errors.New("no route")},
+	} {
+		err := gateOf(t, updatePlan(c, incusos.UpdateArgs{}, nil, unknown, other), gate)(c)
+
+		_, unjudged := model.WaitsOn(err)
+		if err == nil || err.Error() != want || unjudged {
+			t.Errorf("the gate returned %v, not judged: %t, want it judged and failed with %q", err, unjudged, want)
+		}
+	}
 }
 
 func TestUpdateGates(t *testing.T) {

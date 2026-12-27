@@ -54,7 +54,8 @@ type Updater interface {
 
 // Orderer is a module that constrains the order an update reboots the members in.
 type Orderer interface {
-	MemberOrder(c *model.Cluster) []plan.Before
+	// MemberOrder is the constraints on c's members, and why the module can't tell all of them, which fails a gate of the update.
+	MemberOrder(c *model.Cluster) ([]plan.Before, error)
 }
 
 // RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
@@ -352,7 +353,7 @@ func follows(n Node) string {
 	return fmt.Sprintf("channel %s of provider %s at %s", n.Update.Channel, n.Provider.Name, serverURL(n))
 }
 
-// rollOrder is the members in the order they reboot, and why the hooks' constraints can't hold together, when they reboot in the preferred order.
+// rollOrder is the members in the order they reboot, and why the hooks' constraints can't hold together, when they reboot in the preferred order, or why a hook can't tell all of its own.
 func rollOrder(p *plan.Plan, c *model.Cluster) ([]string, error) {
 	var others, voters, leader []string
 
@@ -371,9 +372,14 @@ func rollOrder(p *plan.Plan, c *model.Cluster) ([]string, error) {
 
 	preferred := slices.Concat(others, voters, leader)
 
-	var constraints []plan.Before
+	var (
+		constraints []plan.Before
+		unknown     []error
+	)
+
 	for _, h := range plan.Hooks[Orderer](p) {
-		constraints = append(constraints, h.MemberOrder(c)...)
+		before, err := h.MemberOrder(c)
+		constraints, unknown = append(constraints, before...), append(unknown, err)
 	}
 
 	order, err := plan.Order(preferred, constraints)
@@ -381,7 +387,7 @@ func rollOrder(p *plan.Plan, c *model.Cluster) ([]string, error) {
 		return preferred, err
 	}
 
-	return order, nil
+	return order, join(unknown...)
 }
 
 // checkName is the name of the step that checks member for updates.

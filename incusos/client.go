@@ -479,11 +479,15 @@ func (c *Client) BootID(ctx context.Context) (string, error) {
 	return journal[0].BootID, nil
 }
 
-// join is errors.Join on one line: the errors that aren't nil joined by ", ", nil when every one is.
+// join is errors.Join on one line: the errors that aren't nil joined by ", ", one alone as it is, nil when every one is.
 func join(errs ...error) error {
 	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
-	if len(errs) == 0 {
+
+	switch len(errs) {
+	case 0:
 		return nil
+	case 1:
+		return errs[0]
 	}
 
 	return joined(errs)

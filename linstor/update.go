@@ -40,11 +40,11 @@ var (
 	_ incusos.RebootRequirer = Module{}
 )
 
-// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage.
-func (Module) MemberOrder(c *model.Cluster) []plan.Before {
+// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage. Only the controller's lists tell.
+func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	s := From(c)
 	if s.Unread != "" {
-		return nil
+		return nil, model.Unjudged(syncedOrStartAgain(c), syncName)
 	}
 
 	stores := func(member string) bool { return len(s.Satellites[member].StoragePools) > 0 }
@@ -66,7 +66,7 @@ func (Module) MemberOrder(c *model.Cluster) []plan.Before {
 		}
 	}
 
-	return order
+	return order, nil
 }
 
 // NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with.

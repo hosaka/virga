@@ -117,12 +117,12 @@ func (m Module) BeforeFirstReboot(p *plan.Plan, _ *model.Cluster, _ incusos.Upda
 }
 
 // MemberOrder is what its Order says of c, nothing when it is nil.
-func (m Module) MemberOrder(c *model.Cluster) []plan.Before {
+func (m Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	if m.Order == nil {
-		return nil
+		return nil, nil
 	}
 
-	return m.Order(c)
+	return m.Order(c), nil
 }
 
 // NeedsReboot reports whether member is one of its Needs.

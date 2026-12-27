@@ -186,15 +186,38 @@ func TestUpdatePart(t *testing.T) {
 	requireNames(t, "postconditions with --stage-only", checkNames(p.Posts()), checkNames(bare.Posts()))
 }
 
+// listsUnread is what an update says of a controller that gives no lists.
+const listsUnread = "the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again"
+
 func TestUpdateNamesTheControllerOnce(t *testing.T) {
 	c := silent(outdated(t))
 
-	var waiting []string
+	waiting := []string{"the order among members holds"}
 	for _, member := range []string{"node-2", "node-3", "node-1"} {
 		waiting = append(waiting, "the sizes of "+member+"'s volumes were read", "LINSTOR is in sync for "+member+"'s reboot")
 	}
 
-	requireUnjudged(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{}), c, "LINSTOR is in sync", "the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", waiting...)
+	requireUnjudged(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{}), c, syncName, listsUnread, waiting...)
+}
+
+// The gate on Synced isn't in its plan, so the one on the order says why.
+func TestUpdateWithNothingToDoNeedsTheController(t *testing.T) {
+	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+		c := silent(updated(t))
+		p := updating(t, c, a, nil, linstor.Module{}, upgrader{})
+
+		var refusals []string
+
+		for _, gate := range p.Gates() {
+			err := gate.Check(c)
+			if err != nil {
+				refusals = append(refusals, gate.Name+": "+err.Error())
+			}
+		}
+
+		requireNames(t, "refusals", refusals, []string{"the order among members holds: " + listsUnread})
+		requireNames(t, "entries", entryNames(p), []string{})
+	}
 }
 
 func TestUpdateWithoutLINSTOR(t *testing.T) {
@@ -221,7 +244,10 @@ func TestMemberOrderOfLINSTOR(t *testing.T) {
 
 	preferred := []string{"node-4", "node-1", "node-2", "node-3"}
 
-	got, err := plan.Order(preferred, linstor.Module{}.MemberOrder(c))
+	constraints, err := linstor.Module{}.MemberOrder(c)
+	requireHolds(t, "with the lists read, the order", func(*model.Cluster) error { return err }, c, true)
+
+	got, err := plan.Order(preferred, constraints)
 	if err != nil {
 		t.Fatalf("Order: %v", err)
 	}
@@ -230,9 +256,12 @@ func TestMemberOrderOfLINSTOR(t *testing.T) {
 
 	linstor.From(c).Unread = "no route"
 
-	constraints := linstor.Module{}.MemberOrder(c)
-	if len(constraints) > 0 {
-		t.Fatalf("with the lists unread the constraints are %v, want none", constraints)
+	constraints, err = linstor.Module{}.MemberOrder(c)
+	requireError(t, err, listsUnread)
+
+	on, _ := model.WaitsOn(err)
+	if len(constraints) > 0 || on != syncName {
+		t.Fatalf("with the lists unread the constraints are %v and wait on %q, want none and the gate on Synced", constraints, on)
 	}
 }
 
