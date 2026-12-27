@@ -97,7 +97,7 @@ type exampleTest struct {
 	builds   string          // where the launcher builds the copy's virga/, "" until copy
 
 	ignored, listed trace             // of the file git ignores and of the one it lists
-	marked          map[string]string // what the copy holds at the end of the step marker
+	copied          map[string]string // what the copy holds at the end of the step copy, from marker on with that step's two files
 	printed         bytes.Buffer      // by every virga command
 }
 
@@ -266,6 +266,7 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	e.builds = filepath.Join(adapter.CacheDir(), builds)
+	e.copied = e.held(t)
 }
 
 // noCheckout has the launcher refuse the copy while git knows nothing of it.
@@ -311,7 +312,7 @@ func (e *exampleTest) marker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e.marked = e.held(t)
+	e.copied = withOwn(e.copied, e.held(t), ignoredName, listedName)
 }
 
 // held is what the copy holds.
@@ -385,9 +386,9 @@ func (e *exampleTest) record(t *testing.T) {
 
 // nowhere finds no file of Virga's in the copy, and the ignored file in nothing the scenario left, once the same search has found the listed one.
 func (e *exampleTest) nowhere(t *testing.T) {
-	written := changes(e.marked, e.held(t))
+	written := changes(e.copied, e.held(t))
 	if len(written) > 0 {
-		t.Errorf("the copy isn't as the step marker left it: %q", written)
+		t.Errorf("the copy isn't as the steps copy and marker left it: %q", written)
 	}
 
 	left := e.left(t)

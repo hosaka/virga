@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,6 +77,16 @@ func contentOf(path string, info fs.FileInfo) (string, error) {
 	_, err = io.Copy(sum, f)
 
 	return fmt.Sprintf("%x", sum.Sum(nil)), err
+}
+
+// withOwn is before, one of files, with the paths own as after has them.
+func withOwn(before, after map[string]string, own ...string) map[string]string {
+	merged := maps.Clone(before)
+	for _, path := range own {
+		merged[path] = after[path]
+	}
+
+	return merged
 }
 
 // changes are the paths that differ between two of files, each with what happened to it: "added", "changed" or "removed", sorted.

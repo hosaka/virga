@@ -130,3 +130,31 @@ func TestChanges(t *testing.T) {
 		t.Errorf("changes = %q, want %q", got, want)
 	}
 }
+
+func TestChangesBesideTheDriversOwn(t *testing.T) {
+	dir := t.TempDir()
+
+	put(t, dir, "listed", "content")
+
+	copied := held(t, dir)
+
+	// As a command writes a file that it shouldn't, before the driver edits the copy itself.
+	put(t, dir, "stray", "content")
+	put(t, dir, "own", "marker")
+
+	want := withOwn(copied, held(t, dir), "own")
+
+	put(t, dir, "listed", "after!!")
+
+	got := changes(want, held(t, dir))
+	if !slices.Equal(got, []string{"listed changed", "stray added"}) {
+		t.Errorf("changes = %q, want the stray file and the changed one, and not the driver's own", got)
+	}
+
+	put(t, dir, "own", "after!")
+
+	got = changes(want, held(t, dir))
+	if !slices.Contains(got, "own changed") {
+		t.Errorf("changes = %q, want a change of the driver's own file too", got)
+	}
+}
