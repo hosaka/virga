@@ -11,6 +11,37 @@ import (
 	"hosaka.cc/virga/adapter"
 )
 
+// examples are the examples by name. One that is missing fails the test.
+var examples = map[string]kept{
+	"cluster-basic": {
+		Main: []string{
+			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"\t\"hosaka.cc/virga/tofu\"",
+			"// platform is the cluster with the repository's root applied.",
+			`var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))`,
+			"",
+			"\tSeam:     &seamManifest,",
+		},
+		Modules: []string{"tofu.Module{}"},
+		Layers:  []string{"platform"},
+	},
+	"cluster-linstor": {
+		Main: []string{
+			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"\t\"cluster-linstor/virga/controller\"",
+			"",
+			"\t\"hosaka.cc/virga/linstor\"",
+			"\t\"hosaka.cc/virga/tofu\"",
+			"// platform is the cluster with the repository's root applied.",
+			`var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))`,
+			"",
+			"\tSeam:     &seamManifest,",
+		},
+		Modules: []string{"linstor.Module{}", "tofu.Module{}", "controller.Module{}"},
+		Layers:  []string{"platform"},
+	},
+}
+
 // TestExamplesKeepWhatInitWrites holds each example's virga directory to what init writes for the example's name.
 func TestExamplesKeepWhatInitWrites(t *testing.T) {
 	source := checkout(t, goTool(t))
@@ -27,20 +58,16 @@ func TestExamplesKeepWhatInitWrites(t *testing.T) {
 	}
 }
 
-// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line, the running toolchain's go line, requirements that Virga's own go.mod has at the same version, and which of them are direct, every line of init's main.go but those an example changes, cluster-basic's copy of the files all examples share, and for cluster-basic init's topology.yaml.
+// keepsWhatInitWrites fails the test unless the example's directory dir has init's go.mod but for its replace line, the running toolchain's go line, requirements that Virga's own go.mod has at the same version, and which of them are direct, none of the example's problems, cluster-basic's copy of the files all examples share, and for cluster-basic init's topology.yaml.
 func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	t.Helper()
 
-	in := t.TempDir()
-
-	var stderr bytes.Buffer
-
-	err := adapter.Init(t.Context(), adapter.InitOptions{In: in, Name: name, Replace: source, Stderr: &stderr})
-	if err != nil {
-		t.Fatalf("Init() = %v\n%s", err, &stderr)
+	k, ok := examples[name]
+	if !ok {
+		t.Fatalf("examples has no entry for %s", name)
 	}
 
-	written := filepath.Join(in, "virga")
+	written := initFor(t, source, name)
 
 	want, got := requirements(t, filepath.Join(written, "go.mod")), requirements(t, filepath.Join(dir, "go.mod"))
 	virgas := requirements(t, filepath.Join(source, "go.mod"))
@@ -51,11 +78,8 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 		t.Errorf("go.mod has the lines\n%s\nwant init's\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	own := linesBut(t, filepath.Join(dir, "main.go"))
-	for _, line := range linesBut(t, filepath.Join(written, "main.go"), "// ", "\tModules: ", "\tLayers: ") {
-		if !slices.Contains(own, line) {
-			t.Errorf("main.go lacks init's line %q", line)
-		}
+	for _, problem := range problems(t, written, dir, k) {
+		t.Error(problem)
 	}
 
 	// An example is a complete repository, so each has its own copy of these.
@@ -72,6 +96,22 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 	if !slices.Equal(linesBut(t, filepath.Join(dir, "topology.yaml")), linesBut(t, filepath.Join(written, "topology.yaml"))) {
 		t.Error("topology.yaml isn't init's")
 	}
+}
+
+// initFor is the virga directory init writes for the name, with Virga replaced by the checkout at source.
+func initFor(t *testing.T, source, name string) string {
+	t.Helper()
+
+	in := t.TempDir()
+
+	var stderr bytes.Buffer
+
+	err := adapter.Init(t.Context(), adapter.InitOptions{In: in, Name: name, Replace: source, Stderr: &stderr})
+	if err != nil {
+		t.Fatalf("Init() = %v\n%s", err, &stderr)
+	}
+
+	return filepath.Join(in, "virga")
 }
 
 // requirements are the go.mod's module line and what it requires, direct or not, as "<module> <version>" in order.
