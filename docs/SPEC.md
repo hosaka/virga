@@ -1227,7 +1227,7 @@ The target comes from the model, in this order:
 2. **Else what the members' provider offers on their channel,** the part's offer for their `server_url` and channel, read when the run starts.
 3. **Else the target is unknown:** with a provider other than `images`, with members that name no channel, since IncusOS then takes a release of any, and with an index that couldn't be read or verified. The update is then refused, with the hint that `--stage-only` stages what the provider offers and a second run rolls it. `--stage-only` checks every member and waits for each check to finish.
 
-Two offers refuse the update, with `--stage-only` too: none, when no release carries the channel, and a release older than what a member runs, since IncusOS installs no older one. Where every member runs and has staged the target already, and no hook needs one rebooted, a note says so, `every member runs <release>, the newest on <channel>, nothing to update`, the plan has no step and the operation ends done.
+Two offers refuse the update, with `--stage-only` too: none, when no release carries the channel, and a release older than what a member runs, since IncusOS installs no older one. Where every member runs and has staged the target already, and no hook needs one rebooted, a note says so, `every member runs <release>, the newest on <channel>, nothing to update`, the plan has no step and the operation ends done. Where a hook can't tell whether one has to reboot, the update is refused instead by a gate below, since exit code 0 would say that the cluster is updated.
 
 An `images` provider with no `server_url` follows upstream's server, `https://images.linuxcontainers.org/os`, incus-osd's default, and the texts name that server. A virtual cluster is pinned, section 5.3, so its update is refused until a test offers it a release, and the refusal names `c.Offer`.
 
@@ -1237,7 +1237,8 @@ An `images` provider with no `server_url` follows upstream's server, `https://im
 | `the members agree on provider and channel` | two members differ in provider, server or channel, and would update to different releases |
 | `no member is evacuated` | a member is `Evacuated`, as a reboot that didn't finish leaves it, and names `virga incusos reboot <member>`, which finishes that reboot. It passes a member whose evacuation an earlier run of this update began, and without the member list a roll that is rebooting a member. |
 | `the provider offers a release` | the target is unknown, unless `--stage-only`, or the offer is one of the two that refuse. It judges the offer the plan was built from, so a resume keeps the first run's. |
-| `the order among members holds` | the hooks' constraints contradict each other, section 5.6, or a hook can't tell its own. linstor can't while the controller's lists weren't read, and the gate then waits on `LINSTOR is in sync`, section 6.4. An update with nothing to do doesn't have that one, so this one is refused with the reason. It judges the order the plan was made with, so a resume keeps the first run's. |
+| `whether each member has to reboot is known` | a hook can't tell it of a member that runs the target and that no hook is known to need rebooted. linstor can't while the controller's lists weren't read or while the member's satellite is away, section 6.4. The refusal has each reason once. The gate is in the plan only when a hook can't tell, and with `--stage-only`, which reboots no one, only when there is nothing else to do. It judges the model the plan was made from, since a satellite that comes back meanwhile may need a reboot that the plan lacks. A resume's plan is the first run's, which knew it of every member. |
+| `the order among members holds` | the hooks' constraints contradict each other, section 5.6, or a hook can't tell its own. linstor can't while the controller's lists weren't read, and the gate then waits on `LINSTOR is in sync`, section 6.4, or on the gate above when that has the same reason. An update whose offer is refused has neither, so there this one is refused with the reason. It judges the order the plan was made with, so a resume keeps the first run's. |
 | `no node runs incus-linstor` | a node has the application `incus-linstor`. One that isn't a member of a formed real cluster doesn't count, section 7.2. The gate is there only when the linstor module isn't among the modules, as in a `virga` that runs outside a repository. Nothing would wait for `Synced` between two members' reboots then, and the refusal names the linstor module as what is missing. With the module its own gates judge LINSTOR, section 6.4. |
 | `no member reboots by itself after an update` | a member has `auto_reboot` set, with or without `--stage-only`. IncusOS would reboot it as soon as its check staged the update, unevacuated, and Virga never changes a node's update settings. The refusal names the members. |
 
@@ -1255,7 +1256,7 @@ After the last member, a note that Incus restarts on each member as its check up
 
 `--stage-only` stops here. Its postconditions: every member staged the target, or with the target unknown the members staged one release, and every member is `Online`.
 
-**Roll**, of each member that doesn't run the target and of each that a hook needs rebooted all the same, `incusos.RebootRequirer`. linstor's does so for a member whose satellite is behind, section 6.4. The hook is asked on the plan's model alone, so a resume rolls the same members. First come the hooks' entries once before the first reboot, then the reboot below for each of these members, in the order among members and with the same entries for either kind. The gates the hooks add for each member's reboot are checked up front with the others.
+**Roll**, of each member that doesn't run the target and of each that a hook needs rebooted all the same, `incusos.RebootRequirer`. linstor's does so for a member whose satellite is behind, section 6.4. The hook is asked on the plan's model alone, so a resume rolls the same members. A member that is known to be behind is rolled, whatever else isn't known of it. First come the hooks' entries once before the first reboot, then the reboot below for each of these members, in the order among members and with the same entries for either kind. The gates the hooks add for each member's reboot are checked up front with the others.
 
 After each member's restore, and the hooks' entries that follow it, a wait `<member> runs <target>`, 15 minutes, fails at once when the member booted another release: `<member> booted <release>, not <target>. IncusOS may have staged a newer release mid-roll, or the older image was picked at the boot menu`. The roll stops there with the member `Online` and what ran on it back. A resume doesn't evacuate or reboot that member again, so it stops at the same wait, or before it at the member's check. The way on is `virga operation abandon` and a new update.
 
@@ -1263,7 +1264,7 @@ After the last member a wait `every member reaches the others`, section 5.8, so 
 
 Postconditions: every member runs the target, every member is `Online`, and what ran on each member before its reboot runs again.
 
-Hooks: `incusos.Updater`, once before anything is staged, before a member's check and once before the first reboot. `incusos.Orderer`, the order among members. `incusos.RebootRequirer`, whether a member needs a reboot although it runs the target. `incusos.Rebooter`, the reboot's, before a member's reboot, after it and after the member's restore. `incusos.Evacuator`, the reboot's too, how a member evacuates.
+Hooks: `incusos.Updater`, once before anything is staged, before a member's check and once before the first reboot. `incusos.Orderer`, the order among members. `incusos.RebootRequirer`, whether a member needs a reboot although it runs the target, or why that isn't known. `incusos.Rebooter`, the reboot's, before a member's reboot, after it and after the member's restore. `incusos.Evacuator`, the reboot's too, how a member evacuates.
 
 #### `virga incusos reboot <member>`
 
@@ -1704,7 +1705,7 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 - **A satellite that isn't `ONLINE` and whose node is no member of the cluster** is named by `Synced` with the status LINSTOR gives it and a way out: `node-4 is OFFLINE and no member of the cluster. If that is a node that is gone remove it with linstor node lost node-4`. It can be a lost node, which `virga cluster remove` leaves in LINSTOR, or one that was never a member and only reboots, whose replicas `linstor node lost` would cost. The check can't tell the two, so waiting may help. One that is `ONLINE` and no member is judged as a member's.
 - **Without a formed cluster every check fails,** as it does when what it needs wasn't read.
 - **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle`, `Agrees`, `SizesRead` and `NoDrift` hold on a cluster whose topology has no linstor section, and fail on one whose topology has it. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either.
-- **A controller that gives no answer or no lists is reported by one gate** of an operation, and those that need it beside that one aren't judged, section 5.6. That gate is `LINSTOR is in sync` in a power-off and an update, `LINSTOR is in sync for <member>'s reboot` in a reboot alone, and in a join `<node>'s satellite is the controller's version`, in a bootstrap that of the first node that joins. A gate with a reason of its own, such as a node that isn't ready, is refused with that beside it. So is each gate of a join or a bootstrap that needs the lists of a controller that gives its version alone.
+- **A controller that gives no answer or no lists is reported by one gate** of an operation, and those that need it beside that one aren't judged, section 5.6. That gate is `LINSTOR is in sync` in a power-off and an update, `whether each member has to reboot is known` in an update with nothing to do, `LINSTOR is in sync for <member>'s reboot` in a reboot alone, and in a join `<node>'s satellite is the controller's version`, in a bootstrap that of the first node that joins. A gate with a reason of its own, such as a node that isn't ready, is refused with that beside it. So is each gate of a join or a bootstrap that needs the lists of a controller that gives its version alone.
 - **A power-off, an update or a member's reboot planned without the controller's lists is refused at once,** since the plan can't pass once they are read. The gate on `Synced` waits for a controller only where the plan has them, as on a resume.
 - **`linstor.synced` and `linstor.agrees`** are the checks the module lists as commands, `virga linstor synced` and `virga linstor agrees`, section 9.
 
@@ -1721,7 +1722,9 @@ It adds nothing on a cluster whose `storage.linstor.controller_connection` is un
 | `incus-linstor is pinned on every member` | a member doesn't pin the application: `node-2 doesn't pin incus-linstor, so the check would move its satellite off the controller's version`, with the `PUT` that pins it. Or a member has no satellite staged, or it wasn't read. |
 | `LINSTOR is in sync`, within 10 seconds | `Synced` fails |
 
-With `--stage-only` that is all. A note says that the satellites are staged by the update that reboots the members. Staged on their own they would wait there for the next reboot of any kind, which would start them against the old controller.
+With `--stage-only` that is all, and `LINSTOR is in sync` is what refuses it while the controller gives no lists. An update with nothing to do has neither gate, with `--stage-only` too, and `whether each member has to reboot is known` refuses it then, section 6.2. Beside either one `the order among members holds` isn't judged.
+
+With `--stage-only` a note says that the satellites are staged by the update that reboots the members. Staged on their own they would wait there for the next reboot of any kind, which would start them against the old controller.
 
 **Once before the first reboot:**
 
@@ -1762,14 +1765,23 @@ Of several controllers in `storage.linstor.controller_connection` the update jud
 
 Whether the satellite of the newer release is of another LINSTOR version is known only once it is staged, so a member of the first kind can be rebooted for one of the same version. That happens to it once, since it has the release's satellite from then on.
 
+**When it can't tell** whether a member that runs the target is of one of these kinds, the update is refused by `whether each member has to reboot is known`, section 6.2:
+
+- **The controller's lists weren't read.** The gate says why once for all members, then how to start a controller that is stopped, and `run the update again`.
+- **The member's satellite is away,** neither `ONLINE` nor at `VERSION_MISMATCH`: `whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back and run the update again`. The same goes for a member that LINSTOR doesn't list, `LINSTOR has no node node-2`.
+- **What the member has staged wasn't read,** since that can be the satellite of an older release.
+
+An update that has something to do gives such a reason once too. `LINSTOR is in sync` has it for the lists and for a satellite that is away, `incus-linstor is pinned on every member` for what is staged, and the gate isn't judged while that one is refused. It is refused with its own reason when the satellite is back within the 10 seconds, `ONLINE` too, since the plan was made without it. At `VERSION_MISMATCH` it would count as in sync, and the update would leave its member behind.
+
 **The order among members:** those with LINSTOR storage come first, the controller's member last among them, then the diskless ones. A diskless member needs its peers on the controller's version to attach its volumes again. While the controller's lists weren't read the module can't tell this order, and the update's gate on it isn't judged, section 6.2.
 
-**For each member's reboot,** in the roll and in `virga incusos reboot`, two gates, of which a resume has the first alone:
+**For each member's reboot,** in the roll and in `virga incusos reboot`, these gates, of which a resume has the first alone and a roll the first two:
 
 | Gate | Refuses when |
 |---|---|
 | `the sizes of <member>'s volumes were read` | `SizesRead` fails on a volume with a replica on that member, on the model the plan was made from. |
 | `LINSTOR is in sync for <member>'s reboot`, within 10 seconds | `Synced` fails. A resume can find any member of a roll on its way back, which the waits below judge. |
+| `<member> starts the controller's satellite` | the member has another version staged than the controller's, which the controller would refuse once it runs: `node-2 has satellite 1.36.0 staged while the controller is 1.35.3. Bring the controller to 1.36.0`. The older of the two is the one to change. Or it has none staged, or that wasn't read. A roll brings both to one version before its first reboot. |
 
 The first refuses per volume, as a power-off's does: `the size of <volume> wasn't read, no container runs on node-2 or node-4. Start any container on one of them`. Where a satellite is at `VERSION_MISMATCH` it asks for a container whose disks aren't on LINSTOR, as under the checks above.
 
