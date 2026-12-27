@@ -131,16 +131,16 @@ func TestRebootPart(t *testing.T) {
 			[]string{"every member but " + member + " is online", "evacuate " + member, "every member but " + member + " is still up", "reboot " + member, member + " is ready and back in the cluster", member + " and the others reach each other"},
 			after, []string{"restore " + member}, last, []string{"every member reaches the others"}))
 
-		gates := []string{"the sizes of " + member + "'s volumes were read", "LINSTOR is in sync for " + member + "'s reboot"}
-		requireNames(t, "last gates", checkNames(p.Gates())[len(p.Gates())-2:], gates)
+		gates := []string{"the sizes of " + member + "'s volumes were read", "LINSTOR is in sync for " + member + "'s reboot", member + " starts the controller's satellite"}
+		requireNames(t, "last gates", checkNames(p.Gates())[len(p.Gates())-3:], gates)
 		requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(p.Gates()), noModule))
 
 		for _, gate := range gates {
 			requireHolds(t, "the gate "+gate, checkOf(t, p.Gates(), gate), c, true)
 		}
 
-		if p.Within(gates[0]) != 0 || p.Within(gates[1]) != 10*time.Second {
-			t.Errorf("the gates have %s and %s to hold, want none and 10 seconds", p.Within(gates[0]), p.Within(gates[1]))
+		if p.Within(gates[0]) != 0 || p.Within(gates[1]) != 10*time.Second || p.Within(gates[2]) != 0 {
+			t.Errorf("the gates have %s, %s and %s to hold, want 10 seconds for the second alone", p.Within(gates[0]), p.Within(gates[1]), p.Within(gates[2]))
 		}
 
 		deadlines := map[string]time.Duration{before[0]: 15 * time.Minute, member + "'s satellite is back": 5 * time.Minute, member + " has its storage pools": 5 * time.Minute, member + " can be restored": 15 * time.Minute, last[0]: 15 * time.Minute}
@@ -509,17 +509,40 @@ func TestResumeLeavesOutWhatIsOver(t *testing.T) {
 	}
 }
 
-func TestStagedAnotherVersionEndsTheWait(t *testing.T) {
-	p := rolled(t, inSync(t), nil, "node-2")
+func TestRebootGateOnTheStagedSatellite(t *testing.T) {
+	const (
+		gate = "node-2 starts the controller's satellite"
+		wait = "LINSTOR is in sync before node-2 reboots"
+	)
 
-	live := changed(t, func(s *linstor.State) {
-		s.Controller.Version = "1.36.0"
-		s.Members["node-2"] = linstor.Member{Staged: "1.35.3"}
-	})
+	// staged is the cluster with satellite staged on node-2 and the controller of version.
+	staged := func(satellite, version string) *model.Cluster {
+		return changed(t, func(s *linstor.State) {
+			s.Controller.Version = version
+			s.Members["node-2"] = linstor.Member{Staged: satellite}
+		})
+	}
 
-	err := entryOf(t, p, "LINSTOR is in sync before node-2 reboots").Wait.Check(live)
-	requireError(t, err, "node-2 has satellite 1.35.3 staged while the controller is 1.36.0. Bring node-2's satellite to 1.36.0")
-	requireWontRecover(t, err, true)
+	for want, live := range map[string]*model.Cluster{
+		"node-2 has satellite 1.36.0 staged while the controller is 1.35.3. Bring the controller to 1.36.0":     staged("1.36.0", "1.35.3"),
+		"node-2 has satellite 1.35.3 staged while the controller is 1.36.0. Bring node-2's satellite to 1.36.0": staged("1.35.3", "1.36.0"),
+	} {
+		requireJudged(t, rebooting(t, live, "node-2"), live, gate, want)
+
+		// Of a resume the wait judges it, and ends at once.
+		resume := rolled(t, live, []string{"evacuate node-2"}, "node-2")
+		if slices.Contains(checkNames(resume.Gates()), gate) {
+			t.Errorf("a resume has the gates %q, want none named %s", checkNames(resume.Gates()), gate)
+		}
+
+		err := entryOf(t, resume, wait).Wait.Check(live)
+		requireError(t, err, want)
+		requireWontRecover(t, err, true)
+	}
+
+	// What node-2 has staged is no matter of node-3's reboot.
+	live := staged("1.35.3", "1.36.0")
+	requireHolds(t, "node-3's gate", checkOf(t, rebooting(t, live, "node-3").Gates(), "node-3 starts the controller's satellite"), live, true)
 }
 
 func TestResumeWithTheControllersMemberDown(t *testing.T) {
@@ -690,13 +713,14 @@ func TestRebootWaitsSayHowToGoOn(t *testing.T) {
 
 func TestRebootNamesTheControllerOnce(t *testing.T) {
 	const (
-		sizes = "the sizes of node-2's volumes were read"
-		ready = "LINSTOR is in sync for node-2's reboot"
-		lists = "the controller's lists weren't read: no route. "
+		sizes  = "the sizes of node-2's volumes were read"
+		ready  = "LINSTOR is in sync for node-2's reboot"
+		staged = "node-2 starts the controller's satellite"
+		lists  = "the controller's lists weren't read: no route. "
 	)
 
 	c := silent(inSync(t))
-	requireUnjudged(t, rebooting(t, c, "node-2"), c, ready, lists+"If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", sizes)
+	requireUnjudged(t, rebooting(t, c, "node-2"), c, ready, lists+"If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and start this again", sizes, staged)
 }
 
 // What was planned without the lists can't pass once they are read.

@@ -88,6 +88,10 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	// A resume can find any member of a roll on its way back, which the waits of that member judge. An update has the gate syncName before those of its reboots.
 	if !p.Resumed() {
 		p.GateWithin(syncGate, syncedWithin(c), unjudgedWithout(syncName, syncedOrStartAgain))
+
+		if !upgrades(p) {
+			p.Gate(member+" starts the controller's satellite", unjudgedWithout(syncGate, startsControllers(member)))
+		}
 	}
 
 	p.Wait(plan.Wait{
@@ -140,6 +144,11 @@ func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 			return cmp.Or(withController(report), fmt.Sprintf("%s is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation", member))
 		},
 	})
+}
+
+// upgrades reports whether p, an update, brings the satellites and the controller to one version before it reboots a member.
+func upgrades(p *plan.Plan) bool {
+	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Name() == afterUpgrade })
 }
 
 // syncedBefore is the name of the wait before member's reboot, which every member of a roll has.
@@ -220,12 +229,24 @@ func readyToReboot(member string) model.Check {
 			return err
 		}
 
-		err = stagedForGood(s, member)
-		if errors.Is(err, model.ErrWontRecover) {
-			err = fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+		return report([]error{Synced(c), startsControllers(member)(c)})
+	})
+}
+
+// startsControllers holds when the satellite member starts at its next boot is the controller's version. When it is another its failure says which of the two to change.
+func startsControllers(member string) model.Check {
+	return onCluster(func(_ *model.Cluster, s *State) error {
+		err := controllerRead(s)
+		if err != nil {
+			return err
 		}
 
-		return report([]error{Synced(c), err})
+		err = stagedForGood(s, member)
+		if errors.Is(err, model.ErrWontRecover) {
+			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+		}
+
+		return err
 	})
 }
 

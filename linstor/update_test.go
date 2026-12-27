@@ -335,6 +335,25 @@ func TestAResumeKnowsWhoReboots(t *testing.T) {
 	requireNames(t, "reboots", rebootsIn(p), []string{"node-1"})
 }
 
+func TestARollHasNoGateOnTheStagedSatellite(t *testing.T) {
+	newController := outdated(t)
+	linstor.From(newController).Controller.Version = "1.36.0"
+
+	for name, c := range map[string]*model.Cluster{
+		"the old satellites and the old controller": outdated(t),
+		"the old satellites and the new controller": newController,
+		"the new satellites and the old controller": offering(readyToUpgrade(t), target),
+	} {
+		p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+		requireHold(t, p.Gates(), c)
+		requireNames(t, "reboots with "+name, rebootsIn(p), []string{"node-2", "node-3", "node-1"})
+
+		if slices.ContainsFunc(checkNames(p.Gates()), func(gate string) bool { return strings.HasSuffix(gate, "starts the controller's satellite") }) {
+			t.Errorf("with %s the gates are %q, want none on what a member starts", name, checkNames(p.Gates()))
+		}
+	}
+}
+
 func TestUpdateWithoutLINSTOR(t *testing.T) {
 	for _, section := range []bool{true, false} {
 		c := outdated(t)
