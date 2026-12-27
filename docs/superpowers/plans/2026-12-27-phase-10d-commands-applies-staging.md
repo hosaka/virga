@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **No virtual cluster runs until the user says so.** No `just system`, no `just example`, no `virga env` or `virga test` that creates an environment. Tasks 1 to 13 are proven by unit tests alone.
+- **Virtual clusters are run by the controller of the plan alone,** from a clone, since a run allows no edits of Go code beside it. The user gave the word after the rebase. Each task is proven by unit tests first.
 - Tasks 11 to 13 start once `linstor-update` is merged and this branch is rebased on `main`.
 - Code is Apache-2.0 compatible. Nothing is copied from GPL, AGPL or LGPL code.
 - `just check` and `just test` pass at every commit. Read `docs/TESTING.md` before writing or running a test, and `CONTRIBUTING.md` for the commit subjects: `<package>:`, `<module>:`, `tests:`, `tools:`, `docs:`. A commit covers one package where it can.
@@ -516,7 +516,7 @@ func changes(before, after map[string]string) []string
 
 ### Task 14: Prove it and close the phase
 
-**Every step but the first starts virtual clusters. Ask the user first, and wait.**
+**It runs last, after Task 19.** Every step but the first starts virtual clusters, for which the user gave the word after the rebase.
 
 - [ ] **Step 1:** `just check` and `just test` on the branch's head.
 - [ ] **Step 2:** `just system`, all areas, since the engine changed.
@@ -526,6 +526,131 @@ func changes(before, after map[string]string) []string
   - `cluster.PowerOff` bound to a script that writes a file and then asks each member's IncusOS API to power off, through the client configuration it is given. The next `virga test` builds the layers through it, so the file is there. An edit of the script has the test after that build them again, and none without an edit.
 - [ ] **Step 5:** Close section 14's entry in a `docs:` commit: what it delivered, what it was proven by with the commit, and what is settled. Move whatever is deferred into the Delivers of a later phase by name.
 - [ ] **Step 6:** Ask before pushing. The pull request's title says what changes, with no phase in it, for example `Run bound commands in a layer's build, and end what an interrupt leaves`.
+
+## Added after the rebase
+
+10c put six items for linstor's part in the update and in a member's reboot into section 14's entry for 10d. Tasks 15 to 19 are those, one after the other since all change `linstor`. They run after Task 13 and before Task 14, which stays the proof of the phase and runs last.
+
+What they decide:
+
+15. **A gate that can't be judged says so, and what keeps it from being judged is reported by one gate.** The engine gets the third answer, since a gate that passed in silence would claim to have looked. Such a gate still refuses when no other one does.
+16. **An update that can't tell whether a member is behind ends as done and says so in its note,** in place of `nothing to update`. A gate would refuse an update that has nothing to do on a cluster whose controller is off for a reason.
+17. **The apps that ran on the controller's member are kept before its evacuation.** A resume plans from a model that has them stopped, so without the list it would end as done with an app down, the flaw that Task 11 closes for the power-on.
+
+---
+
+### Task 15: The re-attach remedy takes the right replica, and the next one
+
+**Files:**
+- Modify: `linstor/reattach.go`, `linstor/reboot.go` (the wait `<member> can be restored`)
+- Test: `linstor/reattach_test.go`, `linstor/reboot_test.go`
+
+**Interfaces:**
+- Produces: `func reattachRemedy(first string) *plan.Remedy`, which takes a replica on the node `first` before another of its resource, `""` for no such node. `func reattachable(s *State, first string) []reattach`.
+
+- [ ] **Step 1: Write the failing tests**
+  - `TestSparedByTheLargestGroup`: five peers of a replica that is behind, where the first ones listed make a connected group of two and three others one of three with an up to date replica in it, six replicas in all with the tie breaker so that only the larger is enough. The replica is spared. Then every order of the peers gives the same answer.
+  - `TestTheMembersOwnReplicaComesFirst`: replicas on node-1 and node-3 are both behind and both can be spared. The remedy of `node-3 can be restored` takes node-3's, and that of `LINSTOR is in sync with node-3 back` the first as today. When node-3's can't be spared it takes node-1's.
+  - `TestAReattachGoesOnAfterNoAnswer`: the deactivation of the first resource's replica gets no answer and its activation works. The second resource's is re-attached too, the remedy counts as a fix, and its error names the first.
+  - `TestAReattachThatLeavesAReplicaDownStops`: the activation fails after a deactivation that went out. The remedy ends there with today's final error and touches no other.
+  - `TestNothingWasSent`: neither request can be dialed. The error ends with `so nothing was sent to it`, isn't final, names no `linstor resource activate`, no other replica is tried, and it counts as no fix.
+- [ ] **Step 2: Run them.** `go test ./linstor -run 'Spared|OwnReplica|Reattach|NothingWasSent' -v`. Expected: FAIL.
+- [ ] **Step 3: Implement.** A resource has few replicas, so `spared` may look at every set of peers. Don't approximate.
+- [ ] **Step 4: Run** `go test ./linstor -race`. Expected: PASS, `TestReattachable` unchanged but for its call.
+- [ ] **Step 5: Commit** `linstor: Re-attach the replica that helps and go on after one`, and `docs:` for the remedy's bullets in 6.4.
+
+---
+
+### Task 16: A controller that doesn't answer is reported once
+
+**Files:**
+- Modify: `model/check.go`, `runtime/operate.go` (`patience`, `decided`, the waiting line), `linstor/power.go`, `linstor/reboot.go`, `linstor/join.go`, `linstor/checks.go`
+- Test: `runtime/operate_test.go`, `linstor/power_test.go`, `linstor/reboot_test.go`, `linstor/join_test.go`
+
+**Interfaces:**
+- Produces, in `model`:
+
+```go
+// ErrUnjudged marks the failure of a gate that couldn't be judged for a reason that another gate of the plan reports.
+var ErrUnjudged = errors.New("not judged")
+
+// Unjudged marks err with ErrUnjudged, nil when err is nil.
+func Unjudged(err error) error
+```
+
+  and in `linstor`: `func unjudgedWithout(check model.Check) model.Check`, whose failure is `model.Unjudged` when `gaveNothing` holds of it.
+
+- [ ] **Step 1: Write the failing tests**
+  - `TestAGateNotJudgedIsSaidOnce` in `runtime`: gate `a` refuses with `the controller wasn't read: no route`, gate `b` is unjudged for the same. The output has `gate a: refused, …` and `gate b: not judged`, and the refusal names `a` and its reason alone, once.
+  - `TestAGateNotJudgedAloneRefuses`: only `b` fails. The run is refused with `b`'s own reason, and no step runs.
+  - `TestAGateNotJudgedHasPatience`: `a` may take 10 seconds, `b` has no time and is unjudged. The run waits for `a`, and once the controller is read `b` is judged on that model. With `b` refusing there for a reason of its own the run is refused at once.
+  - `TestPowerOffNamesTheControllerOnce` in `linstor`, and the same for a reboot and a join: a model whose controller gave no answer, all gates asked. Exactly one failure isn't `ErrUnjudged`, and for the power-off and the reboot it is that of the gate on `Synced`, which has the way on.
+- [ ] **Step 2: Run them.** `go test ./runtime ./linstor -run 'NotJudged|ControllerOnce' -v`. Expected: FAIL to build.
+- [ ] **Step 3: Implement.** A carried run that asks the gates, `virga operation` and `operateOnceGatesHold` go by the same rule. No gate that is judged on the plan's model alone hides behind one on the live model: such a one is unjudged only when the live model has the controller unread too.
+- [ ] **Step 4: Run** `go test ./model ./runtime ./linstor ./incusos ./cluster -race`. Expected: PASS.
+- [ ] **Step 5: Commit** `model: Let a gate say it wasn't judged`, `runtime: …`, `linstor: Report an unread controller once`, and `docs:` for 5.6 (gates) and 6.4.
+
+---
+
+### Task 17: A reboot and an update see what is behind before they start
+
+**Files:**
+- Modify: `linstor/reboot.go` (`BeforeReboot`), `linstor/update.go` (`NeedsReboot`), `incusos/update.go` (`RebootRequirer`, `toReboot`, the note), `test/hooked/hooked.go`
+- Test: `linstor/reboot_test.go`, `linstor/update_test.go`, `incusos/hooks_test.go`, `incusos/update_test.go`
+
+**Interfaces:**
+- Changes: `RebootRequirer.NeedsReboot(c *model.Cluster, member string) (needed bool, unknown string)`, where `unknown` is why it can't be told, `""` when it can.
+
+- [ ] **Step 1: Write the failing tests**
+  - `TestRebootGateOnTheStagedSatellite`: node-2 has 1.36.0 staged while the controller is 1.35.3. `virga incusos reboot node-2` has the gate `node-2 starts the controller's satellite`, which refuses with both versions and what `toOneVersion` says. With the same version it holds. A resume has no such gate or one that holds, and its wait still judges it.
+  - `TestARollHasNoGateOnTheStagedSatellite`: an update that changes the satellites' version, whose members have the old one staged when it is planned, isn't refused by it.
+  - `TestAnUpdateSaysWhatItCannotTell`: every member runs the target. With node-2's satellite `OFFLINE` the note is `every member runs <release>, the newest on <channel>. Whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Run the update again once it is ONLINE`, and `nothing to update` isn't in it. With the lists unread it is said once for all members, with the reason. With all known the note is today's.
+- [ ] **Step 2: Run them.** `go test ./linstor ./incusos -run 'StagedSatellite|CannotTell' -v`. Expected: FAIL.
+- [ ] **Step 3: Implement.** The gate is `Unjudged` for an unread controller, by Task 16. A member is behind by what is known even when something else about it isn't.
+- [ ] **Step 4: Run** `go test ./linstor ./incusos ./test/... -race` and `go vet -tags system ./test/...`. Expected: PASS.
+- [ ] **Step 5: Commit** `incusos: Let a module say it can't tell whether a member is behind`, `linstor: Refuse a reboot into another satellite`, and `docs:` for 6.2 and 6.4.
+
+---
+
+### Task 18: Each end of an update and a reboot has a way on
+
+**Files:**
+- Modify: `incusos/update.go`, `incusos/reboot.go`, `linstor/update.go`, `linstor/checks.go`, `examples/cluster-linstor/virga/controller/install.go`
+- Test: beside each, and `examples/cluster-linstor/virga/controller/module_test.go`
+
+- [ ] **Step 1: Write the failing tests.** Each brings its end about through the plan's own entry, by name, and asks for the way on in what the run says last. Each way on has to work from the state the end leaves, so each test also makes the next plan and finds no gate of it that refuses for the same cause.
+  - **A member booted a later OS than the target,** the wait `<member> runs <release>`: `Run virga operation abandon and the update again, which brings every member to the newest release`. The same for the older image picked at the boot menu, and for a check in the stage that staged a later release, where no member was rebooted and it says so.
+  - **`ControllerUpgraded`** as the `Done` of a step: with a controller on an older version it says what `controllerRunsStaged` says. With one that isn't read, how to start it. With a member that has not staged the satellite, `resume the operation, which stages it`.
+  - **`<member> and the others reach each other`,** and the wait before it, `<member> is ready and back in the cluster`: the member is still `Evacuated`, so `See to what the report names and resume the operation, which restores <member>. incus cluster restore <remote>:<member> brings back what can't wait`.
+  - **An old size where one link is lost and another isn't known:** the refusal names the node whose link is lost and says what makes the size count: `Start a container on each of node-2 and node-3, or bring back the link between node-1 and node-2`, with the nodes that lack a reading.
+  - **`upgrade LINSTOR's controller` with the instance stopped:** `linstor-controller isn't running. Start it with incus start <remote>:linstor-controller, then resume the operation`, and `incus cluster restore <remote>:<member>` in its place when its member is `Evacuated`. No install is tried.
+- [ ] **Step 2: Run them.** Expected: FAIL, each on the missing way on.
+- [ ] **Step 3: Implement.** No new kind of entry. A wait takes `OnFailure`, a step's `Done` has it in its error.
+- [ ] **Step 4: Run** `go test ./incusos ./linstor -race`, and `go test ./...` in `examples/cluster-linstor/virga`. Expected: PASS.
+- [ ] **Step 5: Commit** one per package, and `docs:` for 6.2 and 6.4.
+
+---
+
+### Task 19: An app that fails in Incus's own start is started again
+
+**Files:**
+- Modify: `linstor/state.go`, `linstor/observe.go` (what the module keeps), `linstor/reboot.go`
+- Test: `linstor/reboot_test.go`, `linstor/state_test.go`, `runtime/` for the resume
+
+**Interfaces:**
+- Produces: `State.Kept`, with `Kept{Ran []cluster.Instance-ref by member}`, kept as `incusos` keeps its pools. Two steps, only for the member that the controller's instance runs on: `note what runs on <member>` before its evacuation, with `Keeps: true`, and `start what stopped on <member>` right after its restore.
+
+- [ ] **Step 1: Write the failing tests**
+  - `TestAnAppThatFailedInIncussOwnStartIsStarted`: on the controller's member an app ran, and after the restore it is Stopped there. The step starts it, and the reboot ends as done with it running. One that runs already, on that member or another, isn't touched. One that was stopped before the reboot isn't started. The controller's own instance isn't in the list.
+  - `TestAResumeStillStartsIt`: that start fails, and the run fails with `default/app` named. The resume, planned from a model that has the app Stopped, starts it. When it can't, it fails again and doesn't end as done.
+  - `TestTheListEndsWithTheReboot`: nothing is kept once the member's entries are done, and a list left by an abandoned reboot is replaced by the next one's.
+  - `TestAMemberWithoutTheControllerHasNoSuchSteps`, in a reboot and in a roll. In a roll the list of one member doesn't replace what another field keeps.
+- [ ] **Step 2: Run them.** `go test ./linstor ./runtime -run 'OwnStart|StillStarts|ListEnds|NoSuchSteps' -v`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Incus may be starting the app at that very time, so a start that fails while the app then runs is no failure, as `cluster.StartInstance` has it, and the step's `Done` waits for the rest. An app that someone stops during the reboot is started too, and 6.4 says so.
+- [ ] **Step 4: Run** `go test ./linstor ./cluster ./incusos ./runtime -race`. Expected: PASS.
+- [ ] **Step 5: Commit** `linstor: Start what Incus's own start left stopped`, and `docs:` for 6.4 and 5.5's list of what is kept.
+
+---
 
 ## Where each item of section 14 went
 
@@ -550,3 +675,8 @@ func changes(before, after map[string]string) []string
 | The driver of `just example` | 13 |
 | A node that never answers, a member that hangs | 9 |
 | The names of LINSTOR's pools | 12 |
+| The re-attach remedy | 15 |
+| A controller that doesn't answer is reported once | 16 |
+| A reboot into another satellite, an update that can't tell | 17 |
+| Each end has a way on | 18 |
+| An app that fails in Incus's own start | 19 |
