@@ -220,3 +220,40 @@ func TestRebootOfAMemberLeftEvacuatedWithBoth(t *testing.T) {
 		requireReport(t, p, readyWait("node-2"), c, "")
 	})
 }
+
+// Each module brings up what the joining node needs of it before the node's storage, and neither needs the other's.
+func TestJoinWithBoth(t *testing.T) {
+	gates := map[string][]string{
+		"linstor": {"the linstor section, for node-3", "node-3's satellite is the controller's version", "LINSTOR lists no old storage pool on node-3", "the pool remote can place on node-3", "drive node-3:linstor"},
+		"ovn":     {"OVN has a leader", "a member has OVN's database", "OVN lists no old chassis of node-3"},
+	}
+
+	before := map[string][]string{
+		"linstor": {
+			"create pool linstor on node-3", "create volume linstor/linstor on node-3", "enable node-3's satellite", "pin node-3's incus-linstor",
+			"register node-3 in LINSTOR", "node-3's satellite is online", "create LINSTOR's storage pool on node-3",
+		},
+		"ovn": {"enable node-3's OVN service"},
+	}
+
+	// node-3 is a member already, as in a second run.
+	c := withBoth(t)
+
+	inEitherOrder(t, c, join("node-3"), func(t *testing.T, p *plan.Plan, first, second string) {
+		requireNames(t, "gates", gateNames(p), slices.Concat(
+			[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "drive node-3:data"},
+			ofModules(gates, first, second),
+		))
+		requireRefusals(t, p, c, map[string]string{})
+		requireNames(t, "entries", entryNames(p), slices.Concat(
+			[]string{"clear node-3's certificate"},
+			ofModules(before, first, second),
+			[]string{
+				"create pool data on node-3", "create volume data/incus on node-3",
+				"join node-3", "node-3 is online with its pools",
+				"node-3 is a chassis", "node-3's OVN networks have started",
+				"every member reaches the others",
+			},
+		))
+	})
+}

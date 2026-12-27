@@ -47,7 +47,7 @@ type service struct {
 
 	mu     sync.Mutex
 	config config
-	fails  int // the status of a PUT that fails, whose error has the body it was sent, 0 for one that works
+	fails  func(body string) (status int, answer any) // what a PUT with body fails with, nil for one that works
 }
 
 // serve has node serve its OVN service with c.
@@ -78,8 +78,8 @@ func serve(node *fake.Node, c config) *service {
 
 		s.config = sent.Config
 
-		if s.fails != 0 {
-			return s.fails, "can't do " + string(body)
+		if s.fails != nil {
+			return s.fails(string(body))
 		}
 
 		return http.StatusOK, nil
@@ -88,12 +88,15 @@ func serve(node *fake.Node, c config) *service {
 	return s
 }
 
-// failing has every PUT fail with status, 0 for none.
+// failing has every PUT fail with status and an error that has the body it was sent, 0 for none.
 func (s *service) failing(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.fails = status
+	s.fails = nil
+	if status != 0 {
+		s.fails = func(body string) (int, any) { return status, "can't do " + body }
+	}
 }
 
 // requirePuts fails the test unless want are the configs that s was sent, in order.
