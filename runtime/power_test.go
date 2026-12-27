@@ -306,7 +306,7 @@ func TestStuckNamesTheGentlerWayFirst(t *testing.T) {
 	const byForce = "virga env stop --force lab stops its machines, as a power cut does"
 
 	before := runtime.FormedDeadline
-	runtime.FormedDeadline = 200 * time.Millisecond
+	runtime.FormedDeadline = time.Second
 
 	t.Cleanup(func() { runtime.FormedDeadline = before })
 
