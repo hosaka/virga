@@ -327,7 +327,7 @@ func TestObserveBeforeAnyController(t *testing.T) {
 	s := observe(t, newTarget(t), formed(t, nodes, ""))
 
 	want := &linstor.State{
-		Settings: &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, Diskless: []string{"node-3"}, PlaceCount: 2},
+		Settings: &linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, Diskless: []string{"node-3"}, PlaceCount: 2, OSPool: "linstor", StoragePool: "linstor"},
 		Members: map[string]linstor.Member{
 			"node-1": {Staged: "1.35.3", Pinned: true, Enabled: true, Addresses: []string{"127.0.0.1"}},
 			"node-2": {Staged: "1.35.3", Pinned: true, Addresses: []string{"127.0.0.1"}},

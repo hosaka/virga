@@ -774,6 +774,37 @@ func TestCreateTheStoragePool(t *testing.T) {
 	requireNotDone(t, step, a, true, ctl.refusal)
 }
 
+func TestStoragePoolUnderOtherNames(t *testing.T) {
+	answers := withoutNode1(t)
+	answers["/v1/nodes"] = recorded(t, "app")["/v1/nodes"]
+
+	ctl := serveController(t, answers)
+	c := underOtherNames(t, otherNames())
+	step, a := toDo(t, c, "create LINSTOR's storage pool on node-1", ctl.URL)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes/node-1/storage-pools {"storage_pool_name":"fast","provider_kind":"ZFS_THIN","props":{"StorDriver/StorPoolName":"data/linstor"}}`})
+
+	node := threeNodes(t)[0]
+	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+	c.Nodes["node-1"] = model.Node{Address: node.Addr()}
+	step, a = toDo(t, c, "create the Incus pool remote", "")
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	posted := node.Bodies("/1.0/storage-pools")
+	if len(posted) != 2 || !strings.Contains(posted[1], `"linstor.resource_group.storage_pool":"fast"`) {
+		t.Errorf("the pools posted are %q, want the second with storage_pool fast", posted)
+	}
+}
+
 func TestCreateTheIncusPool(t *testing.T) {
 	config := api.ConfigMap{"linstor.resource_group.storage_pool": "linstor", "linstor.resource_group.place_count": "2"}
 	define := api.StoragePoolsPost{Name: "remote", Driver: "linstor"}

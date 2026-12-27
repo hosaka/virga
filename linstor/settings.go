@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 
 	"hosaka.cc/virga/cluster"
@@ -13,8 +14,17 @@ import (
 // defaultPlaceCount is how many replicas a volume has when the section doesn't say.
 const defaultPlaceCount = 2
 
-// osPool is the IncusOS pool on a member's drives for LINSTOR.
-const osPool = "linstor"
+// defaultPool names the IncusOS pool for LINSTOR and LINSTOR's storage pool on it when the section doesn't.
+const defaultPool = "linstor"
+
+// systemPool is IncusOS's own pool, on the boot drive.
+const systemPool = "local"
+
+// ZFS's rules for a pool's name, which IncusOS passes on to zpool create.
+var (
+	zfsName     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.: -]*$`)
+	zfsReserved = regexp.MustCompile(`^(log$|mirror|raidz|draid|spare)`)
+)
 
 // Settings is the linstor section of a topology.
 type Settings struct {
@@ -23,6 +33,9 @@ type Settings struct {
 	Layout     string   `json:"layout,omitempty" yaml:"layout,omitempty"`           // the IncusOS pool type of more than one drive
 	Diskless   []string `json:"diskless,omitempty" yaml:"diskless,omitempty"`       // the members without LINSTOR storage
 	PlaceCount int      `json:"place_count,omitempty" yaml:"place_count,omitempty"` // 2 when 0
+
+	OSPool      string `json:"os_pool,omitempty" yaml:"os_pool,omitempty"`           // the IncusOS pool on a member's drives, linstor when ""
+	StoragePool string `json:"storage_pool,omitempty" yaml:"storage_pool,omitempty"` // LINSTOR's storage pool on it, linstor when ""
 }
 
 // SettingsOf reads and checks the topology's linstor section, nil without one or without a topology.
@@ -44,6 +57,8 @@ func SettingsOf(t *topology.Topology) (*Settings, error) {
 	}
 
 	s.PlaceCount = cmp.Or(s.PlaceCount, defaultPlaceCount)
+	s.OSPool = cmp.Or(s.OSPool, defaultPool)
+	s.StoragePool = cmp.Or(s.StoragePool, defaultPool)
 
 	err = s.check(t, local.Pools)
 	if err != nil {
@@ -53,7 +68,7 @@ func SettingsOf(t *topology.Topology) (*Settings, error) {
 	return &s, nil
 }
 
-// check refuses a pool name or a drive the cluster module's pools have taken, and storage Virga can't create on every node of t that isn't diskless.
+// check refuses a pool name or a drive that is taken, and storage Virga can't create on every node of t that isn't diskless.
 func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) error {
 	if s.Pool == "" {
 		return errors.New("the pool has no name")
@@ -63,12 +78,17 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		return fmt.Errorf("place_count is %d, and a volume has at least one replica", s.PlaceCount)
 	}
 
+	err := s.checkPoolNames()
+	if err != nil {
+		return err
+	}
+
 	for _, p := range local {
 		switch p.Name {
 		case s.Pool:
 			return fmt.Errorf("pool %s is in the section of module cluster too", s.Pool)
-		case osPool:
-			return fmt.Errorf("pool %s of module cluster and LINSTOR's storage would both be the IncusOS pool %s on a member", p.Name, osPool)
+		case s.OSPool:
+			return fmt.Errorf("pool %s of module cluster and LINSTOR's storage would both be the IncusOS pool %s on a member", p.Name, s.OSPool)
 		}
 
 		for _, d := range s.Drives {
@@ -93,18 +113,34 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 
 		withStorage++
 
-		err := s.checkNode(n)
+		err = s.checkNode(n)
 		if err != nil {
 			return err
 		}
 	}
 
-	err := s.checkPlaceCount(withStorage)
+	err = s.checkPlaceCount(withStorage)
 	if err != nil {
 		return err
 	}
 
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
+}
+
+// checkPoolNames refuses a name that IncusOS wouldn't create a pool of, or that LINSTOR has taken.
+func (s Settings) checkPoolNames() error {
+	switch {
+	case !zfsName.MatchString(s.OSPool):
+		return fmt.Errorf("os_pool is %q, and a ZFS pool's name begins with a letter and has only letters, digits, spaces and _ - . :", s.OSPool)
+	case zfsReserved.MatchString(s.OSPool):
+		return fmt.Errorf("os_pool is %q, and ZFS reserves log and the names that begin with mirror, raidz, draid or spare", s.OSPool)
+	case s.OSPool == systemPool:
+		return fmt.Errorf("os_pool is %s, the pool IncusOS keeps on a node's boot drive", systemPool)
+	case s.StoragePool == disklessPool:
+		return fmt.Errorf("storage_pool is %s, which LINSTOR has on every node for replicas without a disk", disklessPool)
+	}
+
+	return nil
 }
 
 // checkPlaceCount refuses more replicas than nodes with LINSTOR storage, on which no volume can be created.

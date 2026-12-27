@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -225,15 +226,18 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 }
 
 func TestJoinGateOnTheResourceGroup(t *testing.T) {
-	const would = "which remote would never place on. "
+	const (
+		would = "which remote would never place on. "
+		on    = "storage_pool: fast, with os_pool for the IncusOS pool it is on"
+	)
 
 	for _, tc := range []struct {
 		group  string
 		places []string
 		want   string // "" when the gate holds
 	}{
-		{"remote", []string{"fast"}, "the pool remote places on LINSTOR's storage pool fast, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on both first, with linstor resource-group modify remote --storage-pool fast linstor where the controller runs"},
-		{"incus", []string{"fast", "slow"}, "the pool remote places on LINSTOR's storage pools fast and slow, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on all of them first, with linstor resource-group modify incus --storage-pool fast slow linstor where the controller runs"},
+		{"remote", []string{"fast"}, "the pool remote places on LINSTOR's storage pool fast, and a join gives node-3 one named linstor, " + would + "Name it in the linstor section, " + on},
+		{"incus", []string{"fast", "slow"}, "the pool remote places on LINSTOR's storage pools fast and slow, and a join gives node-3 one named linstor, " + would + "Name one of them in the linstor section, " + on},
 		{"remote", []string{"fast", "linstor"}, ""},
 		{"remote", []string{}, ""},
 	} {
@@ -254,6 +258,72 @@ func TestJoinGateOnTheResourceGroup(t *testing.T) {
 
 		requireError(t, check(c), tc.want)
 	}
+}
+
+// otherNames is remote with names of its own for both pools.
+func otherNames() linstor.Settings {
+	s := remote
+	s.OSPool, s.StoragePool = "data", "fast"
+
+	return s
+}
+
+// underOtherNames is a model whose linstor section is section and whose LINSTOR places the pool remote on fast, with the cluster module's pool on drive data named bulk.
+func underOtherNames(t *testing.T, section linstor.Settings) *model.Cluster {
+	t.Helper()
+
+	c := founded(installed(t, section), atVersion("1.35.3"))
+	c.Topology.Modules["cluster"] = cluster.Settings{Pools: []cluster.PoolSettings{{Name: "bulk", Driver: "zfs", Drives: []string{"data"}}}}
+	linstor.From(c).PlacesOn = map[string][]string{"remote": {"fast"}}
+
+	return c
+}
+
+func TestJoinUnderOtherNames(t *testing.T) {
+	const gate = "the pool remote can place on node-3"
+
+	c := underOtherNames(t, otherNames())
+	p := joinPlan(t, c)
+	requireHold(t, p.Gates(), c)
+
+	for name, say := range map[string]string{
+		"create pool data on node-3":              "create node-3's IncusOS pool data,",
+		"create volume data/linstor on node-3":    "create the volume linstor for the use linstor in node-3's pool data,",
+		"create LINSTOR's storage pool on node-3": "create the storage pool fast, zfsthin on node-3's data/linstor,",
+	} {
+		step := entryOf(t, p, name).Step
+		if !strings.HasPrefix(step.Say, say) {
+			t.Errorf("the step %s says %q, want it to begin with %q", name, step.Say, say)
+		}
+	}
+
+	step := entryOf(t, p, "create LINSTOR's storage pool on node-3").Step
+	linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "ONLINE", StoragePools: []string{"linstor"}}
+	requireError(t, step.Done(c), "LINSTOR has no storage pool fast on node-3")
+
+	linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "ONLINE", StoragePools: []string{"fast"}}
+	requireNoError(t, "with the storage pool fast listed", step.Done(c))
+
+	c = underOtherNames(t, remote)
+	requireError(t, checkOf(t, joinPlan(t, c).Gates(), gate)(c), "the pool remote places on LINSTOR's storage pool fast, and a join gives node-3 one named linstor, which remote would never place on. Name it in the linstor section, storage_pool: fast, with os_pool for the IncusOS pool it is on")
+
+	// The entry of a node that was lost is under the section's names.
+	old := rebuilt(t)
+	old.Topology.Modules["linstor"] = otherNames()
+	old.Topology.Modules["cluster"] = c.Topology.Modules["cluster"]
+	check := func() error {
+		return checkOf(t, joinPlan(t, old).Gates(), "LINSTOR lists no old storage pool on node-3")(old)
+	}
+
+	requireNoError(t, "with a storage pool linstor alone listed", check())
+
+	satellite := linstor.From(old).Satellites["node-3"]
+	satellite.StoragePools = []string{"fast"}
+	linstor.From(old).Satellites["node-3"] = satellite
+	requireError(t, check(), "LINSTOR lists the storage pool fast on node-3, and node-3 has no IncusOS pool data. For data that exists nowhere else, import the old pool with its key, POST /1.0/system/storage/:import-pool, and run this again. Otherwise remove LINSTOR's entry and its replicas there with linstor node lost node-3 on the controller, and run this again"+offersWipe("node-3"))
+
+	changeNode(old, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "data"}) })
+	requireNoError(t, "with the pool data on the node", check())
 }
 
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
