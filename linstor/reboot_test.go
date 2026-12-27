@@ -1,7 +1,9 @@
 package linstor_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,9 +25,23 @@ import (
 func rolled(t *testing.T, c *model.Cluster, began []string, members ...string) *plan.Plan {
 	t.Helper()
 
+	return resumed(t, c, began, nil, members...)
+}
+
+// resumed is rolled for a resume whose earlier run carried out the steps finished to their end.
+func resumed(t *testing.T, c *model.Cluster, began, finished []string, members ...string) *plan.Plan {
+	t.Helper()
+
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}})
 	p.SetResumed(len(began) > 0)
 	p.SetBegan(began)
+
+	ended := map[string]bool{}
+	for _, step := range finished {
+		ended[step] = true
+	}
+
+	p.SetFinished(ended)
 
 	for _, member := range members {
 		a := incusos.RebootArgs{Member: member}
@@ -49,13 +65,22 @@ func rebooting(t *testing.T, c *model.Cluster, member string) *plan.Plan {
 	return planOf(t, c, incusos.Reboot.With(incusos.RebootArgs{Member: member}))
 }
 
-// partOf are the names of member's entries before its reboot, after it and after its restore. first are those that come right after the reboot.
-func partOf(member string, first ...string) (before, after, last []string) {
+// partOf are the names of member's entries before its reboot, after it and after its restore.
+func partOf(member string) (before, after, last []string) {
 	before = []string{"LINSTOR is in sync before " + member + " reboots", "keep the size of " + member + "'s volumes that grew"}
-	after = append(first, member+"'s satellite is back", member+" has its storage pools", member+" can be restored")
+	after = []string{member + "'s satellite is back", member + " has its storage pools", member + " can be restored"}
 	last = []string{"LINSTOR is in sync with " + member + " back"}
 
 	return before, after, last
+}
+
+// partWithTheController is partOf for the member that LINSTOR's controller runs on.
+func partWithTheController(member string) (before, after, last []string) {
+	before, after, last = partOf(member)
+
+	return append(before, "note what runs on "+member),
+		append([]string{"readmit " + member, "start LINSTOR's controller on " + member}, after...),
+		append([]string{"start what stopped on " + member}, last...)
 }
 
 // setInstance changes the instance name in c.
@@ -120,12 +145,12 @@ func requireHolds(t *testing.T, what string, check model.Check, c *model.Cluster
 func TestRebootPart(t *testing.T) {
 	c := inSync(t)
 
-	for member, first := range map[string][]string{
-		"node-2": nil,
-		"node-1": {"readmit node-1", "start LINSTOR's controller on node-1"},
+	for member, part := range map[string]func(string) ([]string, []string, []string){
+		"node-2": partOf,
+		"node-1": partWithTheController,
 	} {
 		p := rebooting(t, c, member)
-		before, after, last := partOf(member, first...)
+		before, after, last := part(member)
 
 		requireNames(t, "entries", entryNames(p), slices.Concat(before,
 			[]string{"every member but " + member + " is online", "evacuate " + member, "every member but " + member + " is still up", "reboot " + member, member + " is ready and back in the cluster", member + " and the others reach each other"},
@@ -143,7 +168,7 @@ func TestRebootPart(t *testing.T) {
 			t.Errorf("the gates have %s, %s and %s to hold, want 10 seconds for the second alone", p.Within(gates[0]), p.Within(gates[1]), p.Within(gates[2]))
 		}
 
-		deadlines := map[string]time.Duration{before[0]: 15 * time.Minute, member + "'s satellite is back": 5 * time.Minute, member + " has its storage pools": 5 * time.Minute, member + " can be restored": 15 * time.Minute, last[0]: 15 * time.Minute}
+		deadlines := map[string]time.Duration{before[0]: 15 * time.Minute, member + "'s satellite is back": 5 * time.Minute, member + " has its storage pools": 5 * time.Minute, member + " can be restored": 15 * time.Minute, "LINSTOR is in sync with " + member + " back": 15 * time.Minute}
 		for name, want := range deadlines {
 			got := entryOf(t, p, name).Wait.Deadline
 			if got != want {
@@ -491,7 +516,7 @@ func TestResumeLeavesOutWhatIsOver(t *testing.T) {
 	)
 
 	// The controller's member is still to come.
-	before1, after1, back1 := partOf("node-1", "readmit node-1", "start LINSTOR's controller on node-1")
+	before1, after1, back1 := partWithTheController("node-1")
 	toCome := slices.Concat(before1, after1, back1)
 
 	_, after3, _ := partOf("node-3")
@@ -506,6 +531,37 @@ func TestResumeLeavesOutWhatIsOver(t *testing.T) {
 	} {
 		p := rolled(t, inSync(t), tc.began, "node-2", "node-3", "node-1")
 		requireNames(t, "entries with "+name, entryNames(p), slices.Concat(tc.want, toCome))
+	}
+}
+
+func TestAMemberWithoutTheControllerHasNoSuchSteps(t *testing.T) {
+	requireNames(t, "steps of node-2's reboot", ownSteps(rebooting(t, inSync(t), "node-2")), nil)
+	requireNames(t, "steps of a roll", ownSteps(rolled(t, inSync(t), nil, "node-2", "node-1", "node-3")), []string{noteRan, startStopped})
+}
+
+// ownSteps are the names of p's steps on what runs on the controller's member.
+func ownSteps(p *plan.Plan) []string {
+	return slices.DeleteFunc(entryNames(p), func(name string) bool {
+		return !strings.HasPrefix(name, "note what runs on ") && !strings.HasPrefix(name, "start what stopped on ")
+	})
+}
+
+func TestAResumeHasTheStepsThatAreLeft(t *testing.T) {
+	const evacuate, restore, evacuateNext = "evacuate node-1", "restore node-1", "evacuate node-2"
+
+	for name, tc := range map[string]struct {
+		began, finished []string
+		want            []string
+	}{
+		"before the evacuation":                    {[]string{noteRan}, []string{noteRan}, []string{noteRan, startStopped}},
+		"once the evacuation began":                {[]string{noteRan, evacuate}, []string{noteRan}, []string{startStopped}},
+		"once the restore began":                   {[]string{noteRan, evacuate, restore}, []string{noteRan, evacuate}, []string{startStopped}},
+		"after the restore":                        {[]string{noteRan, evacuate, restore}, []string{noteRan, evacuate, restore}, []string{startStopped}},
+		"after a start that failed":                {[]string{noteRan, evacuate, restore, startStopped}, []string{noteRan, evacuate, restore}, []string{startStopped}},
+		"after the start":                          {[]string{noteRan, evacuate, restore, startStopped}, []string{noteRan, evacuate, restore, startStopped}, nil},
+		"with the next member of a roll evacuated": {[]string{noteRan, evacuate, restore, startStopped, evacuateNext}, []string{noteRan, evacuate, restore, startStopped, evacuateNext}, nil},
+	} {
+		requireNames(t, "steps "+name, ownSteps(resumed(t, inSync(t), tc.began, tc.finished, "node-1", "node-2")), tc.want)
 	}
 }
 
@@ -676,6 +732,178 @@ func TestStartTheController(t *testing.T) {
 
 	setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 	requireError(t, step.Done(c), "default/linstor-controller isn't running")
+}
+
+func TestNoteWhatRuns(t *testing.T) {
+	step := entryOf(t, rolled(t, appOn(inSync(t), "node-3", "Running"), nil, "node-1"), noteRan).Step
+
+	for name, tc := range map[string]struct {
+		live       *model.Cluster // the run's newest model
+		kept, said string
+		err        string // "" for none
+	}{
+		"an app that came later":     {appOn(inSync(t), "node-1", "Running"), `{"ran":{"node-1":[{"project":"default","name":"app"}]}}`, "running on node-1: default/app", ""},
+		"an app that is stopped":     {appOn(inSync(t), "node-1", "Stopped"), "null", "running on node-1: none", ""},
+		"an app on another":          {appOn(inSync(t), "node-2", "Running"), "null", "running on node-1: none", ""},
+		"the instances weren't read": {unreadInstances(t), "", "", "the instances weren't read: no route"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var kept, said string
+
+			target := newTarget(t)
+			target.Earlier = tc.live
+
+			err := step.Do(t.Context(), &plan.Action{Target: target, Say: func(text string) { said = text }, Keep: func(_ string, doc any) error {
+				data, err := json.Marshal(doc)
+				kept = string(data)
+
+				return err
+			}})
+			if tc.err != "" {
+				requireError(t, err, tc.err)
+			} else if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+
+			if kept != tc.kept || said != tc.said {
+				t.Errorf("Do kept %s and said %q, want %s and %q", kept, said, tc.kept, tc.said)
+			}
+		})
+	}
+}
+
+// unreadInstances is inSync with a list of the instances that wasn't read.
+func unreadInstances(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := inSync(t)
+	cluster.From(c).Instances, cluster.From(c).Unread = nil, "no route"
+
+	return c
+}
+
+func TestStartWhatStopped(t *testing.T) {
+	// An instance reads as each of its statuses, one after the other and the last from then on, "" for one that is gone.
+	type instance struct {
+		reads   []string
+		refused string // why Incus ends its start in failure, "" for one that works
+	}
+
+	for name, tc := range map[string]struct {
+		instances map[string]instance
+		silent    bool     // whether LINSTOR's controller gives no answer
+		starts    []string // each instance that was asked to start
+		said      []string
+		err       string // "" for none, and the list goes
+	}{
+		"one that Incus starts meanwhile":      {map[string]instance{"app": {[]string{"Stopped", "Stopped", "Stopped", "Running"}, "forkstart"}}, false, []string{"app"}, nil, ""},
+		"one that Incus still cleans up after": {map[string]instance{"app": {[]string{"Running", "Stopped", "Running"}, ""}}, false, []string{"app"}, nil, ""},
+		"one that is gone":                     {map[string]instance{"app": {[]string{""}, ""}, "db": {[]string{"Stopped", "Running"}, ""}}, false, []string{"db"}, []string{"left alone: default/app, it is gone"}, ""},
+		"one that fails beside others": {
+			map[string]instance{"app": {[]string{"Stopped"}, "forkstart"}, "db": {[]string{"Stopped", "Running"}, ""}, "web": {[]string{"Stopped"}, "no space left"}},
+			false,
+			[]string{"app", "db", "web"},
+			nil, "default/app: forkstart, default/web: no space left",
+		},
+		"one that fails without the controller": {
+			map[string]instance{"app": {[]string{"Stopped"}, "forkstart"}},
+			true,
+			[]string{"app"},
+			nil,
+			"default/app: forkstart. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			within := time.Minute
+			if tc.err != "" {
+				within = 50 * time.Millisecond
+			}
+
+			linstor.ShortenStart(t, within, 10*time.Millisecond)
+
+			nodes := threeNodes(t)
+
+			live := inSync(t)
+			if tc.silent {
+				live = silent(live)
+			}
+
+			linstor.From(live).Kept.Ran = map[string][]cluster.KeptInstance{}
+
+			planned := inSync(t)
+			for i, node := range []string{"node-1", "node-2", "node-3"} {
+				planned.Nodes[node] = model.Node{Address: nodes[i].Addr()}
+			}
+
+			for _, name := range slices.Sorted(maps.Keys(tc.instances)) {
+				i, reads := tc.instances[name], 0
+				linstor.From(live).Kept.Ran["node-1"] = append(linstor.From(live).Kept.Ran["node-1"], cluster.KeptInstance{Project: "default", Name: name})
+
+				nodes[0].HandleFunc("/1.0/instances/"+name, func(*http.Request) (int, any) {
+					status := i.reads[min(reads, len(i.reads)-1)]
+					reads++
+
+					if status == "" {
+						return http.StatusNotFound, "Instance not found"
+					}
+
+					return http.StatusOK, api.Instance{Name: name, Status: status}
+				})
+
+				if i.reads[0] != "" {
+					nodes[0].HandleFunc("/1.0/instances/"+name+"/state", func(*http.Request) (int, any) { return goesOn(name) })
+					nodes[0].Handle("/1.0/operations/"+name+"/wait", endedFor(i.refused))
+				}
+			}
+
+			var (
+				mu      sync.Mutex
+				said    []string
+				removed bool
+			)
+
+			target := newTarget(t)
+			target.Earlier = live
+
+			step := entryOf(t, rolled(t, planned, nil, "node-1"), startStopped).Step
+			err := step.Do(t.Context(), &plan.Action{
+				Target: target,
+				Say: func(text string) {
+					mu.Lock()
+					defer mu.Unlock()
+
+					said = append(said, text)
+				},
+				Keep: func(_ string, doc any) error {
+					removed = doc == nil
+
+					return nil
+				},
+			})
+
+			if tc.err != "" {
+				requireError(t, err, tc.err)
+			} else if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+
+			if removed != (tc.err == "") {
+				t.Errorf("the list was removed: %t, want %t", removed, tc.err == "")
+			}
+
+			var starts []string
+
+			for name := range tc.instances {
+				if len(nodes[0].Bodies("/1.0/instances/"+name+"/state")) > 0 && tc.instances[name].reads[0] != "" {
+					starts = append(starts, name)
+				}
+			}
+
+			slices.Sort(starts)
+			requireNames(t, "starts", starts, tc.starts)
+			requireNames(t, "lines said", said, tc.said)
+		})
+	}
 }
 
 func TestRebootWaitsSayHowToGoOn(t *testing.T) {

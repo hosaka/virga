@@ -23,3 +23,13 @@ var (
 	Reattachable   = reattachable
 	ReattachRemedy = reattachRemedy
 )
+
+// ShortenStart sets how long the reboot tries what stopped and how long it waits between tries, for the rest of the test.
+func ShortenStart(t *testing.T, within, retry time.Duration) {
+	t.Helper()
+
+	savedWithin, savedRetry := startWithin, startRetry
+	startWithin, startRetry = within, retry
+
+	t.Cleanup(func() { startWithin, startRetry = savedWithin, savedRetry })
+}

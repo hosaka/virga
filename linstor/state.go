@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"slices"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 )
 
-// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty, Unread and IncusUnread too.
+// State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings, Members and Kept is empty, Unread and IncusUnread too.
 type State struct {
 	Settings       *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
 	Controller     Controller           `json:"controller"`
@@ -20,6 +21,12 @@ type State struct {
 	PlacesOn       map[string][]string  `json:"places_on"`              // by Incus pool, the storage pools its resource group places on, empty for any. A pool has no entry when LINSTOR didn't list its group and when the lists weren't read
 	Unread         string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
 	IncusUnread    string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
+	Kept           Kept                 `json:"kept,omitzero"`
+}
+
+// Kept is what the module keeps: what ran beside LINSTOR's controller on a member that reboots, by member, from before its evacuation until all of it runs again.
+type Kept struct {
+	Ran map[string][]cluster.KeptInstance `json:"ran"`
 }
 
 // Controller is the LINSTOR controller the cluster uses, empty without a connection.
