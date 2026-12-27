@@ -39,7 +39,7 @@ type Kept struct {
 	Infrastructure []KeptInstance `json:"infrastructure,omitempty"`
 }
 
-// KeptInstance is an instance that a module named as infrastructure when a power-off noted the running apps.
+// KeptInstance is an instance in what a module keeps.
 type KeptInstance struct {
 	Project string `json:"project"`
 	Name    string `json:"name"`
