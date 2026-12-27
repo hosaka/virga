@@ -575,7 +575,7 @@ func TestARebootStoppedBeforeTheRestoreGoesOn(t *testing.T) {
 
 				return func() { apart.Store(false) }
 			},
-			see + "incus cluster restore <remote>:node-2 brings back what can't wait",
+			see + "Through a member that reaches it, incus cluster restore <remote>:node-2 brings back what can't wait",
 		},
 	} {
 		t.Run(wait, func(t *testing.T) {

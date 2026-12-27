@@ -799,7 +799,7 @@ func TestTheWayToTheNextUpdate(t *testing.T) {
 			began:   began,
 			wait:    "node-2 staged B",
 			gate:    "no member is evacuated",
-			first:   "virga incusos reboot node-3",
+			first:   "virga incusos reboot node-3 once every other member is Online",
 			run:     func(live *model.Cluster) { act(t, live, "reboot node-3"); act(t, live, "restore node-3") },
 		},
 		"with a member Evacuated that has": {

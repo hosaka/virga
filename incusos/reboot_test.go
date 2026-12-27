@@ -700,15 +700,35 @@ func TestTheFirstWaitOfAResumedRebootNamesAWayOnByItsReport(t *testing.T) {
 	}
 }
 
-func TestARestoreThatBeganIsNotAskedForByHand(t *testing.T) {
-	for _, began := range []string{"readmit node-2", "restore node-2"} {
-		p := rebootPlan(updatable(t), "node-2", "evacuate node-2", "reboot node-2", began)
+func TestAResumeOffersTheRestoreByHand(t *testing.T) {
+	const (
+		see  = "See to what the report names and resume the operation"
+		hand = "incus cluster restore <remote>:node-2 brings back what can't wait"
+	)
 
-		for _, name := range []string{"node-2 is ready and back in the cluster", "node-2 and the others reach each other"} {
-			got := waitOf(t, p, name).OnFailure(errors.New("node-2 isn't ready yet"))
-			if got != "" {
-				t.Errorf("once an earlier run began to %s the wait %s says %q, want nothing", began, name, got)
+	for name, tc := range map[string]struct {
+		began    string
+		finished bool
+		want     func(condition string) string
+	}{
+		"after a readmission": {"readmit node-2", true, func(condition string) string { return see + ", which restores node-2. " + condition + hand }},
+		// A resume passes over a restore that left node-2 Online, whether or not everything on it came back.
+		"after a restore that didn't finish": {"restore node-2", false, func(condition string) string { return see + ". " + condition + hand }},
+		"after a restore that finished":      {"restore node-2", true, func(string) string { return "" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := rebootPlan(updatable(t), "node-2", "evacuate node-2", "reboot node-2", tc.began)
+			p.SetFinished(map[string]bool{tc.began: tc.finished})
+
+			for wait, condition := range map[string]string{
+				"node-2 is ready and back in the cluster": "Once its Incus answers, ",
+				"node-2 and the others reach each other":  "Through a member that reaches it, ",
+			} {
+				got := waitOf(t, p, wait).OnFailure(errors.New("node-2 isn't ready yet"))
+				if got != tc.want(condition) {
+					t.Errorf("the wait %s says %q, want %q", wait, got, tc.want(condition))
+				}
 			}
-		}
+		})
 	}
 }

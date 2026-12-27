@@ -374,7 +374,7 @@ func missed(planned, c *model.Cluster, err error) error {
 		case Rebooted(planned, name)(c) == nil:
 			first = append(first, "incus cluster restore <remote>:"+name)
 		default:
-			first = append(first, "virga incusos reboot "+name)
+			first = append(first, "virga incusos reboot "+name+" once every other member is Online")
 		}
 	}
 
