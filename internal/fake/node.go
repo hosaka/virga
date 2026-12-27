@@ -143,7 +143,10 @@ func (n *Node) Handle(path string, metadata any) {
 	})
 }
 
-// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text, and 202 with an api.Operation is that operation's creation.
+// Raw is metadata that the node writes to the connection as it is, in place of an answer, before it ends the connection.
+type Raw string
+
+// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text, and 202 with an api.Operation is that operation's creation. With a Raw the status counts for nothing.
 func (n *Node) HandleFunc(path string, fn func(r *http.Request) (status int, metadata any)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -241,6 +244,13 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 		status, metadata = fn(r)
 	}
 
+	raw, isRaw := metadata.(Raw)
+	if isRaw {
+		writeRaw(w, raw)
+
+		return
+	}
+
 	resp := api.ResponseRaw{Type: api.SyncResponse, Status: api.Success.String(), StatusCode: int(api.Success), Metadata: metadata}
 
 	op, async := metadata.(api.Operation)
@@ -255,6 +265,17 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// writeRaw takes the request's connection over, writes raw to it and closes it.
+func writeRaw(w http.ResponseWriter, raw Raw) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+
+	_, _ = io.WriteString(conn, string(raw))
+	_ = conn.Close()
 }
 
 // ClientCertificate is a new client certificate and its key, PEM.
