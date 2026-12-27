@@ -93,8 +93,9 @@ type exampleTest struct {
 	state    string          // $XDG_STATE_HOME of every command
 	builds   string          // where the launcher builds the copy's virga/, "" until copy
 
-	ignored, listed trace        // of the file git ignores and of the one it lists
-	printed         bytes.Buffer // by every virga command
+	ignored, listed trace             // of the file git ignores and of the one it lists
+	marked          map[string]string // what the copy holds at the end of the step marker
+	printed         bytes.Buffer      // by every virga command
 }
 
 // trace is what would show that a file was read. Its name isn't in it, since a staged copy has a secrets file of its own.
@@ -293,6 +294,20 @@ func (e *exampleTest) marker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	e.marked = e.held(t)
+}
+
+// held is what the copy holds.
+func (e *exampleTest) held(t *testing.T) map[string]string {
+	t.Helper()
+
+	held, err := files(e.repo)
+	if err != nil {
+		t.Fatalf("reading the copy: %v", err)
+	}
+
+	return held
 }
 
 // scenario runs the example's scenarios, and leaves the layers of the release under test alone when one of them updates to it.
@@ -352,8 +367,13 @@ func (e *exampleTest) record(t *testing.T) {
 	}
 }
 
-// nowhere looks for the ignored file in everything the scenario left, once the same search has found the listed one.
+// nowhere finds no file of Virga's in the copy, and the ignored file in nothing the scenario left, once the same search has found the listed one.
 func (e *exampleTest) nowhere(t *testing.T) {
+	written := changes(e.marked, e.held(t))
+	if len(written) > 0 {
+		t.Errorf("the copy isn't as the step marker left it: %q", written)
+	}
+
 	left := e.left(t)
 	staged := "/workspace/copy/"
 
