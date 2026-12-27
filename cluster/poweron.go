@@ -632,24 +632,24 @@ func undialed(err error) bool {
 	return ok && failed.Op == "dial"
 }
 
-// StartInstance starts i in its project, reached at c's members, trying once within startDeadline. It is nil when i runs already.
-func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) error {
+// StartInstance starts i in its project unless it runs already, reached at c's members, trying once within startDeadline. asked is whether it asked Incus for the start.
+func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) (asked bool, err error) {
 	srv, _, err := reach(ctx, a.Target, memberAddresses(c))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	srv = srv.UseProject(i.Project)
 	if runs(srv, i.Name) {
-		return nil
+		return false, nil
 	}
 
 	err = changeState(ctx, srv, i.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
 	if err == nil || runs(srv, i.Name) {
-		return nil
+		return true, nil
 	}
 
-	return fmt.Errorf("%s: %w", i.ref(), err)
+	return true, fmt.Errorf("%s: %w", i.ref(), err)
 }
 
 // leftGone says that a start step leaves e's app alone, which Incus no longer has.

@@ -577,6 +577,46 @@ func TestNoteReadsAnAppInErrorAgain(t *testing.T) {
 	}
 }
 
+func TestReadInError(t *testing.T) {
+	stuck := app("stuck", "Error", "")
+	all := []cluster.Instance{app("a", "Running", ""), app("gone", "Error", ""), app("now", "Error", ""), stuck, app("unread", "Error", "")}
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+
+	for name, status := range map[string]string{"now": "Running", "stuck": "Error"} {
+		node.Handle("/1.0/instances/"+name, api.Instance{Name: name, Project: "default", Location: "node-1", Status: status})
+	}
+
+	node.HandleFunc("/1.0/instances/unread", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "no connection to node-2" })
+
+	c := at(formed(nodes(3), "node-1", "node-2", "node-3"), "node-1", node)
+	target := envTarget(t, []*fake.Node{node})
+
+	left, err := cluster.ReadInError(t.Context(), target, c, all)
+	if err == nil || err.Error() != "default/unread: no connection to node-2" {
+		t.Errorf("ReadInError = %v, want default/unread with its reason alone", err)
+	}
+
+	var got []string
+	for _, i := range left {
+		got = append(got, i.Name+" "+i.Status)
+	}
+
+	requireNames(t, "instances", got, []string{"a Running", "now Running", "stuck Error", "unread Error"})
+
+	// Without a member to ask none was read.
+	for name, m := range c.Members {
+		m.Status = "Offline"
+		c.Members[name] = m
+	}
+
+	left, err = cluster.ReadInError(t.Context(), target, c, all)
+	if err == nil || err.Error() != "default/gone, default/now, default/stuck, default/unread: no member is online" || !reflect.DeepEqual(left, all) {
+		t.Errorf("ReadInError with no member online = %v, %v, want all as they are and each in Error named", left, err)
+	}
+}
+
 // withBrokenApp gives h's cluster the app x beside a on node-1, which Incus refuses to stop cleanly. forced answers a forced stop of x, and x answers a GET of x.
 func withBrokenApp(h *named, forced, x func() (int, any)) {
 	for _, node := range h.nodes {

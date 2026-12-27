@@ -1433,9 +1433,9 @@ func TestStartInstance(t *testing.T) {
 			act, _ := action(envTarget(t, []*fake.Node{node}))
 			c := at(formed(nodes(3), "node-1", "node-2", "node-3"), "node-1", node)
 
-			err := cluster.StartInstance(t.Context(), act, c, cluster.Instance{Project: "apps", Name: "db"})
-			if err == nil && tc.err != "" || err != nil && err.Error() != tc.err {
-				t.Errorf("StartInstance = %v, want %q", err, tc.err)
+			asked, err := cluster.StartInstance(t.Context(), act, c, cluster.Instance{Project: "apps", Name: "db"})
+			if err == nil && tc.err != "" || err != nil && err.Error() != tc.err || asked != (tc.starts > 0) {
+				t.Errorf("StartInstance = %t, %v, want %t, %q", asked, err, tc.starts > 0, tc.err)
 			}
 
 			puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, http.MethodGet) })

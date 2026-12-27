@@ -340,7 +340,9 @@ func startControllerStep(c *model.Cluster, member string, ctl cluster.Instance) 
 		Name: "start LINSTOR's controller on " + member,
 		Say:  fmt.Sprintf("start %s, the instance LINSTOR's controller runs in, through Incus, before anything else on %s", refOf(ctl), member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return cluster.StartInstance(ctx, a, c, ctl)
+			_, err := cluster.StartInstance(ctx, a, c, ctl)
+
+			return err
 		},
 		Done: func(c *model.Cluster) error {
 			local := cluster.From(c)
@@ -438,7 +440,7 @@ func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i c
 	ran := false
 
 	for {
-		err := cluster.StartInstance(ctx, a, c, i)
+		_, err := cluster.StartInstance(ctx, a, c, i)
 
 		switch {
 		case err != nil && isGone(ctx, a, c, i):
