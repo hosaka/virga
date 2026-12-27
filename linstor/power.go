@@ -167,8 +167,7 @@ func beforeStarts(p *plan.Plan) func(report error) string {
 
 		const way = "LINSTOR has to be in sync first. See to what the report names and resume the operation. incus start starts an app that can't wait"
 
-		// Every step of a power-on comes after the wait.
-		if slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Step != nil && p.Began(e.Name()) }) {
+		if cluster.AppStartsBegan(p) {
 			return way
 		}
 
