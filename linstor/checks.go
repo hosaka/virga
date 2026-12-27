@@ -479,7 +479,7 @@ func sizesUnread(s *State, volumes []VolumeDefinition) []error {
 
 		sizes, reasons := s.readings(v)
 		if len(sizes) == 0 {
-			errs = append(errs, s.sizeUnread(s.volumeName(v.Resource), reasons))
+			errs = append(errs, s.sizeUnread(v, reasons))
 		}
 	}
 
@@ -590,8 +590,8 @@ func tally(replicas []Replica, is func(Replica) bool) int {
 	return n
 }
 
-// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else each whose links aren't known.
-func (s *State) sizeUnread(name string, reasons map[string]string) error {
+// sizeUnread is the failure of a check on v, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else what a lost link asks for, or else each whose links aren't known.
+func (s *State) sizeUnread(v VolumeDefinition, reasons map[string]string) error {
 	var (
 		failed, linked, unlinked []string
 		unknown                  bool
@@ -610,14 +610,18 @@ func (s *State) sizeUnread(name string, reasons map[string]string) error {
 		}
 	}
 
-	text, no := fmt.Sprintf("the size of %s wasn't read", name), ", no"
+	text, no := fmt.Sprintf("the size of %s wasn't read", s.volumeName(v.Resource)), ", no"
 	if len(failed) > 0 {
 		text, no = fmt.Sprintf("%s (%s)", text, strings.Join(failed, " and ")), ". No"
 	}
 
+	around := s.aroundLostLinks(v)
+
 	switch {
 	case len(linked) > 0:
 		return fmt.Errorf("%s%s container runs on %s. %s", text, no, strings.Join(linked, " or "), s.startOnOne(linked))
+	case around != "":
+		return fmt.Errorf("%s. %s", text, around)
 	case len(unlinked) > 0:
 		return fmt.Errorf("%s%s satellite gives its links and no container runs on %s. Start a container on %s whose disks aren't on LINSTOR", text, no, strings.Join(unlinked, " and "), itOr(unlinked, "each of them"))
 	case unknown:
@@ -627,9 +631,82 @@ func (s *State) sizeUnread(name string, reasons map[string]string) error {
 	return errors.New(text)
 }
 
-// startOnOne says to start a container on one of nodes. None with a disk on LINSTOR starts where the satellite is another version than the controller's.
+// aroundLostLinks says what makes a size of v count once a replica lost a link: a device read on every node, or on one that has its links back, whichever node takes the fewest steps. "" when no link is lost, or when neither can be had for a read that failed.
+func (s *State) aroundLostLinks(v VolumeDefinition) string {
+	var (
+		stopped       []string // the nodes no container runs on
+		failed, apart bool     // whether a device wasn't read for another reason, and whether a link is lost
+		back          string
+		fewest        int
+	)
+
+	replicas := s.resource(v.Resource).Replicas
+	for _, r := range replicas {
+		lost, unknown := linksOf(r, replicas)
+		apart = apart || len(lost) > 0
+
+		way, steps := "bring back the link between "+r.Node+" and "+eachOf(lost), len(lost)
+
+		switch {
+		case v.Devices[r.Node] != 0:
+		case v.DevicesUnread[r.Node] == noContainer:
+			stopped = append(stopped, r.Node)
+			way, steps = way+" and "+s.startOnEach([]string{r.Node}), steps+1
+		default:
+			failed = true
+
+			continue
+		}
+
+		if len(lost) > 0 && !unknown && (back == "" || steps < fewest) {
+			back, fewest = way, steps
+		}
+	}
+
+	var ways []string
+	if apart && !failed {
+		ways = append(ways, s.startOnEach(stopped))
+	}
+
+	if back != "" {
+		ways = append(ways, back)
+	}
+
+	if len(ways) == 0 {
+		return ""
+	}
+
+	text := strings.Join(ways, ", or ")
+
+	return strings.ToUpper(text[:1]) + text[1:]
+}
+
+// startOnEach says to start a container on each of nodes.
+func (s *State) startOnEach(nodes []string) string {
+	if s.anyMismatched(nodes) {
+		return "start a container whose disks aren't on LINSTOR on " + eachOf(nodes)
+	}
+
+	return "start a container on " + eachOf(nodes)
+}
+
+// eachOf is a single one of nodes, and each of them for more.
+func eachOf(nodes []string) string {
+	if len(nodes) == 1 {
+		return nodes[0]
+	}
+
+	return "each of " + strings.Join(nodes, " and ")
+}
+
+// anyMismatched reports whether the satellite of one of nodes is another version than the controller's, where no container with a disk on LINSTOR starts.
+func (s *State) anyMismatched(nodes []string) bool {
+	return slices.ContainsFunc(nodes, func(node string) bool { return s.Satellites[node].Connection == versionMismatch })
+}
+
+// startOnOne says to start a container on one of nodes.
 func (s *State) startOnOne(nodes []string) string {
-	if slices.ContainsFunc(nodes, func(node string) bool { return s.Satellites[node].Connection == versionMismatch }) {
+	if s.anyMismatched(nodes) {
 		return fmt.Sprintf("Start a container on %s whose disks aren't on LINSTOR", itOr(nodes, "one of them"))
 	}
 

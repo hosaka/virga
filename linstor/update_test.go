@@ -931,8 +931,6 @@ func TestControllerUpgraded(t *testing.T) {
 	requireContains(t, linstor.ControllerUpgraded(outdated(t)), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
 
 	c := readyToUpgrade(t)
-	requireContains(t, linstor.ControllerUpgraded(c), "node-1 has satellite 1.36.0 staged while the controller is 1.35.3")
-
 	linstor.From(c).Controller.Version = "1.36.0"
 	requireHolds(t, "ControllerUpgraded in a run", linstor.ControllerUpgraded, c, true)
 	requireHolds(t, "ControllerUpgraded on a resume after another release shipped", linstor.ControllerUpgraded, offering(c, later), true)
@@ -945,5 +943,61 @@ func TestControllerUpgraded(t *testing.T) {
 	current := updated(t)
 	incusos.From(current).Offers = nil
 	setSatellite(current, "node-1", "1.36.0", before)
-	requireError(t, linstor.ControllerUpgraded(current), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
+	requireContains(t, linstor.ControllerUpgraded(current), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
+}
+
+func TestAnUpgradeThatIsNotDoneGoesOn(t *testing.T) {
+	// The members have staged target and its satellite, and LINSTOR's controller is of version.
+	at := func(version string) *model.Cluster {
+		c := readyToUpgrade(t)
+		linstor.From(c).Controller.Version = version
+
+		return c
+	}
+
+	unread := at("1.36.0")
+	linstor.From(unread).Members["node-2"] = linstor.Member{Unread: "refused"}
+
+	// The run goes on with the resume of its plan.
+	resume := updating(t, outdated(t), incusos.UpdateArgs{}, []string{"stage node-3's satellite", upgrade}, linstor.Module{}, upgrader{})
+
+	for name, tc := range map[string]struct {
+		c, mended *model.Cluster
+		want      string
+	}{
+		"an older controller": {at("1.35.3"), at("1.36.0"), "LINSTOR's controller is 1.35.3 and the members staged satellite 1.36.0. Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted"},
+		"a silent controller": {silent(at("1.35.3")), at("1.36.0"), "the controller wasn't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation"},
+		"a newer controller":  {at("1.37.0"), nil, newerController},
+		"an unread satellite": {unread, at("1.36.0"), "node-2's satellite wasn't read: refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireError(t, linstor.ControllerUpgraded(tc.c), tc.want)
+
+			if tc.mended != nil {
+				requireHold(t, resume.Gates(), tc.mended)
+
+				left := firstLeft(t, resume, tc.mended)
+				if left != "evacuate node-2" {
+					t.Errorf("the resume goes on at %q, want the first reboot", left)
+				}
+			}
+		})
+	}
+}
+
+func TestAMemberThatStagedALaterReleaseByItself(t *testing.T) {
+	// node-1's own check staged later once the update had staged target, so the pin left it the satellite of target.
+	c := toStage(readyToUpgrade(t))
+	linstor.From(c).Controller.Version = "1.36.0"
+
+	requireError(t, linstor.ControllerUpgraded(c), "node-1 has staged the incus-linstor of "+target+", not that of "+later+". No member was rebooted. Run virga operation abandon and the update again, which stages it")
+
+	const stage = "stage node-1's satellite"
+
+	resume := updating(t, outdated(t), incusos.UpdateArgs{}, []string{stage, upgrade}, linstor.Module{}, upgrader{})
+	requireHolds(t, "node-1's step on a resume, which has nothing to stage", entryOf(t, resume, stage).Step.Done, c, true)
+
+	next := updating(t, offering(c, later), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	requireHold(t, next.Gates(), c)
+	requireHolds(t, "node-1's step of the next update", entryOf(t, next, stage).Step.Done, c, false)
 }

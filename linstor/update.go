@@ -199,13 +199,33 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says")
 }
 
-// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Where no offer names a target, the release each member has staged itself takes its place.
-func ControllerUpgraded(c *model.Cluster) error {
+// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Its failure says how the update goes on.
+var ControllerUpgraded = onCluster(func(c *model.Cluster, s *State) error {
+	err := controllerRead(s)
+	if err == nil {
+		err = targetStaged(c)
+	}
+
+	if err == nil {
+		err = controllerRunsStaged(c)
+	}
+
+	way := beforeRoll(err)
+	if way == "" {
+		return err
+	}
+
+	return fmt.Errorf("%w. %s", err, way)
+})
+
+// targetStaged holds when every member has staged the satellite of the update's target or of a newer release. Where no offer names a target, the release each member has staged itself takes its place. A resume stages what its first run would have, so the satellite of a release that shipped since takes another update.
+func targetStaged(c *model.Cluster) error {
 	release, _, unknown := incusos.Target(c)
+	members := slices.Sorted(maps.Keys(c.Members))
 
 	var errs []error
 
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+	for _, member := range members {
 		// A run's models have no offer, so once every member runs the target only what each has staged names it.
 		if unknown != nil {
 			release = incusos.Staged(c, member)
@@ -215,11 +235,11 @@ func ControllerUpgraded(c *model.Cluster) error {
 	}
 
 	err := report(errs)
-	if err != nil {
+	if err == nil || len(unstaged(c, members)) > 0 {
 		return err
 	}
 
-	return ControllerAnswers(c)
+	return fmt.Errorf("%w. No member was rebooted. %s, which stages it", err, incusos.StartOver(c))
 }
 
 // everyMemberPins holds when every member pins the application.
