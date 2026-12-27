@@ -2034,6 +2034,9 @@ The nodes, the networks and the instances are read side by side, then the centra
 - **The chassis come from one central,** the first whose southbound database has a leader, by `ovn-sbctl --no-leader-only --format=json` on its local socket. A database without a leader refuses the connection.
 - **The service's TLS key is read and never kept.** IncusOS gives `tls_client_key` in clear. It reaches no model, record, log line or error, and neither does `network.ovn.client_key`, section 5.5.
 - **A network's port to its uplink** is a veth Incus puts on the uplink's bridge as it starts the network, `incusovn<id>a`. The module looks for it in the bridge's `upper_devices`, `GET /1.0/networks/<parent>/state?target=<member>`. The veth is gone after a boot. Where the uplink's `parent` is no bridge there is nothing to look for, and the status alone is judged.
+  - **An uplink with a `vlan`** has the port only where its `parent` filters VLANs, `vlan_filtering` in the bridge's state. Elsewhere Incus takes the VLAN's own device, which is no bridge, so there is nothing to look for either.
+- **A network's status on a member and an uplink's `parent` there** come from the network's own `GET /1.0/networks/<name>?target=<member>`. In a cluster the list of all networks gives neither, with a target too, and tells only which networks there are and the status each has in the cluster.
+- **A network whose creation failed on a member is started nowhere as the members boot,** nor is one whose creation isn't done. The list has them as `Errored` and `Pending`. Neither has a port to look for, and an uplink that only such networks use isn't counted among those of its bridge.
 
 #### Checks
 
