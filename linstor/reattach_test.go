@@ -51,14 +51,31 @@ func TestReattachable(t *testing.T) {
 		"being deleted": {func(_ *linstor.State, replicas []linstor.Replica) {
 			replicas[1].Deleting = true
 		}, nil},
-		"syncing": {func(_ *linstor.State, replicas []linstor.Replica) {
+		"syncing without a percentage": {func(_ *linstor.State, replicas []linstor.Replica) {
 			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"Inconsistent"}, "SyncTarget"
 		}, nil},
+		"syncing with one of two percentages": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"SyncTarget(0.04%)", "Inconsistent"}, "SyncTarget"
+		}, nil},
+		"syncing with a percentage": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"UpToDate", "SyncTarget(0.04%)"}, "SyncTarget"
+		}, picked},
+		"syncing, paused with one peer and silent with the other": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[1].Disks = []string{"SyncTarget(0.04%)"}
+			replicas[1].Replication = map[string]string{"node-1": "PausedSyncT"}
+			replicas[2].Diskless, replicas[2].Disks = false, []string{"UpToDate"}
+		}, picked},
+		"paused": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[1].Disks, replicas[1].Replication["node-1"] = []string{"Inconsistent"}, "PausedSyncT"
+		}, picked},
 		"syncing on three copies without its replication": {func(s *linstor.State, replicas []linstor.Replica) {
 			setConnection(s, "node-1", "VERSION_MISMATCH")
 			replicas[0].Disks = []string{""}
 			replicas[1].Disks, replicas[1].Replication = []string{"SyncTarget(75.23%)"}, nil
 			replicas[2].Diskless, replicas[2].Disks = false, []string{"UpToDate"}
+		}, picked},
+		"syncing and in use": {func(_ *linstor.State, replicas []linstor.Replica) {
+			replicas[1].Disks, *replicas[1].InUse = []string{"SyncTarget(0.04%)"}, true
 		}, nil},
 		"on another version": {func(s *linstor.State, _ []linstor.Replica) { setConnection(s, "node-2", "VERSION_MISMATCH") }, nil},
 		"of two copies without a tie breaker": {func(s *linstor.State, _ []linstor.Replica) {

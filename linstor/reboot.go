@@ -356,8 +356,30 @@ func canBeRestored(planned *model.Cluster, member string) model.Check {
 			}
 		}
 
-		return report(errs)
+		if report(errs) == nil {
+			return nil
+		}
+
+		// The remedy runs once the report stands still, so what syncs has to show in it.
+		return report(append(errs, syncing(s)...))
 	})
+}
+
+// syncing are the disks of s that sync, each with how far it is.
+func syncing(s *State) []error {
+	var errs []error
+
+	for _, r := range s.Resources {
+		for _, replica := range r.Replicas {
+			for _, disk := range replica.Disks {
+				if hasPercentage(disk) {
+					errs = append(errs, fmt.Errorf("%s on %s has a disk %s", s.volumeName(r.Name), replica.Node, disk))
+				}
+			}
+		}
+	}
+
+	return errs
 }
 
 // usable holds when r's replica can be opened on its node: with its connected peers it is a majority, and it or one of them has the data.

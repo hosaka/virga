@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -23,11 +24,11 @@ type reattach struct {
 // reattachRemedy re-attaches the replicas that are reattachable.
 var reattachRemedy = &plan.Remedy{
 	Name: "re-attach the replicas that are behind",
-	Say:  "deactivate and activate, in LINSTOR, a replica whose disk is behind, that nothing uses and that doesn't sync, one of each volume, where peers that are connected to each other and one of them up to date are a majority without it",
+	Say:  "deactivate and activate, in LINSTOR, a replica whose disk is behind and that nothing uses, one of each volume, where peers that are connected to each other and one of them up to date are a majority without it",
 	Do:   reattachBehind,
 }
 
-// reattachable are the replicas of s that are behind and not in use, that nothing under way brings up to date, and that their peers can spare. It is one of a resource at most, since the next can be spared only once that one is connected again.
+// reattachable are the replicas of s that are behind and not in use, that don't sync unseen, and that their peers can spare. It is one of a resource at most, since the next can be spared only once that one is connected again.
 func reattachable(s *State) []reattach {
 	var found []reattach
 
@@ -36,7 +37,7 @@ func reattachable(s *State) []reattach {
 			unused := replica.InUse != nil && !*replica.InUse && !replica.Deleting
 			reports := s.Satellites[replica.Node].Connection == online
 
-			if reports && unused && isBehind(replica) && settled(replica) && spared(replica, r.Replicas) {
+			if reports && unused && isBehind(replica) && !syncsUnseen(replica) && spared(replica, r.Replicas) {
 				found = append(found, reattach{Resource: r.Name, Node: replica.Node})
 
 				break
@@ -57,19 +58,16 @@ func isUpToDate(r Replica) bool {
 	return len(r.Disks) > 0 && !slices.ContainsFunc(r.Disks, func(disk string) bool { return disk != upToDate })
 }
 
-// settled reports whether nothing is on its way to bring r up to date: none of its disks syncs, and it replicates with every peer whose state LINSTOR gives.
-func settled(r Replica) bool {
-	if slices.ContainsFunc(r.Disks, func(disk string) bool { return strings.HasPrefix(disk, syncTarget) }) {
-		return false
-	}
+// syncsUnseen reports whether r syncs with a disk that has no percentage, so a report that stands still doesn't tell that the sync does.
+func syncsUnseen(r Replica) bool {
+	unseen := slices.ContainsFunc(r.Disks, func(disk string) bool { return disk != upToDate && !hasPercentage(disk) })
 
-	for _, state := range r.Replication {
-		if state != established {
-			return false
-		}
-	}
+	return unseen && slices.Contains(slices.Collect(maps.Values(r.Replication)), syncTarget)
+}
 
-	return true
+// hasPercentage reports whether disk says how far its sync is.
+func hasPercentage(disk string) bool {
+	return strings.HasPrefix(disk, syncTarget+"(")
 }
 
 // spared reports whether r's peers among replicas have the data and a majority without it: some that are all connected to each other, one of them up to date.

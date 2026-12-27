@@ -99,6 +99,13 @@ func syncing(c *model.Cluster, member string) *model.Cluster {
 	return c
 }
 
+// percented is c with the percentage LINSTOR gives the image's disk on node-2 while it syncs.
+func percented(c *model.Cluster) *model.Cluster {
+	linstor.From(c).Resources[1].Replicas[1].Disks = []string{"SyncTarget(75.23%)"}
+
+	return c
+}
+
 // requireHolds fails the test unless check on c holds as want.
 func requireHolds(t *testing.T, what string, check model.Check, c *model.Cluster, want bool) {
 	t.Helper()
@@ -374,6 +381,11 @@ func TestRestoreWithoutTheResync(t *testing.T) {
 	connect(alone, "node-2", "node-1", "Connecting")
 	connect(alone, "node-2", "node-3", "Connecting")
 	requireError(t, check(alone), "containers/incus-volume-app on node-2 reaches 0 of its 2 peers")
+
+	// The remedy runs once the report stands still, so a sync that advances has to change it.
+	alone = percented(alone)
+	requireError(t, check(alone), "containers/incus-volume-app on node-2 reaches 0 of its 2 peers, images/"+linstor.From(alone).Resources[1].IncusName+" on node-2 has a disk SyncTarget(75.23%)")
+	requireHolds(t, "with the app down and a percentage", check, percented(back("node-2", "Stopped")), true)
 
 	// node-3 has no disk, so with node-1 behind too no one has the data.
 	behind := back("node-2", "Stopped")
