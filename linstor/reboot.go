@@ -114,7 +114,7 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 
 	p.Wait(plan.Wait{Name: member + "'s satellite is back", Check: SatelliteOnline(member), Deadline: backDeadline, OnFailure: wayOn})
 	p.Wait(plan.Wait{Name: member + " has its storage pools", Check: cluster.PoolsCreatedOn(member), Deadline: backDeadline, OnFailure: wayOn})
-	p.Wait(plan.Wait{Name: member + " can be restored", Check: canBeRestored(c, member), Deadline: inSyncDeadline, Remedy: reattachRemedy, Stall: reattachStall, OnFailure: wayOn})
+	p.Wait(plan.Wait{Name: member + " can be restored", Check: canBeRestored(c, member), Deadline: inSyncDeadline, Remedy: reattachRemedy(member), Stall: reattachStall, OnFailure: wayOn})
 }
 
 // AfterRestore waits until LINSTOR is in sync with the member back.
@@ -128,7 +128,7 @@ func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 		Name:     "LINSTOR is in sync with " + member + " back",
 		Check:    Synced,
 		Deadline: inSyncDeadline,
-		Remedy:   reattachRemedy,
+		Remedy:   reattachRemedy(""),
 		Stall:    reattachStall,
 		OnFailure: func(report error) string {
 			return cmp.Or(withController(report), fmt.Sprintf("%s is restored, and LINSTOR has to be in sync before a member goes down again. See to what the report names and resume the operation", member))

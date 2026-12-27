@@ -418,6 +418,39 @@ func TestSyncedAfterTheRestore(t *testing.T) {
 	requireHolds(t, "the wait out of sync", w.Check, syncing(inSync(t), "node-2"), false)
 }
 
+func TestTheMembersOwnReplicaComesFirst(t *testing.T) {
+	const before, after = "node-3 can be restored", "LINSTOR is in sync with node-3 back"
+
+	p := rolled(t, inSync(t), nil, "node-3")
+
+	for name, tc := range map[string]struct {
+		wait string
+		link string // between node-1 and node-2, which node-3's replica can be spared with alone
+		want string // the node whose replica is re-attached
+	}{
+		"before the restore":                 {before, "Connected", "node-3"},
+		"before it, when it can't be spared": {before, "Connecting", "node-1"},
+		"after the restore":                  {after, "Connected", "node-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := serveController(t, recorded(t, "app"))
+			c := observed(t, ctl.URL)
+			connect(c, "node-1", "node-2", tc.link)
+
+			app := linstor.From(c).Resources[0].Replicas
+			app[0].Disks = []string{"Outdated"}
+			app[2].Diskless, app[2].Disks = false, []string{"Outdated"}
+
+			fixed, err := entryOf(t, p, tc.wait).Wait.Remedy.Do(t.Context(), actionOn(t, c), c)
+			if !fixed || err != nil {
+				t.Fatalf("Do = %t, %v, want a replica re-attached", fixed, err)
+			}
+
+			requireNames(t, "changes", ctl.asked(), reattached(tc.want, appResource))
+		})
+	}
+}
+
 func TestResumeLeavesOutWhatIsOver(t *testing.T) {
 	const (
 		before2, back2 = "LINSTOR is in sync before node-2 reboots", "LINSTOR is in sync with node-2 back"

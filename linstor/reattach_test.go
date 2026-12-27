@@ -3,9 +3,13 @@ package linstor_test
 import (
 	"context"
 	"io"
+	"iter"
+	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"hosaka.cc/virga/linstor"
@@ -98,9 +102,78 @@ func TestReattachable(t *testing.T) {
 			s := linstor.From(behind(t))
 			tc.change(s, s.Resources[0].Replicas)
 
-			got := linstor.Reattachable(s)
+			got := linstor.Reattachable(s, "")
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Reattachable() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// orders yields every order of replicas.
+func orders(replicas []linstor.Replica) iter.Seq[[]linstor.Replica] {
+	return func(yield func([]linstor.Replica) bool) {
+		if len(replicas) == 0 {
+			yield(nil)
+
+			return
+		}
+
+		for i, first := range replicas {
+			for rest := range orders(slices.Delete(slices.Clone(replicas), i, i+1)) {
+				if !yield(append([]linstor.Replica{first}, rest...)) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Of the five peers of node-1's replica node-2 is up to date and linked to each, node-3 to node-2 alone, and the last three to each other.
+func TestSparedByTheLargestGroup(t *testing.T) {
+	picked := []linstor.Reattach{{Resource: "app", Node: "node-1"}}
+
+	diskless := func(node string, linked ...string) linstor.Replica {
+		r := linstor.Replica{Node: node, Diskless: true, Disks: []string{"Diskless"}, Connections: map[string]string{}}
+		for _, peer := range linked {
+			r.Connections[peer] = "Connected"
+		}
+
+		return r
+	}
+
+	for name, tc := range map[string]struct {
+		change func(peers []linstor.Replica)
+		want   []linstor.Reattach
+	}{
+		"four of six":  {func([]linstor.Replica) {}, picked},
+		"three of six": {func(peers []linstor.Replica) { peers[4].Connections["node-5"] = "Connecting" }, nil},
+		"four of six without the data": {func(peers []linstor.Replica) {
+			peers[0].Disks = []string{"Outdated"}
+			peers[1].Diskless, peers[1].Disks = false, []string{"UpToDate"}
+		}, nil},
+		"four of six, none with a disk": {func(peers []linstor.Replica) { peers[0].Diskless = true }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peers := []linstor.Replica{
+				{Node: "node-2", InUse: new(true), Disks: []string{"UpToDate"}},
+				diskless("node-3", "node-2"),
+				diskless("node-4", "node-2"),
+				diskless("node-5", "node-2", "node-4"),
+				diskless("node-6", "node-2", "node-4", "node-5"),
+			}
+
+			tc.change(peers)
+
+			s := &linstor.State{Satellites: map[string]linstor.Satellite{"node-1": {Connection: "ONLINE"}}}
+
+			for order := range orders(peers) {
+				s.Resources = []linstor.Resource{{Name: "app", Replicas: append(order, replica("node-1", "Outdated", false))}}
+
+				got := linstor.Reattachable(s, "")
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("Reattachable() = %+v, want %+v, with the peers in the order %+v", got, tc.want, order)
+				}
 			}
 		})
 	}
@@ -115,18 +188,25 @@ func toReattach(t *testing.T, ctl *controller) (*model.Cluster, *plan.Action) {
 		r.Replicas[1].Disks, r.Replicas[1].InUse = []string{"Outdated"}, new(bool)
 	}
 
+	return c, actionOn(t, c)
+}
+
+// actionOn is an action whose run observed c last.
+func actionOn(t *testing.T, c *model.Cluster) *plan.Action {
+	t.Helper()
+
 	target := newTarget(t)
 	target.Earlier = c
 
-	return c, &plan.Action{Target: target, Say: func(string) {}}
+	return &plan.Action{Target: target, Say: func(string) {}}
 }
 
-// reattached are the requests that re-attach the replicas of resources on node-2.
-func reattached(resources ...string) []string {
+// reattached are the requests that re-attach the replicas of resources on node.
+func reattached(node string, resources ...string) []string {
 	var requests []string
 
 	for _, r := range resources {
-		path := "POST /v1/resource-definitions/" + r + "/resources/node-2/"
+		path := "POST /v1/resource-definitions/" + r + "/resources/" + node + "/"
 		requests = append(requests, path+"deactivate ", path+"activate ")
 	}
 
@@ -141,16 +221,16 @@ func TestReattach(t *testing.T) {
 
 	a.Say = func(text string) { said = append(said, text) }
 
-	fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
+	fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
 	if !fixed || err != nil {
 		t.Fatalf("Do = %t, %v, want both replicas re-attached", fixed, err)
 	}
 
-	requireNames(t, "changes", ctl.asked(), reattached(appResource, imageResource))
+	requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource, imageResource))
 	requireNames(t, "lines said", said, []string{"re-attach containers/incus-volume-app on node-2", "re-attach images/incus-volume-" + fingerprint + " on node-2"})
 
 	for name, live := range map[string]*model.Cluster{"with nothing behind": observed(t, ctl.URL), "without a model": nil} {
-		fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, live)
+		fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, live)
 		if fixed || err != nil || len(ctl.asked()) != 4 {
 			t.Fatalf("Do %s = %t, %v after %q, want nothing done", name, fixed, err, ctl.asked())
 		}
@@ -186,8 +266,8 @@ func TestReattachThatFails(t *testing.T) {
 				answers["/v1/resource-definitions?with_volume_definitions=true"] = []byte("[]")
 			}
 
-			fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
-			requireNames(t, "changes", ctl.asked(), reattached(appResource))
+			fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource))
 
 			if fixed != tc.fixed || !plan.IsFinal(err) || !strings.HasPrefix(err.Error(), tc.start) || !strings.HasSuffix(err.Error(), tc.end) || strings.Contains(err.Error(), "\n") {
 				t.Fatalf("Do = %t, %v, want %t and a final failure on one line from %q to %q", fixed, err, tc.fixed, tc.start, tc.end)
@@ -214,27 +294,126 @@ func (l losing) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, io.ErrUnexpectedEOF
 }
 
+// undialed makes no connection for a request whose path ends in suffix.
+type undialed struct {
+	http.RoundTripper
+
+	suffix string
+}
+
+func (u undialed) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, u.suffix) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}
+
+	return u.RoundTripper.RoundTrip(r)
+}
+
 func TestReattachWithoutAnAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		lost  string // what the paths whose answer is lost end in
+		asked []string
 		final bool
 		start string // of the failure
 	}{
-		"to the deactivation":       {"/deactivate", false, appResource + " on node-2 may not have been re-attached: "},
-		"to the activation as well": {"activate", true, appResource + " on node-2 may be down: "},
+		"to the deactivations":      {"/deactivate", reattached("node-2", appResource, imageResource), false, appResource + " on node-2 may not have been re-attached: "},
+		"to the activation as well": {"activate", reattached("node-2", appResource), true, appResource + " on node-2 may be down: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctl := serveController(t, recorded(t, "app"))
 			c, a := toReattach(t, ctl)
 			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper { return losing{RoundTripper: next, suffix: tc.lost} }
 
-			fixed, err := linstor.ReattachRemedy.Do(t.Context(), a, c)
-			requireNames(t, "changes", ctl.asked(), reattached(appResource))
+			fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), tc.asked)
 
 			if !fixed || err == nil || plan.IsFinal(err) != tc.final || !strings.HasPrefix(err.Error(), tc.start) {
 				t.Fatalf("Do = %t, %v, want the request that was sent to count as a fix and a failure from %q, final: %t", fixed, err, tc.start, tc.final)
 			}
 		})
+	}
+}
+
+func TestAReattachGoesOnAfterNoAnswer(t *testing.T) {
+	ctl := serveController(t, recorded(t, "app"))
+	c, a := toReattach(t, ctl)
+	a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+		return losing{RoundTripper: next, suffix: appResource + "/resources/node-2/deactivate"}
+	}
+
+	fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+	requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource, imageResource))
+
+	if !fixed || err == nil || plan.IsFinal(err) || !strings.HasPrefix(err.Error(), appResource+" on node-2 may not have been re-attached: ") || strings.Contains(err.Error(), imageResource) {
+		t.Fatalf("Do = %t, %v, want a fix and the first replica's failure, which isn't final", fixed, err)
+	}
+}
+
+func TestAReattachThatLeavesAReplicaDownStops(t *testing.T) {
+	const (
+		app   = appResource + "/resources/node-2/"
+		image = imageResource + "/resources/node-2/"
+		down  = " on node-2 may be down: "
+	)
+
+	for name, tc := range map[string]struct {
+		lost, undialed string // what the path of a request without an answer and of one without a connection end in
+		asked          []string
+		start          string // of the failure
+		left           string // the resource whose replica may be down
+	}{
+		"no answer to the activation":             {app + "activate", "/none", reattached("node-2", appResource), appResource + down, appResource},
+		"the activation not dialed":               {"/none", app + "activate", reattached("node-2", appResource)[:1], appResource + down, appResource},
+		"the second after no answer to the first": {app + "deactivate", image + "activate", reattached("node-2", appResource, imageResource)[:3], appResource + " on node-2 may not have been re-attached: ", imageResource},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := serveController(t, recorded(t, "app"))
+			c, a := toReattach(t, ctl)
+			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+				return losing{RoundTripper: undialed{RoundTripper: next, suffix: tc.undialed}, suffix: tc.lost}
+			}
+
+			fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), tc.asked)
+
+			end := ". Run linstor resource activate node-2 " + tc.left + " where the controller runs"
+			if !fixed || !plan.IsFinal(err) || !strings.HasPrefix(err.Error(), tc.start) || !strings.Contains(err.Error(), tc.left+down) || !strings.HasSuffix(err.Error(), end) || strings.Contains(err.Error(), "\n") {
+				t.Fatalf("Do = %t, %v, want a fix and a final failure on one line from %q to %q", fixed, err, tc.start, end)
+			}
+		})
+	}
+}
+
+func TestNothingWasSent(t *testing.T) {
+	ctl := serveController(t, recorded(t, "app"))
+	c, a := toReattach(t, ctl)
+	ctl.Close()
+
+	var said []string
+
+	a.Say = func(text string) { said = append(said, text) }
+
+	fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+	requireNames(t, "lines said", said, []string{"re-attach containers/incus-volume-app on node-2"})
+
+	if fixed || err == nil || plan.IsFinal(err) || !strings.HasSuffix(err.Error(), ", so nothing was sent to it") || strings.Contains(err.Error(), "linstor resource activate") || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("Do = %t, %v, want no fix and a failure on one line that says so and isn't final", fixed, err)
+	}
+}
+
+// Nothing was taken down, so the remedy ends as no fix and gets another turn.
+func TestReattachWhoseDeactivationIsNotDialed(t *testing.T) {
+	ctl := serveController(t, recorded(t, "app"))
+	c, a := toReattach(t, ctl)
+	a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+		return undialed{RoundTripper: next, suffix: "/deactivate"}
+	}
+
+	fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+	requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource)[1:])
+
+	if fixed || err == nil || plan.IsFinal(err) || !strings.HasPrefix(err.Error(), appResource+" on node-2 may not have been re-attached: ") {
+		t.Fatalf("Do = %t, %v, want no fix and a failure that isn't final", fixed, err)
 	}
 }
 
@@ -268,10 +447,10 @@ func TestReattachThatIsInterrupted(t *testing.T) {
 		return interrupting{RoundTripper: next, cancel: cancel}
 	}
 
-	_, err := linstor.ReattachRemedy.Do(ctx, a, c)
+	_, err := linstor.ReattachRemedy("").Do(ctx, a, c)
 	if err == nil || plan.IsFinal(err) {
 		t.Fatalf("Do = %v, want the interrupt", err)
 	}
 
-	requireNames(t, "changes", ctl.asked(), reattached(appResource))
+	requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource))
 }
