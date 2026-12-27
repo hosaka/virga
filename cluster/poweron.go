@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -30,7 +31,11 @@ var (
 	infraDeadline   = 10 * time.Minute // every infrastructure instance running
 	startDeadline   = 10 * time.Minute // a group of apps started
 	startRetry      = 10 * time.Second // between tries of a start that failed
+	startGrace      = 30 * time.Second // for a start that goes on after them
 )
+
+// resumeMay is what a resume may do about an app whose start it can't tell from someone else's, and the way out.
+const resumeMay = "resume may take that start for someone else's and leave the app stopped. incus start starts it then"
 
 // leaderLost is the journal line of a member whose Incus stays stuck until it restarts.
 const leaderLost = "Failed to get leader cluster member address"
@@ -57,9 +62,10 @@ whose pools can't be read, when its journal shows it lost the cluster's leader, 
 other. Then it waits until every member passes a request to the others and for every
 infrastructure instance to run, and starts the apps the last virga cluster poweroff
 stopped, one boot.autostart.priority at a time from the highest, and removes that list,
-but for the apps it couldn't start, those in Error or still stopped as the power-off left
-them, which the next power-on finds there. Other stopped apps, and those started since the
-power-off, are named and left alone. --all-stopped starts every stopped app.`,
+but for the apps it couldn't start, those in Error or still stopped as the power-off or a
+failed start left them, which the next power-on finds there. Other stopped apps, and those
+started since the power-off, are named and left alone. --all-stopped starts every stopped
+app, and one whose start fails after Incus has set its last_used_at joins that list.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {
@@ -406,34 +412,54 @@ func startStep(c *model.Cluster, planned Kept, priority int, group []StoppedApp)
 				}
 			}
 
-			changed := changedByStart(ctx, a.Target, members, failed)
-			if len(changed) > 0 {
-				errs = append(errs, a.Keep(moduleName, kept.with(changed)))
-			}
-
-			return errors.Join(errs...)
+			return errors.Join(append(errs, keepFailed(ctx, a, members, kept, failed))...)
 		},
 	}
 }
 
-// changedByStart are the entries of failed whose app is Stopped with another last_used_at, each with that one, read through members. Each counted before its start, so the start is what changed it. An app that can't be read has none.
-func changedByStart(ctx context.Context, t *module.Target, members []string, failed []StoppedApp) []StoppedApp {
-	read, err := readEach(ctx, t, members, refsOf(failed))
+// keepFailed keeps in kept the entry of each of failed whose app has another last_used_at, with that one, read through members. Each entry counted before its start, so the start is what changed it. It fails when it can't keep them, and for each app that can't be read, whose entry stays as it was.
+func keepFailed(ctx context.Context, a *plan.Action, members []string, kept Kept, failed []StoppedApp) error {
+	read, err := readEach(ctx, a.Target, members, refsOf(failed))
 	if err != nil {
-		return nil
+		return staleEntries(failed, "couldn't be read after the start", err)
 	}
 
-	var changed []StoppedApp
+	var (
+		changed []StoppedApp
+		errs    []error
+	)
 
 	for _, e := range failed {
 		now := read[instanceRef{e.Project, e.Name}]
-		if now.err == nil && now.instance.stopped() && !now.instance.LastUsed.Equal(e.LastUsed) {
+
+		switch {
+		case api.StatusErrorCheck(now.err, http.StatusNotFound):
+		case now.err != nil:
+			errs = append(errs, staleEntries([]StoppedApp{e}, "couldn't be read after the start", now.err))
+		case !now.instance.LastUsed.IsZero() && !now.instance.LastUsed.Equal(e.LastUsed):
 			e.LastUsed = now.instance.LastUsed
 			changed = append(changed, e)
 		}
 	}
 
-	return changed
+	if len(changed) > 0 {
+		err = a.Keep(moduleName, kept.with(changed))
+		if err != nil {
+			errs = append(errs, staleEntries(changed, "couldn't be kept with a new last_used_at", err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// staleEntries is the error of apps whose entries stay as they were after a start, since they couldn't be read or kept for reason, and what follows from it.
+func staleEntries(list []StoppedApp, what string, reason error) error {
+	refs := make([]string, len(list))
+	for n, e := range list {
+		refs[n] = e.ref()
+	}
+
+	return fmt.Errorf("%s %s: %w. A %s", strings.Join(refs, ", "), what, reason, resumeMay)
 }
 
 // memberAddresses are the addresses of c's members, the Online ones first, each by name. Every member is online once poweron's first wait holds.
@@ -481,14 +507,33 @@ func pick(a *plan.Action, srv incus.InstanceServer, group []StoppedApp) ([]Stopp
 	return picked, nil
 }
 
-// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline. It is what Incus last answered a start, else the last start's error.
+// startApp starts e's instance, trying again every startRetry while a start fails and the instance is there and doesn't run, each try within what is left of startDeadline, and waits startGrace more for the end of a last start that got no answer. It is what Incus last answered a start, else the last start's error, and says when that start may go on.
 func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
 	end := time.Now().Add(startDeadline)
 
-	var said error
+	var (
+		said error
+		last incus.Operation // of the last start that may go on, nil when its request got no answer
+		open bool            // whether there is such a start
+	)
 
 	for {
-		err := changeState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+		o, err := sendState(ctx, srv, e.Name, api.InstanceStatePut{Action: "start"}, time.Until(end))
+
+		switch {
+		case mayGoOn(o, err):
+			last, open = o, true
+		case o != nil:
+			// Incus ends a start only after the one before it.
+			open = false
+		}
+
+		over := time.Until(end) < startRetry
+		if over && open {
+			o, err = last, endOfStart(ctx, srv, e.Name, last, err)
+			open = mayGoOn(o, err)
+		}
+
 		if plan.IsFinal(err) {
 			said = err
 		}
@@ -502,7 +547,9 @@ func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e S
 			leftGone(a, e)
 
 			return nil
-		case time.Until(end) < startRetry:
+		case over && open:
+			return fmt.Errorf("%s: %w. Incus didn't say that its last start ended, so a %s", e.ref(), cmp.Or(said, err), resumeMay)
+		case over:
 			return fmt.Errorf("%s: %w", e.ref(), cmp.Or(said, err))
 		}
 
@@ -512,6 +559,51 @@ func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e S
 		case <-time.After(startRetry):
 		}
 	}
+}
+
+// endOfStart waits up to startGrace for the start o of instance name to end, asking again every stopRead while no answer comes, and is how it ended. Of a start whose request got no answer, o is nil and unanswered its error, which stays while the instance doesn't run.
+func endOfStart(ctx context.Context, srv incus.InstanceServer, name string, o incus.Operation, unanswered error) error {
+	end := time.Now().Add(startGrace)
+
+	for {
+		err := unanswered
+		if o != nil {
+			err = wait(ctx, o, time.Until(end))
+		}
+
+		if !mayGoOn(o, err) || runs(srv, name) || time.Until(end) <= 0 {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(stopRead, time.Until(end))):
+		}
+	}
+}
+
+// mayGoOn reports whether a state change may go on by what Incus answered: o is its operation, nil when its request failed, and err how it ended. One whose request never left or was refused began nothing, and an operation that Incus no longer has is over. An error from 500 up can be of a member that passed the request on and lost the answer.
+func mayGoOn(o incus.Operation, err error) bool {
+	status, refused := api.StatusErrorMatch(err)
+
+	switch {
+	case err == nil:
+		return false
+	case o != nil:
+		return !o.Get().StatusCode.IsFinal() && status != http.StatusNotFound
+	case refused:
+		return status >= http.StatusInternalServerError
+	default:
+		return !undialed(err)
+	}
+}
+
+// undialed reports whether err is that no connection was made, so the request never left.
+func undialed(err error) bool {
+	failed, ok := errors.AsType[*net.OpError](err)
+
+	return ok && failed.Op == "dial"
 }
 
 // StartInstance starts i in its project, reached at c's members, trying once within startDeadline. It is nil when i runs already.
@@ -702,10 +794,18 @@ func (k Kept) entry(e StoppedApp) StoppedApp {
 	return k.Stopped[n]
 }
 
-// with is k with entries in place of those of the same apps.
+// with is k with each of entries in place of the one of its app, or at the end without one.
 func (k Kept) with(entries []StoppedApp) Kept {
-	others := slices.DeleteFunc(slices.Clone(k.Stopped), func(e StoppedApp) bool { return slices.ContainsFunc(entries, e.sameApp) })
-	k.Stopped = append(others, entries...)
+	k.Stopped = slices.Clone(k.Stopped)
+
+	for _, e := range entries {
+		n := slices.IndexFunc(k.Stopped, e.sameApp)
+		if n < 0 {
+			k.Stopped = append(k.Stopped, e)
+		} else {
+			k.Stopped[n] = e
+		}
+	}
 
 	return k
 }

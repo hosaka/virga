@@ -645,12 +645,19 @@ func passedOver(a *plan.Action, i Instance) {
 
 // changeState sends the state change put to instance name and waits for its operation within deadline.
 func changeState(ctx context.Context, srv incus.InstanceServer, name string, put api.InstanceStatePut, deadline time.Duration) error {
+	_, err := sendState(ctx, srv, name, put, deadline)
+
+	return err
+}
+
+// sendState is changeState with the change's operation, nil when its request failed.
+func sendState(ctx context.Context, srv incus.InstanceServer, name string, put api.InstanceStatePut, deadline time.Duration) (incus.Operation, error) {
 	o, err := srv.UpdateInstanceState(name, put, "")
 	if err != nil {
-		return answered(nil, err)
+		return nil, answered(nil, err)
 	}
 
-	return wait(ctx, o, deadline)
+	return o, wait(ctx, o, deadline)
 }
 
 // shutdownTimeout is i's boot.host_shutdown_timeout in seconds, 30 when it has none or one that isn't a number.

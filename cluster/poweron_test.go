@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -341,27 +343,37 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 	}
 }
 
-// restarting is a cluster of one member, whose app x a power-off stopped at t0. Each start of x moves its last_used_at on by a minute, and fails with storage not ready while failing is set.
+// restarting is a cluster of one member with apps that a power-off stopped, as Incus has them. starting does to an app what a start of it does, and is why that start fails, "" when it doesn't.
 type restarting struct {
 	*named
 
-	mu      sync.Mutex
-	x       api.Instance
-	failing bool
+	mu       sync.Mutex
+	apps     []*api.Instance
+	starting func(x *api.Instance) string
 }
 
-func newRestarting(t *testing.T, kept *cluster.Kept) *restarting {
+// newRestarting has the apps default/<name>, each Stopped and last used at t0, whose starts all fail once they have moved last_used_at. The module keeps kept, nil for nothing.
+func newRestarting(t *testing.T, kept *cluster.Kept, names ...string) *restarting {
 	t.Helper()
 
-	h := &restarting{named: newNamed(t, 1), x: api.Instance{Name: "x", Project: "default", Type: "container", Location: "node-1", Status: api.Stopped.String(), LastUsedAt: t0}, failing: true}
+	h := &restarting{named: newNamed(t, 1), starting: failing}
 	node := h.nodes[0]
 
-	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusOK, []api.Instance{h.app()} })
-	node.HandleFunc("/1.0/instances/x", func(*http.Request) (int, any) { return http.StatusOK, h.app() })
-	node.Handle("/1.0/operations/failed/wait", api.Operation{ID: "failed", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"})
-	node.Handle("/1.0/operations/started/wait", api.Operation{ID: "started", Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success})
-	node.HandleFunc("/1.0/instances/x/state", func(*http.Request) (int, any) {
-		return http.StatusAccepted, api.Operation{ID: h.start(), Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	for _, name := range names {
+		x := &api.Instance{Name: name, Project: "default", Type: "container", Location: "node-1", Status: api.Stopped.String(), LastUsedAt: t0}
+		h.apps = append(h.apps, x)
+
+		node.HandleFunc("/1.0/instances/"+name, func(*http.Request) (int, any) { return http.StatusOK, h.app(name) })
+		h.serveStarts(x)
+	}
+
+	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) {
+		var list []api.Instance
+		for _, name := range names {
+			list = append(list, h.app(name))
+		}
+
+		return http.StatusOK, list
 	})
 
 	if kept != nil {
@@ -379,36 +391,55 @@ func newRestarting(t *testing.T, kept *cluster.Kept) *restarting {
 	return h
 }
 
-// app is x as Incus has it.
-func (h *restarting) app() api.Instance {
+// serveStarts answers a start of x with an operation that has ended as starting has it.
+func (h *restarting) serveStarts(x *api.Instance) {
+	node := h.nodes[0]
+	id := "start-" + x.Name
+
+	node.HandleFunc("/1.0/instances/"+x.Name+"/state", func(*http.Request) (int, any) {
+		var failure string
+
+		h.change(func() { failure = h.starting(x) })
+
+		ended := api.Operation{ID: id, Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success}
+		if failure != "" {
+			ended.Status, ended.StatusCode, ended.Err = api.Failure.String(), api.Failure, failure
+		}
+
+		node.Handle("/1.0/operations/"+id+"/wait", ended)
+
+		return http.StatusAccepted, api.Operation{ID: id, Class: ended.Class, Status: api.Running.String(), StatusCode: api.Running}
+	})
+}
+
+// failing is a start that fails once Incus has moved the app's last_used_at.
+func failing(x *api.Instance) string {
+	x.LastUsedAt = x.LastUsedAt.Add(time.Minute)
+
+	return "storage not ready"
+}
+
+// working is a start that works.
+func working(x *api.Instance) string {
+	x.LastUsedAt, x.Status = x.LastUsedAt.Add(time.Minute), api.Running.String()
+
+	return ""
+}
+
+// app is the app name as Incus has it.
+func (h *restarting) app(name string) api.Instance {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return h.x
+	return *h.apps[slices.IndexFunc(h.apps, func(x *api.Instance) bool { return x.Name == name })]
 }
 
-// change does do, which changes x or failing, between two requests.
+// change does do, which changes the apps or what a start does, between two requests.
 func (h *restarting) change(do func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	do()
-}
-
-// start starts x and is the id of its operation.
-func (h *restarting) start() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.x.LastUsedAt = h.x.LastUsedAt.Add(time.Minute)
-
-	if h.failing {
-		return "failed"
-	}
-
-	h.x.Status = api.Running.String()
-
-	return "started"
 }
 
 // powerOn runs a power-on with a, or goes on with the operation resume, and is what it printed, its run's id and its error.
@@ -441,9 +472,23 @@ func (h *restarting) failedStart(t *testing.T, resume string, a cluster.PowerOnA
 		t.Fatalf("the power-on = %v, want x's start to fail:\n%s", err, out)
 	}
 
-	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", h.app().LastUsedAt)}, Infrastructure: infra})
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", h.app("x").LastUsedAt)}, Infrastructure: infra})
 
 	return id
+}
+
+// requireStarted runs a power-on with a, or goes on with the operation resume, and fails the test unless it is done with x Running and nothing kept.
+func (h *restarting) requireStarted(t *testing.T, resume string, a cluster.PowerOnArgs) {
+	t.Helper()
+
+	h.change(func() { h.starting = working })
+
+	out, _, err := h.powerOn(t, resume, a)
+	if err != nil || h.app("x").Status != api.Running.String() {
+		t.Fatalf("the power-on = %v with x %s, want nil and Running:\n%s", err, h.app("x").Status, out)
+	}
+
+	h.requireKept(t, nil)
 }
 
 func TestAResumeStartsAnAppWhoseStartFailed(t *testing.T) {
@@ -462,24 +507,75 @@ func TestAResumeStartsAnAppWhoseStartFailed(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := newRestarting(t, tc.kept)
-			id := h.failedStart(t, "", tc.args, tc.infra)
-			h.change(func() { h.failing = false })
-
-			out, _, err := h.powerOn(t, id, tc.args)
-			if err != nil || h.app().Status != api.Running.String() {
-				t.Fatalf("the resume = %v with x %s, want nil and Running:\n%s", err, h.app().Status, out)
-			}
-
-			h.requireKept(t, nil)
+			h := newRestarting(t, tc.kept, "x")
+			h.requireStarted(t, h.failedStart(t, "", tc.args, tc.infra), tc.args)
 		})
 	}
+}
+
+func TestAResumeStartsAnAppWhoseStartFailedLate(t *testing.T) {
+	cluster.ShortenStart(t, 50*time.Millisecond, time.Minute)
+
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}}, "x")
+	node := h.nodes[0]
+
+	// The start goes on when the step's time is up, and fails while the step waits for its end or at the latest before the resume.
+	fail := sync.OnceFunc(func() { h.change(func() { failing(h.apps[0]) }) })
+
+	node.HandleFunc("/1.0/instances/x/state", func(*http.Request) (int, any) {
+		return http.StatusAccepted, api.Operation{ID: "late", Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	})
+	node.HandleFunc("/1.0/operations/late/wait", func(r *http.Request) (int, any) {
+		// A wait of 50 ms says 1 second, the longer one after it more.
+		if r.URL.Query().Get("timeout") == "1" {
+			<-r.Context().Done()
+
+			return http.StatusGatewayTimeout, "timed out"
+		}
+
+		fail()
+
+		return http.StatusOK, api.Operation{ID: "late", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"}
+	})
+
+	out, id, err := h.powerOn(t, "", cluster.PowerOnArgs{})
+	if err == nil || !strings.Contains(err.Error(), "default/x: ") {
+		t.Fatalf("the power-on = %v, want x's start to fail:\n%s", err, out)
+	}
+
+	fail()
+	h.serveStarts(h.apps[0])
+	tryOnce(t)
+	h.requireStarted(t, id, cluster.PowerOnArgs{})
+}
+
+func TestAnAppAFailedStartLeavesInErrorIsStartedLater(t *testing.T) {
+	tryOnce(t)
+
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}}, "x")
+	h.change(func() {
+		h.starting = func(x *api.Instance) string {
+			x.Status = api.Error.String()
+
+			return failing(x)
+		}
+	})
+
+	id := h.failedStart(t, "", cluster.PowerOnArgs{}, nil)
+
+	out, _, err := h.powerOn(t, id, cluster.PowerOnArgs{})
+	if err != nil || !strings.Contains(out, "kept for the next power-on: default/x, it is Error\n") {
+		t.Fatalf("the resume = %v, want nil and a line that x is kept:\n%s", err, out)
+	}
+
+	h.change(func() { h.apps[0].Status = api.Stopped.String() })
+	h.requireStarted(t, "", cluster.PowerOnArgs{})
 }
 
 func TestAResumeThatCannotStartAnAppIsNotDone(t *testing.T) {
 	tryOnce(t)
 
-	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}})
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}}, "x")
 	id := h.failedStart(t, "", cluster.PowerOnArgs{}, nil)
 	h.failedStart(t, id, cluster.PowerOnArgs{}, nil)
 }
@@ -487,17 +583,50 @@ func TestAResumeThatCannotStartAnAppIsNotDone(t *testing.T) {
 func TestAnAppSomeoneStartedMeanwhileIsLeftAlone(t *testing.T) {
 	tryOnce(t)
 
-	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}})
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}}, "x")
 	id := h.failedStart(t, "", cluster.PowerOnArgs{}, nil)
 
-	h.change(func() { h.failing, h.x.LastUsedAt = false, h.x.LastUsedAt.Add(time.Hour) })
+	h.change(func() { h.starting, h.apps[0].LastUsedAt = working, h.apps[0].LastUsedAt.Add(time.Hour) })
 
 	out, _, err := h.powerOn(t, id, cluster.PowerOnArgs{})
-	if err != nil || h.app().Status != api.Stopped.String() || !strings.Contains(out, "left alone: default/x, it was started since the power-off\n") {
-		t.Fatalf("the resume = %v with x %s, want nil, x still Stopped and a line that says why:\n%s", err, h.app().Status, out)
+	if err != nil || h.app("x").Status != api.Stopped.String() || !strings.Contains(out, "left alone: default/x, it was started since the power-off\n") {
+		t.Fatalf("the resume = %v with x %s, want nil, x still Stopped and a line that says why:\n%s", err, h.app("x").Status, out)
 	}
 
 	h.requireKept(t, nil)
+}
+
+func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
+	tryOnce(t)
+
+	infra := []cluster.KeptInstance{{Project: "default", Name: "gone"}}
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0), entry("c", t0)}, Infrastructure: infra}, "a", "b", "c")
+
+	// a and b start before c, whose turn never comes.
+	h.change(func() {
+		for _, x := range h.apps[:2] {
+			x.ExpandedConfig = map[string]string{"boot.autostart.priority": "5"}
+		}
+	})
+
+	_, id, err := h.powerOn(t, "", cluster.PowerOnArgs{})
+	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
+
+	// The second start of b fails before it changes anything.
+	h.change(func() {
+		h.starting = func(x *api.Instance) string {
+			if x.Name == "b" {
+				return "storage not ready"
+			}
+
+			return failing(x)
+		}
+	})
+
+	_, _, err = h.powerOn(t, id, cluster.PowerOnArgs{})
+	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(2*time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
 }
 
 func TestPowerOnGate(t *testing.T) {
@@ -932,7 +1061,16 @@ func TestAFailedStartThatKeepsNothing(t *testing.T) {
 	}{
 		"the read fails too": {
 			answer: func() (int, any) { return http.StatusInternalServerError, "boom" },
-			err:    "default/a: storage not ready",
+			err:    "default/a: storage not ready\ndefault/a couldn't be read after the start: boom. A resume may take that start for someone else's and leave the app stopped. incus start starts it then",
+		},
+		"it is gone": {
+			answer: func() (int, any) { return http.StatusNotFound, "Instance not found" },
+		},
+		"it has no last_used_at": {
+			answer: func() (int, any) {
+				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Error"}
+			},
+			err: "default/a: storage not ready",
 		},
 		"the start changed nothing": {
 			answer: func() (int, any) {
@@ -952,7 +1090,7 @@ func TestAFailedStartThatKeepsNothing(t *testing.T) {
 				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped", LastUsedAt: t0.Add(time.Minute)}
 			},
 			keep: errors.New("disk full"),
-			err:  "default/a: storage not ready\ndisk full",
+			err:  "default/a: storage not ready\ndefault/a couldn't be kept with a new last_used_at: disk full. A resume may take that start for someone else's and leave the app stopped. incus start starts it then",
 		},
 	}
 
@@ -982,7 +1120,69 @@ func TestAFailedStartThatKeepsNothing(t *testing.T) {
 				act.Keep = func(string, any) error { return tc.keep }
 			}
 
-			requireError(t, stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{AllStopped: tc.unread}), "start the apps of priority 0").Do(t.Context(), act), tc.err)
+			err := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{AllStopped: tc.unread}), "start the apps of priority 0").Do(t.Context(), act)
+			if err == nil && tc.err != "" || err != nil && err.Error() != tc.err {
+				t.Errorf("Do = %v, want %q", err, tc.err)
+			}
+
+			if len(got.kept) != 0 {
+				t.Fatalf("the step kept %+v, want nothing", got.kept)
+			}
+		})
+	}
+}
+
+func TestAStartStepThatReadsNoAppAgainNamesEach(t *testing.T) {
+	tryOnce(t)
+
+	cases := map[string]struct {
+		started func(node *fake.Node, interrupt func()) // once a start was sent
+		err     string
+	}{
+		"no member answers": {
+			started: func(node *fake.Node, _ func()) {
+				node.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+			},
+			err: "default/a: storage not ready\ndefault/b: storage not ready",
+		},
+		"an interrupt": {
+			started: func(_ *fake.Node, interrupt func()) { interrupt() },
+			err:     "context canceled",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			node := fake.NewNode(t)
+			node.Handle("/1.0", server("node-1", true))
+
+			for _, name := range []string{"a", "b"} {
+				served(node, name, "Stopped", t0)
+				node.FailedOperation("/1.0/instances/"+name+"/state", "storage not ready")
+			}
+
+			node.HandleFunc("/1.0/operations/state/wait", func(r *http.Request) (int, any) {
+				tc.started(node, cancel)
+
+				if ctx.Err() != nil {
+					<-r.Context().Done()
+				}
+
+				return http.StatusOK, api.Operation{ID: "state", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"}
+			})
+
+			// node-1 is the only member, so the step dials no address where nothing is.
+			c := listed(node, "a", "b")
+			delete(c.Members, "node-2")
+			delete(c.Members, "node-3")
+
+			act, got := actionOn(t, node, c)
+			err := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "start the apps of priority 0").Do(ctx, act)
+
+			requireFails(t, err, tc.err, "\ndefault/a, default/b couldn't be read after the start: ", ". A resume may take that start for someone else's and leave the app stopped. incus start starts it then")
 
 			if len(got.kept) != 0 {
 				t.Fatalf("the step kept %+v, want nothing", got.kept)
@@ -1088,12 +1288,23 @@ func TestStartLeavesAnAppDeletedUnderIt(t *testing.T) {
 	}
 }
 
-// slowStarts is an Incus with one stopped app, whose first start ends in failure after firstFails, and never when that is 0. No later one ends.
+// errUndialed is of a request that found no connection.
+var errUndialed = &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+
+// slowStarts is an Incus with one stopped app, whose starts go as tries has them, those after the last as that one.
 type slowStarts struct {
 	incus.InstanceServer
 
-	firstFails time.Duration
-	starts     int
+	tries []try
+	seen  int
+}
+
+// try is how a start goes: its request fails with unsent, or it ends after takes, never when that is 0, as err says. The first wait for it breaks after cut, unless that is 0.
+type try struct {
+	unsent error
+	cut    time.Duration
+	takes  time.Duration
+	err    error
 }
 
 func (s *slowStarts) GetInstance(name string) (*api.Instance, string, error) {
@@ -1101,35 +1312,46 @@ func (s *slowStarts) GetInstance(name string) (*api.Instance, string, error) {
 }
 
 func (s *slowStarts) UpdateInstanceState(string, api.InstanceStatePut, string) (incus.Operation, error) {
-	s.starts++
-	if s.starts == 1 && s.firstFails > 0 {
-		return &slowStart{fails: s.firstFails}, nil
+	next := s.tries[min(s.seen, len(s.tries)-1)]
+	s.seen++
+
+	if next.unsent != nil {
+		return nil, next.unsent
 	}
 
-	return &slowStart{}, nil
+	return &slowStart{try: next, began: time.Now()}, nil
 }
 
-// slowStart is a start that ends in failure after fails, and never when that is 0.
+// slowStart is the operation of a try.
 type slowStart struct {
 	incus.Operation
+	try
 
-	fails time.Duration
+	began time.Time
 	ended bool
 }
 
 func (s *slowStart) WaitContext(ctx context.Context) error {
-	var failed <-chan time.Time
-	if s.fails > 0 {
-		failed = time.After(s.fails)
+	if s.cut > 0 {
+		time.Sleep(s.cut)
+		s.cut = 0
+
+		return errUndialed
+	}
+
+	var over <-chan time.Time
+	if s.takes > 0 {
+		over = time.After(time.Until(s.began.Add(s.takes)))
 	}
 
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-failed:
-		s.ended = true
+	case <-over:
+		// An operation Incus no longer has gives no state.
+		s.ended = !api.StatusErrorCheck(s.err)
 
-		return errors.New("storage not ready")
+		return s.err
 	}
 }
 
@@ -1142,34 +1364,62 @@ func (s *slowStart) Get() api.Operation {
 }
 
 func TestStartTriesWithinItsDeadline(t *testing.T) {
-	const deadline, retry = 10 * time.Minute, 10 * time.Second
+	const (
+		deadline, retry = 10 * time.Minute, 10 * time.Second
+		grace           = 30 * time.Second
+		open            = ". Incus didn't say that its last start ended, so a resume may take that start for someone else's and leave the app stopped. incus start starts it then"
+	)
 
 	cluster.ShortenStart(t, deadline, retry)
 
+	notReady := errors.New("storage not ready")
+	fails := func(after time.Duration) try { return try{takes: after, err: notReady} }
+
 	cases := map[string]struct {
-		firstFails time.Duration // 0 for never
-		starts     int
-		took       time.Duration
-		err        string
+		tries     []try
+		interrupt time.Duration // 0 for none
+		starts    int
+		took      time.Duration
+		err       string // "" for none
 	}{
-		"a start that never ends":            {0, 1, deadline, "default/a: context deadline exceeded"},
-		"a second start that never ends":     {deadline - time.Minute, 2, deadline, "default/a: storage not ready"},
-		"a failure with no time for another": {deadline - retry/2, 1, deadline - retry/2, "default/a: storage not ready"},
+		"a start that never ends":            {[]try{{}}, 0, 1, deadline + grace, "default/a: context deadline exceeded" + open},
+		"a second start that never ends":     {[]try{fails(deadline - time.Minute), {}}, 0, 2, deadline + grace, "default/a: storage not ready" + open},
+		"a failure with no time for another": {[]try{fails(deadline - retry/2)}, 0, 1, deadline - retry/2, "default/a: storage not ready"},
+		"a start that fails late":            {[]try{fails(deadline + retry)}, 0, 1, deadline + retry, "default/a: storage not ready"},
+		"a start that works late":            {[]try{{takes: deadline + retry}}, 0, 1, deadline + retry, ""},
+		"a start Incus no longer has":        {[]try{{takes: deadline + retry, err: api.StatusErrorf(http.StatusNotFound, "Operation not found")}}, 0, 1, deadline + retry, "default/a: Operation not found"},
+		"an interrupt while it waits":        {[]try{{}}, deadline + retry, 1, deadline + retry, "context canceled"},
+		"requests without an answer":         {[]try{{unsent: io.ErrUnexpectedEOF}}, 0, 61, deadline + grace, "default/a: unexpected EOF" + open},
+		"requests a member lost":             {[]try{{unsent: api.StatusErrorf(http.StatusInternalServerError, "EOF")}}, 0, 61, deadline + grace, "default/a: EOF" + open},
+		"requests Incus refused":             {[]try{{unsent: api.StatusErrorf(http.StatusForbidden, "evacuated")}}, 0, 61, deadline, "default/a: evacuated"},
+		"requests that never left":           {[]try{{unsent: errUndialed}}, 0, 61, deadline, "default/a: dial: connection refused"},
+		"a lost start and one that ends":     {[]try{{cut: deadline - time.Minute}, fails(time.Minute - retry - retry/2)}, 0, 2, deadline - retry/2, "default/a: storage not ready"},
+		"a lost start and then none":         {[]try{{cut: deadline - time.Minute, takes: deadline + retry, err: notReady}, {unsent: errUndialed}}, 0, 7, deadline + retry, "default/a: storage not ready"},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			// The clock moves only while everything waits, so the times are exact.
 			synctest.Test(t, func(t *testing.T) {
-				srv := &slowStarts{firstFails: tc.firstFails}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				if tc.interrupt > 0 {
+					time.AfterFunc(tc.interrupt, cancel)
+				}
+
+				srv := &slowStarts{tries: tc.tries}
 				act, _ := action(nil)
 				began := time.Now()
 
-				requireError(t, cluster.StartApp(t.Context(), act, srv, entry("a", t0)), tc.err)
+				err := cluster.StartApp(ctx, act, srv, entry("a", t0))
+				if err == nil && tc.err != "" || err != nil && err.Error() != tc.err {
+					t.Errorf("the start = %v, want %q", err, tc.err)
+				}
 
 				took := time.Since(began)
-				if srv.starts != tc.starts || took != tc.took {
-					t.Fatalf("a was started %d times in %s, want %d times in %s", srv.starts, took, tc.starts, tc.took)
+				if srv.seen != tc.starts || took != tc.took {
+					t.Errorf("a was started %d times in %s, want %d times in %s", srv.seen, took, tc.starts, tc.took)
 				}
 			})
 		})
