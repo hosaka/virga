@@ -72,25 +72,40 @@ func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	return order, nil
 }
 
-// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with, or why that isn't known.
-func (Module) NeedsReboot(c *model.Cluster, member string) (needed bool, unknown error) {
+// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with, and why, or why that isn't known.
+func (Module) NeedsReboot(c *model.Cluster, member string) (needed bool, why error) {
 	s := From(c)
 	if s.Controller.Connection == "" {
 		return false, nil
 	}
 
+	err := notBehind(c, s, member)
+	if err != nil {
+		return true, err
+	}
+
+	return false, runsStaged(c, s, member)
+}
+
+// notBehind holds unless member is read with a satellite that a reboot changes, or that the update does first.
+func notBehind(c *model.Cluster, s *State, member string) error {
 	release := releaseStaged(c, member)
 	_, other := bootedOther(s, member)
 
-	if release != "" && release < releaseToStage(c) || other || s.Satellites[member].Connection == versionMismatch {
-		return true, nil
+	switch {
+	case release != "" && release < releaseToStage(c):
+		return stagedFrom(c, member, releaseToStage(c))
+	case other:
+		return stagedMatches(s, member)
+	case s.Satellites[member].Connection == versionMismatch:
+		return satelliteOnline(s, member)
 	}
 
-	return false, runsStaged(s, member)
+	return nil
 }
 
 // runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
-func runsStaged(s *State, member string) error {
+func runsStaged(c *model.Cluster, s *State, member string) error {
 	const unknown = "whether %s has to reboot for its satellite isn't known, "
 
 	m := s.Members[member]
@@ -102,7 +117,7 @@ func runsStaged(s *State, member string) error {
 	case m.Staged == "" && m.Unread != "":
 		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s. Run the update again", member, m.Unread), pinName)
 	case err != nil:
-		return fmt.Errorf(unknown+"%w. Bring the satellite back and run the update again", member, err)
+		return fmt.Errorf(unknown+"%w. Register it with linstor node create %s %s and run the update again", member, err, member, hostOf(c.Nodes[member].Address))
 	case satellite.Connection != online:
 		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back and run the update again", member, satellite.Connection), syncName)
 	}
