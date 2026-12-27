@@ -240,6 +240,7 @@ func TestJoinGateOnTheResourceGroup(t *testing.T) {
 		{"incus", []string{"fast", "slow"}, "the pool remote places on LINSTOR's storage pools fast and slow, and a join gives node-3 one named linstor, " + would + "Name one of them in the linstor section, " + on},
 		{"remote", []string{"fast", "linstor"}, ""},
 		{"remote", []string{}, ""},
+		{"remote", []string{"LinStor"}, ""},
 	} {
 		c := founded(installed(t, remote), atVersion("1.35.3"))
 		check := checkOf(t, joinPlan(t, c).Gates(), "the pool remote can place on node-3")
@@ -266,6 +267,27 @@ func otherNames() linstor.Settings {
 	s.OSPool, s.StoragePool = "data", "fast"
 
 	return s
+}
+
+func TestStoragePoolNamesInAnotherCase(t *testing.T) {
+	section := otherNames()
+	section.StoragePool = "Fast"
+
+	c := underOtherNames(t, section)
+	p := joinPlan(t, c)
+	requireNoError(t, "with a group that places on fast", checkOf(t, p.Gates(), "the pool remote can place on node-3")(c))
+
+	linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "ONLINE", StoragePools: []string{"fast"}}
+	requireNoError(t, "with the storage pool fast listed", entryOf(t, p, "create LINSTOR's storage pool on node-3").Step.Done(c))
+
+	old := rebuilt(t)
+	old.Topology.Modules["linstor"] = section
+	old.Topology.Modules["cluster"] = c.Topology.Modules["cluster"]
+	satellite := linstor.From(old).Satellites["node-3"]
+	satellite.StoragePools = []string{"fast"}
+	linstor.From(old).Satellites["node-3"] = satellite
+
+	requireContains(t, checkOf(t, joinPlan(t, old).Gates(), "LINSTOR lists no old storage pool on node-3")(old), "LINSTOR lists the storage pool Fast on node-3")
 }
 
 // underOtherNames is a model whose linstor section is section and whose LINSTOR places the pool remote on fast, with the cluster module's pool on drive data named bulk.
@@ -365,20 +387,28 @@ func TestSatelliteThatDidNotStart(t *testing.T) {
 }
 
 func TestMemberConfig(t *testing.T) {
-	source := []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote"}}
+	source := func(value string) []api.ClusterMemberConfigKey {
+		return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: value}}
+	}
 
 	for _, tc := range []struct {
 		section any
+		groups  map[string]string // the model's resource groups, nil when Incus's pools weren't read
 		want    []api.ClusterMemberConfigKey
 	}{
-		{remote, source},
-		{withoutStorage("node-3"), source},
-		{withoutStorage("node-9"), nil},
-		{nil, nil},
+		{remote, map[string]string{"remote": "remote"}, source("remote")},
+		{remote, map[string]string{"remote": "incus"}, source("incus")},
+		{remote, nil, source("remote")},
+		{withoutStorage("node-3"), map[string]string{"remote": "incus"}, source("incus")},
+		{withoutStorage("node-9"), nil, nil},
+		{nil, nil, nil},
 	} {
-		got := linstor.Module{}.MemberConfig(installed(t, tc.section), cluster.JoinArgs{Node: "node-3"})
+		c := installed(t, tc.section)
+		linstor.From(c).ResourceGroups = tc.groups
+
+		got := linstor.Module{}.MemberConfig(c, cluster.JoinArgs{Node: "node-3"})
 		if !slices.Equal(got, tc.want) {
-			t.Fatalf("with the section %+v node-3 joins with %+v, want %+v", tc.section, got, tc.want)
+			t.Errorf("with the section %+v and the groups %v node-3 joins with %+v, want %+v", tc.section, tc.groups, got, tc.want)
 		}
 	}
 }

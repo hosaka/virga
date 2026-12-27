@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/topology"
@@ -24,6 +25,12 @@ const systemPool = "local"
 var (
 	zfsName     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.: -]*$`)
 	zfsReserved = regexp.MustCompile(`^(log$|mirror|raidz|draid|spare)`)
+)
+
+// LINSTOR's rules for a storage pool's name, which needs a letter besides.
+var (
+	storagePoolName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{2,47}$`)
+	letter          = regexp.MustCompile(`[A-Za-z]`)
 )
 
 // Settings is the linstor section of a topology.
@@ -127,7 +134,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
 }
 
-// checkPoolNames refuses a name that IncusOS wouldn't create a pool of, or that LINSTOR has taken.
+// checkPoolNames refuses a name that IncusOS or LINSTOR wouldn't create a pool of.
 func (s Settings) checkPoolNames() error {
 	switch {
 	case !zfsName.MatchString(s.OSPool):
@@ -135,9 +142,11 @@ func (s Settings) checkPoolNames() error {
 	case zfsReserved.MatchString(s.OSPool):
 		return fmt.Errorf("os_pool is %q, and ZFS reserves log and the names that begin with mirror, raidz, draid or spare", s.OSPool)
 	case s.OSPool == systemPool:
-		return fmt.Errorf("os_pool is %s, the pool IncusOS keeps on a node's boot drive", systemPool)
-	case s.StoragePool == disklessPool:
-		return fmt.Errorf("storage_pool is %s, which LINSTOR has on every node for replicas without a disk", disklessPool)
+		return fmt.Errorf("os_pool is %s, the pool IncusOS keeps on a node's boot drive. Name another pool for the section's drives, it needn't be the one the other members use, since a LINSTOR storage pool has a dataset of its own on each node", systemPool)
+	case !storagePoolName.MatchString(s.StoragePool) || !letter.MatchString(s.StoragePool):
+		return fmt.Errorf("storage_pool is %q, and LINSTOR takes a storage pool's name of 3 to 48 characters, the first a letter or _, the rest letters, digits, _ or -, and at least one a letter", s.StoragePool)
+	case strings.EqualFold(s.StoragePool, disklessPool):
+		return fmt.Errorf("storage_pool is %s, which LINSTOR has on every node for replicas without a disk", s.StoragePool)
 	}
 
 	return nil

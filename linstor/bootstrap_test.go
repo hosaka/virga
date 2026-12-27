@@ -789,6 +789,18 @@ func TestStoragePoolUnderOtherNames(t *testing.T) {
 
 	requireNames(t, "changes", ctl.asked(), []string{`POST /v1/nodes/node-1/storage-pools {"storage_pool_name":"fast","provider_kind":"ZFS_THIN","props":{"StorDriver/StorPoolName":"data/linstor"}}`})
 
+	// LINSTOR compares names without case, so a pool listed as Fast is the section's.
+	answers["/v1/view/storage-pools"] = []byte(`[{"storage_pool_name":"Fast","node_name":"node-1"}]`)
+	ctl = serveController(t, answers)
+	step, a = toDo(t, c, "create LINSTOR's storage pool on node-1", ctl.URL)
+
+	err = step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do with the storage pool there: %v", err)
+	}
+
+	requireNames(t, "changes with the storage pool there", ctl.asked(), nil)
+
 	node := threeNodes(t)[0]
 	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
 	c.Nodes["node-1"] = model.Node{Address: node.Addr()}

@@ -1,6 +1,7 @@
 package linstor
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -42,14 +43,16 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 // AfterJoin adds nothing, the cluster module waits for the member's pools.
 func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 
-// MemberConfig is the source of the Incus pool on LINSTOR, the resource group Incus names after the pool. A diskless node has it too.
+// MemberConfig is the source of the Incus pool on LINSTOR, its resource group, named after the pool while the model has none. A diskless node has it too.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
 	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil
 	}
 
-	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: s.Pool}}
+	group := cmp.Or(From(c).ResourceGroups[s.Pool], s.Pool)
+
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: group}}
 }
 
 // OwnDrives are the section's drives, none on a diskless node.
@@ -110,7 +113,7 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 			return nil
 		case s.Unread != "":
 			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
-		case !slices.Contains(s.Satellites[node].StoragePools, settings.StoragePool):
+		case !hasPool(s.Satellites[node].StoragePools, settings.StoragePool):
 			return nil
 		}
 
@@ -128,7 +131,7 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 func placesOnStoragePool(settings *Settings, node string) model.Check {
 	return func(c *model.Cluster) error {
 		places := From(c).PlacesOn[settings.Pool]
-		if len(places) == 0 || slices.Contains(places, settings.StoragePool) {
+		if len(places) == 0 || hasPool(places, settings.StoragePool) {
 			return nil
 		}
 

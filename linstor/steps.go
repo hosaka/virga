@@ -304,7 +304,7 @@ func storagePoolStep(c *model.Cluster, node string, s *Settings) plan.Step {
 				return answered(err)
 			}
 
-			if slices.Contains(storagePools(node, pools), s.StoragePool) {
+			if hasPool(storagePools(node, pools), s.StoragePool) {
 				return nil
 			}
 
@@ -320,13 +320,18 @@ func storagePoolStep(c *model.Cluster, node string, s *Settings) plan.Step {
 				return err
 			}
 
-			if !slices.Contains(satellite.StoragePools, s.StoragePool) {
+			if !hasPool(satellite.StoragePools, s.StoragePool) {
 				return fmt.Errorf("LINSTOR has no storage pool %s on %s", s.StoragePool, node)
 			}
 
 			return nil
 		},
 	}
+}
+
+// hasPool reports whether names has the storage pool name, which LINSTOR compares without case.
+func hasPool(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // incusPoolStep creates the Incus pool on LINSTOR on founder.

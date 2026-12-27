@@ -108,9 +108,9 @@ func TestSeeds(t *testing.T) {
 
 func TestSettingsNameThePools(t *testing.T) {
 	for section, want := range map[string][2]string{
-		"{pool: remote, drives: [linstor]}":                                              {"linstor", "linstor"},
-		"{pool: remote, drives: [linstor], os_pool: data, storage_pool: fast}":           {"data", "fast"},
-		"{pool: remote, drives: [linstor], os_pool: a.b_c-d:e, storage_pool: a.b_c-d:e}": {"a.b_c-d:e", "a.b_c-d:e"},
+		"{pool: remote, drives: [linstor]}":                                          {"linstor", "linstor"},
+		"{pool: remote, drives: [linstor], os_pool: data, storage_pool: fast}":       {"data", "fast"},
+		"{pool: remote, drives: [linstor], os_pool: a.b_c-d:e, storage_pool: a_b-c}": {"a.b_c-d:e", "a_b-c"},
 	} {
 		s, err := linstor.SettingsOf(withSection(t, "bulk", section))
 		if err != nil || s.OSPool != want[0] || s.StoragePool != want[1] {
@@ -127,9 +127,14 @@ func TestSettingsNameThePools(t *testing.T) {
 
 func TestSettingsRefuseAPoolName(t *testing.T) {
 	const (
-		characters = ", and a ZFS pool's name begins with a letter and has only letters, digits, spaces and _ - . :"
-		reserved   = ", and ZFS reserves log and the names that begin with mirror, raidz, draid or spare"
+		characters  = ", and a ZFS pool's name begins with a letter and has only letters, digits, spaces and _ - . :"
+		reserved    = ", and ZFS reserves log and the names that begin with mirror, raidz, draid or spare"
+		linstorsAre = ", and LINSTOR takes a storage pool's name of 3 to 48 characters, the first a letter or _, the rest letters, digits, _ or -, and at least one a letter"
+		boot        = "os_pool is local, the pool IncusOS keeps on a node's boot drive. Name another pool for the section's drives, it needn't be the one the other members use, since a LINSTOR storage pool has a dataset of its own on each node"
+		diskless    = ", which LINSTOR has on every node for replicas without a disk"
 	)
+
+	longest := "a" + strings.Repeat("1", 47)
 
 	for names, want := range map[string]string{
 		`os_pool: 1data`:                      `os_pool is "1data"` + characters,
@@ -139,8 +144,18 @@ func TestSettingsRefuseAPoolName(t *testing.T) {
 		`os_pool: raidz2`:                     `os_pool is "raidz2"` + reserved,
 		`os_pool: draid`:                      `os_pool is "draid"` + reserved,
 		`os_pool: spare-1`:                    `os_pool is "spare-1"` + reserved,
-		`os_pool: local`:                      "os_pool is local, the pool IncusOS keeps on a node's boot drive",
-		`storage_pool: DfltDisklessStorPool`:  "storage_pool is DfltDisklessStorPool, which LINSTOR has on every node for replicas without a disk",
+		`os_pool: local`:                      boot,
+		`storage_pool: DfltDisklessStorPool`:  "storage_pool is DfltDisklessStorPool" + diskless,
+		`storage_pool: dfltdisklessstorpool`:  "storage_pool is dfltdisklessstorpool" + diskless,
+		`storage_pool: ab`:                    `storage_pool is "ab"` + linstorsAre,
+		`storage_pool: abc`:                   "",
+		`storage_pool: ` + longest:            "",
+		`storage_pool: ` + longest + `a`:      `storage_pool is "` + longest + `a"` + linstorsAre,
+		`storage_pool: 1tank`:                 `storage_pool is "1tank"` + linstorsAre,
+		`storage_pool: tank.1`:                `storage_pool is "tank.1"` + linstorsAre,
+		`storage_pool: "fast pool"`:           `storage_pool is "fast pool"` + linstorsAre,
+		`storage_pool: ___`:                   `storage_pool is "___"` + linstorsAre,
+		`storage_pool: _a-1`:                  "",
 		`os_pool: logs, storage_pool: mirror`: "",
 	} {
 		_, err := linstor.SettingsOf(withSection(t, "bulk", "{pool: remote, drives: [linstor], "+names+"}"))
