@@ -34,8 +34,14 @@ var (
 // stageOnlyHint ends why what the provider offers isn't known.
 const stageOnlyHint = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
 
-// rebootsKnown is the name of the gate that fails while a module can't tell whether a member has to reboot.
-const rebootsKnown = "whether each member has to reboot is known"
+// The gate on the members that a module couldn't tell of when the update was planned, and the postcondition.
+const (
+	rebootsKnown = "whether each member has to reboot is known"
+	noneLeft     = "no member is left to reboot"
+)
+
+// knownWithin is how long that gate rides out what one observation can miss on a cluster that is well.
+const knownWithin = 10 * time.Second
 
 // pinnedHint ends why a virtual cluster has no target.
 const pinnedHint = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
@@ -63,8 +69,8 @@ type Orderer interface {
 
 // RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
 type RebootRequirer interface {
-	// NeedsReboot reports whether the update has to reboot member whatever release it runs, or why the module can't tell, which fails a gate of the update. It is asked on the plan's model alone, so a resume rolls the same members.
-	NeedsReboot(c *model.Cluster, member string) (needed bool, unknown error)
+	// NeedsReboot reports whether the update has to reboot member whatever release it runs, with why where the module says it, or why the module can't tell. The plan's model alone settles which members are rolled. Only of a member the module can't tell of there is it asked again, on newer models, by a gate and by a postcondition of the update.
+	NeedsReboot(c *model.Cluster, member string) (needed bool, why error)
 }
 
 // Update brings every member to the release its provider offers.
@@ -114,7 +120,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	}
 
 	order, orderErr := rollOrder(p, c)
-	rolled, rolledErr := toReboot(p, c, order, release)
+	rolled, untold, rolledErr := toReboot(p, c, order, release)
 	nothingToDo := upToDate(c, release) && len(rolled) == 0
 	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !EvacuationBegan(p, name) })
 
@@ -123,9 +129,14 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 
-	// --stage-only reboots no one, so there it matters only where the plan would say that there is nothing to update.
-	if rolledErr != nil && (nothingToDo || !a.StageOnly) {
-		p.Gate(rebootsKnown, func(*model.Cluster) error { return rolledErr })
+	// --stage-only reboots no one, so there it matters only where the plan has nothing to do. A resume's first run got past the gate.
+	if rolledErr != nil && (nothingToDo || !a.StageOnly) && !p.Resumed() {
+		within := knownWithin
+		if orderErr != nil {
+			within = 0 // this plan stays without an order
+		}
+
+		p.GateWithin(rebootsKnown, within, knownToStay(p, untold))
 
 		// A reason that both have is given once.
 		if orderErr != nil && orderErr.Error() == rolledErr.Error() {
@@ -144,9 +155,10 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	switch {
 	case nothingToDo && rolledErr == nil:
-		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
-		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
-	case !nothingToDo:
+		p.Note(onNewest(c, release) + ", nothing to update")
+	case nothingToDo:
+		p.Note(onNewest(c, release))
+	default:
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeStaging(p, c, a)
 		}
@@ -183,30 +195,98 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
+
+	if rolledErr != nil {
+		p.Post(noneLeft, func(c *model.Cluster) error { return join(leftToReboot(p, c, untold)) })
+	}
 }
 
-// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same. unknown is why a module can't tell of one of the others.
-func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) (rolled []string, unknown error) {
+// onNewest says that every member of c runs release, the newest on their channel.
+func onNewest(c *model.Cluster, release string) string {
+	return fmt.Sprintf("every member runs %s, the newest on %s", release, From(c).Nodes[membersRead(c)[0]].Update.Channel)
+}
+
+// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same. untold are those of the others that a module can't tell of, and unknown is why.
+func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) (rolled, untold []string, unknown error) {
 	var reasons []error
 
 	for _, name := range order {
-		behind := runs(c, name, release) != nil
+		needed, why := needsReboot(p, c, name)
 
-		var untold []error
-
-		for _, h := range plan.Hooks[RebootRequirer](p) {
-			needed, err := h.NeedsReboot(c, name)
-			behind, untold = behind || needed, append(untold, err)
-		}
-
-		if behind {
+		switch {
+		case needed || runs(c, name, release) != nil:
 			rolled = append(rolled, name)
-		} else {
-			reasons = append(reasons, untold...)
+		case len(why) > 0:
+			untold, reasons = append(untold, name), append(reasons, why...)
 		}
 	}
 
-	return rolled, joinOnce(reasons)
+	return rolled, untold, joinOnce(reasons)
+}
+
+// needsReboot reports whether a module needs member rebooted, with why where one says it, or why modules can't tell.
+func needsReboot(p *plan.Plan, c *model.Cluster, member string) (needed bool, why []error) {
+	var unknown []error
+
+	for _, h := range plan.Hooks[RebootRequirer](p) {
+		needs, err := h.NeedsReboot(c, member)
+		needed = needed || needs
+
+		switch {
+		case err == nil:
+		case needs:
+			why = append(why, err)
+		default:
+			unknown = append(unknown, err)
+		}
+	}
+
+	if needed {
+		return true, why
+	}
+
+	return false, unknown
+}
+
+// leftToReboot is why members, which p was planned without knowing of, have to reboot on c, and why that isn't known of others.
+func leftToReboot(p *plan.Plan, c *model.Cluster, members []string) (left, unknown error) {
+	_, err := c.MemberNames()
+	if err != nil {
+		return nil, err
+	}
+
+	var needing, reasons []error
+
+	for _, name := range members {
+		needed, why := needsReboot(p, c, name)
+
+		switch {
+		case !needed:
+			reasons = append(reasons, why...)
+		case len(why) == 0:
+			needing = append(needing, fmt.Errorf("%s has to reboot, which this update was planned without", name))
+		default:
+			needing = append(needing, fmt.Errorf("%s has to reboot, which this update was planned without: %w", name, join(why...)))
+		}
+	}
+
+	if len(needing) > 0 {
+		left = fmt.Errorf("%w. Run the update again", join(needing...))
+	}
+
+	return left, joinOnce(reasons)
+}
+
+// knownToStay holds when none of members has to reboot. It won't recover once one has to, since p has no reboot of it.
+func knownToStay(p *plan.Plan, members []string) model.Check {
+	return func(c *model.Cluster) error {
+		left, unknown := leftToReboot(p, c, members)
+		if left != nil {
+			return model.WontRecover(left)
+		}
+
+		return unknown
+	}
 }
 
 // joinOnce is join with each text once, which waits on another gate when every one of errs waits on that one.
