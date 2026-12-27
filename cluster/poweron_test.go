@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -54,6 +55,16 @@ func poweredOff() *model.Cluster {
 	}}
 
 	return c
+}
+
+// actionOn is an action on node, where the module keeps what c has kept.
+func actionOn(t *testing.T, node *fake.Node, c *model.Cluster) (*plan.Action, *acted) {
+	t.Helper()
+
+	act, got := action(envTarget(t, []*fake.Node{node}))
+	got.before = cluster.From(c).Kept
+
+	return act, got
 }
 
 // waitOf is p's wait name.
@@ -121,6 +132,10 @@ func TestPowerOnPlan(t *testing.T) {
 	cluster.From(started).Instances[1].LastUsed = t0.Add(time.Minute)
 	requireHold(t, p.Posts(), started)
 
+	// A failed start of b moved its last_used_at and its entry's.
+	cluster.From(started).Kept.Stopped[1].LastUsed = t0.Add(time.Minute)
+	requireError(t, p.Posts()[0].Check(started), "default/b is still stopped")
+
 	err := p.Validate()
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -159,6 +174,7 @@ func TestPowerOnAllStopped(t *testing.T) {
 		"every member reaches the others",
 		"every infrastructure instance is running",
 		"start the apps of priority 5", "start the apps of priority 0",
+		"clear the list of stopped apps",
 	})
 	requireNames(t, "notes", p.Notes(), nil)
 
@@ -178,9 +194,10 @@ func TestClearTheList(t *testing.T) {
 		served(node, name, "Running", t0.Add(time.Minute))
 	}
 
-	a, got := action(envTarget(t, []*fake.Node{node}))
+	c := at(poweredOff(), "node-1", node)
+	a, got := actionOn(t, node, c)
 
-	err := stepOf(t, powerOnPlan(at(poweredOff(), "node-1", node), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
+	err := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(t.Context(), a)
 
 	doc, kept := got.kept["cluster"]
 	if err != nil || !kept || doc != nil || len(got.said) != 0 {
@@ -200,7 +217,7 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 	cluster.From(c).Kept.Stopped[1] = x
 
 	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
-	act, got := action(envTarget(t, []*fake.Node{node}))
+	act, got := actionOn(t, node, c)
 
 	err := step.Do(t.Context(), act)
 	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{x, entry("z", t0)}}) {
@@ -212,11 +229,31 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 	// A read that fails for another reason than a gone app leaves the whole list.
 	node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
 
-	act, got = action(envTarget(t, []*fake.Node{node}))
+	act, got = actionOn(t, node, c)
 	requireFails(t, step.Do(t.Context(), act), "default/a", "boom")
 
 	if len(got.kept) != 0 {
 		t.Fatalf("with a's read failing the step kept %#v, want it to keep nothing", got.kept)
+	}
+}
+
+func TestClearingTheListAgainBringsNoEntryBack(t *testing.T) {
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server("node-1", true))
+
+	c := listed(node, "x")
+	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
+	act, got := actionOn(t, node, c)
+
+	for _, status := range []string{"Running", "Error"} {
+		served(node, "x", status, t0.Add(time.Minute))
+
+		err := step.Do(t.Context(), act)
+
+		doc, kept := got.kept["cluster"]
+		if err != nil || !kept || doc != nil || len(got.said) != 0 {
+			t.Fatalf("with x %s Do = %v, said %q and kept %#v for cluster, want nil, nothing and a nil document", status, err, got.said, got.kept)
+		}
 	}
 }
 
@@ -234,8 +271,9 @@ func TestAClearOfAReadThatGetsNoAnswerEnds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	act, got := action(envTarget(t, []*fake.Node{node}))
-	err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(ctx, act)
+	c := listed(node, "a")
+	act, got := actionOn(t, node, c)
+	err := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps").Do(ctx, act)
 
 	requireFails(t, err, "default/a")
 
@@ -303,6 +341,165 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 	}
 }
 
+// restarting is a cluster of one member, whose app x a power-off stopped at t0. Each start of x moves its last_used_at on by a minute, and fails with storage not ready while failing is set.
+type restarting struct {
+	*named
+
+	mu      sync.Mutex
+	x       api.Instance
+	failing bool
+}
+
+func newRestarting(t *testing.T, kept *cluster.Kept) *restarting {
+	t.Helper()
+
+	h := &restarting{named: newNamed(t, 1), x: api.Instance{Name: "x", Project: "default", Type: "container", Location: "node-1", Status: api.Stopped.String(), LastUsedAt: t0}, failing: true}
+	node := h.nodes[0]
+
+	node.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusOK, []api.Instance{h.app()} })
+	node.HandleFunc("/1.0/instances/x", func(*http.Request) (int, any) { return http.StatusOK, h.app() })
+	node.Handle("/1.0/operations/failed/wait", api.Operation{ID: "failed", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"})
+	node.Handle("/1.0/operations/started/wait", api.Operation{ID: "started", Class: api.OperationClassTask, Status: api.Success.String(), StatusCode: api.Success})
+	node.HandleFunc("/1.0/instances/x/state", func(*http.Request) (int, any) {
+		return http.StatusAccepted, api.Operation{ID: h.start(), Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	})
+
+	if kept != nil {
+		doc, err := json.Marshal(kept)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+
+		err = h.target().Keeper.Save(t.Context(), h.target().Identity(observe(t, h.target())), "cluster", doc)
+		if err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+	}
+
+	return h
+}
+
+// app is x as Incus has it.
+func (h *restarting) app() api.Instance {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.x
+}
+
+// change does do, which changes x or failing, between two requests.
+func (h *restarting) change(do func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	do()
+}
+
+// start starts x and is the id of its operation.
+func (h *restarting) start() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.x.LastUsedAt = h.x.LastUsedAt.Add(time.Minute)
+
+	if h.failing {
+		return "failed"
+	}
+
+	h.x.Status = api.Running.String()
+
+	return "started"
+}
+
+// powerOn runs a power-on with a, or goes on with the operation resume, and is what it printed, its run's id and its error.
+func (h *restarting) powerOn(t *testing.T, resume string, a cluster.PowerOnArgs) (string, string, error) {
+	t.Helper()
+
+	var out bytes.Buffer
+
+	id, err := h.run(t.Context(), t, &out, runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(a), Resume: resume})
+
+	return out.String(), id, err
+}
+
+// requireKept fails the test unless the module keeps want about the cluster, nil for nothing.
+func (h *restarting) requireKept(t *testing.T, want *cluster.Kept) {
+	t.Helper()
+
+	kept := cluster.From(observe(t, h.target())).Kept
+	if !reflect.DeepEqual(kept, want) {
+		t.Fatalf("the module keeps %+v, want %+v", kept, want)
+	}
+}
+
+// failedStart runs a power-on with a, or goes on with the operation resume, whose start of x fails, and is its run's id. It fails the test unless the module keeps x with its new last_used_at then, and infra.
+func (h *restarting) failedStart(t *testing.T, resume string, a cluster.PowerOnArgs, infra []cluster.KeptInstance) string {
+	t.Helper()
+
+	out, id, err := h.powerOn(t, resume, a)
+	if err == nil || !strings.Contains(err.Error(), "default/x: storage not ready") {
+		t.Fatalf("the power-on = %v, want x's start to fail:\n%s", err, out)
+	}
+
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", h.app().LastUsedAt)}, Infrastructure: infra})
+
+	return id
+}
+
+func TestAResumeStartsAnAppWhoseStartFailed(t *testing.T) {
+	tryOnce(t)
+
+	infra := []cluster.KeptInstance{{Project: "default", Name: "gone"}}
+
+	cases := map[string]struct {
+		args  cluster.PowerOnArgs
+		kept  *cluster.Kept          // before the first
+		infra []cluster.KeptInstance // after it
+	}{
+		"the list of a power-off": {kept: &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}, Infrastructure: infra}, infra: infra},
+		"--all-stopped":           {args: cluster.PowerOnArgs{AllStopped: true}},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newRestarting(t, tc.kept)
+			id := h.failedStart(t, "", tc.args, tc.infra)
+			h.change(func() { h.failing = false })
+
+			out, _, err := h.powerOn(t, id, tc.args)
+			if err != nil || h.app().Status != api.Running.String() {
+				t.Fatalf("the resume = %v with x %s, want nil and Running:\n%s", err, h.app().Status, out)
+			}
+
+			h.requireKept(t, nil)
+		})
+	}
+}
+
+func TestAResumeThatCannotStartAnAppIsNotDone(t *testing.T) {
+	tryOnce(t)
+
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}})
+	id := h.failedStart(t, "", cluster.PowerOnArgs{}, nil)
+	h.failedStart(t, id, cluster.PowerOnArgs{}, nil)
+}
+
+func TestAnAppSomeoneStartedMeanwhileIsLeftAlone(t *testing.T) {
+	tryOnce(t)
+
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("x", t0)}})
+	id := h.failedStart(t, "", cluster.PowerOnArgs{}, nil)
+
+	h.change(func() { h.failing, h.x.LastUsedAt = false, h.x.LastUsedAt.Add(time.Hour) })
+
+	out, _, err := h.powerOn(t, id, cluster.PowerOnArgs{})
+	if err != nil || h.app().Status != api.Stopped.String() || !strings.Contains(out, "left alone: default/x, it was started since the power-off\n") {
+		t.Fatalf("the resume = %v with x %s, want nil, x still Stopped and a line that says why:\n%s", err, h.app().Status, out)
+	}
+
+	h.requireKept(t, nil)
+}
+
 func TestPowerOnGate(t *testing.T) {
 	const gate = "the cluster is formed and its instances were read"
 
@@ -362,7 +559,7 @@ func TestPowerOnKnowsTheInfrastructure(t *testing.T) {
 	named := hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "linstor-controller"}}}
 	requireError(t, waitOf(t, powerOnPlan(c, cluster.PowerOnArgs{}, named), wait).Check(c), "default/linstor-controller is Stopped")
 
-	act, got := action(envTarget(t, []*fake.Node{node}))
+	act, got := actionOn(t, node, c)
 
 	err := stepOf(t, p, "clear the list of stopped apps").Do(t.Context(), act)
 	if err != nil || !reflect.DeepEqual(got.kept["cluster"], cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0)}}) {
@@ -642,6 +839,13 @@ func startsOf(node *fake.Node, name string) []string {
 	return slices.DeleteFunc(node.Requests(), func(r string) bool { return r != "PUT /1.0/instances/"+name+"/state?project=default" })
 }
 
+// tryOnce has a start step try each start once, with time enough for it on a slow machine.
+func tryOnce(t *testing.T) {
+	t.Helper()
+
+	cluster.ShortenStart(t, time.Minute, time.Minute)
+}
+
 // failingStarts makes node answer a's state PUTs with an operation that ends in failure with storage not ready, the first failures of them, and with one that ends in success after. From the first failure on, a is served last used later.
 func failingStarts(node *fake.Node, failures int) {
 	var tries, moved atomic.Int32
@@ -714,6 +918,76 @@ func TestStartTheApps(t *testing.T) {
 		case len(startsOf(node, "a")) != tc.startsOfA || len(startsOf(node, "b")) != 1 || len(gets) != 1+2*tc.failures:
 			t.Fatalf("with %d of a's starts failing the node saw %v, want %d PUTs of a's state, one of b's, a GET of a before the first and two after each that failed", tc.failures, node.Requests(), tc.startsOfA)
 		}
+	}
+}
+
+func TestAFailedStartThatKeepsNothing(t *testing.T) {
+	tryOnce(t)
+
+	cases := map[string]struct {
+		unread bool              // a isn't read yet when --all-stopped lists it
+		answer func() (int, any) // to a read of a after its start
+		keep   error
+		err    string
+	}{
+		"the read fails too": {
+			answer: func() (int, any) { return http.StatusInternalServerError, "boom" },
+			err:    "default/a: storage not ready",
+		},
+		"the start changed nothing": {
+			answer: func() (int, any) {
+				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped", LastUsedAt: t0}
+			},
+			err: "default/a: storage not ready",
+		},
+		"the start of an app not read before changed nothing": {
+			unread: true,
+			answer: func() (int, any) {
+				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped", LastUsedAt: t0}
+			},
+			err: "default/a: storage not ready",
+		},
+		"the list can't be kept": {
+			answer: func() (int, any) {
+				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped", LastUsedAt: t0.Add(time.Minute)}
+			},
+			keep: errors.New("disk full"),
+			err:  "default/a: storage not ready\ndisk full",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			node := fake.NewNode(t)
+			node.Handle("/1.0", server("node-1", true))
+			node.FailedOperation("/1.0/instances/a/state", "storage not ready")
+			node.HandleFunc("/1.0/instances/a", func(*http.Request) (int, any) {
+				if len(startsOf(node, "a")) > 0 {
+					return tc.answer()
+				}
+
+				return http.StatusOK, api.Instance{Name: "a", Project: "default", Status: "Stopped", LastUsedAt: t0}
+			})
+
+			c := listed(node, "a")
+
+			if tc.unread {
+				s := cluster.From(c)
+				s.Instances[0].Status, s.Instances[0].LastUsed, s.Kept = "Error", time.Time{}, nil
+			}
+
+			act, got := actionOn(t, node, c)
+
+			if tc.keep != nil {
+				act.Keep = func(string, any) error { return tc.keep }
+			}
+
+			requireError(t, stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{AllStopped: tc.unread}), "start the apps of priority 0").Do(t.Context(), act), tc.err)
+
+			if len(got.kept) != 0 {
+				t.Fatalf("the step kept %+v, want nothing", got.kept)
+			}
+		})
 	}
 }
 
@@ -966,6 +1240,37 @@ func TestPowerOnStartsTheAppsOfAnOfflineMember(t *testing.T) {
 // starts are the names of p's start steps.
 func starts(p *plan.Plan) []string {
 	return slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "start the apps") })
+}
+
+func TestAllStoppedStartsAnAppStartedSinceThePowerOff(t *testing.T) {
+	tryOnce(t)
+
+	for _, status := range []string{"Stopped", "Error"} {
+		node := fake.NewNode(t)
+		node.Handle("/1.0", server("node-1", true))
+		served(node, "y", "Stopped", t0)
+		node.Operation("/1.0/instances/y/state", nil)
+
+		// Incus lists y in Error without its last_used_at while it can't reach its member.
+		c := listed(node, "y")
+		s := cluster.From(c)
+		s.Kept.Stopped = []cluster.StoppedApp{entry("y", t0.Add(-time.Hour))}
+
+		if status == "Error" {
+			s.Instances[0].Status, s.Instances[0].LastUsed = status, time.Time{}
+		}
+
+		p := powerOnPlan(c, cluster.PowerOnArgs{AllStopped: true})
+		act, _ := actionOn(t, node, c)
+
+		err := stepOf(t, p, "start the apps of priority 0").Do(t.Context(), act)
+		if err != nil || len(startsOf(node, "y")) != 1 {
+			t.Fatalf("with y listed as %s Do = %v and the node saw %v, want nil and one PUT of y's state", status, err, node.Requests())
+		}
+
+		s.Instances[0].Status, s.Instances[0].LastUsed = "Stopped", t0
+		requireFails(t, p.Posts()[0].Check(c), "default/y")
+	}
 }
 
 func TestPowerOnAnAppOfNoMember(t *testing.T) {

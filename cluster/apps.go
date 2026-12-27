@@ -138,7 +138,7 @@ func readEach(ctx context.Context, t *module.Target, members []string, refs []in
 	return reads, nil
 }
 
-// counts reports whether the entry still stands for an app a power-off stopped. i is the app of its project and name, nil when there is none, and the entry counts while i is Stopped and has its LastUsed, by time.Time.Equal, or any when the entry has none.
+// counts reports whether the entry still stands for an app a power-off or a failed start left stopped. i is the app of its project and name, nil when there is none, and the entry counts while i is Stopped and has its LastUsed, by time.Time.Equal, or any when the entry has none.
 func (e StoppedApp) counts(i *Instance) bool {
 	return i != nil && i.stopped() && (e.LastUsed.IsZero() || i.LastUsed.Equal(e.LastUsed))
 }

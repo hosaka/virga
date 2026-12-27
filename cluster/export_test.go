@@ -16,7 +16,7 @@ func Apps(p *plan.Plan, c *model.Cluster) []Instance {
 	return apps(p, c)
 }
 
-// Counts reports whether the entry still stands for an app a power-off stopped, i its app or nil.
+// Counts reports whether the entry still stands for an app a power-off or a failed start left stopped, i its app or nil.
 func (e StoppedApp) Counts(i *Instance) bool {
 	return e.counts(i)
 }

@@ -33,7 +33,7 @@ type State struct {
 	Kept           *Kept                      `json:"kept,omitempty"`            // nil when no list is kept
 }
 
-// Kept is what the module keeps: the apps a power-off stopped that no power-on has started yet, and the infrastructure it left running, for the power-on alone.
+// Kept is what the module keeps: the apps a power-off stopped or a power-on failed to start that none has started yet, and the infrastructure the power-off left running, for the power-on alone.
 type Kept struct {
 	Stopped        []StoppedApp   `json:"stopped"`
 	Infrastructure []KeptInstance `json:"infrastructure,omitempty"`
@@ -45,7 +45,7 @@ type KeptInstance struct {
 	Name    string `json:"name"`
 }
 
-// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it.
+// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it, or one a power-on failed to start, with its LastUsed after that.
 type StoppedApp struct {
 	Project           string    `json:"project"`
 	Name              string    `json:"name"`

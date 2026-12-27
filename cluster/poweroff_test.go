@@ -1124,12 +1124,21 @@ func (h *named) powerOff(t *testing.T, resume string) (string, string, error) {
 func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q runtime.Request) (string, error) {
 	t.Helper()
 
+	q.Name, q.Intent = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{})
+
+	return h.run(ctx, t, out, q)
+}
+
+// run runs q on the cluster, printing to out, and is the run's id and its error.
+func (h *named) run(ctx context.Context, t *testing.T, out io.Writer, q runtime.Request) (string, error) {
+	t.Helper()
+
 	r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	q.Name, q.Intent, q.Yes = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{}), true
+	q.Yes = true
 	err = r.Operate(ctx, q)
 
 	closed := r.Close()
