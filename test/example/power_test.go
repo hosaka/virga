@@ -63,7 +63,7 @@ func (e *exampleTest) requireNothingChanged(t *testing.T) {
 	}
 
 	controller := slices.IndexFunc(c.Instances, func(i cluster.Instance) bool { return i.Name == "linstor-controller" })
-	if controller < 0 || c.Instances[controller].Status != "Running" {
+	if controller < 0 || !cluster.IsRunning(c.Instances[controller].Status) {
 		t.Fatalf("after the refusal the instances are %+v, want linstor-controller Running", c.Instances)
 	}
 }
