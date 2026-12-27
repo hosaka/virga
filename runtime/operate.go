@@ -348,14 +348,14 @@ func refused(reason string) error {
 	return fmt.Errorf("%w: %s", ErrRefused, reason)
 }
 
-// gates asks every gate on c, prints how each ended, and refuses with every reason when any fails. While each that fails may take time to hold, it observes and asks every gate again, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves the gates their last reports.
+// gates asks every gate on c, prints how each ended, and refuses with every reason when any fails. While each that is refused may take time to hold, it observes and asks every gate again, the last time on an observation that began once the longest of their times had passed. An observation that fails leaves the gates their last reports.
 func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 	var (
 		began   = time.Now()
-		waited  time.Duration        // from began to the start of the last observation, 0 for c
-		unread  error                // why the last observation gave no model
-		reports = map[string]error{} // what each gate said of the last model, by name
-		waiting = map[string]bool{}  // the gates printed as waiting, by name
+		waited  time.Duration // from began to the start of the last observation, 0 for c
+		unread  error         // why the last observation gave no model
+		reports gateReports
+		printed = map[Event]bool{} // each gate's lines while it waits, without their messages
 	)
 
 	ticker := time.NewTicker(probeInterval)
@@ -363,9 +363,7 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 
 	for {
 		if unread == nil {
-			for _, g := range o.p.Gates() {
-				reports[g.Name] = g.Check(c)
-			}
+			reports = ask(o.p.Gates(), c)
 		}
 
 		if waited >= o.patience(reports) {
@@ -373,10 +371,16 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 		}
 
 		for _, g := range o.p.Gates() {
-			report := reports[g.Name]
-			if report != nil && !waiting[g.Name] {
-				waiting[g.Name] = true
-				o.r.event(Event{Kind: "gate", Name: g.Name, Status: "waiting", Message: report.Error()})
+			status, message := reports.standing(g.Name)
+			if status == gateRefused {
+				status = "waiting"
+			}
+
+			e := Event{Kind: "gate", Name: g.Name, Status: status}
+			if status != gateOK && !printed[e] {
+				printed[e] = true
+				e.Message = message
+				o.r.event(e)
 			}
 		}
 
@@ -404,12 +408,13 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 	}
 }
 
-// patience is how long the gates may take until all of them hold, the longest of the times of those that failed by reports. It is 0 when none did, and when one has no time or reports that waiting won't help.
-func (o *operation) patience(reports map[string]error) time.Duration {
+// patience is how long the gates may take until all of them hold, the longest of the times of those that reports has as refused. It is 0 when none is, and when one has no time or reports that waiting won't help.
+func (o *operation) patience(reports gateReports) time.Duration {
 	var longest time.Duration
 
 	for name, report := range reports {
-		if report == nil {
+		status, _ := reports.standing(name)
+		if status != gateRefused {
 			continue
 		}
 
@@ -424,20 +429,18 @@ func (o *operation) patience(reports map[string]error) time.Duration {
 	return longest
 }
 
-// decided prints each gate as ok or refused by reports, and refuses with every one that failed and with why the last observation gave no model.
-func (o *operation) decided(reports map[string]error, unread error) error {
+// decided prints how each gate stands by reports, and refuses with every one that doesn't hold and with why the last observation gave no model.
+func (o *operation) decided(reports gateReports, unread error) error {
 	var reasons []string
 
 	for _, g := range o.p.Gates() {
-		report := reports[g.Name]
-		if report != nil {
-			o.r.event(Event{Kind: "gate", Name: g.Name, Status: "refused", Message: report.Error()})
-			reasons = append(reasons, fmt.Sprintf("gate %s: %v", g.Name, report))
+		status, message := reports.standing(g.Name)
+		o.r.event(Event{Kind: "gate", Name: g.Name, Status: status, Message: message})
 
-			continue
+		failure := reports.failure(g.Name)
+		if failure != nil {
+			reasons = append(reasons, failure.Error())
 		}
-
-		o.r.event(Event{Kind: "gate", Name: g.Name, Status: "ok"})
 	}
 
 	if unread != nil {
@@ -449,6 +452,74 @@ func (o *operation) decided(reports map[string]error, unread error) error {
 	}
 
 	return nil
+}
+
+// How a gate stands by what the gates said of one model.
+const (
+	gateOK        = "ok"
+	gateRefused   = "refused"
+	gateNotJudged = "not judged"
+)
+
+// gateReports are what each gate of a plan said of one model, by name, nil for one that holds.
+type gateReports map[string]error
+
+// ask is what each of gates says of c.
+func ask(gates []model.NamedCheck, c *model.Cluster) gateReports {
+	reports := gateReports{}
+	for _, g := range gates {
+		reports[g.Name] = g.Check(c)
+	}
+
+	return reports
+}
+
+// standing is how the gate name stands, with its reason when it is refused and the refused gate it waits on when it isn't judged.
+func (r gateReports) standing(name string) (status, message string) {
+	if r[name] == nil {
+		return gateOK, ""
+	}
+
+	on := r.waitsOn(name)
+	if on != "" {
+		return gateNotJudged, "it waits on the gate " + on
+	}
+
+	return gateRefused, r[name].Error()
+}
+
+// failure is why the gate name doesn't hold, nil when it does.
+func (r gateReports) failure(name string) error {
+	status, message := r.standing(name)
+
+	switch status {
+	case gateOK:
+		return nil
+	case gateNotJudged:
+		return fmt.Errorf("gate %s: %s, %s", name, status, message)
+	}
+
+	return fmt.Errorf("gate %s: %w", name, r[name])
+}
+
+// waitsOn is the refused gate that the gate name waits on, itself or through others that wait, "" when it is refused for a reason of its own or no refused gate is at the end.
+func (r gateReports) waitsOn(name string) string {
+	at := name
+
+	for range r {
+		next, _ := model.WaitsOn(r[at])
+
+		switch {
+		case r[next] != nil:
+			at = next
+		case at != name:
+			return at
+		default:
+			return ""
+		}
+	}
+
+	return "" // the gates wait on each other
 }
 
 // note prints a plan's note, "note <text>".

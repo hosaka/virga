@@ -198,6 +198,16 @@ func TestGatesHold(t *testing.T) {
 	if err == nil || err.Error() != "gate b: no list" {
 		t.Errorf("GatesHold(a holds, b fails with no list) = %v, want gate b: no list", err)
 	}
+
+	waiting := intent(func(p *plan.Plan, _ *model.Cluster) {
+		p.Gate("a", unjudged("b"))
+		p.Gate("b", fails(noRoute))
+	})
+
+	err = runtime.GatesHold(nil, waiting)(model.New())
+	if err == nil || err.Error() != "gate a: not judged, it waits on the gate b\ngate b: "+noRoute {
+		t.Errorf("GatesHold(a waits on b, b fails) = %v, want a not judged and b with its reason", err)
+	}
 }
 
 // flickerModule is the world's part, which has listed on its odd observations only.

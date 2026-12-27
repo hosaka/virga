@@ -273,13 +273,11 @@ func gatesHold(modules []module.Module, intent op.Intent) model.Check {
 		p := plan.New(modules)
 		intent.Plan(p, c)
 
-		var failures []error
+		reports := ask(p.Gates(), c)
 
+		var failures []error
 		for _, g := range p.Gates() {
-			err := g.Check(c)
-			if err != nil {
-				failures = append(failures, fmt.Errorf("gate %s: %w", g.Name, err))
-			}
+			failures = append(failures, reports.failure(g.Name))
 		}
 
 		return errors.Join(failures...)
