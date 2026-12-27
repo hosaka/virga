@@ -124,7 +124,7 @@ func suffices(group, more []Replica, enough func(group []Replica) bool) bool {
 	return false
 }
 
-// reattachBehind re-attaches one after another the replicas that c has as reattachable, and reports whether it did one. It ends at one that may be down or that nothing was sent to.
+// reattachBehind re-attaches one after another the replicas that c has as reattachable, and reports whether it did one. It goes on only after a deactivation that was sent and not refused and an activation that worked.
 func reattachBehind(ctx context.Context, a *plan.Action, c *model.Cluster, first string) (fixed bool, err error) {
 	if c == nil {
 		return false, nil
@@ -149,11 +149,26 @@ func reattachBehind(ctx context.Context, a *plan.Action, c *model.Cluster, first
 			return fixed, report(append(errs, ctx.Err()))
 		}
 
+		// A request without an answer can take as long as RequestTimeout, so c may be out of date.
+		if len(errs) > 0 {
+			still, err := client.stillReattachable(ctx, r)
+
+			switch {
+			case err != nil:
+				return fixed, report(append(errs, err))
+			case !still:
+				continue
+			}
+		}
+
 		a.Say(fmt.Sprintf("re-attach %s on %s", s.volumeName(r.Resource), r.Node))
 
 		sent, err := client.reattach(ctx, r)
 		fixed = fixed || sent
-		errs = append(errs, err)
+
+		if err != nil {
+			errs = append(errs, err)
+		}
 
 		switch {
 		case plan.IsFinal(err):
@@ -164,6 +179,18 @@ func reattachBehind(ctx context.Context, a *plan.Action, c *model.Cluster, first
 	}
 
 	return fixed, report(errs)
+}
+
+// stillReattachable reports whether r is reattachable by what the controller lists by now.
+func (c *controllerClient) stillReattachable(ctx context.Context, r reattach) (bool, error) {
+	_, l, _, unread := readController(ctx, c)
+	s := &State{Satellites: l.satellites, Resources: l.resources, Unread: unread}
+
+	if s.Unread != "" {
+		return false, fmt.Errorf("%s on %s wasn't re-attached: %w", r.Resource, r.Node, listsUnread(s))
+	}
+
+	return slices.Contains(s.reattachableOf(s.resource(r.Resource)), r.Node), nil
 }
 
 // reattach deactivates r and activates it again, whatever comes in between, and reports whether the deactivation was sent and not refused. LINSTOR takes r for inactive before the satellite acts, so a deactivation that failed can leave it down too, and activating a replica that is active changes nothing.

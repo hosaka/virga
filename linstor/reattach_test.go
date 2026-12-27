@@ -1,7 +1,9 @@
 package linstor_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"iter"
 	"net"
@@ -268,6 +270,36 @@ func TestReattachableKeepsTheQuorum(t *testing.T) {
 	}
 }
 
+// recordedBehind are the recorded answers with the replicas on node-2 behind and unused.
+func recordedBehind(t *testing.T) map[string][]byte {
+	t.Helper()
+
+	const list = "/v1/view/resources"
+
+	var views []json.RawMessage
+
+	answers := recorded(t, "app")
+
+	err := json.Unmarshal(answers[list], &views)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, v := range views {
+		if bytes.Contains(v, []byte(`"node_name": "node-2"`)) {
+			v = bytes.ReplaceAll(v, []byte(`"disk_state": "UpToDate"`), []byte(`"disk_state": "Outdated"`))
+			views[i] = bytes.ReplaceAll(v, []byte(`"in_use": true`), []byte(`"in_use": false`))
+		}
+	}
+
+	answers[list], err = json.Marshal(views)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return answers
+}
+
 // toReattach is a model of the cluster whose controller is ctl with the replicas of both its volumes on node-2 behind and unused, and an action on it.
 func toReattach(t *testing.T, ctl *controller) (*model.Cluster, *plan.Action) {
 	t.Helper()
@@ -409,7 +441,7 @@ func TestReattachWithoutAnAnswer(t *testing.T) {
 		"to the activation as well": {"activate", reattached("node-2", appResource), true, appResource + " on node-2 may be down: "},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctl := serveController(t, recorded(t, "app"))
+			ctl := serveController(t, recordedBehind(t))
 			c, a := toReattach(t, ctl)
 			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper { return losing{RoundTripper: next, suffix: tc.lost} }
 
@@ -423,18 +455,46 @@ func TestReattachWithoutAnAnswer(t *testing.T) {
 	}
 }
 
+// The lists can be out of date after a request without an answer, so the next replica is looked at again before it is touched.
 func TestAReattachGoesOnAfterNoAnswer(t *testing.T) {
-	ctl := serveController(t, recorded(t, "app"))
-	c, a := toReattach(t, ctl)
-	a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
-		return losing{RoundTripper: next, suffix: appResource + "/resources/node-2/deactivate"}
-	}
+	const (
+		deactivation = appResource + "/resources/node-2/deactivate"
+		lists        = "/v1/view/resources"
+		first        = appResource + " on node-2 may not have been re-attached: "
+	)
 
-	fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
-	requireNames(t, "changes", ctl.asked(), reattached("node-2", appResource, imageResource))
+	for name, tc := range map[string]struct {
+		answers  map[string][]byte
+		lost     string // what the path of the request without an answer ends in
+		undialed string // and of the one without a connection
+		asked    []string
+		parts    []string // of the failure, none for no failure
+	}{
+		"the next still behind":        {recordedBehind(t), deactivation, "/none", reattached("node-2", appResource, imageResource), []string{first}},
+		"the next in sync by then":     {recorded(t, "app"), deactivation, "/none", reattached("node-2", appResource), []string{first}},
+		"the lists not read":           {recordedBehind(t), deactivation, lists, reattached("node-2", appResource), []string{first, imageResource + " on node-2 wasn't re-attached: the controller's lists weren't read: ", "connection refused"}},
+		"no answer lost, nothing read": {recorded(t, "app"), "/none", lists, reattached("node-2", appResource, imageResource), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := serveController(t, tc.answers)
+			c, a := toReattach(t, ctl)
+			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
+				return losing{RoundTripper: undialed{RoundTripper: next, suffix: tc.undialed}, suffix: tc.lost}
+			}
 
-	if !fixed || err == nil || plan.IsFinal(err) || !strings.HasPrefix(err.Error(), appResource+" on node-2 may not have been re-attached: ") || strings.Contains(err.Error(), imageResource) {
-		t.Fatalf("Do = %t, %v, want a fix and the first replica's failure, which isn't final", fixed, err)
+			fixed, err := linstor.ReattachRemedy("").Do(t.Context(), a, c)
+			requireNames(t, "changes", ctl.asked(), tc.asked)
+
+			if !fixed || (err == nil) != (tc.parts == nil) || plan.IsFinal(err) {
+				t.Fatalf("Do = %t, %v, want a fix and a failure with %q that isn't final", fixed, err, tc.parts)
+			}
+
+			requireContains(t, err, tc.parts...)
+
+			if len(tc.parts) == 1 && strings.Contains(err.Error(), imageResource) {
+				t.Fatalf("Do = %v, want the first replica's failure alone", err)
+			}
+		})
 	}
 }
 
@@ -456,7 +516,7 @@ func TestAReattachThatLeavesAReplicaDownStops(t *testing.T) {
 		"the second after no answer to the first": {app + "deactivate", image + "activate", reattached("node-2", appResource, imageResource)[:3], appResource + " on node-2 may not have been re-attached: ", imageResource},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctl := serveController(t, recorded(t, "app"))
+			ctl := serveController(t, recordedBehind(t))
 			c, a := toReattach(t, ctl)
 			a.Target.Wrap = func(next http.RoundTripper) http.RoundTripper {
 				return losing{RoundTripper: undialed{RoundTripper: next, suffix: tc.undialed}, suffix: tc.lost}
