@@ -72,6 +72,10 @@ Until the first major version, a new minor version may change the interface your
 > | :--- | :--- |
 > | ![AI:W](https://github.com/jdonszelmann/0rwx.com/blob/main/static/50x50/AI-W-50x50.png?raw=true) | [AI:W](http://0rwx.com) **Virga is written with LLM assistance using [superpowers](https://github.com/obra/superpowers). I read the code when necessary, never merge changes I didn't test, make sure the documentation is well written, and steer the agent.** |
 
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has more details on how to get started and what happens to a pull request once it is open.
+
 ## Mirrors
 This repository is hosted on [Forgejo](https://code.hosaka.cc/hosaka/virga) which mirrors to the following git forges:
 - [<img src="https://raw.githubusercontent.com/humanetech-community/awesome-humane-tech/main/logo/codeberg.svg?sanitize=true" width="16"/>](https://codeberg.org/hosaka/virga) - https://codeberg.org/hosaka/virga
