@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
@@ -812,54 +814,91 @@ func TestStartLeavesAnAppDeletedUnderIt(t *testing.T) {
 	}
 }
 
-func TestStartTriesWithinItsDeadline(t *testing.T) {
-	cases := []struct {
-		firstFails time.Duration // after which a's first start ends in failure, 0 when it never ends either
-		within     time.Duration
-		says       string // what the error says of a
-	}{
-		{0, 400 * time.Millisecond, "default/a"},
-		{150 * time.Millisecond, 300 * time.Millisecond, "default/a: storage not ready"},
+// slowStarts is an Incus with one stopped app, whose first start ends in failure after firstFails, and never when that is 0. No later one ends.
+type slowStarts struct {
+	incus.InstanceServer
+
+	firstFails time.Duration
+	starts     int
+}
+
+func (s *slowStarts) GetInstance(name string) (*api.Instance, string, error) {
+	return &api.Instance{Name: name, Status: api.Stopped.String()}, "", nil
+}
+
+func (s *slowStarts) UpdateInstanceState(string, api.InstanceStatePut, string) (incus.Operation, error) {
+	s.starts++
+	if s.starts == 1 && s.firstFails > 0 {
+		return &slowStart{fails: s.firstFails}, nil
 	}
 
-	for _, tc := range cases {
-		cluster.ShortenStart(t, 200*time.Millisecond, 10*time.Millisecond)
+	return &slowStart{}, nil
+}
 
-		node := fake.NewNode(t)
-		node.Handle("/1.0", server("node-1", true))
-		served(node, "a", "Stopped", t0)
+// slowStart is a start that ends in failure after fails, and never when that is 0.
+type slowStart struct {
+	incus.Operation
 
-		var tries atomic.Int32
+	fails time.Duration
+	ended bool
+}
 
-		node.HandleFunc("/1.0/instances/a/state", func(*http.Request) (int, any) {
-			id := "endless"
-			if tries.Add(1) == 1 && tc.firstFails > 0 {
-				id = "slow"
-			}
+func (s *slowStart) WaitContext(ctx context.Context) error {
+	var failed <-chan time.Time
+	if s.fails > 0 {
+		failed = time.After(s.fails)
+	}
 
-			return http.StatusAccepted, api.Operation{ID: id, Class: api.OperationClassTask, Status: api.Running.String(), StatusCode: api.Running}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-failed:
+		s.ended = true
+
+		return errors.New("storage not ready")
+	}
+}
+
+func (s *slowStart) Get() api.Operation {
+	if s.ended {
+		return api.Operation{StatusCode: api.Failure}
+	}
+
+	return api.Operation{StatusCode: api.Running}
+}
+
+func TestStartTriesWithinItsDeadline(t *testing.T) {
+	const deadline, retry = 10 * time.Minute, 10 * time.Second
+
+	cluster.ShortenStart(t, deadline, retry)
+
+	cases := map[string]struct {
+		firstFails time.Duration // 0 for never
+		starts     int
+		took       time.Duration
+		err        string
+	}{
+		"a start that never ends":            {0, 1, deadline, "default/a: context deadline exceeded"},
+		"a second start that never ends":     {deadline - time.Minute, 2, deadline, "default/a: storage not ready"},
+		"a failure with no time for another": {deadline - retry/2, 1, deadline - retry/2, "default/a: storage not ready"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// The clock moves only while everything waits, so the times are exact.
+			synctest.Test(t, func(t *testing.T) {
+				srv := &slowStarts{firstFails: tc.firstFails}
+				act, _ := action(nil)
+				began := time.Now()
+
+				requireError(t, cluster.StartApp(t.Context(), act, srv, entry("a", t0)), tc.err)
+
+				took := time.Since(began)
+				if srv.starts != tc.starts || took != tc.took {
+					t.Fatalf("a was started %d times in %s, want %d times in %s", srv.starts, took, tc.starts, tc.took)
+				}
+			})
 		})
-		node.HandleFunc("/1.0/operations/slow/wait", func(*http.Request) (int, any) {
-			time.Sleep(tc.firstFails)
-
-			return http.StatusOK, api.Operation{ID: "slow", Class: api.OperationClassTask, Status: api.Failure.String(), StatusCode: api.Failure, Err: "storage not ready"}
-		})
-		node.HandleFunc("/1.0/operations/endless/wait", func(r *http.Request) (int, any) {
-			<-r.Context().Done()
-
-			return http.StatusGatewayTimeout, "timed out"
-		})
-
-		act, _ := action(envTarget(t, []*fake.Node{node}))
-		began := time.Now()
-		err := stepOf(t, powerOnPlan(listed(node, "a"), cluster.PowerOnArgs{}), "start the apps of priority 0").Do(t.Context(), act)
-
-		requireFails(t, err, tc.says)
-
-		took := time.Since(began)
-		if took > tc.within {
-			t.Fatalf("with a's first start ending after %s, 0 for never, the step took %s, want it within %s", tc.firstFails, took, tc.within)
-		}
 	}
 }
 

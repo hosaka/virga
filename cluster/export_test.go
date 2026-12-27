@@ -1,8 +1,11 @@
 package cluster
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	incus "github.com/lxc/incus/v7/client"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
@@ -16,6 +19,11 @@ func Apps(p *plan.Plan, c *model.Cluster) []Instance {
 // Counts reports whether the entry still stands for an app a power-off stopped, i its app or nil.
 func (e StoppedApp) Counts(i *Instance) bool {
 	return e.counts(i)
+}
+
+// StartApp starts e's instance on srv as a start step does.
+func StartApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e StoppedApp) error {
+	return startApp(ctx, a, srv, e)
 }
 
 // ShortenStart sets how long a start step tries a group and how long it waits between tries, for the test.
