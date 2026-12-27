@@ -3459,7 +3459,7 @@ Two fixes are to how a node is read, sections 5.5 and 6.2:
 Six are to linstor's part in the update and in a member's reboot, section 6.4, each with its own test:
 
 - **A reboot of a member that staged another satellite than the controller's version is refused by a gate.** Now the first wait of `virga incusos reboot <member>` ends the operation, which then has to be abandoned though nothing changed.
-- **An update that can't tell whether a member is behind says so.** Planned while the only member behind reads `OFFLINE`, or while the controller's lists are unread, it says `nothing to update` today.
+- **An update that can't tell whether a member is behind is refused.** Planned while the only member behind reads `OFFLINE`, or while the controller's lists are unread, it says `nothing to update` today and ends as done.
 - **Each end has a way on.** Five have none: a member whose own check staged a later OS in the middle of an update, `linstor.ControllerUpgraded`, the wait `<member> and the others reach each other`, an old size where one link is lost and another unknown, and `upgrade LINSTOR's controller` of the example while the controller's instance is stopped, which ends with `Instance is not running`.
 - **The re-attach remedy looks for the largest group of connected peers** and not for the first it meets, which matters from five replicas on. In the wait `<member> can be restored` it takes the member's own replica first. After a replica whose deactivation had no answer it goes on to the next, `reattachBehind` in `linstor/reattach.go`, and where neither request could be dialed it says that nothing was sent.
 - **A controller that doesn't answer is reported once,** and not by each gate that needs it.

@@ -533,9 +533,9 @@ func changes(before, after map[string]string) []string
 
 What they decide:
 
-15. **A gate that can't be judged says so, and what keeps it from being judged is reported by one gate.** The engine gets the third answer, since a gate that passed in silence would claim to have looked. Such a gate still refuses when no other one does.
-16. **An update that can't tell whether a member is behind ends as done and says so in its note,** in place of `nothing to update`. A gate would refuse an update that has nothing to do on a cluster whose controller is off for a reason.
-17. **The apps that ran on the controller's member are kept before its evacuation.** A resume plans from a model that has them stopped, so without the list it would end as done with an app down, the flaw that Task 11 closes for the power-on.
+15. **A gate that can't be judged says so, and what keeps it from being judged is reported by one gate.** The engine gets the third answer, since a gate that passed in silence would claim to have looked. It never counts as passed, in the lines and in `--json`, and it names the gate it waits on. When that one doesn't refuse, it refuses itself.
+16. **An update that can't tell whether a member is behind is refused,** also when nothing else is to do and with `--stage-only`. It doesn't know that the cluster is updated, and exit code 0 would say it is. The same state already refuses an update that has something to do, by the gate on the sync before the stage. The refusal names what couldn't be read and the way on.
+17. **The apps that ran on the controller's member are kept before its evacuation.** A resume plans from a model that has them stopped, so without the list it would end as done with an app down, the flaw that Task 11 closes for the power-on. An app stopped by hand during the reboot is started again too, since Incus records it as it records one whose start failed. Incus's own restore starts what the evacuation stopped and leaves one stopped by hand, `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go` at 7.8.0.
 
 ---
 
@@ -571,20 +571,20 @@ What they decide:
 - Produces, in `model`:
 
 ```go
-// ErrUnjudged marks the failure of a gate that couldn't be judged for a reason that another gate of the plan reports.
-var ErrUnjudged = errors.New("not judged")
+// Unjudged marks err as the failure of a gate that couldn't be judged for a reason that the plan's gate of the name waitsOn reports. nil when err is nil.
+func Unjudged(err error, waitsOn string) error
 
-// Unjudged marks err with ErrUnjudged, nil when err is nil.
-func Unjudged(err error) error
+// WaitsOn is the gate that err, marked by Unjudged, waits on, false for any other error.
+func WaitsOn(err error) (gate string, unjudged bool)
 ```
 
-  and in `linstor`: `func unjudgedWithout(check model.Check) model.Check`, whose failure is `model.Unjudged` when `gaveNothing` holds of it.
+  and in `linstor`: `func unjudgedWithout(waitsOn string, check model.Check) model.Check`, whose failure is `model.Unjudged` when `gaveNothing` holds of it.
 
 - [ ] **Step 1: Write the failing tests**
-  - `TestAGateNotJudgedIsSaidOnce` in `runtime`: gate `a` refuses with `the controller wasn't read: no route`, gate `b` is unjudged for the same. The output has `gate a: refused, …` and `gate b: not judged`, and the refusal names `a` and its reason alone, once.
-  - `TestAGateNotJudgedAloneRefuses`: only `b` fails. The run is refused with `b`'s own reason, and no step runs.
+  - `TestAGateNotJudgedIsSaidOnce` in `runtime`: gate `a` refuses with `the controller wasn't read: no route`, gate `b` is unjudged for the same. The output has `gate a: refused, …` and `gate b: not judged, it waits on the gate a`, and the refusal gives the reason once, by `a`. In `--json` the event of `b` has the status `not judged` and that message, and no event has it as `ok`.
+  - `TestAGateNotJudgedAloneRefuses`: `b` is unjudged and `a` holds, or the plan has no gate `a`. The line of `b` is `refused` with its own reason, the run is refused with that, and no step runs. Two gates that wait on each other both refuse.
   - `TestAGateNotJudgedHasPatience`: `a` may take 10 seconds, `b` has no time and is unjudged. The run waits for `a`, and once the controller is read `b` is judged on that model. With `b` refusing there for a reason of its own the run is refused at once.
-  - `TestPowerOffNamesTheControllerOnce` in `linstor`, and the same for a reboot and a join: a model whose controller gave no answer, all gates asked. Exactly one failure isn't `ErrUnjudged`, and for the power-off and the reboot it is that of the gate on `Synced`, which has the way on.
+  - `TestPowerOffNamesTheControllerOnce` in `linstor`, and the same for a reboot and a join: a model whose controller gave no answer, all gates asked. Exactly one gate is refused, for the power-off and the reboot the one on `Synced`, which has the way on. Each other that needs the controller names it, and none of them holds.
 - [ ] **Step 2: Run them.** `go test ./runtime ./linstor -run 'NotJudged|ControllerOnce' -v`. Expected: FAIL to build.
 - [ ] **Step 3: Implement.** A carried run that asks the gates, `virga operation` and `operateOnceGatesHold` go by the same rule. No gate that is judged on the plan's model alone hides behind one on the live model: such a one is unjudged only when the live model has the controller unread too.
 - [ ] **Step 4: Run** `go test ./model ./runtime ./linstor ./incusos ./cluster -race`. Expected: PASS.
@@ -604,11 +604,12 @@ func Unjudged(err error) error
 - [ ] **Step 1: Write the failing tests**
   - `TestRebootGateOnTheStagedSatellite`: node-2 has 1.36.0 staged while the controller is 1.35.3. `virga incusos reboot node-2` has the gate `node-2 starts the controller's satellite`, which refuses with both versions and what `toOneVersion` says. With the same version it holds. A resume has no such gate or one that holds, and its wait still judges it.
   - `TestARollHasNoGateOnTheStagedSatellite`: an update that changes the satellites' version, whose members have the old one staged when it is planned, isn't refused by it.
-  - `TestAnUpdateSaysWhatItCannotTell`: every member runs the target. With node-2's satellite `OFFLINE` the note is `every member runs <release>, the newest on <channel>. Whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Run the update again once it is ONLINE`, and `nothing to update` isn't in it. With the lists unread it is said once for all members, with the reason. With all known the note is today's.
+  - `TestAnUpdateThatCannotTellIsRefused`: every member runs the target and has staged no other. With node-2's satellite `OFFLINE` the gate `whether each member has to reboot is known` refuses with `whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back and run the update again`. With the lists unread it refuses once for all members, with why they weren't read, how to start a controller that is stopped, and `run the update again`. Neither plan has the note `nothing to update`, a step or a wait. The same with `--stage-only`. With all known the plan has no such gate and today's note.
+  - `TestAnUpdateWithWorkHasOneRefusal`: node-1 doesn't run the target and node-2's satellite is `OFFLINE`. The gate `LINSTOR is in sync` refuses as today, and there is no second one for the same.
 - [ ] **Step 2: Run them.** `go test ./linstor ./incusos -run 'StagedSatellite|CannotTell' -v`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The gate is `Unjudged` for an unread controller, by Task 16. A member is behind by what is known even when something else about it isn't.
+- [ ] **Step 3: Implement.** The gate is `Unjudged` for an unread controller, by Task 16. A member is behind by what is known even when something else about it isn't. The gate is judged on the plan's model, as the one on the release is, since the plan was decided from it: a satellite that comes back meanwhile may need the reboot that this plan lacks.
 - [ ] **Step 4: Run** `go test ./linstor ./incusos ./test/... -race` and `go vet -tags system ./test/...`. Expected: PASS.
-- [ ] **Step 5: Commit** `incusos: Let a module say it can't tell whether a member is behind`, `linstor: Refuse a reboot into another satellite`, and `docs:` for 6.2 and 6.4.
+- [ ] **Step 5: Commit** `incusos: Refuse an update that can't tell who is behind`, `linstor: Refuse a reboot into another satellite`, and `docs:` for 6.2 and 6.4.
 
 ---
 
@@ -646,7 +647,7 @@ func Unjudged(err error) error
   - `TestTheListEndsWithTheReboot`: nothing is kept once the member's entries are done, and a list left by an abandoned reboot is replaced by the next one's.
   - `TestAMemberWithoutTheControllerHasNoSuchSteps`, in a reboot and in a roll. In a roll the list of one member doesn't replace what another field keeps.
 - [ ] **Step 2: Run them.** `go test ./linstor ./runtime -run 'OwnStart|StillStarts|ListEnds|NoSuchSteps' -v`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Incus may be starting the app at that very time, so a start that fails while the app then runs is no failure, as `cluster.StartInstance` has it, and the step's `Done` waits for the rest. An app that someone stops during the reboot is started too, and 6.4 says so.
+- [ ] **Step 3: Implement.** Incus may be starting the app at that very time, so a start that fails while the app then runs is no failure, as `cluster.StartInstance` has it, and the step's `Done` waits for the rest. 6.4 says that an app stopped by hand during the reboot is started again: Virga goes by what ran before the evacuation, as Incus's own restore does for what the evacuation stopped. It also says that Incus itself leaves one that was stopped by hand, and that Virga can't tell it from one whose start failed, since both are recorded as stopped.
 - [ ] **Step 4: Run** `go test ./linstor ./cluster ./incusos ./runtime -race`. Expected: PASS.
 - [ ] **Step 5: Commit** `linstor: Start what Incus's own start left stopped`, and `docs:` for 6.4 and 5.5's list of what is kept.
 
