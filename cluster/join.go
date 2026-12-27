@@ -398,7 +398,7 @@ func incusAnswers(c *model.Cluster, node string) error {
 	return nil
 }
 
-// releaseOf holds when the members were read and node runs the release of each whose IncusOS was read.
+// releaseOf holds when the members were read and node runs the release of each whose IncusOS was read. While node is still to join, each that is Online has to be read.
 func releaseOf(node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := incusos.From(c)
@@ -413,14 +413,24 @@ func releaseOf(node string) model.Check {
 			return err
 		}
 
+		var unread []error
+
 		for _, name := range members {
-			m, ok := s.Nodes[name]
-			if ok && m.Unread == "" && m.Release != n.Release {
+			m := s.Nodes[name]
+
+			switch {
+			case m.Unread == "" && m.Release != n.Release:
 				return fmt.Errorf("%s runs %s and member %s runs %s", node, n.Release, name, m.Release)
+			case m.Unread != "" && c.Members[name].Status == Online:
+				unread = append(unread, fmt.Errorf("%s is Online and its release wasn't read: %s", name, m.Unread))
 			}
 		}
 
-		return nil
+		if len(unread) == 0 || slices.Contains(members, node) {
+			return nil
+		}
+
+		return fmt.Errorf("%w. Run this again once every member that is Online answers on its IncusOS API. One that is down is passed over once Incus has it Offline", join(unread))
 	}
 }
 
