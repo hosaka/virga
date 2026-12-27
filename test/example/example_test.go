@@ -419,19 +419,19 @@ func (e *exampleTest) nowhere(t *testing.T) {
 func (e *exampleTest) stale(t *testing.T) {
 	e.changed(t)
 
-	appendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
+	suite.AppendLine(t, filepath.Join(e.repo, "main.tf"), "# an edit")
 
 	want := []string{"file main.tf changed"}
 	e.changed(t, want...)
 
 	if e.module != "" {
-		appendLine(t, filepath.Join(e.repo, e.module), "// an edit")
+		suite.AppendLine(t, filepath.Join(e.repo, e.module), "// an edit")
 
 		want = append(want, e.hashed)
 		e.changed(t, want...)
 	}
 
-	appendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
+	suite.AppendLine(t, filepath.Join(e.repo, "virga", "cluster_test.go"), "// an edit")
 	e.changed(t, want...)
 }
 
@@ -527,13 +527,7 @@ func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
 		t.Fatalf("env snapshot list = %d, %q, want 0", code, stderr)
 	}
 
-	var states []runtime.LayerState
-
-	err := json.Unmarshal([]byte(stdout), &states)
-	if err != nil {
-		t.Fatalf("env snapshot list --format json: %v", err)
-	}
-
+	states := suite.LayerStates(t, stdout)
 	if !slices.EqualFunc(states, e.layers, func(s runtime.LayerState, name string) bool { return s.Layer == name }) {
 		t.Fatalf("the layers are %+v, want %q", states, e.layers)
 	}
@@ -658,21 +652,4 @@ func (e *exampleTest) command(t *testing.T, dir, name string, args ...string) []
 	}
 
 	return out
-}
-
-// appendLine appends line to the file at path, which has to exist.
-func appendLine(t *testing.T, path, line string) {
-	t.Helper()
-
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = f.WriteString(line + "\n")
-
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		t.Fatal(err)
-	}
 }
