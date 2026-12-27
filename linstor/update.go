@@ -22,6 +22,9 @@ const (
 	pinDeadline = time.Minute
 )
 
+// pinName is the name of the gate on the pins.
+const pinName = application + " is pinned on every member"
+
 // The waits around the entries that upgrade the controller.
 const (
 	beforeUpgrade = "LINSTOR is in sync before its controller is upgraded"
@@ -44,7 +47,7 @@ var (
 func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	s := From(c)
 	if s.Unread != "" {
-		return nil, model.Unjudged(syncedOrStartAgain(c), syncName)
+		return nil, untoldWithoutLists(s)
 	}
 
 	stores := func(member string) bool { return len(s.Satellites[member].StoragePools) > 0 }
@@ -69,17 +72,47 @@ func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	return order, nil
 }
 
-// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with.
-func (Module) NeedsReboot(c *model.Cluster, member string) bool {
+// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with, or why that isn't known.
+func (Module) NeedsReboot(c *model.Cluster, member string) (needed bool, unknown error) {
 	s := From(c)
 	if s.Controller.Connection == "" {
-		return false
+		return false, nil
 	}
 
 	release := releaseStaged(c, member)
 	_, other := bootedOther(s, member)
 
-	return release != "" && release < releaseToStage(c) || other || s.Satellites[member].Connection == versionMismatch
+	if release != "" && release < releaseToStage(c) || other || s.Satellites[member].Connection == versionMismatch {
+		return true, nil
+	}
+
+	return false, runsStaged(s, member)
+}
+
+// runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
+func runsStaged(s *State, member string) error {
+	const unknown = "whether %s has to reboot for its satellite isn't known, "
+
+	m := s.Members[member]
+	satellite, err := satelliteOf(s, member)
+
+	switch {
+	case s.Unread != "":
+		return untoldWithoutLists(s)
+	case m.Staged == "" && m.Unread != "":
+		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s. Run the update again", member, m.Unread), pinName)
+	case err != nil:
+		return fmt.Errorf(unknown+"%w. Bring the satellite back and run the update again", member, err)
+	case satellite.Connection != online:
+		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back and run the update again", member, satellite.Connection), syncName)
+	}
+
+	return nil
+}
+
+// untoldWithoutLists is why an update can't tell what the controller's lists would.
+func untoldWithoutLists(s *State) error {
+	return model.Unjudged(fmt.Errorf("%w. %srun the update again", listsUnread(s), bringController), syncName)
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
@@ -88,7 +121,7 @@ func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs
 		return
 	}
 
-	p.Gate(application+" is pinned on every member", everyMemberPins)
+	p.Gate(pinName, everyMemberPins)
 	p.GateWithin(syncName, syncedWithin(c), syncedOrStartAgain)
 
 	if a.StageOnly {

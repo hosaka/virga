@@ -126,8 +126,8 @@ func (m Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 }
 
 // NeedsReboot reports whether member is one of its Needs.
-func (m Module) NeedsReboot(_ *model.Cluster, member string) bool {
-	return slices.Contains(m.Needs, member)
+func (m Module) NeedsReboot(_ *model.Cluster, member string) (needed bool, unknown error) {
+	return slices.Contains(m.Needs, member), nil
 }
 
 // BeforeReboot adds the moment before reboot <member>.

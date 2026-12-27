@@ -625,16 +625,18 @@ func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	return ran
 }
 
-// needing is a module that needs members rebooted and adds nothing else.
+// needing is a module that needs members rebooted, can't tell it of those in unknown, and adds nothing else.
 type needing struct {
 	incusos.Module
+
 	members []string
+	unknown map[string]error
 }
 
 func (needing) Name() string { return "needing" }
 
-func (n needing) NeedsReboot(_ *model.Cluster, member string) bool {
-	return slices.Contains(n.members, member)
+func (n needing) NeedsReboot(_ *model.Cluster, member string) (needed bool, unknown error) {
+	return slices.Contains(n.members, member), n.unknown[member]
 }
 
 func TestResumeOfTheRoll(t *testing.T) {
@@ -828,6 +830,98 @@ func TestAnOrderNotKnownFailsItsGate(t *testing.T) {
 		_, unjudged := model.WaitsOn(err)
 		if err == nil || err.Error() != want || unjudged {
 			t.Errorf("the gate returned %v, not judged: %t, want it judged and failed with %q", err, unjudged, want)
+		}
+	}
+}
+
+// rebootsKnown is the gate of an update with a module that can't tell whether a member has to reboot.
+const rebootsKnown = "whether each member has to reboot is known"
+
+func TestAnUpdateThatCannotTellIsRefused(t *testing.T) {
+	const reported = "the satellites are up"
+
+	away := func(member string) error { return model.Unjudged(errors.New(member+" is away"), reported) }
+	unread := model.Unjudged(errors.New("no lists"), reported)
+
+	current := running(updatable(t), "B")
+	behind := withNode(running(updatable(t), "B"), "node-1", func(n *incusos.Node) { n.Release, n.NextRelease = "A", "B" })
+	staging := withNode(running(updatable(t), "B"), "node-1", func(n *incusos.Node) { n.NextRelease = "C" })
+
+	for name, tc := range map[string]struct {
+		c       *model.Cluster
+		needs   []string
+		unknown map[string]error
+		want    string // the gate's reason, "" without the gate
+		waitsOn string
+		reboots []string
+	}{
+		"one unknown":                             {c: current, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported},
+		"one reason for every member":             {c: current, unknown: map[string]error{"node-1": unread, "node-2": unread, "node-3": unread}, want: "no lists", waitsOn: reported},
+		"two reasons that one gate reports":       {c: current, unknown: map[string]error{"node-2": away("node-2"), "node-3": away("node-3")}, want: "node-2 is away, node-3 is away", waitsOn: reported},
+		"two reasons, one that no gate reports":   {c: current, unknown: map[string]error{"node-2": away("node-2"), "node-3": errors.New("not listed")}, want: "node-2 is away, not listed"},
+		"one unknown beside a member to reboot":   {c: behind, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported, reboots: []string{"reboot node-1"}},
+		"one unknown beside a member to stage":    {c: staging, unknown: map[string]error{"node-2": away("node-2")}, want: "node-2 is away", waitsOn: reported},
+		"unknown of a member on another release":  {c: behind, unknown: map[string]error{"node-1": away("node-1")}, reboots: []string{"reboot node-1"}},
+		"unknown of a member that is needed also": {c: current, needs: []string{"node-1"}, unknown: map[string]error{"node-1": away("node-1")}, reboots: []string{"reboot node-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
+				p := updatePlan(tc.c, a, nil, needing{members: tc.needs, unknown: tc.unknown})
+
+				if slices.ContainsFunc(p.Notes(), func(note string) bool { return strings.Contains(note, "nothing to update") }) {
+					t.Errorf("with %+v the notes are %q, want none that says there is nothing to update", a, p.Notes())
+				}
+
+				if !a.StageOnly {
+					requireNames(t, "reboots", stepsNamed(p, "reboot "), tc.reboots)
+				}
+
+				// --stage-only reboots no one, and says nothing of it where it has work.
+				if tc.want == "" || a.StageOnly && tc.c != current {
+					if slices.Contains(checkNames(p.Gates()), rebootsKnown) {
+						t.Errorf("with %+v the gates are %q, want none named %s", a, checkNames(p.Gates()), rebootsKnown)
+					}
+
+					continue
+				}
+
+				// The gate goes by the plan's model.
+				err := gateOf(t, p, rebootsKnown)(updatable(t))
+
+				on, _ := model.WaitsOn(err)
+				if err == nil || err.Error() != tc.want || on != tc.waitsOn {
+					t.Errorf("with %+v the gate returned %v and waits on %q, want %q and %q", a, err, on, tc.want, tc.waitsOn)
+				}
+			}
+		})
+	}
+}
+
+func TestAnOrderNotKnownForTheSameReason(t *testing.T) {
+	const order = "the order among members holds"
+
+	unread := model.Unjudged(errors.New("no lists"), "the lists are read")
+	loop := []plan.Before{{First: "node-1", Then: "node-2", Why: "x"}, {First: "node-2", Then: "node-1", Why: "y"}}
+
+	current := running(updatable(t), "B")
+
+	for name, tc := range map[string]struct {
+		c       *model.Cluster
+		orderer orderer
+		want    string
+		waitsOn string
+	}{
+		"the same reason":          {current, orderer{err: unread}, "no lists", rebootsKnown},
+		"another reason":           {current, orderer{err: errors.New("no route")}, "no route", ""},
+		"an order that can't hold": {current, orderer{before: loop, err: unread}, "the order among members can't hold: node-1 before node-2 (x), node-2 before node-1 (y)", ""},
+		"every member behind":      {updatable(t), orderer{err: unread}, "no lists", "the lists are read"},
+	} {
+		p := updatePlan(tc.c, incusos.UpdateArgs{}, nil, needing{unknown: map[string]error{"node-2": unread}}, tc.orderer)
+		err := gateOf(t, p, order)(tc.c)
+
+		on, _ := model.WaitsOn(err)
+		if err == nil || err.Error() != tc.want || on != tc.waitsOn {
+			t.Errorf("with %s the gate returned %v and waits on %q, want %q and %q", name, err, on, tc.want, tc.waitsOn)
 		}
 	}
 }

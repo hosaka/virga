@@ -34,6 +34,9 @@ var (
 // stageOnlyHint ends why what the provider offers isn't known.
 const stageOnlyHint = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
 
+// rebootsKnown is the name of the gate that fails while a module can't tell whether a member has to reboot.
+const rebootsKnown = "whether each member has to reboot is known"
+
 // pinnedHint ends why a virtual cluster has no target.
 const pinnedHint = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
 
@@ -60,8 +63,8 @@ type Orderer interface {
 
 // RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
 type RebootRequirer interface {
-	// NeedsReboot reports whether the update has to reboot member whatever release it runs. It is asked on the plan's model alone, so a resume rolls the same members.
-	NeedsReboot(c *model.Cluster, member string) bool
+	// NeedsReboot reports whether the update has to reboot member whatever release it runs, or why the module can't tell, which fails a gate of the update. It is asked on the plan's model alone, so a resume rolls the same members.
+	NeedsReboot(c *model.Cluster, member string) (needed bool, unknown error)
 }
 
 // Update brings every member to the release its provider offers.
@@ -83,8 +86,9 @@ so the stage ends with a wait until every member is Online again. --stage-only s
 The roll then reboots each member that doesn't run the target, and each that a module needs
 rebooted all the same, one at a time, as virga incusos reboot does: the members that don't
 vote first, then the voters, the database leader last, in an order the modules that take part
-can constrain. It stops at a member that boots another release than the target. After the
-last member it waits until every member passes a request to the others.
+can constrain. When a module can't tell whether a member has to reboot, the update is refused.
+The roll stops at a member that boots another release than the target. After the last member
+it waits until every member passes a request to the others.
 
 When what the provider offers isn't known, with a provider other than images, with members
 that name no channel or with an index that can't be read or verified, the update is refused
@@ -110,12 +114,25 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	}
 
 	order, orderErr := rollOrder(p, c)
+	rolled, rolledErr := toReboot(p, c, order, release)
+	nothingToDo := upToDate(c, release) && len(rolled) == 0
 	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !EvacuationBegan(p, name) })
 
 	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, c, evacuated, membersReady(p))))
 	p.Gate("the members agree on provider and channel", agree)
 	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
+
+	// --stage-only reboots no one, so there it matters only where the plan would say that there is nothing to update.
+	if rolledErr != nil && (nothingToDo || !a.StageOnly) {
+		p.Gate(rebootsKnown, func(*model.Cluster) error { return rolledErr })
+
+		// A reason that both have is given once.
+		if orderErr != nil && orderErr.Error() == rolledErr.Error() {
+			orderErr = model.Unjudged(orderErr, rebootsKnown)
+		}
+	}
+
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
 	gateLinstor(p)
 	p.Gate("no member reboots by itself after an update", noAutoReboot)
@@ -125,12 +142,11 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		return
 	}
 
-	rolled := toReboot(p, c, order, release)
-
-	if upToDate(c, release) && len(rolled) == 0 {
+	switch {
+	case nothingToDo && rolledErr == nil:
 		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
 		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
-	} else {
+	case !nothingToDo:
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeStaging(p, c, a)
 		}
@@ -169,15 +185,52 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	p.Post("every member is online", allOnline)
 }
 
-// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same.
-func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) []string {
-	hooks := plan.Hooks[RebootRequirer](p)
+// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same. unknown is why a module can't tell of one of the others.
+func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) (rolled []string, unknown error) {
+	var reasons []error
 
-	return slices.DeleteFunc(slices.Clone(order), func(name string) bool {
-		needed := slices.ContainsFunc(hooks, func(h RebootRequirer) bool { return h.NeedsReboot(c, name) })
+	for _, name := range order {
+		behind := runs(c, name, release) != nil
 
-		return !needed && runs(c, name, release) == nil
-	})
+		var untold []error
+
+		for _, h := range plan.Hooks[RebootRequirer](p) {
+			needed, err := h.NeedsReboot(c, name)
+			behind, untold = behind || needed, append(untold, err)
+		}
+
+		if behind {
+			rolled = append(rolled, name)
+		} else {
+			reasons = append(reasons, untold...)
+		}
+	}
+
+	return rolled, joinOnce(reasons)
+}
+
+// joinOnce is join with each text once, which waits on another gate when every one of errs waits on that one.
+func joinOnce(errs []error) error {
+	var (
+		once         []error
+		texts, gates []string
+	)
+
+	for _, err := range errs {
+		if err == nil || slices.Contains(texts, err.Error()) {
+			continue
+		}
+
+		gate, _ := model.WaitsOn(err)
+		once, texts, gates = append(once, err), append(texts, err.Error()), append(gates, gate)
+	}
+
+	err := join(once...)
+	if len(slices.Compact(gates)) == 1 && gates[0] != "" {
+		return model.Unjudged(err, gates[0])
+	}
+
+	return err
 }
 
 // bootedTarget holds when member runs release. It won't recover once member is read running another.
