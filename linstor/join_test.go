@@ -89,7 +89,7 @@ func TestJoinPlan(t *testing.T) {
 func TestJoinOfADisklessNode(t *testing.T) {
 	c := founded(installed(t, withoutStorage("node-3")), atVersion("1.35.3"))
 
-	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "pin node-3's incus-linstor", "register node-3 in LINSTOR", "node-3's satellite is online"})
+	requirePart(t, c, append(joinGates("node-3")[:3], "the pool remote has a source for node-3"), []string{"enable node-3's satellite", "pin node-3's incus-linstor", "register node-3 in LINSTOR", "node-3's satellite is online"})
 }
 
 func TestJoinGateRefusesAWrongSection(t *testing.T) {
@@ -303,6 +303,83 @@ func TestJoinGateOnTheResourceGroup(t *testing.T) {
 		}
 
 		requireError(t, check(c), tc.want)
+	}
+}
+
+func TestJoinGateOnAResourceGroupThatWasNotRead(t *testing.T) {
+	const (
+		places = "the pool remote can place on "
+		source = "the pool remote has a source for "
+		unread = "the resource group of the pool remote isn't known, what Incus has in the LINSTOR pool wasn't read: no route"
+	)
+
+	diskless := func(nodes ...string) *model.Cluster {
+		c := rebuilt(t)
+		c.Topology.Modules["linstor"] = withoutStorage(nodes...)
+		linstor.From(c).Satellites["node-3"] = linstor.Satellite{Address: "10.171.0.13", Connection: "OFFLINE"}
+
+		return c
+	}
+
+	withDisks := func() *model.Cluster {
+		c := diskless()
+		delete(linstor.From(c).Satellites, "node-3")
+
+		return c
+	}
+
+	unreadPools := func(c *model.Cluster) *model.Cluster {
+		linstor.From(c).ResourceGroups, linstor.From(c).PlacesOn, linstor.From(c).IncusUnread = nil, nil, "no route"
+
+		return c
+	}
+
+	joined := func(c *model.Cluster) *model.Cluster {
+		c.Members["node-3"] = model.Member{Status: model.Online}
+		cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true, Clustered: true}
+
+		return c
+	}
+
+	for name, c := range map[string]*model.Cluster{places: withDisks(), source: diskless("node-3")} {
+		p := joinPlan(t, c)
+		requireHold(t, p.Gates(), c)
+
+		// A list of volumes that fails hides no pool's group.
+		linstor.From(c).IncusUnread = "pool remote: the volumes: boom"
+		requireHold(t, p.Gates(), c)
+
+		requireUnjudged(t, joinPlan(t, unreadPools(c)), c, name+"node-3", unread)
+		requireHold(t, p.Gates(), joined(c))
+	}
+
+	// Without a pool on LINSTOR in Incus, as before a bootstrap creates it.
+	c := withDisks()
+	linstor.From(c).ResourceGroups, linstor.From(c).PlacesOn = map[string]string{}, map[string][]string{}
+	requireHold(t, joinPlan(t, c).Gates(), c)
+
+	// A bootstrap's joins have the one reason, which the first of them gives.
+	for name, c := range map[string]*model.Cluster{places: withDisks(), source: diskless("node-2")} {
+		delete(c.Members, "node-2")
+		cluster.From(c).Nodes["node-2"] = cluster.Node{Answers: true}
+		requireUnjudged(t, bootstrapPlan(t, unreadPools(c), cluster.BootstrapArgs{}), c, name+"node-2", unread, places+"node-3")
+	}
+}
+
+func TestResumedJoinWithAnotherSourceThanTheResourceGroup(t *testing.T) {
+	const want = "the plan joins node-3 with the source remote of the pool remote, whose resource group is lab, and Incus would refuse it. Abandon the operation and run it again, which plans with the group"
+
+	for name, section := range map[string]linstor.Settings{"the pool remote can place on node-3": remote, "the pool remote has a source for node-3": withoutStorage("node-3")} {
+		// As in a record from before the module read the groups.
+		planned := founded(installed(t, section), atVersion("1.35.3"))
+		gate := checkOf(t, joinPlan(t, planned).Gates(), name)
+
+		live := founded(installed(t, section), atVersion("1.35.3"))
+		linstor.From(live).ResourceGroups = map[string]string{"remote": "lab"}
+		requireError(t, gate(live), want)
+
+		live.Members["node-3"] = model.Member{Status: model.Online}
+		requireNoError(t, "with node-3 a member", gate(live))
 	}
 }
 

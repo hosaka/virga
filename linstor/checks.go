@@ -148,7 +148,7 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	case err != nil:
 		return err
 	case s.IncusUnread != "":
-		return fmt.Errorf("what Incus has in the LINSTOR pool wasn't read: %s", s.IncusUnread)
+		return incusUnread(s)
 	}
 
 	inLinstor := incusNames(s.Resources)
@@ -277,6 +277,11 @@ func unjudgedWithout(waitsOn string, check model.Check) model.Check {
 // listsUnread is the failure of a check on lists that weren't read.
 func listsUnread(s *State) error {
 	return fmt.Errorf("%w: %s", errListsUnread, s.Unread)
+}
+
+// incusUnread is the failure of a check on what Incus has in its pools on LINSTOR, which wasn't read.
+func incusUnread(s *State) error {
+	return fmt.Errorf("what Incus has in the LINSTOR pool wasn't read: %s", s.IncusUnread)
 }
 
 // listsRead holds when the lists were read, or the cluster has no controller and its topology asks for none.
