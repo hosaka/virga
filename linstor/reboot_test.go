@@ -378,7 +378,11 @@ func TestAVolumeThatGrewWithItsSizesUnreadLater(t *testing.T) {
 }
 
 func TestRestoreWithoutTheResync(t *testing.T) {
-	check := entryOf(t, rolled(t, appOn(inSync(t), "node-2", "Running"), nil, "node-2"), "node-2 can be restored").Wait.Check
+	restorable := func(status string) model.Check {
+		return entryOf(t, rolled(t, appOn(inSync(t), "node-2", status), nil, "node-2"), "node-2 can be restored").Wait.Check
+	}
+
+	check := restorable("Running")
 
 	// back is the cluster after node-2's boot, with the app in status on member and node-2 still syncing the image.
 	back := func(member, status string) *model.Cluster {
@@ -386,6 +390,7 @@ func TestRestoreWithoutTheResync(t *testing.T) {
 	}
 
 	requireHolds(t, "with the app down", check, back("node-2", "Stopped"), true)
+	requireHolds(t, "with an app that was ready down", restorable("Ready"), back("node-2", "Stopped"), true)
 
 	// The first member of an update is back while the others still run the satellite of before.
 	mismatched := back("node-2", "Stopped")
@@ -731,6 +736,9 @@ func TestStartTheController(t *testing.T) {
 
 	requireHolds(t, "Done with it Running", step.Done, c, true)
 
+	setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Ready" })
+	requireHolds(t, "Done with it Ready", step.Done, c, true)
+
 	setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 	requireError(t, step.Done(c), "default/linstor-controller isn't running")
 }
@@ -762,11 +770,13 @@ func TestNoteWhatRuns(t *testing.T) {
 		err        string // "" for none
 	}{
 		"an app that came later":       {appOn(inSync(t), "node-1", "Running"), nil, kept, "running on node-1: default/app", ""},
+		"an app that is ready":         {appOn(inSync(t), "node-1", "Ready"), nil, kept, "running on node-1: default/app", ""},
 		"an app that is stopped":       {appOn(inSync(t), "node-1", "Stopped"), nil, "null", "running on node-1: none", ""},
 		"an app on another":            {appOn(inSync(t), "node-2", "Running"), nil, "null", "running on node-1: none", ""},
 		"an app in Error on another":   {appOn(inSync(t), "node-2", "Error"), nil, "null", "running on node-1: none", ""},
 		"the instances weren't read":   {unreadInstances(t), nil, "", "", "the instances weren't read: no route"},
 		"in Error, and it runs":        {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Running), kept, "running on node-1: default/app", ""},
+		"in Error, and it is ready":    {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Ready), kept, "running on node-1: default/app", ""},
 		"in Error, and it is stopped":  {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Stopped), "null", "running on node-1: none", ""},
 		"in Error, and it has moved":   {appOn(inSync(t), "node-1", "Error"), now("node-2", api.Running), "null", "running on node-1: none", ""},
 		"in Error, and it is gone":     {appOn(inSync(t), "node-1", "Error"), func() (int, any) { return http.StatusNotFound, "Instance not found" }, "null", "running on node-1: none", ""},

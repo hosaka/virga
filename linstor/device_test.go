@@ -250,10 +250,10 @@ func TestObserveSizesWithoutAContainer(t *testing.T) {
 	nodes[0].Files("default", "app-1", files)
 	nodes[0].Files("default", "app-3", files)
 
-	machine, stopped := container("vm", "node-2"), container("off", "node-2")
-	machine.Type, stopped.Status = "virtual-machine", "Stopped"
+	machine, stopped, ready := container("vm", "node-2"), container("off", "node-2"), container("app-3", "node-3")
+	machine.Type, stopped.Status, ready.Status = "virtual-machine", "Stopped", "Ready"
 
-	c := sized(t, nodes, container("app-1", "node-1"), machine, stopped, container("app-3", "node-3"))
+	c := sized(t, nodes, container("app-1", "node-1"), machine, stopped, ready)
 
 	s := observe(t, newTarget(t), c)
 	requireDevices(t, s, appResource, map[string]int64{"node-1": 10485760, "node-3": 10485760}, map[string]string{"node-2": noContainer})

@@ -157,7 +157,7 @@ func allUnread(volumes []*VolumeDefinition, reason string) []device {
 // containersOn are the containers of instances that run on node, by project and name.
 func containersOn(instances []cluster.Instance, node string) []cluster.Instance {
 	containers := slices.DeleteFunc(slices.Clone(instances), func(i cluster.Instance) bool {
-		return i.Member != node || i.Type != string(api.InstanceTypeContainer) || i.Status != api.Running.String()
+		return i.Member != node || i.Type != string(api.InstanceTypeContainer) || !cluster.IsRunning(i.Status)
 	})
 
 	slices.SortFunc(containers, func(a, b cluster.Instance) int { return strings.Compare(refOf(a), refOf(b)) })

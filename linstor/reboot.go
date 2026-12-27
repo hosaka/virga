@@ -350,7 +350,7 @@ func startControllerStep(c *model.Cluster, member string, ctl cluster.Instance) 
 				return fmt.Errorf("the instances weren't read: %s", local.Unread)
 			}
 
-			if !slices.Contains(withStatus(local.Instances, api.Running), refOf(ctl)) {
+			if !slices.Contains(thatRun(local.Instances), refOf(ctl)) {
 				return fmt.Errorf("%s isn't running", refOf(ctl))
 			}
 
@@ -387,7 +387,7 @@ func noteRanStep(c *model.Cluster, member string, ctl cluster.Instance) plan.Ste
 			}
 
 			apps = slices.DeleteFunc(apps, func(i cluster.Instance) bool { return i.Member != member })
-			refs := slices.Sorted(slices.Values(withStatus(apps, api.Running)))
+			refs := slices.Sorted(slices.Values(thatRun(apps)))
 
 			ran := make([]cluster.KeptInstance, len(refs))
 			for n, ref := range refs {
@@ -500,10 +500,20 @@ func isGone(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Ins
 
 // withStatus are those of instances with status, as project/name.
 func withStatus(instances []cluster.Instance, status api.StatusCode) []string {
+	return refsWith(instances, func(s string) bool { return s == status.String() })
+}
+
+// thatRun are those of instances that run, as project/name.
+func thatRun(instances []cluster.Instance) []string {
+	return refsWith(instances, cluster.IsRunning)
+}
+
+// refsWith are those of instances for whose status has is true, as project/name.
+func refsWith(instances []cluster.Instance, has func(status string) bool) []string {
 	var refs []string
 
 	for _, i := range instances {
-		if i.Status == status.String() {
+		if has(i.Status) {
 			refs = append(refs, refOf(i))
 		}
 	}
@@ -518,7 +528,7 @@ func instancesOn(c *model.Cluster, member string) []cluster.Instance {
 
 // canBeRestored holds when LINSTOR is in sync, and while an instance that ran on member in planned is stopped there as soon as every replica on member can be opened, since what still syncs then only keeps that instance down.
 func canBeRestored(planned *model.Cluster, member string) model.Check {
-	ran := withStatus(instancesOn(planned, member), api.Running)
+	ran := thatRun(instancesOn(planned, member))
 
 	return onCluster(func(c *model.Cluster, s *State) error {
 		stopped := withStatus(instancesOn(c, member), api.Stopped)
