@@ -96,6 +96,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	o.p.SetResumed(o.rec != nil)
 	o.p.SetBegan(o.began)
+	o.p.SetFinished(o.ran)
 	o.p.SetAnswered(o.answers)
 	q.Intent.Plan(o.p, cmp.Or(recorded, c))
 

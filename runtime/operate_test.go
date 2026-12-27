@@ -1740,33 +1740,41 @@ func TestAResumeKnowsWhatBegan(t *testing.T) {
 	state := t.TempDir()
 	w := newWorld("a")
 
-	var began map[string]bool
+	var began, finished map[string]bool
 
 	fails := func(err error) func(context.Context, *plan.Action) error {
 		return func(context.Context, *plan.Action) error { return err }
 	}
 
 	build := func(p *plan.Plan, _ *model.Cluster) {
-		began = map[string]bool{}
-		for _, name := range []string{"a", "b", "c", "d"} {
-			began[name] = p.Began(name)
+		began, finished = map[string]bool{}, map[string]bool{}
+		for _, name := range []string{"a", "first", "b", "c", "d"} {
+			began[name], finished[name] = p.Began(name), p.Finished(name)
 		}
 
 		p.Step(plan.Step{Name: "a", Do: w.set("a"), Done: is("a")})
+		p.Step(plan.Step{Name: "first", Do: w.set("first"), Done: is("first")})
 		p.Step(plan.Step{Name: "b", Do: fails(plan.Final(errors.New("boom"))), Done: is("b")})
 		p.Step(plan.Step{Name: "c", Do: fails(plan.Unsent(errors.New("boom"))), Done: is("c")})
 		p.Step(plan.Step{Name: "d", Do: w.set("d"), Done: is("d")})
 	}
 
 	id := unfinished(t, state, w, build)
-	if !maps.Equal(began, map[string]bool{"a": false, "b": false, "c": false, "d": false}) {
-		t.Fatalf("while the first run planned Began was %v, want false for all four", began)
+	none := map[string]bool{"a": false, "first": false, "b": false, "c": false, "d": false}
+
+	if !maps.Equal(began, none) || !maps.Equal(finished, none) {
+		t.Fatalf("while the first run planned Began was %v and Finished %v, want false for all", began, finished)
 	}
 
 	resume := func() {
 		_, _, err := operateIn(t, state, lab(), w, runtime.Request{Intent: intent(build), Resume: id})
-		if err == nil || !maps.Equal(began, map[string]bool{"a": false, "b": true, "c": false, "d": false}) {
-			t.Fatalf("a resume's Operate() = %v and while it planned Began was %v, want boom again and b alone begun", err, began)
+		if err == nil || !maps.Equal(began, map[string]bool{"a": false, "first": true, "b": true, "c": false, "d": false}) {
+			t.Fatalf("a resume's Operate() = %v and while it planned Began was %v, want boom again and first and b alone begun", err, began)
+		}
+
+		// b failed in the first run and is passed over since.
+		if !maps.Equal(finished, map[string]bool{"a": false, "first": true, "b": false, "c": false, "d": false}) {
+			t.Fatalf("while a resume planned Finished was %v, want first alone", finished)
 		}
 	}
 
@@ -1778,9 +1786,9 @@ func TestAResumeKnowsWhatBegan(t *testing.T) {
 	log, err := runtime.OpenRecords(state).Log(id)
 
 	want := []string{
-		"step a: skipped", "step b: started", "step b: failed",
-		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
-		"step a: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+		"step a: skipped", "step first: started", "step first: done", "step b: started", "step b: failed",
+		"step a: skipped", "step first: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
+		"step a: skipped", "step first: skipped", "step b: skipped", "step c: started", "step c: failed, unsent",
 	}
 
 	if err != nil || !slices.Equal(outcomes(log), want) {

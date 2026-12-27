@@ -182,10 +182,15 @@ func TestBegan(t *testing.T) {
 	}
 
 	p.SetResumed(true)
-	p.SetBegan([]string{"a"})
+	p.SetBegan([]string{"a", "c"})
+	p.SetFinished(map[string]bool{"c": true})
+
+	if p.Finished("a") || !p.Finished("c") {
+		t.Errorf("after SetFinished(c) Finished(a) = %t and Finished(c) = %t, want false and true", p.Finished("a"), p.Finished("c"))
+	}
 
 	if !p.Began("a") || p.Began("b") || !p.Resumed() {
-		t.Errorf("after SetBegan([a]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
+		t.Errorf("after SetBegan([a c]) and SetResumed(true) Began(a) = %t, Began(b) = %t and Resumed() = %t, want true, false and true", p.Began("a"), p.Began("b"), p.Resumed())
 	}
 }
 
