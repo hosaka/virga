@@ -444,7 +444,7 @@ func TestNoteTheInfrastructure(t *testing.T) {
 	}
 
 	// b was infrastructure at an earlier power-off, and is an app now.
-	want := cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0)}, Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "c"}}}
+	want := cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0)}, Infrastructure: []cluster.KeptInstance{{Project: "default", Name: "c"}}, ByPowerOff: true}
 	if !reflect.DeepEqual(got.kept["cluster"], want) {
 		t.Fatalf("the step kept %+v, want %+v", got.kept["cluster"], want)
 	}

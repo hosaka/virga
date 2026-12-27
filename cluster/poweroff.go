@@ -349,7 +349,7 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 
 			list, said := noted(all, From(c).Kept)
 
-			err := a.Keep(moduleName, Kept{Stopped: list, Infrastructure: left})
+			err := a.Keep(moduleName, Kept{Stopped: list, Infrastructure: left, ByPowerOff: true})
 			if err != nil {
 				return err
 			}

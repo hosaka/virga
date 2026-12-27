@@ -37,6 +37,7 @@ type State struct {
 type Kept struct {
 	Stopped        []StoppedApp   `json:"stopped"`
 	Infrastructure []KeptInstance `json:"infrastructure,omitempty"`
+	ByPowerOff     bool           `json:"by_poweroff,omitempty"` // a power-off made the list, unset in what a power-on leaves of it
 }
 
 // KeptInstance is an instance in what a module keeps.

@@ -240,7 +240,7 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 
 	c := listed(node, "a", "x", "y", "z")
 	x := withPriority(entry("x", t0), "3")
-	cluster.From(c).Kept.Stopped[1] = x
+	cluster.From(c).Kept.Stopped[1], cluster.From(c).Kept.ByPowerOff = x, true
 
 	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
 	act, got := actionOn(t, node, c)
@@ -742,7 +742,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 	tryOnce(t)
 
 	infra := []cluster.KeptInstance{{Project: "default", Name: "gone"}}
-	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0), entry("c", t0)}, Infrastructure: infra}, "a", "b", "c")
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true}, "a", "b", "c")
 
 	// a and b start before c, whose turn never comes.
 	h.change(func() {
@@ -753,7 +753,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 
 	_, id, err := h.powerOn(t, "", cluster.PowerOnArgs{})
 	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
-	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true})
 
 	// The second start of b fails before it changes anything.
 	h.change(func() {
@@ -768,7 +768,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 
 	_, _, err = h.powerOn(t, id, cluster.PowerOnArgs{})
 	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
-	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(2*time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(2*time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true})
 }
 
 func TestPowerOnGate(t *testing.T) {
