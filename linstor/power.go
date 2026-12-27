@@ -232,7 +232,7 @@ func instanceKnown(p *plan.Plan) model.Check {
 		err := fmt.Errorf("the instance it runs in isn't known and could be stopped as an app: %w", why)
 
 		switch {
-		case !strings.HasPrefix(reason, noState):
+		case !strings.HasPrefix(reason, cluster.NoState):
 			return err
 		case p.Resumed():
 			return fmt.Errorf("%w. Delete it if it is broken for good", err)

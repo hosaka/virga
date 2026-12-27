@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	golinstor "github.com/LINBIT/golinstor/client"
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -99,7 +99,7 @@ func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, set
 				unread    string
 			)
 
-			lookup.Go(func() { addresses, unread = resolve(ctx, hostOf(c.Nodes[name].Address)) })
+			lookup.Go(func() { addresses, unread = cluster.Resolve(ctx, hostOf(c.Nodes[name].Address)) })
 
 			m := observeMember(ctx, t, c, name)
 			m.Diskless = settings != nil && settings.isDiskless(name)
@@ -158,29 +158,6 @@ func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node
 	m.Enabled = service.Config.Enabled
 
 	return m
-}
-
-// resolve is every IP address of host, an IP address or a name, in order and within RequestTimeout. Without any, unread says why.
-func resolve(ctx context.Context, host string) (addresses []string, unread string) {
-	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
-	defer cancel()
-
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return []string{}, module.WhyUnread(ctx, "the lookup of "+host, err)
-	}
-
-	for i := range found {
-		found[i] = found[i].Unmap()
-	}
-
-	slices.SortFunc(found, netip.Addr.Compare)
-
-	for _, address := range slices.Compact(found) {
-		addresses = append(addresses, address.String())
-	}
-
-	return addresses, ""
 }
 
 // hostOf is the host of a node's address, a host:port.
