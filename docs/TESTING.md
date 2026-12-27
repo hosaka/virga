@@ -19,14 +19,14 @@ just system <area>...
 
 ## Where the full run happens
 
-The whole suite runs on the CI runner after a merge, by the Full run workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
+The whole suite runs on the CI runner after a merge, by the System tests workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
 
-Two more workflows run the whole suite:
+The whole suite runs in two more ways:
 
-- **Nightly** starts by itself, on the newest build of the daily channel.
-- **Test release** is started by hand for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
+- **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
+- **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start Test release when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
 
 ### How many environments to give the runner
 
