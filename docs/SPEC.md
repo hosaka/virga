@@ -343,7 +343,7 @@ After a node's first boot the engine reads the version of each application from 
 
 #### The release store
 
-The engine keeps releases in a store on the machine that runs Virga, one directory per release. It holds the files a virtual cluster needs for the host's architecture, each checked against its `sha256`, and two kinds of signed index, below. A file is downloaded once, when an environment first needs it. It is on the disk before it gets its name, so a power cut leaves none half written, and one whose size isn't the index's is downloaded again. The raw image is downloaded for `virga incusos media` alone, for the architecture it builds for, and takes 3.9 GB with its compressed copy.
+The engine keeps releases in a store on the machine that runs Virga, one directory per release. It holds the files a virtual cluster needs for the host's architecture, each checked against its `sha256`, and two kinds of signed index, below. A file is downloaded once, when an environment first needs it. It is on the disk before it gets its name, so a power cut leaves none half written, and one whose size isn't the index's is downloaded again. The raw image is downloaded for `virga incusos media` alone, for the architecture it builds for, and takes 3.9 GB with its compressed copy. The OS image's manifest, which lists its packages and their versions, is fetched when the version of a package in a release is asked for.
 
 | Index | What it is |
 |---|---|
