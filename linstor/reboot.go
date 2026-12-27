@@ -27,7 +27,7 @@ const (
 	reattachStall  = 5 * time.Minute
 )
 
-// What stopped on a member is tried again every startRetry within startWithin. Tests shorten both.
+// What stopped on a member is looked at every startRetry, and started again within startWithin. Tests shorten both.
 var (
 	startWithin = time.Minute
 	startRetry  = 10 * time.Second
@@ -449,15 +449,24 @@ func startStoppedStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
-// startUntilItRuns starts i unless it is gone, until two looks in a row find it running, since Incus lists one as Running too while it cleans up after one that ended. A start that fails or doesn't last is tried again within startWithin, since Incus may be trying i at that very time.
+// startUntilItRuns starts i unless it is gone, until two looks in a row find it running, since Incus lists one as Running too while it cleans up after one that ended. A start that fails or doesn't last is tried again within startWithin, since Incus may be trying i at that very time. After that it only looks, and ends at the first look that finds i stopped or the second that finds it running.
 func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) error {
 	end := time.Now().Add(startWithin)
 	started, ran := false, false
+	failure := fmt.Errorf("%s: it stopped again", refOf(i))
 
-	for {
-		asked, err := cluster.StartInstance(ctx, a, c, i)
-		runs := err == nil && !asked
-		late := time.Until(end) < startRetry
+	for over := false; ; over = !time.Now().Before(end) {
+		var (
+			asked, runs bool
+			err         error
+		)
+
+		if over {
+			runs, err = isRunning(ctx, a, c, i)
+		} else {
+			asked, err = cluster.StartInstance(ctx, a, c, i)
+			runs = err == nil && !asked
+		}
 
 		switch {
 		case runs && ran:
@@ -466,14 +475,20 @@ func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i c
 			a.Say(fmt.Sprintf("left alone: %s, it is gone", refOf(i)))
 
 			return nil
-		case err != nil && late:
-			return err
-		case err == nil && asked && !started:
-			a.Say(fmt.Sprintf("started: %s, it didn't run", refOf(i)))
+		case err != nil:
+			failure = err
+		case asked:
+			failure = fmt.Errorf("%s: it was started and stopped again", refOf(i))
+
+			if !started {
+				a.Say(fmt.Sprintf("started: %s, it didn't run", refOf(i)))
+			}
 
 			started = true
-		case err == nil && asked && late:
-			return fmt.Errorf("%s: it was started and stopped again", refOf(i))
+		}
+
+		if over && !runs {
+			return failure
 		}
 
 		ran = runs
@@ -486,14 +501,24 @@ func startUntilItRuns(ctx context.Context, a *plan.Action, c *model.Cluster, i c
 	}
 }
 
-// isGone reports whether Incus answers that it has no instance i.
-func isGone(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) bool {
+// isRunning reports whether Incus reads i as an instance that runs.
+func isRunning(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) (bool, error) {
 	srv, err := a.Target.Cluster(ctx, c)
 	if err != nil {
-		return false
+		return false, err
 	}
 
-	_, _, err = srv.UseProject(i.Project).GetInstance(i.Name)
+	now, _, err := srv.UseProject(i.Project).GetInstance(i.Name)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", refOf(i), err)
+	}
+
+	return cluster.IsRunning(now.Status), nil
+}
+
+// isGone reports whether Incus answers that it has no instance i.
+func isGone(ctx context.Context, a *plan.Action, c *model.Cluster, i cluster.Instance) bool {
+	_, err := isRunning(ctx, a, c, i)
 
 	return api.StatusErrorCheck(err, http.StatusNotFound)
 }

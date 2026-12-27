@@ -849,27 +849,28 @@ func TestStartWhatStopped(t *testing.T) {
 	for name, tc := range map[string]struct {
 		instances map[string]instance
 		silent    bool // whether LINSTOR's controller gives no answer
+		over      bool // whether the time is over after the first look
 		said      []string
 		err       string // "" for none, and the list goes
 	}{
-		"one that runs": {map[string]instance{"app": {[]string{"Running"}, "", []string{"Running", "Running"}}}, false, nil, ""},
+		"one that runs": {map[string]instance{"app": {[]string{"Running"}, "", []string{"Running", "Running"}}}, false, false, nil, ""},
 		"one that Incus starts meanwhile": {
 			map[string]instance{"app": {
 				[]string{"Stopped", "Stopped", "Stopped", "Running"},
 				"forkstart",
 				[]string{"Stopped", "start", "Stopped", "Stopped", "Running", "Running"},
 			}},
-			false, nil, "",
+			false, false, nil, "",
 		},
 		"one that Incus still cleans up after": {
 			map[string]instance{"app": {[]string{"Running", "Stopped", "Running"}, "", []string{"Running", "Stopped", "start", "Running", "Running"}}},
-			false,
+			false, false,
 			[]string{startedApp},
 			"",
 		},
 		"one that ends after its first start": {
 			map[string]instance{"app": {[]string{"Stopped", "Stopped", "Running"}, "", []string{"Stopped", "start", "Stopped", "start", "Running", "Running"}}},
-			false,
+			false, false,
 			[]string{startedApp},
 			"",
 		},
@@ -879,19 +880,19 @@ func TestStartWhatStopped(t *testing.T) {
 				"",
 				[]string{"Stopped", "start", "Running", "Stopped", "start", "Running", "Running"},
 			}},
-			false,
+			false, false,
 			[]string{startedApp},
 			"",
 		},
 		"one that ends after each start": {
 			map[string]instance{"app": {[]string{"Stopped"}, "", nil}},
-			false,
+			false, false,
 			[]string{startedApp},
 			"default/app: it was started and stopped again",
 		},
 		"one that is gone": {
 			map[string]instance{"app": {[]string{""}, "", nil}, "db": {[]string{"Stopped", "Running"}, "", []string{"Stopped", "start", "Running", "Running"}}},
-			false,
+			false, false,
 			[]string{"left alone: default/app, it is gone", "started: default/db, it didn't run"},
 			"",
 		},
@@ -901,19 +902,60 @@ func TestStartWhatStopped(t *testing.T) {
 				"db":  {[]string{"Stopped", "Running"}, "", []string{"Stopped", "start", "Running", "Running"}},
 				"web": {[]string{"Stopped"}, "no space left", nil},
 			},
-			false,
+			false, false,
 			[]string{"started: default/db, it didn't run"},
 			"default/app: forkstart, default/web: no space left",
 		},
 		"one that fails without the controller": {
 			map[string]instance{"app": {[]string{"Stopped"}, "forkstart", nil}},
-			true, nil,
+			true, false, nil,
 			"default/app: forkstart. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and resume the operation",
+		},
+		"one whose last start works": {
+			map[string]instance{"app": {[]string{"Stopped", "Running"}, "", []string{"Stopped", "start", "Running", "Running"}}},
+			false, true,
+			[]string{startedApp},
+			"",
+		},
+		"one whose last start doesn't last": {
+			map[string]instance{"app": {[]string{"Stopped", "Running", "Stopped"}, "", []string{"Stopped", "start", "Running", "Stopped"}}},
+			false, true,
+			[]string{startedApp},
+			"default/app: it was started and stopped again",
+		},
+		"one that ends after its last start": {
+			map[string]instance{"app": {[]string{"Stopped"}, "", []string{"Stopped", "start", "Stopped"}}},
+			false, true,
+			[]string{startedApp},
+			"default/app: it was started and stopped again",
+		},
+		"one that Incus starts after the last start failed": {
+			map[string]instance{"app": {
+				[]string{"Stopped", "Stopped", "Stopped", "Running"},
+				"forkstart",
+				[]string{"Stopped", "start", "Stopped", "Stopped", "Running", "Running"},
+			}},
+			false, true, nil, "",
+		},
+		"one that is gone after its last start": {
+			map[string]instance{"app": {[]string{"Stopped", ""}, "", []string{"Stopped", "start"}}},
+			false, true,
+			[]string{"left alone: default/app, it is gone", startedApp},
+			"",
+		},
+		"one that stops by itself after its time": {
+			map[string]instance{"app": {[]string{"Running", "Stopped"}, "", []string{"Running", "Stopped"}}},
+			false, true, nil,
+			"default/app: it stopped again",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			within := time.Minute
-			if tc.err != "" {
+
+			switch {
+			case tc.over:
+				within = time.Nanosecond
+			case tc.err != "":
 				within = 50 * time.Millisecond
 			}
 
