@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/runtime"
 )
 
 // root is what GET /1.0 answers, as far as the tests read it.
@@ -379,6 +382,58 @@ func TestClientKeepsTheErrorAnswerToAChange(t *testing.T) {
 			err := newClient(t, incusos.Endpoint{Name: "node-2", Address: node.Addr()}).Do(t.Context(), http.MethodPost, "/1.0/system/:poweroff", nil, nil)
 			if err == nil || incusos.ErrorAnswer(err) != tc.want {
 				t.Fatalf("Do(POST) = %v with the answer %q, want an error with %q", err, incusos.ErrorAnswer(err), tc.want)
+			}
+		})
+	}
+}
+
+// The run's log has the URL of each request, and a redirect's can have what the node was sent.
+func TestClientFollowsNoRedirect(t *testing.T) {
+	const (
+		secret = "PRIVATE-ANSWER"
+		path   = "/os/1.0/services/ovn"
+	)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			node := fake.NewNode(t)
+			answerRoot(node)
+			node.HandleFunc(path, func(*http.Request) (int, any) {
+				return 0, fake.Raw("HTTP/1.1 307 Temporary Redirect\r\nLocation: /os/" + secret + "\r\nContent-Length: 0\r\n\r\n")
+			})
+
+			cert, key := fake.ClientCertificate(t)
+			target := &module.Target{Name: "test", Virtual: true, ClientCertificate: cert, ClientKey: key, Insecure: true}
+
+			r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: io.Discard, Target: target})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			t.Cleanup(func() { _ = r.Close() })
+
+			c, err := incusos.NewClient(target, incusos.Endpoint{Name: "node-2", Address: node.Addr()})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+
+			err = c.Do(t.Context(), method, "/1.0/services/ovn", nil, nil)
+			if err == nil || !strings.HasSuffix(err.Error(), "/1.0/services/ovn: 307 Temporary Redirect") {
+				t.Errorf("Do(%s) = %v, want the redirect as an error answer", method, err)
+			}
+
+			requests := node.Requests()
+			if requests[len(requests)-1] != method+" "+path {
+				t.Errorf("the node saw %q, want nothing after the %s", requests, method)
+			}
+
+			lines, err := os.ReadFile(filepath.Join(r.Dir, "log"))
+			if err != nil {
+				t.Fatalf("the log: %v", err)
+			}
+
+			if !strings.Contains(string(lines), path+" 307 ") || strings.Contains(string(lines), secret) {
+				t.Errorf("the run's log has\n%s\nwant the %s with 307 alone", lines, method)
 			}
 		})
 	}
