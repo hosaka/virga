@@ -85,8 +85,10 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 	p.Gate("the sizes of "+member+"'s volumes were read", unjudgedWithout(syncGate, sizesPlannedOn(c, member)))
 
-	// An update has the gate syncName before those of its reboots.
-	p.GateWithin(syncGate, syncedWithin(c), unjudgedWithout(syncName, syncedOrResumed(p)))
+	// A resume can find any member of a roll on its way back, which the waits of that member judge. An update has the gate syncName before those of its reboots.
+	if !p.Resumed() {
+		p.GateWithin(syncGate, syncedWithin(c), unjudgedWithout(syncName, syncedOrStartAgain))
+	}
 
 	p.Wait(plan.Wait{
 		Name:      syncedBefore(member),
@@ -185,20 +187,14 @@ func sizesPlannedOn(planned *model.Cluster, member string) model.Check {
 	return func(*model.Cluster) error { return read(planned) }
 }
 
-// syncedOrResumed is Synced on p's first run. A resume can find any member of a roll on its way back, which the waits of that member judge.
-func syncedOrResumed(p *plan.Plan) model.Check {
-	return func(c *model.Cluster) error {
-		if p.Resumed() {
-			return nil
-		}
-
-		err := Synced(c)
-		if errors.Is(err, errListsUnread) {
-			return fmt.Errorf("%w. %s", err, bringController+"start this again")
-		}
-
-		return err
+// syncedOrStartAgain is Synced, whose failure says how a first run goes on while the controller's lists weren't read.
+func syncedOrStartAgain(c *model.Cluster) error {
+	err := Synced(c)
+	if errors.Is(err, errListsUnread) {
+		return fmt.Errorf("%w. %s", err, bringController+"start this again")
 	}
+
+	return err
 }
 
 // orRebootUnderWay is check, and holds too where nothing more can be done before member's reboot: once member has booted again since planned, and while it is Evacuated with the controller on it, which gives no lists then.

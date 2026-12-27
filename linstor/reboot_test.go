@@ -546,6 +546,21 @@ func TestResumeWithTheControllersMemberDown(t *testing.T) {
 	requireHolds(t, "the wait of node-2", entryOf(t, elsewhere, "LINSTOR is in sync before node-2 reboots").Wait.Check, evacuated(unreadLists(t), "node-2"), false)
 }
 
+// The waits of each member judge what a resume finds, and the record has the sizes.
+func TestAResumeHasNoGateOnSynced(t *testing.T) {
+	for name, p := range map[string]*plan.Plan{
+		"a reboot":  rolled(t, inSync(t), []string{"keep the volume sizes"}, "node-2"),
+		"an update": updating(t, outdated(t), incusos.UpdateArgs{}, []string{"check node-1"}, linstor.Module{}, upgrader{}),
+	} {
+		names := checkNames(p.Gates())
+		if !slices.Contains(names, "the sizes of node-2's volumes were read") || slices.ContainsFunc(names, func(gate string) bool { return strings.HasPrefix(gate, syncName) }) {
+			t.Errorf("the resume of %s has the gates %q, want one on node-2's sizes and none on Synced", name, names)
+		}
+
+		requireHold(t, p.Gates(), silent(outdated(t)))
+	}
+}
+
 func TestResumeWhileAnotherMemberComesBack(t *testing.T) {
 	p := rolled(t, inSync(t), []string{"evacuate node-2", "reboot node-2"}, "node-2", "node-3", "node-1")
 	live := syncing(rebooted(evacuated(inSync(t), "node-2"), "node-2"), "node-2")
