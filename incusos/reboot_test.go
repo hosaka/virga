@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
 )
 
 // booted is when the nodes of the reboot tests booted, as the plan's model has it.
@@ -107,6 +108,7 @@ func TestRebootPlan(t *testing.T) {
 		"wait every member but node-2 is still up",
 		"step reboot node-2",
 		"wait node-2 is ready and back in the cluster",
+		"wait node-2 and the others reach each other",
 		"step restore node-2",
 		"wait every member reaches the others",
 	})
@@ -295,6 +297,22 @@ func TestRebootedWithAClockThatSteps(t *testing.T) {
 	}
 }
 
+func TestReadmissionIsNoRestore(t *testing.T) {
+	c := recorded(t, "clustered.json")
+	step := incusos.ReadmitStep(c, "node-2")
+	back := rebootedOnto(recorded(t, "clustered.json"), "B", "node-2")
+
+	requireHolds(t, "with node-2 Online after its reboot, the readmission's Done", step.Done(back))
+	requireHolds(t, "without a readmission, the restore's Done", stepOf(t, rebootPlan(c, "node-2"), "restore node-2").Done(back))
+	requireFails(t, step.Done(c), "node-2 hasn't booted again")
+	requireFails(t, step.Done(withStatus(back, "node-2", model.Evacuated)), "node-2 is Evacuated, not Online")
+
+	// A hook can leave the readmission out of a resume.
+	if stepOf(t, rebootPlan(c, "node-2", "readmit node-2"), "restore node-2").Done != nil {
+		t.Fatal("once an earlier run readmitted node-2 the restore has a Done, which holds before it ran, want none")
+	}
+}
+
 func TestRebootOfAnEvacuatedMember(t *testing.T) {
 	c := withStatus(recorded(t, "clustered.json"), "node-2", model.Evacuated)
 	p := rebootPlan(c, "node-2")
@@ -318,7 +336,7 @@ func incusRoot(name string) api.Server {
 	return s
 }
 
-// memberStates are the actions of the member state changes the fakes saw for node-2.
+// memberStates are the member state changes the fakes saw for node-2, each as its action and, with one, its mode.
 func memberStates(t *testing.T, nodes []*fake.Node) []string {
 	t.Helper()
 
@@ -333,7 +351,7 @@ func memberStates(t *testing.T, nodes []*fake.Node) []string {
 				t.Fatalf("the body %q: %v", body, err)
 			}
 
-			actions = append(actions, post.Action)
+			actions = append(actions, strings.TrimSpace(post.Action+" "+post.Mode))
 		}
 	}
 
@@ -445,6 +463,55 @@ func TestRebootSteps(t *testing.T) {
 	err = stepOf(t, p, "restore node-2").Do(t.Context(), a)
 	if !plan.IsFinal(err) || !strings.Contains(err.Error(), "the member has no such state") {
 		t.Fatalf("a restore Incus answers another 500 = %v, want that failure, final and not asked again", err)
+	}
+}
+
+func TestEvacuationMode(t *testing.T) {
+	const (
+		why  = "node-1's satellite is VERSION_MISMATCH"
+		says = "every instance on node-2 stops where it is: " + why
+	)
+
+	planned, newest := recorded(t, "clustered.json"), recorded(t, "clustered.json")
+
+	for name, tc := range map[string]struct {
+		stops   *model.Cluster // the one model on which node-2 has to stop its instances
+		earlier *model.Cluster // the run's newest model
+		sent    string
+		said    []string
+	}{
+		"the newest model says stop":              {newest, newest, "evacuate stop", []string{says}},
+		"the plan's says so and the newest not":   {planned, newest, "evacuate", nil},
+		"the plan's says so and there's no other": {planned, nil, "evacuate stop", []string{says}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nodes, c := rebootable(t)
+			planned.Nodes, newest.Nodes = c.Nodes, c.Nodes
+
+			mode := func(c *model.Cluster, member string) (string, string) {
+				if c != tc.stops || member != "node-2" {
+					return "", ""
+				}
+
+				return "stop", why
+			}
+
+			p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "a"}, hooked.Module{Label: "b", Mode: mode}})
+			incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, planned)
+
+			// A runbook is printed from the plan's model.
+			runbook := stepOf(t, p, "evacuate node-2").Say
+			if strings.HasSuffix(runbook, "with action evacuate and mode stop, which stops every instance on it where it is: "+why) != (tc.stops == planned) {
+				t.Errorf("the step says %q, want mode stop in it: %t", runbook, tc.stops == planned)
+			}
+
+			a, did := action(newTarget(t, true))
+			a.Target.Earlier = tc.earlier
+
+			requireHolds(t, "the step", stepOf(t, p, "evacuate node-2").Do(t.Context(), a))
+			requireNames(t, "member state changes", memberStates(t, nodes), []string{tc.sent})
+			requireNames(t, "lines said", did.said, tc.said)
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ const (
 const (
 	upToDate   = "UpToDate"
 	diskless   = "Diskless"
+	syncTarget = "SyncTarget" // for a disk LINSTOR adds how far its sync is, as in SyncTarget(75.23%)
 	connected  = "Connected"
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
@@ -125,7 +126,7 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 		}
 
 		replicas, _ := count(unknown[node], "replica")
-		way := fmt.Sprintf("Reboot %s first with POST /1.0/system/:reboot on its IncusOS API so it runs the controller's version", node)
+		way := fmt.Sprintf("Reboot %s first with virga incusos reboot %s so it runs the controller's version", node, node)
 
 		version, other := bootedOther(s, node)
 		if other {
@@ -168,14 +169,14 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// SizesRead holds when the device of every volume with an exact size was read on a member whose replica is connected to its peers. One is enough, since DRBD gives each connected replica the same size.
+// SizesRead holds when a size that counts was read of every volume with an exact size.
 var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
 	}
 
-	return report(sizesUnread(s))
+	return report(sizesUnread(s, s.Volumes))
 })
 
 // NoDrift holds when SizesRead does and no device whose size counts is larger than the exact size of its volume.
@@ -185,7 +186,7 @@ var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	errs := sizesUnread(s)
+	errs := sizesUnread(s, s.Volumes)
 
 	for _, v := range grown(s) {
 		errs = append(errs, fmt.Errorf("the device of %s is %d KiB larger than its exact size", s.volumeName(v.Resource), s.largest(v)-v.SizeKiB))
@@ -221,23 +222,20 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 	var errs []error
 
 	for _, member := range members {
-		err := stagedMatches(s, member)
-		// The controller refuses a satellite of another version until one of the two is changed.
-		staged := s.Members[member].Staged
-		if staged != "" && staged != s.Controller.Version {
-			err = model.WontRecover(err)
-		}
-
-		errs = append(errs, err)
+		errs = append(errs, stagedForGood(s, member))
 	}
 
 	return report(errs)
 })
 
 var (
-	errUnset       = errors.New(connectionKey + " is unset")
-	errNoneStaged  = errors.New("has no satellite staged")
-	errListsUnread = errors.New("the controller's lists weren't read")
+	errUnset            = errors.New(connectionKey + " is unset")
+	errNoneStaged       = errors.New("has no satellite staged")
+	errVersionsDiffer   = errors.New("the nodes have different satellites staged")
+	errControllerUnread = errors.New("the controller wasn't read")
+	errListsUnread      = errors.New("the controller's lists weren't read")
+	errOffline          = errors.New("is OFFLINE")
+	errNewerController  = errors.New("it can't go back")
 )
 
 // onCluster is check on a model with a cluster whose members were read, since without them the module's part is empty and would pass.
@@ -275,6 +273,18 @@ func listsRead(c *model.Cluster, s *State) error {
 	return nil
 }
 
+// controllerLists holds when there is a controller and its lists were read.
+func controllerLists(s *State) error {
+	switch {
+	case s.Unread != "":
+		return listsUnread(s)
+	case s.Controller.Connection == "":
+		return errUnset
+	}
+
+	return nil
+}
+
 // satelliteOf is node as LINSTOR lists it, or why it doesn't.
 func satelliteOf(s *State, node string) (Satellite, error) {
 	satellite, ok := s.Satellites[node]
@@ -304,7 +314,7 @@ func satelliteOnline(s *State, node string) error {
 	case satellite.Connection == versionMismatch:
 		return fmt.Errorf("%s runs another satellite than the controller until it reboots", node)
 	case satellite.Connection == offline:
-		return fmt.Errorf("%s is OFFLINE (one of another version than the controller's reads so for up to 10 seconds at a time)", node)
+		return fmt.Errorf("%s %w (one of another version than the controller's reads so for up to 10 seconds at a time)", node, errOffline)
 	}
 
 	return fmt.Errorf("%s is %s", node, satellite.Connection)
@@ -319,11 +329,16 @@ func bootedOther(s *State, node string) (version string, other bool) {
 
 // toOneVersion says which of node's satellite and the controller to change, the older one.
 func toOneVersion(node, satellite, controller string) string {
-	if slices.Compare(numbers(satellite), numbers(controller)) < 0 {
+	if older(satellite, controller) {
 		return fmt.Sprintf("Bring %s's satellite to %s", node, controller)
 	}
 
 	return "Bring the controller to " + satellite
+}
+
+// older reports whether version is older than other.
+func older(version, other string) bool {
+	return slices.Compare(numbers(version), numbers(other)) < 0
 }
 
 // numbers are the numbers in version, 1, 35 and 3 in "1.35.3".
@@ -429,102 +444,159 @@ func useUnknown(s *State, node string, n int) error {
 	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
 }
 
-// sizesUnread are the failures of the volumes with an exact size and a replica that no node has a size of that counts.
-func sizesUnread(s *State) []error {
+// sizesUnread are the failures of those of volumes with an exact size and a replica that no node has a size of that counts.
+func sizesUnread(s *State, volumes []VolumeDefinition) []error {
 	var errs []error
 
-	for _, v := range s.Volumes {
+	for _, v := range volumes {
 		if !v.Exact || len(s.resource(v.Resource).Replicas) == 0 {
 			continue
 		}
 
 		sizes, reasons := s.readings(v)
 		if len(sizes) == 0 {
-			errs = append(errs, sizeUnread(s.volumeName(v.Resource), reasons))
+			errs = append(errs, s.sizeUnread(s.volumeName(v.Resource), reasons))
 		}
 	}
 
 	return errs
 }
 
-// readings are the sizes of v's devices that count, by node, and why each other node has none. A replica that lost a peer can have the size of before, so its size counts neither when it was read nor when a container started there could read it.
+// The reasons of a node whose replica has links that no satellite gives.
+const (
+	noLinks             = "no satellite gives its links" // the device was read
+	noContainerNorLinks = noContainer + " and " + noLinks
+)
+
+// readings are the sizes of v's devices that count, by node, and why each other node has none. A larger size than the exact one always counts. An equal one can be from before v grew, so it counts from a replica connected to every peer with a disk, or when every replica's device was read.
 func (s *State) readings(v VolumeDefinition) (sizes map[string]int64, reasons map[string]string) {
+	replicas := s.resource(v.Resource).Replicas
+
+	if !slices.ContainsFunc(replicas, func(r Replica) bool { return v.Devices[r.Node] == 0 }) {
+		return v.Devices, nil
+	}
+
 	sizes, reasons = maps.Clone(v.Devices), maps.Clone(v.DevicesUnread)
 	if reasons == nil {
 		reasons = map[string]string{}
 	}
 
-	replicas := s.resource(v.Resource).Replicas
-
 	for _, r := range replicas {
-		_, read := sizes[r.Node]
-		lost := lostPeers(replicas, r.Node)
-
-		if len(lost) > 0 && (read || reasons[r.Node] == noContainer) {
-			delete(sizes, r.Node)
-			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+		size, read := sizes[r.Node]
+		if size > v.SizeKiB || !read && reasons[r.Node] != noContainer {
+			continue
 		}
+
+		lost, unknown := linksOf(r, replicas)
+
+		switch {
+		case len(lost) > 0:
+			reasons[r.Node] = "its replica isn't connected to " + strings.Join(lost, " or ")
+		case unknown && read:
+			reasons[r.Node] = noLinks
+		case unknown:
+			reasons[r.Node] = noContainerNorLinks
+		default:
+			continue
+		}
+
+		delete(sizes, r.Node)
 	}
 
 	return sizes, reasons
 }
 
-// lostPeers are the peers that the one of replicas on node isn't connected to, in order. Of a satellite that gives no connections they are what its peers say.
-func lostPeers(replicas []Replica, node string) []string {
-	var lost []string
-
-	for _, r := range replicas {
-		if r.Node != node {
-			state, linked := r.Connections[node]
-			if linked && state != connected {
-				lost = append(lost, r.Node)
-			}
-
+// linksOf are the peers with a disk among replicas that r isn't connected to by either end's word, and whether neither end gives the link to another one.
+func linksOf(r Replica, replicas []Replica) (lost []string, unknown bool) {
+	for _, peer := range replicas {
+		if peer.Node == r.Node || peer.Diskless {
 			continue
 		}
 
-		for peer, state := range r.Connections {
-			if state != connected {
-				lost = append(lost, peer)
-			}
+		_, given := r.Connections[peer.Node]
+		_, givenByPeer := peer.Connections[r.Node]
+
+		switch {
+		case !given && !givenByPeer:
+			unknown = true
+		case !linked(r, peer):
+			lost = append(lost, peer.Node)
 		}
 	}
 
-	slices.Sort(lost)
-
-	return slices.Compact(lost)
+	return lost, unknown
 }
 
-// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes without a container as the ones to start one on.
-func sizeUnread(name string, reasons map[string]string) error {
-	var failed, without []string
+// linked reports whether an end of the link between a and b gives it as connected, and neither gives another state.
+func linked(a, b Replica) bool {
+	near, given := a.Connections[b.Node]
+	far, givenByPeer := b.Connections[a.Node]
+
+	return (given || givenByPeer) && (!given || near == connected) && (!givenByPeer || far == connected)
+}
+
+// isMajority reports whether n of all replicas of a resource are more than half of them, which DRBD needs to open one.
+func isMajority(n, all int) bool {
+	return 2*n > all
+}
+
+// sizeUnread is the failure of a check on the volume name, which no node has a size of for reasons. It names the nodes to start a container on: any one whose links are up, or else each whose links aren't known.
+func (s *State) sizeUnread(name string, reasons map[string]string) error {
+	var (
+		failed, linked, unlinked []string
+		unknown                  bool
+	)
 
 	for _, node := range slices.Sorted(maps.Keys(reasons)) {
-		if reasons[node] == noContainer {
-			without = append(without, node)
-		} else {
+		switch reasons[node] {
+		case noContainer:
+			linked = append(linked, node)
+		case noContainerNorLinks:
+			unlinked = append(unlinked, node)
+		case noLinks:
+			unknown = true
+		default:
 			failed = append(failed, node+": "+reasons[node])
 		}
 	}
 
-	text := fmt.Sprintf("the size of %s wasn't read", name)
+	text, no := fmt.Sprintf("the size of %s wasn't read", name), ", no"
 	if len(failed) > 0 {
-		text += fmt.Sprintf(" (%s)", strings.Join(failed, " and "))
-	}
-
-	nodes, where := strings.Join(without, " or "), "there"
-	if len(without) > 1 {
-		where = "on one of them"
+		text, no = fmt.Sprintf("%s (%s)", text, strings.Join(failed, " and ")), ". No"
 	}
 
 	switch {
-	case len(without) == 0:
-		return errors.New(text)
-	case len(failed) == 0:
-		return fmt.Errorf("%s, no container runs on %s. Start any container %s", text, nodes, where)
-	default:
-		return fmt.Errorf("%s. No container runs on %s. Start any container %s", text, nodes, where)
+	case len(linked) > 0:
+		return fmt.Errorf("%s%s container runs on %s. %s", text, no, strings.Join(linked, " or "), s.startOnOne(linked))
+	case len(unlinked) > 0:
+		return fmt.Errorf("%s%s satellite gives its links and no container runs on %s. Start a container on %s whose disks aren't on LINSTOR", text, no, strings.Join(unlinked, " and "), itOr(unlinked, "each of them"))
+	case unknown:
+		return fmt.Errorf("%s%s satellite gives its links", text, no)
 	}
+
+	return errors.New(text)
+}
+
+// startOnOne says to start a container on one of nodes. None with a disk on LINSTOR starts where the satellite is another version than the controller's.
+func (s *State) startOnOne(nodes []string) string {
+	if slices.ContainsFunc(nodes, func(node string) bool { return s.Satellites[node].Connection == versionMismatch }) {
+		return fmt.Sprintf("Start a container on %s whose disks aren't on LINSTOR", itOr(nodes, "one of them"))
+	}
+
+	if len(nodes) == 1 {
+		return "Start any container there"
+	}
+
+	return "Start any container on one of them"
+}
+
+// itOr is "it" for a single one of nodes, and several for more.
+func itOr(nodes []string, several string) string {
+	if len(nodes) == 1 {
+		return "it"
+	}
+
+	return several
 }
 
 // grown are the volumes with an exact size and a device larger than it, of the devices whose size counts.
@@ -577,7 +649,7 @@ func incusNames(resources []Resource) []string {
 func controllerRead(s *State) error {
 	switch {
 	case s.Controller.Unread != "":
-		return fmt.Errorf("the controller wasn't read: %s", s.Controller.Unread)
+		return fmt.Errorf("%w: %s", errControllerUnread, s.Controller.Unread)
 	case s.Controller.Connection == "":
 		return errUnset
 	}
@@ -613,6 +685,18 @@ func stagedMatches(s *State, member string) error {
 	}
 
 	return nil
+}
+
+// stagedForGood is stagedMatches, whose failure waiting won't help when member has another version staged, since the controller refuses that satellite until one of the two is changed.
+func stagedForGood(s *State, member string) error {
+	err := stagedMatches(s, member)
+
+	staged := s.Members[member].Staged
+	if staged != "" && staged != s.Controller.Version {
+		return model.WontRecover(err)
+	}
+
+	return err
 }
 
 // report is the errors that aren't nil on one line, each text once, marked as one that waiting won't fix when one of them is, nil when there are none.

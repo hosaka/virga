@@ -9,15 +9,17 @@ import (
 
 // State is the module's part: the topology's section, the controller and what it lists, each node's satellite, and what Incus has in the LINSTOR pool. When no member of the cluster answered, so that the model has no Server, all but Settings and Members is empty, Unread and IncusUnread too.
 type State struct {
-	Settings    *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
-	Controller  Controller           `json:"controller"`
-	Members     map[string]Member    `json:"members"`                // by node
-	Satellites  map[string]Satellite `json:"satellites"`             // by LINSTOR node name
-	Resources   []Resource           `json:"resources"`              // by name
-	Volumes     []VolumeDefinition   `json:"volumes"`                // by resource, then number
-	Incus       []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
-	Unread      string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
-	IncusUnread string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
+	Settings       *Settings            `json:"settings,omitempty"` // nil without a section, and for one SettingsOf refuses
+	Controller     Controller           `json:"controller"`
+	Members        map[string]Member    `json:"members"`                // by node
+	Satellites     map[string]Satellite `json:"satellites"`             // by LINSTOR node name
+	Resources      []Resource           `json:"resources"`              // by name
+	Volumes        []VolumeDefinition   `json:"volumes"`                // by resource, then number
+	Incus          []string             `json:"incus"`                  // the volumes and snapshots Incus has in the pool, by LINSTOR's names, "containers/incus-volume-app/s1"
+	ResourceGroups map[string]string    `json:"resource_groups"`        // by Incus pool on LINSTOR, the name of its resource group
+	PlacesOn       map[string][]string  `json:"places_on"`              // by Incus pool, the storage pools its resource group places on, empty for any. A pool has no entry when LINSTOR didn't list its group and when the lists weren't read
+	Unread         string               `json:"unread,omitempty"`       // why the controller's lists weren't read, "" without a connection too
+	IncusUnread    string               `json:"incus_unread,omitempty"` // why what Incus has in the pool wasn't read
 }
 
 // Controller is the LINSTOR controller the cluster uses, empty without a connection.
@@ -99,6 +101,37 @@ func (s *State) volumeName(resource string) string {
 	}
 
 	return r.IncusType + "/" + r.IncusName
+}
+
+// byName are volumes by what a person knows them by, which a virtual machine's two share as they share their definition.
+func (s *State) byName(volumes []VolumeDefinition) map[string][]VolumeDefinition {
+	named := map[string][]VolumeDefinition{}
+
+	for _, v := range volumes {
+		name := s.volumeName(v.Resource)
+		named[name] = append(named[name], v)
+	}
+
+	return named
+}
+
+// on are those of volumes that have a replica on node.
+func (s *State) on(node string, volumes []VolumeDefinition) []VolumeDefinition {
+	return slices.DeleteFunc(slices.Clone(volumes), func(v VolumeDefinition) bool {
+		return !slices.ContainsFunc(s.resource(v.Resource).Replicas, func(r Replica) bool { return r.Node == node })
+	})
+}
+
+// definitionsOf are the resource definitions of volumes, by name.
+func definitionsOf(volumes []VolumeDefinition) []string {
+	var names []string
+	for _, v := range volumes {
+		names = append(names, v.Resource)
+	}
+
+	slices.Sort(names)
+
+	return slices.Compact(names)
 }
 
 // From is the module's part of c, and panics when c has none.

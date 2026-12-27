@@ -21,6 +21,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/test/hooked"
 )
 
 // mirror is the server URL of the images provider the update tests offer a release from.
@@ -397,6 +398,7 @@ func rolled(member string) []string {
 		"wait every member but " + member + " is still up",
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
+		"wait " + member + " and the others reach each other",
 		"step restore " + member,
 		"wait " + member + " runs B",
 	}
@@ -505,7 +507,7 @@ func TestUpdateOfAnUpToDateRealCluster(t *testing.T) {
 		c := running(updatable(t), "B")
 		incusos.From(c).Virtual = false
 
-		p := updatePlan(c, a, nil)
+		p := updatePlan(c, a, nil, hooked.Module{Label: "a"})
 		requireGatesHold(t, p, c)
 
 		if len(p.Entries()) > 0 || !slices.Equal(p.Notes(), []string{note}) {
@@ -623,14 +625,42 @@ func resumed(t *testing.T, p *plan.Plan, live *model.Cluster) []string {
 	return ran
 }
 
+// needing is a module that needs members rebooted and adds nothing else.
+type needing struct {
+	incusos.Module
+	members []string
+}
+
+func (needing) Name() string { return "needing" }
+
+func (n needing) NeedsReboot(_ *model.Cluster, member string) bool {
+	return slices.Contains(n.members, member)
+}
+
 func TestResumeOfTheRoll(t *testing.T) {
 	checks := []string{"check node-1", "check node-2", "check node-3"}
 
 	cases := []struct {
 		name          string
 		planned, live *model.Cluster
+		needs         []string // a module needs these rebooted
 		began, ran    []string
 	}{
+		{
+			name:    "a reboot for a module alone",
+			planned: running(updatable(t), "B"),
+			live:    running(updatable(t), "B"),
+			needs:   []string{"node-1"},
+			ran:     roll("node-1"),
+		},
+		{
+			name:    "a reboot for a module alone that left the member Evacuated",
+			planned: running(updatable(t), "B"),
+			live:    withStatus(running(updatable(t), "B"), "node-1", model.Evacuated),
+			needs:   []string{"node-1"},
+			began:   []string{"evacuate node-1"},
+			ran:     []string{"reboot node-1", "restore node-1"},
+		},
 		{
 			name:    "a first run",
 			planned: updatable(t),
@@ -682,7 +712,7 @@ func TestResumeOfTheRoll(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began)
+			p := updatePlan(tc.planned, incusos.UpdateArgs{}, tc.began, needing{members: tc.needs})
 			requireGatesHold(t, p, tc.live)
 
 			listed := toDo(p, tc.live)
@@ -830,6 +860,14 @@ func TestUpdateGates(t *testing.T) {
 	linstor := withNode(updatable(t), "node-1", func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} })
 	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
 		requireFails(t, gateOf(t, updatePlan(linstor, a, nil), "no node runs incus-linstor")(linstor), "node-1 runs incus-linstor")
+	}
+
+	covered := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "linstor"}})
+	incusos.Update.With(incusos.UpdateArgs{}).Plan(covered, linstor)
+	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(covered, linstor)
+
+	if slices.Contains(checkNames(covered.Gates()), "no node runs incus-linstor") {
+		t.Errorf("with a module linstor the gates of an update and a reboot are %q, want none on incus-linstor", checkNames(covered.Gates()))
 	}
 
 	runsLinstor := func(n *incusos.Node) { n.Applications["incus-linstor"] = incusos.Application{Version: "1.0"} }

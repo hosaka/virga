@@ -20,16 +20,17 @@ const (
 
 // State is the module's part: each node's answer, the cluster's instances, each pool's status on each member and its driver, the custom volumes of the local pools, the trust store and what the module kept.
 type State struct {
-	Unread        string                     `json:"unread,omitempty"`       // why the instances and certificates couldn't be read
-	PoolsUnread   string                     `json:"pools_unread,omitempty"` // why the pools and their drivers couldn't be read
-	Nodes         map[string]Node            `json:"nodes"`
-	Instances     []Instance                 `json:"instances"`
-	Pools         map[string]map[string]Pool `json:"pools"`                    // pool, then member
-	Drivers       map[string]Driver          `json:"drivers"`                  // pool, then its driver
-	Volumes       []Volume                   `json:"volumes"`                  // the custom volumes of the pools that aren't remote, by pool, project and name
-	VolumesUnread string                     `json:"volumes_unread,omitempty"` // why a pool's volumes or the projects couldn't be read
-	Certificates  []Certificate              `json:"certificates"`             // by name, then fingerprint
-	Kept          *Kept                      `json:"kept,omitempty"`           // nil when no list is kept
+	Unread         string                     `json:"unread,omitempty"`       // why the instances and certificates couldn't be read
+	PoolsUnread    string                     `json:"pools_unread,omitempty"` // why the pools and their drivers couldn't be read
+	Nodes          map[string]Node            `json:"nodes"`
+	Instances      []Instance                 `json:"instances"`
+	Pools          map[string]map[string]Pool `json:"pools"`                     // pool, then member
+	Drivers        map[string]Driver          `json:"drivers"`                   // pool, then its driver
+	Volumes        []Volume                   `json:"volumes"`                   // the custom volumes of the pools that aren't remote, by pool, project and name
+	VolumesUnread  string                     `json:"volumes_unread,omitempty"`  // why a pool's volumes or the projects couldn't be read
+	NetworksUnread string                     `json:"networks_unread,omitempty"` // why the networks couldn't be listed
+	Certificates   []Certificate              `json:"certificates"`              // by name, then fingerprint
+	Kept           *Kept                      `json:"kept,omitempty"`            // nil when no list is kept
 }
 
 // Kept is what the module keeps: the apps a power-off stopped that no power-on has started yet, and the infrastructure it left running, for the power-on alone.
@@ -86,7 +87,7 @@ type Pool struct {
 // Driver is a storage pool's driver.
 type Driver struct {
 	Name   string `json:"name"`
-	Remote bool   `json:"remote"` // its volumes live off the members, as Incus's storage_supported_drivers says
+	Remote bool   `json:"remote"` // its volumes live off the members, as on linstor or as Incus's storage_supported_drivers says
 }
 
 // Volume is a custom volume on one member's local pool.

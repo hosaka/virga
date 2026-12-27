@@ -14,3 +14,12 @@ func SetSatellitesDeadline(t *testing.T, d time.Duration) {
 
 	t.Cleanup(func() { satellitesDeadline = before })
 }
+
+// Reattach is a replica that ReattachRemedy takes down and brings up again.
+type Reattach = reattach
+
+// Reattachable and ReattachRemedy are the remedy of a member's reboot and what it picks.
+var (
+	Reattachable   = reattachable
+	ReattachRemedy = reattachRemedy
+)

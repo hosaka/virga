@@ -232,16 +232,14 @@ func TestStableBefore(t *testing.T) {
 
 	for _, c := range []struct {
 		version string
-		skip    []string
 		want    string
 	}{
 		{version: "400", want: "200"},
-		{version: "400", skip: []string{"200"}, want: "100"},
 		{version: "100", want: ""},
 	} {
-		got, err := s.StableBefore(t.Context(), c.version, c.skip)
+		got, err := s.StableBefore(t.Context(), c.version)
 		if err != nil || got != c.want {
-			t.Fatalf("StableBefore(%s, %v) = %q, %v, want %q", c.version, c.skip, got, err, c.want)
+			t.Fatalf("StableBefore(%s) = %q, %v, want %q", c.version, got, err, c.want)
 		}
 	}
 }
@@ -261,19 +259,19 @@ func prunedStable(t *testing.T) *release.Store {
 func TestStableBeforeTakesAStoredRelease(t *testing.T) {
 	s := prunedStable(t)
 
-	got, err := s.StableBefore(t.Context(), "300", nil)
+	got, err := s.StableBefore(t.Context(), "300")
 	if err != nil || got != "200" {
 		t.Fatalf("StableBefore(300) = %q, %v, want 200, which the store alone holds", got, err)
 	}
 
 	s.Upstream += "/missing"
 
-	got, err = s.StableBefore(t.Context(), "300", nil)
+	got, err = s.StableBefore(t.Context(), "300")
 	if err != nil || got != "200" {
 		t.Fatalf("StableBefore(300) with no upstream to read = %q, %v, want 200", got, err)
 	}
 
-	got, err = s.StableBefore(t.Context(), "200", nil)
+	got, err = s.StableBefore(t.Context(), "200")
 	if err == nil || got != "" || !strings.Contains(err.Error(), "upstream's index failed") {
 		t.Fatalf("StableBefore(200) with no upstream to read = %q, %v, want upstream's failure, the store has none older", got, err)
 	}
@@ -287,7 +285,7 @@ func TestStableBeforePassesOverADirectoryWithNoIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.StableBefore(t.Context(), "300", nil)
+	got, err := s.StableBefore(t.Context(), "300")
 	if err != nil || got != "200" {
 		t.Fatalf("StableBefore(300) = %q, %v, want 200", got, err)
 	}

@@ -172,7 +172,7 @@ func (u *updateTest) stage(t *testing.T, c *harness.Cluster) {
 		}
 	}
 
-	want := []string{"a do before check node-1", "a do before check node-2", "a do before check node-3"}
+	want := []string{"a do before staging", "a do before check node-1", "a do before check node-2", "a do before check node-3"}
 	if !slices.Equal(did, want) {
 		t.Fatalf("the stage did %q of module a, want %q", did, want)
 	}
@@ -284,9 +284,9 @@ func (u *updateTest) hooks(t *testing.T) {
 		}
 	}
 
-	want := []string{"a before first reboot"}
+	want := []string{"a before staging", "a before first reboot"}
 	for _, m := range u.order {
-		want = append(want, "a before reboot "+m, "evacuate "+m, "reboot "+m, "a after reboot "+m, "restore "+m)
+		want = append(want, "a before reboot "+m, "evacuate "+m, "reboot "+m, "a after reboot "+m, "restore "+m, "a after the restore of "+m)
 	}
 
 	if !slices.Equal(done, want) {

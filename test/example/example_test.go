@@ -33,6 +33,8 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
+	"hosaka.cc/virga/test/pick"
+	"hosaka.cc/virga/test/suite"
 )
 
 // ignoredName is the secrets file, which every example's .gitignore ignores and its manifest writes with writtenToken. listedName is a file git lists.
@@ -52,6 +54,7 @@ type shape struct {
 	hashed     string   // what an edit of it changes in the layers of fromCopy
 	model      string   // the file its cluster's model is recorded in, "" for none
 	unreadSize bool     // a power-off is refused for the size of its app's volume, which the last scenario leaves with an exact size
+	updates    bool     // a scenario updates the cluster from the release UPDATE_FROM names to the one VIRGA_RELEASE names
 }
 
 // shapes are the examples by name.
@@ -65,12 +68,13 @@ var shapes = map[string]shape{
 	"cluster-linstor": {
 		layers:     []string{"empty", "installed", "clustered", "platform"},
 		fromCopy:   []string{"clustered", "platform"},
-		tests:      []string{"TestPowerOffKeepsAGrownVolume", "TestAppRunsOnLINSTOR"},
+		tests:      []string{"TestUpdateMovesLINSTOR", "TestPowerOffKeepsAGrownVolume", "TestAppRunsOnLINSTOR"},
 		applied:    "storage.linstor.controller_connection",
 		module:     "virga/controller/module.go",
 		hashed:     "package cluster-linstor/virga/controller changed",
 		model:      "linstor.json",
 		unreadSize: true,
+		updates:    true,
 	},
 }
 
@@ -291,13 +295,42 @@ func (e *exampleTest) marker(t *testing.T) {
 	}
 }
 
+// scenario runs the example's scenarios, and leaves the layers of the release under test alone when one of them updates to it.
 func (e *exampleTest) scenario(t *testing.T) {
+	if e.updates {
+		older, newer := e.pair(t)
+		t.Setenv("UPDATE_FROM", older)
+		t.Setenv("VIRGA_RELEASE", newer)
+	}
+
 	code, stdout, _ := e.virga(t, "test")
 	missing := slices.ContainsFunc(e.tests, func(test string) bool { return !strings.Contains(stdout, passed(test)) })
 
 	if code != 0 || missing {
 		t.Fatalf("virga test = %d, want 0 with each of %q passed", code, e.tests)
 	}
+
+	if e.updates {
+		e.done(t, "env", "snapshot", "prune", e.name)
+	}
+}
+
+// pair is the stable release before the one under test and the one under test.
+func (e *exampleTest) pair(t *testing.T) (older, newer string) {
+	t.Helper()
+
+	run, err := pick.For(e.ctx, suite.Store(), os.Getenv("VIRGA_RELEASE"))
+	e.uninterrupted(t)
+
+	if err == nil {
+		older, newer, err = run.Pair()
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return older, newer
 }
 
 // record writes the model of the example's cluster into $VIRGA_RECORD, or into the test's own directory when VIRGA_RECORD is unset.

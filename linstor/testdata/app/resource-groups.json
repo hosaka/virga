@@ -1,0 +1,25 @@
+[
+  {
+    "name": "DfltRscGrp",
+    "select_filter": {
+      "place_count": 2
+    },
+    "uuid": "04016d99-6de1-4f09-8641-7c1bd9bc3dad"
+  },
+  {
+    "name": "remote",
+    "description": "Resource group managed by Incus",
+    "props": {
+      "DrbdOptions/Resource/on-no-quorum": "suspend-io",
+      "DrbdOptions/auto-add-quorum-tiebreaker": "true"
+    },
+    "select_filter": {
+      "place_count": 2,
+      "storage_pool": "linstor",
+      "storage_pool_list": [
+        "linstor"
+      ]
+    },
+    "uuid": "1658c748-4ccf-4061-b312-bd468ff09401"
+  }
+]

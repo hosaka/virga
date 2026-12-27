@@ -81,9 +81,9 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	if c.Server != nil {
 		wg.Go(func() {
-			pools, drivers, poolsUnread := observePools(ctx, t, c)
+			pools, drivers, nets, poolsUnread := observePoolsAndNetworks(ctx, t, c)
 
-			l := observeLists(ctx, t, c, drivers)
+			l := observeLists(ctx, t, c, drivers, nets)
 			if poolsUnread != "" {
 				l.VolumesUnread = "the pools weren't read: " + poolsUnread
 			}
@@ -94,6 +94,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			s.Pools, s.Drivers, s.PoolsUnread = pools, drivers, poolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
+			s.NetworksUnread = nets.unread
 		})
 	}
 
@@ -302,17 +303,39 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePools reads each pool's status on each member and its driver within RequestTimeout. When the pools can't be listed, both are empty and unread says why.
-func observePools(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, unread string) {
+// observePoolsAndNetworks reads each pool's status on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and unread says why.
+func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, nets networks, unread string) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
 	srv, drivers, err := readDrivers(ctx, t, c)
 	if err != nil {
-		return map[string]map[string]Pool{}, map[string]Driver{}, module.WhyUnread(ctx, "the pools' read", err)
+		why := module.WhyUnread(ctx, "the pools' read", err)
+
+		return map[string]map[string]Pool{}, map[string]Driver{}, networks{unread: why}, why
 	}
 
-	return readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members))), drivers, ""
+	nets = readNetworks(ctx, srv)
+
+	return readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members))), drivers, nets, ""
+}
+
+// readNetworks lists the managed networks of the project default.
+func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
+	all, err := srv.GetNetworks()
+	if err != nil {
+		return networks{unread: module.WhyUnread(ctx, "the networks' read", err)}
+	}
+
+	var n networks
+
+	for _, network := range all {
+		if network.Managed {
+			n.managed = append(n.managed, network.Name)
+		}
+	}
+
+	return n
 }
 
 // readDrivers is each pool's driver through the cluster's API, with the connection it read them on.
@@ -336,11 +359,11 @@ func readDrivers(ctx context.Context, t *module.Target, c *model.Cluster) (incus
 }
 
 // observeLists reads the instances, the certificates and every volume of the pools of drivers within RequestTimeout. When a list other than the volumes' and the projects' fails, all are empty and Unread says why.
-func observeLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver) State {
+func observeLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver, nets networks) State {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	l, err := readLists(ctx, t, c, drivers)
+	l, err := readLists(ctx, t, c, drivers, nets)
 	if err != nil {
 		l = emptyLists()
 		l.Unread = module.WhyUnread(ctx, "the lists' read", err)
@@ -355,7 +378,7 @@ func emptyLists() State {
 }
 
 // readLists reads the instances of every project, the trust store, every volume of the pools of drivers and the projects of the custom ones, through the cluster's API.
-func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver) (State, error) {
+func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers map[string]Driver, nets networks) (State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
 		return State{}, err
@@ -387,7 +410,7 @@ func readLists(ctx context.Context, t *module.Target, c *model.Cluster, drivers 
 	for _, i := range all {
 		instance := instanceFrom(i)
 		instance.Pools = instancePools(i.ExpandedDevices, owned[instanceRef{i.Project, i.Name}])
-		instance.FixedBy = fixedBy(i, drivers, custom, volumeProjects)
+		instance.FixedBy = fixedBy(i, drivers, nets, custom, volumeProjects)
 		instances = append(instances, instance)
 	}
 
@@ -426,7 +449,7 @@ func instancePools(devices map[string]map[string]string, owned []string) []strin
 	return slices.Compact(pools)
 }
 
-// driversOf is each pool's driver, remote when the server's supported drivers say so.
+// driversOf is each pool's driver, remote for linstor and when the server's supported drivers say so.
 func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo) map[string]Driver {
 	remote := map[string]bool{}
 	for _, d := range supported {
@@ -435,7 +458,8 @@ func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo)
 
 	drivers := map[string]Driver{}
 	for _, p := range pools {
-		drivers[p.Name] = Driver{Name: p.Driver, Remote: remote[p.Driver]}
+		// A server leaves linstor out of its supported drivers from the bootstrap until its Incus restarts.
+		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || remote[p.Driver]}
 	}
 
 	return drivers

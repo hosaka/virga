@@ -3,6 +3,7 @@ package incusos_test
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"hosaka.cc/virga/cluster"
@@ -23,8 +24,10 @@ func hookedRolled(member string) []string {
 		"wait every member but " + member + " is still up",
 		"step reboot " + member,
 		"wait " + member + " is ready and back in the cluster",
+		"wait " + member + " and the others reach each other",
 		"step a after reboot " + member,
 		"step restore " + member,
+		"step a after the restore of " + member,
 	}
 }
 
@@ -38,6 +41,7 @@ func TestUpdateHooks(t *testing.T) {
 	p := updatePlan(updatable(t), incusos.UpdateArgs{}, nil, a)
 
 	requireNames(t, "entries", entryKinds(p), slices.Concat([]string{
+		"step a before staging",
 		"step a before check node-1", "step check node-1", "wait node-1 staged B",
 		"step a before check node-2", "step check node-2", "wait node-2 staged B",
 		"step a before check node-3", "step check node-3", "wait node-3 staged B",
@@ -47,7 +51,33 @@ func TestUpdateHooks(t *testing.T) {
 	requireHolds(t, "Validate", p.Validate())
 
 	p = updatePlan(updatable(t), incusos.UpdateArgs{StageOnly: true}, nil, a)
-	requireNames(t, "moments with --stage-only", stepsNamed(p, "a "), []string{"a before check node-1", "a before check node-2", "a before check node-3"})
+	requireNames(t, "moments with --stage-only", stepsNamed(p, "a "), []string{"a before staging", "a before check node-1", "a before check node-2", "a before check node-3"})
+
+	p = updatePlan(stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{StageOnly: true}, nil, a)
+	requireNames(t, "moments with every member staged", stepsNamed(p, "a "), []string{"a before staging"})
+}
+
+func TestUpdateRebootsWhomAModuleNeedsRebooted(t *testing.T) {
+	a := hooked.Module{Label: "a", Needs: []string{"node-1"}}
+
+	// node-1 runs B already, and is the last in the order all the same.
+	staged := running(stagedOnAll(updatable(t), "B"), "B", "node-1")
+	requireNames(t, "reboots", stepsNamed(updatePlan(staged, incusos.UpdateArgs{}, nil, a), "reboot "), []string{"reboot node-2", "reboot node-3", "reboot node-1"})
+	requireNames(t, "reboots without the module", stepsNamed(updatePlan(staged, incusos.UpdateArgs{}, nil), "reboot "), []string{"reboot node-2", "reboot node-3"})
+
+	c := running(updatable(t), "B")
+
+	for _, began := range [][]string{nil, {"evacuate node-1"}} {
+		p := updatePlan(c, incusos.UpdateArgs{}, began, a)
+		requireNames(t, "entries with every member on B", entryKinds(p), slices.Concat([]string{"step a before staging", "step a before first reboot"}, hookedUpdated("node-1"), []string{"wait every member reaches the others"}))
+
+		if slices.ContainsFunc(p.Notes(), func(note string) bool { return strings.Contains(note, "nothing to update") }) {
+			t.Errorf("the notes are %q, want none that says there is nothing to update", p.Notes())
+		}
+	}
+
+	p := updatePlan(c, incusos.UpdateArgs{StageOnly: true}, nil, a)
+	requireNames(t, "entries with --stage-only", entryKinds(p), []string{"step a before staging"})
 }
 
 func TestRebootHooks(t *testing.T) {
@@ -102,10 +132,30 @@ func TestContradictingOrdersFailAGate(t *testing.T) {
 	requireHolds(t, "Validate", p.Validate())
 }
 
+// evacuator only says how a member evacuates.
+type evacuator struct {
+	incusos.Module
+	incusos.Evacuator
+}
+
+// requirer only says which members need a reboot.
+type requirer struct {
+	incusos.Module
+	incusos.RebootRequirer
+}
+
 func TestTakesPart(t *testing.T) {
 	for _, d := range []op.Definition{incusos.Update, incusos.Reboot} {
 		if !d.TakesPart(hooked.Module{}) || !d.TakesPart(cluster.Module{}) || d.TakesPart(incusos.Module{}) {
 			t.Fatalf("%s takes part: hooked %t, cluster %t, incusos %t, want hooked and cluster", d.Name(), d.TakesPart(hooked.Module{}), d.TakesPart(cluster.Module{}), d.TakesPart(incusos.Module{}))
 		}
+
+		if !d.TakesPart(evacuator{}) {
+			t.Fatalf("%s takes no part with a module that only says how a member evacuates, want it to", d.Name())
+		}
+	}
+
+	if !incusos.Update.TakesPart(requirer{}) || incusos.Reboot.TakesPart(requirer{}) {
+		t.Fatalf("a module that only says which members need a reboot takes part in an update %t and in a reboot %t, want the update alone", incusos.Update.TakesPart(requirer{}), incusos.Reboot.TakesPart(requirer{}))
 	}
 }

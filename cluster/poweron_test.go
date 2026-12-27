@@ -715,6 +715,58 @@ func TestStartTheApps(t *testing.T) {
 	}
 }
 
+func TestStartInstance(t *testing.T) {
+	const state = "/1.0/instances/db/state"
+
+	for name, tc := range map[string]struct {
+		before, after string // the instance's status, around the first start
+		refused       string // why Incus ends the start in failure, "" for a start that works
+		starts        int
+		err           string // "" for none
+	}{
+		"stopped":                         {before: "Stopped", after: "Running", starts: 1},
+		"running":                         {before: "Running", after: "Running"},
+		"a failed start of one that runs": {before: "Stopped", after: "Running", refused: "The instance is already running", starts: 1},
+		"a failed start":                  {before: "Stopped", after: "Stopped", refused: "storage not ready", starts: 1, err: "apps/db: storage not ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := fake.NewNode(t)
+			node.Handle("/1.0", server("node-1", true))
+			node.HandleFunc("/1.0/instances/db", func(*http.Request) (int, any) {
+				status := tc.before
+				if len(node.Bodies(state)) > 0 {
+					status = tc.after
+				}
+
+				return http.StatusOK, api.Instance{Name: "db", Project: "apps", Status: status}
+			})
+
+			if tc.refused == "" {
+				node.Operation(state, nil)
+			} else {
+				node.FailedOperation(state, tc.refused)
+			}
+
+			act, _ := action(envTarget(t, []*fake.Node{node}))
+			c := at(formed(nodes(3), "node-1", "node-2", "node-3"), "node-1", node)
+
+			err := cluster.StartInstance(t.Context(), act, c, cluster.Instance{Project: "apps", Name: "db"})
+			if err == nil && tc.err != "" || err != nil && err.Error() != tc.err {
+				t.Errorf("StartInstance = %v, want %q", err, tc.err)
+			}
+
+			puts := slices.DeleteFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, http.MethodGet) })
+			requireNames(t, "changes", puts, slices.Repeat([]string{"PUT " + state + "?project=apps"}, tc.starts))
+
+			for _, body := range node.Bodies(state) {
+				if !strings.Contains(body, `"action":"start"`) {
+					t.Errorf("the state got %s, want a start", body)
+				}
+			}
+		})
+	}
+}
+
 func TestStartCountsARunningApp(t *testing.T) {
 	cluster.ShortenStart(t, time.Second, 10*time.Millisecond)
 

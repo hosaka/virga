@@ -481,6 +481,26 @@ func startApp(ctx context.Context, a *plan.Action, srv incus.InstanceServer, e S
 	}
 }
 
+// StartInstance starts i in its project, reached at c's members, trying once within startDeadline. It is nil when i runs already.
+func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) error {
+	srv, _, err := reach(ctx, a.Target, memberAddresses(c))
+	if err != nil {
+		return err
+	}
+
+	srv = srv.UseProject(i.Project)
+	if runs(srv, i.Name) {
+		return nil
+	}
+
+	err = changeState(ctx, srv, i.Name, api.InstanceStatePut{Action: "start"}, startDeadline)
+	if err == nil || runs(srv, i.Name) {
+		return nil
+	}
+
+	return fmt.Errorf("%s: %w", i.ref(), err)
+}
+
 // leftGone says that a start step leaves e's app alone, which Incus no longer has.
 func leftGone(a *plan.Action, e StoppedApp) {
 	a.Say(fmt.Sprintf("left alone: %s, it is gone", e.ref()))

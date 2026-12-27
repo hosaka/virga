@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -25,11 +26,12 @@ var (
 	_ op.Through           = Module{}
 )
 
-// TakesPartThrough reports whether m brings the controller in a bootstrap, the one operation with a hook of this module's.
+// TakesPartThrough reports whether m brings the controller in a bootstrap, or upgrades it in an update.
 func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
 	_, hosts := m.(ControllerHost)
+	_, upgrades := m.(ControllerUpgrader)
 
-	return hosts && d == cluster.Bootstrap
+	return hosts && d == cluster.Bootstrap || upgrades && d == incusos.Update
 }
 
 // ClusterFormed brings the founder's satellite up, has the repository's modules bring the controller, and creates the pools on the founder.
@@ -39,9 +41,9 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 		return
 	}
 
-	p.Gate("every node runs "+application, func(c *model.Cluster) error { return withApplication(unstaged(c)...) })
+	p.Gate("every node runs "+application, func(c *model.Cluster) error { return withApplication(unstaged(c, everyNode(c))...) })
 	p.Gate("one satellite version", func(c *model.Cluster) error {
-		_, err := Version(c)
+		_, err := versionOn(c, everyNode(c))
 
 		return err
 	})
@@ -49,6 +51,7 @@ func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapA
 
 	storageEntries(p, c, s, a.Founder, a.Wipe)
 	p.Step(enableStep(c, a.Founder))
+	p.Step(pinStep(c, a.Founder))
 
 	for _, h := range plan.Hooks[ControllerHost](p) {
 		h.Controller(p, c, a)
@@ -87,11 +90,16 @@ func withApplication(errs ...error) error {
 	return fmt.Errorf("%w. A node without the application %s gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology", err, application)
 }
 
-// unstaged are why the staged satellite of a node of c isn't known, for each such node.
-func unstaged(c *model.Cluster) []error {
+// everyNode are the nodes of c by name, those that are no members too.
+func everyNode(c *model.Cluster) []string {
+	return slices.Sorted(maps.Keys(c.Nodes))
+}
+
+// unstaged are why the staged satellite of one of nodes isn't known, for each such node.
+func unstaged(c *model.Cluster, nodes []string) []error {
 	var errs []error
 
-	for _, node := range slices.Sorted(maps.Keys(c.Nodes)) {
+	for _, node := range nodes {
 		_, err := staged(From(c), node)
 		if err != nil {
 			errs = append(errs, err)
@@ -101,9 +109,19 @@ func unstaged(c *model.Cluster) []error {
 	return errs
 }
 
-// Version is the one satellite version every node of c has staged, and an error that names the nodes when they differ or one is unread.
+// Version is the one satellite version every member of c has staged, every node before there are members, and an error that names the nodes when they differ or one is unread.
 func Version(c *model.Cluster) (string, error) {
-	err := report(unstaged(c))
+	members := slices.Sorted(maps.Keys(c.Members))
+	if len(members) == 0 {
+		return versionOn(c, everyNode(c))
+	}
+
+	return versionOn(c, members)
+}
+
+// versionOn is the one satellite version nodes have staged, or why there is none.
+func versionOn(c *model.Cluster, nodes []string) (string, error) {
+	err := report(unstaged(c, nodes))
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +130,7 @@ func Version(c *model.Cluster) (string, error) {
 
 	version, differ := "", false
 
-	for _, node := range slices.Sorted(maps.Keys(c.Nodes)) {
+	for _, node := range nodes {
 		on := From(c).Members[node].Staged
 		differ = differ || (version != "" && on != version)
 		version = on
@@ -120,7 +138,7 @@ func Version(c *model.Cluster) (string, error) {
 	}
 
 	if differ {
-		return "", fmt.Errorf("the nodes have different satellites staged: %s", strings.Join(each, ", "))
+		return "", fmt.Errorf("%w: %s", errVersionsDiffer, strings.Join(each, ", "))
 	}
 
 	return version, nil

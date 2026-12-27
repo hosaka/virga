@@ -44,6 +44,8 @@ type UpdateArgs struct {
 
 // Updater is a module that takes part in an update.
 type Updater interface {
+	// BeforeStaging adds what the module does once, before the first member's check, with --stage-only too. An update with nothing to do has none.
+	BeforeStaging(p *plan.Plan, c *model.Cluster, a UpdateArgs)
 	// BeforeCheck adds what the module does before member's update check.
 	BeforeCheck(p *plan.Plan, c *model.Cluster, a UpdateArgs, member string)
 	// BeforeFirstReboot adds what the module does once, after the stage and before the first member's reboot.
@@ -53,6 +55,12 @@ type Updater interface {
 // Orderer is a module that constrains the order an update reboots the members in.
 type Orderer interface {
 	MemberOrder(c *model.Cluster) []plan.Before
+}
+
+// RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
+type RebootRequirer interface {
+	// NeedsReboot reports whether the update has to reboot member whatever release it runs. It is asked on the plan's model alone, so a resume rolls the same members.
+	NeedsReboot(c *model.Cluster, member string) bool
 }
 
 // Update brings every member to the release its provider offers.
@@ -71,11 +79,11 @@ and stages the OS, and waits until the member has staged the target. Incus resta
 member as it is updated, and the members behind are Blocked until the last one is staged,
 so the stage ends with a wait until every member is Online again. --stage-only stops there.
 
-The roll then reboots each member that doesn't run the target, one at a time, as
-virga incusos reboot does: the members that don't vote first, then the voters, the database
-leader last, in an order the modules that take part can constrain. It stops at a member that
-boots another release than the target. After the last member it waits until every member
-passes a request to the others.
+The roll then reboots each member that doesn't run the target, and each that a module needs
+rebooted all the same, one at a time, as virga incusos reboot does: the members that don't
+vote first, then the voters, the database leader last, in an order the modules that take part
+can constrain. It stops at a member that boots another release than the target. After the
+last member it waits until every member passes a request to the others.
 
 When what the provider offers isn't known, with a provider other than images, with members
 that name no channel or with an index that can't be read or verified, the update is refused
@@ -87,28 +95,28 @@ virga incusos update then rolls the release they staged.`,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
 		_, orderer := m.(Orderer)
-		_, rebooter := m.(Rebooter)
+		_, requirer := m.(RebootRequirer)
 
-		return updater || orderer || rebooter
+		return updater || orderer || requirer || takesPartInReboot(m)
 	},
 })
 
-// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls each member that doesn't run it, ending at one that boots another release.
+// planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls the members toReboot names, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
-	release, unknown, targetErr := target(c)
+	release, unknown, targetErr := Target(c)
 	if unknown && a.StageOnly {
 		targetErr = nil
 	}
 
 	order, orderErr := rollOrder(p, c)
-	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !p.Began(evacuateName(name)) })
+	evacuated := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return !EvacuationBegan(p, name) })
 
 	p.Gate("every member is online, answers on its IncusOS API and is ready", unreadInReboot(p, order, orWayOut(p, c, evacuated, membersReady(p))))
 	p.Gate("the members agree on provider and channel", agree)
 	p.Gate("no member is evacuated", unreadInReboot(p, order, noneEvacuated(p)))
 	p.Gate("the provider offers a release", func(*model.Cluster) error { return targetErr })
 	p.Gate("the order among members holds", func(*model.Cluster) error { return orderErr })
-	p.Gate("no node runs "+linstorApplication, noLinstor)
+	gateLinstor(p)
 	p.Gate("no member reboots by itself after an update", noAutoReboot)
 
 	// A target its gate refuses leaves nothing to plan after the gates.
@@ -116,9 +124,15 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		return
 	}
 
-	if upToDate(c, release) {
+	rolled := toReboot(p, c, order, release)
+
+	if upToDate(c, release) && len(rolled) == 0 {
 		channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
 		p.Note(fmt.Sprintf("every member runs %s, the newest on %s, nothing to update", release, channel))
+	} else {
+		for _, h := range plan.Hooks[Updater](p) {
+			h.BeforeStaging(p, c, a)
+		}
 	}
 
 	stage(p, c, a, release)
@@ -135,24 +149,34 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 		return
 	}
 
-	behind := slices.DeleteFunc(order, func(name string) bool { return runs(c, name, release) == nil })
-	if len(behind) > 0 {
+	if len(rolled) > 0 {
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeFirstReboot(p, c, a)
 		}
 	}
 
-	for _, name := range behind {
+	for _, name := range rolled {
 		rebootEntries(p, c, RebootArgs{Member: name})
 		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(name, release), Deadline: rebootDeadline})
 	}
 
-	if len(behind) > 0 {
+	if len(rolled) > 0 {
 		p.Wait(lastWait("every member runs " + release))
 	}
 
 	p.Post("every member runs "+release, eachMember(func(c *model.Cluster, name string) error { return runs(c, name, release) }))
 	p.Post("every member is online", allOnline)
+}
+
+// toReboot are the members of order the roll reboots: each that doesn't run release, and each that a module needs rebooted all the same.
+func toReboot(p *plan.Plan, c *model.Cluster, order []string, release string) []string {
+	hooks := plan.Hooks[RebootRequirer](p)
+
+	return slices.DeleteFunc(slices.Clone(order), func(name string) bool {
+		needed := slices.ContainsFunc(hooks, func(h RebootRequirer) bool { return h.NeedsReboot(c, name) })
+
+		return !needed && runs(c, name, release) == nil
+	})
 }
 
 // bootedTarget holds when member runs release. It won't recover once member is read running another.
@@ -208,8 +232,8 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	}
 }
 
-// target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
-func target(c *model.Cluster) (release string, unknown bool, err error) {
+// Target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
+func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	s := From(c)
 
 	read := membersRead(c)
@@ -540,7 +564,7 @@ func onlineOrEvacuatedEarlier(p *plan.Plan) model.Check {
 func evacuatedEarlier(p *plan.Plan, c *model.Cluster, member string) bool {
 	status := c.Members[member].Status
 
-	return (status == model.Evacuated || status == model.Evacuating) && p.Began(evacuateName(member))
+	return (status == model.Evacuated || status == model.Evacuating) && EvacuationBegan(p, member)
 }
 
 // noAutoReboot holds when no member read has auto_reboot set, which reboots it unevacuated as soon as a check stages an update.

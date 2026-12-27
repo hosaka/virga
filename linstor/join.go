@@ -1,8 +1,10 @@
 package linstor
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/lxc/incus/v7/shared/api"
 
@@ -28,8 +30,13 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	p.Gate(a.Node+"'s satellite is the controller's version", matchesControllerIfAny(a.Node))
 	p.Gate("LINSTOR lists no old storage pool on "+a.Node, noOldStoragePool(s, a.Node))
 
+	if !s.isDiskless(a.Node) {
+		p.Gate(fmt.Sprintf("the pool %s can place on %s", s.Pool, a.Node), placesOnStoragePool(s.Pool, a.Node))
+	}
+
 	storageEntries(p, c, s, a.Node, a.Wipe)
 	p.Step(enableStep(c, a.Node))
+	p.Step(pinStep(c, a.Node))
 	satelliteEntries(p, c, s, a.Node)
 }
 
@@ -74,7 +81,13 @@ func matchesControllerIfAny(node string) model.Check {
 			return err
 		}
 
-		return fmt.Errorf("%w. The join needs %s to have %s staged, or a controller of version %s, which takes no member with another satellite", err, node, s.Controller.Version, version)
+		// LINSTOR's database goes back to an older controller only from a copy.
+		upgrade := ""
+		if older(s.Controller.Version, version) {
+			upgrade = ", or the controller upgraded to " + version
+		}
+
+		return fmt.Errorf("%w. The join needs %s to have %s staged%s", err, node, s.Controller.Version, upgrade)
 	}
 }
 
@@ -109,5 +122,25 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 
 		return fmt.Errorf("LINSTOR lists the storage pool %s on %s, and %s has no IncusOS pool %s. For data that exists nowhere else, import the old pool with its key, POST /1.0/system/storage/:import-pool, and run this again. Otherwise remove LINSTOR's entry and its replicas there with linstor node lost %s on the controller, and run this again%s",
 			storagePool, node, node, osPool, node, wipe)
+	}
+}
+
+// placesOnStoragePool holds when the resource group of the Incus pool places on the storage pool a join gives node, and when the model has no word on the group.
+func placesOnStoragePool(pool, node string) model.Check {
+	return func(c *model.Cluster) error {
+		s := From(c)
+
+		places := s.PlacesOn[pool]
+		if len(places) == 0 || slices.Contains(places, storagePool) {
+			return nil
+		}
+
+		named, all := "pool "+places[0], "both"
+		if len(places) > 1 {
+			named, all = "pools "+strings.Join(places, " and "), "all of them"
+		}
+
+		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and a join gives %s one named %s, the only name Virga has for it, which %s would never place on. Have it place on %s first, with linstor resource-group modify %s --storage-pool %s %s where the controller runs",
+			pool, named, node, storagePool, pool, all, cmp.Or(s.ResourceGroups[pool], pool), strings.Join(places, " "), storagePool)
 	}
 }

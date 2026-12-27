@@ -9,15 +9,10 @@ import (
 	"strings"
 	"time"
 
-	golinstor "github.com/LINBIT/golinstor/client"
-
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/plan"
 )
-
-// reconnectTime is how long a power-off's gate rides out what one observation can miss on a cluster that is well, as a satellite that connects anew.
-const reconnectTime = 10 * time.Second
 
 // The deadlines of the waits, before a power-off's first member goes off and before a power-on's first app starts.
 const (
@@ -80,7 +75,7 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	p.Gate("the size of every exact volume was read", sizesPlanned(p, c))
 	p.Gate("no volume grew since this was planned", noneGrewBut(p, grown(s)))
 
-	volumes := grownByName(s)
+	volumes := s.byName(grown(s))
 	for _, name := range slices.Sorted(maps.Keys(volumes)) {
 		p.Step(clearStep(c, name, volumes[name]))
 	}
@@ -306,32 +301,13 @@ func startAgain(p *plan.Plan) string {
 	return "Start the power-off again"
 }
 
-// grownByName are the volumes of s that grew, by what a person knows them by, which a virtual machine's two share as they share their definition.
-func grownByName(s *State) map[string][]VolumeDefinition {
-	volumes := map[string][]VolumeDefinition{}
-
-	for _, v := range grown(s) {
-		name := s.volumeName(v.Resource)
-		volumes[name] = append(volumes[name], v)
-	}
-
-	return volumes
-}
-
 // clearStep clears the exact size on the definitions of volumes, all of them known as name and grown in c.
 func clearStep(c *model.Cluster, name string, volumes []VolumeDefinition) plan.Step {
-	s := From(c)
+	s, definitions := From(c), definitionsOf(volumes)
 
-	var (
-		definitions []string
-		larger      int64
-	)
+	var larger int64
 
 	for _, v := range volumes {
-		if !slices.Contains(definitions, v.Resource) {
-			definitions = append(definitions, v.Resource)
-		}
-
 		larger = max(larger, s.largest(v)-v.SizeKiB)
 	}
 
@@ -339,19 +315,7 @@ func clearStep(c *model.Cluster, name string, volumes []VolumeDefinition) plan.S
 		Name: "clear the exact size of " + name,
 		Say:  fmt.Sprintf("clear %s on the definition of %s, whose device is %d KiB larger, so the device keeps its size. It isn't set again, since LINSTOR takes it only before a replica is deployed. Incus drops it too when it resizes a volume", exactProperty, name, larger),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(ctx, a, c, s.Controller.Version)
-			if err != nil {
-				return err
-			}
-
-			for _, definition := range definitions {
-				err := client.ResourceDefinitions.Modify(ctx, definition, golinstor.GenericPropsModify{DeleteProps: golinstor.DeleteProps{exactProperty}})
-				if err != nil && !errors.Is(err, golinstor.NotFoundError) { // a volume that is gone has no device to shrink
-					return answered(err)
-				}
-			}
-
-			return nil
+			return clearExactSize(ctx, a, c, definitions)
 		},
 		Done: cleared(name, definitions),
 	}
@@ -360,12 +324,12 @@ func clearStep(c *model.Cluster, name string, volumes []VolumeDefinition) plan.S
 // cleared holds when the controller's lists were read and none of definitions, known as name, has an exact size. One that is gone has none.
 func cleared(name string, definitions []string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
-		switch {
-		case s.Unread != "":
-			return listsUnread(s)
-		case s.Controller.Connection == "":
-			return errUnset
-		case slices.ContainsFunc(s.Volumes, func(v VolumeDefinition) bool { return v.Exact && slices.Contains(definitions, v.Resource) }):
+		err := controllerLists(s)
+		if err != nil {
+			return err
+		}
+
+		if slices.ContainsFunc(s.Volumes, func(v VolumeDefinition) bool { return v.Exact && slices.Contains(definitions, v.Resource) }) {
 			return fmt.Errorf("%s still has its exact size", name)
 		}
 

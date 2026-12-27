@@ -3,6 +3,7 @@ package linstor_test
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -31,7 +32,7 @@ func joinPlan(t *testing.T, c *model.Cluster) *plan.Plan {
 
 // joinGates are the gates of the module's part in the join of node.
 func joinGates(node string) []string {
-	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "LINSTOR lists no old storage pool on " + node, "drive " + node + ":linstor"}
+	return []string{"the linstor section, for " + node, node + "'s satellite is the controller's version", "LINSTOR lists no old storage pool on " + node, "the pool remote can place on " + node, "drive " + node + ":linstor"}
 }
 
 // joinEntries are the entries of the module's part in the join of node.
@@ -40,6 +41,7 @@ func joinEntries(node string) []string {
 		"create pool linstor on " + node,
 		"create volume linstor/linstor on " + node,
 		"enable " + node + "'s satellite",
+		"pin " + node + "'s incus-linstor",
 		"register " + node + " in LINSTOR",
 		node + "'s satellite is online",
 		"create LINSTOR's storage pool on " + node,
@@ -86,7 +88,7 @@ func TestJoinPlan(t *testing.T) {
 func TestJoinOfADisklessNode(t *testing.T) {
 	c := founded(installed(t, withoutStorage("node-3")), atVersion("1.35.3"))
 
-	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "register node-3 in LINSTOR", "node-3's satellite is online"})
+	requirePart(t, c, joinGates("node-3")[:3], []string{"enable node-3's satellite", "pin node-3's incus-linstor", "register node-3 in LINSTOR", "node-3's satellite is online"})
 }
 
 func TestJoinGateRefusesAWrongSection(t *testing.T) {
@@ -102,7 +104,8 @@ func TestJoinGateRefusesAnotherVersion(t *testing.T) {
 		node linstor.Member
 		want string
 	}{
-		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged, or a controller of version 1.35.3, which takes no member with another satellite"},
+		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged"},
+		{atVersion("1.35.3"), linstor.Member{Staged: "1.36.0"}, "node-3 has satellite 1.36.0 staged while the controller is 1.35.3. The join needs node-3 to have 1.35.3 staged, or the controller upgraded to 1.36.0"},
 		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Member{Staged: "1.35.3"}, "the controller wasn't read: no route"},
 		{atVersion("1.35.3"), linstor.Member{Unread: "no route"}, "node-3's satellite wasn't read: no route"},
 		{atVersion("1.35.3"), linstor.Member{}, "node-3 has no satellite staged" + getsApplication},
@@ -221,10 +224,42 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 	}
 }
 
+func TestJoinGateOnTheResourceGroup(t *testing.T) {
+	const would = "which remote would never place on. "
+
+	for _, tc := range []struct {
+		group  string
+		places []string
+		want   string // "" when the gate holds
+	}{
+		{"remote", []string{"fast"}, "the pool remote places on LINSTOR's storage pool fast, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on both first, with linstor resource-group modify remote --storage-pool fast linstor where the controller runs"},
+		{"incus", []string{"fast", "slow"}, "the pool remote places on LINSTOR's storage pools fast and slow, and a join gives node-3 one named linstor, the only name Virga has for it, " + would + "Have it place on all of them first, with linstor resource-group modify incus --storage-pool fast slow linstor where the controller runs"},
+		{"remote", []string{"fast", "linstor"}, ""},
+		{"remote", []string{}, ""},
+	} {
+		c := founded(installed(t, remote), atVersion("1.35.3"))
+		check := checkOf(t, joinPlan(t, c).Gates(), "the pool remote can place on node-3")
+
+		// As in a model recorded before the module read the groups.
+		requireNoError(t, "without a word on the group", check(c))
+
+		linstor.From(c).ResourceGroups = map[string]string{"remote": tc.group}
+		linstor.From(c).PlacesOn = map[string][]string{"remote": tc.places}
+
+		if tc.want == "" {
+			requireNoError(t, fmt.Sprintf("with a group that places on %q", tc.places), check(c))
+
+			continue
+		}
+
+		requireError(t, check(c), tc.want)
+	}
+}
+
 func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
 	p := joinPlan(t, founded(installed(t, remote), atVersion("1.35.3")))
 
-	live := bootstrapped(t)
+	live := pinned(bootstrapped(t))
 	delete(live.Members, "node-3")
 
 	satellite := linstor.From(live).Satellites["node-3"]
@@ -242,6 +277,21 @@ func TestJoinResumesAfterTheSatelliteCameOnline(t *testing.T) {
 	}
 
 	requireNames(t, "entries left", left, []string{"create LINSTOR's storage pool on node-3"})
+}
+
+func TestSatelliteThatDidNotStart(t *testing.T) {
+	wait := entryOf(t, joinPlan(t, founded(installed(t, remote), atVersion("1.35.3"))), "node-3's satellite is online").Wait
+
+	for connection, want := range map[string]string{
+		"OFFLINE":          "The satellite may not run. GET /1.0/debug/log?unit=linstor-satellite on node-3's IncusOS API has its journal",
+		"VERSION_MISMATCH": "",
+		"UNKNOWN":          "",
+	} {
+		got := wait.OnFailure(wait.Check(changed(t, func(s *linstor.State) { setConnection(s, "node-3", connection) })))
+		if got != want {
+			t.Errorf("after a wait on %s the way on is %q, want %q", connection, got, want)
+		}
+	}
 }
 
 func TestMemberConfig(t *testing.T) {

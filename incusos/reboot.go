@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/api"
+
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -18,8 +20,11 @@ import (
 // rebootDeadline bounds each of the reboot's waits, each step's Done after its Do, and the asking for a change of a member's state. Tests shorten it.
 var rebootDeadline = 15 * time.Minute
 
-// linstorApplication is the IncusOS application of LINSTOR, whose replicas nothing waits for yet.
-const linstorApplication = "incus-linstor"
+// linstorApplication is the IncusOS application of LINSTOR, whose replicas the module linstorModule waits for.
+const (
+	linstorApplication = "incus-linstor"
+	linstorModule      = "linstor"
+)
 
 // RebootArgs are the arguments of virga incusos reboot.
 type RebootArgs struct {
@@ -32,6 +37,26 @@ type Rebooter interface {
 	BeforeReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
 	// AfterReboot adds what the module does once the member is back, before it is restored.
 	AfterReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
+	// AfterRestore adds what the module does right after the member is restored, such as a wait that mustn't keep down what ran on it.
+	AfterRestore(p *plan.Plan, c *model.Cluster, a RebootArgs)
+}
+
+// Evacuator is a module that can have every instance on a member stop where it is, for one when what runs there couldn't start on another member.
+type Evacuator interface {
+	// EvacuationMode is the mode member evacuates with on c in place of each instance's cluster.evacuate, "stop" to stop them all where they are, and why. "" leaves each instance to its cluster.evacuate.
+	EvacuationMode(c *model.Cluster, member string) (mode, why string)
+}
+
+// EvacuationMode is how p's modules have member evacuate on c, the first answer of an Evacuator that isn't "".
+func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why string) {
+	for _, h := range plan.Hooks[Evacuator](p) {
+		mode, why = h.EvacuationMode(c, member)
+		if mode != "" {
+			return mode, why
+		}
+	}
+
+	return "", ""
 }
 
 // Reboot reboots one member and brings back what ran on it.
@@ -39,25 +64,30 @@ var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member and bring back what ran on it",
 	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online and
-ready, as its own IncusOS API says, so the cluster never loses a second one, and the
-member itself Online or Evacuated. The member is evacuated through Incus, each instance
-moving or stopping as its cluster.evacuate says, for as long as that takes. Once every
-other member is still up, it is rebooted through its own IncusOS API,
-POST /1.0/system/:reboot. Once it has booted again, is ready and is back in the
-cluster, the modules that take part do what they do after a reboot, and only then is the
-member restored, since an instance can't start while its storage isn't ready. The member
-is then Online, and every instance that ran on it runs again, on it or elsewhere. The
-reboot ends once every member passes a request to the others.`,
-	Examples: []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
-	Plan:     planReboot,
-	TakesPart: func(m module.Module) bool {
-		_, ok := m.(Rebooter)
-
-		return ok
-	},
+ready, as its own IncusOS API says, so the cluster never loses a second one, and the member
+itself Online or Evacuated. The member is evacuated through Incus, each instance moving or
+stopping as its cluster.evacuate says, or every one stopping where it is when a module that
+takes part says so, for as long as that takes. Once every other member is still up, it is
+rebooted through its own IncusOS API, POST /1.0/system/:reboot. Once it has booted again, is
+ready and is back in the cluster, and it and the others reach each other, the modules that
+take part do what they do after a reboot, and only then is the member restored, since an
+instance can't start while its storage isn't ready. The member is then Online, and every
+instance that ran on it runs again, on it or elsewhere. The reboot ends once every member
+passes a request to the others.`,
+	Examples:  []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
+	Plan:      planReboot,
+	TakesPart: takesPartInReboot,
 })
 
-// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR, then waits until every member reaches the others.
+// takesPartInReboot reports whether m implements a hook of a member's reboot.
+func takesPartInReboot(m module.Module) bool {
+	_, rebooter := m.(Rebooter)
+	_, evacuator := m.(Evacuator)
+
+	return rebooter || evacuator
+}
+
+// planReboot reboots a.Member once it answers and is online or evacuated, every other member is up and no node runs LINSTOR without its module, then waits until every member reaches the others.
 func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 	itself := []string{member}
@@ -65,7 +95,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Gate(member+" is a member and answers", answers(p, member))
 	p.Gate(member+" is online or evacuated", ownStatus(p, member))
 	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, c, itself, othersUp(member))))
-	p.Gate("no node runs "+linstorApplication, noLinstor)
+	gateLinstor(p)
 	p.Post(member+" is online", hasStatus(member, model.Online))
 
 	rebootEntries(p, c, a)
@@ -80,7 +110,7 @@ func lastWait(done string) plan.Wait {
 	return w
 }
 
-// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, the wait, the hooks, restore.
+// rebootEntries adds one member's reboot: the hooks, the wait, evacuate, the wait, reboot, two waits, the hooks, restore, the hooks.
 func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	member := a.Member
 
@@ -110,26 +140,53 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	p.Wait(first)
-	p.Step(evacuateStep(c, member))
+	p.Step(evacuateStep(p, c, member))
 	// An evacuation can take long enough for another member to go down meanwhile.
 	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
 	p.Wait(plan.Wait{Name: member + " is ready and back in the cluster", Check: back(member), Deadline: rebootDeadline})
+	p.Wait(reachedWait(member))
 
 	for _, h := range plan.Hooks[Rebooter](p) {
 		h.AfterReboot(p, c, a)
 	}
 
-	p.Step(restoreStep(c, member))
+	restore := restoreStep(c, member)
+	if readmitted(p, member) {
+		// The member is Online before its restore, so the record decides whether that ran.
+		restore.Done = nil
+	}
+
+	p.Step(restore)
+
+	for _, h := range plan.Hooks[Rebooter](p) {
+		h.AfterRestore(p, c, a)
+	}
+}
+
+// reachedWait is the wait until member and the other members pass requests to each other, which they may not yet once it is back.
+func reachedWait(member string) plan.Wait {
+	return plan.Wait{
+		Name:     member + " and the others reach each other",
+		Probe:    func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
+		Deadline: rebootDeadline,
+	}
 }
 
 // evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.
-func evacuateStep(c *model.Cluster, member string) plan.Step {
+func evacuateStep(p *plan.Plan, c *model.Cluster, member string) plan.Step {
+	how := ", each instance moving or stopping as its cluster.evacuate says"
+
+	mode, why := EvacuationMode(p, c, member)
+	if mode != "" {
+		how = fmt.Sprintf(" and mode %s, which stops every instance on it where it is: %s", mode, why)
+	}
+
 	return plan.Step{
 		Name: evacuateName(member),
-		Say:  fmt.Sprintf("evacuate %s through Incus, POST /1.0/cluster/members/%s/state with action evacuate, each instance moving or stopping as its cluster.evacuate says", member, member),
+		Say:  fmt.Sprintf("evacuate %s through Incus, POST /1.0/cluster/members/%s/state with action evacuate%s", member, member, how),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return evacuate(ctx, a, c, member)
+			return evacuate(ctx, a, p, c, member)
 		},
 		Done:     orRebooted(c, member, hasStatus(member, model.Evacuated)),
 		Deadline: rebootDeadline,
@@ -144,7 +201,7 @@ func rebootStep(c *model.Cluster, member string) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			return RebootNode(ctx, a, c, member)
 		},
-		Done:     rebooted(c, member),
+		Done:     Rebooted(c, member),
 		Deadline: rebootDeadline,
 	}
 }
@@ -152,10 +209,23 @@ func rebootStep(c *model.Cluster, member string) plan.Step {
 // restoreStep restores member through the cluster's API, done once it is Online and has booted again since c.
 func restoreStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
-		Name: "restore " + member,
+		Name: restoreName(member),
 		Say:  fmt.Sprintf("restore %s through Incus, action restore, which brings back what the evacuation moved or stopped", member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return memberState(ctx, a, c, member, "restore", "the restore of "+member)
+			return memberState(ctx, a, c, member, api.ClusterMemberStatePost{Action: "restore"}, "the restore of "+member)
+		},
+		Done:     restored(c, member),
+		Deadline: rebootDeadline,
+	}
+}
+
+// ReadmitStep brings member back through the cluster's API with nothing started on it, done once it is Online and has booted again since c. The hooks add it after the reboot when an instance on member has to run before its restore.
+func ReadmitStep(c *model.Cluster, member string) plan.Step {
+	return plan.Step{
+		Name: readmitName(member),
+		Say:  fmt.Sprintf("bring %s back through Incus with nothing started on it, action restore with mode skip", member),
+		Do: func(ctx context.Context, a *plan.Action) error {
+			return memberState(ctx, a, c, member, api.ClusterMemberStatePost{Action: "restore", Mode: "skip"}, "the readmission of "+member)
 		},
 		Done:     restored(c, member),
 		Deadline: rebootDeadline,
@@ -164,7 +234,7 @@ func restoreStep(c *model.Cluster, member string) plan.Step {
 
 // orRebooted holds once member has booted again since planned, else when check holds.
 func orRebooted(planned *model.Cluster, member string, check model.Check) model.Check {
-	again := rebooted(planned, member)
+	again := Rebooted(planned, member)
 
 	return func(c *model.Cluster) error {
 		if again(c) == nil {
@@ -177,7 +247,7 @@ func orRebooted(planned *model.Cluster, member string, check model.Check) model.
 
 // restored holds when member is Online and has booted again since planned, so a member the reboot hasn't reached isn't restored.
 func restored(planned *model.Cluster, member string) model.Check {
-	online, again := hasStatus(member, model.Online), rebooted(planned, member)
+	online, again := hasStatus(member, model.Online), Rebooted(planned, member)
 
 	return func(c *model.Cluster) error {
 		err := online(c)
@@ -197,6 +267,31 @@ func evacuateName(member string) string {
 // rebootName is the name of the step that reboots member.
 func rebootName(member string) string {
 	return "reboot " + member
+}
+
+// readmitted reports whether the hooks added member's readmission to p, or an earlier run of p's operation began it.
+func readmitted(p *plan.Plan, member string) bool {
+	return p.Began(readmitName(member)) || slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Step != nil && e.Name() == readmitName(member) })
+}
+
+// readmitName is the name of the step that readmits member.
+func readmitName(member string) string {
+	return "readmit " + member
+}
+
+// restoreName is the name of the step that restores member.
+func restoreName(member string) string {
+	return "restore " + member
+}
+
+// EvacuationBegan reports whether an earlier run of p's operation began the evacuation of member.
+func EvacuationBegan(p *plan.Plan, member string) bool {
+	return p.Began(evacuateName(member))
+}
+
+// RestoreBegan reports whether an earlier run of p's operation began the restore of member.
+func RestoreBegan(p *plan.Plan, member string) bool {
+	return p.Began(restoreName(member))
 }
 
 // othersOnlineName is the name of the gate and the wait that every member but member is online.
@@ -246,7 +341,7 @@ func ownStatus(p *plan.Plan, member string) model.Check {
 func underWay(p *plan.Plan, member string, status model.MemberStatus) bool {
 	switch status {
 	case model.Evacuating:
-		return p.Began(evacuateName(member))
+		return EvacuationBegan(p, member)
 	case model.Restoring:
 		return p.Began(rebootName(member))
 	default:
@@ -284,7 +379,7 @@ func unreadInReboot(p *plan.Plan, members []string, check model.Check) model.Che
 // inReboot reports whether an earlier run of p's operation began the reboot of one of members and of each whose evacuation it began.
 func inReboot(p *plan.Plan, members []string) bool {
 	return slices.ContainsFunc(members, func(m string) bool { return p.Began(rebootName(m)) }) &&
-		!slices.ContainsFunc(members, func(m string) bool { return p.Began(evacuateName(m)) && !p.Began(rebootName(m)) })
+		!slices.ContainsFunc(members, func(m string) bool { return EvacuationBegan(p, m) && !p.Began(rebootName(m)) })
 }
 
 // evacuatedError is a check's failure on a model that lists the member as Evacuated.
@@ -311,7 +406,7 @@ func markEvacuated(member string, check model.Check) model.Check {
 
 // evacuatedBefore reports whether member was Evacuated in the plan's model or an earlier run of p's operation began its evacuation or its reboot, so it can be Evacuated still.
 func evacuatedBefore(p *plan.Plan, planned *model.Cluster, member string) bool {
-	return planned.Members[member].Status == model.Evacuated || p.Began(evacuateName(member)) || p.Began(rebootName(member))
+	return planned.Members[member].Status == model.Evacuated || EvacuationBegan(p, member) || p.Began(rebootName(member))
 }
 
 // orWayOut is check, and says how to go on when it fails with one of members Evacuated, or on a resume that can't tell since the list of the members wasn't read.
@@ -366,6 +461,15 @@ func othersUp(member string) model.Check {
 	})
 }
 
+// gateLinstor refuses a cluster on LINSTOR unless the linstor module is among p's modules.
+func gateLinstor(p *plan.Plan) {
+	if slices.ContainsFunc(plan.Hooks[module.Module](p), func(m module.Module) bool { return m.Name() == linstorModule }) {
+		return
+	}
+
+	p.Gate("no node runs "+linstorApplication, noLinstor)
+}
+
 // noLinstor holds when no node that was read and has a say has the application incus-linstor.
 func noLinstor(c *model.Cluster) error {
 	read := withSay(c, From(c).Nodes)
@@ -407,19 +511,19 @@ func hasStatus(member string, status model.MemberStatus) model.Check {
 	}
 }
 
-// rebooted holds when node was read and is in another boot than in planned. Without the boot's id in both, the earliest it may have booted has to be after the latest it may have in planned.
-func rebooted(planned *model.Cluster, node string) model.Check {
-	before := From(planned).Nodes[node]
+// Rebooted holds when member's node was read and is in another boot than in planned. Without the boot's id in both, the earliest it may have booted has to be after the latest it may have in planned.
+func Rebooted(planned *model.Cluster, member string) model.Check {
+	before := From(planned).Nodes[member]
 
 	return func(c *model.Cluster) error {
-		n, err := readOf(c, node)
+		n, err := readOf(c, member)
 		if err != nil {
 			return err
 		}
 
 		if before.BootID != "" && n.BootID != "" {
 			if n.BootID == before.BootID {
-				return fmt.Errorf("%s hasn't booted again: it is in boot %s, as the plan saw it", node, n.BootID)
+				return fmt.Errorf("%s hasn't booted again: it is in boot %s, as the plan saw it", member, n.BootID)
 			}
 
 			return nil
@@ -427,7 +531,7 @@ func rebooted(planned *model.Cluster, node string) model.Check {
 
 		earliest := n.Booted.Add(-time.Duration(n.BootSpread) * time.Second)
 		if !earliest.After(before.Booted) {
-			return fmt.Errorf("%s hasn't booted again: it booted between %s and %s, and the plan saw it boot at %s", node, earliest.Format(time.RFC3339), n.Booted.Format(time.RFC3339), before.Booted.Format(time.RFC3339))
+			return fmt.Errorf("%s hasn't booted again: it booted between %s and %s, and the plan saw it boot at %s", member, earliest.Format(time.RFC3339), n.Booted.Format(time.RFC3339), before.Booted.Format(time.RFC3339))
 		}
 
 		return nil

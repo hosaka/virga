@@ -21,6 +21,9 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
+// reconnectTime is how long a gate rides out what one observation can miss on a cluster that is well, as a satellite that connects anew.
+const reconnectTime = 10 * time.Second
+
 // The deadlines of the waits for the controller and for a satellite it was told of.
 const (
 	controllerDeadline = 5 * time.Minute
@@ -39,8 +42,14 @@ const (
 	datasetProperty = "StorDriver/StorPoolName"
 )
 
-// servicePath is a node's LINSTOR service in its IncusOS API.
-const servicePath = "/1.0/services/linstor"
+// A node's LINSTOR service and the application that brings its satellite, in its IncusOS API.
+const (
+	servicePath     = "/1.0/services/linstor"
+	applicationPath = "/1.0/applications/" + application
+
+	// pinKey is the key of the application's config that pins it.
+	pinKey = "pin_current_versions"
+)
 
 // A satellite as LINSTOR's REST API has it.
 const (
@@ -86,10 +95,21 @@ func satelliteEntries(p *plan.Plan, c *model.Cluster, s *Settings, node string) 
 	p.Step(registerStep(c, node))
 
 	// Before ONLINE the controller refuses any storage pool, as one of a provider the satellite doesn't support.
-	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline})
+	p.Wait(plan.Wait{Name: node + "'s satellite is online", Check: SatelliteOnline(node), Deadline: satelliteDeadline, OnFailure: journalOf(node)})
 
 	if !s.isDiskless(node) {
 		p.Step(storagePoolStep(c, node))
+	}
+}
+
+// journalOf says where to look when node's satellite stayed OFFLINE, since its service being switched on doesn't say that it runs.
+func journalOf(node string) func(report error) string {
+	return func(report error) string {
+		if !errors.Is(report, errOffline) {
+			return ""
+		}
+
+		return fmt.Sprintf("The satellite may not run. GET /1.0/debug/log?unit=linstor-satellite on %s's IncusOS API has its journal", node)
 	}
 }
 
@@ -98,37 +118,82 @@ func enableStep(c *model.Cluster, node string) plan.Step {
 	return plan.Step{
 		Name: fmt.Sprintf("enable %s's satellite", node),
 		Say:  fmt.Sprintf("switch on %s's LINSTOR service, with PUT %s on its IncusOS API", node, servicePath),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := incusos.NodeClient(a.To(c, node), c, node)
-			if err != nil {
-				return plan.Final(err)
-			}
-
-			// A map, so the PUT gives back every field the node has.
-			var service struct {
-				Config map[string]any `json:"config"`
-			}
-
-			err = client.Get(ctx, servicePath, &service)
-			if err != nil {
-				return err
-			}
-
-			// IncusOS answers any PUT by taking a running satellite's DRBD devices down.
-			on, ok := service.Config["enabled"].(bool)
-			if ok && on {
-				return nil
-			}
-
-			if service.Config == nil {
-				service.Config = map[string]any{}
-			}
-
-			service.Config["enabled"] = true
-
-			return client.Do(ctx, http.MethodPut, servicePath, service, nil)
-		},
+		Do:   switchOn(c, node, servicePath, "enabled"),
 		Done: enabled(node),
+	}
+}
+
+// pinStep pins node's application, so no check for updates takes its satellite off the controller's version.
+func pinStep(c *model.Cluster, node string) plan.Step {
+	return plan.Step{
+		Name: fmt.Sprintf("pin %s's %s", node, application),
+		Say:  fmt.Sprintf("pin %s's application %s, so its satellite stays at the controller's version, with PUT %s on its IncusOS API", node, application, applicationPath),
+		Do:   switchOn(c, node, applicationPath, pinKey),
+		Done: isPinned(node),
+	}
+}
+
+// switchOn sets key in the config that node's IncusOS API has at path, and sends nothing when it is set already.
+func switchOn(c *model.Cluster, node, path, key string) func(ctx context.Context, a *plan.Action) error {
+	return func(ctx context.Context, a *plan.Action) error {
+		client, err := incusos.NodeClient(a.To(c, node), c, node)
+		if err != nil {
+			return plan.Final(err)
+		}
+
+		config, err := configAt(ctx, client, path)
+		if err != nil {
+			return err
+		}
+
+		// IncusOS answers any PUT to the LINSTOR service by taking a running satellite's DRBD devices down.
+		on, ok := config[key].(bool)
+		if ok && on {
+			return nil
+		}
+
+		config[key] = true
+
+		return putConfig(ctx, client, path, config)
+	}
+}
+
+// configAt is the config that the IncusOS API of client's node has at path, a map, so putConfig gives back every field the node has.
+func configAt(ctx context.Context, client *incusos.Client, path string) (map[string]any, error) {
+	var current struct {
+		Config map[string]any `json:"config"`
+	}
+
+	err := client.Get(ctx, path, &current)
+	if err != nil {
+		return nil, err
+	}
+
+	if current.Config == nil {
+		current.Config = map[string]any{}
+	}
+
+	return current.Config, nil
+}
+
+// putConfig replaces the config that the IncusOS API of client's node has at path.
+func putConfig(ctx context.Context, client *incusos.Client, path string, config map[string]any) error {
+	return client.Do(ctx, http.MethodPut, path, map[string]any{"config": config}, nil)
+}
+
+// isPinned holds when node's application is pinned.
+func isPinned(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, err := staged(From(c), node)
+		if err != nil {
+			return err
+		}
+
+		if !From(c).Members[node].Pinned {
+			return fmt.Errorf("%s's %s isn't pinned", node, application)
+		}
+
+		return nil
 	}
 }
 
@@ -281,6 +346,23 @@ func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
 		},
 		Done: cluster.PoolCreated(s.Pool, founder),
 	}
+}
+
+// clearExactSize clears the exact size on definitions, so the devices of their volumes keep the size they have.
+func clearExactSize(ctx context.Context, a *plan.Action, c *model.Cluster, definitions []string) error {
+	client, err := controllerOf(ctx, a, c, From(c).Controller.Version)
+	if err != nil {
+		return err
+	}
+
+	for _, definition := range definitions {
+		err := client.ResourceDefinitions.Modify(ctx, definition, golinstor.GenericPropsModify{DeleteProps: golinstor.DeleteProps{exactProperty}})
+		if err != nil && !errors.Is(err, golinstor.NotFoundError) { // a volume that is gone has no device to shrink
+			return answered(err)
+		}
+	}
+
+	return nil
 }
 
 // newest is the newest model a's run has, and the plan's model c while it has none.

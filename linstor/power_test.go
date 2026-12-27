@@ -307,7 +307,7 @@ func TestPowerOffRefusesWhatItCouldNotFinish(t *testing.T) {
 	want := map[string]string{
 		controllerGate: "the instance it runs in isn't known and could be stopped as an app: several instances have the address 10.171.0.101: a/x and b/y",
 		useGate:        rebootFirst("2 replicas"),
-		sizeGate:       "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start any container on one of them",
+		sizeGate:       "the size of containers/incus-volume-app wasn't read, no container runs on node-2 or node-3. Start a container on one of them whose disks aren't on LINSTOR",
 	}
 
 	if !reflect.DeepEqual(refused, want) {

@@ -53,6 +53,7 @@ func recorded(t *testing.T, dirs ...string) map[string][]byte {
 		"/v1/nodes":              "nodes.json",
 		"/v1/view/storage-pools": "view-storage-pools.json",
 		"/v1/view/resources":     "view-resources.json",
+		"/v1/resource-groups":    "resource-groups.json",
 		"/v1/resource-definitions?with_volume_definitions=true": "resource-definitions-with-volumes.json",
 	} {
 		for _, dir := range dirs {
@@ -76,7 +77,8 @@ func recorded(t *testing.T, dirs ...string) map[string][]byte {
 type controller struct {
 	*httptest.Server
 
-	refusal string // what it answers every change with, "" takes them
+	refusal string // what it answers a change with, "" takes them all
+	refused string // what the path of a change it refuses ends in, "" for each
 
 	mu      sync.Mutex
 	changes []string // "POST /v1/nodes {...}"
@@ -113,7 +115,9 @@ func serveController(t *testing.T, answers map[string][]byte) *controller {
 		status, said := http.StatusInternalServerError, c.refusal
 
 		switch {
-		case said != "":
+		case said != "" && strings.HasSuffix(r.URL.Path, c.refused):
+		case strings.HasSuffix(r.URL.Path, "activate"):
+			status, said = activate(answers, r)
 		case r.Method == http.MethodPut:
 			status, said = modify(answers, r, body)
 		default:
@@ -165,6 +169,16 @@ func create(answers map[string][]byte, r *http.Request, body []byte) (status int
 	answers[list], _ = json.Marshal(append(listed, posted))
 
 	return http.StatusCreated, "created"
+}
+
+// activate takes a replica of a definition in answers up or down as a controller does, which changes none of the answers.
+func activate(answers map[string][]byte, r *http.Request) (status int, said string) {
+	name, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/resource-definitions/"), "/")
+	if !bytes.Contains(answers["/v1/resource-definitions?with_volume_definitions=true"], []byte(strconv.Quote(name))) {
+		return http.StatusNotFound, "no such definition"
+	}
+
+	return http.StatusOK, "changed"
 }
 
 // modify deletes the properties that r lists from its resource definition in answers as a controller does.
@@ -230,7 +244,7 @@ func threeNodes(t *testing.T) []*fake.Node {
 // server is what the member name answers on GET /1.0 in a cluster with config.
 func server(name string, config map[string]string) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
+	s.APIExtensions = []string{"clustering", "clustering_evacuation", "container_full", "instance_all_projects", "instances", "projects", "storage", "storage_api_volume_snapshots", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
 	s.Config = config
 	s.Environment.ServerClustered = true
@@ -323,6 +337,9 @@ func TestObserveBeforeAnyController(t *testing.T) {
 		Resources:  []linstor.Resource{},
 		Volumes:    []linstor.VolumeDefinition{},
 		Incus:      []string{},
+
+		ResourceGroups: map[string]string{},
+		PlacesOn:       map[string][]string{},
 	}
 
 	if !reflect.DeepEqual(s, want) {
@@ -603,12 +620,14 @@ func TestObserveAControllerThatDoesNotAnswer(t *testing.T) {
 		})
 	}
 
-	answers := recorded(t, "app")
-	delete(answers, "/v1/view/resources")
+	for _, list := range []string{"/v1/view/resources", "/v1/resource-groups"} {
+		answers := recorded(t, "app")
+		delete(answers, list)
 
-	s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
-	if s.Controller.Version != "1.35.3" || s.Controller.Unread != "" || !strings.Contains(s.Unread, "404") || len(s.Satellites) != 0 {
-		t.Errorf("with one list failing the state is %+v, want the controller read, no list and why", s)
+		s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
+		if s.Controller.Version != "1.35.3" || s.Controller.Unread != "" || !strings.Contains(s.Unread, "404") || len(s.Satellites) != 0 {
+			t.Errorf("with %s failing the state is %+v, want the controller read, no list and why", list, s)
+		}
 	}
 }
 
@@ -698,6 +717,35 @@ func TestObserveNamesIncusVolumesAsLINSTORDoes(t *testing.T) {
 	s = observe(t, newTarget(t), c)
 	if !strings.Contains(s.IncusUnread, "no answer") {
 		t.Errorf("with the pools unread Incus is unread %q, want why", s.IncusUnread)
+	}
+}
+
+func TestObserveWhatEachPoolPlacesOn(t *testing.T) {
+	nodes := threeNodes(t)
+	c := formed(t, nodes, serveController(t, recorded(t, "app")).URL)
+	cluster.From(c).Drivers = map[string]cluster.Driver{"local": {Name: "zfs"}}
+
+	for pool, group := range map[string]string{"remote": "", "any": "DfltRscGrp", "unlisted": "gone", "volumes-unread": "remote"} {
+		cluster.From(c).Drivers[pool] = cluster.Driver{Name: "linstor"}
+
+		config := api.ConfigMap{}
+		if group != "" {
+			config["linstor.resource_group.name"] = group
+		}
+
+		nodes[0].Handle("/1.0/storage-pools/"+pool, api.StoragePool{Name: pool, Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: config}})
+
+		if pool != "volumes-unread" {
+			nodes[0].Handle("/1.0/storage-pools/"+pool+"/volumes", []api.StorageVolume{})
+		}
+	}
+
+	s := observe(t, newTarget(t), c)
+	groups := map[string]string{"remote": "remote", "any": "DfltRscGrp", "unlisted": "gone", "volumes-unread": "remote"}
+	places := map[string][]string{"remote": {"linstor"}, "any": {}, "volumes-unread": {"linstor"}}
+
+	if !maps.Equal(s.ResourceGroups, groups) || !reflect.DeepEqual(s.PlacesOn, places) || !strings.Contains(s.IncusUnread, "pool volumes-unread") {
+		t.Fatalf("the pools have the groups %v and place on %v, Incus unread %q, want %v and %v, and why the volumes of one weren't read", s.ResourceGroups, s.PlacesOn, s.IncusUnread, groups, places)
 	}
 }
 
@@ -865,8 +913,8 @@ func TestClientTakesNothingFromTheShell(t *testing.T) {
 
 	written := stderrOf(t, func() { s = observe(t, newTarget(t), c) })
 
-	if s.Controller.Version != "1.35.3" || s.Unread != "" || len(asked) != 5 {
-		t.Fatalf("the controller is %+v, the lists unread %q after %d requests, want it read in 5", s.Controller, s.Unread, len(asked))
+	if s.Controller.Version != "1.35.3" || s.Unread != "" || len(asked) != 6 {
+		t.Fatalf("the controller is %+v, the lists unread %q after %d requests, want it read in 6", s.Controller, s.Unread, len(asked))
 	}
 
 	for _, r := range asked {

@@ -25,7 +25,7 @@ func on(version string, channels ...string) images.UpdateFull {
 	return u
 }
 
-// upstream lists two daily builds over three stable releases, the second of them the one the tests pass over.
+// upstream lists two daily builds over three stable releases.
 func upstream() []images.UpdateFull {
 	return []images.UpdateFull{
 		on("202612212004", "daily"),
@@ -74,7 +74,7 @@ func requireRun(t *testing.T, s *release.Store, want string, expected pick.Run) 
 func TestForOnStable(t *testing.T) {
 	s, _ := served(t, upstream()...)
 
-	requireRun(t, s, "", pick.Run{Channel: "stable", Release: "202612192303", Older: "202612151427"})
+	requireRun(t, s, "", pick.Run{Channel: "stable", Release: "202612192303", Older: "202612182214"})
 }
 
 func TestForOnDaily(t *testing.T) {
@@ -89,12 +89,6 @@ func TestForWhenTheNewestStableIsNewerThanTheNewestDaily(t *testing.T) {
 	s.Channel = "daily"
 
 	requireRun(t, s, "", pick.Run{Channel: "daily", Release: "500", Older: "200"})
-}
-
-func TestForPassesOverAnUnbootedNewest(t *testing.T) {
-	s, _ := served(t, upstream()[3:]...)
-
-	requireRun(t, s, "", pick.Run{Channel: "stable", Release: "202612151427"})
 }
 
 func TestForANamedDailyBuild(t *testing.T) {

@@ -540,9 +540,13 @@ func connect(c *model.Cluster, node, peer, state string) {
 }
 
 func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
-	const grown = 10485768
+	const (
+		exact  = 10485760
+		larger = 10485768
+		grew   = "the device of containers/incus-volume-app is 8 KiB larger than its exact size"
+	)
 
-	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown}, DevicesUnread: map[string]string{"node-2": noContainer, "node-3": noContainer}})
+	alone := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": exact}, DevicesUnread: map[string]string{"node-2": noContainer, "node-3": noContainer}})
 	connect(alone, "node-1", "node-2", "StandAlone")
 
 	// A container on node-2 would read a size that doesn't count either.
@@ -550,32 +554,89 @@ func TestSizesReadOfAReplicaWithoutItsPeers(t *testing.T) {
 	requireError(t, linstor.SizesRead(alone), want)
 	requireError(t, linstor.NoDrift(alone), want)
 
+	// node-3's replica has no disk, so node-1 lacks no size with it.
 	connect(alone, "node-1", "node-3", "Connecting")
-	requireError(t, linstor.SizesRead(alone), "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 or node-3 and node-2: its replica isn't connected to node-1 and node-3: its replica isn't connected to node-1)")
+	requireError(t, linstor.SizesRead(alone), "the size of containers/incus-volume-app wasn't read (node-1: its replica isn't connected to node-2 and node-2: its replica isn't connected to node-1 and node-3: its replica isn't connected to node-1)")
+
+	connect(alone, "node-1", "node-2", "Connected")
+	requireNoError(t, "without a link to the diskless replica", linstor.SizesRead(alone), linstor.NoDrift(alone))
 
 	// Another member's reading counts, and the one of the replica that lost it doesn't.
-	other := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": grown, "node-3": 10485760}})
+	other := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-1": exact, "node-3": exact}})
 	connect(other, "node-1", "node-2", "StandAlone")
+	requireNoError(t, "with node-3's device read", linstor.SizesRead(other), linstor.NoDrift(other))
 
-	err := errors.Join(linstor.SizesRead(other), linstor.NoDrift(other))
-	if err != nil {
-		t.Errorf("with node-3's device at the exact size the checks returned %v, want them to hold", err)
-	}
+	// A device that is larger has grown, whatever its replica lost.
+	linstor.From(other).Volumes[0].Devices["node-1"] = larger
+	requireNoError(t, "with node-1's device larger", linstor.SizesRead(other))
+	requireError(t, linstor.NoDrift(other), grew)
 
 	// A satellite of another version gives no connections, so they are what its peers say.
-	mismatch := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-3": grown}})
+	mismatch := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: map[string]int64{"node-3": exact}})
 	setConnection(linstor.From(mismatch), "node-3", "VERSION_MISMATCH")
 	linstor.From(mismatch).Resources[0].Replicas[2].Connections = map[string]string{}
-
-	err = linstor.SizesRead(mismatch)
-	if err != nil {
-		t.Errorf("SizesRead of a satellite of another version returned %v, want it to hold", err)
-	}
-
-	requireError(t, linstor.NoDrift(mismatch), "the device of containers/incus-volume-app is 8 KiB larger than its exact size")
+	requireNoError(t, "of a satellite of another version", linstor.SizesRead(mismatch), linstor.NoDrift(mismatch))
 
 	connect(mismatch, "node-2", "node-3", "Connecting")
 	requireError(t, linstor.SizesRead(mismatch), "the size of containers/incus-volume-app wasn't read (node-3: its replica isn't connected to node-2)")
+}
+
+// requireNoError fails the test unless every one of checks returned nil.
+func requireNoError(t *testing.T, when string, checks ...error) {
+	t.Helper()
+
+	err := errors.Join(checks...)
+	if err != nil {
+		t.Fatalf("%s the checks returned %v, want them to hold", when, err)
+	}
+}
+
+// An update has every satellite at VERSION_MISMATCH for a while, and a volume can have grown since a device at the exact size lost its peers.
+func TestAnOldSizeWithoutLinks(t *testing.T) {
+	const (
+		exact  = 10485760
+		unread = "the size of containers/incus-volume-app wasn't read"
+	)
+
+	for _, tc := range []struct {
+		name    string
+		devices map[string]int64
+		unread  map[string]string
+		online  bool // node-1's satellite is ONLINE and connected to the others
+		read    string
+		drift   string // what NoDrift says when SizesRead holds
+	}{
+		{"one member without a container", map[string]int64{"node-1": exact, "node-2": exact}, map[string]string{"node-3": noContainer}, false, unread + ", no satellite gives its links and no container runs on node-3. Start a container on it whose disks aren't on LINSTOR", ""},
+		{"two members without a container", map[string]int64{"node-1": exact}, map[string]string{"node-2": noContainer, "node-3": noContainer}, false, unread + ", no satellite gives its links and no container runs on node-2 and node-3. Start a container on each of them whose disks aren't on LINSTOR", ""},
+		{"a read that failed", map[string]int64{"node-1": exact}, map[string]string{"node-2": "boom", "node-3": noContainer}, false, unread + " (node-2: boom). No satellite gives its links and no container runs on node-3. Start a container on it whose disks aren't on LINSTOR", ""},
+		{"a read that failed alone", map[string]int64{"node-1": exact, "node-3": exact}, map[string]string{"node-2": "boom"}, false, unread + " (node-2: boom). No satellite gives its links", ""},
+		{"every device read", map[string]int64{"node-1": exact, "node-2": exact, "node-3": exact}, nil, false, "", ""},
+		{"a larger device", map[string]int64{"node-1": exact + 8}, map[string]string{"node-2": noContainer, "node-3": noContainer}, false, "", "the device of containers/incus-volume-app is 8 KiB larger than its exact size"},
+		{"links that a peer gives", nil, map[string]string{"node-1": "boom", "node-2": noContainer, "node-3": noContainer}, true, unread + " (node-1: boom). No container runs on node-2. Start a container on it whose disks aren't on LINSTOR", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := withVolume(t, linstor.VolumeDefinition{Exact: true, Devices: tc.devices, DevicesUnread: tc.unread})
+			s := linstor.From(c)
+
+			for i, r := range s.Resources[0].Replicas {
+				if tc.online && r.Node == "node-1" {
+					continue
+				}
+
+				setConnection(s, r.Node, "VERSION_MISMATCH")
+				s.Resources[0].Replicas[i] = linstor.Replica{Node: r.Node, Diskless: r.Diskless, Disks: []string{""}, Connections: map[string]string{}}
+			}
+
+			for name, got := range map[string]struct {
+				err  error
+				want string
+			}{"SizesRead": {linstor.SizesRead(c), tc.read}, "NoDrift": {linstor.NoDrift(c), tc.read + tc.drift}} {
+				if got.want == "" && got.err != nil || got.want != "" && (got.err == nil || got.err.Error() != got.want) {
+					t.Errorf("%s returned %v, want %q", name, got.err, got.want)
+				}
+			}
+		})
+	}
 }
 
 func TestNoDrift(t *testing.T) {

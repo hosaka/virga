@@ -21,6 +21,9 @@ func TestFixedBy(t *testing.T) {
 		return api.Instance{Name: "c", Project: "default", Location: "node-1", Type: "container", ExpandedDevices: devices}
 	}
 
+	managed := networks{managed: []string{"incusbr0"}}
+	bridged := instance(map[string]map[string]string{"eth0": {"type": "nic", "nictype": "bridged", "parent": "incusbr0"}})
+
 	stateful := instance(map[string]map[string]string{"data": {"type": "disk", "path": "/data", "pool": "local", "source": "vol"}})
 	stateful.Type, stateful.ExpandedConfig = "virtual-machine", map[string]string{"migration.stateful": "true"}
 
@@ -55,13 +58,20 @@ func TestFixedBy(t *testing.T) {
 		{"special disks", instance(map[string]map[string]string{"ci": {"type": "disk", "source": "cloud-init:config"}, "tmp": {"type": "disk", "source": "tmpfs:", "path": "/tmp"}}), plain, nil},
 		{"a managed nic", instance(map[string]map[string]string{"eth0": {"type": "nic", "network": "br0"}}), plain, nil},
 		{"an unmanaged nic", instance(map[string]map[string]string{"eth0": {"type": "nic", "nictype": "bridged", "parent": "br0"}}), plain, []string{"eth0"}},
+		{"a bridged nic on a managed network", bridged, plain, nil},
+		{"a macvlan nic on a managed network", instance(map[string]map[string]string{"eth0": {"type": "nic", "nictype": "macvlan", "parent": "incusbr0"}}), plain, []string{"eth0"}},
 		{"other devices", instance(map[string]map[string]string{"gpu0": {"type": "gpu"}, "key": {"type": "usb"}, "web": {"type": "proxy"}, "t": {"type": "tpm"}, "off": {"type": "none"}}), plain, []string{"gpu0", "key", "web"}},
 	}
 
 	for _, tc := range cases {
-		got := fixedBy(tc.instance, drivers, tc.custom, volumeProjects)
+		got := fixedBy(tc.instance, drivers, managed, tc.custom, volumeProjects)
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("with %s fixedBy = %q, want %q", tc.what, got, tc.want)
 		}
+	}
+
+	got := fixedBy(bridged, drivers, networks{unread: "boom"}, plain, volumeProjects)
+	if got != nil {
+		t.Fatalf("with the networks unread fixedBy of a bridged nic = %q, want none", got)
 	}
 }

@@ -22,6 +22,9 @@ const (
 	// prefixKey is the config key of an Incus pool with what its volumes' names in LINSTOR start with, defaultPrefix when unset.
 	prefixKey     = "linstor.volume.prefix"
 	defaultPrefix = "incus-volume-"
+
+	// groupKey is the config key of an Incus pool with the name of its resource group in LINSTOR, the pool's own when unset.
+	groupKey = "linstor.resource_group.name"
 )
 
 // snapshotReads is how many volumes' snapshots are asked for at once.
@@ -43,27 +46,39 @@ var linstorTypes = map[string]string{
 	customVolume:    "custom",
 }
 
-// observeIncus are the volumes and snapshots Incus has in the pools on LINSTOR, by the names LINSTOR has for them and in their order, within RequestTimeout. When a list can't be read there are none, and unread says why.
-func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (names []string, unread string) {
+// observeIncus reads Incus's pools on LINSTOR within RequestTimeout: the volumes and snapshots in them, by the names LINSTOR has for them and in their order, and each pool's resource group, by pool. When a list can't be read there are no names, and unread says why.
+func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (names []string, groups map[string]string, unread string) {
+	groups = map[string]string{}
+
 	local := cluster.From(c)
 	if local.PoolsUnread != "" {
-		return []string{}, "the pools weren't read: " + local.PoolsUnread
+		return []string{}, groups, "the pools weren't read: " + local.PoolsUnread
 	}
 
 	pools := slices.DeleteFunc(slices.Sorted(maps.Keys(local.Drivers)), func(pool string) bool { return local.Drivers[pool].Name != driver })
 	if len(pools) == 0 {
-		return []string{}, ""
+		return []string{}, groups, ""
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
+	// Every pool's config before any volume, so a list that fails hides no pool's group.
+	configs, err := readConfigs(ctx, t, c, pools)
+	for pool, config := range configs {
+		groups[pool] = cmp.Or(config[groupKey], pool)
+	}
+
+	if err != nil {
+		return []string{}, groups, module.WhyUnread(ctx, "the read of Incus's pools", err)
+	}
+
 	names = []string{}
 
 	for _, pool := range pools {
-		volumes, err := readVolumes(ctx, t, c, pool)
+		volumes, err := readVolumes(ctx, t, c, pool, cmp.Or(configs[pool][prefixKey], defaultPrefix))
 		if err != nil {
-			return []string{}, module.WhyUnread(ctx, "the read of Incus's volumes", fmt.Errorf("pool %s: %w", pool, err))
+			return []string{}, groups, module.WhyUnread(ctx, "the read of Incus's volumes", fmt.Errorf("pool %s: %w", pool, err))
 		}
 
 		names = append(names, volumes...)
@@ -71,21 +86,37 @@ func observeIncus(ctx context.Context, t *module.Target, c *model.Cluster) (name
 
 	slices.Sort(names)
 
-	return names, ""
+	return names, groups, ""
 }
 
-// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names. It asks for the snapshots of snapshotReads volumes at once, and for no more after one failed.
-func readVolumes(ctx context.Context, t *module.Target, c *model.Cluster, pool string) ([]string, error) {
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(snapshotReads)
-
-	// Within the group's ctx, so a failure ends the reads beside it.
+// readConfigs are the configs of pools, by pool, those read before one that fails.
+func readConfigs(ctx context.Context, t *module.Target, c *model.Cluster, pools []string) (map[string]api.ConfigMap, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
 		return nil, err
 	}
 
-	p, _, err := srv.GetStoragePool(pool)
+	configs := map[string]api.ConfigMap{}
+
+	for _, pool := range pools {
+		p, _, err := srv.GetStoragePool(pool)
+		if err != nil {
+			return configs, fmt.Errorf("pool %s: %w", pool, err)
+		}
+
+		configs[pool] = p.Config
+	}
+
+	return configs, nil
+}
+
+// readVolumes are pool's volumes of every project and their snapshots, which Incus leaves out of its list of volumes, by LINSTOR's names, which start with prefix. It asks for the snapshots of snapshotReads volumes at once, and for no more after one failed.
+func readVolumes(ctx context.Context, t *module.Target, c *model.Cluster, pool, prefix string) ([]string, error) {
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(snapshotReads)
+
+	// Within the group's ctx, so a failure ends the reads beside it.
+	srv, err := t.Cluster(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +156,7 @@ func readVolumes(ctx context.Context, t *module.Target, c *model.Cluster, pool s
 	var names []string
 
 	for i, v := range volumes {
-		name := linstorName(cmp.Or(p.Config[prefixKey], defaultPrefix), v)
+		name := linstorName(prefix, v)
 		names = append(names, name)
 
 		for _, snapshot := range snapshots[i] {

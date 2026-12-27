@@ -16,12 +16,14 @@ import (
 
 // Module is a module with an empty part and no checks that adds a gate, a step and a postcondition at each moment of every hook.
 type Module struct {
-	Label string                                         // its name
-	After []string                                       // its Reads
-	Log   *Log                                           // nil: logs nothing.
-	OnDo  func(ctx context.Context, moment string) error // called by each of its steps. nil: nothing.
-	Infra []cluster.Instance                             // what it names as infrastructure
-	Order func(c *model.Cluster) []plan.Before           // what it says of the order among members. nil: nothing.
+	Label string                                                   // its name
+	After []string                                                 // its Reads
+	Log   *Log                                                     // nil: logs nothing.
+	OnDo  func(ctx context.Context, moment string) error           // called by each of its steps. nil: nothing.
+	Infra []cluster.Instance                                       // what it names as infrastructure
+	Order func(c *model.Cluster) []plan.Before                     // what it says of the order among members. nil: nothing.
+	Mode  func(c *model.Cluster, member string) (mode, why string) // what it says of how a member evacuates. nil: nothing.
+	Needs []string                                                 // the members it needs rebooted in an update
 }
 
 var (
@@ -34,7 +36,9 @@ var (
 	_ cluster.Infrastructure = Module{}
 	_ incusos.Updater        = Module{}
 	_ incusos.Orderer        = Module{}
+	_ incusos.RebootRequirer = Module{}
 	_ incusos.Rebooter       = Module{}
+	_ incusos.Evacuator      = Module{}
 )
 
 // Name is its Label.
@@ -97,6 +101,11 @@ func (m Module) InfrastructureRunning(p *plan.Plan, _ *model.Cluster, _ cluster.
 	m.moment(p, "infrastructure running")
 }
 
+// BeforeStaging adds the moment before staging.
+func (m Module) BeforeStaging(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
+	m.moment(p, "before staging")
+}
+
 // BeforeCheck adds the moment before check <member>.
 func (m Module) BeforeCheck(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs, member string) {
 	m.moment(p, "before check "+member)
@@ -116,6 +125,11 @@ func (m Module) MemberOrder(c *model.Cluster) []plan.Before {
 	return m.Order(c)
 }
 
+// NeedsReboot reports whether member is one of its Needs.
+func (m Module) NeedsReboot(_ *model.Cluster, member string) bool {
+	return slices.Contains(m.Needs, member)
+}
+
 // BeforeReboot adds the moment before reboot <member>.
 func (m Module) BeforeReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
 	m.moment(p, "before reboot "+a.Member)
@@ -124,6 +138,20 @@ func (m Module) BeforeReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArg
 // AfterReboot adds the moment after reboot <member>.
 func (m Module) AfterReboot(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
 	m.moment(p, "after reboot "+a.Member)
+}
+
+// AfterRestore adds the moment after the restore of <member>.
+func (m Module) AfterRestore(p *plan.Plan, _ *model.Cluster, a incusos.RebootArgs) {
+	m.moment(p, "after the restore of "+a.Member)
+}
+
+// EvacuationMode is what its Mode says of c and member, nothing when it is nil.
+func (m Module) EvacuationMode(c *model.Cluster, member string) (mode, why string) {
+	if m.Mode == nil {
+		return "", ""
+	}
+
+	return m.Mode(c, member)
 }
 
 // Infrastructure is its Infra.

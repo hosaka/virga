@@ -1,0 +1,591 @@
+package linstor_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/linstor"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/plan"
+)
+
+// The releases of the update's tests: the one the nodes run with satellite 1.35.3, the one they are brought to with 1.36.0, and one that ships meanwhile with 1.37.0.
+const (
+	before = "202612192303"
+	target = "202612240411"
+	later  = "202612270411"
+)
+
+// The names of what the module adds to an update, but for the steps that stage.
+const (
+	pinGate      = "incus-linstor is pinned on every member"
+	oneSatellite = "the members staged one satellite version"
+	upgradeSync  = "LINSTOR is in sync before its controller is upgraded"
+	upgrade      = "upgrade LINSTOR's controller"
+	upgraded     = "LINSTOR's controller runs the staged version"
+	online       = "every member's satellite is online"
+)
+
+// upgrader is a repository's module that brings the controller and upgrades it.
+type upgrader struct{ host }
+
+func (upgrader) UpgradeController(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
+	p.Step(plan.Step{Name: upgrade, Do: func(context.Context, *plan.Action) error { return nil }, Done: linstor.ControllerUpgraded})
+}
+
+// setSatellite makes the satellite of release the one that node has staged and pins, of version.
+func setSatellite(c *model.Cluster, node, version, release string) {
+	m := linstor.From(c).Members[node]
+	m.Staged, m.Pinned = version, true
+	linstor.From(c).Members[node] = m
+
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Applications = maps.Clone(n.Applications)
+		n.Applications["incus-linstor"] = incusos.Application{Version: release, Pinned: true}
+	})
+}
+
+// offering is c with release offered to every node.
+func offering(c *model.Cluster, release string) *model.Cluster {
+	n := incusos.From(c).Nodes["node-1"]
+	incusos.From(c).Offers = []incusos.Offer{{ServerURL: n.Provider.Config["server_url"], Channel: n.Update.Channel, Release: release}}
+
+	return c
+}
+
+// outdated is inSync on the release before, its satellites pinned, with target offered.
+func outdated(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := inSync(t)
+	linstor.From(c).Controller.Version = "1.35.3"
+
+	for name := range c.Members {
+		setSatellite(c, name, "1.35.3", before)
+		changeNode(c, name, func(n *incusos.Node) { n.Release = before })
+	}
+
+	return offering(c, target)
+}
+
+// readyToUpgrade is outdated once each member has staged target with satellite 1.36.0, as the run observes it, without an offer.
+func readyToUpgrade(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := outdated(t)
+	incusos.From(c).Offers = nil
+
+	for name := range c.Members {
+		setSatellite(c, name, "1.36.0", target)
+		changeNode(c, name, func(n *incusos.Node) { n.NextRelease = target })
+	}
+
+	return c
+}
+
+// silent is c with a controller that gives no answer, as while it restarts.
+func silent(c *model.Cluster) *model.Cluster {
+	s := linstor.From(c)
+	s.Controller = linstor.Controller{Connection: s.Controller.Connection, Unread: "no route"}
+	s.Unread = "no route"
+
+	return c
+}
+
+// updating is the plan of an update with a, built from c by incusos, cluster and others, a resume's when an earlier run began the steps began.
+func updating(t *testing.T, c *model.Cluster, a incusos.UpdateArgs, began []string, others ...module.Module) *plan.Plan {
+	t.Helper()
+
+	p := plan.New(append([]module.Module{incusos.Module{}, cluster.Module{}}, others...))
+	p.SetResumed(len(began) > 0)
+	p.SetBegan(began)
+	incusos.Update.With(a).Plan(p, c)
+
+	err := p.Validate()
+	if err != nil {
+		t.Fatalf("the plan: %v", err)
+	}
+
+	return p
+}
+
+// between are the names of p's entries after the entry first and before the entry last.
+func between(p *plan.Plan, first, last string) []string {
+	names := entryNames(p)
+
+	return names[slices.Index(names, first)+1 : slices.Index(names, last)]
+}
+
+// ending is how the wait name of p ends on c when waiting won't help, its report and what it says after it.
+func ending(t *testing.T, p *plan.Plan, name string, c *model.Cluster) string {
+	t.Helper()
+
+	w := entryOf(t, p, name).Wait
+
+	report := w.Check(c)
+	requireWontRecover(t, report, true)
+
+	return report.Error() + ". " + w.OnFailure(report)
+}
+
+func TestUpdatePart(t *testing.T) {
+	c := outdated(t)
+	bare, p := updating(t, c, incusos.UpdateArgs{}, nil), updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+
+	requireNames(t, "entries before the first reboot", between(p, "every member is online", "LINSTOR is in sync before node-2 reboots"), []string{
+		"stage node-1's satellite", "stage node-2's satellite", "stage node-3's satellite",
+		oneSatellite, upgradeSync, upgrade, upgraded,
+	})
+	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(bare.Gates()))[:2], []string{pinGate, "LINSTOR is in sync"})
+	requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{online})
+
+	const (
+		inPlace = "when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says"
+		staged  = "the LINSTOR satellites are staged by the update that reboots the members"
+	)
+
+	if !slices.Contains(p.Notes(), inPlace) || slices.Contains(p.Notes(), staged) {
+		t.Errorf("the notes are %q, want %q among them and not %q", p.Notes(), inPlace, staged)
+	}
+
+	for name, want := range map[string]time.Duration{oneSatellite: 5 * time.Minute, upgradeSync: 15 * time.Minute, upgraded: 5 * time.Minute} {
+		got := entryOf(t, p, name).Wait.Deadline
+		if got != want {
+			t.Errorf("the wait %s has %s, want %s", name, got, want)
+		}
+	}
+
+	if p.Within(pinGate) != 0 || p.Within("LINSTOR is in sync") != 10*time.Second {
+		t.Errorf("the gates have %s and %s to hold, want none and 10 seconds", p.Within(pinGate), p.Within("LINSTOR is in sync"))
+	}
+
+	requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(p.Gates()), noModule))
+	requireHold(t, p.Gates(), c)
+
+	linstor.From(c).Members["node-2"] = linstor.Member{Staged: "1.35.3"}
+	requireError(t, checkOf(t, p.Gates(), pinGate)(c), `node-2 doesn't pin incus-linstor, so the check would move its satellite off the controller's version. PUT {"config":{"pin_current_versions":true}} to /1.0/applications/incus-linstor on its IncusOS API`)
+
+	linstor.From(c).Members["node-2"] = linstor.Member{}
+	requireError(t, checkOf(t, p.Gates(), pinGate)(c), "node-2 has no satellite staged"+getsApplication)
+
+	stageOnly := incusos.UpdateArgs{StageOnly: true}
+	bare, p = updating(t, outdated(t), stageOnly, nil), updating(t, outdated(t), stageOnly, nil, linstor.Module{}, upgrader{})
+	requireNames(t, "gates with --stage-only", added(checkNames(p.Gates()), checkNames(bare.Gates())), []string{pinGate, "LINSTOR is in sync"})
+	requireNames(t, "entries with --stage-only", entryNames(p), entryNames(bare))
+	requireNames(t, "notes with --stage-only", added(p.Notes(), bare.Notes()), []string{staged})
+	requireNames(t, "postconditions with --stage-only", checkNames(p.Posts()), checkNames(bare.Posts()))
+}
+
+func TestUpdateWithoutLINSTOR(t *testing.T) {
+	for _, section := range []bool{true, false} {
+		c := outdated(t)
+		*linstor.From(c) = linstor.State{}
+
+		if !section {
+			delete(c.Topology.Modules, "linstor")
+		}
+
+		bare, p := updating(t, c, incusos.UpdateArgs{}, nil), updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+		requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(bare.Gates()), noModule))
+		requireNames(t, "entries", entryNames(p), entryNames(bare))
+		requireNames(t, "notes", p.Notes(), bare.Notes())
+		requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
+	}
+}
+
+func TestMemberOrderOfLINSTOR(t *testing.T) {
+	c := outdated(t)
+	c.Members["node-4"] = model.Member{Status: model.Online}
+	setConnection(linstor.From(c), "node-4", "ONLINE")
+
+	preferred := []string{"node-4", "node-1", "node-2", "node-3"}
+
+	got, err := plan.Order(preferred, linstor.Module{}.MemberOrder(c))
+	if err != nil {
+		t.Fatalf("Order: %v", err)
+	}
+
+	requireNames(t, "members", got, []string{"node-2", "node-3", "node-1", "node-4"})
+
+	linstor.From(c).Unread = "no route"
+
+	constraints := linstor.Module{}.MemberOrder(c)
+	if len(constraints) > 0 {
+		t.Fatalf("with the lists unread the constraints are %v, want none", constraints)
+	}
+}
+
+func TestResumeOfAnUpdateOnLINSTOR(t *testing.T) {
+	rebooting := updating(t, outdated(t), incusos.UpdateArgs{}, []string{"check node-1", "evacuate node-2"}, linstor.Module{}, upgrader{})
+	requireNames(t, "entries before the first reboot", between(rebooting, "every member is online", "LINSTOR is in sync before node-2 reboots"), []string{})
+
+	staging := updating(t, outdated(t), incusos.UpdateArgs{}, []string{"check node-1"}, linstor.Module{}, upgrader{})
+	entryOf(t, staging, "stage node-1's satellite")
+	entryOf(t, staging, upgrade)
+
+	for _, p := range []*plan.Plan{rebooting, staging} {
+		checkOf(t, p.Posts(), online)
+
+		// A run that was killed while it staged a satellite left it unpinned.
+		if slices.Contains(checkNames(p.Gates()), pinGate) || slices.Contains(checkNames(p.Gates()), "LINSTOR is in sync") {
+			t.Errorf("a resume has the gates %q, want none on the pins or on every member's sync", checkNames(p.Gates()))
+		}
+	}
+}
+
+// firstLeft is the first of p's entries that a run on c doesn't pass over, a step that isn't done or a wait that doesn't hold.
+func firstLeft(t *testing.T, p *plan.Plan, c *model.Cluster) string {
+	t.Helper()
+
+	for _, e := range p.Entries() {
+		check := model.Check(nil)
+
+		switch {
+		case e.Wait != nil:
+			check = e.Wait.Check
+		case e.Step.Done != nil:
+			check = e.Step.Done
+		}
+
+		if check == nil || check(c) != nil {
+			return e.Name()
+		}
+	}
+
+	return ""
+}
+
+func TestResumeOfAnUpgradeThatWasCutShort(t *testing.T) {
+	plans := func(began ...string) *plan.Plan {
+		return updating(t, outdated(t), incusos.UpdateArgs{}, began, linstor.Module{}, upgrader{})
+	}
+
+	// The install died once the old controller had stopped.
+	live := silent(readyToUpgrade(t))
+
+	resume := plans("stage node-3's satellite", upgrade)
+	requireHold(t, resume.Gates(), live)
+
+	for name, tc := range map[string]struct {
+		p    *plan.Plan
+		live *model.Cluster
+		want string
+	}{
+		"once the upgrade began":                     {resume, live, upgrade},
+		"on a first run":                             {plans(), live, oneSatellite},
+		"on a resume before the upgrade":             {plans("stage node-3's satellite"), live, oneSatellite},
+		"with a controller that is read and in sync": {resume, readyToUpgrade(t), upgrade},
+		"with a controller that is read and isn't":   {resume, syncing(readyToUpgrade(t), "node-2"), upgradeSync},
+	} {
+		got := firstLeft(t, tc.p, tc.live)
+		if got != tc.want {
+			t.Errorf("%s the run goes on at %q, want %q", name, got, tc.want)
+		}
+	}
+
+	requireHolds(t, "the wait on LINSTOR of a first run", entryOf(t, plans(), upgradeSync).Wait.Check, live, false)
+
+	const began = "An earlier run began to upgrade LINSTOR's controller. "
+
+	setSatellite(live, "node-2", "1.37.0", later)
+
+	got := ending(t, resume, oneSatellite, live)
+	if got != "the nodes have different satellites staged: node-1 1.36.0, node-2 1.37.0, node-3 1.36.0. "+began+"If that was cut short, finish the install where the controller runs first, since no update starts without a controller that answers. A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again" {
+		t.Errorf("the wait on the versions ends with %q", got)
+	}
+
+	for _, name := range []string{oneSatellite, upgradeSync} {
+		for p, want := range map[*plan.Plan]string{
+			resume:  began + "If that was cut short, the resume runs it again. See to what the report names, or finish the install where the controller runs, and resume the operation",
+			plans(): "",
+		} {
+			got := entryOf(t, p, name).Wait.OnFailure(errors.New("node-2 is OFFLINE"))
+			if got != want {
+				t.Errorf("the wait %s goes on with %q, want %q", name, got, want)
+			}
+		}
+	}
+}
+
+// rebootsIn are the members p reboots, in turn.
+func rebootsIn(p *plan.Plan) []string {
+	var members []string
+
+	for _, name := range entryNames(p) {
+		member, ok := strings.CutPrefix(name, "reboot ")
+		if ok {
+			members = append(members, member)
+		}
+	}
+
+	return members
+}
+
+// updated is outdated once an update brought every member to target with its satellite, and LINSTOR's controller to 1.36.0.
+func updated(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := outdated(t)
+	linstor.From(c).Controller.Version = "1.36.0"
+
+	for name := range c.Members {
+		setSatellite(c, name, "1.36.0", target)
+		changeNode(c, name, func(n *incusos.Node) { n.Release = target })
+	}
+
+	return c
+}
+
+func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
+	const nothing = "nothing to update"
+
+	plans := func(c *model.Cluster) *plan.Plan {
+		return updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	}
+
+	// runs is c with node rebooted onto the target.
+	runs := func(c *model.Cluster, node string) *model.Cluster {
+		changeNode(c, node, func(n *incusos.Node) { n.Release, n.NextRelease = target, "" })
+
+		return c
+	}
+
+	// The states an update that was abandoned before the controller's upgrade leaves, or --stage-only and a reboot by hand. No satellite is at VERSION_MISMATCH in them.
+	unstaged := outdated(t)
+	for name := range unstaged.Members {
+		changeNode(unstaged, name, func(n *incusos.Node) { n.NextRelease = target })
+	}
+
+	differing := runs(offering(readyToUpgrade(t), target), "node-3")
+	setSatellite(differing, "node-3", "1.37.0", later)
+
+	old := updated(t)
+	linstor.From(old).Controller.Version = "1.35.3"
+
+	for name, c := range map[string]*model.Cluster{
+		"node-1 ahead with the satellite of the release before":   runs(unstaged, "node-1"),
+		"node-1 ahead and every satellite staged":                 runs(offering(readyToUpgrade(t), target), "node-1"),
+		"node-3 ahead with the satellite of a later release":      differing,
+		"every member on the target and the controller on 1.35.3": old,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireNames(t, "reboots", rebootsIn(plans(c)), []string{"node-2", "node-3", "node-1"})
+		})
+	}
+
+	// What an update that rolled only node-2 and node-3 leaves.
+	left := updated(t)
+	setConnection(linstor.From(left), "node-1", "VERSION_MISMATCH")
+
+	p := plans(left)
+	requireNames(t, "reboots with node-1 left behind", rebootsIn(p), []string{"node-1"})
+	requireHold(t, p.Gates(), left)
+
+	// A run's models have no offer, and no member is behind the target.
+	incusos.From(left).Offers = nil
+
+	for _, name := range []string{"stage node-1's satellite", "stage node-2's satellite", "stage node-3's satellite", upgrade} {
+		requireHolds(t, "the step "+name, entryOf(t, p, name).Step.Done, left, true)
+	}
+
+	current := updated(t)
+
+	p = plans(current)
+	if len(p.Entries()) > 0 || !slices.ContainsFunc(p.Notes(), func(note string) bool { return strings.Contains(note, nothing) }) {
+		t.Errorf("with every satellite current the entries are %q and the notes %q, want none and one that says %s", entryNames(p), p.Notes(), nothing)
+	}
+
+	linstor.From(left).Controller.Connection = ""
+
+	for name, c := range map[string]*model.Cluster{"no controller": left, "an unread controller": silent(old), "no application": current} {
+		if name == "no application" {
+			changeNode(c, "node-1", func(n *incusos.Node) { n.Applications = nil })
+		}
+
+		if (linstor.Module{}).NeedsReboot(c, "node-1") {
+			t.Errorf("with %s node-1 needs a reboot, want none", name)
+		}
+	}
+}
+
+func TestStageSatellitePinsAgain(t *testing.T) {
+	const (
+		path     = "/os/1.0/applications/incus-linstor"
+		check    = path + "/:check-update"
+		unpinned = `{"config":{"of_a_newer_release":1,"pin_current_versions":false}}`
+		pinned   = `{"config":{"of_a_newer_release":1,"pin_current_versions":true}}`
+	)
+
+	for name, tc := range map[string]struct {
+		answer   int    // to the check
+		cancels  bool   // the run is interrupted during the check
+		keepsOff bool   // the node refuses to pin again
+		want     string // in the error, "" for none
+	}{
+		"checked":            {answer: http.StatusOK},
+		"a check that fails": {answer: http.StatusInternalServerError, want: "no space left"},
+		"an interrupt":       {answer: http.StatusOK, cancels: true, want: "context canceled"},
+		"no pin after it":    {answer: http.StatusOK, keepsOff: true, want: "node-1's incus-linstor may have stayed unpinned: PUT /1.0/applications/incus-linstor: 500 Internal Server Error read-only. Resume the operation, which pins it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			node := threeNodes(t)[0]
+
+			node.HandleFunc(path, func(r *http.Request) (int, any) {
+				var put struct {
+					Config struct {
+						Pin bool `json:"pin_current_versions"`
+					}
+				}
+
+				if r.Method == http.MethodPut && json.NewDecoder(r.Body).Decode(&put) == nil && tc.keepsOff && put.Config.Pin {
+					return http.StatusInternalServerError, "read-only"
+				}
+
+				return http.StatusOK, map[string]any{"config": map[string]any{"pin_current_versions": true, "of_a_newer_release": 1}}
+			})
+			node.HandleFunc(check, func(r *http.Request) (int, any) {
+				if tc.cancels {
+					cancel()
+					<-r.Context().Done()
+				}
+
+				return tc.answer, "no space left"
+			})
+
+			c := outdated(t)
+			c.Nodes["node-1"] = model.Node{Address: node.Addr()}
+			step := entryOf(t, updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}), "stage node-1's satellite").Step
+
+			err := step.Do(ctx, &plan.Action{Target: newTarget(t), Say: func(string) {}})
+			if tc.want == "" && err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+
+			if tc.want != "" {
+				requireContains(t, err, tc.want)
+			}
+
+			requests := slices.DeleteFunc(node.Requests(), func(r string) bool { return strings.HasPrefix(r, http.MethodGet) })
+			requireNames(t, "changes", requests, []string{"PUT " + path, "POST " + check, "PUT " + path})
+			requireNames(t, "configs", node.Bodies(path), []string{unpinned, pinned})
+		})
+	}
+}
+
+func TestTheSatelliteIsStaged(t *testing.T) {
+	done := entryOf(t, updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}), "stage node-1's satellite").Step.Done
+
+	requireError(t, done(outdated(t)), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
+	requireHolds(t, "Done with the target's satellite", done, readyToUpgrade(t), true)
+
+	newer := readyToUpgrade(t)
+	setSatellite(newer, "node-1", "1.37.0", later)
+	requireHolds(t, "Done with a newer one", done, newer, true)
+
+	linstor.From(newer).Members["node-1"] = linstor.Member{Staged: "1.37.0"}
+	requireError(t, done(newer), "node-1's incus-linstor isn't pinned")
+}
+
+func TestStagedSatellitesDiffer(t *testing.T) {
+	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+
+	c := readyToUpgrade(t)
+	requireHolds(t, "the wait with one version", entryOf(t, p, oneSatellite).Wait.Check, c, true)
+
+	setSatellite(c, "node-2", "1.37.0", later)
+
+	got := ending(t, p, oneSatellite, c)
+	if got != "the nodes have different satellites staged: node-1 1.36.0, node-2 1.37.0, node-3 1.36.0. A newer release shipped while this update ran. No member was rebooted. Run virga operation abandon and the update again" {
+		t.Fatalf("the wait ends with %q", got)
+	}
+
+	// The update that comes after it still rolls the release every member has staged.
+	again := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	requireHolds(t, "node-1's step", entryOf(t, again, "stage node-1's satellite").Step.Done, c, false)
+	requireHolds(t, "node-2's step", entryOf(t, again, "stage node-2's satellite").Step.Done, c, true)
+}
+
+// newerController is how a wait ends on a controller 1.37.0 with satellite 1.36.0 staged.
+const newerController = "LINSTOR's controller is 1.37.0, newer than the satellite 1.36.0 the members staged, and it can't go back. No member was rebooted. Once every member has staged a release with that satellite or a newer one, with POST /1.0/system/update/:check on its IncusOS API, run virga operation abandon and the update again"
+
+func TestControllerNewerThanStaged(t *testing.T) {
+	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+
+	names := entryNames(p)
+	if slices.Index(names, oneSatellite) > slices.Index(names, upgrade) {
+		t.Fatalf("the entries are %q, want the wait on the versions before the upgrade", names)
+	}
+
+	c := readyToUpgrade(t)
+	linstor.From(c).Controller.Version = "1.37.0"
+
+	got := ending(t, p, oneSatellite, c)
+	if got != newerController {
+		t.Fatalf("the wait ends with %q", got)
+	}
+
+	// The step after the wait would install over a controller nobody could read.
+	report := entryOf(t, p, oneSatellite).Wait.Check(silent(readyToUpgrade(t)))
+	requireError(t, report, "the controller wasn't read: no route")
+	requireWontRecover(t, report, false)
+}
+
+func TestNoOneUpgradesTheController(t *testing.T) {
+	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{})
+	w := entryOf(t, p, upgraded).Wait
+
+	c := readyToUpgrade(t)
+	report := w.Check(c)
+	requireError(t, report, "LINSTOR's controller is 1.35.3 and the members staged satellite 1.36.0. Install version 1.36.0 where LINSTOR's controller runs, then run virga operation resume. No member was rebooted")
+	requireWontRecover(t, report, true)
+
+	linstor.From(c).Controller.Version = "1.36.0"
+	requireHolds(t, "the wait with the controller upgraded", w.Check, c, true)
+
+	linstor.From(c).Controller.Version = "1.37.0"
+
+	got := ending(t, p, upgraded, c)
+	if got != newerController {
+		t.Fatalf("the wait ends with %q on a newer controller", got)
+	}
+
+	restarting := w.Check(silent(c))
+	requireError(t, restarting, "the controller wasn't read: no route")
+	requireWontRecover(t, restarting, false)
+	requireContains(t, errors.New(w.OnFailure(restarting)), "If LINSTOR's controller runs in an instance that is stopped, start it with incus start", "resume the operation")
+}
+
+func TestControllerUpgraded(t *testing.T) {
+	// The controller runs the version that is staged, the old one, before any satellite is.
+	requireContains(t, linstor.ControllerUpgraded(outdated(t)), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
+
+	c := readyToUpgrade(t)
+	requireContains(t, linstor.ControllerUpgraded(c), "node-1 has satellite 1.36.0 staged while the controller is 1.35.3")
+
+	linstor.From(c).Controller.Version = "1.36.0"
+	requireHolds(t, "ControllerUpgraded in a run", linstor.ControllerUpgraded, c, true)
+	requireHolds(t, "ControllerUpgraded on a resume after another release shipped", linstor.ControllerUpgraded, offering(c, later), true)
+
+	// node-2 took the satellite of a release that shipped meanwhile, which is the same version.
+	setSatellite(c, "node-2", "1.36.0", later)
+	requireHolds(t, "ControllerUpgraded with the satellites of two releases", linstor.ControllerUpgraded, c, true)
+
+	// Every member runs the target, and in a run no offer names it.
+	current := updated(t)
+	incusos.From(current).Offers = nil
+	setSatellite(current, "node-1", "1.36.0", before)
+	requireError(t, linstor.ControllerUpgraded(current), "node-1 has staged the incus-linstor of "+before+", not that of "+target)
+}

@@ -12,11 +12,6 @@ import (
 	"hosaka.cc/virga/release"
 )
 
-// Unbooted are the stable releases whose install ISO doesn't boot from a CD-ROM, on any machine.
-var Unbooted = []string{
-	"202612182214", // lxc/incus-os#1588, fixed in 202612192303. Remove it once upstream lists a newer stable.
-}
-
 // Run is what a test run takes.
 type Run struct {
 	// Channel is the channel the run tests.
@@ -30,7 +25,7 @@ type Run struct {
 	olderErr error
 }
 
-// For is the run of the release want names, of the newest release on the store's channel that boots when want is empty.
+// For is the run of the release want names, of the newest release on the store's channel when want is empty.
 func For(ctx context.Context, s *release.Store, want string) (Run, error) {
 	var (
 		r   Run
@@ -39,7 +34,7 @@ func For(ctx context.Context, s *release.Store, want string) (Run, error) {
 
 	if want == "" {
 		r.Channel = cmp.Or(s.Channel, release.StableChannel)
-		r.Release, err = newest(ctx, s, r.Channel)
+		r.Release, err = s.Resolve(ctx, "")
 	} else {
 		r.Release = want
 		r.Channel, err = channelOf(ctx, s, want)
@@ -50,30 +45,9 @@ func For(ctx context.Context, s *release.Store, want string) (Run, error) {
 	}
 
 	// A run that needs one release works without the older one, so this fails Pair alone.
-	r.Older, r.olderErr = s.StableBefore(ctx, r.Release, Unbooted)
+	r.Older, r.olderErr = s.StableBefore(ctx, r.Release)
 
 	return r, nil
-}
-
-// newest is the newest release upstream lists on the store's channel that isn't in Unbooted.
-func newest(ctx context.Context, s *release.Store, channel string) (string, error) {
-	version, err := s.Resolve(ctx, "")
-	if err != nil || !slices.Contains(Unbooted, version) {
-		return version, err
-	}
-
-	idx, err := s.Fetch(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	for _, v := range idx.On(channel) {
-		if !slices.Contains(Unbooted, v) {
-			return v, nil
-		}
-	}
-
-	return "", fmt.Errorf("%s lists no release on channel %s that boots from a CD-ROM", s.Upstream, channel)
 }
 
 // channelOf is the channel of a named release: stable when it is on stable, else the first its index lists it on.

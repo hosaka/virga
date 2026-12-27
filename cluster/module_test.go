@@ -24,7 +24,7 @@ import (
 // server is what a node answers on GET /1.0.
 func server(name string, clustered bool) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "projects", "storage", "storage_volumes_all_projects"}
+	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "network", "projects", "storage", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
 	s.Environment.ServerClustered = clustered
 	s.Environment.ServerName = name
@@ -459,12 +459,13 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 			"data":      {"type": "disk", "path": "/data", "pool": "linstor", "source": "data"},
 			"eth0":      {"type": "nic", "network": "incusbr0"},
 		}},
-		{Name: "b", Project: "apps", Location: "node-1", ExpandedDevices: map[string]map[string]string{"root": root, "backup": backup, "own": own}},
+		{Name: "b", Project: "apps", Location: "node-1", ExpandedDevices: map[string]map[string]string{"root": root, "backup": backup, "own": own, "eth0": {"type": "nic", "nictype": "bridged", "parent": "incusbr0"}}},
 		{Name: "c", Project: "default", Location: "node-1"},
 		// As Incus lists an instance on a member it can't reach: no devices.
 		{Name: "d", Project: "default", Location: "node-2", Type: "container", Status: "Error", StatusCode: api.Error},
 		{Name: "e", Project: "default", Location: "node-2", Type: "virtual-machine", Status: "Error", StatusCode: api.Error},
 	})
+	node.Handle("/1.0/networks", []api.Network{{Name: "incusbr0", Type: "bridge", Managed: true}})
 	listPools(node, api.StoragePool{Name: "local", Driver: "zfs", Status: "Created"}, api.StoragePool{Name: "linstor", Driver: "linstor", Status: "Created"})
 	node.Handle("/1.0/storage-pools/local/volumes", []api.StorageVolume{
 		{Name: "backup", Type: "custom", Project: "default", Location: "node-1", StorageVolumePut: follows},
@@ -522,6 +523,34 @@ func TestReadPoolsAndDrivers(t *testing.T) {
 	got = cluster.From(observe(t, target))
 	if !strings.Contains(got.VolumesUnread, "local") || !strings.Contains(got.VolumesUnread, "boom") || got.Unread != "" || len(got.Instances) != 5 || len(got.Pools) != 2 {
 		t.Fatalf("with local's volumes failing the part is %+v, want the volumes unread naming local and the rest read", got)
+	}
+}
+
+// The server that was bootstrapped a moment ago leaves linstor out of its supported drivers until its Incus restarts.
+func TestDriversRightAfterABootstrap(t *testing.T) {
+	node := fake.NewNode(t)
+	s := server("node-1", true)
+	s.Environment.StorageSupportedDrivers = []api.ServerStorageDriverInfo{{Name: "zfs"}}
+
+	node.Handle("/1.0", s)
+	node.Handle("/1.0/cluster/members", []api.ClusterMember{member("node-1", node, "Online", "Fully operational", "database-leader")})
+	node.Handle("/1.0/certificates", []api.Certificate{})
+	node.Handle("/1.0/projects", []api.Project{{Name: "default"}})
+	node.Handle("/1.0/instances", []api.Instance{{Name: "web", Project: "default", Location: "node-1", ExpandedDevices: map[string]map[string]string{
+		"data": {"type": "disk", "path": "/data", "pool": "remote", "source": "data"},
+	}}})
+	listPools(node, api.StoragePool{Name: "remote", Driver: "linstor", Status: "Created"})
+	node.Handle("/1.0/storage-pools/remote/volumes", []api.StorageVolume{{Name: "data", Type: "custom", Project: "default"}})
+
+	got := cluster.From(observe(t, envTarget(t, []*fake.Node{node})))
+
+	drivers := map[string]cluster.Driver{"remote": {Name: "linstor", Remote: true}}
+	if !reflect.DeepEqual(got.Drivers, drivers) {
+		t.Fatalf("the drivers are %+v, want %+v", got.Drivers, drivers)
+	}
+
+	if len(got.Instances) != 1 || len(got.Instances[0].FixedBy) != 0 {
+		t.Fatalf("the instances are %+v, unread %q, want web fixed by nothing", got.Instances, got.Unread)
 	}
 }
 
