@@ -31,7 +31,7 @@ git push origin v0.2.0
 ```
 
 - **The version** is the next `v0.<n>.0` for a merged phase and `v0.<n>.<p>` for a fix between two.
-- **A release is a plain tag with no candidate before it.** Only a change to the Release workflow itself gets one first, `v0.<n>.0-rc.1`. The release is then tagged on the same commit as the candidate that passed.
+- **A release is a plain tag with no candidate before it.** Only a change to the Release workflow itself gets one first, `v0.<n>.0-rc.1`. The release doesn't have to be on the candidate's commit.
 - **A tag is never moved, deleted or used again,** because Go's proxy and checksum database keep what they have seen. When something is wrong with the commit, its workflow file included, the fix gets a new version. A version nobody should use is named by a `retract` line in the next one's `go.mod`.
 - **A run that failed for a reason outside the commit,** such as the network, is run again from the Actions page. When the Release job had already created the release, delete the release on Forgejo first and leave the tag.
 
