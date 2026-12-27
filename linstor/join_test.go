@@ -256,6 +256,13 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	linstor.From(c).Members["node-3"] = linstor.Member{}
 	requireJudged(t, p, c, "node-3"+version, "node-3 has no satellite staged"+getsApplication)
 
+	// The founder's gate comes before those of the joins, whichever node founds the cluster.
+	for founder, joins := range map[string][]string{"node-1": {"node-2", "node-3"}, "node-2": {"node-1", "node-3"}} {
+		c := withoutPools(silent(bootstrapped(t)), founder, "linstor")
+		p := bootstrapPlan(t, c, cluster.BootstrapArgs{Founder: founder})
+		requireUnjudged(t, p, c, joins[0]+version, unread, pool+founder, places+joins[0], joins[1]+version, places+joins[1])
+	}
+
 	// A controller that gives its version and no lists leaves the gate on the version nothing to wait for.
 	c = rebuilt(t)
 	linstor.From(c).Unread = "no route"
