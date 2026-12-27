@@ -19,7 +19,7 @@ just pr create <n>
 
 A pushed tag `v*` starts the Release workflow. It builds the binaries, publishes them on Forgejo and copies the release to GitHub and Codeberg.
 
-Tag a commit on `main` that the Tests and the Full run workflows passed on. A commit that changed only docs started no Full run, so there the last one before it counts, or a Test release run of `main`. The Release workflow starts no system test, so nothing else checks this.
+Tag a commit on `main` that the Checks and the System tests workflows passed on. A commit that changed only docs started no System tests, so there the last run before it counts, or one started by hand on `main`. The Release workflow starts no system test, so nothing else checks this.
 
 Name that commit when you tag, since `main` may have moved on, and run `just check` on it right before. A finding that is new that day, such as one of govulncheck's, stops the workflow after the tag is spent:
 

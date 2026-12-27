@@ -1,4 +1,4 @@
-name: Tests
+name: Checks
 
 on:
   push:
@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  code-tests:
-    name: Code
+  checks:
+    name: Static analysis and unit tests
     runs-on: linux-amd64
     timeout-minutes: 30
     container:
