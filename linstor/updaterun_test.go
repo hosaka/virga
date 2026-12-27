@@ -166,8 +166,8 @@ func asRead(c *model.Cluster, connection string) *model.Cluster {
 
 // The refusals of an update planned with node-2's satellite OFFLINE.
 const (
-	stillAway = "whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back and run the update again"
-	nowBehind = "node-2 has to reboot, which this update was planned without: node-2 runs another satellite than the controller until it reboots. Run the update again"
+	stillAway = "whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back"
+	nowBehind = "node-2 has to reboot, which this update was planned without: node-2 runs another satellite than the controller until it reboots"
 )
 
 // works are what an update has to do beside a member it can't tell of.
@@ -187,23 +187,23 @@ func TestAnUpdateLooksAgain(t *testing.T) {
 	}{
 		"ONLINE again": {
 			"OFFLINE", "ONLINE",
-			map[string][]string{"nothing to do": {"waiting, " + stillAway, "ok"}, "node-1 to reboot": {notJudged, "ok"}},
+			map[string][]string{"nothing to do": {"waiting, " + stillAway + runAgain, "ok"}, "node-1 to reboot": {notJudged, "ok"}},
 			2, false,
 		},
 		"at VERSION_MISMATCH": {
 			"OFFLINE", "VERSION_MISMATCH",
-			map[string][]string{"nothing to do": {"waiting, " + stillAway, "refused, " + nowBehind}, "node-1 to reboot": {notJudged, "refused, " + nowBehind}},
+			map[string][]string{"nothing to do": {"waiting, " + stillAway + runAgain, "refused, " + nowBehind + runAgain}, "node-1 to reboot": {notJudged, "refused, " + nowBehind + runAgain}},
 			2, true,
 		},
 		"OFFLINE for good": {
 			"OFFLINE", "OFFLINE",
-			map[string][]string{"nothing to do": {"waiting, " + stillAway, "refused, " + stillAway}, "node-1 to reboot": {notJudged, notJudged}},
+			map[string][]string{"nothing to do": {"waiting, " + stillAway + runAgain, "refused, " + stillAway + runAgain}, "node-1 to reboot": {notJudged, notJudged}},
 			0, true,
 		},
 		// The order stays unknown for that plan, so the lists that are read by now don't help.
 		"planned without the lists": {
 			"", "ONLINE",
-			map[string][]string{"nothing to do": {"refused, " + untold["the lists unread"].want}, "node-1 to reboot": {notJudged}},
+			map[string][]string{"nothing to do": {"refused, " + untold["the lists unread"].want + runAgain}, "node-1 to reboot": {notJudged}},
 			1, true,
 		},
 	} {
@@ -231,7 +231,9 @@ func TestAnUpdateLooksAgain(t *testing.T) {
 }
 
 // No gate is judged for a command, so what it leaves is all that tells.
-func TestAnUpdateByACommandLeavesNoSatelliteBehind(t *testing.T) {
+func TestAnUpdateByACommandLeavesNoMemberToReboot(t *testing.T) {
+	const mismatch = "node-2 has to reboot: node-2 runs another satellite than the controller until it reboots" + nextOne
+
 	script := filepath.Join(t.TempDir(), "update.sh")
 
 	err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o700)
@@ -239,41 +241,75 @@ func TestAnUpdateByACommandLeavesNoSatelliteBehind(t *testing.T) {
 		t.Fatalf("writing the script: %v", err)
 	}
 
+	// The cluster on the target but for what node-2 has.
+	reads := func(connection string) func() *model.Cluster {
+		return func() *model.Cluster { return asRead(updated(t), connection) }
+	}
+
+	has := func(version, release string) func() *model.Cluster {
+		return func() *model.Cluster {
+			c := updated(t)
+			setSatellite(c, "node-2", version, release)
+
+			return c
+		}
+	}
+
+	stagedLater := func() *model.Cluster {
+		c := updated(t)
+		for name := range c.Members {
+			changeNode(c, name, func(n *incusos.Node) { n.NextRelease = later })
+		}
+
+		return c
+	}
+
+	oldSatellites := func() *model.Cluster {
+		c := updated(t)
+		linstor.From(c).Controller.Version = "1.35.3"
+
+		for name := range c.Members {
+			setSatellite(c, name, "1.35.3", before)
+		}
+
+		return c
+	}
+
 	for name, tc := range map[string]struct {
-		planned, left string // node-2's satellite as asRead has it
+		planned, left func() *model.Cluster
 		want          string // what the postconditions wait for, "" when the update is done
 	}{
-		"ONLINE at the end":               {"OFFLINE", "ONLINE", ""},
-		"VERSION_MISMATCH at the end":     {"OFFLINE", "VERSION_MISMATCH", nowBehind},
-		"OFFLINE at the end":              {"OFFLINE", "OFFLINE", stillAway},
-		"planned without the lists":       {"", "VERSION_MISMATCH", nowBehind},
-		"planned with every member known": {"ONLINE", "ONLINE", ""},
+		"node-2 away at first and ONLINE at the end":           {reads("OFFLINE"), reads("ONLINE"), ""},
+		"node-2 away at first and VERSION_MISMATCH at the end": {reads("OFFLINE"), reads("VERSION_MISMATCH"), mismatch},
+		"node-2 away": {reads("OFFLINE"), reads("OFFLINE"), stillAway},
+		"no lists at first and node-2 VERSION_MISMATCH at the end": {reads(""), reads("VERSION_MISMATCH"), mismatch},
+		"nothing to do": {reads("ONLINE"), reads("ONLINE"), ""},
+		"nothing done with node-2 on an older release's satellite": {has("1.36.0", before), has("1.36.0", before), "node-2 has to reboot: " + olderStaged + nextOne},
+		"nothing done with node-2 on another version's satellite":  {has("1.35.3", target), has("1.35.3", target), "node-2 has to reboot: " + otherStaged + nextOne},
+		"nothing done with node-2 at VERSION_MISMATCH":             {reads("VERSION_MISMATCH"), reads("VERSION_MISMATCH"), mismatch},
+		"everything done": {func() *model.Cluster { return outdated(t) }, reads("ONLINE"), ""},
+		"everything done and a newer release staged by every member":  {func() *model.Cluster { return outdated(t) }, stagedLater, ""},
+		"everything done but the satellites and LINSTOR's controller": {func() *model.Cluster { return outdated(t) }, oldSatellites, "node-2 has to reboot: " + olderStaged},
 	} {
-		for work, change := range works {
-			t.Run(name+" with "+work, func(t *testing.T) {
-				t.Parallel()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-				got := runUpdate(t, runtime.Request{Yes: true, By: runtime.Command{Path: script}}, incusos.UpdateArgs{}, "wait postconditions: waiting", asRead(change(updated(t)), tc.planned), asRead(updated(t), tc.left))
-				done := linesOf(got.out, "operation incusos.update: ")
+			got := runUpdate(t, runtime.Request{Yes: true, By: runtime.Command{Path: script}}, incusos.UpdateArgs{}, "wait postconditions: waiting", tc.planned(), asRun(tc.left()))
+			done, waited := linesOf(got.out, "operation incusos.update: "), linesOf(got.out, "wait postconditions: ")
 
-				if tc.want != "" {
-					requireContains(t, errors.New(strings.Join(linesOf(got.out, "wait postconditions: "), "\n")), tc.want)
+			if tc.want != "" {
+				requireContains(t, errors.New(strings.Join(waited, "\n")), tc.want)
 
-					if got.err == nil || len(done) > 0 {
-						t.Errorf("the update returned %v, want it to wait on its postconditions:\n%s", got.err, got.out)
-					}
-
-					return
+				if got.err == nil || len(done) > 0 {
+					t.Errorf("the update returned %v, want it to wait on its postconditions:\n%s", got.err, got.out)
 				}
 
-				if got.err != nil || !slices.Equal(done, []string{"done"}) {
-					t.Fatalf("the update returned %v, want it done:\n%s", got.err, got.out)
-				}
+				return
+			}
 
-				if slices.Contains(linesOf(got.out, "post "), noneLeft+": ok") != (tc.planned != "ONLINE") {
-					t.Errorf("the update printed\n%s\nwant the postcondition %s only for a member that wasn't known", got.out, noneLeft)
-				}
-			})
-		}
+			if got.err != nil || !slices.Equal(done, []string{"done"}) || !slices.Contains(linesOf(got.out, "post "), noneLeft+": ok") {
+				t.Errorf("the update returned %v, want it done with %s: ok:\n%s", got.err, noneLeft, got.out)
+			}
+		})
 	}
 }

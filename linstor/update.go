@@ -72,14 +72,14 @@ func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	return order, nil
 }
 
-// NeedsReboot reports whether member has to reboot to run the satellite an update leaves it with, and why, or why that isn't known.
-func (Module) NeedsReboot(c *model.Cluster, member string) (needed bool, why error) {
+// NeedsReboot reports whether member has to reboot to run the satellite an update to release leaves it with, and why, or why that isn't known.
+func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool, why error) {
 	s := From(c)
 	if s.Controller.Connection == "" {
 		return false, nil
 	}
 
-	err := notBehind(c, s, member)
+	err := notBehind(c, s, member, release)
 	if err != nil {
 		return true, err
 	}
@@ -87,14 +87,14 @@ func (Module) NeedsReboot(c *model.Cluster, member string) (needed bool, why err
 	return false, runsStaged(c, s, member)
 }
 
-// notBehind holds unless member is read with a satellite that a reboot changes, or that the update does first.
-func notBehind(c *model.Cluster, s *State, member string) error {
-	release := releaseStaged(c, member)
+// notBehind holds unless member is read with a satellite that a reboot changes, or that an update to release does first.
+func notBehind(c *model.Cluster, s *State, member, release string) error {
+	staged, needed := releaseStaged(c, member), releaseNeeded(c, s, member, release)
 	_, other := bootedOther(s, member)
 
 	switch {
-	case release != "" && release < releaseToStage(c):
-		return stagedFrom(c, member, releaseToStage(c))
+	case staged != "" && staged < needed:
+		return stagedFrom(c, member, needed)
 	case other:
 		return stagedMatches(s, member)
 	case s.Satellites[member].Connection == versionMismatch:
@@ -102,6 +102,17 @@ func notBehind(c *model.Cluster, s *State, member string) error {
 	}
 
 	return nil
+}
+
+// releaseNeeded is the release whose satellite member has to have after an update to release: that one, or a newer one that another member staged a satellite of another version from. One of member's own version is no reason to reboot it.
+func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
+	for other := range c.Members {
+		if s.Members[other].Staged != s.Members[member].Staged {
+			release = max(release, releaseStaged(c, other))
+		}
+	}
+
+	return release
 }
 
 // runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
@@ -115,11 +126,11 @@ func runsStaged(c *model.Cluster, s *State, member string) error {
 	case s.Unread != "":
 		return untoldWithoutLists(s)
 	case m.Staged == "" && m.Unread != "":
-		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s. Run the update again", member, m.Unread), pinName)
+		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s", member, m.Unread), pinName)
 	case err != nil:
-		return fmt.Errorf(unknown+"%w. Register it with linstor node create %s %s and run the update again", member, err, member, hostOf(c.Nodes[member].Address))
+		return fmt.Errorf(unknown+"%w. Register it with linstor node create %s %s", member, err, member, hostOf(c.Nodes[member].Address))
 	case satellite.Connection != online:
-		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back and run the update again", member, satellite.Connection), syncName)
+		return model.Unjudged(fmt.Errorf(unknown+"it is %s. Bring the satellite back", member, satellite.Connection), syncName)
 	}
 
 	return nil
@@ -127,7 +138,7 @@ func runsStaged(c *model.Cluster, s *State, member string) error {
 
 // untoldWithoutLists is why an update can't tell what the controller's lists would.
 func untoldWithoutLists(s *State) error {
-	return model.Unjudged(fmt.Errorf("%w. %srun the update again", listsUnread(s), bringController), syncName)
+	return model.Unjudged(fmt.Errorf("%w. %s", listsUnread(s), bringController), syncName)
 }
 
 // BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.

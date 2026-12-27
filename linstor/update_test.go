@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -147,7 +148,7 @@ func TestUpdatePart(t *testing.T) {
 		oneSatellite, upgradeSync, upgrade, upgraded,
 	})
 	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(bare.Gates()))[:2], []string{pinGate, "LINSTOR is in sync"})
-	requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{online})
+	requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{online, noneLeft})
 
 	const (
 		inPlace = "when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says"
@@ -205,6 +206,9 @@ func TestUpdateNamesTheControllerOnce(t *testing.T) {
 const (
 	rebootsKnown = "whether each member has to reboot is known"
 	noneLeft     = "no member is left to reboot"
+
+	runAgain = ". Run the update again" // the way on of the gate
+	nextOne  = ". The next update does that"
 )
 
 // saysNothing reports whether p has the note that there is nothing to update.
@@ -220,17 +224,17 @@ var untold = map[string]struct {
 }{
 	"node-2 OFFLINE": {
 		func(c *model.Cluster) { setConnection(linstor.From(c), "node-2", "OFFLINE") },
-		"whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back and run the update again",
+		"whether node-2 has to reboot for its satellite isn't known, it is OFFLINE. Bring the satellite back",
 		syncName,
 	},
 	"the lists unread": {
 		func(c *model.Cluster) { silent(c) },
-		"the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and run the update again",
+		"the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>",
 		syncName,
 	},
 	"node-2 not listed": {
 		func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-2") },
-		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.2.12 and run the update again",
+		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.2.12",
 		"",
 	},
 	"node-2's staged satellite unread": {
@@ -240,7 +244,7 @@ var untold = map[string]struct {
 				n.Applications = map[string]incusos.Application{"incus-linstor": {Unread: "no route"}}
 			})
 		},
-		"whether node-2 has to reboot for its satellite isn't known, the one it has staged wasn't read: no route. Run the update again",
+		"whether node-2 has to reboot for its satellite isn't known, the one it has staged wasn't read: no route",
 		pinGate,
 	},
 }
@@ -262,7 +266,7 @@ func TestAnUpdateThatCannotTellIsRefused(t *testing.T) {
 
 			for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
 				p := updating(t, c, a, nil, linstor.Module{}, upgrader{})
-				requireUnjudged(t, p, c, rebootsKnown, tc.want, waiting...)
+				requireUnjudged(t, p, c, rebootsKnown, tc.want+runAgain, waiting...)
 				requireNames(t, "entries", entryNames(p), []string{})
 
 				if saysNothing(p) {
@@ -278,8 +282,8 @@ func TestAnUpdateThatCannotTellIsRefused(t *testing.T) {
 
 	for _, a := range []incusos.UpdateArgs{{}, {StageOnly: true}} {
 		p := updating(t, updated(t), a, nil, linstor.Module{}, upgrader{})
-		if slices.Contains(checkNames(p.Gates()), rebootsKnown) || slices.Contains(checkNames(p.Posts()), noneLeft) || !saysNothing(p) {
-			t.Errorf("with all known the gates are %q, the postconditions %q and the notes %q, want neither %s nor %s and that there is nothing to update", checkNames(p.Gates()), checkNames(p.Posts()), p.Notes(), rebootsKnown, noneLeft)
+		if slices.Contains(checkNames(p.Gates()), rebootsKnown) || !saysNothing(p) {
+			t.Errorf("with all known the gates are %q and the notes %q, want none named %s and that there is nothing to update", checkNames(p.Gates()), p.Notes(), rebootsKnown)
 		}
 	}
 }
@@ -294,7 +298,7 @@ func TestAnUpdateWithWorkHasOneRefusal(t *testing.T) {
 			requireNames(t, "reboots", rebootsIn(p), []string{"node-1"})
 
 			err := checkOf(t, p.Gates(), rebootsKnown)(c)
-			requireError(t, err, tc.want)
+			requireError(t, err, tc.want+runAgain)
 
 			on, _ := model.WaitsOn(err)
 			if on != tc.reporter {
@@ -315,27 +319,81 @@ func TestAnUpdateGivesReasonsThatNoOneGateHas(t *testing.T) {
 	delete(linstor.From(c).Satellites, "node-3")
 
 	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
-	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed"].want))
+	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed"].want)+runAgain)
 	requireContains(t, checkOf(t, p.Gates(), syncName)(c), "node-2 is OFFLINE")
+}
+
+// Why node-2 has to reboot by what it staged, with an older release's satellite and with one of another version than the controller's.
+const (
+	olderStaged = "node-2 has staged the incus-linstor of " + before + ", not that of " + target
+	otherStaged = "node-2 has satellite 1.35.3 staged while the controller is 1.36.0"
+)
+
+// asRun is c as a run observes it, without what the provider offers.
+func asRun(c *model.Cluster) *model.Cluster {
+	incusos.From(c).Offers = nil
+
+	return c
+}
+
+func TestAWholeUpdateLeavesNoMemberToReboot(t *testing.T) {
+	const older = "%s has to reboot: %s has staged the incus-linstor of " + before + ", not that of " + target
+
+	p := updating(t, outdated(t), incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	none := checkOf(t, p.Posts(), noneLeft)
+
+	for name, tc := range map[string]struct {
+		change func(c *model.Cluster, node string)
+		want   string
+	}{
+		"every member updated": {func(*model.Cluster, string) {}, ""},
+		"a newer release staged by each member itself": {
+			func(c *model.Cluster, node string) {
+				changeNode(c, node, func(n *incusos.Node) { n.NextRelease = later })
+			}, "",
+		},
+		"a newer release out while the satellites were staged": {
+			func(c *model.Cluster, node string) {
+				if node != "node-1" {
+					setSatellite(c, node, "1.36.0", later)
+				}
+			}, "",
+		},
+		"the satellites and the controller left as they were": {
+			func(c *model.Cluster, node string) {
+				setSatellite(c, node, "1.35.3", before)
+				linstor.From(c).Controller.Version = "1.35.3"
+			},
+			fmt.Sprintf(older+", "+older+", "+older+nextOne, "node-1", "node-1", "node-2", "node-2", "node-3", "node-3"),
+		},
+	} {
+		c := asRun(updated(t))
+		for node := range c.Members {
+			tc.change(c, node)
+		}
+
+		err := none(c)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("with %s the postcondition returned %v, want %q", name, err, tc.want)
+		}
+	}
 }
 
 // A satellite that reads OFFLINE hides that its member has to reboot, and at VERSION_MISMATCH it is in sync.
 func TestAnUpdateLeavesNoSatelliteBehind(t *testing.T) {
-	const left = "node-2 has to reboot, which this update was planned without: "
-
 	for name, tc := range map[string]struct {
-		now  func(c *model.Cluster) // what became of node-2
-		want string                 // "" when it needs no reboot
+		now func(c *model.Cluster) // what became of node-2
+		why string                 // "" when it needs no reboot
 	}{
 		"ONLINE":           {func(*model.Cluster) {}, ""},
-		"VERSION_MISMATCH": {func(c *model.Cluster) { setConnection(linstor.From(c), "node-2", "VERSION_MISMATCH") }, left + "node-2 runs another satellite than the controller until it reboots. Run the update again"},
+		"VERSION_MISMATCH": {func(c *model.Cluster) { setConnection(linstor.From(c), "node-2", "VERSION_MISMATCH") }, "node-2 runs another satellite than the controller until it reboots"},
 		"an older release's satellite staged": {
 			func(c *model.Cluster) { setSatellite(c, "node-2", "1.36.0", before) },
-			left + "node-2 has staged the incus-linstor of " + before + ", not that of " + target + ". Run the update again",
+			olderStaged,
 		},
 		"another version's satellite staged": {
 			func(c *model.Cluster) { setSatellite(c, "node-2", "1.35.3", target) },
-			left + "node-2 has satellite 1.35.3 staged while the controller is 1.36.0. Run the update again",
+			otherStaged,
 		},
 	} {
 		for work, change := range map[string]func(c *model.Cluster) *model.Cluster{
@@ -351,16 +409,16 @@ func TestAnUpdateLeavesNoSatelliteBehind(t *testing.T) {
 				p := updating(t, planned, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
 				gate, post := checkOf(t, p.Gates(), rebootsKnown)(now), checkOf(t, p.Posts(), noneLeft)(now)
 
-				if tc.want == "" {
+				if tc.why == "" {
 					requireHolds(t, "the gate", func(*model.Cluster) error { return gate }, now, true)
 					requireHolds(t, "the postcondition", func(*model.Cluster) error { return post }, now, true)
 
 					return
 				}
 
-				requireError(t, gate, tc.want)
+				requireError(t, gate, "node-2 has to reboot, which this update was planned without: "+tc.why+runAgain)
 				requireWontRecover(t, gate, true)
-				requireError(t, post, tc.want)
+				requireError(t, post, "node-2 has to reboot: "+tc.why+nextOne)
 				requireWontRecover(t, post, false)
 			})
 		}
@@ -424,7 +482,8 @@ func TestUpdateWithoutLINSTOR(t *testing.T) {
 		requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(bare.Gates()), noModule))
 		requireNames(t, "entries", entryNames(p), entryNames(bare))
 		requireNames(t, "notes", p.Notes(), bare.Notes())
-		requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
+		requireNames(t, "postconditions", checkNames(p.Posts()), append(checkNames(bare.Posts()), noneLeft))
+		requireHolds(t, "the postcondition "+noneLeft, checkOf(t, p.Posts(), noneLeft), c, true)
 	}
 }
 
@@ -448,7 +507,7 @@ func TestMemberOrderOfLINSTOR(t *testing.T) {
 	linstor.From(c).Unread = "no route"
 
 	constraints, err = linstor.Module{}.MemberOrder(c)
-	requireError(t, err, "the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and run the update again")
+	requireError(t, err, "the controller's lists weren't read: no route. If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>")
 
 	on, _ := model.WaitsOn(err)
 	if len(constraints) > 0 || on != syncName {
@@ -648,6 +707,13 @@ func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
 		t.Errorf("with every satellite current the entries are %q and the notes %q, want none and one that says there is nothing to update", entryNames(p), p.Notes())
 	}
 
+	// The satellite of a later release that one member has already tells whether that one is another version.
+	for version, want := range map[string][]string{"1.36.0": {}, "1.37.0": {"node-2", "node-3", "node-1"}} {
+		ahead := updated(t)
+		setSatellite(ahead, "node-2", version, later)
+		requireNames(t, "reboots with node-2's satellite of a later release at "+version, rebootsIn(plans(ahead)), want)
+	}
+
 	linstor.From(left).Controller.Connection = ""
 
 	for name, c := range map[string]*model.Cluster{"no controller": left, "an unread controller": silent(old), "no application": current} {
@@ -655,7 +721,7 @@ func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
 			changeNode(c, "node-1", func(n *incusos.Node) { n.Applications = nil })
 		}
 
-		needed, _ := linstor.Module{}.NeedsReboot(c, "node-1")
+		needed, _ := linstor.Module{}.NeedsReboot(c, "node-1", target)
 		if needed {
 			t.Errorf("with %s node-1 needs a reboot, want none", name)
 		}
@@ -664,7 +730,7 @@ func TestUpdateRebootsForTheSatelliteAlone(t *testing.T) {
 	// The release of a member's satellite tells without the controller.
 	setSatellite(old, "node-1", "1.35.3", before)
 
-	needed, why := linstor.Module{}.NeedsReboot(old, "node-1")
+	needed, why := linstor.Module{}.NeedsReboot(old, "node-1", target)
 	requireError(t, why, "node-1 has staged the incus-linstor of "+before+", not that of "+target)
 
 	if !needed {

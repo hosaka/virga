@@ -29,7 +29,7 @@ const (
 const stopInPlace = "stop"
 
 // bringController comes before what to do once a controller that gave no lists runs. Incus starts no instance on a member that is Evacuated.
-const bringController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>, and "
+const bringController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>"
 
 var (
 	_ incusos.Rebooter  = Module{}
@@ -200,7 +200,7 @@ func sizesPlannedOn(planned *model.Cluster, member string) model.Check {
 func syncedOrStartAgain(c *model.Cluster) error {
 	err := Synced(c)
 	if errors.Is(err, errListsUnread) {
-		return fmt.Errorf("%w. %s", err, bringController+"start this again")
+		return fmt.Errorf("%w. %s", err, bringController+", and start this again")
 	}
 
 	return err
@@ -449,7 +449,7 @@ func gaveNothing(err error) bool {
 // withController is how a wait goes on when it failed because the controller gave no answer or no lists, "" after any other report.
 func withController(report error) string {
 	if gaveNothing(report) {
-		return bringController + "resume the operation"
+		return bringController + ", and resume the operation"
 	}
 
 	return ""
