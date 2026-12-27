@@ -6,5 +6,8 @@ var (
 	ParseStatus = parseStatus
 )
 
+// CentralGates adds the gates on the centrals to a plan, with whether that stops the apps.
+var CentralGates = centralGates
+
 // NetworkReads is how many of a member's networks are read at once.
 const NetworkReads = networkReads

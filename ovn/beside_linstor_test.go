@@ -1,0 +1,162 @@
+package ovn_test
+
+import (
+	"slices"
+	"testing"
+
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/linstor"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/ovn"
+	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/tofu"
+)
+
+// withBoth is the model that just test example cluster-linstor recorded of its cluster, with the OVN of complete on it: the centrals run on the local pool data and the bridge infra.
+func withBoth(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	codec := module.Codec([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tofu.Module{}})
+	codec["controller"] = tofu.Module{}.DecodePart // the example's own module, whose part is empty too
+
+	c, err := model.Load("../test/models/linstor.json", codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	centrals := powered()
+	c.SetPart("ovn", ovn.From(centrals))
+
+	for _, i := range cluster.From(centrals).Instances[1:] {
+		i.Pools = []string{"data"}
+		cluster.From(c).Instances = append(cluster.From(c).Instances, i)
+	}
+
+	return c
+}
+
+// inEitherOrder runs test with the plan of intent built from c by linstor before ovn, then by ovn before linstor.
+func inEitherOrder(t *testing.T, c *model.Cluster, intent op.Intent, test func(t *testing.T, p *plan.Plan, first, second string)) {
+	t.Helper()
+
+	for _, modules := range [][]module.Module{{linstor.Module{}, ovn.Module{}}, {ovn.Module{}, linstor.Module{}}} {
+		first, second := modules[0].Name(), modules[1].Name()
+
+		t.Run(first+" before "+second, func(t *testing.T) {
+			test(t, planBy(t, append([]module.Module{incusos.Module{}, cluster.Module{}}, modules...), c, intent, nil), first, second)
+		})
+	}
+}
+
+// ofModules are the names each of first and second has in names, joined in that order.
+func ofModules(names map[string][]string, first, second string) []string {
+	return slices.Concat(names[first], names[second])
+}
+
+func TestPowerOffWithBoth(t *testing.T) {
+	const (
+		onLinstor = "no infrastructure has a volume on LINSTOR"
+		remote    = "default/ovn-central-2 is infrastructure and has a volume in the LINSTOR pool remote. Move it to a local pool first"
+		onApps    = "default/ovn-central-2 is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's"
+		later     = "default/linstor-controller is infrastructure on the OVN network apps, which comes up after a power-on only once Incus has tried it again, up to a minute after the centrals run"
+		vm        = "default/vm runs and shows no address, so it may have 10.0.0.101 or 10.0.0.102 or 10.0.0.103. Stop it, or have Incus see its address, as with the incus-agent in a virtual machine"
+		leaves    = "the apps it stops: default/app. The infrastructure it leaves running: default/linstor-controller, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"
+	)
+
+	gates := map[string][]string{
+		"linstor": {
+			"LINSTOR's controller is known", onLinstor, "LINSTOR is in sync", "every member starts the controller's satellite",
+			"whether each replica is in use is known", "the size of every exact volume was read", "no volume grew since this was planned",
+		},
+		"ovn": {knownGate, networkGate, completeName},
+	}
+
+	// The fourth of the instances is ovn-central-2, after the app and the controller.
+	change := func(change func(controller, central *cluster.Instance)) *model.Cluster {
+		c := withBoth(t)
+		change(&cluster.From(c).Instances[1], &cluster.From(c).Instances[3])
+
+		return c
+	}
+
+	c := change(func(controller, _ *cluster.Instance) { controller.Networks = []string{"apps"} })
+
+	inEitherOrder(t, c, cluster.PowerOff.With(cluster.PowerOffArgs{}), func(t *testing.T, p *plan.Plan, first, second string) {
+		requireNames(t, "gates", gateNames(p), slices.Concat(clusterGates, ofModules(gates, first, second)))
+		requireRefusals(t, p, c, map[string]string{})
+		requireNames(t, "entries", entryNames(p), []string{
+			"note the running apps",
+			"stop the apps of priority 0",
+			"LINSTOR is in sync", "no replica is in use",
+			"power off node-1", "power off node-2", "power off node-3",
+			"nothing answers at any member's address",
+		})
+		requireNames(t, "notes", p.Notes(), []string{later, leaves})
+		requireNoStepOn(t, p, "linstor-controller")
+		requireNoStepOn(t, p, "ovn-central")
+
+		// Each module gives its own reason against the same central.
+		requireRefusals(t, p, change(func(_, central *cluster.Instance) { central.Pools = []string{"remote"} }), map[string]string{onLinstor: remote})
+		requireRefusals(t, p, change(func(_, central *cluster.Instance) {
+			central.Pools, central.Networks = []string{"remote"}, []string{"apps"}
+		}), map[string]string{onLinstor: remote, networkGate: onApps})
+
+		stopped := withBoth(t)
+		cluster.From(stopped).Instances[3].Pools = []string{"remote"}
+		down(ovn.From(stopped), 2)
+		requireRefusals(t, p, stopped, map[string]string{onLinstor: remote, completeName: down3})
+
+		// An instance that shows no address may be a central, and is no reason against linstor's gates.
+		silent := withBoth(t)
+		hideAll(vm)(silent, ovn.From(silent))
+		requireRefusals(t, p, silent, map[string]string{
+			knownGate:    "which instances OVN's centrals run in isn't known: " + vm,
+			networkGate:  waitsOn(knownGate),
+			completeName: waitsOn(knownGate),
+		})
+
+		out := withBoth(t)
+		moveOut(out, ovn.From(out))
+		requireRefusals(t, p, out, map[string]string{})
+	})
+}
+
+// On a resume both modules say how to go on in the same words.
+func TestPowerOffResumeWithBoth(t *testing.T) {
+	c := withBoth(t)
+	p := planBy(t, []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, ovn.Module{}}, c, cluster.PowerOff.With(cluster.PowerOffArgs{}), []string{"note the running apps"})
+
+	central := &cluster.From(c).Instances[3]
+	central.Pools, central.Networks = []string{"remote"}, []string{"apps"}
+
+	requireRefusals(t, p, c, map[string]string{
+		"no infrastructure has a volume on LINSTOR": "default/ovn-central-2 is infrastructure and has a volume in the LINSTOR pool remote. Move it to a local pool first" + seeTo,
+		networkGate: "default/ovn-central-2 is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's" + seeTo,
+	})
+}
+
+func TestPowerOnWithBoth(t *testing.T) {
+	waits := map[string][]string{
+		"linstor": {"every member's satellite is online", "LINSTOR is in sync"},
+		"ovn":     {completeName, chassisWait, startedWait},
+	}
+
+	c := withBoth(t)
+	s := cluster.From(c)
+	s.Instances[0].Status = "Stopped"
+	s.Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: s.Instances[0].LastUsed}}, ByPowerOff: true}
+
+	inEitherOrder(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}), func(t *testing.T, p *plan.Plan, first, second string) {
+		requireNames(t, "entries", entryNames(p), onEntries(ofModules(waits, first, second)...))
+
+		for _, name := range ofModules(waits, first, second) {
+			err := waitOf(t, p, name).Check(c)
+			if err != nil {
+				t.Errorf("the wait %s returned %v with both up, want it to hold", name, err)
+			}
+		}
+	})
+}

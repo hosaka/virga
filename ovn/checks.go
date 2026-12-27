@@ -23,15 +23,7 @@ var (
 
 // RaftComplete holds when on every central both databases say they are a cluster member, name a leader and list a server for each address of the key.
 var RaftComplete = onDatabases(func(_ *model.Cluster, s *State) error {
-	var errs []error
-
-	for _, central := range s.Centrals {
-		for _, db := range central.databases() {
-			errs = append(errs, central.vouches(db), central.listsServers(db, len(s.Centrals)))
-		}
-	}
-
-	return report(errs)
+	return raftsComplete(s, s.Centrals)
 })
 
 // HasLeader holds when each database has a leader by the word of one central.
@@ -171,6 +163,19 @@ type database struct {
 
 func (central Central) databases() []database {
 	return []database{{northboundName, central.Northbound}, {southboundName, central.Southbound}}
+}
+
+// raftsComplete is why the databases of centrals, some of s's, aren't complete, nil when they are.
+func raftsComplete(s *State, centrals []Central) error {
+	var errs []error
+
+	for _, central := range centrals {
+		for _, db := range central.databases() {
+			errs = append(errs, central.vouches(db), central.listsServers(db, len(s.Centrals)))
+		}
+	}
+
+	return report(errs)
 }
 
 // called is what a failure names central by.

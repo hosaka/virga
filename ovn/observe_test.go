@@ -449,32 +449,63 @@ func TestObserveACentralThatIsDown(t *testing.T) {
 }
 
 func TestObserveCentralsOutside(t *testing.T) {
-	const reason = "no running instance has the address 10.171.2.101"
+	const (
+		nowhere = "no running instance has the address 10.171.2.101"
+		all     = "10.171.2.101 or 10.171.2.102 or 10.171.2.103"
+		one     = "default/vm runs and shows no address, so it may have " + all + ". Stop it, or have Incus see its address, as with the incus-agent in a virtual machine"
+		several = "default/vm and team/starting run and show no address, so one of them may have " + all + ". Stop them, or have Incus see their addresses, as with the incus-agent in a virtual machine"
+	)
 
 	app := running("default", "app", "node-1", elsewhere)
+	vm, starting := running("default", "vm", "node-1", ""), running("team", "starting", "node-2", "")
 	three := theCentrals()
+
+	offline := running("default", "offline", "node-1", "")
+	offline.ExpandedDevices = nil
 
 	for _, tc := range []struct {
 		name      string
 		instances []api.InstanceFull
+		reason    string // why the first central is unread
 		outside   bool
 	}{
-		{"in no instance", []api.InstanceFull{app, stopped(running("default", "off", "node-1", ""))}, true},
-		{"one instance shows no address", []api.InstanceFull{app, running("default", "starting", "node-1", "")}, false},
-		{"one is in an instance", []api.InstanceFull{app, three[1]}, false},
-		{"no instance runs", []api.InstanceFull{stopped(three[0]), stopped(three[1])}, false},
+		{"in no instance", []api.InstanceFull{app, stopped(vm)}, nowhere, true},
+		{"one instance has no NIC", []api.InstanceFull{app, offline}, nowhere, true},
+		{"one instance shows no address", []api.InstanceFull{app, offline, vm}, one, false},
+		{"two show none", []api.InstanceFull{starting, app, vm}, several, false},
+		{"one is in an instance", []api.InstanceFull{app, three[1]}, nowhere, false},
+		{"one is, and another instance shows no address", []api.InstanceFull{vm, three[1]}, nowhere, false},
+		{"no instance runs", []api.InstanceFull{stopped(three[0]), stopped(three[1])}, nowhere, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nodes := threeNodes(t)
 			serveCentrals(t, nodes[0], nil)
 
 			got := observe(t, newTarget(t), with(nodes[0], formed(nodes, connection), tc.instances...))
-			requireNotRunning(t, got.Centrals[0], reason)
+			requireNotRunning(t, got.Centrals[0], tc.reason)
 
 			if got.Outside != tc.outside || len(got.Centrals) != 3 {
 				t.Errorf("outside is %t with %d centrals, want %t with 3", got.Outside, len(got.Centrals), tc.outside)
 			}
 		})
+	}
+}
+
+// The run saw the centrals before they stopped, so an instance that shows no address is none of them.
+func TestObserveStoppedCentralsBesideASilentInstance(t *testing.T) {
+	nodes := threeNodes(t)
+	serveCentrals(t, nodes[0], nil)
+	target := newTarget(t)
+	three := theCentrals()
+
+	target.Earlier = with(nodes[0], formed(nodes, connection), three...)
+	observe(t, target, target.Earlier)
+
+	got := observe(t, target, with(nodes[0], formed(nodes, connection), stopped(three[0]), stopped(three[1]), stopped(three[2]), running("default", "vm", "node-1", "")))
+	requireNotRunning(t, got.Centrals[0], "no running instance has the address 10.171.2.101")
+
+	if got.Centrals[0].Instance != "ovn-1" || got.Outside {
+		t.Errorf("the part is %+v, want each central in its instance", got)
 	}
 }
 

@@ -53,11 +53,15 @@ func (Module) Infrastructure(c *model.Cluster) []cluster.Instance {
 
 	for _, central := range From(c).Centrals {
 		i := cluster.Instance{Project: central.Project, Name: central.Instance}
-		listed := slices.ContainsFunc(instances, func(other cluster.Instance) bool { return other.Project == i.Project && other.Name == i.Name })
-		if i.Name != "" && !listed {
+		if i.Name != "" && !slices.ContainsFunc(instances, named(i)) {
 			instances = append(instances, i)
 		}
 	}
 
 	return instances
+}
+
+// named is whether an instance has the project and the name of i.
+func named(i cluster.Instance) func(cluster.Instance) bool {
+	return func(other cluster.Instance) bool { return other.Project == i.Project && other.Name == i.Name }
 }

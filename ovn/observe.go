@@ -167,7 +167,41 @@ func findCentrals(ctx context.Context, t *module.Target, c *model.Cluster, hosts
 		centrals = append(centrals, centralAt(host, found[host]))
 	}
 
-	return centrals, settled && !slices.ContainsFunc(centrals, func(central Central) bool { return central.Instance != "" })
+	if slices.ContainsFunc(centrals, func(central Central) bool { return central.Instance != "" }) {
+		return centrals, false
+	}
+
+	markSilent(centrals, found)
+
+	return centrals, settled
+}
+
+// markSilent sets why centrals, none of which is in a known instance, are unread where found has instances that show no address.
+func markSilent(centrals []Central, found map[string]cluster.Holder) {
+	var addresses, silent []string
+
+	for _, central := range centrals {
+		holder := found[central.Address]
+		if len(holder.Silent) > 0 {
+			addresses, silent = append(addresses, central.Address), holder.Silent
+		}
+	}
+
+	for i, central := range centrals {
+		if slices.Contains(addresses, central.Address) {
+			centrals[i].Unread = mayHave(silent, addresses)
+		}
+	}
+}
+
+// mayHave is why it isn't known which instance has addresses while those of silent, as project/name, run and show none.
+func mayHave(silent, addresses []string) string {
+	text := "%s runs and shows no address, so it may have %s. Stop it, or have Incus see its address, as with the incus-agent in a virtual machine"
+	if len(silent) > 1 {
+		text = "%s run and show no address, so one of them may have %s. Stop them, or have Incus see their addresses, as with the incus-agent in a virtual machine"
+	}
+
+	return fmt.Sprintf(text, cluster.Enumerated(silent), strings.Join(addresses, " or "))
 }
 
 // knownInstances are the instances the run's last observation had for the centrals of the same connection, by address, as c lists them now.
@@ -190,6 +224,18 @@ func knownInstances(t *module.Target, c *model.Cluster) map[string]cluster.Holde
 	return known
 }
 
+// notRunning begins why a central is unread whose address no running instance has. Any other reason says that its instance isn't known.
+const notRunning = "no running instance has the address "
+
+// unknown is why it isn't known which instance has central's address, "" when it is or no running instance has it.
+func (central Central) unknown() string {
+	if strings.HasPrefix(central.Unread, notRunning) {
+		return ""
+	}
+
+	return central.Unread
+}
+
 // centralAt is the central at host, whose instance is holder's. One without an instance that runs is unread.
 func centralAt(host string, holder cluster.Holder) Central {
 	central := Central{Address: host, Unread: holder.Unread}
@@ -200,7 +246,7 @@ func centralAt(host string, holder cluster.Holder) Central {
 	}
 
 	if central.Unread == "" && (i == nil || !cluster.IsRunning(i.Status)) {
-		central.Unread = "no running instance has the address " + host
+		central.Unread = notRunning + host
 	}
 
 	return central
