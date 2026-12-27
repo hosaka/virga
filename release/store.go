@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -421,6 +422,53 @@ func (s *Store) ISO(ctx context.Context, version string) (string, error) {
 // Raw is the path of the release's raw image for the architecture, decompressed. An empty architecture is this machine's.
 func (s *Store) Raw(ctx context.Context, version, architecture string) (string, error) {
 	return s.image(ctx, version, images.UpdateFileTypeImageRaw, cmp.Or(images.UpdateFileArchitecture(architecture), hostArch()))
+}
+
+// Package is the version of the Debian package name in version's OS image for this machine's architecture, as the image's manifest lists it.
+func (s *Store) Package(ctx context.Context, version, name string) (string, error) {
+	idx, err := s.Index(version)
+	if err != nil {
+		return "", err
+	}
+
+	u, _ := idx.Update(version)
+
+	at := slices.IndexFunc(u.Files, func(f images.UpdateFile) bool {
+		return f.Type == images.UpdateFileTypeImageManifest && f.Component == images.UpdateFileComponentOS && f.Architecture == hostArch()
+	})
+	if at < 0 {
+		return "", fmt.Errorf("release %s has no %s of the OS for %s", version, images.UpdateFileTypeImageManifest, hostArch())
+	}
+
+	path, err := s.decompressed(ctx, version, u.Files[at].Filename)
+	if err != nil {
+		return "", err
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+
+	var manifest struct {
+		Packages []struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"packages"`
+	}
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+
+	for _, p := range manifest.Packages {
+		if p.Name == name {
+			return p.Version, nil
+		}
+	}
+
+	return "", fmt.Errorf("release %s has no package %s", version, name)
 }
 
 func (s *Store) image(ctx context.Context, version string, kind images.UpdateFileType, architecture images.UpdateFileArchitecture) (string, error) {
