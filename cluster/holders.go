@@ -21,11 +21,12 @@ const NoState = "Incus gives no state of "
 type Holder struct {
 	Instance *Instance // nil when none that runs has one
 	Unread   string    // why it isn't known, as when several have one
+	Silent   []string  // without the two, those that run and show no address but may have one, as project/name in order
 }
 
 // HoldersOf asks once, over all projects, which instance has an address of each of hosts.
 //
-// settled says that a host without an instance is in none that runs: the cluster's instances were read, each that runs showed an address, and no host is unread.
+// settled says that a host without an instance is in none that runs: the cluster's instances were read, each that runs and may have an address showed one, and no host is unread.
 // whose says whom the addresses belong to, as "the controller's", and only words the reasons.
 func HoldersOf(ctx context.Context, t *module.Target, c *model.Cluster, whose string, hosts []string) (holders map[string]Holder, settled bool) {
 	holders = map[string]Holder{}
@@ -55,11 +56,11 @@ func HoldersOf(ctx context.Context, t *module.Target, c *model.Cluster, whose st
 		return holders, false
 	}
 
-	stateless, shown := unseen(From(c).Instances, answer)
-	settled = From(c).Unread == "" && shown && len(stateless) == 0 && len(holders) == 0
+	stateless, silent, told := unseen(From(c).Instances, answer)
+	settled = From(c).Unread == "" && told && len(holders) == 0
 
 	for host, found := range addresses {
-		h := holderOf(whose, found, answer, stateless)
+		h := holderOf(whose, found, answer, stateless, silent)
 		holders[host] = h
 		settled = settled && h.Unread == ""
 	}
@@ -107,8 +108,8 @@ func readStates(ctx context.Context, t *module.Target, c *model.Cluster) (answer
 	return answer, ""
 }
 
-// holderOf is what answer and the instances it has no state of tell of a host with addresses.
-func holderOf(whose string, addresses []string, answer []api.InstanceFull, stateless []string) Holder {
+// holderOf is what answer, the instances it has no state of and the silent ones tell of a host with addresses.
+func holderOf(whose string, addresses []string, answer []api.InstanceFull, stateless, silent []string) Holder {
 	found := instancesAt(addresses, answer)
 
 	switch {
@@ -120,7 +121,7 @@ func holderOf(whose string, addresses []string, answer []api.InstanceFull, state
 		return Holder{Unread: fmt.Sprintf("%s%s, which may have %s address", NoState, strings.Join(stateless, ", "), whose)}
 	}
 
-	return Holder{}
+	return Holder{Silent: silent}
 }
 
 // instancesAt are those of answer that have one of addresses, of the project default alone when one of them is in it.
@@ -141,24 +142,28 @@ func instancesAt(addresses []string, answer []api.InstanceFull) []Instance {
 	return found
 }
 
-// unseen are the instances that run and that answer has no state of, as project/name in order. Incus leaves one that moves out of its answer. shown is set when answer shows an address of every one that listed has as running.
-func unseen(listed []Instance, answer []api.InstanceFull) (stateless []string, shown bool) {
-	addressed := map[string]bool{} // by project/name, whether answer has an address of it
+// unseen are the instances that run and that answer has no state of, and the silent ones, which show no address and may have one, both as project/name in order. Incus leaves one that moves out of its answer. told is set when answer tells the addresses of every one that runs, there or in listed.
+func unseen(listed []Instance, answer []api.InstanceFull) (stateless, silent []string, told bool) {
+	known := map[string]bool{} // by project/name, whether answer tells its addresses
 
 	for _, i := range answer {
 		ref := i.Project + "/" + i.Name
-		addressed[ref] = len(addressesIn(i.State)) > 0
+		known[ref] = len(addressesIn(i.State)) > 0 || i.State != nil && !mayHaveAddress(i)
 
-		if i.State == nil && i.Status != api.Stopped.String() {
+		switch {
+		case known[ref] || i.Status == api.Stopped.String():
+		case i.State == nil:
 			stateless = append(stateless, ref)
+		default:
+			silent = append(silent, ref)
 		}
 	}
 
-	shown = true
+	told = true
 
 	for _, ref := range sortedRefs(running(listed)) {
-		has, answered := addressed[ref]
-		shown = shown && has
+		tells, answered := known[ref]
+		told = told && tells
 
 		if !answered {
 			stateless = append(stateless, ref)
@@ -166,8 +171,20 @@ func unseen(listed []Instance, answer []api.InstanceFull) (stateless []string, s
 	}
 
 	slices.Sort(stateless)
+	slices.Sort(silent)
 
-	return stateless, shown
+	return stateless, silent, told && len(stateless) == 0 && len(silent) == 0
+}
+
+// mayHaveAddress reports whether i has a device that can carry a network. One of type usb doesn't count, since a token in a virtual machine would then block every power-off.
+func mayHaveAddress(i api.InstanceFull) bool {
+	for _, device := range i.ExpandedDevices {
+		if slices.Contains([]string{"nic", "infiniband", "pci"}, device["type"]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // sortedRefs are instances as project/name, in order.

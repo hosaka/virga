@@ -15,10 +15,13 @@ import (
 	"hosaka.cc/virga/model"
 )
 
+// nic are the devices of an instance with a NIC alone.
+var nic = map[string]map[string]string{"eth0": {"type": "nic", "network": "apps"}}
+
 // running is an instance on node-1 that runs with address, as GET /1.0/instances?recursion=2 has it.
 func running(project, name, address string) api.InstanceFull {
 	return api.InstanceFull{
-		Instance: api.Instance{Project: project, Name: name, Location: "node-1", Status: "Running"},
+		Instance: api.Instance{Project: project, Name: name, Location: "node-1", Status: "Running", ExpandedDevices: nic},
 		State: &api.InstanceState{Network: map[string]api.InstanceStateNetwork{
 			"lo":   {Addresses: []api.InstanceStateNetworkAddress{{Address: "127.0.0.1", Scope: "local"}}},
 			"eth0": {Addresses: []api.InstanceStateNetworkAddress{{Address: address, Scope: "global"}}},
@@ -215,7 +218,10 @@ func TestFindInstanceAfterAnIncompleteAnswer(t *testing.T) {
 	starting := running("infra", "ctl", "127.0.0.1")
 	delete(starting.State.Network, "eth0")
 
-	stopped := api.InstanceFull{Instance: api.Instance{Project: "infra", Name: "ctl", Location: "node-1", Status: "Stopped"}, State: &api.InstanceState{}}
+	offline := starting
+	offline.ExpandedDevices = nil
+
+	stopped := api.InstanceFull{Instance: api.Instance{Project: "infra", Name: "ctl", Location: "node-1", Status: "Stopped", ExpandedDevices: nic}, State: &api.InstanceState{}}
 
 	for _, tc := range []struct {
 		name   string
@@ -228,6 +234,7 @@ func TestFindInstanceAfterAnIncompleteAnswer(t *testing.T) {
 		{"left out and listed as stopped", stopped, []api.InstanceFull{app}, "", 0},
 		{"stopped meanwhile, and started again", ctl, []api.InstanceFull{app, stopped}, "", 1},
 		{"without an address yet", starting, []api.InstanceFull{app, starting}, "", 1},
+		{"without a NIC", offline, []api.InstanceFull{app, offline}, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nodes := threeNodes(t)

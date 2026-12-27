@@ -129,10 +129,13 @@ func observe(t *testing.T, target *module.Target, c *model.Cluster) *ovn.State {
 	return ovn.From(c)
 }
 
+// nic are the devices of an instance with a NIC alone.
+var nic = map[string]map[string]string{"eth0": {"type": "nic", "network": "apps"}}
+
 // running is an instance that runs on member with address, none when "", as GET /1.0/instances?recursion=2 has it.
 func running(project, name, member, address string) api.InstanceFull {
 	i := api.InstanceFull{
-		Instance: api.Instance{Project: project, Name: name, Location: member, Status: "Running"},
+		Instance: api.Instance{Project: project, Name: name, Location: member, Status: "Running", ExpandedDevices: nic},
 		State:    &api.InstanceState{Network: map[string]api.InstanceStateNetwork{}},
 	}
 

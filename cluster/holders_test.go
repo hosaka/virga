@@ -3,6 +3,7 @@ package cluster_test
 import (
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 )
 
-// instanceAt is an instance that runs on node-1 with address, none when "", as GET /1.0/instances?recursion=2 has it.
+// instanceAt is an instance that runs on node-1 with address, without a NIC when "", as GET /1.0/instances?recursion=2 has it.
 func instanceAt(project, name, address string) api.InstanceFull {
 	i := api.InstanceFull{
 		Instance: api.Instance{Project: project, Name: name, Location: "node-1", Status: "Running"},
@@ -23,8 +24,16 @@ func instanceAt(project, name, address string) api.InstanceFull {
 	}
 
 	if address != "" {
+		i = withDevice("nic", i)
 		i.State.Network["eth0"] = api.InstanceStateNetwork{Addresses: []api.InstanceStateNetworkAddress{{Address: address, Scope: "global"}}}
 	}
+
+	return i
+}
+
+// withDevice is i with a device of type kind beside its root disk, and no address yet.
+func withDevice(kind string, i api.InstanceFull) api.InstanceFull {
+	i.ExpandedDevices = map[string]map[string]string{"root": {"type": "disk", "path": "/"}, "device": {"type": kind}}
 
 	return i
 }
@@ -41,6 +50,7 @@ func TestHoldersOf(t *testing.T) {
 		hosts     []string
 		instances []api.InstanceFull
 		want      map[string]string // the holder of each host as project/name, else why it isn't known, else ""
+		silent    []string          // of each host whose want is ""
 		settled   bool
 	}{
 		{
@@ -64,10 +74,24 @@ func TestHoldersOf(t *testing.T) {
 			settled:   true,
 		},
 		{
-			name:      "one without an address",
+			name:      "one without a NIC",
 			hosts:     []string{"10.0.0.1", "10.0.0.2"},
-			instances: []api.InstanceFull{instanceAt("default", "a", "10.0.0.1"), instanceAt("default", "starting", "")},
+			instances: []api.InstanceFull{instanceAt("default", "a", "10.0.0.1"), instanceAt("default", "offline", "")},
 			want:      map[string]string{"10.0.0.1": "default/a", "10.0.0.2": ""},
+			settled:   true,
+		},
+		{
+			name:      "two that show no address",
+			hosts:     []string{"10.0.0.1", "10.0.0.2"},
+			instances: []api.InstanceFull{instanceAt("default", "a", "10.0.0.1"), withDevice("nic", instanceAt("team", "vm", "")), withDevice("nic", instanceAt("default", "starting", ""))},
+			want:      map[string]string{"10.0.0.1": "default/a", "10.0.0.2": ""},
+			silent:    []string{"default/starting", "team/vm"},
+		},
+		{
+			name:      "one that shows no address and one without a state",
+			hosts:     []string{"10.0.0.1"},
+			instances: []api.InstanceFull{withDevice("nic", instanceAt("default", "starting", "")), lost},
+			want:      map[string]string{"10.0.0.1": "Incus gives no state of team/lost, which may have a central's address"},
 		},
 		{
 			name:      "one without a state",
@@ -110,6 +134,15 @@ func TestHoldersOf(t *testing.T) {
 					got[host] += h.Instance.Project + "/" + h.Instance.Name
 				}
 
+				var silent []string
+				if got[host] == "" {
+					silent = tc.silent
+				}
+
+				if !slices.Equal(h.Silent, silent) {
+					t.Errorf("%s: %v show no address, want %v", host, h.Silent, silent)
+				}
+
 				// The lookup's own error follows the text.
 				if host == "central.test" {
 					text, why, _ := strings.Cut(got[host], ": ")
@@ -128,6 +161,31 @@ func TestHoldersOf(t *testing.T) {
 			asked := slices.DeleteFunc(nodes[0].Requests()[before:], func(r string) bool { return !strings.Contains(r, "/1.0/instances") })
 			if len(asked) != 1 || !strings.HasPrefix(asked[0], "GET /1.0/instances?") || !strings.Contains(asked[0], "recursion=2") {
 				t.Errorf("the requests for instances are %v, want one list with every state", asked)
+			}
+		})
+	}
+}
+
+// An instance that shows no address may have one all the same when a device of it can carry a network.
+func TestHoldersOfByTheDevicesOfASilentInstance(t *testing.T) {
+	for kind, silent := range map[string][]string{
+		"nic":        {"default/vm"},
+		"infiniband": {"default/vm"},
+		"pci":        {"default/vm"},
+		"usb":        nil,
+		"gpu":        nil,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			nodes := threeMembers(t)
+			target := envTarget(t, nodes)
+			c := observe(t, target)
+			nodes[0].Handle("/1.0/instances", []api.InstanceFull{withDevice(kind, instanceAt("default", "vm", ""))})
+
+			cluster.From(c).Instances = []cluster.Instance{{Project: "default", Name: "vm", Member: "node-1", Status: "Running"}}
+
+			holders, settled := cluster.HoldersOf(t.Context(), target, c, "a central's", []string{"10.0.0.1"})
+			if !reflect.DeepEqual(holders["10.0.0.1"], cluster.Holder{Silent: silent}) || settled != (silent == nil) {
+				t.Errorf("the holders are %+v, settled %t, want %q as silent, and settled only without any", holders, settled, silent)
 			}
 		})
 	}
@@ -157,12 +215,12 @@ func TestHoldersOfWithTheInstancesUnread(t *testing.T) {
 	nodes := threeMembers(t)
 	target := envTarget(t, nodes)
 	c := observe(t, target)
-	nodes[0].Handle("/1.0/instances", []api.InstanceFull{instanceAt("default", "starting", "")})
+	nodes[0].Handle("/1.0/instances", []api.InstanceFull{instanceAt("default", "offline", "")})
 
 	cluster.From(c).Instances, cluster.From(c).Unread = []cluster.Instance{}, "the instances: boom"
 
 	holders, settled := cluster.HoldersOf(t.Context(), target, c, "a central's", []string{"10.0.0.1"})
-	if holders["10.0.0.1"] != (cluster.Holder{}) || settled {
+	if !reflect.DeepEqual(holders["10.0.0.1"], cluster.Holder{}) || settled {
 		t.Errorf("the holders are %+v, settled %t, want none and unsettled", holders, settled)
 	}
 }
