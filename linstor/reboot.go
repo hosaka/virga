@@ -119,7 +119,7 @@ func noteController(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	const only = "with cluster.evacuate=stop on LINSTOR's controller only it would stop, and "
 
 	e, unlisted := cluster.EvacuationOf(c, a.Member), cluster.From(c).VolumesUnread
-	isController := func(ref string) bool { return ref == refOf(ctl) || strings.HasPrefix(ref, refOf(ctl)+" ") }
+	isController := func(i cluster.Instance) bool { return refOf(i) == refOf(ctl) }
 
 	copied := slices.DeleteFunc(e.Copied, isController)
 	moved := len(copied) + len(slices.DeleteFunc(e.Moved, isController))
@@ -138,7 +138,7 @@ func noteController(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	case len(copied) == 0:
 		p.Note(only + moves + ", with nothing to copy")
 	default:
-		p.Note(fmt.Sprintf("%s%s, %d of them with a copy of the data each way. cluster.evacuate=stop on those keeps them here too", only, moves, len(copied)), copied...)
+		p.Note(fmt.Sprintf("%s%s, %d of them with a copy of the data each way. cluster.evacuate=stop on those keeps them here too", only, moves, len(copied)), cluster.WithLocalPools(c, copied)...)
 	}
 }
 

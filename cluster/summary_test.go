@@ -76,6 +76,15 @@ func TestTheSummaryOfARemoval(t *testing.T) {
 	cluster.From(c).Volumes = nil
 	requireSummary(t, removePlan(c, "node-1"), removes, "caution: deletes 2 instances from the cluster, and what node-1's local pools have of them is lost")
 
+	const unlisted = "caution: which custom volumes on node-1 it deletes isn't known, since the pools' volumes weren't all listed"
+
+	cluster.From(c).VolumesUnread = "boom"
+	requireSummary(t, removePlan(c, "node-1"), removes, "caution: deletes 2 instances from the cluster, and what node-1's local pools have of them is lost", unlisted)
+
+	empty := lost(voters(), "node-1")
+	cluster.From(empty).VolumesUnread = "boom"
+	requireSummary(t, removePlan(empty, "node-1"), removes, unlisted)
+
 	cluster.From(c).Unread = "boom"
 	requireSummary(t, removePlan(c, "node-1"), removes, "caution: what it deletes with node-1 isn't known")
 }
@@ -92,6 +101,14 @@ func TestAPowerOffIsPlannedInTwoParts(t *testing.T) {
 
 	idle := withInstances(formed(nodes(1), "node-1"), app("a", api.Stopped.String(), ""))
 	requireSummary(t, powerOffPlan(idle), "no app runs, powers off node-1")
+
+	cluster.From(idle).Unread = "boom"
+	requireSummary(t, powerOffPlan(idle), "stops the apps, which weren't read, then powers off node-1")
+	requireNames(t, "notes without the instances", powerOffPlan(idle).Notes(), []string{"which apps it stops isn't known, the cluster's instances weren't read: boom", "no module names any infrastructure"})
+
+	silent := poweredOn()
+	silent.Server = nil
+	requireSummary(t, powerOffPlan(silent), "stops the apps, which weren't read, then powers off node-1, node-3, node-2")
 }
 
 func TestAPowerOnIsPlannedInTwoParts(t *testing.T) {
@@ -101,4 +118,7 @@ func TestAPowerOnIsPlannedInTwoParts(t *testing.T) {
 
 	nothing := formed(nodes(1), "node-1")
 	requireSummary(t, powerOnPlan(nothing, cluster.PowerOnArgs{}), "waits for every member and starts no app")
+
+	cluster.From(nothing).Unread = "boom"
+	requireSummary(t, powerOnPlan(nothing, cluster.PowerOnArgs{}), "waits for every member, then starts the apps, which weren't read")
 }

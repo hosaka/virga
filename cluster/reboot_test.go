@@ -144,6 +144,25 @@ func requireSummary(t *testing.T, p *plan.Plan, want ...string) {
 	requireNames(t, "lines of the summary", lines, want)
 }
 
+func TestTheSummaryOfAnEvacuationSaysWhatWasNotRead(t *testing.T) {
+	const moves = "node-2: 1 instance moves to another member and back"
+
+	c := withInstances(threeFormed(), on("web", "node-2", "linstor"))
+	cluster.From(c).Drivers = map[string]cluster.Driver{"linstor": {Name: "linstor", Remote: true}}
+
+	cluster.From(c).VolumesUnread = "boom"
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves, "caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed")
+	requireSummary(t, rebootPlan(c, "node-3"), "reboots node-3", "node-3: no instance runs on it")
+
+	cluster.From(c).NetworksUnread = "boom"
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves,
+		"caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed",
+		"caution: more of node-2's instances may stop, since the cluster's networks weren't read")
+
+	stops := hooked.Module{Label: "a", Mode: func(*model.Cluster, string) (string, string) { return "stop", "it has to" }}
+	requireSummary(t, rebootPlan(c, "node-2", stops), "reboots node-2", "node-2: 1 instance stops, and is down until it is restored")
+}
+
 func TestAMemberWhoseRebootIsOverIsNotSummedUp(t *testing.T) {
 	c := withInstances(threeFormed(), on("web", "node-2"))
 

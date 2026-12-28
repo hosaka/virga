@@ -32,6 +32,8 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 	var summary string
 
+	over := incusos.RebootOver(p, member)
+
 	switch {
 	case mode != "":
 		p.Note(fmt.Sprintf("evacuating %s stops every instance on it: %s", member, why))
@@ -42,14 +44,31 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 
 		summary = member + ": which of its instances stop and which move isn't known"
 	default:
-		e.notes(p, member)
+		e.notes(p, c, member)
 		noteUnlisted(p, s, member)
 
 		summary = e.summary(member)
 	}
 
-	if !incusos.RebootOver(p, member) {
-		p.Summary(summary)
+	if over {
+		return
+	}
+
+	p.Summary(summary)
+
+	if mode == "" && e.Unread == "" && !e.empty() {
+		cautionUnlisted(p, s, member)
+	}
+}
+
+// cautionUnlisted cautions of what wasn't read that an instance on member may stop or be copied for.
+func cautionUnlisted(p *plan.Plan, s *State, member string) {
+	if s.VolumesUnread != "" {
+		p.Caution("more of " + member + "'s instances may stop or be copied, since the pools' volumes weren't all listed")
+	}
+
+	if s.NetworksUnread != "" {
+		p.Caution("more of " + member + "'s instances may stop, since the cluster's networks weren't read")
 	}
 }
 
@@ -86,9 +105,14 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 // AfterRestore adds nothing, since the postcondition waits for what ran on the member.
 func (Module) AfterRestore(*plan.Plan, *model.Cluster, incusos.RebootArgs) {}
 
-// withDevices is i by project and name, with the devices that keep it on its member.
-func withDevices(i Instance) string {
-	return fmt.Sprintf("%s (device %s)", i.ref(), strings.Join(i.FixedBy, ", "))
+// withDevices are the instances by project and name, each with the devices that keep it on its member.
+func withDevices(instances []Instance) []string {
+	named := make([]string, len(instances))
+	for n, i := range instances {
+		named[n] = fmt.Sprintf("%s (device %s)", i.ref(), strings.Join(i.FixedBy, ", "))
+	}
+
+	return named
 }
 
 // runsAgain holds when each instance that runs on member in planned runs in c, on any member.

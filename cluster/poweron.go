@@ -102,9 +102,12 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 		p.Note("stopped and left alone", left...)
 	}
 
-	if len(toStart) > 0 {
+	switch {
+	case formedAndRead(c) != nil:
+		p.Summary("waits for every member, then starts the apps, which weren't read")
+	case len(toStart) > 0:
 		p.Summary("waits for every member, then starts " + numbered(len(toStart), "1 app", "%d apps"))
-	} else {
+	default:
 		p.Summary("waits for every member and starts no app")
 	}
 

@@ -83,11 +83,13 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		}
 	}
 
-	stopping := running(apps(p, c))
+	stopping, unread := running(apps(p, c)), formedAndRead(c)
 
 	switch {
 	case began:
 		p.Summary("powers off " + strings.Join(members, ", "))
+	case unread != nil:
+		p.Summary("stops the apps, which weren't read, then powers off " + strings.Join(members, ", "))
 	case len(stopping) == 0:
 		p.Summary("no app runs, powers off " + strings.Join(members, ", "))
 	default:
@@ -149,6 +151,8 @@ func notesStops(p *plan.Plan, c *model.Cluster, stopping []Instance, began bool)
 	switch {
 	case began:
 		p.Note("the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise")
+	case instancesRead(c) != nil:
+		p.Note(fmt.Sprintf("which apps it stops isn't known, %v", instancesRead(c)))
 	case len(stopping) == 0:
 		p.Note("no app runs, so it stops none")
 	default:
