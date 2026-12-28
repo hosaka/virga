@@ -98,7 +98,7 @@ A runner that runs `just test system` for the workflows of section 10.2 is the h
 The setup Virga expects is a runner of its own for the repository, whose job runs on the host.
 
 - **On the host, not in a container.** The mirror binds the address of the environment's bridge and the tests reach the nodes over it, sections 5.2 and 5.3, so the tests have to run in the network namespace the daemon makes its bridges in. A job on the host does. A job in a container has a namespace of its own, and Forgejo's runner sets the network for all of its jobs at once: it ignores `--network` in a job's container options, checked on runner 13.2.
-- **Of its own.** A run holds the machine for 40 to 100 minutes, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
+- **Of its own.** A run holds the machine for 40 to 110 minutes, and its job is root on a host with KVM and the Incus daemon. A runner registered for this repository alone hands neither the wait nor the host to another repository's jobs.
 
 | Needs | Why |
 |---|---|
@@ -123,7 +123,7 @@ The setup Virga expects is a runner of its own for the repository, whose job run
 - **The runner's memory is fixed,** with no ballooning. A hypervisor that takes memory back from the runner takes it from under running nodes, and with no swap the runner's kernel kills one.
 - **The firmware the nodes boot is the one the runner's Incus ships,** whatever the hypervisor's own. `VIRGA_SECUREBOOT` follows the package the runner's Incus comes from, section 5.2: one that brings its own QEMU and firmware decides it, whatever the distribution under it.
 - **The pool's file system is a disk of its own from the hypervisor,** which can be sized, wiped and replaced without the runner's system disk.
-- **A run takes longer than on hardware,** 61 minutes in two environments on the runner below, where the development workstation takes 43. `docs/TESTING.md` has the times for other numbers of environments.
+- **A run takes longer than on hardware,** 61 minutes in two environments on the runner below, where the development workstation took 43 for the same tests. `docs/TESTING.md` has the times for other numbers of environments.
 
 Checked on: Debian 13, kernel 6.12, in a virtual machine, with Incus 7.8 from Zabbly's package, which brings its own QEMU, 11.2, and UEFI firmware, and swtpm in its `incus-base`. `VIRGA_SECUREBOOT` is `false` there, and the pool is an existing btrfs pool on a disk of its own.
 
@@ -2825,7 +2825,7 @@ Every roadmap phase is proven on the workstation, by the system tests of the are
 
 #### In CI
 
-Two workflow files, System tests and System tests daily, run the same recipe, `just test system`, on a runner, through one composite action, `.forgejo/actions/system`. A run takes the runner for 40 to 100 minutes, so none runs on a pull request, and only System tests runs on a push, to `main`. A run of System tests daily is a nightly below. The records of section 14 have the names of their time, where Full run and Test release are System tests and Nightly is System tests daily. `just system` and `just example` there are `just test system` and `just test example`. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
+Two workflow files, System tests and System tests daily, run the same recipe, `just test system`, on a runner, through one composite action, `.forgejo/actions/system`. A run takes the runner for 40 to 110 minutes, so none runs on a pull request, and only System tests runs on a push, to `main`. A run of System tests daily is a nightly below. The records of section 14 have the names of their time, where Full run and Test release are System tests and Nightly is System tests daily. `just system` and `just example` there are `just test system` and `just test example`. Phases are still proven on the workstation. The runner is a second host, with its own firmware and Incus, and a run there shows the tests don't depend on the first.
 
 | Workflow | Started | Runs the tests on |
 |---|---|---|
@@ -3782,7 +3782,25 @@ Each example is another copy that can fall behind, and this comes before a furth
 
 - **The test that holds an example to what `virga init` writes misses nothing,** `TestExamplesKeepWhatInitWrites` in `adapter/examples_test.go`. It misses a line that init's template dropped and the example keeps, a module or a layer that init gains, the order of the lines, and init's `cluster_test.go`. Nothing holds an example's values files, `secrets.auto.tfvars.example` among them, to the variables its `variables.tf` declares, and with the fix the test does.
 
-**Proven by:** the module's checks hold on `examples/cluster-ovn` once it is bootstrapped, through a member's reboot and through a power-off and a power-on, with its apps reaching each other and the uplink each time. The area `ovn` passes.
+**Proven by:** the area `ovn` and `examples/cluster-ovn` on virtual clusters, the tests these items name, and runs by hand of what no scenario brings about. The module's checks hold on the example once it is bootstrapped, through a member's reboot and through a power-off and a power-on, with its apps reaching each other and the uplink each time. No run had centrals on TLS or on IPv6 addresses, an update of a cluster with OVN, a central that an evacuation moves, or centrals of another series than the members'. What a resume does about OVN rests on unit tests.
+
+- `VIRGA_SYSTEM_ENVS=2 just test system` passed all 40 tests in 49 minutes 30 seconds at `25bccb2`. `TestOVNNodeJoins` took 4 minutes 48 of them.
+- `just test example all` passed the three examples in 53 minutes there, `cluster-basic` in 6 minutes 45 seconds, `cluster-linstor` in 31 minutes 59 and `cluster-ovn` in 14 minutes 14.
+- By hand on `examples/cluster-ovn`:
+  - Without the power-on's wait `every OVN network has started` the scenario failed at its first check. The two apps reached each other, and the uplink answered neither right away nor 32 seconds later.
+  - `virga centrals setup` run again took 8 seconds, changed nothing and restarted no database, no `ovn-northd` and no `ovn-controller`.
+- `install.sh` in a container with Debian 13, against `pkgs.zabbly.com`. For a series the repository lacks it ended with exit code 3 and left the central's pin as it was, and `apt upgrade` offered no other series. Killed at seven points of the install, it installed everything when it ran again.
+
+**Settles:**
+- **The host has nothing to provide for an uplink.** It is a `physical` network on the bridge that IncusOS makes of the node's interface, with the LAN's gateway and ten free addresses. The apps reach the LAN, the internet and each other, with an MTU of 1442.
+- **The members' services come before Incus's key.** Incus connects to the member's Open vSwitch as the key is set, and refuses it while that doesn't run. IncusOS's own `ovn-initialize` fails on this, after 107 seconds and with its three centrals left running.
+- **How long OVN takes to come up:** 27 seconds for three instances, 13 for the packages in all three at once, 1 for the three services and 10 for the networks and the apps.
+- **What a reboot of the member with both databases' leaders costs:** the reboot took 47 seconds. Of 95 packets between two apps on other members none was lost, and 4 of 95 to the uplink.
+- **What a power-off does without a majority:** the first member was off after 2 seconds, and each of the other two after 2 to 43. Virga needs nothing for it.
+- **What a power-on has to wait for:** the networks and not the databases. Both were complete at the first look, seconds after the last central ran. The uplink came 41 to 55 seconds later, while Incus showed every network as `Created` and had no warning. Only the port on the uplink's bridge tells, section 6.5.
+- **A reinstalled node joins once its old chassis is gone.** Before that the join ended as done, and an app on the node got no address. `ovn-sbctl chassis-del` works in the central that leads alone, so the refusal names it with `--no-leader-only`.
+- **Which OVN a member runs** is in its release's manifest, and no API of the member gives it. `pkgs.zabbly.com` has the newest of two series, so the example's centrals take the series of the members, and the members are updated first.
+- **A request's error could show the OVN service's key.** Go's HTTP client quotes an answer that isn't HTTP in its error, which went into the record and the log. No error of a request quotes an answer any more.
 
 ### Phase 12: node loss on an example
 

@@ -28,7 +28,7 @@ The whole suite runs in two more ways:
 - **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 - **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 100 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
 
 ### How many environments to give the runner
 
@@ -41,6 +41,7 @@ The repository's Actions variable `VIRGA_SYSTEM_ENVS` says how many environments
 | 3 | 47 min | 51% | 17 GiB | 5.8 | 11.5 |
 | 4 | 43 min | 55% | 22 GiB | 7.7 | 12 |
 
+- **The area `ovn` isn't in these times.** It adds about 13 minutes in one environment.
 - **Count 4 CPUs and 12 GiB of memory for each environment.** A run used less memory than that, but 12 GiB is what its three nodes may take.
 - **More environments help less and less.** On this runner 3 is the best choice: with 4 all the CPUs were busy at times, and the run was only 4 minutes shorter.
 
@@ -115,7 +116,7 @@ just test system                                                    # the whole 
   - The places are the host's, whatever started the tests, so a second run beside the first is safe. It waits wherever it needs a place that the first one has. A run at 1 only ever takes place 1.
   - A place is a lock on a file in `$TMPDIR/virga-system`. Two runs with different `TMPDIR`s don't see each other's.
 - **The recipe stops a package at 60 minutes,** with `-timeout`, and the wait for a place counts. A process that has waited for half of the time it had left gives up, and its test fails with who has the places. A `-timeout` of your own replaces the recipe's.
-- **The whole suite takes about 76 minutes in one environment and 44 to 48 in two** on the development workstation. The runner's times are above.
+- **The whole suite takes about 90 minutes in one environment and 50 in two** on the development workstation. The runner's times are above.
 - **Without `just`,** give `go test` what the recipe does: `CGO_ENABLED=0 go test -v -tags system -count=1 -p 1 -timeout 60m ./test/system/cluster/...`. `-p` is how many packages it starts at once, so it goes with `VIRGA_SYSTEM_ENVS`. With a higher `-p` the packages over the number only wait, and with `-p` over 1 `go test -v` prints a package's output when the package ends, so you don't see it wait. Without `-timeout` `go test` stops a package at 10 minutes, less than `update` takes. Run `./test/system/ci/` in a command of its own, since it waits for every other package.
 - **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
 
