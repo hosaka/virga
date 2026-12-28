@@ -577,7 +577,7 @@ func TestResumeAfterTheLastWaitTimedOut(t *testing.T) {
 		t.Fatalf("the resume's Operate() = %v with the step run %d times in all, want nil and 1", err, ran.Load())
 	}
 
-	want := []string{"plan test.op on lab: 0 nodes", "step join: done already", "wait peers: to do", "step join: done already", "wait peers: done", "operation " + id + ": done"}
+	want := []string{"plan test.op on lab: 0 nodes", "  no step to do, 1 done already", "step join: done already", "wait peers: to do", "operation " + id + ": started", "step join: done already", "wait peers: done", "operation " + id + ": done"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the resume's output is %q, want %q", lines(out), want)
 	}

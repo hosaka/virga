@@ -749,11 +749,11 @@ func TestCarriedDryRun(t *testing.T) {
 		p.Post("p", holds)
 	}
 
-	listed := []string{"command " + script + ": to do", "post p: to check"}
+	listed := []string{"note node-3 goes with its volumes", "command " + script + ": to do", "post p: to check"}
 
 	out, r, err := operate(t, lab(), newWorld(), runtime.Request{DryRun: true, By: runtime.Command{Path: script}}, build)
 
-	want := slices.Concat([]string{"note node-3 goes with its volumes", "plan test.op on lab: 0 nodes"}, listed)
+	want := slices.Concat([]string{"plan test.op on lab: 0 nodes"}, listed)
 	if err != nil || !slices.Equal(lines(out), want) {
 		t.Fatalf("Operate() of a dry run = %v with the output %q, want nil and %q", err, lines(out), want)
 	}
@@ -766,8 +766,8 @@ func TestCarriedDryRun(t *testing.T) {
 	// A real cluster lists it too, before the confirmation.
 	out, _, err = operate(t, remote(), newWorld(), runtime.Request{By: runtime.Command{Path: script}}, build)
 	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "--yes") || len(lines(out)) != 4 ||
-		!strings.HasPrefix(lines(out)[1], "plan test.op on home: ") || !strings.HasSuffix(lines(out)[1], fingerprint+", 3 members") || !slices.Equal(lines(out)[2:], listed) {
-		t.Fatalf("Operate() on a real cluster without a terminal = %v with the output %q, want it refused for --yes after the note, the header and %q", err, lines(out), listed)
+		!strings.HasPrefix(lines(out)[0], "plan test.op on home: ") || !strings.HasSuffix(lines(out)[0], fingerprint+", 3 members") || !slices.Equal(lines(out)[1:], listed) {
+		t.Fatalf("Operate() on a real cluster without a terminal = %v with the output %q, want it refused for --yes after the header and %q", err, lines(out), listed)
 	}
 
 	_, err = os.Stat(filepath.Join(dir, "ran"))

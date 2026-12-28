@@ -52,6 +52,8 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, w.Deadline)
 	defer cancel()
 
+	began := time.Now()
+
 	var (
 		last     *model.Cluster
 		report   error
@@ -79,7 +81,7 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 
 		switch {
 		case report == nil:
-			r.event(Event{Kind: "wait", Name: w.Name, Status: "done"})
+			r.event(Event{Kind: "wait", Name: w.Name, Status: "done"}.lasting(time.Since(began)))
 
 			return c, nil
 		case errors.Is(report, model.ErrWontRecover):

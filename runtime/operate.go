@@ -46,6 +46,7 @@ type operation struct {
 	answers map[string]string // the error answer each step got last in an earlier run, by name
 	p       *plan.Plan
 	newest  *model.Cluster // nil once a Do or a wait ran after the last observation
+	listed  bool           // the plan was printed, with its notes, before the run
 }
 
 // Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and the steps that keep no fact, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
@@ -120,12 +121,9 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		}
 	}
 
-	for _, note := range o.p.Notes() {
-		r.note(note)
-	}
-
 	// A detached run prints the plan, since another process carries it out.
-	if q.DryRun || !r.target.Virtual || o.rec != nil || q.Detach != nil {
+	o.listed = q.DryRun || !r.target.Virtual || o.rec != nil || q.Detach != nil
+	if o.listed {
 		o.list(c)
 	}
 
@@ -133,7 +131,7 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 		return nil
 	}
 
-	err = o.confirm()
+	err = o.confirm(c)
 	if err != nil {
 		return err
 	}
@@ -144,6 +142,10 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 	}
 
 	if o.by != nil {
+		if !o.listed {
+			r.notes(o.sections()[0].Notes)
+		}
+
 		return o.carried(ctx, c)
 	}
 
@@ -154,6 +156,10 @@ func (r *Run) Operate(ctx context.Context, q Request) error {
 
 	if q.Detach != nil {
 		return o.detach()
+	}
+
+	if o.listed {
+		r.event(Event{Kind: "operation", Name: o.rec.ID, Status: "started"})
 	}
 
 	return o.end(o.walk(ctx))
@@ -356,7 +362,7 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 		waited  time.Duration // from began to the start of the last observation, 0 for c
 		unread  error         // why the last observation gave no model
 		reports gateReports
-		printed = map[Event]bool{} // each gate's lines while it waits, without their messages
+		printed = map[string][]string{} // the statuses each gate printed while it waited, by its name
 	)
 
 	ticker := time.NewTicker(probeInterval)
@@ -368,7 +374,7 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 		}
 
 		if waited >= o.patience(reports) {
-			return o.decided(reports, unread)
+			return o.decided(reports, unread, printed)
 		}
 
 		for _, g := range o.p.Gates() {
@@ -377,11 +383,9 @@ func (o *operation) gates(ctx context.Context, c *model.Cluster) error {
 				status = "waiting"
 			}
 
-			e := Event{Kind: "gate", Name: g.Name, Status: status}
-			if status != gateOK && !printed[e] {
-				printed[e] = true
-				e.Message = message
-				o.r.event(e)
+			if status != gateOK && !slices.Contains(printed[g.Name], status) {
+				printed[g.Name] = append(printed[g.Name], status)
+				o.r.event(Event{Kind: "gate", Name: g.Name, Status: status, Message: message})
 			}
 		}
 
@@ -430,13 +434,22 @@ func (o *operation) patience(reports gateReports) time.Duration {
 	return longest
 }
 
-// decided prints how each gate stands by reports, and refuses with every one that doesn't hold and with why the last observation gave no model.
-func (o *operation) decided(reports gateReports, unread error) error {
+// decided prints how each gate stands by reports, those that held at once in one line, and refuses with every one that doesn't hold and with why the last observation gave no model. printed has the gates that waited.
+func (o *operation) decided(reports gateReports, unread error, printed map[string][]string) error {
 	var reasons []string
+
+	folds := func(name string) bool { return reports[name] == nil && len(printed[name]) == 0 }
+	o.r.textOnly(o.r.style.gates(o.p.Gates(), folds), false)
 
 	for _, g := range o.p.Gates() {
 		status, message := reports.standing(g.Name)
-		o.r.event(Event{Kind: "gate", Name: g.Name, Status: status, Message: message})
+
+		e := Event{Kind: "gate", Name: g.Name, Status: status, Message: message}
+		if folds(g.Name) {
+			o.r.unshown(e)
+		} else {
+			o.r.event(e)
+		}
 
 		failure := reports.failure(g.Name)
 		if failure != nil {
@@ -523,26 +536,126 @@ func (r gateReports) waitsOn(name string) string {
 	return "" // the gates wait on each other
 }
 
-// note prints a plan's note, "note <text>".
-func (r *Run) note(text string) {
-	text = oneLine(text)
-	r.print(Event{Kind: "note", Message: text}, "note "+text)
+// notes prints a section's notes, each with its items under it.
+func (r *Run) notes(notes []plan.Note) {
+	for _, n := range notes {
+		n.Text = oneLine(n.Text)
+		r.print(Event{Kind: "note", Message: n.Text, Items: n.Items}, r.style.note(n), "note "+n.String())
+	}
 }
 
-// list prints the plan's header, then its entries or the carrier's line in their place, and one line per postcondition.
+// list prints the plan: its header and summary, then its sections, each entry as c says it stands or the carrier's line in their place, and its postconditions.
 func (o *operation) list(c *model.Cluster) {
-	o.r.event(Event{Kind: "plan", Name: o.q.Name + " on " + o.r.target.Name, Message: o.header(c)})
+	header, summary := o.header(c), o.summary(c)
+	o.r.event(header)
 
+	for _, l := range summary {
+		kind := "summary"
+		if l.Caution {
+			kind = "caution"
+		}
+
+		o.r.print(Event{Kind: kind, Message: l.Text}, o.r.style.summary(l), kind+" "+l.Text)
+	}
+
+	_ = o.inSections(func(s plan.Section) error {
+		o.r.notes(s.Notes)
+		o.entries(c, s.Entries)
+
+		return nil
+	}, func() error {
+		if o.by != nil {
+			o.r.event(o.by.event("to do", ""))
+		}
+
+		for _, post := range o.p.Posts() {
+			o.r.event(Event{Kind: "post", Name: post.Name, Status: "to check"})
+		}
+
+		return nil
+	})
+}
+
+// sections are the plan's, or for a carrier one without a title that has every note and the steps that only keep a fact.
+func (o *operation) sections() []plan.Section {
+	if o.by == nil {
+		return o.p.Sections()
+	}
+
+	flat := plan.Section{Entries: o.keeping()}
+	for _, s := range o.p.Sections() {
+		flat.Notes = append(flat.Notes, s.Notes...)
+	}
+
+	return []plan.Section{flat}
+}
+
+// inSections does do in each section of the plan and then posts in that of the postconditions, each under its heading. A plan without titles has no headings.
+func (o *operation) inSections(do func(plan.Section) error, posts func() error) error {
+	defer o.r.leave()
+
+	sections := o.sections()
+	at, total := 0, 0
+
+	for _, s := range sections {
+		if s.Title != "" {
+			total++
+		}
+	}
+
+	titled := total > 0
+	if titled && len(o.p.Posts()) > 0 {
+		total++
+	}
+
+	for _, s := range sections {
+		if s.Title != "" {
+			at++
+			o.r.enter(s.Title, at, total)
+		}
+
+		err := do(s)
+		if err != nil {
+			return err
+		}
+	}
+
+	if titled && len(o.p.Posts()) > 0 {
+		o.r.enter(postconditions, total, total)
+	}
+
+	return posts()
+}
+
+// summary is what the plan says the operation does, and how many of its steps are left to do as c says they stand.
+func (o *operation) summary(c *model.Cluster) []plan.Summary {
+	summary := slices.Clone(o.p.Summaries())
 	if o.by != nil {
-		o.entries(c, o.keeping())
-		o.r.event(o.by.event("to do", ""))
-	} else {
-		o.entries(c, o.p.Entries())
+		return summary
 	}
 
-	for _, post := range o.p.Posts() {
-		o.r.event(Event{Kind: "post", Name: post.Name, Status: "to check"})
+	var left, done int
+
+	for _, e := range o.p.Entries() {
+		switch {
+		case e.Step == nil:
+		case o.doneAlready(e.Step, c):
+			done++
+		default:
+			left++
+		}
 	}
+
+	if left+done == 0 {
+		return summary
+	}
+
+	text := counted(left, "step") + " to do"
+	if done > 0 {
+		text += fmt.Sprintf(", %d done already", done)
+	}
+
+	return append(summary, plan.Summary{Text: text})
 }
 
 // entries prints a line per step and wait of entries, each step as c says it stands.
@@ -571,8 +684,13 @@ func (o *operation) doneByRecord(s *plan.Step) bool {
 	return o.ran[s.Name] && !s.Again
 }
 
-// header names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
-func (o *operation) header(c *model.Cluster) string {
+// header is the plan's first line, which names the operation and the cluster.
+func (o *operation) header(c *model.Cluster) Event {
+	return Event{Kind: "plan", Name: o.q.Name + " on " + o.r.target.Name, Message: o.cluster(c)}
+}
+
+// cluster names the cluster c is of: an environment by its nodes, a real cluster by its address, certificate and members, or by its identity without a list of those.
+func (o *operation) cluster(c *model.Cluster) string {
 	_, err := c.MemberNames()
 
 	switch {
@@ -587,8 +705,8 @@ func (o *operation) header(c *model.Cluster) string {
 	}
 }
 
-// confirm asks before a change to a real cluster, unless the request said yes already.
-func (o *operation) confirm() error {
+// confirm asks before a change to a real cluster, right under the plan's header and summary again, unless the request said yes already.
+func (o *operation) confirm(c *model.Cluster) error {
 	name := o.r.target.Name
 
 	switch {
@@ -596,6 +714,12 @@ func (o *operation) confirm() error {
 		return nil
 	case o.q.Confirm == nil:
 		return refused(fmt.Sprintf("changing the real cluster %s needs a confirmation and stdin isn't a terminal. Pass --yes", name))
+	}
+
+	o.r.textOnly(o.r.style.line(o.header(c)), true)
+
+	for _, l := range o.summary(c) {
+		o.r.textOnly(o.r.style.summary(l), false)
 	}
 
 	yes, err := o.q.Confirm("Type yes to run this on " + name + ": ")
@@ -684,14 +808,20 @@ func (o *operation) walk(ctx context.Context) error {
 		}
 	}
 
-	for _, e := range o.p.Entries() {
-		err := o.entry(ctx, e)
-		if err != nil {
-			return err
+	return o.inSections(func(s plan.Section) error {
+		if !o.listed {
+			o.r.notes(s.Notes)
 		}
-	}
 
-	return o.posts(ctx)
+		for _, e := range s.Entries {
+			err := o.entry(ctx, e)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}, func() error { return o.posts(ctx) })
 }
 
 // end records how the run ended, done when err is nil, held by no process, and is the operation's error.
@@ -728,7 +858,7 @@ func (o *operation) logged(err error, out Outcome) error {
 		return err
 	}
 
-	out.Time, out.Run = time.Now().UTC(), o.r.ID
+	out.Time, out.Run, out.Section = time.Now().UTC(), o.r.ID, o.r.section
 
 	logErr := o.r.records.appendOutcome(o.rec.ID, out)
 	if logErr == nil {
@@ -768,7 +898,7 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 	if s.Done != nil {
 		inEffect, err := o.inEffect(ctx, s)
 		if err != nil {
-			return o.ended(s, err)
+			return o.ended(s, err, 0)
 		}
 
 		if inEffect {
@@ -778,14 +908,22 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 
 	err := o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "started"})
 	if err != nil {
-		return o.ended(s, err)
+		return o.ended(s, err, 0)
 	}
 
-	err = s.Do(ctx, o.r.action(ctx, "step", s.Name))
+	stop := o.r.timed("step", s.Name)
+	err = o.do(ctx, s)
+
+	return o.ended(s, err, stop())
+}
+
+// do runs the Do of s and is nil once s took effect.
+func (o *operation) do(ctx context.Context, s *plan.Step) error {
+	err := s.Do(ctx, o.r.action(ctx, "step", s.Name))
 	o.newest = nil
 
 	if s.Done == nil || plan.IsFinal(err) {
-		return o.ended(s, err)
+		return err
 	}
 
 	deadline := cmp.Or(s.Deadline, plan.DefaultStepDeadline)
@@ -804,13 +942,13 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 
 	switch {
 	case ctx.Err() != nil:
-		return o.ended(s, ctx.Err())
+		return ctx.Err()
 	case report == nil:
-		return o.ended(s, nil)
+		return nil
 	case err != nil:
-		return o.ended(s, err)
+		return err
 	default:
-		return o.ended(s, fmt.Errorf("didn't take effect within %s: %w", deadline, report))
+		return fmt.Errorf("didn't take effect within %s: %w", deadline, report)
 	}
 }
 
@@ -889,10 +1027,10 @@ func (o *operation) skipped(s *plan.Step) error {
 	return o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "skipped"})
 }
 
-// ended prints and logs how s ended, and is its error.
-func (o *operation) ended(s *plan.Step, err error) error {
+// ended prints and logs how s ended after took, and is its error.
+func (o *operation) ended(s *plan.Step, err error, took time.Duration) error {
 	if err != nil {
-		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()})
+		o.r.event(Event{Kind: "step", Name: s.Name, Status: "failed", Message: err.Error()}.lasting(took))
 
 		out := outcome("step", s.Name, err)
 		out.Unsent, out.Answer = plan.IsUnsent(err), plan.Answer(err)
@@ -900,7 +1038,7 @@ func (o *operation) ended(s *plan.Step, err error) error {
 		return o.logged(fmt.Errorf("step %s: %w", s.Name, err), out)
 	}
 
-	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done"})
+	o.r.event(Event{Kind: "step", Name: s.Name, Status: "done"}.lasting(took))
 
 	return o.logged(nil, outcome("step", s.Name, nil))
 }
@@ -912,9 +1050,9 @@ func (o *operation) posts(ctx context.Context) error {
 		return nil
 	}
 
-	err := o.r.Wait(ctx, plan.Wait{Name: "postconditions", Check: all(posts), Deadline: postDeadline})
+	err := o.r.Wait(ctx, plan.Wait{Name: postconditions, Check: all(posts), Deadline: postDeadline})
 
-	err = o.logged(err, outcome("wait", "postconditions", err))
+	err = o.logged(err, outcome("wait", postconditions, err))
 	if err != nil {
 		return err
 	}

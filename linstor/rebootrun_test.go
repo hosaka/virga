@@ -274,7 +274,7 @@ func (l *rebootLab) run(t *testing.T, q runtime.Request) (id string, lines []str
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
-		line := strings.TrimSuffix(string(p), "\n")
+		line := strings.TrimSpace(string(p))
 		lines = append(lines, line)
 
 		if strings.HasPrefix(line, "wait postconditions: waiting") {
@@ -449,7 +449,7 @@ func TestAResumeStillStartsIt(t *testing.T) {
 			// The app was started after the plan was made, so the check of what ran by the plan passes it over.
 			l.instances["app"].Status = "Stopped"
 			l.printed = func(line string) {
-				if strings.HasPrefix(line, "gate ") && l.status == "Online" && l.boot == "first" {
+				if strings.HasSuffix(line, "gates ok") && l.status == "Online" && l.boot == "first" {
 					l.instances["app"].Status = "Running"
 				}
 			}
@@ -479,7 +479,7 @@ func TestAResumeStillStartsIt(t *testing.T) {
 func TestARebootThatCantReadWhatRunsEvacuatesNothing(t *testing.T) {
 	l := newRebootLab(t)
 	l.printed = func(line string) {
-		if strings.HasPrefix(line, "gate ") {
+		if strings.HasSuffix(line, "gates ok") {
 			l.hidden = true
 		}
 
