@@ -26,6 +26,7 @@ type Plan struct {
 	posts     []model.NamedCheck
 	summaries []Summary
 	resumed   bool
+	carried   bool
 	began     map[string]bool   // the steps an earlier run of the operation began, by name
 	finished  map[string]bool   // the steps an earlier run of the operation carried out to their end, by name
 	answered  map[string]string // the error answer each step's request got last in an earlier run, by name
@@ -44,6 +45,16 @@ func (p *Plan) Resumed() bool {
 // SetResumed says whether the plan is a resume's, before the intent plans.
 func (p *Plan) SetResumed(resumed bool) {
 	p.resumed = resumed
+}
+
+// Carried reports whether a command or a person carries the operation out, so of the plan's entries only the steps with Keeps run.
+func (p *Plan) Carried() bool {
+	return p.carried
+}
+
+// SetCarried says whether a command or a person carries the operation out, before the intent plans.
+func (p *Plan) SetCarried(carried bool) {
+	p.carried = carried
 }
 
 // Began reports whether an earlier run of the operation began the step of that name. A first run began none, and a step whose request was Unsent each time never began.

@@ -982,6 +982,10 @@ func TestCarriedRunsTheStepsThatKeep(t *testing.T) {
 	noted := filepath.Join(dir, "noted")
 
 	build := func(p *plan.Plan, _ *model.Cluster) {
+		if !p.Carried() {
+			t.Error("Carried() = false in a run by a command")
+		}
+
 		never := func(context.Context, *plan.Action) error {
 			t.Error("a step that keeps nothing ran")
 
