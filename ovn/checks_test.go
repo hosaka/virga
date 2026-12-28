@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/ovn"
+	"hosaka.cc/virga/tofu"
 )
 
 // complete is a model of three members whose OVN is complete, with a central on each and the network default/apps started everywhere.
@@ -308,6 +310,35 @@ func TestNetworksStartedOn(t *testing.T) {
 func evacuated(c *model.Cluster, s *ovn.State) {
 	c.Members["node-2"] = model.Member{Status: model.Evacuated}
 	setOn(s, "node-2", ovn.NetworkOn{Status: "Unavailable"})
+}
+
+// TestChecksOnTheRecordedModel has the checks hold on the model that just test example cluster-ovn recorded of its cluster: a central on each of three members and the OVN network apps.
+func TestChecksOnTheRecordedModel(t *testing.T) {
+	codec := module.Codec([]module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}, tofu.Module{}})
+	codec["centrals"] = tofu.Module{}.DecodePart // the example's own module, whose part is empty too
+
+	c, err := model.Load("../test/models/ovn.json", codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, check := range map[string]model.Check{
+		"Healthy":         cluster.Healthy,
+		"RaftComplete":    ovn.RaftComplete,
+		"HasLeader":       ovn.HasLeader,
+		"ChassisComplete": ovn.ChassisComplete,
+		"NetworksStarted": ovn.NetworksStarted,
+	} {
+		err := check(c)
+		if err != nil {
+			t.Errorf("%s: %v, want it to hold", name, err)
+		}
+	}
+
+	// NetworksStarted holds without any network too.
+	if len(ovn.From(c).Networks) == 0 {
+		t.Error("the model has no OVN network")
+	}
 }
 
 func TestChecksListed(t *testing.T) {
