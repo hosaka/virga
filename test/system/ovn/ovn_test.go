@@ -133,7 +133,7 @@ func (o *ovnTest) reboot(t *testing.T) {
 
 func (o *ovnTest) power(t *testing.T) {
 	code, stdout, stderr := o.Virga(t, "env", "stop")
-	if code != 0 || !strings.Contains(stdout, "The infrastructure it leaves running: lab/db-1, lab/db-2, lab/db-3") {
+	if code != 0 || !suite.HasLine(stdout, "note the infrastructure it leaves running: lab/db-1, lab/db-2, lab/db-3") {
 		t.Fatalf("env stop = %d, %q, %q, want 0 with the three centrals as infrastructure it leaves running", code, stdout, stderr)
 	}
 

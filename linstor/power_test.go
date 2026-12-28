@@ -97,7 +97,7 @@ func TestPowerOffPlan(t *testing.T) {
 		"nothing answers at any member's address",
 	})
 	requireNames(t, "postconditions", checkNames(p.Posts()), []string{"no member answers"})
-	requireNames(t, "notes", p.Notes(), []string{"the apps it stops: default/app. The infrastructure it leaves running: default/linstor-controller"})
+	requireNames(t, "notes", p.Notes(), []string{"the apps it stops: default/app", "the infrastructure it leaves running: default/linstor-controller"})
 	requireNoStepOnController(t, p)
 
 	for gate, want := range map[string]time.Duration{controllerGate: 10 * time.Second, syncName: 10 * time.Second, useGate: 10 * time.Second} {
@@ -294,7 +294,9 @@ func TestPowerOffNotesAControllerInNoInstance(t *testing.T) {
 		c := withVolume(t, exact)
 		linstor.From(c).Controller = linstor.Controller{Connection: tc.connection, Version: "1.35.3", InstanceUnread: tc.unread, InstanceSettled: tc.settled}
 
-		notes := slices.DeleteFunc(powerOffPlan(t, c).Notes(), func(n string) bool { return strings.HasPrefix(n, "the apps it stops") })
+		notes := slices.DeleteFunc(powerOffPlan(t, c).Notes(), func(n string) bool {
+			return strings.HasPrefix(n, "the apps it stops") || n == "no module names any infrastructure"
+		})
 
 		var want []string
 		if tc.want != "" {

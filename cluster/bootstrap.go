@@ -91,6 +91,13 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		incusos.StorageGates(p, c, node, s.pools(c, node))
 	}
 
+	if len(s.nodes) > 1 {
+		p.Summary(fmt.Sprintf("forms a cluster of %s, founded by %s", strings.Join(s.nodes, ", "), founder))
+	} else {
+		p.Summary("forms a cluster of " + founder + " alone")
+	}
+
+	p.Section(founder)
 	incusos.StorageSteps(p, c, founder, s.pools(c, founder), s.wipe[founder])
 	p.Step(formStep(c, founder))
 
@@ -99,6 +106,9 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	}
 
 	a.Founder = founder
+
+	p.Section("on the formed cluster")
+
 	for _, h := range plan.Hooks[Bootstrapper](p) {
 		h.ClusterFormed(p, c, a)
 	}
@@ -109,9 +119,12 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 		members = append(members, MemberIs(node, Online))
 
 		if node != founder {
+			p.Section(node)
 			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address})
 		}
 	}
+
+	p.Section("after the last join")
 
 	if len(s.nodes) > 1 {
 		p.Wait(plan.PeersWait())

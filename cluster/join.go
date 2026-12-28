@@ -90,6 +90,7 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Gate("release of "+a.Node, releaseOf(a.Node))
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
+	p.Summary(fmt.Sprintf("joins %s to the cluster of %s", a.Node, strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return name == a.Node }), ", ")))
 	joinEntries(p, c, s, a, onlineMembers(c))
 
 	off := offBeside(c, a.Node)

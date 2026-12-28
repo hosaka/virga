@@ -99,8 +99,16 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 
 	left := leftAlone(all, list, toStart)
 	if len(left) > 0 {
-		p.Note("stopped and left alone: " + strings.Join(left, ", "))
+		p.Note("stopped and left alone", left...)
 	}
+
+	if len(toStart) > 0 {
+		p.Summary("waits for every member, then starts " + numbered(len(toStart), "1 app", "%d apps"))
+	} else {
+		p.Summary("waits for every member and starts no app")
+	}
+
+	p.Section("bring the members and the infrastructure back")
 
 	p.Wait(membersOnline(c))
 	p.Wait(plan.PeersWait())
@@ -109,6 +117,8 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	for _, h := range plan.Hooks[PowerOner](p) {
 		h.InfrastructureRunning(p, c, a)
 	}
+
+	p.Section("start the apps")
 
 	groups := byAutostartPriority(c, all, toStart)
 	for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {

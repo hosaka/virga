@@ -63,7 +63,8 @@ func TestPowerOffWithBoth(t *testing.T) {
 		onApps    = "default/ovn-central-2 is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's"
 		later     = "default/linstor-controller is infrastructure on the OVN network apps, which comes up after a power-on only once Incus has tried it again, up to a minute after the centrals run"
 		vm        = "default/vm runs and shows no address, so it may have 10.0.0.101 or 10.0.0.102 or 10.0.0.103. Stop it, or have Incus see its address, as with the incus-agent in a virtual machine"
-		leaves    = "the apps it stops: default/app. The infrastructure it leaves running: default/linstor-controller, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"
+		stops     = "the apps it stops: default/app"
+		leaves    = "the infrastructure it leaves running: default/linstor-controller, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"
 	)
 
 	gates := map[string][]string{
@@ -94,7 +95,7 @@ func TestPowerOffWithBoth(t *testing.T) {
 			"power off node-1", "power off node-2", "power off node-3",
 			"nothing answers at any member's address",
 		})
-		requireNames(t, "notes", p.Notes(), []string{later, leaves})
+		requireNames(t, "notes", p.Notes(), []string{later, stops, leaves})
 		requireNoStepOn(t, p, "linstor-controller")
 		requireNoStepOn(t, p, "ovn-central")
 

@@ -61,6 +61,7 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
 	}
 
+	p.Summary("removes " + member + " from the cluster by force")
 	notesDeleted(p, c, member)
 
 	p.Step(removeStep(c, member))
@@ -214,11 +215,27 @@ func noCertificateNamed(name string) model.Check {
 	}
 }
 
-// notesDeleted notes from c what the forced removal of member deletes: its instances and custom volumes, and the data of those on its local pools.
+// deleted is how many instances and custom volumes a removal deletes, one at least.
+func deleted(instances, volumes int) string {
+	var parts []string
+
+	if instances > 0 {
+		parts = append(parts, numbered(instances, "1 instance", "%d instances"))
+	}
+
+	if volumes > 0 {
+		parts = append(parts, numbered(volumes, "1 custom volume", "%d custom volumes"))
+	}
+
+	return strings.Join(parts, " and ")
+}
+
+// notesDeleted notes and sums up from c what the forced removal of member deletes: its instances and custom volumes, and the data of those on its local pools.
 func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	s := From(c)
 	if s.Unread != "" {
 		p.Note("the cluster's instances weren't read, so what the forced removal deletes is unknown: " + s.Unread)
+		p.Caution("what it deletes with " + member + " isn't known")
 
 		return
 	}
@@ -229,6 +246,7 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	switch {
 	case len(instances) > 0 || len(volumes) > 0:
 		p.Note(fmt.Sprintf("the forced removal deletes the instances and custom volumes on %s from the cluster, and the data of those on %s's local pools with them:", member, member))
+		p.Caution(fmt.Sprintf("deletes %s from the cluster, and what %s's local pools have of them is lost", deleted(len(instances), len(volumes)), member))
 	case s.VolumesUnread != "":
 		p.Note(member + " has no instances, and whether it has custom volumes isn't known")
 	default:
