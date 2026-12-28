@@ -5,6 +5,9 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
+
+	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -13,6 +16,9 @@ import (
 
 // imagesProvider is the provider that reads its updates from an images server's signed index.
 const imagesProvider = "images"
+
+// satellitePackage is the package of LINSTOR's satellite in linstorApplication.
+const satellitePackage = "linstor-satellite"
 
 // upstreamProxy picks the proxy a real cluster's index is read through, which tests replace.
 var upstreamProxy = http.ProxyFromEnvironment
@@ -23,19 +29,29 @@ var indexRoot = release.Root
 // observeOffers sets the offers of the module's part of c to what the images providers of its nodes offer. It fails only once ctx has ended, since an index that can't be read is an offer with the reason.
 func observeOffers(ctx context.Context, t *module.Target, c *model.Cluster) error {
 	s := From(c)
-	s.Offers = readOffers(ctx, t, withSay(c, s.Nodes))
+	s.Offers = readOffers(ctx, t, c, withSay(c, s.Nodes))
 
 	return ctx.Err()
 }
 
-// readOffers is what the images providers of the nodes read offer on each channel those nodes follow, by server URL, then channel. Each server's index is read once, within RequestTimeout. The index is signed, so the read presents no certificate and pins nothing.
-func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []Offer {
+// readOffers is what the images providers of the nodes read offer on each channel those nodes follow, by server URL, then channel, with LINSTOR's version in the release where a member of c among them runs its satellite. Each server's index is read once, within RequestTimeout. The index is signed, so the read presents no certificate and pins nothing.
+func readOffers(ctx context.Context, t *module.Target, c *model.Cluster, nodes map[string]Node) []Offer {
 	channels := map[string][]string{} // by server URL
+	satellites := map[Offer]string{}  // the architecture of a member that runs the satellite, by its server URL and channel
 
-	for _, n := range nodes {
-		if n.Unread == "" && n.Provider.Name == imagesProvider {
-			url := serverURL(n)
-			channels[url] = append(channels[url], n.Update.Channel)
+	for name, n := range nodes {
+		if n.Unread != "" || n.Provider.Name != imagesProvider {
+			continue
+		}
+
+		url := serverURL(n)
+		channels[url] = append(channels[url], n.Update.Channel)
+
+		_, member := c.Members[name]
+		_, runs := n.Applications[linstorApplication]
+
+		if member && runs {
+			satellites[Offer{ServerURL: url, Channel: n.Update.Channel}] = c.Members[name].Architecture
 		}
 	}
 
@@ -59,6 +75,7 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 
 		for _, channel := range slices.Compact(channels[url]) {
 			o := Offer{ServerURL: url, Channel: channel}
+			architecture, runs := satellites[o]
 
 			if err != nil {
 				o.Unread = err.Error()
@@ -66,11 +83,61 @@ func readOffers(ctx context.Context, t *module.Target, nodes map[string]Node) []
 				o.Release, _ = idx.Newest(channel)
 			}
 
+			if runs && o.Release != "" {
+				o.Satellite, o.SatelliteUnread = readSatellite(ctx, client, idx, url, o.Release, architecture)
+			}
+
 			offers = append(offers, o)
 		}
 	}
 
 	return offers
+}
+
+// readSatellite is the version of LINSTOR's satellite in version of the images server at url, read within RequestTimeout, or why it couldn't be.
+func readSatellite(ctx context.Context, client *http.Client, idx *release.Index, url, version, architecture string) (satellite, unread string) {
+	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
+	defer cancel()
+
+	debian, err := idx.ReadPackage(ctx, client, url, version, architecture, images.UpdateFileComponentIncusLinstor, satellitePackage)
+	if err != nil {
+		return "", err.Error()
+	}
+
+	return upstreamVersion(debian), ""
+}
+
+// upstreamVersion is the Debian version without its epoch and revision, 1.36.0 of 2:1.36.0-1.
+func upstreamVersion(debian string) string {
+	_, version, found := strings.Cut(debian, ":")
+	if !found {
+		version = debian
+	}
+
+	at := strings.LastIndex(version, "-")
+	if at < 0 {
+		return version
+	}
+
+	return version[:at]
+}
+
+// Offered is what the provider of c's members offers on their channel, false when that wasn't read of any.
+func Offered(c *model.Cluster) (Offer, bool) {
+	read := membersRead(c)
+	if len(read) == 0 {
+		return Offer{}, false
+	}
+
+	s := From(c)
+	n := s.Nodes[read[0]]
+
+	at := slices.IndexFunc(s.Offers, func(o Offer) bool { return o.ServerURL == serverURL(n) && o.Channel == n.Update.Channel })
+	if at < 0 {
+		return Offer{}, false
+	}
+
+	return s.Offers[at], true
 }
 
 // direct is the default transport without a proxy, since a virtual cluster's mirror is on the host's bridge.
