@@ -72,12 +72,25 @@ var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
 
 	for _, chassis := range s.Chassis {
 		if !hosts[chassis.Hostname] {
-			errs = append(errs, fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with ovn-sbctl --no-leader-only chassis-del %s in a central", chassis.Name, chassis.Hostname, chassis.Name))
+			errs = append(errs, ofNoMember(s, chassis))
 		}
 	}
 
 	return report(errs)
 })
+
+// ofNoMember says how to be rid of chassis, whose host is no member. A node whose OVN service is on, as a join that failed leaves it, would register a deleted one again.
+func ofNoMember(s *State, chassis Chassis) error {
+	remove := "ovn-sbctl --no-leader-only chassis-del " + chassis.Name + " in a central"
+
+	for _, node := range s.Nodes {
+		if node.Hostname == chassis.Hostname && node.Service.Enabled {
+			return fmt.Errorf("OVN lists the chassis %s of %s, which is no member yet and has its OVN service on. Finish its join, or switch the service off and remove the chassis with %s", chassis.Name, chassis.Hostname, remove)
+		}
+	}
+
+	return fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with %s", chassis.Name, chassis.Hostname, remove)
+}
 
 // ChassisOn holds when member has its OVN service on and a chassis of its host name.
 func ChassisOn(member string) model.Check {

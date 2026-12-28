@@ -227,9 +227,20 @@ func TestChassisOn(t *testing.T) {
 }
 
 func TestChassisComplete(t *testing.T) {
-	const old = "OVN lists the chassis 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 of node-4.virga.test, which is no member. Remove it with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 in a central"
+	const (
+		old     = "OVN lists the chassis 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 of node-4.virga.test, which is no member. Remove it with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 in a central"
+		joining = "OVN lists the chassis 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 of node-4.virga.test, which is no member yet and has its OVN service on. Finish its join, or switch the service off and remove the chassis with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 in a central"
+	)
 
 	stray := ovn.Chassis{Name: "3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289", Hostname: "node-4.virga.test"}
+
+	// beside is stray beside node-4 as n, which is no member.
+	beside := func(n ovn.Node) func(*model.Cluster, *ovn.State) {
+		return func(_ *model.Cluster, s *ovn.State) {
+			s.Chassis = append(s.Chassis, stray)
+			s.Nodes["node-4"] = n
+		}
+	}
 
 	run(t, ovn.ChassisComplete, append(chassisCases(),
 		checkCase{"a member that is offline", func(c *model.Cluster, s *ovn.State) {
@@ -237,6 +248,10 @@ func TestChassisComplete(t *testing.T) {
 			s.Chassis = s.Chassis[:2]
 		}, "node-3 has no chassis of its host name, node-3.virga.test"},
 		checkCase{"a chassis of no member", func(_ *model.Cluster, s *ovn.State) { s.Chassis = append(s.Chassis, stray) }, old},
+		// Its ovn-controller would register a deleted one again.
+		checkCase{"a chassis of a node whose join isn't done", beside(ovn.Node{Hostname: "node-4.virga.test", Service: ovn.Service{Enabled: true}}), joining},
+		checkCase{"a chassis of a node whose service is off", beside(ovn.Node{Hostname: "node-4.virga.test"}), old},
+		checkCase{"a chassis beside another node whose service is on", beside(ovn.Node{Hostname: "node-5.virga.test", Service: ovn.Service{Enabled: true}}), old},
 		checkCase{"all at once", func(_ *model.Cluster, s *ovn.State) {
 			s.Nodes["node-1"] = ovn.Node{Hostname: "node-1.virga.test"}
 			s.Chassis = append(s.Chassis[:1], s.Chassis[2], stray)
