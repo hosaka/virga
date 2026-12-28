@@ -83,12 +83,19 @@ func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec)
 	}
 }
 
-// StorageSteps adds, for each pool: a wipe of each of its drives that wipe names, the pool and its volume.
+// StorageSteps adds, for each pool: a wipe of each of its drives that wipe names, which it cautions of, the pool and its volume.
 func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec, wipe []string) {
 	for _, pool := range pools {
 		for _, d := range pool.Drives {
-			if slices.Contains(wipe, d.Name) && looksFree(c, node, d.ID) {
-				p.Step(wipeStep(c, node, pool.Name, d))
+			if !slices.Contains(wipe, d.Name) || !looksFree(c, node, d.ID) {
+				continue
+			}
+
+			step := wipeStep(c, node, pool.Name, d)
+			p.Step(step)
+
+			if !p.Finished(step.Name) {
+				p.Caution(fmt.Sprintf("wipes the drive %s of %s with everything on it", d.Name, node))
 			}
 		}
 
