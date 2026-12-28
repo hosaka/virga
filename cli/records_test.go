@@ -74,8 +74,8 @@ func TestOperationFailsAndResumes(t *testing.T) {
 	}
 
 	code, stdout, stderr = withOps(t, o, nil, "operation", "log", id)
-	if code != 0 || !strings.Contains(stdout, " step mark a: done\n") || !strings.Contains(stdout, " step fail: failed, it fails\n") {
-		t.Fatalf("operation log %s = %d, %q, %q, want each outcome's line", id, code, stdout, stderr)
+	if code != 0 || !strings.Contains(stdout, " step mark a: done\n") || !strings.Contains(stdout, " step fail: failed, it fails\n") || !strings.Contains(stdout, "\nfull log: "+runtime.RunDir("", id)+"/log\n") {
+		t.Fatalf("operation log %s = %d, %q, %q, want each outcome's line and where the full log is", id, code, stdout, stderr)
 	}
 }
 
