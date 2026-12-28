@@ -15,7 +15,8 @@ just test system <area>...
 - **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
 - **A change to any other package** of SPEC.md section 5.1 is a change to the engine and touches every area.
 - **A change under `test/system/`** touches the area of its directory, and one to `test/suite`, the helpers the areas share, touches every area.
-- **A change to `linstor`, `ovn` or `tofu`** touches no area. Its proof is an example, at the end of this file.
+- **A change to `linstor` or `tofu`** touches no area. Its proof is an example, at the end of this file.
+- **A change to `ovn`** touches the area `ovn`, and the example `cluster-ovn` is part of its proof.
 - **A plan's proof** names the areas it ran, each with its time.
 
 ## Where the full run happens
@@ -57,12 +58,13 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 | `layer` | `layer/rebuild`, `layer/restore` | create at a layer, rebuild on another release, restore, stale and reused, outside the source, named layers | the 5 `TestLayer…` | the kept `clustered`. `TestLayerCreateAndRebuild` builds its own twice, since it asserts both builds and the deletion. | 16 | the engine |
 | `cluster` | `cluster/remove`, `cluster/rejoin`, `cluster/bootstrap`, `cluster/power` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | 25 | `cluster`, the engine |
 | `update` | `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | 12 | `incusos`, the engine |
+| `ovn` | `ovn` | OVN with a central down, a member's reboot, power-off and power-on, a node that joins again | the 2 `TestOVN…` | the kept `clustered` | 12 | `ovn`, the `install.sh` of `examples/cluster-ovn`, the engine |
 | `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 5 | `adapter`, `cmd/virga`, the engine |
 | `ci` | `ci` | `test/ci clean` | `TestCIClean` | nothing. It takes the whole host and deletes the kept environments. | under 1 | `test/ci`, `test/pick`, `.forgejo/`, the engine |
 
 The minutes are from the development workstation, each area alone in one environment, with the kept environment's layers current. Those of `install` include the first download of the raw image.
 
-`linstor`, `ovn` and `tofu` have no area. Their proof is an example.
+`linstor` and `tofu` have no area. Their proof is an example.
 
 What some of the tests do. The older release is the newest stable one before the release under test.
 
@@ -85,6 +87,8 @@ What some of the tests do. The older release is the newest stable one before the
   - The detached update's process is the test binary started again. When `VIRGA_DETACHED` is set, `suite.Main` runs it as Virga with the setup that this package's `TestMain` passes.
   - Its `reinstall` step kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, SPEC.md section 5.9.
   - Its last steps reboot node-2 alone and delete the environment.
+- **`TestOVNRebootAndPowerCycle`** runs OVN's three centrals in a project of their own, one on each member, where a volume on the member's own pool keeps each. A network without an uplink is beside one with an uplink. With a central stopped `virga ovn raft` fails and the reboot of a member is refused. Then it reboots the member whose central leads the southbound database, and powers the cluster off and on.
+- **`TestOVNNodeJoins`** runs the centrals on node-1 and node-2, loses node-3, removes it and installs it again. Its join is refused until the old chassis is deleted. After the join a container on node-3 reaches one on node-1 over OVN.
 - **`TestAdapterInitAndTest`** builds the launcher from the checkout, creates an adapter with `virga init --virga`, adds a module of its own to it and runs its scenario with `virga test`, which builds an environment up to `clustered`. An edit to the module then makes `clustered` stale and names the package.
 - **`TestCIClean`** runs `test/ci clean` after it has made an environment whose lock names a holder on another host, a project that isn't Virga's, a state directory and an image as a media test leaves one. Without `VIRGA_CI_CLEAN` the command exits 2 with a line on stderr that names the variable and what `clean` deletes, and deletes nothing. With it the environment, the state directory and the image go, and the project stays. `clean` deletes every environment on the `virga` remote, so the test skips where the remote holds one that is neither its own nor a kept one, as a developer's machine may. Otherwise it deletes the kept ones itself first. It takes the whole host: it waits until no other system test has an environment, and the others wait for it.
 
@@ -121,7 +125,7 @@ What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual 
 - **12 GiB of memory for each environment at once,** for its three nodes. `host`, `env` and `install` run one node at a time, so there it is 4 GiB.
 - **Room on the pool.** A node has a 50 GiB root and a 4 GiB data drive, thin on the pool, so an environment of three nodes takes 162 GiB at most. Each place can have two environments on the pool, its kept one and the one a test makes. The pool Virga creates has 200 GiB, less than the two ceilings together.
 - **The release store.** The two newest stable releases are about 1.7 GB of downloads and 8.5 GB in the store. `TestInstallFromMedia` downloads the raw image, 510 MB, the first time.
-- **The internet,** for upstream's index, the downloads and the node of `TestInstallFromMedia`.
+- **The internet,** for upstream's index, the downloads and the node of `TestInstallFromMedia`. The area `ovn` takes its containers' images from `images.linuxcontainers.org` and installs OVN from `pkgs.zabbly.com` and Debian's mirrors in each test. It fails when `pkgs.zabbly.com` doesn't have the OVN series that the members of the release under test run.
 
 The variables a run reads:
 
@@ -146,7 +150,7 @@ VIRGA_SYSTEM_ENVS=1 VIRGA_RECORD=$PWD/test/models just test system cluster -run 
 
 What a run leaves is under `$TMPDIR/virga-system`, `/tmp/virga-system` when `TMPDIR` is unset:
 
-- **The tests' output,** in `events/<time>-<pid>.json`, as the events of `go test -json`. `just test system` prints it as it comes, each line behind its package, `[cluster/remove]` for one. Each package's own lines are in the directory of the same name without `.json`, in `cluster-remove.log` for that one, and can be followed there during the run. At the end it names each test that failed or didn't finish, and on the last line the file. `go run ./test/ci summary <file>` prints what the tests did and how long each package took. It takes the release, the channel and the number of environments from `VIRGA_RELEASE`, `VIRGA_CHANNEL` and `VIRGA_SYSTEM_ENVS` of its own call, so give it the run's. With no `VIRGA_RELEASE` it names the release that is the newest when you call it. It lists only the packages that had started, so after `-failfast` or an interrupt the others aren't in it. A full run is one with 36 tests.
+- **The tests' output,** in `events/<time>-<pid>.json`, as the events of `go test -json`. `just test system` prints it as it comes, each line behind its package, `[cluster/remove]` for one. Each package's own lines are in the directory of the same name without `.json`, in `cluster-remove.log` for that one, and can be followed there during the run. At the end it names each test that failed or didn't finish, and on the last line the file. `go run ./test/ci summary <file>` prints what the tests did and how long each package took. It takes the release, the channel and the number of environments from `VIRGA_RELEASE`, `VIRGA_CHANNEL` and `VIRGA_SYSTEM_ENVS` of its own call, so give it the run's. With no `VIRGA_RELEASE` it names the release that is the newest when you call it. It lists only the packages that had started, so after `-failfast` or an interrupt the others aren't in it. A full run is one with 40 tests.
 - **The logs of the runs of Virga that the tests start,** apart from the runs of real clusters. Each place has a state directory of its own, `state/<place>`, and a log is `virga/runs/<id>/log` in it. A test that fails in a harness call or in `suite.KeptAt` prints the path of its own. `state/0` has those of tests in no place and of the stops of kept environments.
 
 ## The kept environments
