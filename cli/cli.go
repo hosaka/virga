@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fatih/color"
 	"github.com/lxc/incus/v7/shared/cliconfig"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -409,7 +410,7 @@ func (a *app) askPassword(file string) (string, error) {
 
 // startRun starts the invocation's run on the target of o, none when it has none, with its events in JSON when --format is json.
 func (a *app) startRun(o runtime.Options) (*runtime.Run, error) {
-	o.Out, o.JSON = a.stdout, a.format == formatJSON
+	o.Out, o.JSON, o.Color = a.stdout, a.format == formatJSON, !color.NoColor
 	o.Modules, o.Seam, o.Dir = a.modules, a.seam, a.dir
 
 	var err error
