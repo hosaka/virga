@@ -227,7 +227,7 @@ func TestChassisOn(t *testing.T) {
 }
 
 func TestChassisComplete(t *testing.T) {
-	const old = "OVN lists the chassis 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 of node-4.virga.test, which is no member. Remove it with ovn-sbctl chassis-del 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 in a central"
+	const old = "OVN lists the chassis 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 of node-4.virga.test, which is no member. Remove it with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289 in a central"
 
 	stray := ovn.Chassis{Name: "3fb7e1d5-7b09-4920-b7c6-8d1cd12c7289", Hostname: "node-4.virga.test"}
 

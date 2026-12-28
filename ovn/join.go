@@ -191,7 +191,7 @@ func noOldChassis(node string) model.Check {
 
 		for _, chassis := range s.Chassis {
 			if chassis.Hostname == n.Hostname || slices.Contains(chassis.Addresses, address) {
-				errs = append(errs, fmt.Errorf("OVN still lists the chassis %s of %s, from before it was reinstalled, and %s can't become one beside it. Remove it with ovn-sbctl chassis-del %s in a central and run this again", chassis.Name, node, node, chassis.Name))
+				errs = append(errs, fmt.Errorf("OVN still lists the chassis %s of %s, from before it was reinstalled, and %s can't become one beside it. Remove it with ovn-sbctl --no-leader-only chassis-del %s in a central and run this again", chassis.Name, node, node, chassis.Name))
 			}
 		}
 

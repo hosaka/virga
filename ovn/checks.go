@@ -72,7 +72,7 @@ var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
 
 	for _, chassis := range s.Chassis {
 		if !hosts[chassis.Hostname] {
-			errs = append(errs, fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with ovn-sbctl chassis-del %s in a central", chassis.Name, chassis.Hostname, chassis.Name))
+			errs = append(errs, fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with ovn-sbctl --no-leader-only chassis-del %s in a central", chassis.Name, chassis.Hostname, chassis.Name))
 		}
 	}
 

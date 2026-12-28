@@ -34,7 +34,7 @@ const (
 	networks4   = "node-4's OVN networks have started"
 	joinedWell  = "node-4 is a member already. See to what the report names and resume the operation"
 	editNode4   = "incus admin os service edit <remote>:ovn with a remote of node-4's own"
-	oldChassis4 = "OVN still lists the chassis old-4 of node-4, from before it was reinstalled, and node-4 can't become one beside it. Remove it with ovn-sbctl chassis-del old-4 in a central and run this again"
+	oldChassis4 = "OVN still lists the chassis old-4 of node-4, from before it was reinstalled, and node-4 can't become one beside it. Remove it with ovn-sbctl --no-leader-only chassis-del old-4 in a central and run this again"
 )
 
 // joining is powered with node-4 beside it, installed and not a member yet, after change.
