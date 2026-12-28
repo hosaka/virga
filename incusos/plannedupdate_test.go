@@ -127,6 +127,13 @@ func TestTheSummaryOfAnUpdate(t *testing.T) {
 	unknown := updatable(t)
 	incusos.From(unknown).Virtual, incusos.From(unknown).Offers = false, nil
 
+	unnamed := updatable(t)
+	incusos.From(unnamed).Virtual, incusos.From(unnamed).Offers = false, nil
+
+	for name := range unnamed.Members {
+		unnamed = withNode(unnamed, name, func(n *incusos.Node) { n.Update.Channel = "" })
+	}
+
 	over := map[string]bool{"evacuate node-2": true, "reboot node-2": true, "restore node-2": true}
 
 	for name, tc := range map[string]struct {
@@ -149,6 +156,12 @@ func TestTheSummaryOfAnUpdate(t *testing.T) {
 		}},
 		"with --stage-only and the release unknown": {unknown, incusos.UpdateArgs{StageOnly: true}, nil, []string{
 			"stages the newest IncusOS on channel stable on node-1, node-2, node-3 and reboots no member",
+		}},
+		"with --stage-only and nothing to stage": {stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{StageOnly: true}, nil, []string{
+			"every member has staged IncusOS B already, and no member is rebooted",
+		}},
+		"with --stage-only, the release unknown and no channel": {unnamed, incusos.UpdateArgs{StageOnly: true}, nil, []string{
+			"stages the newest IncusOS its provider has on node-1, node-2, node-3 and reboots no member",
 		}},
 		"with nothing to do": {running(updatable(t), "B"), incusos.UpdateArgs{}, nil, nil},
 	} {
@@ -174,7 +187,15 @@ type staying struct{ incusos.Module }
 
 func (staying) Name() string { return "staying" }
 
+func (staying) EvacuationMode(*model.Cluster, string) (mode, why string) {
+	return "stop", "it is a reboot alone"
+}
+
 func (staying) RollEvacuationMode(_ *model.Cluster, _ string, later []string) (mode, why string) {
+	if len(later) == 0 {
+		return "", ""
+	}
+
 	return "stop", strings.Join(later, " and ") + " reboot later"
 }
 
@@ -195,7 +216,7 @@ func TestAnEvacuationIsPlannedForItsTurn(t *testing.T) {
 	alone := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, staying{}})
 	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(alone, c)
 
-	if !strings.HasSuffix(stepOf(t, alone, "evacuate node-2").Say, "as its cluster.evacuate says") {
+	if !strings.HasSuffix(stepOf(t, alone, "evacuate node-2").Say, "where it is: it is a reboot alone") {
 		t.Errorf("in virga incusos reboot the evacuation says %q, want no word of a roll", stepOf(t, alone, "evacuate node-2").Say)
 	}
 

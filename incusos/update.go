@@ -193,7 +193,7 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 
 	for i, name := range rolled {
 		p.Section(name)
-		rebootEntries(p, c, RebootArgs{Member: name, later: rolled[i+1:]})
+		rebootEntries(p, c, RebootArgs{Member: name, rolled: true, later: rolled[i+1:]})
 		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(c, name, release), Deadline: rebootDeadline, OnFailure: startsOver})
 	}
 
@@ -213,15 +213,12 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 // summarize says which releases an update of c to release, "" when unknown, brings the members from and to, and what reboots one that runs release already.
 func summarize(p *plan.Plan, c *model.Cluster, a UpdateArgs, rolled []string, release string) {
 	if a.StageOnly {
-		what := release
-		if release == "" {
-			what = "the newest IncusOS on channel " + From(c).Nodes[membersRead(c)[0]].Update.Channel
-		} else {
-			what = "IncusOS " + what
-		}
-
 		behind := slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return release != "" && Staged(c, name) == release })
-		p.Summary(fmt.Sprintf("stages %s on %s and reboots no member", what, strings.Join(behind, ", ")))
+		if len(behind) == 0 {
+			p.Summary("every member has staged IncusOS " + release + " already, and no member is rebooted")
+		} else {
+			p.Summary(fmt.Sprintf("stages %s on %s and reboots no member", staging(c, release), strings.Join(behind, ", ")))
+		}
 
 		return
 	}
@@ -248,6 +245,20 @@ func summarize(p *plan.Plan, c *model.Cluster, a UpdateArgs, rolled []string, re
 
 	for _, from := range slices.Sorted(maps.Keys(on)) {
 		p.Summary(fmt.Sprintf("IncusOS goes from %s to %s on %s", from, release, strings.Join(on[from], ", ")))
+	}
+}
+
+// staging names release, or what a member's provider is asked for while no release is known.
+func staging(c *model.Cluster, release string) string {
+	channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
+
+	switch {
+	case release != "":
+		return "IncusOS " + release
+	case channel == "":
+		return "the newest IncusOS its provider has"
+	default:
+		return "the newest IncusOS on channel " + channel
 	}
 }
 

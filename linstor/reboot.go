@@ -53,17 +53,30 @@ func (Module) EvacuationMode(c *model.Cluster, member string) (mode, why string)
 	}
 
 	members, err := c.MemberNames()
-	if err == nil {
-		err = controllerLists(s)
+	if err != nil {
+		return stopInPlace, unknownStart(err)
 	}
 
+	return evacuationBeside(c, member, members)
+}
+
+// unknownStart is why a member stops every instance where it is when err kept LINSTOR's state from being read.
+func unknownStart(err error) string {
+	return fmt.Sprintf("whether an app on LINSTOR can start on another member isn't known, %v", err)
+}
+
+// evacuationBeside is member's evacuation mode as the satellites of others have it, any other member's counting as ONLINE.
+func evacuationBeside(c *model.Cluster, member string, others []string) (mode, why string) {
+	s := From(c)
+
+	err := controllerLists(s)
 	if err != nil {
-		return stopInPlace, fmt.Sprintf("whether an app on LINSTOR can start on another member isn't known, %v", err)
+		return stopInPlace, unknownStart(err)
 	}
 
 	var unready []string
 
-	for _, other := range members {
+	for _, other := range others {
 		connection := cmp.Or(s.Satellites[other].Connection, "not listed")
 		if other != member && c.Members[other].Status == model.Online && connection != online {
 			unready = append(unready, fmt.Sprintf("%s's satellite is %s", other, connection))
@@ -87,13 +100,17 @@ func controllerMoves(ctl cluster.Instance) string {
 	return fmt.Sprintf("LINSTOR's controller %s would move with the others", refOf(ctl))
 }
 
-// RollEvacuationMode stops every instance on member where it is while a member of later still runs another satellite than the controller, as each does in an update that changes LINSTOR's version.
+// RollEvacuationMode is EvacuationMode once the members before member have rebooted into the controller's version, while each of later still runs the satellite it has on c.
 func (Module) RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string) {
+	if From(c).Controller.Connection == "" {
+		return "", ""
+	}
+
 	current := From(c).Controller.Version
 
 	version, err := comingVersion(c)
-	if err != nil || current == "" || version == current {
-		return "", ""
+	if err != nil || current == "" || version == current || len(later) == 0 {
+		return evacuationBeside(c, member, later)
 	}
 
 	run := "still runs"
@@ -116,7 +133,7 @@ func noteController(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 		return
 	}
 
-	const only = "with cluster.evacuate=stop on LINSTOR's controller only it would stop, and "
+	const only = "with cluster.evacuate=stop on LINSTOR's controller it would stop after the others left, and "
 
 	e, unlisted := cluster.EvacuationOf(c, a.Member), cluster.From(c).VolumesUnread
 	isController := func(i cluster.Instance) bool { return refOf(i) == refOf(ctl) }

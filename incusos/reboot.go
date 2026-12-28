@@ -30,7 +30,8 @@ const (
 type RebootArgs struct {
 	Member string `arg:"member" help:"The member to reboot"`
 
-	later []string // the members that an update reboots after Member
+	rolled bool     // whether an update reboots Member at its turn
+	later  []string // the members that the update reboots after Member
 }
 
 // Rebooter is a module that takes part in a member's reboot, the update's as well as virga incusos reboot's.
@@ -61,24 +62,33 @@ func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why st
 	return "", ""
 }
 
-// RollEvacuator is a module that knows more of how a member evacuates at its turn in an update than c says, such as that another member runs an older version then.
+// RollEvacuator is an Evacuator that knows how a member is going to evacuate at its turn in an update, when the members before it have rebooted and c no longer holds.
 type RollEvacuator interface {
-	// RollEvacuationMode is EvacuationMode for the turn of member, which the members later reboot after. "" leaves it to EvacuationMode.
+	Evacuator
+	// RollEvacuationMode is what EvacuationMode is going to answer at the turn of member, with the members later still to reboot.
 	RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string)
 }
 
 // PlannedEvacuation is how p's modules expect the member of a to evacuate once p gets to it, by c. The evacuation asks EvacuationMode again.
 func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why string) {
-	if len(a.later) > 0 {
-		for _, h := range plan.Hooks[RollEvacuator](p) {
-			mode, why = h.RollEvacuationMode(c, a.Member, a.later)
-			if mode != "" {
-				return mode, why
-			}
+	if !a.rolled {
+		return EvacuationMode(p, c, a.Member)
+	}
+
+	for _, h := range plan.Hooks[Evacuator](p) {
+		roll, ok := h.(RollEvacuator)
+		if ok {
+			mode, why = roll.RollEvacuationMode(c, a.Member, a.later)
+		} else {
+			mode, why = h.EvacuationMode(c, a.Member)
+		}
+
+		if mode != "" {
+			return mode, why
 		}
 	}
 
-	return EvacuationMode(p, c, a.Member)
+	return "", ""
 }
 
 // Reboot reboots one member and brings back what ran on it.
