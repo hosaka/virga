@@ -1061,9 +1061,8 @@ type Remover interface {
 var _ cluster.Remover = Module{}
 
 func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs) {
-	s, ok := From(c).Satellites[a.Member]
-	if !ok {
-		return // never in LINSTOR, or already lost
+	if From(c).Settings == nil {
+		return // the topology has no linstor section
 	}
 	// p.Gate(...), p.Step(...), p.Post(...)
 }
@@ -1071,6 +1070,7 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 
 - A hook adds gates, steps, waits and postconditions to the plan it's given. It changes nothing itself.
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
+- **A removal's part goes by the topology or the cluster's settings,** and not by what the lost member ran. Its steps are always planned, and one is done when nothing of the member is left.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
 - **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, and its part in the update those that implement `linstor.ControllerUpgrader`, section 6.4. A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, section 5.7, and the repository is checked for it when it works on the staged copy, section 7.3.
 - An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot, and it asks one which members need a reboot although they run the target. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, section 6.3. Bootstrap and join have one more, for the drives a module's pools are on, section 6.3 too.
@@ -1350,6 +1350,8 @@ The cluster module's section of a topology lists the pools every member has, sec
 
 The gate `topology` of bootstrap and join refuses a section Virga can't create on every node, and says why: a pool listed twice or without a name, a driver other than `zfs`, a pool with no drives, a drive a node lacks, more than one drive and no layout, an unknown layout, and a drive in two pools, named with both.
 
+At contract depth, with phase 12b, section 14: a list `networks` beside `pools` names each `physical` network of the cluster and the interface that is its `parent` on every member. A join answers Incus with it, and a gate refuses the join while the cluster has a `physical` network that the list lacks.
+
 #### `virga cluster bootstrap`
 
 Turns installed nodes into the cluster the topology describes. It builds the `clustered` layer.
@@ -1438,7 +1440,7 @@ type MemberConfigurer interface {
 }
 ```
 
-linstor answers for its Incus pool. No module of Virga answers for a network, and one kind of network needs it: on a cluster with a `physical` network Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`, unless a module of yours answers for its `parent`. Incus has created the pools on the node by then, so the node's own Incus keeps its local pool, and each later try fails with `Config key "source" is cluster member specific` until that pool is deleted on the node.
+linstor answers for its Incus pool. No module of Virga answers for a network, and one kind of network needs it: on a cluster with a `physical` network Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`, unless a module of yours answers for its `parent`. Incus has created the pools on the node by then, so the node's own Incus keeps its local pool, and each later try fails with `Config key "source" is cluster member specific` until that pool is deleted on the node. Phase 12b has the join answer for it, section 14.
 
 A failed join leaves the node's certificate in the cluster's trust store, which is what the clear step is for. On Incus 7.7 and 7.8 a join that failed on its pool's source left the node's server certificate trusted, and the resume's clear step deleted it before the node joined. The Incus source, read at 7.7.0 and at 7.8.0 alike, says why: `clusterPutJoin` trusts the node with `cluster.SetupTrust` before `clusterInitMember` creates its pools, and nothing takes the trust back when a later part fails. In the same source `SetupTrust` ignores the 409 of a certificate trusted already, so a retry with the node's own certificate would go through without the step. The step is for a node that comes back with a new certificate under its old name, a reinstalled one.
 
@@ -1489,7 +1491,7 @@ The plan's notes come before the confirmation, and in a dry run:
 
 - **On a real cluster, a fallback listener that couldn't be tried.** When no route answered for the member, the earlier model gave no address for its listener and no node read reports its listener's port, a note says that IncusOS on the member couldn't be tried on its fallback listener, and to check the member is down before confirming.
 - **What the forced removal deletes.** Incus deletes the member's instances and custom volumes from the cluster, and every volume on the member's local pools goes with them, custom volumes no instance uses included, since `storage_volumes.node_id` references `nodes` `ON DELETE CASCADE` in Incus's cluster schema. Volumes on a remote pool, LINSTOR's for one, survive, as rehearsed on 2026-12-14, and local ones don't. A note names each instance on the member, `<project>/<name> loses its data on pool <pool>`, `keeps its volumes on pool <pool>` or `has no volume`, and each custom volume on it, `custom volume <project>/<name> loses its data on pool <pool>`, or says the removal deletes none.
-- **What couldn't be read.** When the pools weren't read, an instance's line says that whether its data is kept isn't known. When any volume list failed, a note says that some instances' pools and some custom volumes may be missing, and that whether a member without instances has custom volumes isn't known. An instance on the dead member has its pools from those lists alone, so one whose list failed still reads `has no volume`, which phase 12 fixes, section 14.
+- **What couldn't be read.** When the pools weren't read, an instance's line says that whether its data is kept isn't known. When any volume list failed, a note says that some instances' pools and some custom volumes may be missing, and that whether a member without instances has custom volumes isn't known. An instance on the dead member has its pools from those lists alone, so one whose list failed still reads `has no volume`, which phase 12a fixes, section 14.
 
 1. `remove <member>`: `DELETE /1.0/cluster/members/<member>?force=1`, through the first member online that answers. It is done once the member isn't one.
 2. On a real cluster, `repoint the client's remote off <member>`: drop `https://<member's address>` from the remote's addresses, clear the last working address when it was that one, add the address of the first member online by name when none is left, and save the configuration. A remote that names neither is left as it is, and one at the member's address alone with no member online fails the step. The configuration is the file the remote was read from, `module.Target.Config`. It is never written in place, since the client's save truncates the file it writes and a write cut off halfway would lose every remote. It is saved to a temporary file in the same directory with the original's mode, synced, renamed over the original, and the directory is synced. A `config.yml` that is a symlink is resolved first, so the link stays and its target is replaced. The step has no `Done`, so the record decides whether it ran. It is planned when the incusos part isn't virtual.
@@ -1976,21 +1978,26 @@ type ControllerHost interface {
 
 The example's module makes the controller's instance and points Incus at it by applying the repository's tofu code in part, `tofu.Entries` with targets, section 6.6, and installs the package with a script in between, section 7.3.
 
-**In remove,** at contract depth:
+**In remove,** at contract depth, with phase 12c, section 14:
 
 | Hook | What linstor adds |
 |---|---|
 | remove gates | the member's satellite isn't `ONLINE`. LINSTOR only loses a node it can't reach. |
-| remove | mark the node lost in LINSTOR |
+| remove | mark the node lost in LINSTOR, done when LINSTOR doesn't list it |
 | remove postconditions | LINSTOR no longer lists the node |
+
+- **The part is planned whenever the topology has the linstor section,** whatever LINSTOR has of the member.
+- **A node of the topology that isn't a member can be removed too.** `virga cluster remove <node>` then clears what LINSTOR still lists of it, as after a join that was given up.
+- **A controller that gives no lists doesn't hold up the removal,** since it may have been lost with the member and can be made elsewhere only once the member is gone. The removal then goes on without linstor's part, and a note says to run the same command again once a controller answers.
+- **The replicas don't come back by themselves.** After `linstor node lost` a volume stays below its place count until `linstor resource-group adjust <group>`, seen on a rehearsal. Virga names that command, with the group of each Incus pool that has such a volume, and doesn't run it. The removal names it, and so does the join of the node after it, since a place count of all the nodes has room only then. `Synced` doesn't show the gap: it holds with one replica left.
 
 ### 6.5 ovn
 
-The part in removing a node is at contract depth and comes with phase 12, section 14.
+The part in removing a node is at contract depth and comes with phase 12d, section 14.
 
 The ovn module reads the cluster's OVN, judges it, names its centrals as infrastructure, and takes OVN through a join, a member's reboot, an OS update, a power-off and a power-on.
 
-A repository that uses OVN lists `ovn.Module{}` with incusos and cluster, whose parts it reads. `examples/cluster-ovn` is one. The module has no section in the topology, since the cluster says all it needs: its centrals are the ones `network.ovn.northbound_connection` names. While that key is unset the module adds nothing to any operation.
+A repository that uses OVN lists `ovn.Module{}` with incusos and cluster, whose parts it reads. `examples/cluster-ovn` is one. The module has no section in the topology, since the cluster says all it needs: its centrals are the ones `network.ovn.northbound_connection` names. A lost node can't take that key with it. While it is unset the module adds nothing to any operation.
 
 #### What runs where
 
@@ -2132,16 +2139,19 @@ A bootstrap has none, since the key is unset while its nodes join, and neither h
 After the join, two waits: `<node> is a chassis`, for `ChassisOn`, 2 minutes, and `<node>'s OVN networks have started`, for `NetworksStartedOn`, 5 minutes. When one runs out it says `<node> is a member already. See to what the report names and resume the operation`.
 
 - **The service comes before the join,** since Incus starts the cluster's networks on the node as it joins, and connects to the node's Open vSwitch for them.
-- **An old chassis keeps the node out.** OVN lets no two chassis have the same tunnel address. A node that was reinstalled has a new chassis name, and `ovn-controller` then only logs `already has encap ip '10.0.0.13' and type 'geneve', cannot duplicate`. Everything else looks well: the join is done, a chassis of the node's host name is listed, and an app on the node gets no address. So the gate refuses: `OVN still lists the chassis 3fb7e1d5-… of node-3, from before it was reinstalled, and node-3 can't become one beside it. Remove it with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-… in a central and run this again`. Once it is gone the node's own is there within a second. With `--no-leader-only` any central takes the command. Without it only the one that leads the southbound database does, and the others answer `database connection failed ()`. From phase 12 on the removal of the lost node deletes it.
+- **An old chassis keeps the node out.** OVN lets no two chassis have the same tunnel address. A node that was reinstalled has a new chassis name, and `ovn-controller` then only logs `already has encap ip '10.0.0.13' and type 'geneve', cannot duplicate`. Everything else looks well: the join is done, a chassis of the node's host name is listed, and an app on the node gets no address. So the gate refuses: `OVN still lists the chassis 3fb7e1d5-… of node-3, from before it was reinstalled, and node-3 can't become one beside it. Remove it with ovn-sbctl --no-leader-only chassis-del 3fb7e1d5-… in a central and run this again`. Once it is gone the node's own is there within a second. With `--no-leader-only` any central takes the command. Without it only the one that leads the southbound database does, and the others answer `database connection failed ()`. From phase 12d on the removal of the lost node deletes it.
 - **The address of the node's tunnels** is its `tunnel_address`, and while that is unset the gate goes by the node's own address. IncusOS then takes the one of the interface with the role `cluster`, and gives that role to the management interface when no other has it.
 - **With the centrals outside the cluster** the join has neither the gate on a leader, nor the one on an old chassis, nor the wait `<node> is a chassis`. So an old chassis goes unnoticed there.
 - **A node whose service was on already,** by its seeds, may have made the row itself. The gate holds for it.
 - **A join makes no central.** One for the new node is an instance of your repository. It has to join the databases there are and must never make its own, which would split OVN in two.
-- **The cluster's `physical` networks** want an answer for the joining member, their `parent`. That is the cluster module's and comes with phase 12, section 14. Until then Incus refuses a join to a cluster that has one, as the uplink is.
+- **The cluster's `physical` networks** want an answer for the joining member, their `parent`. That is the cluster module's and comes with phase 12b, section 14. Until then Incus refuses a join to a cluster that has one, as the uplink is.
 
 #### Its part in removing a node
 
 At contract depth: a gate that the other centrals keep a majority, then the lost member's central is kicked from both rafts and its chassis deleted. The operation's record has which server and which chassis were the member's.
+
+- **The part is planned whenever `network.ovn.northbound_connection` is set,** whatever the member ran.
+- **A central in the lost one's place is your repository's to make.** It has to be told of one that is left, the first central too. The first created the databases, and a new one in its place that isn't told of another starts empty databases of its own.
 
 ### 6.6 tofu
 
@@ -2181,6 +2191,7 @@ Every line tofu prints goes to the run's log, and a failure carries the last 20 
 - **tofu says what a root needs,** Virga doesn't read it out of the code. `tofu providers` answers once an `init` has chosen the backend and installed the modules. So the step first runs an `init` that looks for providers in an empty directory, which fails for a root that needs one, and then `tofu providers`. The run's log has that `init`'s errors, after a line that says what they are. Both work in `scratch/providers`, which is removed, on a copy of the state, and a `.terraform.lock.hcl` of the root is set aside for them. A module from a registry or a git remote is fetched for this `init` too, and once more for the apply's own. When `tofu providers` names none though the `init` looked for one, the step fails. `TestAProviderOfALocalModuleIsRefusedUnfetched` in `tofu` shows the refusal with the real tofu.
 - **tofu's environment is a list,** `passed` in `tofu/apply.go`, and no setting. Of the shell tofu gets `PATH`, `HOME`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, `SSL_CERT_FILE` and `SSL_CERT_DIR`, which are what it, git and its plugins need to run and to fetch a provider. Virga sets `INCUS_CONF` and `INCUS_GLOBAL_CONF`, which name a client configuration made for the step, as an external command gets, section 7.1, and `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_CLI_CONFIG_FILE` and `TF_IN_AUTOMATION`. Nothing else of the shell reaches tofu: no `TF_VAR_*` or `TF_CLI_ARGS` with production's values, no `INCUS_PROJECT` and no `AWS_*`. `SSH_AUTH_SOCK` doesn't either, so a module from a git remote can't be fetched with an SSH agent's key. A provider's endpoints and secrets belong in an environment file the test writes, section 7.3.
 - **The root's code runs as the operator,** as the adapter's does. Virga refuses a provider nobody named, and can't judge what the root's own code reads or runs. Three examples: a `terraform_remote_state` reads whatever state it names and puts that state's outputs into the kept one, and it belongs to the built-in provider, which needs no naming. A `local-exec` runs any command. A function such as `file()` reads any path, one outside the copy too.
+- **A test doesn't read another state.** What your root takes from one with a `terraform_remote_state` is environment, section 7.3. So the root reads it from an input, and an environment file gives the test its value. Virga doesn't refuse a root that reads one yet, section 13.
 - **An `incus` command in a `local-exec` lands on the environment** when it names no remote. The command gets tofu's environment, so it has a `PATH`, and the default remote of the client configuration in `INCUS_CONF` is the environment's cluster. None of your own remotes is in that configuration. The Incus client's own `local` is in every one, so a command that names `local:` still reaches the daemon on the machine that runs Virga. `TestALocalExecReachesTheEnvironment` in `tofu` shows it with the real tofu. The provider `lxc/incus` uses the same default, unless its block names a `config_dir` or a `default_remote`. The examples' blocks name a `default_remote`, from their inputs.
 - **tofu's CLI configuration is Virga's,** `scratch/virga.tofurc`, which `TF_CLI_CONFIG_FILE` names. It holds `provider_installation { direct {} }` and nothing else, so every provider comes from its registry, or from the plugin cache, below. A `~/.tofurc` isn't read, and its `dev_overrides` and mirrors swap no provider for another build. Without that block tofu searches five directories first, and starts a provider it finds there: `terraform.d/plugins` in the root, `~/.terraform.d/plugins`, `~/.local/share/terraform/plugins`, `/usr/local/share/terraform/plugins` and `/usr/share/terraform/plugins`. A `.terraform.lock.hcl` alone wouldn't stop that, since its checksums protect only a provider it has an entry with hashes for. `TestAPlantedProviderIsNeverStarted` in `tofu` shows it with the real tofu for the first three. Section 13 has what this means for an operator who applies with a build of their own.
 - **The provider is fetched once per machine.** `TF_PLUGIN_CACHE_DIR` is `<cache>/virga/tofu/plugins`, section 8.2. With it and a `.terraform.lock.hcl` that your repository commits, `tofu init` works offline after the first run, measured at 0.05 seconds.
@@ -2198,7 +2209,7 @@ The adapter is a Go module in a `virga/` directory next to your infrastructure c
 | In it | What it holds |
 |---|---|
 | `main.go` | the `virga.Setup` value: the module list, the topology, embedded from `topology.yaml`, the layers, and the seam manifest where there is one, section 7.3 |
-| your modules | whatever your setup needs: `backup/`, or `state/`, which cleans the tofu state after a member is removed |
+| your modules | whatever your setup needs: `backup/`, or `controller/`, which brings up the LINSTOR controller |
 | `topology.yaml` | the topology, when it isn't built in Go, section 8.1 |
 | `*_test.go` | the scenarios and their bindings |
 | `go.mod`, `go.sum` | the version of Virga and of every module, pinned |
@@ -2865,7 +2876,7 @@ Around `just test system`, the action's steps are the commands of `test/ci`, run
 
 ## 11. Status
 
-Phases 1 to 7, 9a, 9b, 9f and 10a to 10d are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
+Phases 1 to 7, 9a to 9f, 10a to 10d and 11 are built. Phase 8 is built and its proof has passed in part: the system tests pass on the CI runner on a stable release, and the runs on a daily build and the nightly are still to come, section 14. Each roadmap phase updates this section when its proof has passed.
 
 | Operation or part | Decide tests | Virtual cluster | Real hardware |
 |---|---|---|---|
@@ -2883,6 +2894,8 @@ Phases 1 to 7, 9a, 9b, 9f and 10a to 10d are built. Phase 8 is built and its pro
 | linstor's part in bootstrap and join, a controller that tofu makes | yes | yes, release 202612192303 | |
 | linstor's part in poweroff and poweron, a volume that grew | yes | yes, release 202612240411 | |
 | linstor's part in update and reboot, the controller's upgrade | yes | yes, releases 202612192303 and 202612240411 | |
+| ovn's part in poweroff, poweron, a member's reboot and join, centrals that a module of the repository sets up | yes | yes, release 202612240411 | |
+| ovn's part in the update | yes | | |
 | a layer built through a bound script, an interrupted apply | yes | yes, by hand | |
 | a released binary, its `virga test` and its layer keys | | yes, `v0.1.0-rc.1` and `v0.1.0`, release 202612240411 | |
 
@@ -2891,6 +2904,7 @@ A satellite that reconnects while the gates of a power-off, an update or a reboo
 ### 11.1 Checked on real hardware
 
 - **`virga status --cluster`,** 2026-12-19, at `e9eb67c`. Incus 7.8 on every member, its application at release 202612182214. IncusOS 202612151427 on three members and 202612182214 on the fourth. The run's log held 62 requests, all of them `GET`. `incusos.diagnosable` found every member's fallback listener on a random port, and passed once the operator's configuration gave each listener a `listen_address`.
+- **The ovn module's reads,** on a cluster of four members with Incus 7.8, section 15.2: both databases' rafts, the chassis' host names, and the port of a routed network on the uplink's bridge of every member.
 
 ### 11.2 Still not checked on real hardware
 
@@ -2986,6 +3000,13 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 - **A missing port that a managed network hides.** The module asks for the state of an uplink's bridge by the device's name, and a managed OVN network of that name answers in its place, so the uplink passes for one without a bridge. Asking for the uplink's own state would tell, section 6.5.
 - **Centrals that show only an IPv6 address at first,** which read as outside the cluster for that look, section 6.5. Only an address of the key's family would have to count.
 - **One of each helper in this repository.** `within` and `waitDone` of the area `ovn` are near copies of `eventually` in `test/system/update` and of `suite.OutcomeAt`, and `report` in `ovn` is the third copy of what `cluster` has as `join` and `linstor` as `report`. `.golangci.yml` has room for the module path of one example, `cluster-linstor/virga`. So in `examples/cluster-ovn/virga/main.go` only a comment behind the import of the example's own package keeps `just fmt` from moving it among the standard library's.
+- **What an install that runs out of time shows.** The wait for the node to be ready, `waitReady` in `install/install.go`, ends after 15 minutes with the node's last answer and the last lines of the incus-osd journal, which it reads through the VM's agent. `virga env start` ends with the same wait. When the agent doesn't answer, the error leaves those lines empty and doesn't say why. It has nothing of the machine's console, and a test deletes the environment afterwards, so nothing is left to look at. That happened once, in `TestEnvCreateRace`, phase 10d. The wait could print the whole diagnosis of section 7.4, or only that the agent gave no answer and the console's last lines. It concerns every install, a replaced node's no more than another's.
+- **An image that trusts the certificate a bootstrap will present.** A bootstrap with `--cluster <name>` presents `clientcerts/<name>.crt` when the client has it with its key, and `virga incusos media --remote <name>` refuses a remote the client lacks, section 7.2, so no image can trust that certificate before the cluster is formed. The command could take a name with such a pair too. Without the pair the bootstrap presents `client.crt`, which every image trusts, and a replaced node's cluster has its remote.
+- **A layer built by a module that the adapter's `main` package declares.** Its key asks `go list` for a package named `main`, which fails, section 5.7. A module in a package of its own, as the examples have theirs, builds one. The packages of the environment files' writers are named right already.
+- **A named layer that holds the state its machines were taken with.** An apply whose state is over the allowance fails, and what is kept is then the path of a file, section 5.5. A named layer taken after it holds that path. A later apply of the same run overwrites the file, so after a restore of the layer an apply starts from a state newer than the machines, and nothing says so. Such a layer could be refused, or take the state with it.
+- **A staging that never empties a repository in a subdirectory of a checkout.** `Stage` refuses to empty a directory that holds a `.git`, section 7.3, which such a repository doesn't. With its two directories swapped it empties one all the same, when the earlier copy is in a checkout too, as under a state directory in a versioned home. Only a mistake in Virga swaps them. A refusal of every copy inside a checkout would refuse that home, so something else has to tell a copy from a repository.
+- **A layer that keeps the list of lost nodes,** so a test can take one with a node lost, section 5.7, and several scenarios can start from it. The manifest would hold the list as it holds what modules keep, and a restore would set it. No scenario of phase 12 needs one, since each loses its node and replaces it in one run.
+- **Refusing a root that reads another state,** as section 6.6 has the rule. The providers that a root needs don't tell, since `terraform_data` belongs to the built-in provider as `terraform_remote_state` does. So it takes a look at the code of the root and of its modules.
 - **A daemon with an API,** on top of the library, if environments ever need to outlive their users' sessions.
 - **A run for each new stable release that starts by itself,** and on a pull request the tests quick enough for it. A stable release is tested by the first run of System tests after it, which a push to `main` or someone by hand starts, section 10.2.
 - **System tests on a hosted runner,** with nested KVM or with a remote Incus server, for a repository that has no runner of its own.
@@ -2993,7 +3014,7 @@ Everything else. What a virtual cluster can't show is proven by unit tests alone
 
 ## 14. Roadmap
 
-Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10a to 12 run on the examples under `examples/`, each a complete small repository, and are at contract depth until they are reached. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests. Phase 10a is proven by the system tests too. Stage 9f releases Virga and is proven on the forge and with the released binary.
+Each phase has a plan of its own, written when the phase before it is done, and the plan names the sections of this file it implements. A phase is finished when its proof passes on the development workstation. Phases 1 to 7 run on the reference topology, and phase 8 runs their system tests on a CI runner. Phases 9a, 9b and 10a to 13 run on the examples under `examples/`, each a complete small repository. They are at contract depth until they are reached, and so is phase 14, which unit tests prove. The stages 9c, 9d and 9e change how Virga's own tests run and are proven by the system tests. Phase 10a and the stages 12a and 12b are proven by the system tests too. Stage 9f releases Virga and is proven on the forge and with the released binary.
 
 ### Phase 1: one machine
 
@@ -3285,7 +3306,7 @@ The second example meets what was written with one in mind, and these come with 
 These are for a node rebuilt under its old name, which may still hold its old pools while LINSTOR still lists a storage pool on it:
 
 - **`--wipe <node>:<drive>` names a drive of any module's pool,** in a join as in a bootstrap, section 6.3. The gate `topology` asks each module that implements `cluster.DriveOwner` for its drives, and linstor answers with its section's. In `cluster` `TestWipeNamesADriveOfAnyModulesPool`, in `linstor` `TestWipesADriveOfTheNode` and `TestWipeOfADriveLINSTORIsNotOn`.
-- **The gate `LINSTOR lists no old storage pool on <node>`** refuses a node without the IncusOS pool `linstor` while LINSTOR still lists its storage pool `linstor` on it, for the founder as for a joining node, section 6.4. `linstor node lost` clears it, and with `--wipe` for the drives of its old pools a rebuilt node can then join by hand. In `linstor` `TestJoinGateOnAStoragePoolLINSTORStillLists` and `TestBootstrapGateOnAStoragePoolLINSTORStillLists`. Not shown: a node rebuilt under LINSTOR on a cluster, which phase 12 has.
+- **The gate `LINSTOR lists no old storage pool on <node>`** refuses a node without the IncusOS pool `linstor` while LINSTOR still lists its storage pool `linstor` on it, for the founder as for a joining node, section 6.4. `linstor node lost` clears it, and with `--wipe` for the drives of its old pools a rebuilt node can then join by hand. In `linstor` `TestJoinGateOnAStoragePoolLINSTORStillLists` and `TestBootstrapGateOnAStoragePoolLINSTORStillLists`. Not shown: a node rebuilt under LINSTOR on a cluster, which phase 12c has.
 
 An apply runs a repository's code on the machine that runs Virga, and this narrows what that code reaches:
 
@@ -3682,7 +3703,7 @@ Applies and the staging of a repository, sections 5.5, 6.6 and 7.3:
 - **An apply loses no state that it starts from,** one over the allowance included, whenever Virga is killed. `TestApplyLosesNoStateOverTheAllowance` and `TestApplyPassesWithAStartedFileItCannotRemove`.
 - **An apply after one that was cut short says which state it starts from,** and its failure says what that state may lack. One whose state file is gone fails before tofu runs. `TestApplyAfterOneCutShort` and `TestApplyWhoseStateFileIsGone`.
 - **`seam` holds under a caller's `GIT_TRACE` and for a map whose key is `for`.** `TestListUnderGitTrace` and `TestValuesTakeAKeyNamedFor`.
-- **A `Stage` whose two directories are swapped empties no repository that has a `.git`.** One in a subdirectory of its checkout, as each of `examples/` is, has none of its own and is still emptied when the earlier copy is in a checkout too. Phase 12 has the rest. `TestStageRefusesACopyThatIsACheckout`.
+- **A `Stage` whose two directories are swapped empties no repository that has a `.git`.** One in a subdirectory of its checkout, as each of `examples/` is, has none of its own and is still emptied when the earlier copy is in a checkout too. Section 13 has the rest. `TestStageRefusesACopyThatIsACheckout`.
 - **A staging fails with its own reason and leaves nothing behind:** an environment without facts isn't taken for a real cluster, git has 30 seconds to list and ends with an interrupt, and a panic in an environment file's `Write` leaves no client configuration. `TestWorkspaceWithoutFacts`, `TestStagedGivesUpOnAGitThatHangs`, `TestStagedEndsWithItsContext` and `TestAPanicInWriteLeavesNoConfiguration`.
 - **A step that asks for the staged copy fails before anything is staged where no module of its operation implements `seam.User`,** and names the operation and its modules. `TestWorkspaceOfAnOperationWithoutAUser` and `TestWorking`.
 
@@ -3802,29 +3823,25 @@ Each example is another copy that can fall behind, and this comes before a furth
 - **Which OVN a member runs** is in its release's manifest, and no API of the member gives it. `pkgs.zabbly.com` has the newest of two series, so the example's centrals take the series of the members, and the members are updated first.
 - **A request's error could show the OVN service's key.** Go's HTTP client quotes an answer that isn't HTTP in its error, which went into the record and the log. No error of a request quotes an answer any more.
 
-### Phase 12: node loss on an example
+### Phase 12: a node is replaced
 
-**Delivers:** every module's part in remove, and the example's own state module, which cleans the tofu state after the removal.
+A node that is lost for good is removed, installed again and joined under its name, whatever the cluster runs. The topology is the source of truth for what that takes, and Virga doesn't look at what the node ran to decide. On plain Incus it is the cluster module's part alone. On a cluster with LINSTOR linstor adds its part. On one with OVN ovn adds its own, by the cluster's `network.ovn.northbound_connection`, section 6.5.
 
-These come with the phase, on how a node is installed, joins and leaves, and on a controller that moves with its database:
+Each kind of cluster has one row that proves its replacement:
 
-- **The node-loss scenario rebuilds the lost node under LINSTOR,** beside linstor's part in remove: it reinstalls the node and joins it again, with the wipe of the drives that hold its old pools. No run has rebuilt one, and the phase shows what section 6.4 rests on there: that LINSTOR still lists the storage pool of a node that is `OFFLINE`, that `linstor node lost` takes a node that was reinstalled, and that IncusOS's import takes a pool that failed to load at boot, section 15.2. Not known are whether `linstor node lost` takes a node whose satellite is `ONLINE`, as a member whose pool failed to load may have it, and what Incus does when its resource group is in LINSTOR already. If LINSTOR refuses to lose such a node, the satellite has to be off or the node down for the command, and the node up again for the run after it.
-- **LINSTOR's leftovers of a node name the command that clears them.** The refusal of `register <node> in LINSTOR` names `linstor node lost <node>`, and with linstor's part in remove it names `virga cluster remove <node>`. A join that was given up after the registration leaves a node in LINSTOR that is no member. A removal of that name clears it too, and the phase decides how, since a removal refuses a name that isn't a member, section 6.3. A decide test of each.
-- **What a run does with a controller that has a kept database.** A run that begins while `storage.linstor.controller_connection` is unset, a first bootstrap or a single join, passes linstor's gates before there is a controller. The nodes that such a controller lists at one of their own addresses are then taken as registered, with their storage pools, on new datasets. The step that creates LINSTOR's storage pool also takes one that is there whatever its kind or its dataset, so a kept `ZFS` one stands in for `ZFS_THIN`. The phase decides what a run does with either. A test of each.
-- **A join answers for the cluster's networks,** the `parent` of a `physical` one, section 6.3. Incus refuses a join that doesn't, and by then it has made the node's local pool in the node's own Incus, so every later try fails with `Config key "source" is cluster member specific` until that pool is deleted there. The join answers with the member's interface from the topology, and its clear step deletes a pool that an earlier, failed join left. A join on `examples/cluster-linstor` with such a network, failed once and run again.
-- **A central that was lost with its node,** on `examples/cluster-ovn`. The new one joins the databases there are and never makes its own. The removal kicks the old one from both rafts and deletes the member's chassis, which until then a join refuses to go on beside, section 6.5.
-- **A node installed again has the modules' part of its seeds, and a test fails when it hasn't.** `virga env reinstall` in `cli/shell.go` and `c.Reinstall` in `harness/harness.go` hand the run's modules to the install. No test fails when one of them stops, and the node then comes back without `incus-linstor`. For a layer's build, `runtime/layers.go`, only the run of `examples/cluster-linstor` shows it.
-- **An install that runs out of time says what its machine shows.** The wait for the node to be ready, `waitReady` in `install/install.go`, ends after 15 minutes with the node's last answer and the last lines of the incus-osd journal, which it reads through the VM's agent. `virga env start` ends with the same wait. When the agent doesn't answer, the error leaves those lines empty and doesn't say why. It has nothing of the machine's console, and a test deletes the environment afterwards, so nothing is left to look at. That happened once in `TestEnvCreateRace`, phase 10d. The phase decides whether this wait prints the whole diagnosis of section 7.4 or only that the agent gave no answer and the console's last lines. A test of an install whose node and agent never answer.
-- **An image trusts the certificate a bootstrap will present.** A bootstrap with `--cluster <name>` presents `clientcerts/<name>.crt` when the client has it with its key, and `virga incusos media --remote <name>` refuses a remote the client lacks, section 7.2, so no image can trust that certificate before the cluster is formed. The command takes a name with such a pair too.
+| Cluster | Stage | Row |
+|---|---|---|
+| plain Incus | 12b | `TestClusterRemoveAndRejoin` |
+| with LINSTOR | 12c | a scenario of `examples/cluster-linstor` |
+| with OVN | 12d | a scenario of `examples/cluster-ovn` |
 
-The state module is the repository's own and works on the state that the applies keep, and these come with it:
+The stages are built in this order, each with a plan of its own. 12c and 12d need 12b, since both examples have a `physical` network and Incus refuses a join to such a cluster until then. They don't need each other.
 
-- **Whether a test may read another state at all,** which a `terraform_remote_state` in the root does, section 6.6, and which also puts that state's outputs into the kept one. The phase decides it.
-- **A module declared in the adapter's `main` package can build a layer.** Its layer's key asks `go list` for a package named `main`, which fails, section 5.7. The packages of the environment files' writers are named right already.
-- **A named layer holds the state its machines were taken with.** An apply whose state is over the allowance fails, and what is kept is then the path of a file, section 5.5. A named layer taken after it holds that path. A later apply of the same run overwrites the file, so after a restore of the layer an apply starts from a state newer than the machines, and nothing says so. The phase decides whether such a layer is refused or takes the state with it. A test that takes one between two applies over the allowance.
-- **A staging never empties a repository in a subdirectory of a checkout.** `Stage` refuses to empty a directory that holds a `.git`, section 7.3, which such a repository doesn't. With its two directories swapped it empties one all the same, when the earlier copy is in a checkout too, as under a state directory in a versioned home. Only a mistake in Virga swaps them. A refusal of every copy inside a checkout would refuse that home. The phase decides what tells a copy from a repository. A test of a swapped `Stage` with both in subdirectories of checkouts.
+**Virga has no step for tofu's state.** A lost node can stay lost for days, and applies go on meanwhile. The provider takes what went with the member out of the state by itself, section 15.2. One thing doesn't come back by an apply: the entry of a per-member network, since tofu would create it and Incus refuses that for a network that is there. The examples' roots import it, 12c. So a root applies whole also while a member is gone, once it is removed.
 
-These fixes to the removal come with the phase too:
+### Phase 12a: the removal is exact
+
+**Delivers:** fixes to the removal and to what leads to it:
 
 - **The note on an untried fallback listener is exact.** The incusos node says which of its listeners were tried. In a cluster where the others' listeners have fixed ports and the lost member's a random one, the member is tried only on the others' ports and no note says its own wasn't. The note and the gate are the only guards before a forced removal. A decide test on a model with mixed ports.
 - **An instance whose volume list failed doesn't read `has no volume`.** On a dead member its pools come from the volume lists alone, section 6.3, so with none listed and a list failed, whether its data is kept isn't known, and its line says so. A decide test of such an instance.
@@ -3833,24 +3850,95 @@ These fixes to the removal come with the phase too:
 - **The majority gate counts an `Evacuated` voter that answers.** It counts only `Online` voters, so a live evacuated one counts as missing, which errs safe. A decide test.
 - **`virga env start` refuses before the power-on when a lost node is still a member.** The environment knows its lost nodes, and the observation its gates wait on shows which of them are members. Waiting out poweron's 15 minutes for one tells the person nothing new, and leaves an unfinished poweron that `virga operation abandon` has to clear before `virga cluster remove` can run, section 5.8. The start refuses once that observation shows a lost member, with exit code 1 since its machines are started, and names `virga cluster remove <node> --env <env>`. A second `virga env start` then runs the poweron. Its help says the same. A test with a lost member: the start refuses at its first observation of the cluster, leaves no unfinished operation, and starts once the member is removed.
 - **The model marks what it lacks for an instance on a member that can't be reached.** Incus lists it without its config, section 6.3, so its `cluster.evacuate` and boot priorities are empty. Nothing reads them for such an instance yet, and a module's removal part that does would take the empty value for a default. A decide test on a recorded model with a dead member reads the mark.
-- **A layer keeps the list of lost nodes,** so a test can take one with a node lost, section 5.7, and the node-loss scenario can start from it. The manifest holds the list as it holds what modules keep, and a restore sets it. `TestClusterRemoveAndRejoin` takes a layer before the reinstall and restores it.
 
-These are on LINSTOR through an update and a reboot:
+**Proven by:** the tests these items name, and the areas `cluster` and `env`.
+
+### Phase 12b: a node of a plain cluster is replaced
+
+**Delivers:** a join to a cluster that has `physical` networks, as every example has one.
+
+- **A join answers for the cluster's networks,** the `parent` of a `physical` one, section 6.3. Incus refuses a join that doesn't, and by then it has made the node's local pool in the node's own Incus, so every later try fails with `Config key "source" is cluster member specific` until that pool is deleted there.
+  - The join answers with the interface that the topology names, in the list `networks` of the cluster module's section. A gate refuses a cluster that has a `physical` network the list lacks, before anything changed.
+  - A virtual node has one interface, `uplink`, whatever the real one's is called. The stage decides what a join answers there.
+- **The clear step deletes a pool that an earlier, failed join left** in the node's own Incus.
+
+**Proven by:** `TestClusterRemoveAndRejoin` on a cluster with a `physical` network. The node is lost, removed, installed again and joined with its drive wiped. The join fails once after Incus made the pool, and goes through when it is run again. A decide test of the gate.
+
+### Phase 12c: a node of a cluster with LINSTOR is replaced
+
+**Delivers:** linstor's part in `virga cluster remove`, as section 6.4 has it, and the rebuild after it.
+
+- **The rebuild** reinstalls the node and joins it again, with the wipe of the drives that hold its old pools, the cluster module's and linstor's. No run has rebuilt one, and the stage shows what section 6.4 rests on there: that LINSTOR still lists the storage pool of a node that is `OFFLINE`, that `linstor node lost` takes a node that was reinstalled, and that IncusOS's import takes a pool that failed to load at boot, section 15.2.
+- **Two things aren't known:** whether `linstor node lost` takes a node whose satellite is `ONLINE`, as a member whose pool failed to load may have it, and what Incus does when its resource group is in LINSTOR already. If LINSTOR refuses to lose such a node, the satellite has to be off or the node down for the command, and the node up again for the run after it.
+- **LINSTOR's leftovers of a node name the command that clears them,** `virga cluster remove <node>`, in place of `linstor node lost <node>`: the refusal of `register <node> in LINSTOR`, the gate `LINSTOR lists no old storage pool on <node>` and `Synced`. The command takes a node of the topology that isn't a member too, as after a join that was given up. A decide test of each.
+- **The replicas come back by a command that Virga names,** `linstor resource-group adjust <group>`, section 6.4. A decide test of a model with a volume below its place count.
+- **A node installed again has the modules' part of its seeds, and a test fails when it hasn't.** `virga env reinstall` in `cli/shell.go` and `c.Reinstall` in `harness/harness.go` hand the run's modules to the install. No test fails when one of them stops, and the node then comes back without `incus-linstor`. For a layer's build, `runtime/layers.go`, only the run of `examples/cluster-linstor` shows it.
+- **The root imports the per-member network of a member that joined later.** `examples/cluster-linstor` and `examples/cluster-basic` declare an `import` for `incus_network.uplink_member`, with the id `<name>,target=<member>`, which the provider takes for networks. No row replaces a node of `cluster-basic`. Its lines are the same, and the rows of 12c and 12d prove them.
+- **Who is a member is the cluster's to say.** The way to weigh first: the root reads the members with the provider's data source `incus_cluster`, section 15.2, and has no input for them. The list then follows a removal and a join by itself, for an operator and in a test, whose facts have every node of the topology and don't say which are members, section 7.3. The READMEs' rule on when to take a member out of `members` goes with the input.
+- **What an apply does while the lost node is `Offline` and still a member isn't known.** Its per-member network is read from a member that doesn't answer. The stage reads what the provider does then, and the READMEs say to remove the node first if the apply fails.
+- **The first apply creates the networks and imports none,** since an import of one that isn't there fails. The stage's plan picks how the root tells that apply from the later ones, and how a test says it:
+  - **A boolean that switches the import off,** set for the first apply alone, with an import for every member. No list has to be kept. A repository does it this way with the Incus provider: the entries were imported once and the plan was clean after.
+  - **An input that names the members that joined later,** empty on a new cluster. It has to be kept with every join.
+  - **Both were tried** with OpenTofu 1.13.12 on resources of tofu's own, the first with its members from a data source, through a loss and a return: the entry was imported once and nothing was destroyed. An import whose entry is in the state does nothing. The second fails for a name that isn't among the members.
+
+**Proven by:** a scenario of `examples/cluster-linstor` that loses node-3, which has a replica of the app's volume and runs neither the controller nor the app. In this order:
+
+1. The node is killed and removed.
+2. The whole root is applied while the node is gone, which takes its network out of the state.
+3. The node is installed again and joined, with both drives wiped.
+4. The whole root is applied again. It imports the node's network and changes nothing else.
+5. The command that Virga named is run. The app's volume has two replicas again, LINSTOR is in sync, and what the app wrote before the loss is intact.
+
+### Phase 12d: a node of a cluster with OVN is replaced
+
+**Delivers:** ovn's part in `virga cluster remove`, as section 6.5 has it, and a central in the place of the lost one.
+
+- **The removal** kicks the lost central from both rafts and deletes the member's chassis, which until then a join refuses to go on beside.
+- **The member that is lost has the first central,** the one that created the databases. A new one in its place that isn't told of another starts empty databases of its own. `virga centrals setup` tells it of the second once `network.ovn.northbound_connection` is set, and no run has shown that yet.
+- **The root of `examples/cluster-ovn` applies whole while a member is gone.** It reads the members and imports a later one's network as in 12c, and beside that:
+  - **The central of a member that isn't in the cluster is left out** until the node is back, and then made again. It goes by membership and not by a member's status, or the central of one that only reboots would be destroyed.
+  - **`network.ovn.northbound_connection` keeps the addresses of all three centrals,** so neither it nor the members' OVN services change with a loss.
+  - **An app placed on a lost member is given another** in the placement file. The root can't do that by itself.
+- **The README says what to change while a node is lost:** the placement of the apps that ran on it, and nothing for its central and its network.
+
+**Proven by:** a scenario of `examples/cluster-ovn` that loses node-1, with `ovn-central-1` and the app `web` on it. In this order:
+
+1. The node is killed and removed. The two centrals that are left keep both databases.
+2. The placement gives `web` another member, and the whole root is applied. It makes `web` there, leaves `ovn-central-1` out and takes the node's network out of the state. `web` reaches `db` and the uplink.
+3. The node is installed again and joined, with its drive wiped.
+4. `virga centrals setup` makes the new central and applies the whole root, which imports the node's network.
+5. Each database has three servers, the lost one not among them, and each member has one chassis. The OVN network is the one from before the loss, and the apps reach each other and the uplink.
+
+### Phase 13: the LINSTOR controller comes back with its database
+
+**Delivers:** the replacement of the member that runs LINSTOR's controller. The controller's database is on a pool of that member's own and is lost with it. A new controller starts with an empty one, which knows none of the volumes that the satellites hold.
+
+- **The database is restored** into the new controller before anything is registered with it. Where a backup is kept is the repository's to decide, and the phase decides what Virga brings for it and what a test takes for one.
+- **What a run does with a controller that has a kept database.** A run that begins while `storage.linstor.controller_connection` is unset, a first bootstrap or a single join, passes linstor's gates before there is a controller. The nodes that such a controller lists at one of their own addresses are then taken as registered, with their storage pools, on new datasets. The step that creates LINSTOR's storage pool also takes one that is there whatever its kind or its dataset, so a kept `ZFS` one stands in for `ZFS_THIN`. The phase decides what a run does with either. A test of each.
+- **The lost member goes from LINSTOR once the controller is back,** by the `virga cluster remove <node>` that phase 12c's note names.
+
+**Proven by:** the node-loss scenario from DESIGN.md on `examples/cluster-linstor`: the controller's member is lost and removed, the controller is moved in the placement, the root is applied, the database is restored, and the data is intact.
+
+### Phase 14: operations that stop halfway
+
+**Delivers:** fixes to updates, reboots, power-offs and power-ons on LINSTOR and OVN that stop halfway or begin on a cluster that isn't whole. No node is lost for good in any of them.
+
+On LINSTOR through an update and a reboot:
 
 - **An update doesn't start while LINSTOR lacks a member that it reboots.** `LINSTOR is in sync` goes through the nodes that LINSTOR lists, and the gate `whether each member has to reboot is known` asks only about members that run the target. So the update evacuates and reboots such a member and stops at `<member>'s satellite is back`, with the member `Evacuated`. `virga incusos reboot <member>` ends the same way. With the fix a gate of both refuses before anything changed, with the `linstor node create` that registers the member. That command makes no storage pool, and the phase decides what the refusal says of one. A decide test of each.
 - **An install of the controller that was cut short is finished before its update is given up.** A resume of such an update can stop at `<member> staged <target>`, when a member staged a later release by itself meanwhile, and says to abandon. The next update is refused by `LINSTOR is in sync`, since the package is half installed and the controller doesn't answer, and that gate says only how to start an instance that is stopped. No text there says to finish the install first, as linstor's own waits do, section 6.4. The phase decides how linstor adds it to a wait of the `incusos` module. A test of such a resume.
 - **A reboot ends although an app was deleted meanwhile.** The postcondition `what ran on <member> runs again` fails with `<app> is gone`, on every resume too, so only an abandon ends the operation, that of an update as well. The step `start what stopped on <member>` leaves such an app alone and says so. The phase decides whether the postcondition does the same. A decide test of an app that is gone.
 
-These are on OVN, beside the central that is lost with its node:
+On OVN:
 
-- **A central that was replaced under another name is looked for.** While the cluster still lists the old, stopped instance, a run takes that for the central at the address, section 6.5, and doesn't see the new one. A decide test.
+- **A central that was replaced under another name is looked for.** While the cluster still lists the old, stopped instance, a run takes that for the central at the address, section 6.5, and doesn't see the new one. A removal deletes the lost central's instance, so this is one that was swapped by hand. A decide test.
 - **A power-on names the centrals that are stopped.** A Virga without the ovn module stops them as apps. The next power-on takes them for centrals outside the cluster, so its waits on the databases hold, and the last one, on the networks, runs out and names no central. A decide test of such a list.
 - **A power-off that was planned before a search settled that the centrals run outside can be resumed.** Once the apps have stopped such a resume asks for a complete OVN while nothing runs, and is refused. Its plan has no note on the centrals either. A decide test.
 - **A member that was evacuated by hand during an update, before its turn, counts as begun.** Its own evacuation is passed over as done. While it is down a resume still waits for every central on behalf of the member before it, and linstor's waits have the same gap. A decide test for each module.
 - **The first wait of an update judges a `Blocked` member's chassis and networks.** It goes by the members that are `Online`, and an update that stages nothing has no wait before it that asks for all of them. A decide test.
 - **A setup doesn't pass over a member whose last `PUT` failed.** When an operation with `ServiceEntries` changed the database, failed at a member and was abandoned, the service reads as on with the new database and the member's old chassis is still listed. The next operation then takes the member for one that works. A decide test.
 
-**Proven by:** the node-loss scenario from DESIGN.md on `examples/cluster-linstor`: the controller's member is lost, removed, the controller is moved in the placement, the root is applied, and the data is intact. A lost central is replaced on `examples/cluster-ovn` the same way.
+**Proven by:** the tests these items name.
 
 ## 15. Appendix
 
@@ -3873,7 +3961,7 @@ The reference topology's virtual node, in one place. Every value is from the sec
 
 ### 15.2 Assumptions about upstream
 
-Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last twenty-four, whose rows say what happens in its place.
+Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last twenty-nine, whose rows say what happens in its place.
 
 | Assumption | Where upstream | How Virga notices |
 |---|---|---|
@@ -3939,6 +4027,11 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | A restore starts a member's networks in one try before its instances, and leaves an instance stopped whose network is `Unavailable`. Read at 7.8.0. | `restoreClusterMember` in `cmd/incusd/api_cluster_evacuation.go`, and `networkStartup` | Nothing fails. A reboot waits for a leader before it restores the member, section 6.5. |
 | `ovn-northd` must not be newer than the members' `ovn-controller`, by OVN's own upgrade guide. IncusOS has the OVN its release was built with, from Zabbly's repository, and that repository moves on, so centrals installed later on an older release can be ahead of it. An `ovn-controller` skips a logical flow with a match or an action it doesn't know, and only logs `error parsing actions`. Read in OVN's `branch-26.09` and at release 202612240411. Not seen, since the repository's newest series was the release's own. | `Documentation/intro/install/ovn-upgrades.rst` and `controller/lflow.c` of OVN, and `mkosi.images/base/mkosi.conf.d/03-core-packages.conf` of IncusOS | Nothing fails. The databases, the chassis and the networks read as they should, and what the skipped flows were for doesn't happen to the apps' traffic. `examples/cluster-ovn` installs the series of `ovn-host` in the manifest of the members' release, and its install fails when the repository no longer has that series. |
 | Incus refuses a project `features.networks` until OVN answers, `OVN is required for projects with "features.networks" enabled`, and refuses to switch it on for a project that isn't empty. Seen on release 202612240411 and read at 7.8.0. | `projectCheckOVNAvailable` and `projectCheckFeatureChanges` in `cmd/incusd/api_project.go` | Nothing fails. Virga makes no project. A repository gives one networks of its own after `network.ovn.northbound_connection` is set, and its centrals run in another. |
+| The provider takes an instance and a per-member network, one with a `target`, out of the state at the next refresh once their member has left the cluster, since Incus answers 404 for both. While the lost node is still a member neither read gives a 404: for the network Incus answers 503 once it has the member `Offline`, and an instance's read it passes on to the member that doesn't answer. What an apply does then isn't known, and phase 12c reads it. After the removal tofu would create the network's entry again, and Incus refuses that for a network that is there with `Network is not in pending state`, whether the node is back or not. The provider imports it by `<name>,target=<member>`. Read at 1.2.1 and at Incus 7.8.0, not run. | `SyncState` and `ImportState` in `internal/network/resource_network.go` and `SyncState` in `internal/instance/resource_instance.go` of terraform-provider-incus, `ResolveTarget` in `internal/server/cluster/resolve.go` and `CreatePendingNetwork` in `internal/server/db/networks.go` of Incus | Nothing in Virga notices. The scenario of phase 12c applies once the node is removed and after it joined again, section 14. |
+| The provider's delete of a per-member network deletes the whole network, on every member. It sends `DELETE /1.0/networks/<name>?target=<member>`, and Incus doesn't look at the `target`. Incus refuses it only while something uses the network. So the entry is never destroyed on its own: a member leaves the root's list of members only once it has left the cluster, when the refresh drops its entry first. Read at 1.2.1 and at 7.8.0. | `Delete` in `internal/network/resource_network.go` of terraform-provider-incus, `networkDelete` in `cmd/incusd/networks.go` of Incus | Nothing fails. The examples' READMEs say it. |
+| A per-member `incus_server`, one with a `target`, fails its refresh with `Cluster member not found` once the member is gone. Unlike the provider's instances and networks it doesn't take a 404 for gone, so the entry stays in the state and each apply of the whole root fails until `tofu state rm` takes it out. Read at 1.2.1. | `syncState` in `internal/server/resource_server.go` of terraform-provider-incus | Nothing fails in the examples, whose `incus_server` has no `target`. The READMEs of the two that have one say it. |
+| The provider's data source `incus_cluster` gives `members`, a map by the member's name of its address, architecture, description, failure domain, groups, roles and status. It has every member that Incus lists, whatever its status, so a lost node is in it as `Offline` until it is removed. One that joins is in it once it is a member, and not while its join is pending. On a server that isn't clustered the map is null. Read at 1.2.1 and at 7.8.0. | `internal/cluster/datasource_cluster.go` of terraform-provider-incus, `clusterNodesGet` in `cmd/incusd/api_cluster.go` of Incus | Nothing in Virga notices, and no example reads it before phase 12c, section 14. Between a loss and the removal the map still has the lost node, so an apply reads from it and may fail. |
+| LINSTOR doesn't make up for the replicas that a lost node had. After `linstor node lost` a volume stays below its place count until `linstor resource-group adjust <group>`. Seen on a rehearsal. | LINSTOR's controller | Nothing fails, and `Synced` holds with one replica left. Virga names the command from phase 12c on, section 6.4. |
 
 ### 15.3 Where this departs from DESIGN.md
 
@@ -3960,10 +4053,11 @@ Behaviour Virga relies on that upstream doesn't document. Each has a check that 
 | Exit codes are 0 done, 2 refused with nothing changed and 1 failed (Where Virga differs). | `virga operation wait` also exits 3 when its timeout passes with the operation still running (5.6, 9). | A script that waits in pieces loops on 3, and `wait && next` can't take a timeout for done. |
 | A lost member is offline, and nothing answers at :8443 (Decide is where the knowledge lives). | It is `Offline` or in a maintenance status, and nothing answers for it at its address or on its IncusOS API by any route, its fallback listener included (6.3). | Incus reports a maintenance status before it looks at the heartbeat, so a member that dies evacuated keeps it. A node whose Incus died while IncusOS runs answers only on its fallback listener, and restarting its Incus may save it. |
 | By hand, the test pauses and opens a shell (Operations observe, decide, then act). | The test prints the plan as a runbook and waits for `virga env continue`, and `virga env shell` opens the shell (10.1). | A test under `go test` has no terminal of its own, and a person and an agent end the pause the same way. |
-| A scenario keeps the cluster as a named layer once its lost node is removed, `c.Snapshot(t, "node-1-lost")` (Tests are plain Go). | No layer is taken while a node is lost, so the node is reinstalled first (5.7). | A layer doesn't keep the list of lost nodes, and its restore would start the dead node's machine from its disk as the kill left it. Phase 12 keeps the list in the layer. |
+| A scenario keeps the cluster as a named layer once its lost node is removed, `c.Snapshot(t, "node-1-lost")` (Tests are plain Go). | No layer is taken while a node is lost, so the node is reinstalled first (5.7). | A layer doesn't keep the list of lost nodes, and its restore would start the dead node's machine from its disk as the kill left it. A layer that keeps the list is further work (13). |
 | The staged copy is the checkout's working tree as it is (The seam). | It is what git lists, tracked files and untracked ones that aren't ignored, and leaves ignored files out (7.3). | An ignored file may hold a secret, and only git's ignore rules tell it from a source file. |
 | An override file swaps the backend and the providers (The seam). | It swaps the backend alone, and your provider block takes the cluster's remote name and address from inputs (7.3). | By contract your code reads everything environment-specific from inputs, so there is no provider left to swap. |
 | A scenario applies the code with `c.Apply(t)` (Tests are plain Go). | An apply is an operation, `tofu.Apply`, which a scenario runs with `c.Do` (6.6, 7.3). | Bindings, refusals and `c.Fails` work on it as on any other operation. |
+| The repository's state module drops a removed member's tofu entries (Operations are Go modules). | Nothing cleans the state (14). | The provider drops them at its next refresh, and the roots of the examples import the network of a member that joined again (15.2). |
 | LINSTOR, OVN and the seam are proven on the first real user config, its own tooling bound first and the modules second (First steps). | They are proven on the examples under `examples/` (14). | An example is a complete repository that anyone can run and copy. |
 | The bridge needs MTU 9000, since the southbound raft never settles over Geneve at 1500. | The centrals are on the LAN and not behind a tunnel, and OVN runs with 1500 under its tunnels (5.2, 6.5). | A central on an OVN network would need itself to start. |
 | Bootstrap switches the members' OVN service on, by the seed `services.yml` (A.5). | It comes on in the layer `platform`, by a step for each member, once the centrals run (6.5). | The service needs the centrals' addresses, and no join needs OVN. |

@@ -25,4 +25,6 @@ Then run `git init` at the top of the copy, since Virga stages only what git lis
 
 The values in `environment.auto.tfvars` are made up. Put your own cluster's there. Copy `secrets.auto.tfvars.example` to `secrets.auto.tfvars` and put the real token in that file, which git ignores and Virga never opens. A test writes a made-up one.
 
+**Take a member out of `members` only once it has left the cluster.** Each has an entry of its own in the state, `incus_network.uplink_member`, and the provider's delete of one deletes the whole network `uplink`, on every member. Incus refuses that only while something uses the network. Once the member has left, the next apply finds its entry gone and has nothing to delete.
+
 `.terraform.lock.hcl` pins the provider `lxc/incus` at 1.2.1, which replaces the instance on a placement edit, so its disk starts empty. Later releases will move it in place.
