@@ -196,7 +196,7 @@ func (u *updateTest) dryRun(t *testing.T) {
 		t.Fatalf("incusos update --dry-run = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	lines := strings.Split(stdout, "\n")
+	lines := suite.Lines(stdout)
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "step check ") }) {
 		t.Fatalf("the dry run lists a check step, want none on a staged cluster")
 	}

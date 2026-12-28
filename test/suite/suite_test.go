@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,5 +50,32 @@ func TestStopLeftSaysHowToDeleteWhatItCantOpen(t *testing.T) {
 				t.Fatalf("stopLeft = %v, want one env delete, at the end: %s", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLines(t *testing.T) {
+	printed := `2 gates ok
+
+[1/2] node-2
+  note node-2 stops 3 instances:
+      default/a, default/b,
+      default/c
+  note a word on its own
+  step evacuate node-2: done, 4m12s
+  wait node-2 is back: done, 1h0m3s
+operation 1: done
+`
+
+	want := []string{
+		"2 gates ok", "", "[1/2] node-2", "note node-2 stops 3 instances: default/a, default/b, default/c", "note a word on its own",
+		"step evacuate node-2: done", "wait node-2 is back: done", "operation 1: done", "",
+	}
+
+	if !slices.Equal(Lines(printed), want) {
+		t.Errorf("Lines() = %q, want %q", Lines(printed), want)
+	}
+
+	if !HasLine(printed, "step evacuate node-2: done") || HasLine(printed, "step evacuate node-2") {
+		t.Error("HasLine() goes by something else than a whole line")
 	}
 }

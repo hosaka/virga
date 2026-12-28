@@ -57,7 +57,7 @@ func (c *powerTest) stop(t *testing.T) {
 	}
 
 	ref := "default/" + c.probe.Instance
-	noted := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool {
+	noted := slices.ContainsFunc(suite.Lines(stdout), func(line string) bool {
 		return strings.HasPrefix(line, "note the apps it stops: ") && strings.Contains(line, ref)
 	})
 
@@ -67,8 +67,8 @@ func (c *powerTest) stop(t *testing.T) {
 
 	var off []string
 
-	for line := range strings.Lines(stdout) {
-		rest, step := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "step power off ")
+	for _, line := range suite.Lines(stdout) {
+		rest, step := strings.CutPrefix(line, "step power off ")
 		member, done := strings.CutSuffix(rest, ": done")
 
 		if step && done {
