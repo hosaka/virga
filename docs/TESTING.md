@@ -134,7 +134,7 @@ The variables a run reads:
 | `VIRGA_SYSTEM_ENVS` | how many environments the tests use at once, 1 when unset or empty |
 | `VIRGA_RECORD` | the directory for the models that `TestEnvCLI`, `TestClusterBootstrap`, `TestClusterRemoveAndRejoin` and `TestUpdateFromThePreviousStable` record. Unset, they go with the test. |
 
-`VIRGA_RECORD=$PWD/test/models` records the committed models again, all but `linstor.json`, which an example records. The path has to be absolute, since each package's tests run in its own directory.
+`VIRGA_RECORD=$PWD/test/models` records the committed models again, all but `linstor.json` and `ovn.json`, which the examples `cluster-linstor` and `cluster-ovn` record. The path has to be absolute, since each package's tests run in its own directory.
 
 A new environment takes the lowest free 10.171.N.0/24, and the committed models of the system tests are all on 10.171.0.0/24. To record them there again, start with no environment on the host, use one environment at a time, and run the tests that make their own environment before the one that builds the kept one:
 
