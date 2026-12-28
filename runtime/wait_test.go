@@ -112,6 +112,22 @@ func TestWaitWontRecover(t *testing.T) {
 	}
 }
 
+func TestAWaitThatFailedSaysHowLongItTook(t *testing.T) {
+	runtime.SetSlow(t, 20*time.Millisecond)
+
+	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
+
+	_ = r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: time.Minute, Check: func(*model.Cluster) error {
+		time.Sleep(40 * time.Millisecond)
+
+		return model.WontRecover(errors.New("StandAlone"))
+	}})
+
+	if !strings.HasPrefix(out.String(), "wait w: failed, StandAlone, ") || !strings.HasSuffix(strings.TrimSpace(out.String()), "ms") {
+		t.Fatalf("the output is\n%s\nwant how long the wait took", out)
+	}
+}
+
 func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
 	node := fake.NewNode(t)
 	node.Stop()

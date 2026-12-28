@@ -85,7 +85,7 @@ func (r *Run) held(ctx context.Context, w plan.Wait) (*model.Cluster, error) {
 
 			return c, nil
 		case errors.Is(report, model.ErrWontRecover):
-			r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: report.Error()})
+			r.event(Event{Kind: "wait", Name: w.Name, Status: "failed", Message: report.Error()}.lasting(time.Since(began)))
 
 			return nil, withWayOn(w, fmt.Errorf("wait %s: %w", w.Name, report), report)
 		case report.Error() != printed:
