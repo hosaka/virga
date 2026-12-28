@@ -660,7 +660,7 @@ func TestResumeWhileAnotherMemberComesBack(t *testing.T) {
 
 func TestEvacuationModeOfLINSTOR(t *testing.T) {
 	const (
-		moves = "LINSTOR's controller default/linstor-controller would move with the others. With cluster.evacuate=stop on it the others move"
+		moves = "LINSTOR's controller default/linstor-controller would move with the others"
 		other = "node-3's satellite is VERSION_MISMATCH, and no app on LINSTOR can start there"
 	)
 

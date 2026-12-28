@@ -169,13 +169,10 @@ func TestUpdatePart(t *testing.T) {
 	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(bare.Gates()))[:2], []string{pinGate, "LINSTOR is in sync"})
 	requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{online, noneLeft})
 
-	const (
-		inPlace = "when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says"
-		staged  = "the LINSTOR satellites are staged by the update that reboots the members"
-	)
+	const staged = "the LINSTOR satellites are staged by the update that reboots the members"
 
-	if !slices.Contains(p.Notes(), inPlace) || slices.Contains(p.Notes(), staged) {
-		t.Errorf("the notes are %q, want %q among them and not %q", p.Notes(), inPlace, staged)
+	if slices.Contains(p.Notes(), staged) {
+		t.Errorf("the notes are %q, want none of %q", p.Notes(), staged)
 	}
 
 	for name, want := range map[string]time.Duration{oneSatellite: 5 * time.Minute, upgradeSync: 15 * time.Minute, upgraded: 5 * time.Minute} {

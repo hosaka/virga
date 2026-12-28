@@ -40,8 +40,9 @@ const stopInPlace = "stop"
 const bringController = "If LINSTOR's controller runs in an instance that is stopped, start it with incus start, or on a member that is Evacuated with incus cluster restore <remote>:<member>"
 
 var (
-	_ incusos.Rebooter  = Module{}
-	_ incusos.Evacuator = Module{}
+	_ incusos.Rebooter      = Module{}
+	_ incusos.Evacuator     = Module{}
+	_ incusos.RollEvacuator = Module{}
 )
 
 // EvacuationMode stops every instance on member where it is while an app on LINSTOR might not start on another member, and when the evacuation would move the controller with the others.
@@ -75,10 +76,70 @@ func (Module) EvacuationMode(c *model.Cluster, member string) (mode, why string)
 
 	ctl, found := controllerOn(c, member)
 	if found && !ctl.Stays() {
-		return stopInPlace, fmt.Sprintf("LINSTOR's controller %s would move with the others. With cluster.evacuate=stop on it the others move", refOf(ctl))
+		return stopInPlace, controllerMoves(ctl)
 	}
 
 	return "", ""
+}
+
+// controllerMoves is why a member whose evacuation would move ctl, LINSTOR's controller, stops every instance where it is.
+func controllerMoves(ctl cluster.Instance) string {
+	return fmt.Sprintf("LINSTOR's controller %s would move with the others", refOf(ctl))
+}
+
+// RollEvacuationMode stops every instance on member where it is while a member of later still runs another satellite than the controller, as each does in an update that changes LINSTOR's version.
+func (Module) RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string) {
+	current := From(c).Controller.Version
+
+	version, err := comingVersion(c)
+	if err != nil || current == "" || version == current {
+		return "", ""
+	}
+
+	run := "still runs"
+	if len(later) > 1 {
+		run = "still run"
+	}
+
+	return stopInPlace, fmt.Sprintf("%s %s LINSTOR's satellite %s then, and no app on LINSTOR can start there", strings.Join(later, " and "), run, current)
+}
+
+// noteController notes on p what cluster.evacuate=stop on the controller would have the other instances on the member of a do, where its move is why they all stop.
+func noteController(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	ctl, found := controllerOn(c, a.Member)
+	if !found {
+		return
+	}
+
+	_, why := incusos.PlannedEvacuation(p, c, a)
+	if why != controllerMoves(ctl) {
+		return
+	}
+
+	const only = "with cluster.evacuate=stop on LINSTOR's controller only it would stop, and "
+
+	e, unlisted := cluster.EvacuationOf(c, a.Member), cluster.From(c).VolumesUnread
+	isController := func(ref string) bool { return ref == refOf(ctl) || strings.HasPrefix(ref, refOf(ctl)+" ") }
+
+	copied := slices.DeleteFunc(e.Copied, isController)
+	moved := len(copied) + len(slices.DeleteFunc(e.Moved, isController))
+	moves, its := fmt.Sprintf("%d instances would move to other members and back", moved), "their"
+
+	if moved == 1 {
+		moves, its = "1 instance would move to another member and back", "its"
+	}
+
+	switch {
+	case e.Unread != "":
+		p.Note(only + "what the others would do isn't known, " + e.Unread)
+	case moved == 0:
+	case unlisted != "":
+		p.Note(fmt.Sprintf("%s%s. Whether %s data would be copied isn't known, the pools' volumes weren't all listed: %s", only, moves, its, unlisted))
+	case len(copied) == 0:
+		p.Note(only + moves + ", with nothing to copy")
+	default:
+		p.Note(fmt.Sprintf("%s%s, %d of them with a copy of the data each way. cluster.evacuate=stop on those keeps them here too", only, moves, len(copied)), copied...)
+	}
 }
 
 // BeforeReboot waits until LINSTOR is in sync, and clears the exact size of the volumes on the member that grew, which it would shrink as it attaches them again.
@@ -88,6 +149,7 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	}
 
 	member := a.Member
+	noteController(p, c, a)
 
 	syncGate := "LINSTOR is in sync for " + member + "'s reboot"
 

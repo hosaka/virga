@@ -1,6 +1,7 @@
 package linstor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,9 +164,15 @@ func createCommand(s *State, member string) string {
 	return command + " " + addresses[0]
 }
 
-// BeforeStaging adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
+// BeforeStaging says what the update does to LINSTOR's version, and adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
 func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
-	if From(c).Controller.Connection == "" || p.Resumed() {
+	if From(c).Controller.Connection == "" {
+		return
+	}
+
+	summarize(p, c, a)
+
+	if p.Resumed() {
 		return
 	}
 
@@ -201,12 +208,82 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	p.Wait(plan.Wait{Name: "the members staged one satellite version", Check: orUpgradeBegan(p, oneVersionStaged), Deadline: controllerDeadline, OnFailure: orCutShort(p, beforeRoll)})
 	p.Wait(plan.Wait{Name: beforeUpgrade, Check: orUpgradeBegan(p, Synced), Deadline: inSyncDeadline, OnFailure: orCutShort(p, withController)})
 
+	planned := len(p.Entries())
+
 	for _, h := range plan.Hooks[ControllerUpgrader](p) {
 		h.UpgradeController(p, c, a)
 	}
 
+	if len(p.Entries()) == planned {
+		cautionOfController(p, c)
+	}
+
 	p.Wait(plan.Wait{Name: afterUpgrade, Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
-	p.Note("when the satellites' version changes, a member that reboots while another's satellite is still on the old one stops its instances in place instead of moving them, whatever the note on its evacuation says")
+
+	_, err := comingVersion(c)
+	if err != nil {
+		p.Note("if this changes LINSTOR's version, every member but the last to reboot stops its instances where they are, whatever is said here of its evacuation")
+	}
+}
+
+// comingVersion is the version of the satellite each member of c has once an update staged it: the one a member staged from that release already, or what the offer says it has.
+func comingVersion(c *model.Cluster) (string, error) {
+	release := releaseToStage(c)
+
+	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
+		staged := From(c).Members[member].Staged
+		if staged != "" && releaseStaged(c, member) == release {
+			return staged, nil
+		}
+	}
+
+	offer, _ := incusos.Offered(c)
+
+	switch {
+	case offer.Release != release || release == "":
+		return "", errors.New("the release it stages isn't known")
+	case offer.Satellite == "":
+		return "", fmt.Errorf("what %s has of it wasn't read: %s", release, cmp.Or(offer.SatelliteUnread, "no member's images provider offers it"))
+	}
+
+	return offer.Satellite, nil
+}
+
+// summarize says which version of LINSTOR an update of c brings it to.
+func summarize(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
+	current := From(c).Controller.Version
+	version, err := comingVersion(c)
+
+	switch {
+	case current == "":
+		p.Summary("whether LINSTOR's version changes isn't known, its controller wasn't read")
+	case err != nil:
+		p.Summary(fmt.Sprintf("whether LINSTOR's version changes isn't known, %v", err))
+	case version == current:
+		p.Summary("LINSTOR stays at " + current)
+	case a.StageOnly:
+		p.Summary(fmt.Sprintf("LINSTOR stays at %s until the update that reboots the members brings it to %s", current, version))
+	case older(version, current):
+		p.Caution(fmt.Sprintf("LINSTOR's controller is %s, newer than the satellite %s this stages, and %v. This run stops before the first reboot", current, version, errNewerController))
+	default:
+		p.Summary(fmt.Sprintf("LINSTOR goes from %s to %s", current, version))
+	}
+}
+
+// cautionOfController says that p, which has no entry that upgrades the controller, stops for that where LINSTOR's version changes. A resume can find it upgraded.
+func cautionOfController(p *plan.Plan, c *model.Cluster) {
+	current := From(c).Controller.Version
+	version, err := comingVersion(c)
+
+	switch {
+	case err != nil || current == "":
+		p.Caution("if LINSTOR's version changes this run stops before the first reboot, since no module here upgrades LINSTOR's controller")
+	case !older(current, version):
+	case p.Resumed():
+		p.Caution(fmt.Sprintf("this run stops before the first reboot unless LINSTOR's controller runs %s by now, since no module here upgrades it", version))
+	default:
+		p.Caution(fmt.Sprintf("this run stops before the first reboot, since no module here upgrades LINSTOR's controller. Once version %s is installed where it runs, virga operation resume goes on", version))
+	}
 }
 
 // ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Its failure says how the update goes on.
