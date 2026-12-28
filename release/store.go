@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -431,16 +430,12 @@ func (s *Store) Package(ctx context.Context, version, name string) (string, erro
 		return "", err
 	}
 
-	u, _ := idx.Update(version)
-
-	at := slices.IndexFunc(u.Files, func(f images.UpdateFile) bool {
-		return f.Type == images.UpdateFileTypeImageManifest && f.Component == images.UpdateFileComponentOS && f.Architecture == hostArch()
-	})
-	if at < 0 {
-		return "", fmt.Errorf("release %s has no %s of the OS for %s", version, images.UpdateFileTypeImageManifest, hostArch())
+	f, err := idx.manifest(version, hostArch(), images.UpdateFileComponentOS)
+	if err != nil {
+		return "", err
 	}
 
-	path, err := s.decompressed(ctx, version, u.Files[at].Filename)
+	path, err := s.decompressed(ctx, version, f.Filename)
 	if err != nil {
 		return "", err
 	}
@@ -450,25 +445,16 @@ func (s *Store) Package(ctx context.Context, version, name string) (string, erro
 		return "", err
 	}
 
-	var manifest struct {
-		Packages []struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		} `json:"packages"`
-	}
+	found, ok, err := packageIn(data, name)
 
-	err = json.Unmarshal(data, &manifest)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", fmt.Errorf("%s: %w", path, err)
+	case !ok:
+		return "", fmt.Errorf("release %s has no package %s", version, name)
 	}
 
-	for _, p := range manifest.Packages {
-		if p.Name == name {
-			return p.Version, nil
-		}
-	}
-
-	return "", fmt.Errorf("release %s has no package %s", version, name)
+	return found, nil
 }
 
 func (s *Store) image(ctx context.Context, version string, kind images.UpdateFileType, architecture images.UpdateFileArchitecture) (string, error) {
