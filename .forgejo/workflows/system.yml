@@ -7,7 +7,7 @@ on:
     # A push that changes nothing else starts no run
     paths-ignore:
       - 'docs/**'
-      - '*.md'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       # A build that isn't the newest on its channel can be tested only if the runner's store fetched it while it was
