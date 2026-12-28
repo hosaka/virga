@@ -37,6 +37,7 @@ type State struct {
 type Kept struct {
 	Stopped        []StoppedApp   `json:"stopped"`
 	Infrastructure []KeptInstance `json:"infrastructure,omitempty"`
+	ByPowerOff     bool           `json:"by_poweroff,omitempty"` // a power-off made the list, unset in what a power-on leaves of it
 }
 
 // KeptInstance is an instance in what a module keeps.
@@ -76,6 +77,7 @@ type Instance struct {
 	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
 	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
 	FixedBy             []string  `json:"fixed_by"`              // the devices that keep it on its member when it evacuates by auto, by name
+	Networks            []string  `json:"networks,omitempty"`    // the managed networks its NICs name, in order
 }
 
 // Pool is a storage pool's status on one member.

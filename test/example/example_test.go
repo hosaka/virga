@@ -79,6 +79,15 @@ var shapes = map[string]shape{
 		unreadSize: true,
 		updates:    true,
 	},
+	"cluster-ovn": {
+		layers:   []string{"empty", "installed", "clustered", "platform"},
+		fromCopy: []string{"platform"},
+		tests:    []string{"TestAppsReachEachOtherOverOVN"},
+		applied:  "network.ovn.northbound_connection",
+		module:   "virga/centrals/module.go",
+		hashed:   "package cluster-ovn/virga/centrals changed",
+		model:    "ovn.json",
+	},
 }
 
 // packed is the start of whatever is gzip then base64, and the rest of it.

@@ -455,7 +455,7 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	var checked bool
 
 	members := slices.Sorted(maps.Keys(c.Members))
-	rebooted := slices.ContainsFunc(members, func(name string) bool { return p.Began(rebootName(name)) })
+	rebooted := slices.ContainsFunc(members, func(name string) bool { return RebootBegan(p, name) })
 	wayOn := func(report error) string {
 		way := startsOver(report)
 		if way == "" || rebooted {
@@ -662,6 +662,11 @@ func checkName(member string) string {
 	return "check " + member
 }
 
+// CheckBegan reports whether an earlier run of p's operation began the check of member.
+func CheckBegan(p *plan.Plan, member string) bool {
+	return p.Began(checkName(member))
+}
+
 // checkStep checks member for updates, done once it has staged release, or a check since planned is running or, with release unknown or a later one staged, has finished.
 func checkStep(planned *model.Cluster, member, release string) plan.Step {
 	before := lastCheck(planned, member)
@@ -794,7 +799,7 @@ func membersReady(p *plan.Plan) model.Check {
 			status := c.Members[name].Status
 
 			switch {
-			case err != nil && !p.Began(rebootName(name)):
+			case err != nil && !RebootBegan(p, name):
 				return err
 			case status == model.Online, status == model.Evacuated, status == model.Blocked && staging, underWay(p, name, status):
 				return nil
@@ -812,7 +817,7 @@ func stageBegan(p *plan.Plan, c *model.Cluster) (bool, error) {
 	return slices.ContainsFunc(members, func(name string) bool {
 		_, staged := BootsAnother(c, name)
 
-		return staged || p.Began(checkName(name))
+		return staged || CheckBegan(p, name)
 	}), err
 }
 

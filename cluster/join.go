@@ -172,13 +172,16 @@ func joinedAlready(node string, unreached []string) string {
 	case 1:
 		return fmt.Sprintf("%s is a member already, and %s doesn't reach the others. Bring %s back and resume %s", node, unreached[0], unreached[0], ways)
 	default:
-		return fmt.Sprintf("%s is a member already, and %s don't reach every other member. Bring them back and resume %s", node, enumerated(unreached), ways)
+		return fmt.Sprintf("%s is a member already, and %s don't reach every other member. Bring them back and resume %s", node, Enumerated(unreached), ways)
 	}
 }
 
-// enumerated are two names or more as text: "node-1, node-2 and node-3".
-func enumerated(names []string) string {
+// Enumerated are names, one or more, as text: "node-1, node-2 and node-3".
+func Enumerated(names []string) string {
 	last := len(names) - 1
+	if last == 0 {
+		return names[0]
+	}
 
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }

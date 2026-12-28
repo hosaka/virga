@@ -313,9 +313,26 @@ func EvacuationBegan(p *plan.Plan, member string) bool {
 	return p.Began(evacuateName(member))
 }
 
+// RebootBegan reports whether an earlier run of p's operation began the reboot of member. For a member that was Evacuated before the operation it is the first of the steps to begin.
+func RebootBegan(p *plan.Plan, member string) bool {
+	return p.Began(rebootName(member))
+}
+
 // RestoreBegan reports whether an earlier run of p's operation began the restore of member.
 func RestoreBegan(p *plan.Plan, member string) bool {
 	return p.Began(restoreName(member))
+}
+
+// LaterEvacuationBegan reports whether an earlier run of p's operation began the evacuation of a member of c beside member that p doesn't evacuate yet. It is for the hooks of a Rebooter, which p calls for one member after the other, so there it says that member's reboot is over.
+func LaterEvacuationBegan(p *plan.Plan, c *model.Cluster, member string) bool {
+	for later := range c.Members {
+		planned := slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Step != nil && e.Name() == evacuateName(later) })
+		if later != member && !planned && EvacuationBegan(p, later) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // othersOnlineName is the name of the gate and the wait that every member but member is online.
@@ -326,7 +343,7 @@ func othersOnlineName(member string) string {
 // answers holds when member is a member and its node was read, or once an earlier run of p's operation began its reboot, since a resume may find it down.
 func answers(p *plan.Plan, member string) model.Check {
 	return func(c *model.Cluster) error {
-		if p.Began(rebootName(member)) {
+		if RebootBegan(p, member) {
 			return nil
 		}
 
@@ -344,7 +361,7 @@ func answers(p *plan.Plan, member string) model.Check {
 // ownStatus holds when member is Online or Evacuated, or as an earlier run of p's operation may have left it: Evacuating once it began the evacuation, and any status once it began the reboot.
 func ownStatus(p *plan.Plan, member string) model.Check {
 	return func(c *model.Cluster) error {
-		if p.Began(rebootName(member)) {
+		if RebootBegan(p, member) {
 			return nil
 		}
 
@@ -367,7 +384,7 @@ func underWay(p *plan.Plan, member string, status model.MemberStatus) bool {
 	case model.Evacuating:
 		return EvacuationBegan(p, member)
 	case model.Restoring:
-		return p.Began(rebootName(member))
+		return RebootBegan(p, member)
 	default:
 		return false
 	}
@@ -402,8 +419,8 @@ func unreadInReboot(p *plan.Plan, members []string, check model.Check) model.Che
 
 // inReboot reports whether an earlier run of p's operation began the reboot of one of members and of each whose evacuation it began.
 func inReboot(p *plan.Plan, members []string) bool {
-	return slices.ContainsFunc(members, func(m string) bool { return p.Began(rebootName(m)) }) &&
-		!slices.ContainsFunc(members, func(m string) bool { return EvacuationBegan(p, m) && !p.Began(rebootName(m)) })
+	return slices.ContainsFunc(members, func(m string) bool { return RebootBegan(p, m) }) &&
+		!slices.ContainsFunc(members, func(m string) bool { return EvacuationBegan(p, m) && !RebootBegan(p, m) })
 }
 
 // evacuatedError is a check's failure on a model that lists the member as Evacuated.
@@ -430,7 +447,7 @@ func markEvacuated(member string, check model.Check) model.Check {
 
 // evacuatedBefore reports whether member was Evacuated in the plan's model or an earlier run of p's operation began its evacuation or its reboot, so it can be Evacuated still.
 func evacuatedBefore(p *plan.Plan, planned *model.Cluster, member string) bool {
-	return planned.Members[member].Status == model.Evacuated || EvacuationBegan(p, member) || p.Began(rebootName(member))
+	return planned.Members[member].Status == model.Evacuated || EvacuationBegan(p, member) || RebootBegan(p, member)
 }
 
 // orWayOut is check, and says how to go on when it fails with one of members Evacuated, or on a resume that can't tell since the list of the members wasn't read.

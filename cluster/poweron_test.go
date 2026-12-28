@@ -144,6 +144,30 @@ func TestPowerOnPlan(t *testing.T) {
 	}
 }
 
+func TestAppStartsBegan(t *testing.T) {
+	c := withInstances(formed(nodes(3), "node-1", "node-2", "node-3"), stoppedApp("a", "10"), stoppedApp("b", ""))
+
+	for _, tc := range []struct {
+		began []string // by an earlier run
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"i infrastructure running"}, false},
+		{[]string{"start the apps of priority 10"}, true},
+		{[]string{"i infrastructure running", "start the apps of priority 10", "start the apps of priority 0"}, true},
+	} {
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i"}})
+		p.SetBegan(tc.began)
+		cluster.PowerOn.With(cluster.PowerOnArgs{AllStopped: true}).Plan(p, c)
+
+		requireNames(t, "steps", entryNames(p)[3:6], []string{"i infrastructure running", "start the apps of priority 10", "start the apps of priority 0"})
+
+		if cluster.AppStartsBegan(p) != tc.want {
+			t.Errorf("AppStartsBegan() after a run that began %q = %t, want %t", tc.began, !tc.want, tc.want)
+		}
+	}
+}
+
 func TestPowerOnWithoutAList(t *testing.T) {
 	c := poweredOff()
 	cluster.From(c).Kept = nil
@@ -216,7 +240,7 @@ func TestClearKeepsAnAppInError(t *testing.T) {
 
 	c := listed(node, "a", "x", "y", "z")
 	x := withPriority(entry("x", t0), "3")
-	cluster.From(c).Kept.Stopped[1] = x
+	cluster.From(c).Kept.Stopped[1], cluster.From(c).Kept.ByPowerOff = x, true
 
 	step := stepOf(t, powerOnPlan(c, cluster.PowerOnArgs{}), "clear the list of stopped apps")
 	act, got := actionOn(t, node, c)
@@ -718,7 +742,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 	tryOnce(t)
 
 	infra := []cluster.KeptInstance{{Project: "default", Name: "gone"}}
-	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0), entry("c", t0)}, Infrastructure: infra}, "a", "b", "c")
+	h := newRestarting(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0), entry("b", t0), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true}, "a", "b", "c")
 
 	// a and b start before c, whose turn never comes.
 	h.change(func() {
@@ -729,7 +753,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 
 	_, id, err := h.powerOn(t, "", cluster.PowerOnArgs{})
 	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
-	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true})
 
 	// The second start of b fails before it changes anything.
 	h.change(func() {
@@ -744,7 +768,7 @@ func TestAFailedStartLeavesTheOtherEntriesAlone(t *testing.T) {
 
 	_, _, err = h.powerOn(t, id, cluster.PowerOnArgs{})
 	requireFails(t, err, "default/a: storage not ready", "default/b: storage not ready")
-	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(2*time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra})
+	h.requireKept(t, &cluster.Kept{Stopped: []cluster.StoppedApp{entry("a", t0.Add(2*time.Minute)), entry("b", t0.Add(time.Minute)), entry("c", t0)}, Infrastructure: infra, ByPowerOff: true})
 }
 
 func TestPowerOnGate(t *testing.T) {

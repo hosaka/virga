@@ -1,0 +1,8 @@
+# What tofu leaves behind
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Values that stay on this machine
+secrets.auto.tfvars

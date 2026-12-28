@@ -813,3 +813,82 @@ func TestDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestPackage(t *testing.T) {
+	const (
+		version = "202612240411"
+		ovn     = "1:26.09.0-amd64-debian13-202609211807"
+	)
+
+	host, other := images.UpdateFileArchitecture64BitX86, images.UpdateFileArchitecture64BitARM
+	if runtime.GOARCH == "arm64" {
+		host, other = other, host
+	}
+
+	manifest := func(component images.UpdateFileComponent, architecture images.UpdateFileArchitecture) images.UpdateFile {
+		return images.UpdateFile{
+			Filename:     string(architecture) + "/" + string(component) + ".manifest.json.gz",
+			Type:         images.UpdateFileTypeImageManifest,
+			Component:    component,
+			Architecture: architecture,
+		}
+	}
+
+	packages := func(ovnHost string) []byte {
+		return gzipped(`{"manifest_version":1,"packages":[{"type":"deb","name":"ovn-common","version":"0"},{"type":"deb","name":"ovn-host","version":"` + ovnHost + `"}]}`)
+	}
+
+	incus, foreign, image := manifest(images.UpdateFileComponentIncus, host), manifest(images.UpdateFileComponentOS, other), manifest(images.UpdateFileComponentOS, host)
+	files := map[string][]byte{
+		version + "/" + incus.Filename:   packages("of the application"),
+		version + "/" + foreign.Filename: packages("of the other architecture"),
+		version + "/" + image.Filename:   packages(ovn),
+	}
+
+	idx := images.Index{Format: "1.0", Updates: []images.UpdateFull{update(version, []string{"stable"}, incus, foreign, image)}}
+
+	u := upstream(t, idx, files)
+	s := newStore(t, u)
+
+	_, err := s.Ensure(t.Context(), version)
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	got, err := s.Package(t.Context(), version, "ovn-host")
+	if err != nil || got != ovn {
+		t.Fatalf("Package(ovn-host) = %q, %v, want %s", got, err, ovn)
+	}
+
+	before := u.total()
+
+	got, err = s.Package(t.Context(), version, "ovn-host")
+	if err != nil || got != ovn || u.total() != before {
+		t.Errorf("Package(ovn-host) again = %q, %v after %d requests, want %s after none", got, err, u.total()-before, ovn)
+	}
+
+	_, err = s.Package(t.Context(), version, "ovn-hots")
+	if err == nil || err.Error() != "release 202612240411 has no package ovn-hots" {
+		t.Errorf("Package(ovn-hots) = %v", err)
+	}
+
+	for _, path := range []string{incus.Filename, foreign.Filename} {
+		if u.requests(version+"/"+path) != 0 {
+			t.Errorf("%s was fetched", path)
+		}
+	}
+
+	damaged := newStore(t, u)
+
+	_, err = damaged.Ensure(t.Context(), version)
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	u.serve(version+"/"+image.Filename, packages("another"))
+
+	got, err = damaged.Package(t.Context(), version, "ovn-host")
+	if err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("Package() of a manifest that isn't the index's = %q, %v, want it refused", got, err)
+	}
+}

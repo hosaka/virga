@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hosaka.cc/virga/env"
@@ -412,7 +414,7 @@ func (r *Run) writeLog(t time.Time, text string) {
 	}
 }
 
-// Transport is next with each request in the run's log: its method, URL, status or error, and duration, never a body.
+// Transport is next with each request in the run's log: its method, URL, status or error, and duration, never a body. Neither the log nor an error it returns quotes an answer.
 func (r *Run) Transport(next http.RoundTripper) http.RoundTripper {
 	return logged{next: next, r: r}
 }
@@ -425,16 +427,39 @@ type logged struct {
 
 // RoundTrip sends the request and logs it.
 func (l logged) RoundTrip(req *http.Request) (*http.Response, error) {
+	var connected atomic.Bool
+
+	ctx := req.Context()
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+
 	begin := time.Now()
-	resp, err := l.next.RoundTrip(req)
+	resp, err := l.next.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	took := time.Since(begin).Round(time.Millisecond)
 
+	// Without a connection there was no answer to quote.
+	if connected.Load() {
+		err = unquote(ctx, err)
+	}
+
 	outcome := fmt.Sprint(err)
-	if err == nil {
+
+	switch {
+	case err == nil:
 		outcome = strconv.Itoa(resp.StatusCode)
+
+		unquoteAnswer(ctx, resp)
+	case isCanceled(err) && pastDeadline(ctx):
+		outcome += " (timeout)"
 	}
 
 	l.r.Log(fmt.Sprintf("%s %s %s %s", req.Method, req.URL, outcome, took))
 
 	return resp, err
+}
+
+// pastDeadline reports whether ctx has a deadline that passed.
+func pastDeadline(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+
+	return ok && !time.Now().Before(deadline)
 }

@@ -92,7 +92,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	if c.Server != nil {
 		p.Note(stopsNote(p, c, began))
 
-		for _, i := range infrastructure(p, c) {
+		for _, i := range InfrastructureOf(p, c) {
 			if util.IsFalse(i.Autostart) {
 				p.Note(fmt.Sprintf("%s has boot.autostart=%s, so it won't start with its member. The power-on waits until someone starts it with incus start", i.ref(), i.Autostart))
 			}
@@ -136,7 +136,7 @@ func stopsNote(p *plan.Plan, c *model.Cluster, began bool) string {
 		stops = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
 	}
 
-	named := infrastructure(p, c)
+	named := InfrastructureOf(p, c)
 	if len(named) == 0 {
 		return stops + ". No module names any infrastructure"
 	}
@@ -330,7 +330,7 @@ func instancesRead(c *model.Cluster) error {
 // noteStep keeps the list of c's apps that run, with the entries of the list c's part has that still count, after it read each app in Error again, and c's infrastructure beside it.
 func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	var left []KeptInstance
-	for _, i := range infrastructure(p, c) {
+	for _, i := range InfrastructureOf(p, c) {
 		left = append(left, KeptInstance{Project: i.Project, Name: i.Name})
 	}
 
@@ -349,7 +349,7 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 
 			list, said := noted(all, From(c).Kept)
 
-			err := a.Keep(moduleName, Kept{Stopped: list, Infrastructure: left})
+			err := a.Keep(moduleName, Kept{Stopped: list, Infrastructure: left, ByPowerOff: true})
 			if err != nil {
 				return err
 			}

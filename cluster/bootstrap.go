@@ -125,12 +125,20 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	p.Post("every pool is created on every member", poolsCreated)
 }
 
+// formsCluster begins the name of the step that forms the cluster, which a bootstrap has before its joins.
+const formsCluster = "form the cluster on "
+
+// Bootstraps reports whether p is a bootstrap's plan, whose joins call the hooks of Joiner as virga cluster join does. It goes by p's entries, so it tells nothing before the cluster is formed in them.
+func Bootstraps(p *plan.Plan) bool {
+	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return strings.HasPrefix(e.Name(), formsCluster) })
+}
+
 // formStep sets founder's cluster address and enables clustering on it under its name.
 func formStep(c *model.Cluster, founder string) plan.Step {
 	address := c.Nodes[founder].Address
 
 	return plan.Step{
-		Name: "form the cluster on " + founder,
+		Name: formsCluster + founder,
 		Say:  fmt.Sprintf("set %s's cluster.https_address to %s with PUT /1.0, and enable clustering on it as member %s with PUT /1.0/cluster", founder, address, founder),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, _, err := reach(ctx, a.Target, []string{address})

@@ -1,6 +1,7 @@
 package incusos_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -85,6 +86,60 @@ func TestRebootHooks(t *testing.T) {
 	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, recorded(t, "clustered.json"))
 
 	requireNames(t, "entries", entryKinds(p), append(hookedRolled("node-2"), "wait every member reaches the others"))
+}
+
+// follower notes the members of a roll that LaterEvacuationBegan tells are over, before the reboot and in both hooks after it.
+type follower struct {
+	hooked.Module
+
+	before, rebooted, restored *[]string
+}
+
+// note adds member to members when an earlier run of p's operation went on to a later one.
+func note(members *[]string, p *plan.Plan, c *model.Cluster, member string) {
+	if incusos.LaterEvacuationBegan(p, c, member) {
+		*members = append(*members, member)
+	}
+}
+
+func (f follower) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	note(f.before, p, c, a.Member)
+}
+
+func (f follower) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	note(f.rebooted, p, c, a.Member)
+}
+
+func (f follower) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
+	note(f.restored, p, c, a.Member)
+}
+
+func TestARollLeavesTheMembersBehindIt(t *testing.T) {
+	whole := func(member string) []string {
+		return []string{"evacuate " + member, "reboot " + member, "restore " + member}
+	}
+
+	for _, tc := range []struct {
+		began, over []string
+	}{
+		{nil, nil},
+		{[]string{"check node-2"}, nil},
+		{[]string{"evacuate node-2"}, nil},
+		{whole("node-2"), nil},
+		{append(whole("node-2"), "evacuate node-3"), []string{"node-2"}},
+		{append(whole("node-2"), whole("node-3")...), []string{"node-2"}},
+		// Of a member that was rebooted by hand no step began.
+		{[]string{"evacuate node-3"}, []string{"node-2"}},
+		{[]string{"evacuate node-2", "evacuate node-3", "evacuate node-1"}, []string{"node-2", "node-3"}},
+	} {
+		f := follower{Module: hooked.Module{Label: "a"}, before: new([]string), rebooted: new([]string), restored: new([]string)}
+		p := updatePlan(stagedOnAll(updatable(t), "B"), incusos.UpdateArgs{}, tc.began, f)
+
+		requireNames(t, "reboots of the roll", stepsNamed(p, "reboot "), []string{"reboot node-2", "reboot node-3", "reboot node-1"})
+		requireNames(t, fmt.Sprintf("members that are over before their reboot once %q began", tc.began), *f.before, tc.over)
+		requireNames(t, fmt.Sprintf("members that are over after their reboot once %q began", tc.began), *f.rebooted, tc.over)
+		requireNames(t, fmt.Sprintf("members that are over after their restore once %q began", tc.began), *f.restored, tc.over)
+	}
 }
 
 // leaderFirst puts the member with the role database-leader before each other.

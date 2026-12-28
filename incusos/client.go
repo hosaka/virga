@@ -131,12 +131,15 @@ func refusal(method string, err error, answer string) error {
 // minRequest is fewer bytes than any request takes, and more than what TLS writes on its own takes together: an alert, a close and the reply to a key update.
 const minRequest = 100
 
-// NewClient is a client for the node at e, presenting the target's client certificate.
+// NewClient is a client for the node at e, presenting the target's client certificate. A redirect is an error answer to it.
 func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	client, err := t.HTTPClient()
 	if err != nil {
 		return nil, err
 	}
+
+	// IncusOS's API sends none, and the URL of one can have what the node was sent.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	return &Client{endpoint: e, http: client}, nil
 }

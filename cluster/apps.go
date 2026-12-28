@@ -29,8 +29,8 @@ func apps(p *plan.Plan, c *model.Cluster) []Instance {
 	return slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return named[i.ref()] })
 }
 
-// infrastructure are c's instances that a module of p names as infrastructure, by project and name.
-func infrastructure(p *plan.Plan, c *model.Cluster) []Instance {
+// InfrastructureOf are c's instances that a module of p names as infrastructure, by project and name.
+func InfrastructureOf(p *plan.Plan, c *model.Cluster) []Instance {
 	named := infrastructureNames(p, c)
 
 	return slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return !named[i.ref()] })

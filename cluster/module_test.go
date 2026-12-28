@@ -24,7 +24,7 @@ import (
 // server is what a node answers on GET /1.0.
 func server(name string, clustered bool) api.Server {
 	s := api.Server{}
-	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "instance_all_projects", "network", "projects", "storage", "storage_volumes_all_projects"}
+	s.APIExtensions = []string{"clustering", "clustering_join", "clustering_join_token", "container_full", "instance_all_projects", "network", "projects", "storage", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
 	s.Environment.ServerClustered = clustered
 	s.Environment.ServerName = name
@@ -646,5 +646,30 @@ func TestReads(t *testing.T) {
 	reads := cluster.Module{}.Reads()
 	if !slices.Equal(reads, []string{"incusos"}) {
 		t.Fatalf("Reads() = %v, want [incusos]", reads)
+	}
+}
+
+func TestObserveReadsAnInstancesNetworks(t *testing.T) {
+	nodes := threeMembers(t)
+	// Incus gives the devices of an instance's profiles among its expanded ones.
+	nodes[0].Handle("/1.0/instances", []api.Instance{{
+		Name:     "web",
+		Project:  "default",
+		Location: "node-1",
+		Status:   "Running",
+		InstancePut: api.InstancePut{
+			Profiles: []string{"default"},
+			Devices:  map[string]map[string]string{"eth1": {"type": "nic", "network": "lan"}, "eth2": {"type": "nic", "nictype": "bridged", "parent": "br0"}},
+		},
+		ExpandedDevices: map[string]map[string]string{
+			"eth0": {"type": "nic", "network": "apps"},
+			"eth1": {"type": "nic", "network": "lan"},
+			"eth2": {"type": "nic", "nictype": "bridged", "parent": "br0"},
+		},
+	}})
+
+	got := cluster.From(observe(t, envTarget(t, nodes))).Instances
+	if len(got) != 1 || !slices.Equal(got[0].Networks, []string{"apps", "lan"}) {
+		t.Errorf("the instances are %+v, want web with the networks apps and lan", got)
 	}
 }

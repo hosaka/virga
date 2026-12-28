@@ -145,6 +145,42 @@ func TestTakesPart(t *testing.T) {
 	}
 }
 
+func TestAHookTellsABootstrap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		intent op.Intent
+		want   []bool
+	}{
+		"a bootstrap": {cluster.Bootstrap.With(cluster.BootstrapArgs{}), []bool{true, true, true, true}},
+		"a join":      {cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), []bool{false, false}},
+	} {
+		var told []bool
+
+		// The nodes are members already, as when a bootstrap is resumed or run again.
+		tc.intent.Plan(plan.New([]module.Module{incusos.Module{}, cluster.Module{}, asker{told: &told}}), formed(nodes(3), "node-1", "node-2", "node-3"))
+
+		if !slices.Equal(told, tc.want) {
+			t.Errorf("Bootstraps told the hooks of %s %t, want %t", name, told, tc.want)
+		}
+	}
+}
+
+// asker notes at each hook of a join what Bootstraps says of its plan.
+type asker struct {
+	incusos.Module
+
+	told *[]bool
+}
+
+func (asker) Name() string { return "asker" }
+
+func (a asker) BeforeJoin(p *plan.Plan, _ *model.Cluster, _ cluster.JoinArgs) {
+	*a.told = append(*a.told, cluster.Bootstraps(p))
+}
+
+func (a asker) AfterJoin(p *plan.Plan, _ *model.Cluster, _ cluster.JoinArgs) {
+	*a.told = append(*a.told, cluster.Bootstraps(p))
+}
+
 // namer only names infrastructure, as ovn names its centrals.
 type namer struct{ incusos.Module }
 

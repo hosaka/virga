@@ -1,0 +1,22 @@
+9307
+Name: OVN_Northbound
+Cluster ID: 14ac (14ac153b-404b-4eaf-8b14-cb7a3e5c5f3f)
+Server ID: 9307 (93072073-e378-4271-a57c-ae8ab6faee95)
+Address: tcp:10.171.2.101:6643
+Status: cluster member
+Role: leader
+Term: 1
+Leader: self
+Vote: self
+
+Last Election won: 1462 ms ago
+Election timer: 1000
+Log: [2, 7]
+Entries not yet committed: 0
+Entries not yet applied: 0
+Connections: <-17ab ->17ab <-4f10 ->4f10
+Disconnections: 0
+Servers:
+    4f10 (4f10 at tcp:10.171.2.103:6643) next_index=7 match_index=6 last msg 325 ms ago
+    9307 (9307 at tcp:10.171.2.101:6643) (self) next_index=2 match_index=6
+    17ab (17ab at tcp:10.171.2.102:6643) next_index=7 match_index=6 last msg 325 ms ago

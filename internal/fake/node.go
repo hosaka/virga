@@ -34,6 +34,9 @@ type Node struct {
 	bodies   map[string][]string          // by path
 	files    map[string]map[string]string // what Files has, by the request it answers
 	hangUps  map[string]int               // how many connections HangUp still ends, by the same
+	execs    map[string]execFunc          // by project/instance
+	upgrades map[string]http.HandlerFunc  // by path, for a request that takes the connection over
+	started  int                          // how many commands Exec has started
 	peer     string
 }
 
@@ -61,7 +64,7 @@ func NewCluster(t testing.TB, n int) []*Node {
 }
 
 func newNode(t testing.TB, cert string, pair tls.Certificate) *Node {
-	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}, files: map[string]map[string]string{}, hangUps: map[string]int{}}
+	n := &Node{cert: cert, pair: pair, routes: map[string]func(r *http.Request) (int, any){}, bodies: map[string][]string{}, files: map[string]map[string]string{}, hangUps: map[string]int{}, execs: map[string]execFunc{}, upgrades: map[string]http.HandlerFunc{}}
 
 	n.server = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
 	_ = n.server.Listener.Close()
@@ -140,7 +143,10 @@ func (n *Node) Handle(path string, metadata any) {
 	})
 }
 
-// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text, and 202 with an api.Operation is that operation's creation.
+// Raw is metadata that the node writes to the connection as it is, in place of an answer, before it ends the connection.
+type Raw string
+
+// HandleFunc makes path answer what fn returns, for any method. From 400 up, metadata is the error text, and 202 with an api.Operation is that operation's creation. With a Raw the status counts for nothing.
 func (n *Node) HandleFunc(path string, fn func(r *http.Request) (status int, metadata any)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -211,6 +217,7 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fn := n.routes[r.URL.Path]
+	upgrade := n.upgrades[r.URL.Path]
 	files, overSFTP := n.files[r.RequestURI]
 
 	hangUp := overSFTP && n.hangUps[r.RequestURI] > 0
@@ -219,6 +226,12 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n.mu.Unlock()
+
+	if upgrade != nil {
+		upgrade(w, r)
+
+		return
+	}
 
 	if overSFTP && r.Header.Get("Upgrade") == "sftp" {
 		serveFiles(w, files, hangUp)
@@ -229,6 +242,13 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	status, metadata := http.StatusNotFound, any("not found")
 	if fn != nil {
 		status, metadata = fn(r)
+	}
+
+	raw, isRaw := metadata.(Raw)
+	if isRaw {
+		writeRaw(w, raw)
+
+		return
 	}
 
 	resp := api.ResponseRaw{Type: api.SyncResponse, Status: api.Success.String(), StatusCode: int(api.Success), Metadata: metadata}
@@ -245,6 +265,17 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// writeRaw takes the request's connection over, writes raw to it and closes it.
+func writeRaw(w http.ResponseWriter, raw Raw) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+
+	_, _ = io.WriteString(conn, string(raw))
+	_ = conn.Close()
 }
 
 // ClientCertificate is a new client certificate and its key, PEM.
