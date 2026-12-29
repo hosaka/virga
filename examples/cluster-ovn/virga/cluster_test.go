@@ -18,7 +18,6 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/ovn"
-	"hosaka.cc/virga/runtime"
 )
 
 // TestAppsReachEachOtherOverOVN has the apps on the OVN network reach each other and the LAN's gateway as soon as each operation is done: the setup, the reboot of a member with one of OVN's centrals, and a power-off and a power-on.
@@ -54,7 +53,7 @@ func requireReach(t *testing.T, c *harness.Cluster) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
-	target := runtime.ForEnv(c.Env())
+	target := c.Target()
 
 	srv, err := target.Incus(ctx, "https://"+target.Addresses["node-1"])
 	if err != nil {
@@ -73,7 +72,7 @@ func requireReach(t *testing.T, c *harness.Cluster) {
 	}
 
 	ping(ctx, t, srv, "web", db)
-	ping(ctx, t, srv, "web", c.Env().Gateway().String())
+	ping(ctx, t, srv, "web", c.Gateway().String())
 }
 
 // addressOf is the instance's IPv4 address, for which it has 30 seconds.

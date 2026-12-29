@@ -22,6 +22,7 @@ import (
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fault"
+	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -144,7 +145,7 @@ func (u *updateTest) stage(t *testing.T, c *harness.Cluster) {
 	c.Offer(t, u.newer)
 
 	logged := len(u.log.Lines())
-	stop := watchMembers(t, c.Env())
+	stop := watchMembers(t, harnessenv.Of(c))
 
 	defer func() {
 		watched, last := stop()

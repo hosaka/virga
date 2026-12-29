@@ -40,6 +40,12 @@
 //     OpenTofu code of the repository.
 //   - [Cluster.Snapshot] keeps the cluster as a layer of its own, which another
 //     scenario starts from.
+//   - [Cluster.Target], [Cluster.Exec] and [Cluster.Gateway] reach the cluster
+//     for what the other methods don't cover: a request to the Incus API of a
+//     node, a command on the machine of a node, and the address of the gateway
+//     of the test network.
+//   - [Cluster.Records] and [Cluster.RecordedModel] read what Virga saved of
+//     the operations that ran on the cluster.
 //
 // Each of these methods takes the test that calls it as its first argument. In
 // a subtest, give the t of the subtest, because the lines that the call prints
@@ -101,6 +107,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,6 +120,7 @@ import (
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/internal/fault"
+	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -158,14 +166,18 @@ type Binding interface{ binding() }
 // other places.
 type Bindings map[op.Definition]Binding
 
+func init() {
+	harnessenv.Of = func(c any) *env.Env { return c.(*Cluster).env }
+}
+
 // Cluster is the cluster of a scenario: an environment that [Start] brought to
 // a layer and started. The scenario runs its operations, checks, faults and
 // probes through the methods of the Cluster.
 //
 // Get a Cluster from Start, because the zero value doesn't work. Every method
-// but [Cluster.Env] takes the test that calls it. The lines that the call
-// prints go to the output of that test, and a call that doesn't work ends that
-// test as t.Fatal does.
+// but [Cluster.Target], [Cluster.Gateway] and [Cluster.Exec] takes the test
+// that calls it. The lines that the call prints go to the output of that test,
+// and a call that doesn't work ends that test as t.Fatal does.
 type Cluster struct {
 	env     *env.Env
 	run     *runtime.Run
@@ -732,13 +744,89 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	}
 }
 
-// Env returns the environment of the cluster, for what the methods of the
-// Cluster don't cover. For example, [env.Env.Machine] gives the virtual machine
-// of a node, which can run a command on the node. [runtime.ForEnv] makes the
-// [module.Target] of the environment, which reaches the Incus API of each node
-// for requests of your own.
-func (c *Cluster) Env() *env.Env {
-	return c.env
+// Target returns the target of the cluster, which is the cluster as a module
+// reaches it. A scenario sends requests of its own through it, for example to
+// the Incus API of a node:
+//
+//	target := c.Target()
+//	srv, err := target.Incus(ctx, "https://"+target.Addresses["node-1"])
+//
+// The target reaches each node at the node's own address, and it presents the
+// client certificate of the environment. Target sends no request, and each call
+// returns a new target.
+func (c *Cluster) Target() *module.Target {
+	return runtime.ForEnv(c.env)
+}
+
+// Gateway returns the address of the gateway of the cluster's test network,
+// such as 10.171.0.1. It is the first address of the subnet that the nodes are
+// in, and the host of the environment answers on it.
+func (c *Cluster) Gateway() netip.Addr {
+	return c.env.Gateway()
+}
+
+// Exec runs the command argv on the machine of node and returns what the
+// command wrote to its standard output. argv has the program and its arguments,
+// and no shell reads it. The command runs in IncusOS itself, and not in an
+// instance of the cluster.
+//
+// If the command exits with another code than 0, Exec returns the output with
+// an error that has the exit code and what the command wrote to its standard
+// error. Exec also returns an error when the machine doesn't run. ctx ends the
+// wait for the command.
+func (c *Cluster) Exec(ctx context.Context, node string, argv ...string) (string, error) {
+	return c.env.Machine(node).Exec(ctx, argv...)
+}
+
+// Record says which operation Virga carried out on the cluster of a scenario.
+// Virga saves a record of each operation, and Records of the Cluster returns
+// them.
+type Record struct {
+	// ID is the id of the operation, such as "20261219-101530-1a2b3c4d".
+	// The command virga operation show takes it.
+	ID string
+
+	// Operation is the name of the operation after the name of its module,
+	// such as "cluster.poweron".
+	Operation string
+}
+
+// Records returns the records of the operations that Virga carried out on this
+// cluster, the newest first. An operation that a scenario ran with [Cluster.Do]
+// is among them, and so are the operations that the harness ran itself, such as
+// the power-on of [Cluster.PowerCycle]. It returns nil when the cluster has no
+// record.
+func (c *Cluster) Records(t testing.TB) []Record {
+	t.Helper()
+
+	list, err := c.run.Records().List()
+	if err != nil {
+		c.failCall(t, err)
+	}
+
+	var records []Record
+
+	for _, rec := range list {
+		if rec.Cluster == c.run.Target().ID {
+			records = append(records, Record{ID: rec.ID, Operation: rec.Operation})
+		}
+	}
+
+	return records
+}
+
+// RecordedModel returns the model that Virga saved with the record id, which is
+// the model that the operation planned from. A scenario reads from it what the
+// cluster was like when the operation started.
+func (c *Cluster) RecordedModel(t testing.TB, id string) *model.Cluster {
+	t.Helper()
+
+	m, err := c.run.Records().Model(id, module.Codec(c.modules))
+	if err != nil {
+		c.failCall(t, err)
+	}
+
+	return m
 }
 
 // named is the named layer l as Ensure wants it: the layer it is taken on and the test's code, none when the test can't tell it, which only VIRGA_REUSE_STALE gets past.
