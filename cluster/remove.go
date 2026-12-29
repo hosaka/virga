@@ -33,14 +33,20 @@ type Remover interface {
 // Remove removes a member that is lost for good.
 var Remove = op.New(op.Spec[RemoveArgs]{
 	Name:    "remove",
-	Summary: "Remove a member that's lost for good",
-	Description: `Remove a member that is lost for good, by force since it can't take part. The member has
-to be Offline, or in a maintenance status it keeps once it dies. A member that still
-answers, on its Incus or on its IncusOS API by any route, isn't lost and is refused, and so
-is a removal that would leave the database without a majority. Incus deletes the member's
-instances and custom volumes from the cluster, and the data of those on its local pools
-with them, which the plan lists. On a real cluster the client's remote is repointed off
-the member's address.`,
+	Summary: "Remove a member that is lost for good",
+	Description: `Remove a member that is lost for good. Incus deletes the member's instances and custom
+volumes from the cluster, and with them the data that was on its local storage pools.
+The plan lists all of them before anything changes.
+
+A member that still answers isn't lost, so its removal is refused. Virga tries its
+Incus, and its IncusOS API in every way that it can. The member's status must be
+Offline, or a maintenance status, which a member keeps if it dies during maintenance.
+
+The removal is also refused if the cluster's database would lose its majority. The
+member can't take part any more, so Incus removes it by force.
+
+If your Incus client's remote for a real cluster has the address of this member, Virga
+changes it to the address of another one.`,
 	Examples: []string{"virga cluster remove node-1", "virga cluster remove node-1 --dry-run"},
 	Plan:     planRemove,
 	TakesPart: func(m module.Module) bool {
