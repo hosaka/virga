@@ -79,7 +79,7 @@ func TestVersionFlag(t *testing.T) {
 }
 
 func TestInitInsideAnAdapter(t *testing.T) {
-	refusesInit(t, cli.Config{Dir: "/x/virga"}, "this repository has virga/ already, at /x/virga")
+	refusesInit(t, cli.Config{Dir: "/x/virga"}, "this repository has a virga/ directory already, at /x/virga")
 }
 
 func TestInitRefusesWhatIsntACheckout(t *testing.T) {
@@ -94,9 +94,11 @@ func TestInitRefusesABadName(t *testing.T) {
 }
 
 func TestTestNeedsAnAdapter(t *testing.T) {
+	const want = "Error: this repository has no virga/ directory. Use virga init to create one\n"
+
 	code, stdout, stderr := virga(t, "test")
-	if code != 2 || !strings.Contains(stderr, "virga init") {
-		t.Errorf("test without virga/ = %d, %q, %q, want 2 and virga init", code, stdout, stderr)
+	if code != 2 || stderr != want {
+		t.Errorf("test without virga/ = %d, %q, %q, want 2 and %q", code, stdout, stderr, want)
 	}
 }
 

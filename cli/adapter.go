@@ -50,27 +50,43 @@ func (a *app) initCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create a virga directory with one passing scenario",
-		Long: `Create virga/ in the working directory, a Go module that builds Virga with this
-repository's topology, with one scenario that passes. It needs the go tool.
+		Short: "Create a virga/ directory with a topology and a first test",
+		Long: `Create a virga/ directory in the working directory, with a topology of three nodes and a
+first test. The test builds that cluster on virtual machines and checks that it is
+healthy. Run it with virga test.
 
-  main.go         the virga.Setup value: the module list, the topology and the
-                  layers
-  your modules    whatever your setup needs: backup/, or state/, which cleans
-                  the tofu state after a member is removed
-  topology.yaml   the topology, when it isn't built in Go
-  *_test.go       the scenarios and their bindings
-  go.mod, go.sum  the version of Virga and of every module, pinned
+It creates these files in virga/:
 
-It also adds *.img to the .gitignore beside virga/, or creates that file, unless a line
-of it is *.img already. virga incusos media writes an install image into the working
-directory, and one may hold a password or a key.
+  topology.yaml    the cluster: its nodes, their drives and the settings of each module
+  main.go          the setup: the modules that Virga loads, the topology and the layers
+  cluster_test.go  the first test, TestClusterForms
+  go.mod           the version of Virga that this repository uses
+  go.sum           the checksums of Virga and of the Go modules it needs
 
-The topology's name is --name, else the working directory's name in lower case
-with each character other than a-z, 0-9 and - replaced by -.
+Inside this repository, the virga command builds virga/ and runs the result, so it has
+your topology and your modules. That needs the go tool.
 
-virga/go.mod requires this binary's own version of Virga. A build with no
-released version needs --virga, a Virga checkout to use instead.
+If there is a virga/ already, the command is refused and changes nothing.
+
+The command also adds the line *.img to the .gitignore beside virga/. It creates the file
+if there is none, and changes nothing if the line is there. virga incusos media writes
+install images into the working directory, and they may hold a password or a private key.
+
+Later you can add to virga/:
+  - more tests, in files that end in _test.go
+  - a module of your own, in a directory such as backup/
+  - another module of Virga, such as linstor. Import it in main.go, add it to Modules
+    there, and run go mod tidy in virga/. Without go mod tidy the build fails with
+    "missing go.sum entry".
+
+The topology gets the name that you give with --name. Without it, the name is that of the
+working directory in lower case, with - in place of each character that isn't a letter, a
+digit or a hyphen.
+
+virga/go.mod names the version of Virga that you run now, and the go tool downloads it.
+You don't have to install anything else. Only a virga that you built from changed source
+code has no version that can be downloaded. Then give the directory of that source code
+with --virga.
 
 Exit codes:
   0  created
@@ -84,11 +100,11 @@ Exit codes:
 		}),
 	}
 
-	takesNoTarget(cmd, "virga init works on the working directory alone")
+	takesNoTarget(cmd, "It only works on the working directory")
 
 	flags := cmd.Flags()
-	flags.StringVar(&name, "name", "", "the topology's name")
-	flags.StringVar(&checkout, "virga", "", "a Virga checkout for virga/ to use")
+	flags.StringVar(&name, "name", "", "the name of the topology (default the working directory's)")
+	flags.StringVar(&checkout, "virga", "", "the directory of Virga's source code, to use in place of a released version")
 
 	return cmd
 }
@@ -98,39 +114,52 @@ func (a *app) testCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "test [--reuse-stale] [--replace] [-- <go test flags>]",
-		Short: "Run the scenarios of this repository's virga directory",
-		Long: `Run the scenarios of this repository's virga/, the tests behind the build tag virga,
-one package at a time with go test -v. It needs the go tool. Flags after -- are go
-test's own.
+		Short: "Run the tests in virga/ on a virtual cluster",
+		Long: `Run the tests in virga/ on a virtual cluster. You don't have to prepare anything. A test
+builds the cluster that it needs, and the cluster keeps running when the test ends.
 
-The scenarios run in the environment named after the topology, unless VIRGA_ENV names
-another. VIRGA_RELEASE is the IncusOS release it runs. With no release named, a new
-environment takes the newest on the channel VIRGA_CHANNEL names, stable when unset.
+The first run creates a virtual machine for each node of the topology, installs IncusOS on
+them and forms the cluster. This virtual cluster is called an environment, and it has the
+topology's name. Virga saves it as a snapshot at each point of the build, called a layer.
+The next run goes back to the last layer that is still current and builds only what comes
+after it. A layer is no longer current once the release, the topology or the code that
+built it changes. virga env snapshot list shows the layers.
 
-VIRGA_POOL is the storage pool of a new environment. Its Secure Boot setting is found
-from the host's firmware, unless VIRGA_SECUREBOOT is true or false. An environment that
-exists keeps its own, so delete it with virga env delete to change either.
+A test replaces the cluster in the environment, because it goes back to a layer first. If
+you were the last to change the cluster, the test is refused, so that your work isn't
+lost. That is the case after an operation that you ran changed the cluster, or after you
+opened virga env shell on a cluster that no test had used. You can keep your work as a
+layer with virga env snapshot create, or let the tests replace it with --replace.
 
-A scenario replaces the cluster in that environment: it goes back to the layer the
-scenario starts from, and stays as the scenario leaves it. A scenario refuses to when
-you changed the cluster by hand last: an operation of yours changed it, or you opened
-virga env shell on it before any test used it. virga env snapshot create keeps such work
-as a layer. An edited topology can mean that the environment has to be created again,
-which a scenario refuses while it has a layer you took.
+After some changes to the topology, a test has to create the environment again, which
+deletes all of its layers. If one of them is from virga env snapshot create, the test is
+refused too, unless you give --replace.
 
---replace sets VIRGA_REPLACE=1, which lets the scenarios replace the cluster, and delete
-the layers you took where the environment has to be created again.
+These variables change what a test runs on:
 
---reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
+  VIRGA_ENV         the environment to use, else the one with the topology's name
+  VIRGA_RELEASE     the IncusOS release to build the cluster on
+  VIRGA_CHANNEL     without VIRGA_RELEASE, the channel whose newest release a new
+                    environment gets, else stable
+  VIRGA_POOL        the storage pool for a new environment, else Virga's own
+  VIRGA_SECUREBOOT  true or false, whether the machines of a new environment get Incus's
+                    Secure Boot firmware. Without it Virga finds out which one works
 
-An interrupt tells the tests to end, and kills what is left of them 45 seconds later.
+An environment keeps its storage pool and its firmware. To change them, delete it with
+virga env delete.
 
-Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
-  0  every scenario that ran passed
-  1  a scenario failed, the tests didn't build, go test didn't know a flag, or the
-     run was interrupted
-  2  go test refused a flag's value, or virga refused before any test ran: a usage
-     error, no virga/ or no go tool`,
+The tests are Go tests with the build tag virga. This command runs them with go test -v,
+one package at a time, so it needs the go tool. It gives everything after -- to go test.
+
+If you interrupt the command, the tests stop. Whatever still runs after 45 seconds is
+killed.
+
+The exit codes are those of go test, so 2 doesn't always mean that nothing changed:
+  0  every test that ran passed
+  1  a test failed, the tests didn't build, go test didn't know a flag, or the run was
+     interrupted
+  2  go test refused the value of a flag, or virga refused before any test ran: a usage
+     error, no virga/ directory or no go tool`,
 		Example: `  virga test
   virga test -- -run TestClusterForms
   virga test --reuse-stale -- -failfast`,
@@ -142,10 +171,10 @@ Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
 		}),
 	}
 
-	takesNoTarget(cmd, "The environment of virga test is VIRGA_ENV's or the topology's")
+	takesNoTarget(cmd, "The tests run in the environment that VIRGA_ENV names, else in the one with the topology's name")
 
-	cmd.Flags().BoolVar(&reuseStale, "reuse-stale", false, "restore snapshots whose key no longer matches")
-	cmd.Flags().BoolVar(&replace, "replace", false, "replace work done by hand, the cluster and the layers taken of it")
+	cmd.Flags().BoolVar(&reuseStale, "reuse-stale", false, "go back to a layer that isn't current too. The same as VIRGA_REUSE_STALE=1")
+	cmd.Flags().BoolVar(&replace, "replace", false, "let the tests replace a cluster and delete layers that you made by hand. The same as VIRGA_REPLACE=1")
 
 	return cmd
 }
@@ -153,7 +182,7 @@ Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
 // testDir runs the scenarios of the virga directory as o says, their output going to the command's, and is go test's exit code as a childExit unless it's 0.
 func (a *app) testDir(cmd *cobra.Command, o adapter.TestOptions) error {
 	if a.dir == "" {
-		return refusal{errors.New("this repository has no virga/. virga init creates one")}
+		return refusal{errors.New("this repository has no virga/ directory. Use virga init to create one")}
 	}
 
 	// A second interrupt would otherwise end virga and leave the tests running.
@@ -178,7 +207,7 @@ func (a *app) testDir(cmd *cobra.Command, o adapter.TestOptions) error {
 // initDir creates virga/ in the working directory, requiring the binary's own version of Virga unless checkout replaces it.
 func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 	if a.dir != "" {
-		return refusal{fmt.Errorf("this repository has virga/ already, at %s", a.dir)}
+		return refusal{fmt.Errorf("this repository has a virga/ directory already, at %s", a.dir)}
 	}
 
 	in, err := os.Getwd()
@@ -194,7 +223,7 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 	if checkout == "" {
 		o.Version = version()
 		if o.Version == develVersion || strings.Contains(o.Version, "+dirty") {
-			return refusal{errors.New("this virga is a build with no released version for virga/ to require. Give --virga a Virga checkout")}
+			return refusal{errors.New("this virga was built from changed source code, so virga/go.mod can't name its version. Give the directory of that source code with --virga")}
 		}
 	}
 
@@ -209,7 +238,7 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 		return err
 	}
 
-	_, err = fmt.Fprintf(a.stdout, "created virga/ with the topology %s and one scenario. virga test runs it\n", name)
+	_, err = fmt.Fprintf(a.stdout, "created virga/ with the topology %s and one test. Use virga test to run it\n", name)
 
 	return err
 }
