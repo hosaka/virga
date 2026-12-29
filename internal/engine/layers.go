@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
@@ -267,7 +268,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 		return err
 	}
 
-	_, known := layer.Find(l.Known, name)
+	_, known := layerset.Find(l.Known, name)
 
 	of := j.of(name)
 	if len(of) == 0 {
@@ -391,12 +392,12 @@ func keptByHand(e *env.Env) error {
 
 // checkNamed refuses a name no named layer can have: one the binary builds, or one no layer can have.
 func checkNamed(known []layer.Layer, name string) error {
-	_, builds := layer.Find(known, name)
+	_, builds := layerset.Find(known, name)
 	if builds {
 		return refused(fmt.Sprintf("Virga builds a layer %s itself. Give the snapshot another name", name))
 	}
 
-	err := layer.CheckName(name)
+	err := layerset.CheckName(name)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
@@ -617,7 +618,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return r.ensureNamed(ctx, h, w)
 	}
 
-	top, ok := layer.Find(w.Known, w.Layer)
+	top, ok := layerset.Find(w.Known, w.Layer)
 	if !ok {
 		return nil, refused(fmt.Sprintf("there is no layer %s here, only %s", w.Layer, strings.Join(knownNames(w.Known), ", ")))
 	}
@@ -738,7 +739,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 // ensureNamed is the environment at the named layer w asks for, restored by its whole key, or with ReuseStale its newest, and stopped and locked for Command. Nothing below it is built.
 func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
-	below, ok := layer.Find(w.Known, w.Named.Below)
+	below, ok := layerset.Find(w.Known, w.Named.Below)
 	if !ok {
 		return nil, refused(fmt.Sprintf("layer %s is on the layer %s, and there is no layer %s here, only %s", w.Layer, w.Named.Below, w.Named.Below, strings.Join(knownNames(w.Known), ", ")))
 	}
@@ -1072,7 +1073,7 @@ func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manife
 	r.building = &m
 	defer func() { r.building = nil }()
 
-	built, _ := layer.Find(l.Known, m.Layer)
+	built, _ := layerset.Find(l.Known, m.Layer)
 
 	var err error
 	if built == layer.Installed {
