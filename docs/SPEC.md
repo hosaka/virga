@@ -2,13 +2,13 @@
 
 Virga is one tool that runs the routine operations on a cluster of [Incus](https://github.com/lxc/incus) and [IncusOS](https://github.com/lxc/incus-os), and that tests them on a virtual copy of the cluster. The name is a word for rain that evaporates before it reaches the ground. In the same way, your changes fall on a virtual cluster before they reach production or real hardware.
 
-This document is an overview. It says what Virga is, what it is not, what it needs and how its parts work together. It gives no reasons for a decision, no records of tests and no procedures. [Where to read more](#where-to-read-more) lists the documents that have them.
+This document is an overview. [Where to read more](#where-to-read-more) lists the documents that have the details, the reasons for each decision and the records of the tests.
 
 Virga rests on three ideas:
 
-- An operation observes the cluster, decides a plan, and only then acts. If you name a real cluster, the operation runs on it. If you name none, the same code runs on a virtual cluster.
-- An operation is part of a Go module. Virga brings the modules for the basics: bootstrap, join, the removal of a lost node, updates of the operating system, LINSTOR storage and OVN networks. You write the modules for your setup in the same way, and anyone can use a module again.
-- The virtual cluster is real IncusOS in virtual machines. Virga builds it in layers and keeps each layer as a snapshot. So a test starts from the lowest layer that it needs, and a run of the real procedure costs little time.
+- An operation observes the cluster, decides a plan, and only then acts. The same code runs on a real cluster and on a virtual one.
+- Operations are parts of Go modules. Virga brings the modules for the basics, you write the modules for your setup in the same way, and anyone can use a module again.
+- The virtual cluster is real IncusOS in virtual machines. Virga builds it in layers and keeps each layer as a snapshot, so a test starts from the lowest layer that it needs.
 
 Two words come back in every part of this document. A node is a machine. A member is a node that Incus counts in the cluster.
 
@@ -16,21 +16,21 @@ Two words come back in every part of this document. A node is a machine. A membe
 
 Virga has six goals:
 
-- Run the routine operations of a cluster safely. These are bootstrap, join, the removal of a lost node, updates of the operating system, power off, power on and status. An operation has gates, which are conditions that must hold for the operation to be safe. It evaluates every gate before its first step, and it shows its plan before it changes a real cluster.
+- Run the routine operations of a cluster safely. These are bootstrap, join, the removal of a lost node, updates of the operating system, power off, power on and status. Each operation makes sure that all of its conditions hold before its first step, and it shows its plan before it changes a real cluster.
 - Test those operations on a virtual copy of the cluster. One description of the cluster serves the tests and production.
 - Find the bugs that manual steps hide. Examples are a configuration that expects one member to found the cluster, a join under the wrong member name, a certificate that a failed join left trusted, the old pool on the drive of a rebuilt node, and a LINSTOR controller that is newer than its satellites.
 - Stay extensible in plain Go. The modules of Virga use the module interface and nothing else, and your modules sit next to them.
-- Keep your infrastructure code the code that production runs. Virga gives the code its inputs in one explicit way, the seam, and never instruments it.
+- Keep your infrastructure code the code that production runs. This is the tofu code in your repository. Virga gives the code its inputs in one explicit way, the seam, and never instruments it.
 - Serve people and agents with one command line that explains itself and never hangs on a question.
 
 ## Non-goals
 
 Virga leaves these things out:
 
-- Hardware. Examples are the firmware of a GPU, a UPS that stops answering on USB, and the quirks of NVMe drives. Virga tests what you configure and how you operate it, not what the machine does.
-- A task runner. Linting, the encryption of secrets and scaffolding work on the repository and not on the cluster, so they do not fit a module interface that observes, decides and acts on a cluster. You also plan and apply your code on a real cluster yourself. Virga applies it to a virtual cluster only.
+- Hardware, such as the firmware of a GPU, a UPS that stops answering on USB, or the quirks of NVMe drives. Virga tests what you configure and how you operate it, not what the machine does.
+- A task runner. Linting, the encryption of secrets and scaffolding work on the repository and not on the cluster. You also plan and apply your code on a real cluster yourself. Virga applies it to a virtual cluster only.
 - What runs on the cluster. Apps and their configuration stay in your infrastructure code.
-- Backups and restores of your data. They are too specific to each setup, so they are your modules. The tests that you write with Virga make sure that their outcome is right.
+- Backups and restores of your data. They are too specific to each setup, so they are your modules, and your tests judge their outcome with the tools of Virga.
 - Tests of Incus or IncusOS themselves. Both have their own test suites.
 - A daemon. Virga is a library with one binary on top. A service on the library can come later.
 
@@ -44,10 +44,10 @@ A virtual cluster needs more of its host:
 |---|---|
 | Linux on x86_64 | Nobody tested a virtual cluster on aarch64 yet. |
 | `/dev/kvm`, readable and writable | The nodes are KVM virtual machines. |
-| An Incus daemon with the QEMU driver and UEFI firmware, under an Incus remote with the name `virga` | The daemon runs the machines. [The substrate](superpowers/specs/2026-12-29-substrate-design.md) says why the remote has that name. |
-| Firmware that reports a Secure Boot state | IncusOS does not boot without one. The value of `security.secureboot` that gives a state depends on the host, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). |
+| An Incus daemon with the QEMU driver and UEFI firmware, under an Incus remote with the name `virga` | The daemon runs the machines, and Virga builds on no other remote, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). |
+| Firmware that reports a Secure Boot state | IncusOS does not boot without one. |
 | swtpm | Incus starts it for the TPM of each machine, and IncusOS requires a TPM. |
-| A btrfs storage pool on that server. It is a pool that exists already and that you give to Virga, or a loop-backed pool that Virga creates. | A layer is a snapshot of every machine at the same moment. [The substrate](superpowers/specs/2026-12-29-substrate-design.md) has the other storage drivers. |
+| A btrfs storage pool on that server, which you give to Virga or which Virga creates on a loop file | A layer is a snapshot of every machine at the same moment. |
 | Memory for the topology, 4 GiB for each node by default | The reference topology has three nodes and takes about 12 GiB. |
 | A connection from each node to the host, on the address of the bridge and on a port that Virga picks | The mirror, which is the part of Virga that serves a release to the nodes, listens there, [Releases](superpowers/specs/2026-12-29-incusos-releases-design.md). |
 | For a repository whose tofu code Virga applies: `git` and `tofu` | Virga builds its copy of the repository from the list that git gives, [Working with your HCL](superpowers/specs/2026-12-29-seam-design.md), and tofu runs on the copy, [tofu](superpowers/specs/2026-12-29-module-tofu-design.md). |
@@ -68,9 +68,11 @@ Virga does not support a cluster that runs Incus on another operating system, be
 
 ## How the parts work together
 
+Virga has an engine and modules. The engine knows Incus, IncusOS and clusters, and the modules hold the operations. A thin adapter in your repository lists the modules and says what is specific to your setup. [Packages](superpowers/specs/2026-12-29-packages-design.md) lists the packages of the engine.
+
 ### Operations
 
-An operation observes the cluster, decides a plan, and only then acts. The observation gives a model, which is the typed state of one cluster at one moment. The model has a core that the engine owns and one part for each loaded module. A check is a Go function that judges the model, `cluster.Healthy` for example. Operations decide from the model, checks judge it, and `virga status` prints it.
+An operation observes the cluster, decides a plan, and only then acts. The observation gives a model, which is the typed state of one cluster at one moment. The model has a core that the engine owns and one part for each loaded module. Operations decide from the model, and `virga status` prints it. Checks judge it. A check is a Go function, `cluster.Healthy` for example.
 
 A plan has four kinds of entry:
 
@@ -95,8 +97,8 @@ Virga has five modules of its own, and they use this interface and nothing else:
 |---|---|
 | `incusos` | It owns what happens to the operating system of a node: updates, reboots, the storage of the nodes and install media. |
 | `cluster` | It owns the cluster as Incus sees it: forming it, joining and removing members, the remote of the client, and power off and power on. |
-| `linstor` | It reads the LINSTOR of the cluster and judges it. It brings LINSTOR up during a bootstrap and a join, and it takes LINSTOR through an update of the operating system, a reboot of a member and a power-off. |
-| `ovn` | It reads the OVN of the cluster and judges it. It takes OVN through a join, a reboot of a member, an update of the operating system, a power-off and a power-on. |
+| `linstor` | It reads and judges the LINSTOR storage of the cluster. It brings LINSTOR up in a bootstrap and a join, and it takes LINSTOR through an update, a reboot and a power-off. |
+| `ovn` | It reads and judges the OVN networks of the cluster. It takes OVN through a join, a reboot, an update, a power-off and a power-on. |
 | `tofu` | It applies your infrastructure code to a virtual cluster, and it refuses a real cluster. |
 
 Virga without a repository carries `incusos` and `cluster`. A repository adds the other modules that it needs, and its own. [The module interface](superpowers/specs/2026-12-29-module-interface-design.md) has the interface, and each module has a design: [incusos](superpowers/specs/2026-12-29-module-incusos-design.md), [cluster](superpowers/specs/2026-12-29-module-cluster-design.md), [linstor](superpowers/specs/2026-12-29-module-linstor-design.md), [ovn](superpowers/specs/2026-12-29-module-ovn-design.md) and [tofu](superpowers/specs/2026-12-29-module-tofu-design.md).
@@ -107,15 +109,15 @@ A topology is the one description of a cluster: its nodes, their drives and what
 
 The substrate is the part of the engine that makes the machines of a virtual cluster. It builds them only on the Incus server behind the remote with the name `virga`, and it reaches that server only through the Incus API. Nothing else in the engine touches the host.
 
-A release is one version of IncusOS, with the image of the operating system and every application that upstream publishes under that version. A virtual cluster runs exactly one release until a test updates it. Virga gives each virtual node an update channel of its own that no release carries, so the node gets the applications of its own release and finds no update. The release store keeps the releases in the cache directory, and the mirror serves them to the nodes.
+A release is one version of IncusOS, with the image of the operating system and every application that upstream publishes under that version. A virtual cluster runs exactly one release until a test updates it. Virga pins each virtual node to its release, so the node finds no update. The release store keeps the releases in the cache directory, and the mirror serves them to the nodes.
 
-Virga installs each node from two ISO images. One is the install image of the release, which all nodes share. The other is the seed image of the node. It holds the seeds of the node, which are the files that IncusOS reads its configuration from at the install.
+Virga installs each node from two ISO images: the install image of the release, and a seed image with the files that IncusOS reads the configuration of the node from.
 
 Read more in [The topology](superpowers/specs/2026-12-29-topology-design.md), [The substrate](superpowers/specs/2026-12-29-substrate-design.md), [Releases](superpowers/specs/2026-12-29-incusos-releases-design.md) and [Installing IncusOS](superpowers/specs/2026-12-29-installing-incusos-design.md).
 
 ### Environments and layers
 
-An environment is one virtual cluster: its machines, its network and its layers. It is an Incus project with the name `virga-<name>`, and it stays until `virga env delete <name>`. Virga keeps everything that it knows about an environment on that project, so no local file can disagree with what Incus holds. A test that fails leaves its environment as the failure left it.
+An environment is one virtual cluster: its machines, its network and its layers. It is an Incus project with the name `virga-<name>`, and it stays until `virga env delete <name>`. Virga keeps everything that it knows about an environment on that project, so no local file can disagree with what Incus holds.
 
 A layer is the state of a whole virtual cluster at one point of its build. Virga keeps it as a snapshot of every machine and of every volume that is attached to a machine:
 
@@ -133,9 +135,9 @@ Read more in [Environments](superpowers/specs/2026-12-29-environments-design.md)
 
 ### Your repository
 
-The adapter is a Go module in a `virga/` directory next to your infrastructure code. It is the only code that knows that your repository exists. It lists the modules, and it holds the topology, the layers, your own modules and your scenarios. `virga init` creates the directory.
+The adapter is a Go module in a `virga/` directory next to your infrastructure code. It is the only code that knows that your repository exists. It lists the modules, and it holds the topology, your own modules and your scenarios.
 
-The installed `virga` command is a launcher. It looks for a `virga/` directory in the working directory or in a parent, as git looks for `.git`. If it finds one, it builds the directory and runs the build, so the help lists exactly the operations of your setup. The build uses the version of Virga that `virga/go.mod` names, so an old checkout runs the Virga that it was written for. If the launcher finds no `virga/` directory, it is Virga itself, with the modules `incusos` and `cluster` and the reference topology.
+The installed `virga` command is a launcher. It looks for a `virga/` directory in the working directory or in a parent, as git looks for `.git`. If it finds one, it builds the directory and runs the build, so the help lists exactly the operations of your setup. If the launcher finds no `virga/` directory, it is Virga itself, with the modules `incusos` and `cluster` and the reference topology.
 
 Virga does not instrument your infrastructure code. It feeds it. Every input to tofu is one of three kinds, and each kind has exactly one way into a test:
 
@@ -153,7 +155,7 @@ A scenario is a Go test in the `virga/` directory, and `virga test` runs the sce
 
 The package `harness` gives a scenario its tools. A fault is something that the engine does to a virtual cluster and that an operator never does on purpose, such as the kill of a node. A probe is a small workload that proves that data survived. Faults and the package `harness` accept an environment and never a real cluster, so a test cannot kill a node in production.
 
-Virga has three kinds of test for itself. Unit tests run the checks and the decisions of an operation on recorded models, with no cluster. System tests run the engine and the modules on a virtual cluster of the reference topology. An example under `examples/` is a complete small repository, and its scenarios stage and apply the code of that repository.
+Virga tests itself in three ways. Unit tests run the checks and the decisions of an operation on recorded models. System tests run the engine and the modules on a virtual cluster. The examples under `examples/` are complete small repositories with scenarios of their own.
 
 Read more in [The harness](superpowers/specs/2026-12-29-harness-design.md), [Faults](superpowers/specs/2026-12-29-faults-design.md) and [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md). [How Virga is tested](TESTING.md) says how to run the tests.
 
@@ -167,18 +169,9 @@ Read more in [Real clusters](superpowers/specs/2026-12-29-real-clusters-design.m
 
 ### The command line
 
-People and agents use the same command line. It follows the conventions of the Incus command line, and every command explains itself in its help. A module is a noun, and its operations and checks are its verbs. These are the main commands:
+People and agents use the same command line. It follows the conventions of the Incus command line, and every command explains itself in its help.
 
-| Command | What it does |
-|---|---|
-| `virga status` | It prints the state of the cluster, the part of each loaded module and its checks. |
-| `virga <module> <operation>` | It runs an operation, for example `virga cluster remove node-1` or `virga incusos update`. |
-| `virga <module> <check>` | It observes one time and prints whether the check holds, for example `virga linstor synced`. |
-| `virga env` | Its subcommands work on virtual clusters, and those of `virga env snapshot` work on the layers of an environment. |
-| `virga release` | Its subcommands work on the release store. |
-| `virga operation` | Its subcommands work on operation records. Two of them resume or abandon an operation that stopped. |
-| `virga test` | It runs the scenarios in `virga/`. |
-| `virga init` | It creates a `virga/` directory with one scenario that passes. |
+`virga status` prints the state of the cluster. `virga <module> <operation>` runs an operation, for example `virga cluster remove node-1`. `virga <module> <check>` observes one time and prints whether the check holds. `virga env` and `virga operation` work on virtual clusters and on operation records. `virga init` creates the `virga/` directory, and `virga test` runs its scenarios.
 
 Read more in [Command line interface](superpowers/specs/2026-12-29-cli-design.md).
 
@@ -195,7 +188,7 @@ Read more in [Command line interface](superpowers/specs/2026-12-29-cli-design.md
 
 The designs have three kinds:
 
-- A design by subject holds the state of one part of Virga on 2026-12-29. On that day this specification was split into designs. The sections above link to most of them. [Packages](superpowers/specs/2026-12-29-packages-design.md), [What Virga reads and writes](superpowers/specs/2026-12-29-files-design.md) and [Toolchain](superpowers/specs/2026-12-29-toolchain-design.md) are three more.
+- A design by subject holds the state of one part of Virga on 2026-12-29. On that day this specification was split into designs. [Toolchain](superpowers/specs/2026-12-29-toolchain-design.md) is one that no section above names.
 - A design of a phase says what the phase delivers and how its proof went. `docs/ROADMAP.md` links to each one.
 - A later design describes one change, and it names the earlier designs that it changes.
 
