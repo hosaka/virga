@@ -92,15 +92,18 @@ func TestEvacuationNotes(t *testing.T) {
 	cluster.From(c).Drivers = map[string]cluster.Driver{"local": {Name: "zfs"}, "linstor": {Name: "linstor", Remote: true}}
 
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
-		"evacuating node-2 stops default/db, as their cluster.evacuate says, and the restore starts them",
-		"evacuating node-2 stops default/gpu (device gpu0), which a device keeps on node-2, and the restore starts them",
-		"default/gone is stopped already and stays so, the restore starts only what ran",
-		"evacuating node-2 may fail on default/nas (device share), whose cluster.evacuate asks for a move that a device can't make",
-		"evacuating node-2 moves default/web (pool local) to another member with a copy of their data on a local pool, and the restore copies them back",
-		"evacuating node-2 moves default/api, whose volumes are on remote pools",
+		"evacuating node-2 stops 1 instance until the restore, by its cluster.evacuate: default/db",
+		"evacuating node-2 stops 1 instance until the restore, kept there by a device: default/gpu (device gpu0)",
+		"1 instance on node-2 is stopped already and stays so: default/gone",
+		"evacuating node-2 may fail on 1 instance, whose cluster.evacuate asks for a move that a device can't make: default/nas (device share)",
+		"evacuating node-2 moves 1 instance to another member with a copy of its data on a local pool, and the restore copies it back: default/web (pool local)",
+		"evacuating node-2 moves 1 instance to another member with nothing to copy: default/api",
 	})
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2",
+		"node-2: 2 instances stop, and are down until it is restored, 2 instances move to other members and back, 1 of them with a copy of its data, 1 instance may fail to move")
 
-	requireNames(t, "notes", rebootPlan(c, "node-3").Notes(), []string{"no instance is on node-3, so evacuating it moves and stops nothing"})
+	requireNames(t, "notes", rebootPlan(c, "node-3").Notes(), nil)
+	requireSummary(t, rebootPlan(c, "node-3"), "reboots node-3", "node-3: no instance runs on it")
 
 	stops := hooked.Module{Label: "a", Mode: func(on *model.Cluster, member string) (string, string) {
 		if on != c || member != "node-2" {
@@ -110,12 +113,64 @@ func TestEvacuationNotes(t *testing.T) {
 		return "stop", "node-1's satellite is VERSION_MISMATCH"
 	}}
 	requireNames(t, "notes", rebootPlan(c, "node-2", stops).Notes(), []string{"evacuating node-2 stops every instance on it: node-1's satellite is VERSION_MISMATCH"})
+	requireSummary(t, rebootPlan(c, "node-2", stops), "reboots node-2", "node-2: 5 instances stop, and are down until it is restored")
 
 	cluster.From(c).PoolsUnread = "no pools"
-	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"the cluster's pools weren't read, so what evacuating node-2 moves and stops is unknown: no pools"})
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"what evacuating node-2 moves and stops isn't known, the cluster's pools weren't read: no pools"})
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", "node-2: which of its instances stop and which move isn't known")
 
 	cluster.From(c).Unread = "boom"
-	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"the cluster's instances weren't read, so what evacuating node-2 moves and stops is unknown: boom"})
+	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{"what evacuating node-2 moves and stops isn't known, the cluster's instances weren't read: boom"})
+
+	stopsAny := hooked.Module{Label: "a", Mode: func(*model.Cluster, string) (string, string) { return "stop", "it isn't known" }}
+	requireSummary(t, rebootPlan(c, "node-2", stopsAny), "reboots node-2", "node-2: every instance on it stops, and is down until it is restored")
+}
+
+// requireSummary fails the test unless p's summary is the lines want.
+func requireSummary(t *testing.T, p *plan.Plan, want ...string) {
+	t.Helper()
+
+	var lines []string
+
+	for _, l := range p.Summaries() {
+		text := l.Text
+		if l.Caution {
+			text = "caution: " + text
+		}
+
+		lines = append(lines, text)
+	}
+
+	requireNames(t, "lines of the summary", lines, want)
+}
+
+func TestTheSummaryOfAnEvacuationSaysWhatWasNotRead(t *testing.T) {
+	const moves = "node-2: 1 instance moves to another member and back"
+
+	c := withInstances(threeFormed(), on("web", "node-2", "linstor"))
+	cluster.From(c).Drivers = map[string]cluster.Driver{"linstor": {Name: "linstor", Remote: true}}
+
+	cluster.From(c).VolumesUnread = "boom"
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves, "caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed")
+	requireSummary(t, rebootPlan(c, "node-3"), "reboots node-3", "node-3: no instance runs on it")
+
+	cluster.From(c).NetworksUnread = "boom"
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves,
+		"caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed",
+		"caution: more of node-2's instances may stop, since the cluster's networks weren't read")
+
+	stops := hooked.Module{Label: "a", Mode: func(*model.Cluster, string) (string, string) { return "stop", "it has to" }}
+	requireSummary(t, rebootPlan(c, "node-2", stops), "reboots node-2", "node-2: 1 instance stops, and is down until it is restored")
+}
+
+func TestAMemberWhoseRebootIsOverIsNotSummedUp(t *testing.T) {
+	c := withInstances(threeFormed(), on("web", "node-2"))
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetFinished(map[string]bool{"restore node-2": true})
+	incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}).Plan(p, c)
+
+	requireSummary(t, p, "reboots node-2")
 }
 
 func TestEvacuationNotesLeaveAStoppedInstance(t *testing.T) {
@@ -129,10 +184,10 @@ func TestEvacuationNotesLeaveAStoppedInstance(t *testing.T) {
 	cluster.From(c).Drivers = map[string]cluster.Driver{"data": {Name: "zfs"}}
 
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
-		"default/gone, default/gpu are stopped already and stay so, the restore starts only what ran",
-		"evacuating node-2 starts default/boot, stopped now, on the member they move to, as their boot.autostart says",
-		"evacuating node-2 moves default/gone (pool data) to another member with a copy of their data on a local pool, and the restore copies them back",
-		"evacuating node-2 moves default/boot, whose volumes are on remote pools",
+		"2 instances on node-2 are stopped already and stay so: default/gone, default/gpu",
+		"evacuating node-2 starts 1 stopped instance on the member it moves to, by its boot.autostart: default/boot",
+		"evacuating node-2 moves 1 instance to another member with a copy of its data on a local pool, and the restore copies it back: default/gone (pool data)",
+		"evacuating node-2 moves 1 instance to another member with nothing to copy: default/boot",
 	})
 }
 
@@ -141,13 +196,13 @@ func TestEvacuationNotesSayTheVolumesWerentListed(t *testing.T) {
 	cluster.From(c).VolumesUnread = "pool local: boom"
 
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
-		"evacuating node-2 moves default/web, whose volumes are on remote pools",
+		"evacuating node-2 moves 1 instance to another member with nothing to copy: default/web",
 		"the pools' volumes weren't all listed, so which instances a device keeps on node-2 and which are copied isn't known: pool local: boom",
 	})
 
 	cluster.From(c).VolumesUnread, cluster.From(c).NetworksUnread = "", "boom"
 	requireNames(t, "notes", rebootPlan(c, "node-2").Notes(), []string{
-		"evacuating node-2 moves default/web, whose volumes are on remote pools",
+		"evacuating node-2 moves 1 instance to another member with nothing to copy: default/web",
 		"the networks of the cluster weren't read, so an instance on a bridge can stop where this says that it moves: boom",
 	})
 }

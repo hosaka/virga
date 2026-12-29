@@ -52,6 +52,7 @@ type indexServer struct {
 	*httptest.Server
 
 	requests atomic.Int32
+	files    map[string][]byte // by path under /os/
 }
 
 // serveIndex is an images server whose index lists updates, newest first.
@@ -68,6 +69,13 @@ func serveSigned(t *testing.T, signed []byte) *indexServer {
 	s := &indexServer{}
 	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
+
+		file, ok := s.files[strings.TrimPrefix(r.URL.Path, "/os/")]
+		if ok {
+			_, _ = w.Write(file)
+
+			return
+		}
 
 		if r.URL.Path != "/os/index.sjson" {
 			http.NotFound(w, r)

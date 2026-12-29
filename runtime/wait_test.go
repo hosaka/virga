@@ -112,6 +112,22 @@ func TestWaitWontRecover(t *testing.T) {
 	}
 }
 
+func TestAWaitThatFailedSaysHowLongItTook(t *testing.T) {
+	runtime.SetSlow(t, 20*time.Millisecond)
+
+	r, out := start(t, runtime.Options{Modules: []module.Module{testModule{}}})
+
+	_ = r.Wait(t.Context(), plan.Wait{Name: "w", Deadline: time.Minute, Check: func(*model.Cluster) error {
+		time.Sleep(40 * time.Millisecond)
+
+		return model.WontRecover(errors.New("StandAlone"))
+	}})
+
+	if !strings.HasPrefix(out.String(), "wait w: failed, StandAlone, ") || !strings.HasSuffix(strings.TrimSpace(out.String()), "ms") {
+		t.Fatalf("the output is\n%s\nwant how long the wait took", out)
+	}
+}
+
 func TestWaitTimesOutWithTheDiagnosis(t *testing.T) {
 	node := fake.NewNode(t)
 	node.Stop()
@@ -577,7 +593,7 @@ func TestResumeAfterTheLastWaitTimedOut(t *testing.T) {
 		t.Fatalf("the resume's Operate() = %v with the step run %d times in all, want nil and 1", err, ran.Load())
 	}
 
-	want := []string{"plan test.op on lab: 0 nodes", "step join: done already", "wait peers: to do", "step join: done already", "wait peers: done", "operation " + id + ": done"}
+	want := []string{"plan test.op on lab: 0 nodes", "  no step to do, 1 done already", "step join: done already", "wait peers: to do", "operation " + id + ": started", "step join: done already", "wait peers: done", "operation " + id + ": done"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the resume's output is %q, want %q", lines(out), want)
 	}

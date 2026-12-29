@@ -56,7 +56,7 @@ func (l *lab) Write(line []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.printed(strings.TrimSuffix(string(line), "\n"))
+	l.printed(strings.TrimSpace(string(line)))
 
 	return len(line), nil
 }
@@ -614,7 +614,7 @@ func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
 	}
 
 	l.printed = func(line string) {
-		if strings.HasPrefix(line, "gate the instances on node-2 were read") {
+		if strings.HasSuffix(line, "gates ok") {
 			l.lose(2)
 		}
 	}

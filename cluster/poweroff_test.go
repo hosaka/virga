@@ -137,7 +137,7 @@ func TestAPowerOffNotesTheInfrastructureThatStaysDown(t *testing.T) {
 	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, c)
 
 	requireNames(t, "notes", p.Notes(), []string{
-		"the apps it stops: default/b. The infrastructure it leaves running: default/ctl, default/db",
+		"the apps it stops: default/b", "the infrastructure it leaves running: default/ctl, default/db",
 		"default/ctl has boot.autostart=false, so it won't start with its member. The power-on waits until someone starts it with incus start",
 	})
 }
@@ -147,23 +147,24 @@ func TestAPowerOffThatBeganStopsNoApp(t *testing.T) {
 	entries := slices.Concat([]string{"note the running apps"}, members, []string{"nothing answers at any member's address"})
 
 	const (
-		stops   = "the apps it stops: default/a, default/b, default/c. No module names any infrastructure"
+		stops   = "the apps it stops: default/a, default/b, default/c"
+		unnamed = "no module names any infrastructure"
 		stopped = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
 	)
 
 	for _, member := range members {
 		p := powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10", "stop the apps of priority 0", member)
 		requireNames(t, "entries once "+member+" began", entryNames(p), entries)
-		requireNames(t, "notes once "+member+" began", p.Notes(), []string{stopped + ". No module names any infrastructure"})
+		requireNames(t, "notes once "+member+" began", p.Notes(), []string{stopped, unnamed})
 	}
 
-	requireNames(t, "notes of a first run", powerOffPlan(poweredOn()).Notes(), []string{stops})
-	requireNames(t, "notes of a resume before any power-off", powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10").Notes(), []string{stops})
+	requireNames(t, "notes of a first run", powerOffPlan(poweredOn()).Notes(), []string{stops, unnamed})
+	requireNames(t, "notes of a resume before any power-off", powerOffPlan(poweredOn(), "note the running apps", "stop the apps of priority 10").Notes(), []string{stops, unnamed})
 
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}}}})
 	p.SetBegan([]string{"power off node-1"})
 	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
-	requireNames(t, "notes with infrastructure once node-1's power-off began", p.Notes(), []string{stopped + ". The infrastructure it leaves running: default/c"})
+	requireNames(t, "notes with infrastructure once node-1's power-off began", p.Notes(), []string{stopped, "the infrastructure it leaves running: default/c"})
 
 	c := poweredOn()
 
@@ -327,12 +328,12 @@ func TestPowerOffNotes(t *testing.T) {
 
 	requireNames(t, "notes", powerOffPlan(c).Notes(), []string{
 		"node-2 runs A and boots B at its next power-on",
-		"the apps it stops: default/a, default/b, default/c. No module names any infrastructure",
+		"the apps it stops: default/a, default/b, default/c", "no module names any infrastructure",
 	})
 
 	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, hooked.Module{Label: "i", Infra: []cluster.Instance{{Project: "default", Name: "c"}}}})
 	cluster.PowerOff.With(cluster.PowerOffArgs{}).Plan(p, poweredOn())
-	requireNames(t, "notes", p.Notes(), []string{"the apps it stops: default/a, default/b. The infrastructure it leaves running: default/c"})
+	requireNames(t, "notes", p.Notes(), []string{"the apps it stops: default/a, default/b", "the infrastructure it leaves running: default/c"})
 
 	// Without a cluster no app can be told, so the list an earlier power-off kept stays.
 	p = powerOffPlan(nodes(3))
@@ -1292,7 +1293,12 @@ func boom() (int, any) {
 
 // saidOff are the lines of out that say a member, all of them or the operation is done.
 func saidOff(out string) []string {
-	return slices.DeleteFunc(strings.Split(out, "\n"), func(line string) bool {
+	lines := strings.Split(out, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+
+	return slices.DeleteFunc(lines, func(line string) bool {
 		subject, status, _ := strings.Cut(line, ": ")
 		said := status == "done" || status == "done already" || status == "ok"
 		about := slices.ContainsFunc([]string{"step power off ", "wait nothing answers", "post ", "operation "}, func(prefix string) bool { return strings.HasPrefix(subject, prefix) })

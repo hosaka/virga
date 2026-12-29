@@ -210,7 +210,7 @@ func TestOperateRunsInOrder(t *testing.T) {
 		t.Fatalf("Operate() = %v, and the world has a %t and b %t, want nil and both", err, w.has("a"), w.has("b"))
 	}
 
-	want := []string{"gate g1: ok", "gate g2: ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok", done(r)}
+	want := []string{"2 gates ok", "step a: done", "wait w: done", "step b: done", "wait postconditions: done", "post p: ok", done(r)}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
@@ -229,7 +229,7 @@ func TestGatesAllRunBeforeAnyStep(t *testing.T) {
 		t.Fatalf("Operate() = %v, and the world has a %t, want ErrRefused with one and three, and no a", err, w.has("a"))
 	}
 
-	want := []string{"gate g1: refused, one", "gate g2: ok", "gate g3: refused, three"}
+	want := []string{"1 of 3 gates ok", "gate g1: refused, one", "gate g3: refused, three"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
@@ -265,7 +265,7 @@ func TestAGateObservesAgain(t *testing.T) {
 		})
 
 		// The step's Done holds on the newest model without another observation.
-		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate formed: ok", "step a: done already", done(r)}
+		want := []string{"gate synced: waiting, the world lacks synced", "1 of 2 gates ok", "gate synced: ok", "step a: done already", done(r)}
 		if err != nil || plans != 1 || w.observed() != 2 || !slices.Equal(lines(out), want) {
 			t.Fatalf("Operate() = %v after %d plans and %d observations, printing %q, want nil, 1, 2 and %q", err, plans, w.observed(), lines(out), want)
 		}
@@ -444,7 +444,7 @@ func TestAGateObservesAgain(t *testing.T) {
 			})
 		})
 
-		want := []string{"gate synced: waiting, the world lacks synced", "gate synced: ok", "gate listed: ok", done(r)}
+		want := []string{"gate synced: waiting, the world lacks synced", "1 of 2 gates ok", "gate synced: ok", done(r)}
 		if err != nil || w.observed() != 4 || !slices.Equal(lines(out), want) {
 			t.Fatalf("Operate() = %v after %d observations, printing %q, want nil after four and %q", err, w.observed(), lines(out), want)
 		}
@@ -553,14 +553,15 @@ func TestAGateNotJudgedIsSaidOnce(t *testing.T) {
 		t.Fatalf("Operate() = %v, want ErrRefused with the reason of a once, and b and c not judged", err)
 	}
 
-	want := []string{
-		"gate b: " + waits, "gate a: waiting, " + noRoute, "gate c: " + waits,
-		"gate b: " + waits, "gate a: refused, " + noRoute, "gate c: " + waits, "gate d: ok",
-	}
+	waited := []string{"gate b: " + waits, "gate a: waiting, " + noRoute, "gate c: " + waits}
+	decided := []string{"gate b: " + waits, "gate a: refused, " + noRoute, "gate c: " + waits}
 
+	want := slices.Concat(waited, []string{"1 of 4 gates ok"}, decided)
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
+
+	want = slices.Concat(waited, decided, []string{"gate d: ok"})
 
 	r, out := start(t, runtime.Options{JSON: true, Target: lab(), Modules: []module.Module{worldModule{w: newWorld()}}})
 	_ = r.Operate(t.Context(), runtime.Request{Name: "test.op", Intent: intent(build)})
@@ -591,7 +592,7 @@ func TestAGateNotJudgedAloneRefuses(t *testing.T) {
 		gates map[string]model.Check
 		want  []string
 	}{
-		"beside a gate that holds":              {map[string]model.Check{"a": holds, "b": unjudged("a")}, []string{"gate a: ok", refusal("b")}},
+		"beside a gate that holds":              {map[string]model.Check{"a": holds, "b": unjudged("a")}, []string{"1 of 2 gates ok", refusal("b")}},
 		"without the gate":                      {map[string]model.Check{"b": unjudged("a")}, []string{refusal("b")}},
 		"on itself":                             {map[string]model.Check{"b": unjudged("b")}, []string{refusal("b")}},
 		"on each other":                         {map[string]model.Check{"a": unjudged("b"), "b": unjudged("a")}, []string{refusal("a"), refusal("b")}},
@@ -949,7 +950,7 @@ func TestDryRun(t *testing.T) {
 		t.Fatalf("Operate() = %v, the world has b %t and the keeper %v, want nil, no b and nothing kept", err, w.has("b"), k.saved)
 	}
 
-	want := []string{"gate g: ok", "plan test.op on lab: 0 nodes", "step a: done already", "step b: to do", "wait w: to do", "post p: to check"}
+	want := []string{"1 gate ok", "plan test.op on lab: 0 nodes", "  1 step to do, 1 done already", "step a: done already", "step b: to do", "wait w: to do", "post p: to check"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
@@ -961,7 +962,7 @@ func TestNotesPrint(t *testing.T) {
 		p.Note("node-2 boots a newer OS at its next power-on")
 	})
 
-	want := []string{"gate g: ok", "note node-2 boots a newer OS at its next power-on", done(r)}
+	want := []string{"1 gate ok", "note node-2 boots a newer OS at its next power-on", done(r)}
 	if err != nil || !slices.Equal(lines(out), want) {
 		t.Fatalf("Operate() = %v with the output %q, want nil and %q", err, lines(out), want)
 	}
@@ -1643,7 +1644,7 @@ func TestResume(t *testing.T) {
 		t.Fatalf("the resume's Operate() = %v with b set %t, want nil and b", err, f.w.has("b"))
 	}
 
-	want := []string{"plan test.op on lab: 0 nodes", "step a: done already", "step b: to do", "step a: done already", "step b: done", "operation " + id + ": done"}
+	want := []string{"plan test.op on lab: 0 nodes", "  1 step to do, 1 done already", "step a: done already", "step b: to do", "operation " + id + ": started", "step a: done already", "step b: done", "operation " + id + ": done"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}
@@ -1686,7 +1687,7 @@ func TestResumeRunsAStepThatRunsAgain(t *testing.T) {
 	}
 
 	want := []string{
-		"plan test.op on lab: 0 nodes", "step a: to do", "step b: done already", "step c: to do",
+		"plan test.op on lab: 0 nodes", "  2 steps to do, 1 done already", "step a: to do", "step b: done already", "step c: to do", "operation " + id + ": started",
 		"step a: done", "step b: done already", "step c: done", "operation " + id + ": done",
 	}
 
@@ -1727,7 +1728,7 @@ func TestResumeSkipsWhatTheRecordSaysRan(t *testing.T) {
 	}
 
 	want := []string{
-		"plan test.op on lab: 0 nodes", "step a: done already", "step b: done already", "step c: to do",
+		"plan test.op on lab: 0 nodes", "  1 step to do, 2 done already", "step a: done already", "step b: done already", "step c: to do", "operation " + id + ": started",
 		"step a: done already", "step b: done already", "step c: done", "operation " + id + ": done",
 	}
 
@@ -2178,7 +2179,7 @@ func TestOperateDetaches(t *testing.T) {
 		t.Fatalf("Operate() = %v with Detach given %q and a's Do run %d times, want nil, %s and no Do", err, got, ran, r.ID)
 	}
 
-	want := []string{"gate g: ok", "plan test.op on lab: 0 nodes", "step a: to do"}
+	want := []string{"1 gate ok", "plan test.op on lab: 0 nodes", "  1 step to do", "step a: to do"}
 	if !slices.Equal(lines(out), want) {
 		t.Fatalf("the output is %q, want %q", lines(out), want)
 	}

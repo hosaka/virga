@@ -83,6 +83,21 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 		}
 	}
 
+	stopping, unread := running(apps(p, c)), formedAndRead(c)
+
+	switch {
+	case began:
+		p.Summary("powers off " + strings.Join(members, ", "))
+	case unread != nil:
+		p.Summary("stops the apps, which weren't read, then powers off " + strings.Join(members, ", "))
+	case len(stopping) == 0:
+		p.Summary("no app runs, powers off " + strings.Join(members, ", "))
+	default:
+		p.Summary(fmt.Sprintf("stops %s, then powers off %s", numbered(len(stopping), "1 app", "%d apps"), strings.Join(members, ", ")))
+	}
+
+	p.Section("stop the apps")
+
 	hooks := plan.Hooks[PowerOffer](p)
 	for _, h := range hooks {
 		h.AppsRunning(p, c, a)
@@ -90,7 +105,7 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	// Without a cluster no app can be told, and the list an earlier power-off kept stays.
 	if c.Server != nil {
-		p.Note(stopsNote(p, c, began))
+		notesStops(p, c, stopping, began)
 
 		for _, i := range InfrastructureOf(p, c) {
 			if util.IsFalse(i.Autostart) {
@@ -106,11 +121,13 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 
 	// Every stop comes before the first power-off, so once one began they all ran.
 	if !began {
-		groups := byStopPriority(running(apps(p, c)))
+		groups := byStopPriority(stopping)
 		for _, priority := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
 			p.Step(stopStep(c, priority, groups[priority]))
 		}
 	}
+
+	p.Section("power off the members")
 
 	for _, h := range hooks {
 		h.AppsStopped(p, c, a)
@@ -129,33 +146,40 @@ func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {
 	p.Post("no member answers", every(silent...))
 }
 
-// stopsNote names the apps of c that p stops, none once a member's power-off began, and the infrastructure it leaves running, or says that no module names any.
-func stopsNote(p *plan.Plan, c *model.Cluster, began bool) string {
-	stops := "the apps it stops: " + refsOrNone(running(apps(p, c)))
-	if began {
-		stops = "the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise"
+// notesStops notes on p the apps of c that it stops, none once a member's power-off began, and the infrastructure it leaves running, or that no module names any.
+func notesStops(p *plan.Plan, c *model.Cluster, stopping []Instance, began bool) {
+	switch {
+	case began:
+		p.Note("the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise")
+	case instancesRead(c) != nil:
+		p.Note(fmt.Sprintf("which apps it stops isn't known, %v", instancesRead(c)))
+	case len(stopping) == 0:
+		p.Note("no app runs, so it stops none")
+	default:
+		p.Note("the apps it stops", refStrings(stopping)...)
 	}
 
 	named := InfrastructureOf(p, c)
-	if len(named) == 0 {
-		return stops + ". No module names any infrastructure"
-	}
+	left := running(named)
 
-	return stops + ". The infrastructure it leaves running: " + refsOrNone(running(named))
+	switch {
+	case len(named) == 0:
+		p.Note("no module names any infrastructure")
+	case len(left) == 0:
+		p.Note("no infrastructure runs, so it leaves none running")
+	default:
+		p.Note("the infrastructure it leaves running", refStrings(left)...)
+	}
 }
 
-// refsOrNone are the instances by project and name, or none.
-func refsOrNone(instances []Instance) string {
-	if len(instances) == 0 {
-		return "none"
-	}
-
+// refStrings are the instances by project and name.
+func refStrings(instances []Instance) []string {
 	refs := make([]string, len(instances))
 	for n, i := range instances {
 		refs[n] = i.ref()
 	}
 
-	return strings.Join(refs, ", ")
+	return refs
 }
 
 // asks are the members a power-off asked to go off: those this run's request went out to, and those whose power-off an earlier run of p's operation began.

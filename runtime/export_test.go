@@ -25,6 +25,14 @@ func SetInterval(t *testing.T, d time.Duration) {
 	})
 }
 
+// SetSlow sets how long a step runs until its line says so, for the rest of the test.
+func SetSlow(t *testing.T, d time.Duration) {
+	before := slow
+	slow = d
+
+	t.Cleanup(func() { slow = before })
+}
+
 // HolderOf is the holder that process pid of this host is.
 func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)

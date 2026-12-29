@@ -25,6 +25,9 @@ type Offer struct {
 	Channel   string `json:"channel"`
 	Release   string `json:"release"`          // "" when no release carries the channel
 	Unread    string `json:"unread,omitempty"` // why the index couldn't be read
+
+	Satellite       string `json:"satellite,omitempty"`        // the version of LINSTOR's satellite in the release, "" when no member that follows the channel has one
+	SatelliteUnread string `json:"satellite_unread,omitempty"` // why that couldn't be read
 }
 
 // Kept is what the module keeps: the pools Virga created, by node and drive.

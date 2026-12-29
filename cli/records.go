@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -41,7 +41,8 @@ outcome.
 An operation is unfinished from its first step until it is done or abandoned, and a
 cluster has at most one unfinished operation. A record names its cluster, so the
 operation commands take no --cluster and no --env. An operation run with --detach
-goes on in the background, and virga operation wait waits for it to end.
+goes on in the background, and virga operation wait waits for it to end. Each run also
+keeps a full log, whose path virga operation log prints.
 
 Exit codes:
   0  done
@@ -156,12 +157,18 @@ Exit codes:
 func (a *app) operationLogCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "log <id>",
-		Short: "Print an operation's log, a line per outcome",
-		Long: `Print an operation's log, a line per gate, step, wait and postcondition of each
-run as it ended: "<time> <kind> <name>: <outcome>, <message>". A step that ran also
-has a line from when it began, with the outcome started. A step an earlier run
-did is skipped in a later one, and its line says so. json and yaml print the outcomes
-as a document.
+		Short: "Print an operation's log, and where each run's full log is",
+		Long: `Print an operation's log: how each gate, step, wait and postcondition of each of its
+runs ended, by the sections of its plan, as "<time> <kind> <name>: <outcome>, <message>",
+with how long it took from 10 seconds on. The gates that held share a line. A step an
+earlier run did is skipped in a later one. A step that is started and has no other line
+still runs, or its process was killed.
+
+Each run ends with the path of its full log, <state>/virga/runs/<run>/log, where <state> is
+$XDG_STATE_HOME or ~/.local/state. It has every line the run printed, with its time, and
+every request the run sent.
+
+json and yaml print the outcomes as a document, the start of each step included.
 
 Exit codes:
   0  printed
@@ -171,35 +178,19 @@ Exit codes:
   virga operation log ` + exampleID + ` --format json`,
 		Args: cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
-			log, err := runtime.OpenRecords("").Log(args[0])
+			records := runtime.OpenRecords("")
+			if a.format != formatJSON && a.format != formatYAML {
+				return records.WriteLog(a.stdout, args[0], !color.NoColor)
+			}
+
+			log, err := records.Log(args[0])
 			if err != nil {
 				return err
 			}
 
-			if a.format == formatJSON || a.format == formatYAML {
-				return render(a.stdout, a.format, nil, nil, log)
-			}
-
-			var lines strings.Builder
-			for _, out := range log {
-				lines.WriteString(outcomeLine(out) + "\n")
-			}
-
-			_, err = io.WriteString(a.stdout, lines.String())
-
-			return err
+			return render(a.stdout, a.format, nil, nil, log)
 		}),
 	}
-}
-
-// outcomeLine is "<time> <kind> <name>: <outcome>, <message>", without the message when it's empty.
-func outcomeLine(out runtime.Outcome) string {
-	line := fmt.Sprintf("%s %s %s: %s", out.Time.Format(time.RFC3339), out.Kind, out.Name, out.Outcome)
-	if out.Message == "" {
-		return line
-	}
-
-	return line + ", " + strings.ReplaceAll(out.Message, "\n", ", ")
 }
 
 func (a *app) operationWaitCommand() *cobra.Command {

@@ -1,6 +1,7 @@
 package incusos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -159,6 +160,9 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	case nothingToDo:
 		p.Note(onNewest(c, release))
 	default:
+		summarize(p, c, a, rolled, release)
+		p.Section("stage " + cmp.Or(release, "the newest release"))
+
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeStaging(p, c, a)
 		}
@@ -179,17 +183,22 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	}
 
 	if len(rolled) > 0 {
+		p.Summary(rollSummary(p, rolled))
+		p.Section("before the first reboot")
+
 		for _, h := range plan.Hooks[Updater](p) {
 			h.BeforeFirstReboot(p, c, a)
 		}
 	}
 
-	for _, name := range rolled {
-		rebootEntries(p, c, RebootArgs{Member: name})
+	for i, name := range rolled {
+		p.Section(name)
+		rebootEntries(p, c, RebootArgs{Member: name, rolled: true, later: rolled[i+1:]})
 		p.Wait(plan.Wait{Name: name + " runs " + release, Check: bootedTarget(c, name, release), Deadline: rebootDeadline, OnFailure: startsOver})
 	}
 
 	if len(rolled) > 0 {
+		p.Section("after the last reboot")
 		p.Wait(lastWait("every member runs " + release))
 	}
 
@@ -199,6 +208,82 @@ func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
 	if len(plan.Hooks[RebootRequirer](p)) > 0 {
 		p.Post(noneLeft, noneLeftToReboot(p, release))
 	}
+}
+
+// summarize says which releases an update of c to release, "" when unknown, brings the members from and to, and what reboots one that runs release already.
+func summarize(p *plan.Plan, c *model.Cluster, a UpdateArgs, rolled []string, release string) {
+	if a.StageOnly {
+		behind := slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return release != "" && Staged(c, name) == release })
+		if len(behind) == 0 {
+			p.Summary("every member has staged IncusOS " + release + " already, and no member is rebooted")
+		} else {
+			p.Summary(fmt.Sprintf("stages %s on %s and reboots no member", staging(c, release), strings.Join(behind, ", ")))
+		}
+
+		return
+	}
+
+	on := map[string][]string{} // the members to update, by the release they run
+
+	for _, name := range slices.Sorted(slices.Values(rolled)) {
+		if runs(c, name, release) == nil {
+			text := fmt.Sprintf("%s runs %s already and has to reboot", name, release)
+
+			_, why := needsReboot(p, c, name, release)
+			if len(why) > 0 {
+				text += ": " + join(why...).Error()
+			}
+
+			p.Summary(text)
+
+			continue
+		}
+
+		from := From(c).Nodes[name].Release
+		on[from] = append(on[from], name)
+	}
+
+	for _, from := range slices.Sorted(maps.Keys(on)) {
+		p.Summary(fmt.Sprintf("IncusOS goes from %s to %s on %s", from, release, strings.Join(on[from], ", ")))
+	}
+}
+
+// staging names release, or what a member's provider is asked for while no release is known.
+func staging(c *model.Cluster, release string) string {
+	channel := From(c).Nodes[membersRead(c)[0]].Update.Channel
+
+	switch {
+	case release != "":
+		return "IncusOS " + release
+	case channel == "":
+		return "the newest IncusOS its provider has"
+	default:
+		return "the newest IncusOS on channel " + channel
+	}
+}
+
+// rollSummary says in which order the members rolled reboot, those whose reboot an earlier run finished apart.
+func rollSummary(p *plan.Plan, rolled []string) string {
+	over := func(name string) bool { return RebootOver(p, name) }
+	left := slices.DeleteFunc(slices.Clone(rolled), over)
+	done := slices.DeleteFunc(slices.Clone(rolled), func(name string) bool { return !over(name) })
+
+	var text string
+
+	switch len(left) {
+	case 0:
+		return "reboots no other member"
+	case 1:
+		text = fmt.Sprintf("reboots %s alone", left[0])
+	default:
+		text = "reboots one member at a time: " + strings.Join(left, ", ")
+	}
+
+	if len(done) > 0 {
+		text += ". An earlier run did " + strings.Join(done, ", ")
+	}
+
+	return text
 }
 
 // onNewest says that every member of c runs release, the newest on their channel.
@@ -512,25 +597,25 @@ func Target(c *model.Cluster) (release string, unknown bool, err error) {
 
 	n := s.Nodes[read[0]]
 	url, channel := serverURL(n), n.Update.Channel
-	i := slices.IndexFunc(s.Offers, func(o Offer) bool { return o.ServerURL == url && o.Channel == channel })
+	offer, found := Offered(c)
 
 	why := neverSaid(n)
 
 	switch {
 	case why != "":
-	case i < 0:
+	case !found:
 		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
-	case s.Offers[i].Unread != "":
-		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, s.Offers[i].Unread)
-	case s.Offers[i].Release == "":
+	case offer.Unread != "":
+		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, offer.Unread)
+	case offer.Release == "":
 		return "", false, errors.New(virtualHint(s, fmt.Sprintf("no release carries the members' channel %s at %s, so the provider offers no update", channel, url)))
 	default:
-		err = noneNewer(c, read, s.Offers[i])
+		err = noneNewer(c, read, offer)
 		if err != nil {
 			return "", false, err
 		}
 
-		return s.Offers[i].Release, false, nil
+		return offer.Release, false, nil
 	}
 
 	return "", true, errors.New(virtualHint(s, why+stageOnlyHint))

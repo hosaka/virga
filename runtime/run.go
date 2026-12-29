@@ -54,6 +54,7 @@ type Options struct {
 	StateDir string // "" is StateDir()
 	Out      io.Writer
 	JSON     bool           // events as JSON lines
+	Color    bool           // events as text in color, for a terminal
 	Target   *module.Target // nil until SetTarget gives the run one
 	Modules  []module.Module
 	Machine  func(node string) Machine // nil for a real cluster
@@ -71,6 +72,7 @@ type Run struct {
 
 	out     io.Writer
 	json    bool
+	style   style
 	target  *module.Target
 	modules []module.Module // in module order
 	machine func(node string) Machine
@@ -87,29 +89,37 @@ type Run struct {
 	building  *layer.Manifest   // the layer that is being built, nil outside a build
 	running   op.Definition     // the operation Operate is carrying out, nil outside it
 
-	mu  sync.Mutex
-	log *os.File
+	mu      sync.Mutex
+	log     *os.File
+	section string // the title of the plan's section that is printed or carried out, "" outside one
+	shown   bool   // a line was shown, so an empty line divides it from what comes next
+	left    bool   // the last line shown was in a section that has ended
 }
 
 // Event is one line a run prints.
 type Event struct {
 	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"` // "plan", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", "fault", "probe", or what Lines was given
+	Section string    `json:"section,omitempty"` // the title of the plan's section it is in
+	Kind    string    `json:"kind"`              // "plan", "summary", "caution", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", "fault", "probe", or what Lines was given
 	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "not judged", "to do", "done already", "to check", "waiting", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
+	Status  string    `json:"status,omitempty"` // "ok", "refused", "not judged", "to do", "done already", "to check", "waiting", "running", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
 	Message string    `json:"message,omitempty"`
+	Items   []string  `json:"items,omitempty"`   // what a note is about, such as instances
+	Seconds float64   `json:"seconds,omitempty"` // how long an entry that ended took
+
+	took time.Duration
 }
 
-// line is the event as it prints, <kind> <name>: <status>, <message> without the parts that are empty.
+// line is the event as the log has it.
 func (e Event) line() string {
-	head := strings.Join(nonEmpty(e.Kind, e.Name), " ")
+	return style{}.line(e)
+}
 
-	body := strings.Join(nonEmpty(e.Status, e.Message), ", ")
-	if body == "" {
-		return head
-	}
+// lasting is e of an entry that took d.
+func (e Event) lasting(d time.Duration) Event {
+	e.took, e.Seconds = d, d.Round(time.Millisecond).Seconds()
 
-	return head + ": " + body
+	return e
 }
 
 func nonEmpty(parts ...string) []string {
@@ -150,6 +160,7 @@ func Start(o Options) (*Run, error) {
 		Dir:     dir,
 		out:     cmp.Or[io.Writer](o.Out, io.Discard),
 		json:    o.JSON,
+		style:   style{colored: o.Color && !o.JSON},
 		modules: modules,
 		records: OpenRecords(o.StateDir),
 		log:     log,
@@ -329,7 +340,7 @@ func (r *Run) Lines(kind string) io.Writer {
 // Say prints text as it is, or in JSON an event of kind with text as its message.
 func (r *Run) Say(kind, text string) {
 	text = oneLine(text)
-	r.print(Event{Kind: kind, Message: text}, text)
+	r.print(Event{Kind: kind, Message: text}, text, text)
 }
 
 // lineWriter calls line with each line written to it, without its newline.
@@ -361,7 +372,12 @@ func (l *lineWriter) Write(p []byte) (int, error) {
 // event prints e and logs it.
 func (r *Run) event(e Event) {
 	e.Message = oneLine(e.Message)
-	r.print(e, e.line())
+	r.print(e, r.style.line(e), e.line())
+}
+
+// unshown logs e and prints it as JSON alone, for one that the text folds into another line.
+func (r *Run) unshown(e Event) {
+	r.print(e, "", e.line())
 }
 
 // oneLine is s with its line breaks as commas, so an event stays one line.
@@ -369,15 +385,91 @@ func oneLine(s string) string {
 	return strings.ReplaceAll(s, "\n", ", ")
 }
 
-// print prints e, as text or as JSON, and logs text with its time.
-func (r *Run) print(e Event, text string) {
-	e.Time = time.Now().UTC()
+// timed says once that the entry of kind and name is still running when it is slow. stop ends that and is how long the entry ran.
+func (r *Run) timed(kind, name string) (stop func() time.Duration) {
+	began, said := time.Now(), make(chan struct{})
+
+	timer := time.AfterFunc(slow, func() {
+		defer close(said)
+
+		r.event(Event{Kind: kind, Name: name, Status: "running"})
+	})
+
+	return func() time.Duration {
+		// The line of a timer that fired comes before that of the entry's end.
+		if !timer.Stop() {
+			<-said
+		}
+
+		return time.Since(began)
+	}
+}
+
+// print prints e, as the text shown or as JSON, and logs the line logged with its time.
+func (r *Run) print(e Event, shown, logged string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	e.Time, e.Section = time.Now().UTC(), r.section
+
+	if r.json {
+		_ = json.NewEncoder(r.out).Encode(e)
+	} else {
+		r.show(shown)
+	}
+
+	r.writeLog(e.Time, logged)
+}
+
+// show writes text, indented in a section and after an empty line when the one before it has ended, r.mu held.
+func (r *Run) show(text string) {
+	if text == "" {
+		return
+	}
+
+	if r.left {
+		_, _ = fmt.Fprintln(r.out)
+	}
+
+	if r.section != "" {
+		text = indented(text, margin)
+	}
+
+	_, _ = fmt.Fprintln(r.out, text)
+	r.shown, r.left = true, false
+}
+
+// textOnly shows text, which neither the log nor JSON has, after an empty line when apart is set.
+func (r *Run) textOnly(text string, apart bool) {
+	if r.json {
+		return
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	write(r.out, r.json, e, text)
-	r.writeLog(e.Time, text)
+	r.left = r.left || apart && r.shown
+	r.show(text)
+}
+
+// enter starts the section title, the one at of total, whose lines are indented until leave or the next enter.
+func (r *Run) enter(title string, at, total int) {
+	r.leave()
+	r.textOnly(r.style.heading(title, at, total), true)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.section = title
+}
+
+// leave ends the section.
+func (r *Run) leave() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.left = r.left || r.section != ""
+	r.section = ""
 }
 
 // Say prints text to w as Run.Say does, for a command that starts no run.

@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -119,9 +120,36 @@ func Records(t *testing.T, text string) [][]string {
 	return r
 }
 
-// HasLine reports whether text has line as one of its lines.
+// tookSuffix is how long an entry took, at the end of its line.
+var tookSuffix = regexp.MustCompile(`: done, [0-9hms]+$`)
+
+// Lines are the lines a run printed as they are without its layout: not indented, a note's items on the note's line, and no word on how long an entry took.
+func Lines(text string) []string {
+	var (
+		lines  []string
+		margin int // of the last line that isn't a note's items
+	)
+
+	for line := range strings.SplitSeq(text, "\n") {
+		bare := strings.TrimLeft(line, " ")
+		indented := len(line) - len(bare)
+
+		if len(lines) > 0 && strings.HasPrefix(lines[len(lines)-1], "note ") && indented == margin+4 {
+			lines[len(lines)-1] += " " + bare
+
+			continue
+		}
+
+		margin = indented
+		lines = append(lines, tookSuffix.ReplaceAllString(bare, ": done"))
+	}
+
+	return lines
+}
+
+// HasLine reports whether Lines of text has line.
 func HasLine(text, line string) bool {
-	return slices.Contains(strings.Split(text, "\n"), line)
+	return slices.Contains(Lines(text), line)
 }
 
 // TableCell is the cell under header in node's row of a table that status printed, "" when it has none.

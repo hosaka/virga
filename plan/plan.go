@@ -1,4 +1,4 @@
-// Package plan is what an operation decides to do: gates, steps, waits, postconditions and notes.
+// Package plan is what an operation decides to do: gates, steps, waits, postconditions, notes and a summary.
 package plan
 
 import (
@@ -17,18 +17,19 @@ import (
 // DefaultStepDeadline is how long a step's Done may take to hold after Do when the step names none.
 const DefaultStepDeadline = time.Minute
 
-// Plan is an operation's gates, its steps and waits in order, its postconditions and its notes.
+// Plan is an operation's gates, its steps and waits in order, its postconditions, its notes and its summary.
 type Plan struct {
-	modules  []module.Module
-	gates    []model.NamedCheck
-	within   map[string]time.Duration // how long each gate of GateWithin may take to hold, by name
-	entries  []Entry
-	posts    []model.NamedCheck
-	notes    []string
-	resumed  bool
-	began    map[string]bool   // the steps an earlier run of the operation began, by name
-	finished map[string]bool   // the steps an earlier run of the operation carried out to their end, by name
-	answered map[string]string // the error answer each step's request got last in an earlier run, by name
+	modules   []module.Module
+	gates     []model.NamedCheck
+	within    map[string]time.Duration // how long each gate of GateWithin may take to hold, by name
+	sections  []Section                // the steps, the waits and the notes
+	posts     []model.NamedCheck
+	summaries []Summary
+	resumed   bool
+	carried   bool
+	began     map[string]bool   // the steps an earlier run of the operation began, by name
+	finished  map[string]bool   // the steps an earlier run of the operation carried out to their end, by name
+	answered  map[string]string // the error answer each step's request got last in an earlier run, by name
 }
 
 // New is an empty plan whose hooks come from modules, given in module order.
@@ -44,6 +45,16 @@ func (p *Plan) Resumed() bool {
 // SetResumed says whether the plan is a resume's, before the intent plans.
 func (p *Plan) SetResumed(resumed bool) {
 	p.resumed = resumed
+}
+
+// Carried reports whether a command or a person carries the operation out, so of the plan's entries only the steps with Keeps run.
+func (p *Plan) Carried() bool {
+	return p.carried
+}
+
+// SetCarried says whether a command or a person carries the operation out, before the intent plans.
+func (p *Plan) SetCarried(carried bool) {
+	p.carried = carried
 }
 
 // Began reports whether an earlier run of the operation began the step of that name. A first run began none, and a step whose request was Unsent each time never began.
@@ -92,22 +103,17 @@ func (p *Plan) GateWithin(name string, within time.Duration, check model.Check) 
 
 // Step adds a step after the entries added so far.
 func (p *Plan) Step(s Step) {
-	p.entries = append(p.entries, Entry{Step: &s})
+	p.add(Entry{Step: &s})
 }
 
 // Wait adds a wait after the entries added so far.
 func (p *Plan) Wait(w Wait) {
-	p.entries = append(p.entries, Entry{Wait: &w})
+	p.add(Entry{Wait: &w})
 }
 
 // Post adds a postcondition, a check that says the operation worked.
 func (p *Plan) Post(name string, check model.Check) {
 	p.posts = append(p.posts, model.NamedCheck{Name: name, Check: check})
-}
-
-// Note adds a line printed with the plan.
-func (p *Plan) Note(text string) {
-	p.notes = append(p.notes, text)
 }
 
 // Gates are the plan's gates, in the order they were added.
@@ -120,19 +126,9 @@ func (p *Plan) Within(gate string) time.Duration {
 	return p.within[gate]
 }
 
-// Entries are the plan's steps and waits, in the order they were added.
-func (p *Plan) Entries() []Entry {
-	return p.entries
-}
-
 // Posts are the plan's postconditions, in the order they were added.
 func (p *Plan) Posts() []model.NamedCheck {
 	return p.posts
-}
-
-// Notes are the plan's notes, in the order they were added.
-func (p *Plan) Notes() []string {
-	return p.notes
 }
 
 // Validate refuses a plan with a name that is empty or repeated within its kind, a gate or postcondition without a check, or an entry that can't be carried out.
@@ -146,7 +142,7 @@ func (p *Plan) Validate() error {
 		}
 	}
 
-	for _, e := range p.entries {
+	for _, e := range p.Entries() {
 		err := seen.add(e.Kind(), e.Name())
 		if err != nil {
 			return err

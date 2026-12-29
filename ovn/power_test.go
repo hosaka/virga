@@ -218,8 +218,8 @@ var offEntries = []string{
 	"nothing answers at any member's address",
 }
 
-// leaves is the cluster module's note of a power-off that stops the app and leaves the centrals running.
-const leaves = "the apps it stops: default/app. The infrastructure it leaves running: default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"
+// leaves are the cluster module's notes of a power-off that stops the app and leaves the centrals running.
+var leaves = []string{"the apps it stops: default/app", "the infrastructure it leaves running: default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"}
 
 func TestPowerOffPlan(t *testing.T) {
 	c := powered()
@@ -228,7 +228,7 @@ func TestPowerOffPlan(t *testing.T) {
 	requireNames(t, "gates", gateNames(p), slices.Concat(clusterGates, []string{knownGate, networkGate, completeName}))
 	requireRefusals(t, p, c, map[string]string{})
 	requireNames(t, "entries", entryNames(p), offEntries)
-	requireNames(t, "notes", p.Notes(), []string{leaves})
+	requireNames(t, "notes", p.Notes(), leaves)
 	requireNoStepOn(t, p, "ovn-central")
 
 	for gate, want := range map[string]time.Duration{knownGate: 10 * time.Second, networkGate: 0, completeName: 10 * time.Second} {
@@ -434,7 +434,7 @@ func TestPowerOffRefusesAClusterThatIsntRead(t *testing.T) {
 func TestPowerOffNotes(t *testing.T) {
 	const (
 		out      = "OVN's centrals run in no instance of this cluster, 10.0.0.101, 10.0.0.102 and 10.0.0.103, so Virga doesn't judge their databases. If one runs in an instance all the same, it is stopped as an app unless a module names it as infrastructure"
-		stopsAll = "the apps it stops: default/app, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3. No module names any infrastructure"
+		stopsAll = "the apps it stops: default/app, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3"
 		later    = ", which comes up after a power-on only once Incus has tried it again, up to a minute after the centrals run"
 	)
 
@@ -442,7 +442,7 @@ func TestPowerOffNotes(t *testing.T) {
 	p := powerOff(t, c, nil)
 	requireNames(t, "gates with the centrals outside", gateNames(p), slices.Concat(clusterGates, []string{knownGate, networkGate}))
 	requireRefusals(t, p, c, map[string]string{})
-	requireNames(t, "notes with the centrals outside", p.Notes(), []string{out, stopsAll})
+	requireNames(t, "notes with the centrals outside", p.Notes(), []string{out, stopsAll, "no module names any infrastructure"})
 
 	names := hooked.Module{Label: "mine", Infra: []cluster.Instance{
 		{Project: "team", Name: "dns"},
@@ -464,7 +464,7 @@ func TestPowerOffNotes(t *testing.T) {
 	rest := []string{
 		"team/dns is infrastructure on the OVN network apps" + later,
 		"team/dns is infrastructure on the OVN network web" + later,
-		"the apps it stops: default/app. The infrastructure it leaves running: default/linstor-controller, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3, team/dns",
+		"the apps it stops: default/app", "the infrastructure it leaves running: default/linstor-controller, default/ovn-central-1, default/ovn-central-2, default/ovn-central-3, team/dns",
 	}
 
 	requireNames(t, "notes", powerOff(t, infrastructure("apps", "infra"), nil, names).Notes(),
@@ -493,7 +493,7 @@ func TestPowerOffAddsNothing(t *testing.T) {
 	requireNames(t, "gates once node-1's power-off began", gateNames(p), clusterGates)
 	requireNames(t, "entries once node-1's power-off began", entryNames(p), entryNames(bare(c, began)))
 	requireNames(t, "notes once node-1's power-off began", p.Notes(), []string{
-		"the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise. The infrastructure it leaves running: default/ovn-central-1, default/ovn-central-2, default/ovn-central-3",
+		"the apps were stopped before the first member went off. One started since goes down with its member, and Incus starts it again with it unless its boot.autostart says otherwise", "the infrastructure it leaves running: default/ovn-central-1, default/ovn-central-2, default/ovn-central-3",
 	})
 }
 

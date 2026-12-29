@@ -60,7 +60,8 @@ type Record struct {
 type Outcome struct {
 	Time    time.Time `json:"time"`
 	Run     string    `json:"run"`
-	Kind    string    `json:"kind"` // "gate", "step", "wait", "post"
+	Section string    `json:"section,omitempty"` // the title of the plan's section it is in
+	Kind    string    `json:"kind"`              // "gate", "step", "wait", "post"
 	Name    string    `json:"name"`
 	Outcome string    `json:"outcome"` // "ok", "skipped", "started", "done", "failed"
 	Message string    `json:"message,omitempty"`

@@ -29,6 +29,9 @@ const (
 // RebootArgs are the arguments of virga incusos reboot.
 type RebootArgs struct {
 	Member string `arg:"member" help:"The member to reboot"`
+
+	rolled bool     // whether an update reboots Member at its turn
+	later  []string // the members that the update reboots after Member
 }
 
 // Rebooter is a module that takes part in a member's reboot, the update's as well as virga incusos reboot's.
@@ -51,6 +54,35 @@ type Evacuator interface {
 func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why string) {
 	for _, h := range plan.Hooks[Evacuator](p) {
 		mode, why = h.EvacuationMode(c, member)
+		if mode != "" {
+			return mode, why
+		}
+	}
+
+	return "", ""
+}
+
+// RollEvacuator is an Evacuator that knows how a member is going to evacuate at its turn in an update, when the members before it have rebooted and c no longer holds.
+type RollEvacuator interface {
+	Evacuator
+	// RollEvacuationMode is what EvacuationMode is going to answer at the turn of member, with the members later still to reboot.
+	RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string)
+}
+
+// PlannedEvacuation is how p's modules expect the member of a to evacuate once p gets to it, by c. The evacuation asks EvacuationMode again.
+func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why string) {
+	if !a.rolled {
+		return EvacuationMode(p, c, a.Member)
+	}
+
+	for _, h := range plan.Hooks[Evacuator](p) {
+		roll, ok := h.(RollEvacuator)
+		if ok {
+			mode, why = roll.RollEvacuationMode(c, a.Member, a.later)
+		} else {
+			mode, why = h.EvacuationMode(c, a.Member)
+		}
+
 		if mode != "" {
 			return mode, why
 		}
@@ -97,6 +129,7 @@ func planReboot(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	p.Gate(othersOnlineName(member), unreadInReboot(p, itself, orWayOut(p, c, itself, othersUp(member))))
 	gateLinstor(p)
 	p.Post(member+" is online", hasStatus(member, model.Online))
+	p.Summary("reboots " + member)
 
 	rebootEntries(p, c, a)
 	p.Wait(lastWait(member + " has rebooted and is restored"))
@@ -140,7 +173,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 	}
 
 	p.Wait(first)
-	p.Step(evacuateStep(p, c, member))
+	p.Step(evacuateStep(p, c, a))
 	// An evacuation can take long enough for another member to go down meanwhile.
 	p.Wait(plan.Wait{Name: "every member but " + member + " is still up", Check: others, Deadline: rebootDeadline, OnFailure: wayOut})
 	p.Step(rebootStep(c, member))
@@ -181,7 +214,7 @@ func reachedWait(p *plan.Plan, member string) plan.Wait {
 
 // BeforeRestore is how a wait between member's boot and its restore goes on when it fails, with the condition that a restore by hand needs there, "" for none. It says nothing once an earlier run finished the restore. One that only began can have left member Online without all that ran on it, which a resume then passes over.
 func BeforeRestore(p *plan.Plan, member, condition string) string {
-	if p.Finished(restoreName(member)) {
+	if RebootOver(p, member) {
 		return ""
 	}
 
@@ -197,11 +230,12 @@ func BeforeRestore(p *plan.Plan, member, condition string) string {
 	return fmt.Sprintf("%s. %sincus cluster restore <remote>:%s brings back what can't wait", resume, condition, member)
 }
 
-// evacuateStep evacuates member through the cluster's API, done once it is Evacuated or has booted again since c.
-func evacuateStep(p *plan.Plan, c *model.Cluster, member string) plan.Step {
+// evacuateStep evacuates the member of a through the cluster's API, done once it is Evacuated or has booted again since c.
+func evacuateStep(p *plan.Plan, c *model.Cluster, a RebootArgs) plan.Step {
+	member := a.Member
 	how := ", each instance moving or stopping as its cluster.evacuate says"
 
-	mode, why := EvacuationMode(p, c, member)
+	mode, why := PlannedEvacuation(p, c, a)
 	if mode != "" {
 		how = fmt.Sprintf(" and mode %s, which stops every instance on it where it is: %s", mode, why)
 	}
@@ -321,6 +355,11 @@ func RebootBegan(p *plan.Plan, member string) bool {
 // RestoreBegan reports whether an earlier run of p's operation began the restore of member.
 func RestoreBegan(p *plan.Plan, member string) bool {
 	return p.Began(restoreName(member))
+}
+
+// RebootOver reports whether an earlier run of p's operation carried out the reboot of member up to its restore.
+func RebootOver(p *plan.Plan, member string) bool {
+	return p.Finished(restoreName(member))
 }
 
 // LaterEvacuationBegan reports whether an earlier run of p's operation began the evacuation of a member of c beside member that p doesn't evacuate yet. It is for the hooks of a Rebooter, which p calls for one member after the other, so there it says that member's reboot is over.

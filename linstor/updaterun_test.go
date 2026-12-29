@@ -144,7 +144,7 @@ func linesOf(out, prefix string) []string {
 	var found []string
 
 	for line := range strings.Lines(out) {
-		rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), prefix)
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
 		if ok {
 			found = append(found, rest)
 		}

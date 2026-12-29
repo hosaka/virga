@@ -125,7 +125,7 @@ func (l *removeTest) remove(t *testing.T) {
 
 	out := suite.Printed(t, func(tb testing.TB) { l.c.Do(tb, suite.RemoveNode1) })
 
-	lines := strings.Split(out, "\n")
+	lines := suite.Lines(out)
 	first := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "step ") })
 	ref := "default/" + l.own.Instance
 

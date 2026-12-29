@@ -244,8 +244,8 @@ func (b *bootstrapTest) again(t *testing.T) {
 		t.Fatalf("cluster bootstrap on the cluster printed %q, want a line operation <id>: done", stdout)
 	}
 
-	for line := range strings.Lines(stdout) {
-		step, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "step ")
+	for _, line := range suite.Lines(stdout) {
+		step, ok := strings.CutPrefix(line, "step ")
 		name, status, _ := strings.Cut(step, ": ")
 
 		if ok && !strings.HasPrefix(name, "a ") && !strings.HasPrefix(name, "b ") && status != "done already" {

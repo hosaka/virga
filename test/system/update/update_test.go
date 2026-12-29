@@ -196,7 +196,7 @@ func (u *updateTest) dryRun(t *testing.T) {
 		t.Fatalf("incusos update --dry-run = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	lines := strings.Split(stdout, "\n")
+	lines := suite.Lines(stdout)
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "step check ") }) {
 		t.Fatalf("the dry run lists a check step, want none on a staged cluster")
 	}
@@ -215,7 +215,7 @@ func (u *updateTest) dryRun(t *testing.T) {
 		t.Fatalf("the dry run reboots %q, want the three members with the database leader %s first", u.order, leader)
 	}
 
-	note := "note evacuating node-2 stops default/" + u.probe.Instance + " (device data), which a device keeps on node-2, and the restore starts them"
+	note := "note evacuating node-2 stops 1 instance until the restore, kept there by a device: default/" + u.probe.Instance + " (device data)"
 	if !suite.HasLine(stdout, note) {
 		t.Fatalf("the dry run has no line %q", note)
 	}
@@ -399,7 +399,7 @@ func (u *updateTest) reboot(t *testing.T) {
 		suite.OutcomeAt(t, log, s, "done")
 	}
 
-	note := "note evacuating node-2 stops default/" + u.probe.Instance + " (device data), which a device keeps on node-2, and the restore starts them"
+	note := "note evacuating node-2 stops 1 instance until the restore, kept there by a device: default/" + u.probe.Instance + " (device data)"
 	if !suite.HasLine(stdout, note) {
 		t.Fatalf("the reboot has no line %q", note)
 	}
