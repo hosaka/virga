@@ -279,13 +279,13 @@ func (c *Cluster) Eventually(t testing.TB, check model.Check) {
 	}
 }
 
-// Kill stops the node's machine by force, as a power cut does, and records it as lost, SPEC 5.9.
+// Kill stops the node's machine by force, as a power cut does, and records it as lost.
 func (c *Cluster) Kill(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "kill", node, fault.Kill)
 }
 
-// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, or until each node says it isn't clustered, SPEC 5.9.
+// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, or until each node says it isn't clustered.
 func (c *Cluster) Start(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "start", node, fault.Start)
@@ -336,7 +336,7 @@ func (c *Cluster) waitForPeers(t testing.TB) {
 	}
 }
 
-// Reinstall installs the node again from its empty snapshot, its data drives as they were, and it is no longer lost, SPEC 5.9.
+// Reinstall installs the node again from its empty snapshot, its data drives as they were, and it is no longer lost.
 func (c *Cluster) Reinstall(t testing.TB, node string) {
 	t.Helper()
 
@@ -347,7 +347,7 @@ func (c *Cluster) Reinstall(t testing.TB, node string) {
 	})
 }
 
-// Offer has a mirror serve the release as the newest on its channel, stable before any other, and moves each node that isn't lost to it, SPEC 5.3. The mirror serves until the test that called Start ends.
+// Offer has a mirror serve the release as the newest on its channel, stable before any other, and moves each node that isn't lost to it. The mirror serves until the test that called Start ends.
 func (c *Cluster) Offer(t testing.TB, version string) {
 	t.Helper()
 

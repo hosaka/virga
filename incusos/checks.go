@@ -9,7 +9,7 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// The issues a virtual node's security state reports, SPEC 7.2: it has no physical TPM and the engine enables its agent.
+// The issues a virtual node's security state reports: it has no physical TPM and the engine enables its agent.
 var virtualIssues = []string{"using swtpm", "incus-agent is/was fully enabled"}
 
 // Ready holds when every node was read and reports system_is_ready.
