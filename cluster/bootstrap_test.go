@@ -420,15 +420,17 @@ func TestBootstrapPlanOfPoolsThatDiffer(t *testing.T) {
 	}
 }
 
-func TestBootstrapOnAFounderInLocal(t *testing.T) {
+// requireCreatedInLocal fails the test unless a bootstrap of c on founder creates the Incus pool data with the source local/data.
+func requireCreatedInLocal(t *testing.T, c *model.Cluster, founder string) {
+	t.Helper()
+
 	node := fake.NewNode(t)
-	node.Handle("/1.0", server("node-2", true))
+	node.Handle("/1.0", server(founder, true))
 	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
 
-	c := at(recordedWithPoolsThatDiffer(t, "three-installed.json"), "node-2", node)
-	step := stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-2"}), "create pool data")
+	step := stepOf(t, bootstrapPlan(at(c, founder, node), cluster.BootstrapArgs{Founder: founder}), "create pool data")
 
-	want := "create the Incus pool data, zfs on node-2's local/data, with POST /1.0/storage-pools"
+	want := "create the Incus pool data, zfs on " + founder + "'s local/data, with POST /1.0/storage-pools"
 	if step.Say != want {
 		t.Fatalf("the step create pool data says %q, want %q", step.Say, want)
 	}
@@ -440,14 +442,40 @@ func TestBootstrapOnAFounderInLocal(t *testing.T) {
 		t.Fatalf("Do: %v", err)
 	}
 
-	requireNames(t, "POSTs", posts(node), []string{"POST /1.0/storage-pools?target=node-2", "POST /1.0/storage-pools"})
+	requireNames(t, "POSTs", posts(node), []string{"POST /1.0/storage-pools?target=" + founder, "POST /1.0/storage-pools"})
 
 	var defined api.StoragePoolsPost
 
 	decodeOne(t, node.Bodies("/1.0/storage-pools")[:1], &defined)
 
 	if defined.Name != "data" || !reflect.DeepEqual(defined.Config, api.ConfigMap{"source": "local/data"}) {
-		t.Fatalf("the pool is defined on node-2 with %+v, want data with the source local/data alone", defined)
+		t.Fatalf("the pool is defined on %s with %+v, want data with the source local/data alone", founder, defined)
+	}
+}
+
+func TestBootstrapOnAFounderInLocal(t *testing.T) {
+	requireCreatedInLocal(t, recordedWithPoolsThatDiffer(t, "three-installed.json"), "node-2")
+}
+
+func TestBootstrapOfAPoolInLocalOnEveryNode(t *testing.T) {
+	installed := func() *model.Cluster {
+		c := recorded(t, "three-installed.json")
+		c.Topology.Modules["cluster"] = withSection(t, "pools: [{name: data, driver: zfs, in_local: [node-1, node-2, node-3]}]").Modules["cluster"]
+
+		return c
+	}
+
+	planOf := func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) }
+
+	c := installed()
+	requireHold(t, planOf(c).Gates(), c)
+	requireCreatedInLocal(t, c, "node-1")
+
+	for _, node := range []string{"node-2", "node-3"} {
+		got, want := sentMemberConfig(t, installed(), node, planOf), []api.ClusterMemberConfigKey{sourceKey("data", "local/data")}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s joins with the member config\n%+v\nwant\n%+v", node, got, want)
+		}
 	}
 }
 

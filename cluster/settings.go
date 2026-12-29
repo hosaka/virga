@@ -24,7 +24,7 @@ const localPool = "local"
 // of the repository creates, and not the bootstrap.
 const CreatedByCode = "code"
 
-// volumeName matches the names that ZFS takes for a volume.
+// volumeName matches the names that a pool with InLocal can have.
 var volumeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]*$`)
 
 // layouts are the IncusOS pool types a pool's layout can name.
@@ -33,32 +33,34 @@ var layouts = []string{singleDrive, "zfs-raid1", "zfs-raid10", "zfs-raidz1", "zf
 // Settings is the section of the cluster module in a topology, which is under
 // the key cluster of its modules. [SettingsOf] reads it from a topology.
 type Settings struct {
-	// Pools are the storage pools of the cluster, which every member gets. The
-	// bootstrap creates each of them that has no CreatedBy. A topology without
-	// the section has none.
+	// Pools are the storage pools of the cluster, which every member gets.
+	// The bootstrap creates each of them that has no CreatedBy. A topology
+	// without the section has none.
 	Pools []PoolSettings `json:"pools" yaml:"pools"`
 }
 
 // PoolSettings describes one storage pool that every member has. The storage
-// under the Incus pool is different on two kinds of node. On a node that InLocal
-// doesn't list, IncusOS makes a pool of the same name from the node's drives. On
-// a node that InLocal lists, IncusOS makes a volume of the same name in its own
-// pool local. [Settings.Source] gives the source of the Incus pool on a node.
+// under the Incus pool is different on two kinds of node. On a node that
+// InLocal doesn't list, IncusOS makes a pool of the same name from the node's
+// drives. On a node that InLocal lists, IncusOS makes a volume of the same name
+// in its own pool local. [Settings.Source] gives the source of the Incus pool
+// on a node.
 type PoolSettings struct {
-	// Name is the name of the storage pool in Incus, and of the IncusOS pool or
-	// volume on each node. It can't be "local", which is the name of IncusOS's
-	// own pool. If InLocal isn't empty, the name must be one that ZFS takes for
-	// a volume: a letter, then letters, digits, "_", ".", ":" or "-".
+	// Name is the name of the storage pool in Incus, and of the IncusOS
+	// pool or volume on each node. It can't be "local", which is the name
+	// of IncusOS's own pool. If InLocal isn't empty, the name must be a
+	// letter, then letters, digits, "_", ".", ":" or "-".
 	Name string `json:"name" yaml:"name"`
 
-	// Driver is the storage driver of the Incus pool, whoever creates the pool.
-	// It must be "zfs", because Virga prepares a ZFS volume under the pool.
+	// Driver is the storage driver of the Incus pool, whoever creates the
+	// pool. It must be "zfs", because Virga prepares a ZFS volume under the
+	// pool.
 	Driver string `json:"driver" yaml:"driver"`
 
 	// Drives are the drives that the pool is on, by their names in the
 	// topology, on the nodes that InLocal doesn't list. Each of those nodes
-	// must have each of them, and no drive can be in two pools. Drives can be
-	// empty only if InLocal lists every node.
+	// must have each of them, and no drive can be in two pools. Drives can
+	// be empty only if InLocal lists every node.
 	Drives []string `json:"drives" yaml:"drives"`
 
 	// Layout is the IncusOS pool type: "zfs-raid0", "zfs-raid1",
@@ -72,14 +74,16 @@ type PoolSettings struct {
 	// listed only once.
 	InLocal []string `json:"in_local,omitempty" yaml:"in_local,omitempty"`
 
-	// LocalQuota is the quota of the volume on the nodes that InLocal lists, a
-	// size above zero such as "20GiB". If it is "", the volume has no quota. A
-	// pool with no node in InLocal can't have it.
+	// LocalQuota is the quota of the volume on the nodes that InLocal
+	// lists, a size above zero with a unit, such as "20GiB". A pool with no
+	// node in InLocal can't have it. If the section doesn't have the key,
+	// LocalQuota is "" and the volume has no quota. The section can't have
+	// the key without a value.
 	LocalQuota string `json:"local_quota,omitempty" yaml:"local_quota,omitempty"`
 
-	// CreatedBy says who creates the Incus pool. If it is [CreatedByCode], the
-	// code of the repository creates the pool. If it is "", the bootstrap
-	// creates it. It can have no other value.
+	// CreatedBy says who creates the Incus pool. If it is [CreatedByCode],
+	// the code of the repository creates the pool. If it is "", the
+	// bootstrap creates it. It can have no other value.
 	CreatedBy string `json:"created_by,omitempty" yaml:"created_by,omitempty"`
 }
 
@@ -133,6 +137,27 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 		}
 	}
 
+	return checkQuotaKeys(t, pools)
+}
+
+// checkQuotaKeys refuses a local_quota that t's section has without a value, which decodes as an absent one. pools are the pools of the section, decoded.
+func checkQuotaKeys(t *topology.Topology, pools []PoolSettings) error {
+	var section struct {
+		Pools []map[string]any `yaml:"pools"`
+	}
+
+	_, err := t.Section(moduleName, &section)
+	if err != nil {
+		return err
+	}
+
+	for i, keys := range section.Pools {
+		quota, there := keys["local_quota"]
+		if there && (quota == nil || quota == "") {
+			return fmt.Errorf("pool %s has an empty local_quota, and a quota is a size such as 20GiB", pools[i].Name)
+		}
+	}
+
 	return nil
 }
 
@@ -172,7 +197,7 @@ func (p PoolSettings) checkInLocal(t *topology.Topology) error {
 	seen := map[string]bool{}
 
 	for _, name := range p.InLocal {
-		if !slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name }) {
+		if !hasNode(t, name) {
 			return fmt.Errorf("pool %s has %s in in_local, which isn't a node of the topology", p.Name, name)
 		}
 
@@ -184,13 +209,18 @@ func (p PoolSettings) checkInLocal(t *topology.Topology) error {
 	}
 
 	if len(p.InLocal) > 0 && !volumeName.MatchString(p.Name) {
-		return fmt.Errorf(`pool %s has in_local, and its name isn't one that ZFS takes for a volume: a letter, then letters, digits, "_", ".", ":" or "-"`, p.Name)
+		return fmt.Errorf(`pool %s has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`, p.Name)
 	}
 
 	return nil
 }
 
-// checkQuota refuses a LocalQuota without a volume to limit, and one that isn't a size above zero.
+// hasNode says whether t has a node named name.
+func hasNode(t *topology.Topology, name string) bool {
+	return slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name })
+}
+
+// checkQuota refuses a LocalQuota without a volume to limit, and one that isn't a size above zero with a unit.
 func (p PoolSettings) checkQuota() error {
 	if p.LocalQuota == "" {
 		return nil
@@ -212,6 +242,10 @@ func (p PoolSettings) checkQuota() error {
 		return fmt.Errorf("pool %s has local_quota %q, and a quota is above zero", p.Name, p.LocalQuota)
 	}
 
+	if strings.Trim(size, "0123456789") == "" {
+		return fmt.Errorf("pool %s has local_quota %q, and a quota needs a unit, as in 20GiB", p.Name, p.LocalQuota)
+	}
+
 	return nil
 }
 
@@ -222,8 +256,11 @@ func (p PoolSettings) checkDrives(t *topology.Topology) error {
 			continue
 		}
 
-		if len(p.Drives) == 0 {
+		switch {
+		case len(p.Drives) == 0 && len(p.InLocal) == 0:
 			return fmt.Errorf("pool %s has no drives", p.Name)
+		case len(p.Drives) == 0:
+			return fmt.Errorf("pool %s has no drives, and %s isn't in in_local", p.Name, n.Name)
 		}
 
 		for _, name := range p.Drives {
@@ -244,6 +281,9 @@ func (p PoolSettings) inLocal(node string) bool {
 // Source returns the source that the Incus pool named pool has on node. It is
 // "local/<pool>" on a node that the InLocal of the pool lists, and
 // "<pool>/incus" on any other node. If s has no such pool, ok is false.
+//
+// Source doesn't know the nodes of the topology, so it also returns
+// "<pool>/incus" for a node that the topology lacks.
 func (s Settings) Source(pool, node string) (source string, ok bool) {
 	i := slices.IndexFunc(s.Pools, func(p PoolSettings) bool { return p.Name == pool })
 

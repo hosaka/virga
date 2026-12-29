@@ -57,9 +57,10 @@ type Joiner interface {
 
 	// AfterJoin adds to the plan p what the module does when a.Node is a
 	// member with the status Online and has the storage pools of the
-	// cluster. The plan has a wait for that before the entries of AfterJoin.
-	// If a storage pool is Pending in the PoolStatuses of the [State], the
-	// wait passes over it, so a.Node doesn't have that pool yet.
+	// cluster. The plan has a wait for that before the entries of
+	// AfterJoin. If a storage pool is Pending in the PoolStatuses of the
+	// [State], the wait passes over it, so a.Node doesn't have that pool
+	// yet.
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
@@ -74,10 +75,10 @@ type MemberConfigurer interface {
 	// such as the source of a pool that it created, or nil when there are
 	// none.
 	//
-	// The cluster can also have a pool that is not in that section and whose
-	// source no module returns. For such a pool, [Join] adds the source that
-	// the members have. It refuses the join when they have no source in
-	// common.
+	// The cluster can also have a pool that is not in that section and
+	// whose source no module returns. For such a pool, [Join] adds the
+	// source that the members have. It refuses the join when they have no
+	// source in common.
 	//
 	// Virga calls MemberConfig while it makes the plan, and c is the model
 	// that the plan is made from.
@@ -455,8 +456,10 @@ func sourceKey(pool, source string) api.ClusterMemberConfigKey {
 // outsidePools are the keys that give a.Node the members' source of each pool that c's cluster has, s lacks and no module of p answers for. It fails with every pool that has no such source.
 func outsidePools(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) ([]api.ClusterMemberConfigKey, error) {
 	state := From(c)
-	if state.PoolsUnread != "" {
-		return nil, fmt.Errorf("the cluster's pools weren't read: %s", state.PoolsUnread)
+
+	err := poolsRead(state)
+	if err != nil {
+		return nil, err
 	}
 
 	var (
@@ -485,7 +488,7 @@ func outsidePools(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) ([]api
 		errs = append(errs, err)
 	}
 
-	err := join(errs)
+	err = join(errs)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +512,7 @@ func commonSource(c *model.Cluster, pool, node string) (string, error) {
 		case first == "":
 			first = member
 		case p.Source != members[first].Source:
-			return "", fmt.Errorf("pool %s has %s on %s and %s on %s, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node", pool, theSource(members[first].Source), first, cmp.Or(p.Source, "none"), member)
+			return "", fmt.Errorf("pool %s has %s on %s and %s on %s, and the cluster section of the topology doesn't list it. %s", pool, theSource(members[first].Source), first, cmp.Or(p.Source, "none"), member, wayOut(pool, "Add the pool to the section, with the storage it has on each node"))
 		}
 	}
 
@@ -517,10 +520,19 @@ func commonSource(c *model.Cluster, pool, node string) (string, error) {
 	case first == "":
 		return "", fmt.Errorf("pool %s isn't in the cluster section of the topology, and no member that is Online gave its source", pool)
 	case members[first].Source == "":
-		return "", fmt.Errorf("pool %s isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it", pool)
+		return "", fmt.Errorf("pool %s isn't in the cluster section of the topology, and the members that are Online have no source for it. %s", pool, wayOut(pool, "Add the pool to the section, or let a module answer the join for it"))
 	}
 
 	return members[first].Source, nil
+}
+
+// wayOut is how the pool named pool gets a source at a join: as bySection says, or by a module alone for the name that the section refuses.
+func wayOut(pool, bySection string) string {
+	if pool == localPool {
+		return fmt.Sprintf("The section can't list a pool named %s, so a module has to answer the join for it", localPool)
+	}
+
+	return bySection
 }
 
 // theSource names source in a sentence, and says so when it is empty.
@@ -544,7 +556,7 @@ func unusedBySection(s Settings, pool, source, node string) error {
 	return nil
 }
 
-// clusterHas says whether c's cluster has the Incus pool named pool, as Incus judges it at a join: its status for the cluster isn't Pending. A model without that status, from an earlier Virga, has it.
+// clusterHas says whether c's cluster has the Incus pool named pool, as Incus judges it at a join: its status for the cluster isn't Pending. A pool without that status, as an earlier Virga recorded it, counts as one that the cluster has.
 func clusterHas(c *model.Cluster, pool string) bool {
 	s := From(c)
 	_, ok := s.Pools[pool]
@@ -554,31 +566,16 @@ func clusterHas(c *model.Cluster, pool string) bool {
 
 // poolsJoinedOn is PoolsCreatedOn(member) over the pools that the cluster has in the model it judges.
 func poolsJoinedOn(member string) model.Check {
-	return func(c *model.Cluster) error {
-		err := formed(c)
-		if err != nil {
-			return err
-		}
-
-		s := From(c)
-		if s.PoolsUnread != "" {
-			return fmt.Errorf("the cluster's pools weren't read: %s", s.PoolsUnread)
-		}
-
-		var errs []error
-
-		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
-			if clusterHas(c, pool) {
-				errs = append(errs, PoolCreated(pool, member)(c))
-			}
-		}
-
-		return join(errs)
-	}
+	return createdOn(member, clusterHas)
 }
 
 // onlineSources is PoolSources over the members that are Online, whose pools must have been read.
 func onlineSources(c *model.Cluster) error {
+	err := poolsRead(From(c))
+	if err != nil {
+		return err
+	}
+
 	return compareSources(c, func(member string, _ Pool) bool { return c.Members[member].Status == Online })
 }
 

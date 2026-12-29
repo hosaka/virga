@@ -181,6 +181,22 @@ func TestPoolSources(t *testing.T) {
 			want:    differs,
 			healthy: "node-2 is Offline: no heartbeat, " + differs,
 		},
+		"a member that the topology lacks": {
+			section: inLocal,
+			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/data")
+				c.Members["node-9"] = model.Member{Status: cluster.Online}
+				pools["data"]["node-9"] = from("Created", "local/data")
+			},
+		},
+		"a member that the topology lacks, beside one that differs": {
+			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/dta")
+				c.Members["node-9"] = model.Member{Status: cluster.Online}
+				pools["data"]["node-9"] = from("Created", "")
+			},
+			want: differs,
+		},
 		"no topology": {
 			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
 				pools["data"]["node-2"] = from("Created", "local/dta")

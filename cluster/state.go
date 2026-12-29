@@ -57,20 +57,24 @@ type State struct {
 	Pools map[string]map[string]Pool `json:"pools"`
 
 	// PoolStatuses has the status of each storage pool for the cluster, by
-	// the name of the pool. Virga takes it from the list of pools that Incus
-	// gives for the whole cluster. The status is "Pending" until somebody
-	// creates the pool for the cluster, and then "Created". If the creation
-	// fails, it is "Errored". When a node joins, Incus gives it no pool that
-	// is Pending here, so for [Join] the cluster doesn't have that pool yet.
+	// the name of the pool. Virga takes it from the list of pools that
+	// Incus gives for the whole cluster. The status is "Pending" until
+	// somebody creates the pool for the cluster. Incus then sets "Errored"
+	// before it creates the pool on the first member, and "Created" after
+	// the last one. So the status is "Errored" while the creation runs, and
+	// it stays "Errored" if the creation fails.
+	//
+	// When a node joins, Incus gives it no pool that is Pending here, so
+	// for [Join] the cluster doesn't have that pool yet.
 	//
 	// The status of a pool on one member is in Pools, and it can be a
 	// different one. For example, the creation of a pool can fail on the
 	// first member. The pool is then Errored for the cluster and still
 	// Pending on each member.
 	//
-	// An earlier version of Virga didn't record this status. In a model from
-	// that version, PoolStatuses is empty and Pools still has the pools.
-	// Virga then takes it that the cluster has each of them.
+	// An earlier version of Virga didn't record this status. In a model
+	// from that version, PoolStatuses is empty and Pools still has the
+	// pools. Virga then takes it that the cluster has each of them.
 	PoolStatuses map[string]string `json:"pool_statuses,omitempty"`
 
 	// Drivers has the driver of each storage pool, by the name of the pool.
@@ -249,12 +253,14 @@ type Instance struct {
 // Pool is what Incus has for one storage pool on one member.
 type Pool struct {
 	// Status is the status that Incus gives the pool on the member, such as
-	// "Created", "Pending" or "Errored".
+	// "Created", "Pending" or "Errored". It is "Unknown" on a member on
+	// which nobody defined the pool, such as a node that joined while the
+	// pool was Pending for the cluster.
 	Status string `json:"status"`
 
-	// Source is the source that the pool's config has on the member, such as
-	// "local/data". It is "" when the pool wasn't read. It is also "" when
-	// the pool was read and its config has no source on the member.
+	// Source is the source that the pool's config has on the member, such
+	// as "local/data". It is "" when the pool wasn't read. It is also ""
+	// when the pool was read and its config has no source on the member.
 	Source string `json:"source,omitempty"`
 
 	// Unread says why the pool couldn't be read on the member. It is ""

@@ -63,7 +63,7 @@ func TestSettingsOf(t *testing.T) {
 		{"pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}, {name: quick, driver: zfs, drives: [fast]}]", []string{"drive fast", "data", "quick"}},
 		{"pools: [{name: data, driver: zfs, drives: [data], size: 4GiB}]", []string{"cluster", "size"}},
 		{`pools: [{name: "a_b.c:d-e", driver: zfs, drives: [data], in_local: [node-2]}]`, nil},
-		{"pools: [{name: 1data, driver: zfs, drives: [data], in_local: [node-2]}]", []string{`pool 1data has in_local, and its name isn't one that ZFS takes for a volume: a letter, then letters, digits, "_", ".", ":" or "-"`}},
+		{"pools: [{name: 1data, driver: zfs, drives: [data], in_local: [node-2]}]", []string{`pool 1data has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`}},
 	} {
 		_, err := cluster.SettingsOf(withSection(t, tc.section))
 
@@ -84,6 +84,8 @@ func TestSettingsOf(t *testing.T) {
 }
 
 func TestSettingsOfAPoolInLocal(t *testing.T) {
+	const emptyQuota = "pool data has an empty local_quota, and a quota is a size such as 20GiB"
+
 	s, err := cluster.SettingsOf(withSection(t, "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2, node-3], local_quota: 20GiB, created_by: code}]"))
 
 	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}, InLocal: []string{"node-2", "node-3"}, LocalQuota: "20GiB", CreatedBy: cluster.CreatedByCode}}}
@@ -103,12 +105,19 @@ func TestSettingsOfAPoolInLocal(t *testing.T) {
 		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: big}]", want: `pool data has local_quota "big", which isn't a size such as 20GiB`},
 		{section: `pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: "0"}]`, want: `pool data has local_quota "0", and a quota is above zero`},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: -1GiB}]", want: `pool data has local_quota "-1GiB", and a quota is above zero`},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: 20}]", want: `pool data has local_quota "20", and a quota needs a unit, as in 20GiB`},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: 20B}]"},
+		{section: `pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: ""}]`, want: emptyQuota},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: }]", want: emptyQuota},
+		{section: `pools: [{name: data, driver: zfs, drives: [data], local_quota: ""}]`, want: emptyQuota},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], local_quota: }]", want: emptyQuota},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], created_by: virga}]", want: `pool data has created_by "virga", and the only value is code`},
-		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data], in_local: [node-2]}]`, want: `pool my_pool! has in_local, and its name isn't one that ZFS takes for a volume: a letter, then letters, digits, "_", ".", ":" or "-"`},
+		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data], in_local: [node-2]}]`, want: `pool my_pool! has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`},
 		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data]}]`},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2]}]", lacking: "node-3", want: "pool data is on drive data, which node node-3 lacks"},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-3]}]", lacking: "node-3"},
-		{section: "pools: [{name: data, driver: zfs, in_local: [node-1, node-2]}]", want: "pool data has no drives"},
+		{section: "pools: [{name: data, driver: zfs, in_local: [node-1, node-2]}]", want: "pool data has no drives, and node-3 isn't in in_local"},
+		{section: "pools: [{name: data, driver: zfs}]", want: "pool data has no drives"},
 		{section: "pools: [{name: data, driver: zfs, in_local: [node-1, node-2, node-3]}]"},
 	} {
 		topo := withSection(t, tc.section)

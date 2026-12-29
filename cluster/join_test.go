@@ -523,7 +523,7 @@ func TestJoinAnswersForThePoolsTheClusterHas(t *testing.T) {
 	}
 }
 
-func TestJoinPassesOverAPoolThatIsPendingEverywhere(t *testing.T) {
+func TestJoinPassesOverAPoolThatIsPendingForTheCluster(t *testing.T) {
 	created, pending, unread := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}, cluster.Pool{Unread: "no route"}
 	unknown := cluster.Pool{Status: api.StoragePoolStatusUnknown}
 	planOf := func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) }
@@ -616,7 +616,10 @@ func createdFrom(source string) cluster.Pool {
 }
 
 func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
-	const own = "local/incus"
+	const (
+		own      = "local/incus"
+		byModule = "The section can't list a pool named local, so a module has to answer the join for it"
+	)
 
 	described := sourceKey("remote", "remote/node-3")
 	described.Description = "the source of remote"
@@ -697,22 +700,22 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 		},
 		"two sources": {
 			pools:   local(createdFrom(own), createdFrom("local/other")),
-			refused: "pool local has the source local/incus on node-1 and local/other on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+			refused: "pool local has the source local/incus on node-1 and local/other on node-2, and the cluster section of the topology doesn't list it. " + byModule,
 		},
 		"an empty source on the first member alone": {
 			pools:   local(createdFrom(""), createdFrom(own)),
-			refused: "pool local has no source on node-1 and local/incus on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+			refused: "pool local has no source on node-1 and local/incus on node-2, and the cluster section of the topology doesn't list it. " + byModule,
 		},
 		"an empty source on another member alone": {
 			pools:   local(createdFrom(own), createdFrom("")),
-			refused: "pool local has the source local/incus on node-1 and none on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+			refused: "pool local has the source local/incus on node-1 and none on node-2, and the cluster section of the topology doesn't list it. " + byModule,
 		},
 		"another source on the last member": {
 			pools: map[string]map[string]cluster.Pool{"local": {"node-1": createdFrom(own), "node-2": createdFrom(own), "node-4": createdFrom("local/other")}},
 			change: func(c *model.Cluster) {
 				c.Members["node-4"] = model.Member{Status: cluster.Online}
 			},
-			refused: "pool local has the source local/incus on node-1 and local/other on node-4, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+			refused: "pool local has the source local/incus on node-1 and local/other on node-4, and the cluster section of the topology doesn't list it. " + byModule,
 		},
 		"unread on an Online member": {
 			pools:   local(createdFrom(own), unread),
@@ -728,7 +731,15 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 		},
 		"an empty source on every member": {
 			pools:   local(createdFrom(""), createdFrom("")),
-			refused: "pool local isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it",
+			refused: "pool local isn't in the cluster section of the topology, and the members that are Online have no source for it. " + byModule,
+		},
+		"two sources of a pool that the section can list": {
+			pools:   map[string]map[string]cluster.Pool{"fast": {"node-1": createdFrom("fast/incus"), "node-2": createdFrom("local/fast")}},
+			refused: "pool fast has the source fast/incus on node-1 and local/fast on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+		},
+		"an empty source on every member of a pool that the section can list": {
+			pools:   map[string]map[string]cluster.Pool{"fast": {"node-1": createdFrom(""), "node-2": createdFrom("")}},
+			refused: "pool fast isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it",
 		},
 		"the source of a pool of the section": {
 			pools: local(createdFrom(own), createdFrom(own)),
@@ -805,6 +816,13 @@ func TestJoinGateOnTheSources(t *testing.T) {
 		return c
 	}
 
+	beside := withNode2(cluster.Online, createdFrom("data/incus"))
+	beside.Members["node-9"], incusos.From(beside).Nodes["node-9"] = beside.Members["node-2"], incusos.From(beside).Nodes["node-2"]
+	cluster.From(beside).Pools["data"]["node-9"] = createdFrom("local/data")
+
+	unread := withNode2(cluster.Online, createdFrom("data/incus"))
+	cluster.From(unread).Pools, cluster.From(unread).PoolsUnread = map[string]map[string]cluster.Pool{}, "no route"
+
 	asRecorded := withNode2(cluster.Online, createdFrom("data/incus"))
 	planned := gateOf(t, joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}), sourcesGate)
 
@@ -819,13 +837,16 @@ func TestJoinGateOnTheSources(t *testing.T) {
 		"another source on an Offline member":   {withNode2(cluster.Offline, createdFrom("local/dta")), ""},
 		"unread on an Offline member":           {withNode2(cluster.Offline, cluster.Pool{Unread: "no route"}), ""},
 		"another source on an Evacuated member": {withNode2(cluster.Evacuated, createdFrom("local/dta")), ""},
+		"a member that the topology lacks":      {beside, ""},
+		"the pools unread":                      {unread, "the cluster's pools weren't read: no route"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gates := joinPlan(tc.c, cluster.JoinArgs{Node: "node-3"}).Gates()
 
 			for _, gate := range gates {
 				want := ""
-				if gate.Name == sourcesGate {
+				// The gate on the pools outside the section is in a plan here only when the pools are unread, and says the same.
+				if gate.Name == sourcesGate || gate.Name == outsideGate {
 					want = tc.want
 				}
 

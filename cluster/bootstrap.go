@@ -65,8 +65,9 @@ type Bootstrapper interface {
 
 // Bootstrap is the operation behind virga cluster bootstrap. It forms a cluster
 // from the installed nodes of the topology and creates the storage pools of the
-// topology on it. For a pool whose CreatedBy is [CreatedByCode], it prepares the
-// storage on each node, and the code of the repository creates the pool later.
+// topology on it. For a pool whose CreatedBy is [CreatedByCode], it prepares
+// the storage on each node, and the code of the repository creates the pool
+// later.
 //
 // Its plan has these parts, in this order:
 //
