@@ -9,10 +9,10 @@
 
 # Specs and plans
 
- - `docs/SPEC.md` is the single specification for what Virga does and `docs/DESIGN.md` is the design it grew from, background only.
- - Design work that changes what SPEC.md says updates SPEC.md, it doesn't start a separate design doc.
- - Design docs for a single feature go in `docs/superpowers/specs/` and plans in `docs/superpowers/plans/`, the superpowers defaults.
- - A plan's `Spec:` names the SPEC.md section it implements.
+ - `docs/SPEC.md` is the overview of what Virga is. It changes only when Virga gains a large feature or its architecture changes.
+ - `docs/ROADMAP.md` changes when a phase starts or is done.
+ - `docs/UPSTREAM.md` gets a row when work finds a fact about upstream.
+ - `docs/*.md` are written with the `/simple-english` skill.
 
 # Formatting
 
@@ -34,10 +34,10 @@
 
 # Testing / validation
 
- - `docs/TESTING.md` says how tests are run and written. Read it before running or writing one.
+ - `docs/TESTING.md` says how tests are run and written.
  - The commit structure described in `CONTRIBUTING.md` should generally be followed.
  - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster.
- - Never `go run` or a fresh build with `--cluster`, never `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
+ - Never `go run` or a fresh build with `--cluster`, never pass `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
 
  # External references
 

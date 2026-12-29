@@ -1,5 +1,7 @@
 # Virga design
 
+This is a first design of Virga, it is not a guide, it was written as the first draft and should only be used for historical reference. Where a current design differs from this document, the current design should be treated as the correct one.
+
 Rain that evaporates before reaching the ground. Your changes fall on a cluster before reaching production or real hardware.
 
 One tool that runs the routine operations on an Incus and IncusOS cluster and tests them on a virtual copy. Its engine knows Incus, IncusOS and clusters. Operations are Go modules: Virga ships the basics (bootstrap, join, removing a lost node, OS updates, LINSTOR, OVN), you write the rest for your use cases the same way, and anyone can reuse either. A thin adapter in your repository lists the modules and says what's specific to you. Your infrastructure code stays the code production runs, and gets everything environment-specific through one explicit seam.
@@ -656,7 +658,7 @@ Virga's own repository carries a reference topology from the start, deliberately
 5. **Remove and update, then bindings:** a module's part in another's operation, external commands, and by hand.
 6. **Then the first real user config:** the linstor and ovn modules, its adapter with the seam and its own modules, and a node-loss scenario as the first Go test against it. Where the config has its own tooling for an operation, bind it as an external command first and the module second, and compare until they agree.
 
-## Where this departs from DESIGN.md
+## Where the later designs depart from this one
 
 This table was a section of `docs/SPEC.md` until 2026-12-29. It lists where the specification of that day departs from this design.
 

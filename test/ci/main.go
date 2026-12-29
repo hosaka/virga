@@ -205,7 +205,7 @@ func check() error {
 	}
 
 	if len(errs) != 0 {
-		errs = append(errs, errors.New("this runner isn't set up for the system tests, see docs/SPEC.md"))
+		errs = append(errs, errors.New("this runner isn't set up for the system tests, see docs/TESTING.md"))
 	}
 
 	return errors.Join(errs...)

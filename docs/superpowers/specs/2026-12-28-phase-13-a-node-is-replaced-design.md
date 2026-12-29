@@ -84,6 +84,10 @@ The stages are built in this order, each with a plan of its own. 13c and 13d nee
 4. `virga centrals setup` makes the new central and applies the whole root, which imports the node's network.
 5. Each database has three servers, the lost one not among them, and each member has one chassis. The OVN network is the one from before the loss, and the apps reach each other and the uplink.
 
+## Contract depth
+
+The three sections below are passages from the designs of the modules, and each says in its first line that it is at contract depth. Such a passage has what the part must do, its gates and steps, and the upstream facts it rests on. Its internals are written when its stage is planned. The module API is designed against LINSTOR's and OVN's parts in removing a node from the start, so filling them in later doesn't change it.
+
 ## From the design of the cluster module
 
 At contract depth, with phase 13b, [Phase 13b: a node of a plain cluster is replaced](#phase-13b-a-node-of-a-plain-cluster-is-replaced): a list `networks` beside `pools` names each `physical` network of the cluster and the interface that is its `parent` on every member. A join answers Incus with it, and a gate refuses the join while the cluster has a `physical` network that the list lacks.
