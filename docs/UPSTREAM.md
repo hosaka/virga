@@ -1,6 +1,10 @@
 # Assumptions about upstream
 
-Behaviour Virga relies on that upstream doesn't document. Each has a check that fails loudly when it stops holding, but for the last twenty-nine, whose rows say what happens in its place.
+Virga relies on behavior of Incus, IncusOS and other upstream projects that their documentation does not promise. Each row of this table is one such assumption. It says what Virga assumes, where the behavior is in the code of upstream, and how Virga notices that the assumption is no longer true.
+
+For most rows, Virga has a check that fails loudly after the assumption stops being true. The last twenty-nine rows have no such check, and each of them says what happens in its place.
+
+If work on Virga finds a new fact about upstream that Virga relies on, add a row to the table.
 
 | Assumption | Where upstream | How Virga notices |
 |---|---|---|
