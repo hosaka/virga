@@ -374,7 +374,7 @@ The mirror is part of the Virga process. It listens on the test bridge's address
 A test moves a virtual cluster to another release in two steps. First it offers the release, `c.Offer(t, release)`, section 10.1, which is the engine's `install.Offer`:
 
 1. It stores upstream's index for the release when upstream lists it, and otherwise goes by the stored one.
-2. It takes the channel on which the store holds the release as the newest: `stable`, else another channel the release's index lists it on. A stable release is offered on `stable` and a daily build on `daily`. A release that was the newest on none of them in any index the store holds is refused, since no node would take it: `release <version> was never the newest on <channels> in an index the store at <dir> holds`, with the channels that were tried, `stable or daily` for a daily build.
+2. It takes the channel on which the store holds the release as the newest: `stable`, else another channel the release's index lists it on. A stable release is offered on `stable` and a daily build on `daily`. A release that was the newest on none of them in any index the store holds is refused, since no node would take it: `release <version> is in no index in the store at <dir> as the newest on <channels>`, with the channels that were tried, `stable or daily` for a daily build.
 3. It starts a mirror on the environment's bridge that serves the index in which the release is the newest on that channel.
 4. It gives each node that isn't lost the mirror's `server_url` and that channel through the IncusOS API, `PUT /1.0/system/provider` and `PUT /1.0/system/update`, each document read first and sent back whole, since a `PUT` replaces it. The provider's URL changes along with the channel, because the mirror listens on a free port each time.
 
@@ -2706,7 +2706,7 @@ Every command has a one-line summary, a description, an Examples section and its
 
 The help is for someone who knows how operating systems and Incus work and hasn't seen Virga:
 
-- **The first paragraph says what the command does and what it changes or deletes.** Details follow, one topic per paragraph.
+- **The first two paragraphs say what the command does and what it changes, stops or deletes,** and whether it asks first. Details follow, one topic per paragraph. `TestHelpWarnsFirst` in `cmd/virga` holds the commands that delete or stop something to this.
 - **A word of Virga's own is explained in the text that uses it:** environment, layer, gate, postcondition, infrastructure. Words from inside Virga, such as seam or observation, stay out.
 - **Sentences are plain and short,** 32 words at most, and a paragraph has 6 lines at most. `TestHelpIsPlain` in `cmd/virga` holds every command of every module of Virga to this. It isn't in `cli`, since the `go.sum` of each `virga/` lists what the tests of `cli` import.
 - **A check's help says what it covers and what it leaves to other checks,** from its `Summary` and `Covers`, section 5.5.
