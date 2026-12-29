@@ -52,7 +52,10 @@ type Remover interface {
 //
 // Remove.With(RemoveArgs{Member: "node-1"}) returns the intent to run the
 // operation, for a test.
-var Remove = op.New(op.Spec[RemoveArgs]{
+var Remove = op.New(removeSpec)
+
+// removeSpec is what declares Remove: its help and its plan.
+var removeSpec = op.Spec[RemoveArgs]{
 	Name:    "remove",
 	Summary: "Remove a member that is lost for good",
 	Description: `Remove a member that is lost for good. Incus deletes the member's instances and custom
@@ -76,7 +79,7 @@ changes it to the address of another one.`,
 
 		return ok
 	},
-})
+}
 
 // planRemove removes a.Member by force through the members online, notes a fallback listener it couldn't try and what the removal deletes, and, on a real cluster, repoints the client's remote off it.
 func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {

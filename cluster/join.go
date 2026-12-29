@@ -119,7 +119,10 @@ func takesPartInJoin(m module.Module) bool {
 //
 // Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
 // for a test.
-var Join = op.New(op.Spec[JoinArgs]{
+var Join = op.New(joinSpec)
+
+// joinSpec is what declares Join: its help and its plan.
+var joinSpec = op.Spec[JoinArgs]{
 	Name:    "join",
 	Summary: "Add an installed node to the cluster",
 	Description: `Add an installed node to the cluster, either a new one or one that you installed again
@@ -135,7 +138,7 @@ member. It doesn't wait for a member that was down already when Virga made the p
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
-})
+}
 
 // planJoin joins a.Node to the cluster, reached at its members that are online, then waits until every member that isn't off reaches the others.
 func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
