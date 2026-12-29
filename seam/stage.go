@@ -13,7 +13,25 @@ import (
 	"path"
 )
 
-// Stage makes dir the staged copy: the staged files of repo, the environment files written from f, and the edits made in the placement file. sums are what Sum gives for each of staged, in its order, of the bytes that were copied, before the edits.
+// Stage makes the directory dir the staged copy of the repository repo. It
+// deletes everything in dir, or creates dir. Then it copies each of staged,
+// writes each environment file from the facts f, and makes edits in the copy of
+// the placement file. staged is the result of [Manifest.Staged].
+//
+// sums has the hash of each of staged, in the same order, as [Sum] returns it.
+// Stage takes the hash from the bytes that it copies, before it makes the
+// edits. So the caller knows exactly which content is in the copy.
+//
+// Stage refuses, with nothing changed, when:
+//
+//   - edits has an element and the manifest names no placement file
+//   - staged has no file under the Root
+//   - dir is not a directory, has a .git, or overlaps with repo
+//   - repo is not in a git checkout
+//
+// Stage follows no link in repo. If a file changed its kind since git listed
+// it, Stage returns an error. After an error that comes later than the
+// refusals, dir can have a part of the copy.
 func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit) (sums []string, err error) {
 	if len(edits) > 0 && m.Placement == "" {
 		return nil, errors.New("the seam manifest names no placement file")
@@ -73,7 +91,9 @@ func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit)
 	return sums, editFile(to, path.Join(m.Root, m.Placement), edits)
 }
 
-// Read is the content of a regular file git lists.
+// Read returns the content of the regular file e in the repository repo. e is
+// an entry from [List]. Read follows no link on the way to the file. It returns
+// an error when the file is no longer a regular file with the mode that e has.
 func Read(repo string, e Entry) ([]byte, error) {
 	from, err := openRepo(repo)
 	if err != nil {
@@ -97,7 +117,13 @@ func Read(repo string, e Entry) ([]byte, error) {
 	return content, nil
 }
 
-// Sum is the hash of a staged file: its mode and content, or a link's target.
+// Sum returns the hash of the entry e in the repository repo, as SHA-256 in
+// hexadecimal. For a regular file, the hash is of the mode and the content. For
+// a link, it is of the target that e has, and Sum reads no file behind the
+// link.
+//
+// Sum follows no link on the way to the file. It returns an error when the file
+// changed its kind, its mode or the target of its link since [List] found it.
 func Sum(repo string, e Entry) (string, error) {
 	from, err := openRepo(repo)
 	if err != nil {

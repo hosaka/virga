@@ -1,4 +1,59 @@
-// Package seam stages a user's repository from what git lists, so no file git ignores is ever opened.
+// Package seam has the seam, which is the one way in which Virga gives the
+// OpenTofu code of your repository its inputs in a test.
+//
+// A test never runs tofu in your repository. Virga makes a copy of the
+// repository, called the staged copy, and a module such as
+// [hosaka.cc/virga/tofu] runs tofu there on an environment, which is a virtual
+// cluster that Virga builds for tests. Virga copies your code as it is. But the
+// values that the code gets for your real cluster are wrong for a virtual one,
+// so the files that hold values get into a test in two other ways:
+//
+//   - An environment file has the values that differ from one cluster to the
+//     next, such as addresses, drives and secrets. Virga never copies it. A
+//     function of yours writes it for each staged copy, from the [Facts] of the
+//     environment.
+//   - The placement file says which member of the cluster runs what. Virga
+//     copies it, and a test can change it in the copy with a [Placement].
+//
+// # What a module author does
+//
+// Write a [Manifest] in the virga/ directory of your repository. It names the
+// environment files and the placement file. Then give it to the Seam of your
+// [hosaka.cc/virga.Setup]:
+//
+//	var seamManifest = seam.Manifest{
+//		Placement: "placement.auto.tfvars",
+//		Providers: []string{"lxc/incus"},
+//		Environment: []seam.File{
+//			{Path: "environment.auto.tfvars", Write: environment},
+//		},
+//	}
+//
+//	func environment(f seam.Facts) ([]byte, error) {
+//		return seam.Values(map[string]any{"remote": f.Name})
+//	}
+//
+// Read [Manifest] first, and then [Facts] and [Values].
+//
+// If a module of your own works on the staged copy, the module implements
+// [User], and its steps get a [Workspace]. Read those two for such a module.
+//
+// # The staged copy
+//
+// Virga builds the staged copy from the files that git lists for the
+// repository. These are the files that git tracks and the files that git
+// doesn't ignore, as they are in the working tree, so the copy has the changes
+// that you didn't commit yet. Virga never opens a file that git ignores. It
+// leaves out the environment files and the virga/ directory. The repository
+// must be in a git checkout, and it can't have a submodule or another
+// repository inside it.
+//
+// # What Virga calls
+//
+// Virga itself calls the functions that build the staged copy: [Locate],
+// [List], [Manifest.Validate], [Manifest.Check], [Manifest.Staged],
+// [Manifest.Stage], [Sum], [Read] and [CheckEdits]. A module author doesn't
+// call them.
 package seam
 
 import (
@@ -16,7 +71,9 @@ import (
 	"time"
 )
 
-// ErrNotACheckout means the repository isn't in a git checkout, or git isn't on the path.
+// ErrNotACheckout is the error of a repository that git can't list, because the
+// repository isn't in a git checkout or because git isn't on the path. [List]
+// returns an error that wraps it and says which of the two it is.
 var ErrNotACheckout = errors.New("not a git checkout")
 
 // notACheckout is a refusal with its own wording that is still ErrNotACheckout.
@@ -37,14 +94,29 @@ var localEnvVars = []string{
 // submoduleMode is the mode git's index gives a submodule.
 const submoduleMode = "160000"
 
-// Entry is a file git lists.
+// Entry is one file or one symbolic link of a repository, as [List] found it.
 type Entry struct {
-	Path string      // slash-separated, relative to the repository
-	Mode fs.FileMode // 0o644 or 0o755, or fs.ModeSymlink
-	Link string      // a link's target
+	// Path is the path of the file, relative to the top of the repository,
+	// with slashes between its elements.
+	Path string
+
+	// Mode is 0o644 for a regular file, 0o755 for a regular file that its
+	// owner can execute, and fs.ModeSymlink for a link.
+	Mode fs.FileMode
+
+	// Link is the target of a link, as the link has it. It is "" for a
+	// regular file.
+	Link string
 }
 
-// Locate is the repository and the adapter's directory in it, from dir, "" for the working directory.
+// Locate finds the repository that dir belongs to. It looks for a go.mod file
+// in dir and then in each directory above it, and the first directory that has
+// one is the virga/ directory, which is the Go module with the setup. repo is
+// the absolute path of the directory above the virga/ directory, and adapter is
+// the name of the virga/ directory in it. A dir of "" is the working directory.
+//
+// Locate returns an error when no directory has a go.mod file. It doesn't look
+// at git.
 func Locate(dir string) (repo, adapter string, err error) {
 	start, err := filepath.Abs(dir)
 	if err == nil {
@@ -69,7 +141,24 @@ func Locate(dir string) (repo, adapter string, err error) {
 	return "", "", fmt.Errorf("no go.mod in %s or above it, so it isn't in an adapter's directory", start)
 }
 
-// List is every file of repo git would commit, sorted by path.
+// List returns the files of the repository in the directory repo that git
+// lists, sorted by path. These are the files that git tracks, and the files
+// that git doesn't track and doesn't ignore. A file that the working tree no
+// longer has is not in the result. List runs git ls-files and looks at each
+// file, but it opens none.
+//
+// List returns an error that wraps [ErrNotACheckout] when repo isn't in a git
+// checkout and when git isn't on the path. It also returns an error for:
+//
+//   - a submodule, or another repository inside repo
+//   - a file that is neither a regular file nor a link
+//   - a link whose target is absolute, leaves the repository or has ".." after
+//     a name
+//   - a warning of git, because the list can be wrong then
+//   - a list without any file
+//
+// If ctx ends before git answered, List returns an error that wraps the error
+// of ctx.
 func List(ctx context.Context, repo string) ([]Entry, error) {
 	paths, err := gitPaths(ctx, repo)
 	if err != nil {
