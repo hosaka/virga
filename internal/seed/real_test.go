@@ -10,8 +10,8 @@ import (
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
 	"go.yaml.in/yaml/v4"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/topology"
 )
 

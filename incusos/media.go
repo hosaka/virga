@@ -10,10 +10,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/topology"
 )
 

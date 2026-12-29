@@ -9,7 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"hosaka.cc/virga/seed"
+	"hosaka.cc/virga/internal/seed"
 )
 
 func node() seed.Node {

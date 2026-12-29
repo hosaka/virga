@@ -15,9 +15,9 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/substrate"
 )
 

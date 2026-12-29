@@ -30,11 +30,11 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	releases "hosaka.cc/virga/release"
 	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/topology"
 )
 

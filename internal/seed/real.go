@@ -13,7 +13,37 @@ import (
 // otherPrimaries are the applications IncusOS refuses beside incus, since a system has one primary application.
 var otherPrimaries = []string{"incus-lts-7.0", "migration-manager", "operations-center"}
 
-// Real are the seed files of a real node, file name to YAML: its hardware's seeds, the applications with incus first and more's last, and an Incus that trusts clientCertificate, PEM. Its errors name no value of the hardware's, which may be a secret, but a primary application.
+// Real returns the seed files of the real node named node in the topology t:
+// the YAML content of each file, by the name of the file. t must have the
+// hardware of the node, so it is the topology of a local command and not that
+// of a target.
+//
+// The files come from the Hardware of the node, and Real adds to them:
+//
+//   - install.yaml is the Install of the hardware, as it is.
+//   - network.yaml is the Network of the hardware, or an empty one when the
+//     hardware has none. Where that sets no host name, domain or time zone,
+//     Real sets the name of the node and the Domain and Timezone of t.
+//   - incus.yaml starts Incus without its defaults, with clientCertificate,
+//     which is PEM, as a certificate that it trusts.
+//   - applications.yaml names incus first, then the Applications of the
+//     hardware, then those of more, each one once. more is what the loaded
+//     modules add, as [module.SeedsOf] returns it.
+//   - update.yaml, provider.yaml and services.yaml are the Update, the Provider
+//     and the Services of the hardware. Real leaves out each one that the
+//     hardware doesn't have.
+//
+// Real returns an error in these cases:
+//
+//   - t has no node of that name.
+//   - The hardware has no Install. An image without that seed runs IncusOS from
+//     the USB stick and installs nothing.
+//   - An application is incus-lts-7.0, migration-manager or operations-center.
+//     IncusOS takes one primary application, and that is Incus.
+//   - IncusOS doesn't accept the Update of the hardware.
+//
+// An error quotes no value of the hardware, because such a value can be a
+// secret. It can name an application.
 func Real(t *topology.Topology, node, clientCertificate string, more module.Seeds) (map[string][]byte, error) {
 	i := slices.IndexFunc(t.Nodes, func(n topology.Node) bool { return n.Name == node })
 	if i < 0 {

@@ -13,13 +13,17 @@ import (
 	"unicode/utf16"
 )
 
-// Partition is the label of the raw image's partition that IncusOS reads its seeds from.
+// Partition is the label of the partition from which IncusOS reads its seeds,
+// in the raw image of IncusOS. [Inject] writes to the partition with this
+// label.
 const Partition = "seed-data"
 
 // sector is the size of a sector of IncusOS's raw image.
 const sector = 512
 
-// Tar is a ustar archive of the files, sorted by name, each with mode 0600.
+// Tar returns a tar archive of files in the ustar format, for [Inject]. files
+// has the content of each file by its name, as [Real] returns it. The archive
+// has the files in the order of their names, each with the mode 0600.
 func Tar(files map[string][]byte) ([]byte, error) {
 	var b bytes.Buffer
 
@@ -45,7 +49,15 @@ func Tar(files map[string][]byte) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Inject writes seeds, a tar, at the start of the seed partition, the second one in the image's GPT. It writes nothing when that partition isn't labelled seed-data or the tar is larger than it.
+// Inject writes seeds at the start of the seed partition of a raw image of
+// IncusOS. seeds is a tar archive, as [Tar] returns it. Inject reads the
+// partition table from image and writes to w, and both can be the same open
+// file.
+//
+// The seed partition is the second partition in the GPT of the image, and its
+// label must be [Partition]. Inject returns an error and writes nothing when
+// the image has no GPT, when the second partition has another label, and when
+// seeds is larger than the partition.
 func Inject(image io.ReaderAt, w io.WriterAt, seeds []byte) error {
 	first, size, err := seedPartition(image)
 	if err != nil {

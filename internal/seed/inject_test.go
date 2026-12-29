@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/seed"
+	"hosaka.cc/virga/internal/seed"
 )
 
 // entries are the names in the tar archive r starts with, in order, each of which has to be of mode 0600.

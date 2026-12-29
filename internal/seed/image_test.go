@@ -9,7 +9,7 @@ import (
 
 	"github.com/kdomanski/iso9660"
 
-	"hosaka.cc/virga/seed"
+	"hosaka.cc/virga/internal/seed"
 )
 
 func TestImage(t *testing.T) {
