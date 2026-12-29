@@ -28,8 +28,8 @@ var media = op.Local{
 boot the node from it. Any machine that boots from the stick installs IncusOS on the disk
 that hardware.install selects, so don't boot another machine from it.
 
-The image is the release's raw image together with the node's own settings. These come from
-hardware, in the node's entry in the topology:
+The image is the release's raw image together with the node's own settings. These come
+from hardware, in the node's entry in the topology:
 
   install       the disk to install on, and whether to overwrite data on it. Required
   network       interfaces, bonds, VLANs, DNS, time and proxy
@@ -38,8 +38,8 @@ hardware, in the node's entry in the topology:
   services      services of IncusOS, such as ovn, tailscale or iscsi
   applications  applications to install beside Incus, such as gpu-support
 
-IncusOS uses its defaults for everything except install, when it isn't there. For example,
-a node with a fixed address and OVN:
+Leave out the others if the defaults of IncusOS suit you. For example, a node with a
+fixed address and OVN:
 
     nodes:
       - name: node-1

@@ -82,9 +82,10 @@ var Update = op.New(op.Spec[UpdateArgs]{
 the new release: every member downloads it, and starts it at its next reboot. The second
 part reboots the members.
 
-Virga updates to the newest release on the channel that the members follow, which it reads
-from the index of the server that they get their updates from. If every member has staged
-the same release already and one of them doesn't run it yet, Virga updates to that one.
+Virga updates to the newest release on the channel that the members follow. It reads
+that from the index of the server that they get their updates from. If every member has
+already staged one release, and a member doesn't run it yet, Virga updates to that
+release.
 
 Part one, the stage:
   - Each member that hasn't staged the release checks for updates, one after the other
