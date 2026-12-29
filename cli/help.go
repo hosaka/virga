@@ -9,7 +9,10 @@ func heading(section string) string {
 	return color.New(color.FgHiCyan, color.Bold, color.Underline).Sprint(section)
 }
 
-// usageTemplate is cobra's own with its headings highlighted, and without what no command here has: aliases, groups of commands and help topics.
+// modulesGroup is the group of the root's commands that are the loaded modules, which the usage template lists on their own.
+const modulesGroup = "modules"
+
+// usageTemplate is cobra's own with its headings highlighted, the commands of a group after those of none, and without what no command here has: aliases and help topics.
 func usageTemplate() string {
 	return heading("Usage:") + `{{if .Runnable}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
@@ -18,8 +21,11 @@ func usageTemplate() string {
 ` + heading("Examples:") + `
 {{.Example}}{{end}}{{if .HasAvailableSubCommands}}
 
-` + heading("Available Commands:") + `{{range .Commands}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+` + heading("Available Commands:") + `{{range .Commands}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{$commands := .Commands}}{{range $group := .Groups}}
+
+{{.Title}}{{range $commands}}{{if (and (eq .GroupID $group.ID) .IsAvailableCommand)}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
 ` + heading("Flags:") + `
 {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}

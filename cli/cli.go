@@ -250,9 +250,15 @@ Exit codes:
 	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand())
 
 	for _, m := range a.modules {
-		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 || len(localsOf(m)) > 0 {
-			root.AddCommand(a.moduleCommand(m))
+		if len(operationsOf(m)) == 0 && len(m.Checks()) == 0 && len(localsOf(m)) == 0 {
+			continue
 		}
+
+		if !root.ContainsGroup(modulesGroup) {
+			root.AddGroup(&cobra.Group{ID: modulesGroup, Title: heading("Modules:")})
+		}
+
+		root.AddCommand(a.moduleCommand(m))
 	}
 
 	return root

@@ -139,8 +139,9 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 	kinds, about := contents(m)
 
 	group := &cobra.Command{
-		Use:   m.Name(),
-		Short: kinds + " of the " + m.Name() + " module",
+		Use:     m.Name(),
+		GroupID: modulesGroup,
+		Short:   kinds + " of the " + m.Name() + " module",
 		Long: kinds + ` of the ` + m.Name() + ` module.
 
 ` + about + `
