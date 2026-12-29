@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -472,7 +474,12 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 	}
 
 	if rt.recreate {
-		spec := env.Spec{Name: name, Topology: w.Topology, Release: version, Settings: settings, Command: w.Command}
+		from, err := origin(r.commandDir)
+		if err != nil {
+			return e, err
+		}
+
+		spec := env.Spec{Name: name, Topology: w.Topology, Release: version, Settings: settings, Command: w.Command, From: from}
 
 		e, err = r.recreate(h, e, spec, wanted[0], stored)
 		if err != nil {
@@ -653,6 +660,17 @@ func (r *Run) ensurePool(h *substrate.Host, given string) error {
 	}
 
 	return nil
+}
+
+// origin is where an environment is from: the directory that holds the adapter's directory dir, or the working directory with none.
+func origin(dir string) (string, error) {
+	if dir == "" {
+		return os.Getwd()
+	}
+
+	path, err := filepath.Abs(dir)
+
+	return filepath.Dir(path), err
 }
 
 // recreate deletes old, when there is one, after saying why and giving up its unfinished operation, then creates the environment of s with empty's manifest.
