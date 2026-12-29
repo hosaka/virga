@@ -154,7 +154,7 @@ func TestChecksWithoutACluster(t *testing.T) {
 		"SatelliteOnline": linstor.SatelliteOnline("node-1"), "StagedMatchesController": linstor.StagedMatchesController("node-1"),
 	} {
 		err := check(c)
-		if !errors.Is(err, module.ErrNoCluster) {
+		if !errors.Is(err, model.ErrNoCluster) {
 			t.Errorf("%s with no member answering returned %v, want ErrNoCluster", name, err)
 		}
 

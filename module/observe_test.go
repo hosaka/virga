@@ -375,8 +375,8 @@ func TestCoreObserverUnclustered(t *testing.T) {
 	}
 
 	_, err = target.Cluster(t.Context(), c)
-	if !errors.Is(err, module.ErrNoCluster) {
-		t.Fatalf("Cluster() = %v, want ErrNoCluster", err)
+	if !errors.Is(err, model.ErrNoCluster) {
+		t.Fatalf("Cluster() = %v, want model.ErrNoCluster", err)
 	}
 }
 
@@ -832,7 +832,7 @@ func TestObserveAClusterThatGivesNoList(t *testing.T) {
 			}
 
 			_, err = target.Cluster(t.Context(), c)
-			if err == nil || errors.Is(err, module.ErrNoCluster) || !strings.Contains(err.Error(), reason) {
+			if err == nil || errors.Is(err, model.ErrNoCluster) || !strings.Contains(err.Error(), reason) {
 				t.Errorf("with %s Cluster() = %v, want the reason %q", name, err, reason)
 			}
 		}

@@ -26,7 +26,7 @@ import (
 //
 // Exec changes the cluster only as far as the command does, but Incus takes a
 // POST request for it. If the Observe of your module calls Exec, the module
-// must also implement [module.Executor].
+// must also implement [module.ExecDescriber].
 func Exec(ctx context.Context, srv incus.InstanceServer, instance string, command []string, stdout, stderr io.Writer) (int, error) {
 	// The client copies the output on goroutines of its own, which an error leaves running.
 	out, errOut := newGate(stdout), newGate(stderr)

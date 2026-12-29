@@ -68,7 +68,7 @@ func readsOnly(modules []module.Module) string {
 	var also []string
 
 	for _, m := range modules {
-		e, ok := m.(module.Executor)
+		e, ok := m.(module.ExecDescriber)
 		if ok {
 			also = append(also, fmt.Sprintf("The %s module also %s.", m.Name(), e.Executes()))
 		}

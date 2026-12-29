@@ -19,8 +19,8 @@
 //     of time.
 //   - [StatusColumns] adds columns to the table that virga status prints.
 //   - [Seeder] adds IncusOS applications to the install of a node.
-//   - [Executor] says that the module runs commands in instances when it reads
-//     the cluster.
+//   - [ExecDescriber] says that the module runs commands in instances when it
+//     reads the cluster.
 //   - [hosaka.cc/virga/op.Owner] gives the module operations, which become
 //     commands such as virga cluster join.
 //
@@ -100,7 +100,7 @@ type Module interface {
 	// Observe must change nothing on the cluster and send GET requests
 	// only, because the help of each command that reads the cluster
 	// promises that. A module that must do more, such as run a command in
-	// an instance, also implements Executor.
+	// an instance, also implements ExecDescriber.
 	//
 	// If Observe returns an error, the whole observation fails and the
 	// command gets no model. So when one node or one service doesn't
@@ -197,11 +197,11 @@ type Column struct {
 	Value func(c *model.Cluster, node string) string
 }
 
-// Executor is a module whose Observe runs commands in instances of the cluster.
-// Incus takes a POST request for that, so the help of the commands that read
-// the cluster can't promise GET requests alone. The help names each Executor
-// and says what it runs.
-type Executor interface {
+// ExecDescriber is a module whose Observe runs commands in instances of the
+// cluster. Incus takes a POST request for that, so the help of the commands
+// that read the cluster can't promise GET requests alone. The help names each
+// such module and says what it runs, in the words that the module gives here.
+type ExecDescriber interface {
 	// Executes returns which commands the module runs and where, as the end
 	// of a sentence. The help prints "The <name> module also ", then this
 	// text, then a period. An example is "runs ovn-sbctl in the instances
