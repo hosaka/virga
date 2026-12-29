@@ -84,6 +84,7 @@ These items have no phase yet. The longer items have their detail in [Further wo
 - Placement as data, which is the end state of [Working with your HCL](superpowers/specs/2026-12-29-seam-design.md).
 - A staging that never empties a repository that is a subdirectory of a checkout. Such a repository holds no `.git`, so the rule of `Stage` does not protect it from a mistake in Virga that swaps the two directories, [A staging that never empties a repository in a subdirectory of a checkout](superpowers/specs/2026-12-29-further-work-design.md#a-staging-that-never-empties-a-repository-in-a-subdirectory-of-a-checkout).
 - The refusal of a root that reads another state, as the rule in [tofu](superpowers/specs/2026-12-29-module-tofu-design.md) says. The providers that a root needs do not show it, because `terraform_data` belongs to the built-in provider as `terraform_remote_state` does. So Virga must look at the code of the root and of its modules.
+- An example whose code creates its Incus pools, on a cluster with a storage node. Phase 12a proves `created_by: code` in the system tests, where the test creates the pool through the API, [Phase 12a](superpowers/specs/2026-12-29-phase-12-a-running-cluster-design.md#the-proof-of-a-pool-that-the-code-creates). The example waits for a release of the Incus provider that imports the entry of a pool for one member. The commit `storage_pool: Add target to the import ID` brings that import, and v1.2.1, the newest release, does not have it. A scenario with a node that was never a member waits for the same release.
 
 ### OVN
 
