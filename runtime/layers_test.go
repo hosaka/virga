@@ -451,6 +451,45 @@ func boundTo(t *testing.T, staged func(context.Context) ([]layer.Input, []string
 	return func() ([]layer.Input, []string, error) { return staged(t.Context()) }
 }
 
+// unknownCoder is a binary that can't tell its code.
+type unknownCoder struct{}
+
+func (unknownCoder) Code(roots [][]string) ([][]layer.Input, error) {
+	return nil, layer.ErrUnknownCode
+}
+
+func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
+	const release = "202612151427"
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	f := former{worldModule{w: newWorld()}, oneStep("form", nil, nil)}
+	modules := []module.Module{f}
+	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
+
+	taken, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
+	if err != nil {
+		t.Fatalf("Wanted: %v", err)
+	}
+
+	_, connected := hostOf(t, top, release, taken)
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Modules: modules})
+	layers := runtime.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: unknownCoder{}}
+
+	_, pruneErr := r.PruneLayers(t.Context(), e, layers)
+
+	for name, err := range map[string]error{"a restore": r.RestoreLayer(t.Context(), e, layers, "clustered", false), "a prune": pruneErr} {
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "in the directory of its source code") {
+			t.Errorf("%s = %v, want a refusal that says where to run this virga", name, err)
+		}
+	}
+}
+
 func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	const release = "202612151427"
 

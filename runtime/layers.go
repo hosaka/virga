@@ -174,7 +174,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 		// A rebuild can't key the layer either.
 		switch {
 		case j.unknown != nil:
-			text += ", or run it from its source tree"
+			text += ", or run it in the directory of its source code"
 		case known && j.keys[name] != "":
 			text += ", or build it again with virga env rebuild " + name
 		}
