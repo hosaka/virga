@@ -69,6 +69,11 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 		}
 	}
 
+	err := o.begins()
+	if err != nil {
+		return err
+	}
+
 	left, err := o.by.carry(ctx, o.r, q, o.p)
 	if left != nil {
 		stop := endLeft(ctx, *left)

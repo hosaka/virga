@@ -86,6 +86,8 @@ type Want struct {
 	ReuseStale bool   // restore the newest snapshot of Layer whatever its key
 	Command    string // the lock's holder
 	Named      *Named // Layer is a named layer, restored only by its whole key
+	Test       bool   // a test asks for it, which is refused an environment that holds work done by hand
+	Replace    bool   // with Test, it may replace that work
 	Layers
 
 	FindSecureBoot bool // find a new environment's Settings.SecureBoot from the host's firmware
@@ -190,32 +192,12 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return err
 	}
 
-	lost, err := e.Lost()
-	if err != nil {
-		return err
-	}
-
-	err = checkNoneLost(e.Name, lost)
-	if err != nil {
-		return err
-	}
-
 	stored, err := storedOf(e)
 	if err != nil {
 		return err
 	}
 
-	running, err := e.Layer()
-	if err != nil {
-		return err
-	}
-
-	i := slices.IndexFunc(stored, func(m layer.Manifest) bool { return refOf(m) == running })
-	if i < 0 {
-		return refused(fmt.Sprintf("environment %s runs from no layer it has a snapshot of. Restore one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
-	}
-
-	err = checkTakenOn(l.Known, name, stored[i])
+	below, err := takenOn(e, l.Known, name, stored)
 	if err != nil {
 		return err
 	}
@@ -225,9 +207,14 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return err
 	}
 
-	m := layer.NamedManifest(name, stored[i], code)
+	m := layer.NamedManifest(name, below, code)
 
 	err = take(ctx, e, m)
+	if err != nil {
+		return err
+	}
+
+	err = keptByHand(e)
 	if err != nil {
 		return err
 	}
@@ -246,6 +233,16 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 	return nil
 }
 
+// keptByHand takes back that e was used by hand, once a layer holds the work. A test's use stays, since e is still what the test left.
+func keptByHand(e *env.Env) error {
+	use, err := e.Use()
+	if err != nil || use == nil || use.Test {
+		return err
+	}
+
+	return e.SetUse(nil)
+}
+
 // checkNamed refuses a name no named layer can have: one the binary builds, or one no layer can have.
 func checkNamed(known []layer.Layer, name string) error {
 	_, builds := layer.Find(known, name)
@@ -259,6 +256,31 @@ func checkNamed(known []layer.Layer, name string) error {
 	}
 
 	return nil
+}
+
+// takenOn is the one of e's stored layers that the named layer name would be taken on now, the one its machines run from. It refuses while a node is lost and what checkTakenOn does.
+func takenOn(e *env.Env, known []layer.Layer, name string, stored []layer.Manifest) (layer.Manifest, error) {
+	lost, err := e.Lost()
+	if err != nil {
+		return layer.Manifest{}, err
+	}
+
+	err = checkNoneLost(e.Name, lost)
+	if err != nil {
+		return layer.Manifest{}, err
+	}
+
+	running, err := e.Layer()
+	if err != nil {
+		return layer.Manifest{}, err
+	}
+
+	i := slices.IndexFunc(stored, func(m layer.Manifest) bool { return refOf(m) == running })
+	if i < 0 {
+		return layer.Manifest{}, refused(fmt.Sprintf("environment %s runs from no layer it has a snapshot of. Restore one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
+	}
+
+	return stored[i], checkTakenOn(known, name, stored[i])
 }
 
 // checkTakenOn refuses the named layer name on empty and on a layer the binary doesn't build, since harness.Start starts from none taken there.
@@ -446,6 +468,13 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		rt.stale = whyUnkeyed(keyErr)
 	}
 
+	if e != nil {
+		err = checkReplace(e, w, stored, rt.recreate, wanted[0])
+		if err != nil {
+			return e, err
+		}
+	}
+
 	// A new environment's pool, once nothing refused it.
 	if e == nil {
 		err = r.ensurePool(h, w.Settings.Pool)
@@ -496,6 +525,11 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 	// After the restore, since the target holds the environment's topology.
 	r.setEnv(e)
+
+	err = recordTest(e, w)
+	if err != nil {
+		return e, err
+	}
 
 	for _, m := range rt.build {
 		err = r.build(ctx, e, w.Layers, m, version)
@@ -559,6 +593,11 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
+	err = checkReplace(e, w, stored, false, wanted[0])
+	if err != nil {
+		return e, err
+	}
+
 	err = r.restore(ctx, e, *m, w.Topology, stale)
 	if err != nil {
 		return e, err
@@ -566,7 +605,79 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 
 	r.setEnv(e)
 
-	return e, nil
+	return e, recordTest(e, w)
+}
+
+// checkReplace refuses a test the environment e when that would lose work done by hand, unless the test may replace it: the cluster when it was last used by hand, and with recreate, for which empty is wanted, the stored layers taken by hand.
+func checkReplace(e *env.Env, w Want, stored []layer.Manifest, recreate bool, empty layer.Manifest) error {
+	if !w.Test || w.Replace {
+		return nil
+	}
+
+	use, err := e.Use()
+	if err != nil {
+		return err
+	}
+
+	byHand := use != nil && !use.Test
+
+	var lost []string
+	if byHand {
+		lost = append(lost, "its cluster")
+	}
+
+	if recreate {
+		lost = append(lost, layersByHand(stored)...)
+	}
+
+	if len(lost) == 0 {
+		return nil
+	}
+
+	text := "environment " + e.Name
+	if byHand {
+		text += fmt.Sprintf(" was last used by hand, by %s at %s, and", use.Command, use.Time.Format(time.RFC3339))
+	}
+
+	ways := "Name another environment for the tests with VIRGA_ENV, or have them replace it with virga test --replace, which sets VIRGA_REPLACE=1"
+
+	if recreate {
+		return refused(fmt.Sprintf("%s has to be created again for this test, since %s. That deletes %s. %s", text, whyRecreate(empty, stored), strings.Join(lost, " and "), ways))
+	}
+
+	// Named only where the command would take the layer.
+	_, err = takenOn(e, w.Known, "", stored)
+	if err == nil {
+		ways = fmt.Sprintf("Keep it as a layer with virga env snapshot create <layer> %s, or n%s", e.Name, ways[1:])
+	}
+
+	return refused(fmt.Sprintf("%s this test would replace its cluster. %s", text, ways))
+}
+
+// layersByHand names the stored layers that were taken by hand, in one text, none when there are none.
+func layersByHand(stored []layer.Manifest) []string {
+	var taken []string
+
+	for _, m := range stored {
+		if m.TakenByHand() {
+			taken = append(taken, m.Layer)
+		}
+	}
+
+	if len(taken) == 0 {
+		return nil
+	}
+
+	return []string{"the layers taken by hand: " + strings.Join(taken, ", ")}
+}
+
+// recordTest records that w's test uses e, so work done by hand before it is no longer what e holds.
+func recordTest(e *env.Env, w Want) error {
+	if !w.Test {
+		return nil
+	}
+
+	return e.SetUse(&env.Use{Command: w.Command, Test: true, Time: time.Now().UTC().Truncate(time.Second)})
 }
 
 // lacksKeys reports whether err of layer.Wanted came with manifests, some without a key.
@@ -705,14 +816,17 @@ func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layer.
 
 // recreating is the line that says why the environment is deleted and created again, and that every snapshot goes with it.
 func recreating(empty layer.Manifest, stored []layer.Manifest) string {
-	const recreate = ". Deleting it with every snapshot it has, the named layers among them, and creating it again"
+	return whyRecreate(empty, stored) + ". Deleting it with every snapshot it has, the named layers among them, and creating it again"
+}
 
+// whyRecreate is why the environment can't be kept: its empty layer is asked for again, or what changed since it was made.
+func whyRecreate(empty layer.Manifest, stored []layer.Manifest) string {
 	changed := layer.Explain([]layer.Manifest{empty}, func(name string) (layer.Manifest, bool) { return newest(stored, name) })
 	if len(changed) == 0 {
-		return "rebuilding its empty layer" + recreate
+		return "rebuilding its empty layer"
 	}
 
-	return "its empty layer is stale, " + strings.Join(changed, ", ") + recreate
+	return "its empty layer is stale, " + strings.Join(changed, ", ")
 }
 
 // restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.

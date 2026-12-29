@@ -33,6 +33,7 @@ type Request struct {
 	Observed *model.Cluster                    // the model to plan from, nil observes first
 	By       Carrier                           // nil: the plan's gates and steps, or its spec's command
 	Detach   func(id string)                   // set: Operate stops once the record is written, leaves it held by no process and calls Detach with its id
+	Begins   func(again bool) error            // called before the first change of this run, with again when an earlier run of the operation changed something
 }
 
 // operation is one Operate: the request, its record, its plan and the newest model.
@@ -47,6 +48,7 @@ type operation struct {
 	p       *plan.Plan
 	newest  *model.Cluster // nil once a Do or a wait ran after the last observation
 	listed  bool           // the plan was printed, with its notes, before the run
+	changes bool           // Begins was called, since something is about to change
 }
 
 // Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and the steps that keep no fact, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
@@ -878,6 +880,44 @@ func outcome(kind, name string, err error) Outcome {
 	return Outcome{Kind: kind, Name: name, Outcome: "done"}
 }
 
+// begins calls the request's Begins before the run's first change.
+func (o *operation) begins() error {
+	if o.changes || o.q.Begins == nil {
+		return nil
+	}
+
+	err := o.q.Begins(len(o.ran)+len(o.began) > 0)
+	if err != nil {
+		return err
+	}
+
+	o.changes = true
+
+	return nil
+}
+
+// beginning is w with a remedy that calls begins first, since a wait changes something only through its remedy.
+func (o *operation) beginning(w plan.Wait) plan.Wait {
+	if w.Remedy == nil {
+		return w
+	}
+
+	remedy := *w.Remedy
+	w.Remedy = &remedy
+
+	do := remedy.Do
+	remedy.Do = func(ctx context.Context, a *plan.Action, c *model.Cluster) (bool, error) {
+		err := o.begins()
+		if err != nil {
+			return false, err
+		}
+
+		return do(ctx, a, c)
+	}
+
+	return w
+}
+
 // entry carries out a step or a wait.
 func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	if e.Step != nil {
@@ -885,7 +925,7 @@ func (o *operation) entry(ctx context.Context, e plan.Entry) error {
 	}
 
 	o.newest = nil
-	err := o.r.Wait(ctx, *e.Wait)
+	err := o.r.Wait(ctx, o.beginning(*e.Wait))
 
 	return o.logged(err, outcome("wait", e.Wait.Name, err))
 }
@@ -907,7 +947,12 @@ func (o *operation) step(ctx context.Context, s *plan.Step) error {
 		}
 	}
 
-	err := o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "started"})
+	err := o.begins()
+	if err != nil {
+		return o.ended(s, err, 0)
+	}
+
+	err = o.logged(nil, Outcome{Kind: "step", Name: s.Name, Outcome: "started"})
 	if err != nil {
 		return o.ended(s, err, 0)
 	}
