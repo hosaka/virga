@@ -22,7 +22,7 @@ import (
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // fakeUpstream serves /index.sjson and /<version>/<filename> and counts the requests for each.

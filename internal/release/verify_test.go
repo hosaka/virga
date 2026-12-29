@@ -17,7 +17,7 @@ import (
 	"github.com/smallstep/pkcs7"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // replaced is a signed index with the first of an old text made new.

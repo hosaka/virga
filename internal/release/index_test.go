@@ -10,7 +10,7 @@ import (
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // update is an index entry whose files are x86_64 applications unless typed otherwise.

@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"slices"
 
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // Run is what a test run takes.

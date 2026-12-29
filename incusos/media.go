@@ -217,7 +217,9 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 		return "", "", err
 	}
 
-	version, err = o.Store.Resolve(ctx, o.Release)
+	store := fullStore(o.Store)
+
+	version, err = store.Resolve(ctx, o.Release)
 	if err != nil {
 		return "", "", err
 	}
@@ -232,17 +234,17 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 		return "", "", err
 	}
 
-	idx, err := o.Store.Ensure(ctx, version)
+	idx, err := store.Ensure(ctx, version)
 	if err != nil {
 		return "", "", err
 	}
 
-	_, err = release.ParseVerifiedIndex(idx.Signed, indexRoot())
+	err = verifyIndex(idx.Signed)
 	if err != nil {
 		return "", "", fmt.Errorf("the index of release %s isn't signed by upstream: %w", version, err)
 	}
 
-	raw, err := o.Store.Raw(ctx, version, o.Architecture)
+	raw, err := store.Raw(ctx, version, o.Architecture)
 	if err != nil {
 		return "", "", err
 	}

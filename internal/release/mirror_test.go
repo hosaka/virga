@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // mirrored is a store that holds release 200's index, behind a mirror of 200.

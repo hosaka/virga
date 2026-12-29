@@ -12,7 +12,7 @@ import (
 
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/test/suite"
 )
 

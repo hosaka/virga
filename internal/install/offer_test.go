@@ -19,8 +19,8 @@ import (
 
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/internal/substrate"
-	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/topology"
 )
 

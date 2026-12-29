@@ -12,7 +12,7 @@ import (
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/test/pick"
 )
 

@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/release"
 )
 
 // ownNouns are Virga's own commands, which no module may be named as.
@@ -206,7 +207,7 @@ func (a *app) localCommand(l op.Local) *cobra.Command {
 
 			seeds := func(node string) module.Seeds { return module.SeedsOf(a.modules, a.given, node) }
 
-			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: store(), Seeds: seeds, ClientCertificate: a.clientCertificate, Out: a.stdout}, given)
+			return l.Run(cmd.Context(), op.LocalInput{Topology: a.given, Store: (*release.Store)(store()), Seeds: seeds, ClientCertificate: a.clientCertificate, Out: a.stdout}, given)
 		}),
 	}
 

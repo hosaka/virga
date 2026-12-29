@@ -13,25 +13,12 @@
 // downloaded, so that Virga downloads a file once and can install a release
 // that upstream deleted.
 //
-// # What a module author does with it
+// # Who uses it
 //
-// Virga itself uses most of this package, to install the nodes of an
-// environment and to build the image that installs a real node. A module author
-// imports it rarely, when a module must know what is in a release. For example,
-// a step of an operation can read which version of a Debian package the OS
-// image of a release has:
-//
-//	store := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
-//
-//	_, err := store.Ensure(ctx, version)
-//	if err != nil {
-//		return err
-//	}
-//
-//	found, err := store.Package(ctx, version, "ovn-host")
-//
-// A local command of a module gets the store of the user in the Store of its
-// [hosaka.cc/virga/op.LocalInput].
+// Only Virga's own packages can import this package. They install the nodes of
+// an environment with it, and build the image that installs a real node. A
+// module gets the small part that it needs from [hosaka.cc/virga/release],
+// whose Store converts to the [Store] of this package.
 //
 // Read [Store] first, and then [Store.Ensure].
 //

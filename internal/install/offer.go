@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"hosaka.cc/virga/internal/env"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // Offer has a mirror serve version as the newest release on its channel, Store.OfferChannel, and moves each node that isn't lost to it. The mirror serves until it is closed or ctx ends.

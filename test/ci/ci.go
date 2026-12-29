@@ -14,7 +14,7 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/test/pick"
 )
 

@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/internal/engine"
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 // releaseKind is the kind of the events the release commands print of their own.

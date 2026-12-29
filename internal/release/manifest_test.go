@@ -10,7 +10,7 @@ import (
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
-	"hosaka.cc/virga/release"
+	"hosaka.cc/virga/internal/release"
 )
 
 func TestReadPackage(t *testing.T) {
