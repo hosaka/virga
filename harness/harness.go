@@ -125,6 +125,7 @@ import (
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -389,7 +390,7 @@ func options(s virga.Setup, bind Bindings, out io.Writer) (engine.Options, error
 
 // adapterDir is the directory of the adapter the test is in, where the binary has the relative path of an operation's own command from. Outside an adapter it is "", and an error when an operation of modules has such a command.
 func adapterDir(modules []module.Module) (string, error) {
-	repo, adapter, err := seam.Locate("")
+	repo, adapter, err := stagedcopy.Locate("")
 	if err == nil {
 		return filepath.Join(repo, adapter), nil
 	}

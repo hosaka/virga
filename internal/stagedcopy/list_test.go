@@ -1,4 +1,4 @@
-package seam_test
+package stagedcopy_test
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"hosaka.cc/virga/seam"
+	"hosaka.cc/virga/internal/stagedcopy"
 )
 
 // newCheckout is an empty checkout, with the developer's git configuration out of the way.
@@ -40,7 +40,7 @@ func git(t *testing.T, dir string, args ...string) {
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
 
-		return slices.Contains(seam.LocalEnvVars, name)
+		return slices.Contains(stagedcopy.LocalEnvVars, name)
 	})
 
 	out, err := cmd.CombinedOutput()
@@ -71,10 +71,10 @@ func commit(t *testing.T, dir string) {
 	git(t, dir, "commit", "--quiet", "-m", "c")
 }
 
-func list(t *testing.T, repo string) []seam.Entry {
+func list(t *testing.T, repo string) []stagedcopy.Entry {
 	t.Helper()
 
-	entries, err := seam.List(t.Context(), repo)
+	entries, err := stagedcopy.List(t.Context(), repo)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -82,7 +82,7 @@ func list(t *testing.T, repo string) []seam.Entry {
 	return entries
 }
 
-func wantPaths(t *testing.T, entries []seam.Entry, want ...string) {
+func wantPaths(t *testing.T, entries []stagedcopy.Entry, want ...string) {
 	t.Helper()
 
 	got := make([]string, 0, len(entries))
@@ -232,7 +232,7 @@ func TestListDropsEveryLocalVariable(t *testing.T) {
 	must(t, err)
 
 	for _, name := range strings.Fields(string(out)) {
-		if !slices.Contains(seam.LocalEnvVars, name) {
+		if !slices.Contains(stagedcopy.LocalEnvVars, name) {
 			t.Errorf("%s is local to a repository and isn't dropped", name)
 		}
 	}
@@ -276,7 +276,7 @@ func TestListRefusesWhenGitWarns(t *testing.T) {
 	// git won't follow a linked .gitignore, and warns whoever runs it.
 	must(t, os.Symlink("patterns", filepath.Join(repo, ".gitignore")))
 
-	_, err := seam.List(t.Context(), repo)
+	_, err := stagedcopy.List(t.Context(), repo)
 	want := "git warned while listing " + repo + ", and Virga stages only a list git is sure of: "
 
 	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "unable to access '.gitignore'") {
@@ -306,7 +306,7 @@ func TestListRefusesAnEmptyList(t *testing.T) {
 	write(t, top, "repo/main.tf", "a")
 	repo := filepath.Join(top, "repo")
 
-	_, err := seam.List(t.Context(), repo)
+	_, err := stagedcopy.List(t.Context(), repo)
 	want := "git lists no file under " + repo + ". A checkout above it may ignore the directory, and git init there gives it a list of its own"
 
 	if err == nil || err.Error() != want {
@@ -322,7 +322,7 @@ func TestListStopsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
-	_, err := seam.List(ctx, bin)
+	_, err := stagedcopy.List(ctx, bin)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("List = %v, want the context's error", err)
 	}
@@ -402,7 +402,7 @@ func TestListRefuses(t *testing.T) {
 			repo := newCheckout(t)
 			tc.make(t, repo)
 
-			_, err := seam.List(t.Context(), repo)
+			_, err := stagedcopy.List(t.Context(), repo)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("List = %v, want an error with %q", err, tc.want)
 			}
@@ -414,10 +414,10 @@ func TestListRefusesOutsideACheckout(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 
-	_, err := seam.List(t.Context(), dir)
+	_, err := stagedcopy.List(t.Context(), dir)
 	want := dir + " isn't in a git checkout, and Virga stages only what git lists. Run git init there, nothing needs committing"
 
-	if !errors.Is(err, seam.ErrNotACheckout) || err.Error() != want {
+	if !errors.Is(err, stagedcopy.ErrNotACheckout) || err.Error() != want {
 		t.Fatalf("List = %v, want %q wrapping ErrNotACheckout", err, want)
 	}
 }
@@ -453,8 +453,8 @@ func TestListWithoutGit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", "")
 
-	_, err := seam.List(t.Context(), dir)
-	if !errors.Is(err, seam.ErrNotACheckout) || !strings.Contains(err.Error(), "needs git") {
+	_, err := stagedcopy.List(t.Context(), dir)
+	if !errors.Is(err, stagedcopy.ErrNotACheckout) || !strings.Contains(err.Error(), "needs git") {
 		t.Fatalf("List = %v, want ErrNotACheckout naming git", err)
 	}
 }
@@ -466,7 +466,7 @@ func TestLocate(t *testing.T) {
 	write(t, repo, "virga/sub/main.go", "")
 
 	for _, dir := range []string{"virga", "virga/sub"} {
-		gotRepo, adapter, err := seam.Locate(filepath.Join(repo, dir))
+		gotRepo, adapter, err := stagedcopy.Locate(filepath.Join(repo, dir))
 		if err != nil || gotRepo != repo || adapter != "virga" {
 			t.Fatalf("Locate(%s) = %q, %q, %v", dir, gotRepo, adapter, err)
 		}
@@ -474,12 +474,12 @@ func TestLocate(t *testing.T) {
 
 	t.Chdir(filepath.Join(repo, "virga", "sub"))
 
-	gotRepo, adapter, err := seam.Locate("")
+	gotRepo, adapter, err := stagedcopy.Locate("")
 	if err != nil || gotRepo != repo || adapter != "virga" {
 		t.Fatalf("Locate of the working directory = %q, %q, %v", gotRepo, adapter, err)
 	}
 
-	_, _, err = seam.Locate(t.TempDir())
+	_, _, err = stagedcopy.Locate(t.TempDir())
 	if err == nil {
 		t.Fatal("Locate without a go.mod succeeded")
 	}

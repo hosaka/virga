@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package seam
+package stagedcopy
 
 import (
 	"errors"

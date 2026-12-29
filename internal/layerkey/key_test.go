@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -419,11 +419,11 @@ func TestWantedPassesOnAStagingRefusal(t *testing.T) {
 
 	d := data()
 	d.Staged = func() ([]layerkey.Input, []string, error) {
-		return nil, nil, fmt.Errorf("%w: /tmp/x", seam.ErrNotACheckout)
+		return nil, nil, fmt.Errorf("%w: /tmp/x", stagedcopy.ErrNotACheckout)
 	}
 
 	manifests, err := layerkey.Wanted(top, d, modules, fakeCoder{})
-	if !errors.Is(err, layerkey.ErrNoStagedCopy) || !errors.Is(err, seam.ErrNotACheckout) || !strings.HasPrefix(err.Error(), "layer platform: ") {
+	if !errors.Is(err, layerkey.ErrNoStagedCopy) || !errors.Is(err, stagedcopy.ErrNotACheckout) || !strings.HasPrefix(err.Error(), "layer platform: ") {
 		t.Errorf("Wanted = %v, want ErrNoStagedCopy and ErrNotACheckout of layer platform", err)
 	}
 

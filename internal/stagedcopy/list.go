@@ -1,60 +1,18 @@
-// Package seam has the seam, which is the one way in which Virga gives the
-// OpenTofu code of your repository its inputs in a test.
-//
-// A test never runs tofu in your repository. Virga makes a copy of the
-// repository, called the staged copy, and a module such as
-// [hosaka.cc/virga/tofu] runs tofu there on an environment, which is a virtual
-// cluster that Virga builds for tests. Virga copies your code as it is. But the
-// values that the code gets for your real cluster are wrong for a virtual one,
-// so the files that hold values get into a test in two other ways:
-//
-//   - An environment file has the values that differ from one cluster to the
-//     next, such as addresses, drives and secrets. Virga never copies it. A
-//     function of yours writes it for each staged copy, from the [Facts] of the
-//     environment.
-//   - The placement file says which member of the cluster runs what. Virga
-//     copies it, and a test can change it in the copy with a [Placement].
-//
-// # What a module author does
-//
-// Write a [Manifest] in the virga/ directory of your repository. It names the
-// environment files and the placement file. Then give it to the Seam of your
-// [hosaka.cc/virga.Setup]:
-//
-//	var seamManifest = seam.Manifest{
-//		Placement: "placement.auto.tfvars",
-//		Providers: []string{"lxc/incus"},
-//		Environment: []seam.File{
-//			{Path: "environment.auto.tfvars", Write: environment},
-//		},
-//	}
-//
-//	func environment(f seam.Facts) ([]byte, error) {
-//		return seam.Values(map[string]any{"remote": f.Name})
-//	}
-//
-// Read [Manifest] first, and then [Facts] and [Values].
-//
-// If a module of your own works on the staged copy, the module implements
-// [User], and its steps get a [Workspace]. Read those two for such a module.
-//
-// # The staged copy
+// Package stagedcopy builds the staged copy, which is the copy of a repository
+// that Virga makes for a test and runs tofu on. Package seam describes the
+// copy, and this package makes it.
 //
 // Virga builds the staged copy from the files that git lists for the
 // repository. These are the files that git tracks and the files that git
-// doesn't ignore, as they are in the working tree, so the copy has the changes
-// that you didn't commit yet. Virga never opens a file that git ignores. It
-// leaves out the environment files and the virga/ directory. The repository
-// must be in a git checkout, and it can't have a submodule or another
-// repository inside it.
+// doesn't ignore, as they are in the working tree. Virga never opens a file
+// that git ignores.
 //
-// # What Virga calls
-//
-// Virga itself calls the functions that build the staged copy: [Locate],
-// [List], [Manifest.Validate], [Manifest.Check], [Manifest.Staged],
-// [Manifest.Stage], [Sum], [Read] and [CheckEdits]. A module author doesn't
-// call them.
-package seam
+// [Locate] finds the repository, and [List] returns the files that git lists.
+// [Validate] and [Check] make sure that a [seam.Manifest] fits the repository.
+// [Staged] returns the files to copy, and [Stage] makes the copy. [Sum] and
+// [Read] hash and read one file without following a link, and [CheckEdits]
+// makes sure that a placement file can take the changes of a test.
+package stagedcopy
 
 import (
 	"bytes"

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -43,11 +44,11 @@ func (u unstageable) Unwrap() error {
 // a setup must have a manifest.
 func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 	if m != nil {
-		return m.Validate()
+		return stagedcopy.Validate(*m)
 	}
 
 	for _, each := range modules {
-		if seam.IsUser(each) {
+		if stagedcopy.IsUser(each) {
 			return fmt.Errorf("module %s works on a copy of the repository, and the setup doesn't describe that copy. Set Seam in virga/main.go", each.Name())
 		}
 	}
@@ -66,8 +67,8 @@ func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 // Repository lists the files of the repository with git, which has 30 seconds
 // for that. It returns an error when it finds no virga/ directory, when git
 // fails, and when the list doesn't fit m. m must not be nil.
-func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string, staged []seam.Entry, err error) {
-	repo, adapter, err := seam.Locate(dir)
+func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string, staged []stagedcopy.Entry, err error) {
+	repo, adapter, err := stagedcopy.Locate(dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -77,20 +78,20 @@ func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string,
 		return "", nil, err
 	}
 
-	err = m.Check(entries)
+	err = stagedcopy.Check(*m, entries)
 	if err != nil {
 		return "", nil, err
 	}
 
-	return repo, m.Staged(entries, adapter), nil
+	return repo, stagedcopy.Staged(*m, entries, adapter), nil
 }
 
-// list is seam.List within listDeadline. A ctx that ended is the error, whether or not git was out of time too.
-func list(ctx context.Context, repo string) ([]seam.Entry, error) {
+// list is stagedcopy.List within listDeadline. A ctx that ended is the error, whether or not git was out of time too.
+func list(ctx context.Context, repo string) ([]stagedcopy.Entry, error) {
 	bounded, cancel := context.WithTimeout(ctx, listDeadline)
 	defer cancel()
 
-	entries, err := seam.List(bounded, repo)
+	entries, err := stagedcopy.List(bounded, repo)
 
 	switch {
 	case err == nil:
@@ -105,7 +106,7 @@ func list(ctx context.Context, repo string) ([]seam.Entry, error) {
 }
 
 // fileInput is the input of a layer's key that is the staged file e with the hash sum.
-func fileInput(e seam.Entry, sum string) layerkey.Input {
+func fileInput(e stagedcopy.Entry, sum string) layerkey.Input {
 	return layerkey.Input{Name: filePrefix + e.Path, Hash: sum}
 }
 
@@ -133,7 +134,7 @@ func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layerkey.
 			return nil, nil, unstageable{err}
 		}
 
-		return inputs, m.Packages(), nil
+		return inputs, stagedcopy.Packages(*m), nil
 	}
 }
 
@@ -151,7 +152,7 @@ func stagedInputs(ctx context.Context, m *seam.Manifest, dir string) ([]layerkey
 			return nil, ctx.Err()
 		}
 
-		sum, err := seam.Sum(repo, e)
+		sum, err := stagedcopy.Sum(repo, e)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +178,7 @@ func (r *Run) checkRepository(ctx context.Context, d op.Definition) error {
 }
 
 func isUser(m module.Module) bool {
-	return seam.IsUser(m)
+	return stagedcopy.IsUser(m)
 }
 
 // checkUser refuses a workspace to the running operation when none of its modules works on the staged copy.
@@ -301,7 +302,7 @@ func (r *Run) stage(ctx context.Context) (w *seam.Workspace, err error) {
 	facts := r.facts()
 	facts.Address = addrs[0]
 
-	sums, err := r.manifest.Stage(repo, dir, staged, facts, r.placement)
+	sums, err := stagedcopy.Stage(*r.manifest, repo, dir, staged, facts, r.placement)
 	if err == nil {
 		err = r.holdToKey(staged, sums)
 	}
@@ -317,7 +318,7 @@ func (r *Run) stage(ctx context.Context) (w *seam.Workspace, err error) {
 }
 
 // holdToKey fails when what was staged, with the hashes it was copied with, isn't what the key of the layer being built is made of. Outside a layer's build it holds nothing.
-func (r *Run) holdToKey(staged []seam.Entry, sums []string) error {
+func (r *Run) holdToKey(staged []stagedcopy.Entry, sums []string) error {
 	if r.building == nil {
 		return nil
 	}

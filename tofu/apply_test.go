@@ -23,6 +23,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
@@ -201,14 +202,14 @@ func (b *bench) keeps(_ context.Context, owner string) (json.RawMessage, error) 
 
 // workspace stages the repository as a run does, with the environment a run gives a process.
 func (b *bench) workspace(ctx context.Context) (*seam.Workspace, error) {
-	entries, err := seam.List(ctx, b.repo)
+	entries, err := stagedcopy.List(ctx, b.repo)
 	if err != nil {
 		return nil, err
 	}
 
 	m, dir := seam.Manifest{Root: "infra"}, filepath.Join(b.t.TempDir(), "copy")
 
-	_, err = m.Stage(b.repo, dir, entries, seam.Facts{}, nil)
+	_, err = stagedcopy.Stage(m, b.repo, dir, entries, seam.Facts{}, nil)
 	if err != nil {
 		return nil, err
 	}

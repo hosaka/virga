@@ -1,6 +1,7 @@
 package seam_test
 
 import (
+	"strings"
 	"testing"
 
 	"hosaka.cc/virga/seam"
@@ -22,4 +23,20 @@ func TestWorkspaceClosesOnce(t *testing.T) {
 	}
 
 	must(t, seam.NewWorkspace("", "", "", nil, seam.Facts{}, nil).Close())
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantError(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want one with %q", err, want)
+	}
 }

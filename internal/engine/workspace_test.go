@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -202,7 +203,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 		t.Fatalf("Staged: %v", err)
 	}
 
-	entries, err := seam.List(t.Context(), repo)
+	entries, err := stagedcopy.List(t.Context(), repo)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -210,7 +211,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 	var want []layerkey.Input
 
 	for _, e := range entries {
-		sum, err := seam.Sum(repo, e)
+		sum, err := stagedcopy.Sum(repo, e)
 		if err != nil {
 			t.Fatalf("Sum(%s): %v", e.Path, err)
 		}
@@ -220,7 +221,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 		}
 	}
 
-	if len(want) != 3 || !slices.Equal(inputs, want) || !slices.Equal(roots, infra().Packages()) {
+	if len(want) != 3 || !slices.Equal(inputs, want) || !slices.Equal(roots, stagedcopy.Packages(*infra())) {
 		t.Fatalf("Staged() = %+v and the roots %q, want %+v and the manifest's packages", inputs, roots, want)
 	}
 }

@@ -1,8 +1,9 @@
-package seam_test
+package stagedcopy_test
 
 import (
 	"testing"
 
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/seam"
 )
 
@@ -20,7 +21,7 @@ func TestCheckEdits(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := seam.CheckEdits("placement.auto.tfvars", file, []seam.Edit{{Name: tc.attribute, Member: "node-2"}})
+			err := stagedcopy.CheckEdits("placement.auto.tfvars", file, []seam.Edit{{Name: tc.attribute, Member: "node-2"}})
 			if tc.want == "" {
 				must(t, err)
 

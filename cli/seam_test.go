@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -117,8 +118,8 @@ func TestASeamThatDoesNotValidateIsRefused(t *testing.T) {
 	c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Seam: m}
 
 	code, _, stderr := runWith(t, c, "--help")
-	if code != 2 || !strings.Contains(stderr, m.Validate().Error()) {
-		t.Fatalf("a setup whose seam leaves the repository = %d, %q, want 2 with %v", code, stderr, m.Validate())
+	if code != 2 || !strings.Contains(stderr, stagedcopy.Validate(*m).Error()) {
+		t.Fatalf("a setup whose seam leaves the repository = %d, %q, want 2 with %v", code, stderr, stagedcopy.Validate(*m))
 	}
 }
 

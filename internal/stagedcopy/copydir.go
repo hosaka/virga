@@ -1,4 +1,4 @@
-package seam
+package stagedcopy
 
 import (
 	"errors"

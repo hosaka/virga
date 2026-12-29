@@ -1,4 +1,4 @@
-package seam_test
+package stagedcopy_test
 
 import (
 	"bytes"

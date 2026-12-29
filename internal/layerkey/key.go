@@ -28,10 +28,10 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -366,7 +366,7 @@ func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, er
 		}
 	}
 
-	user := slices.IndexFunc(builders, func(m module.Module) bool { return seam.IsUser(m) })
+	user := slices.IndexFunc(builders, func(m module.Module) bool { return stagedcopy.IsUser(m) })
 	if user < 0 {
 		return inputs, roots, nil
 	}

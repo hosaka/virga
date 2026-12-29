@@ -32,6 +32,7 @@ import (
 	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/test/pick"
 	"hosaka.cc/virga/test/suite"
@@ -243,7 +244,7 @@ func (e *exampleTest) copy(t *testing.T) {
 
 	example := filepath.Join(e.checkout, "examples", e.name)
 
-	listed, err := seam.List(e.ctx, example)
+	listed, err := stagedcopy.List(e.ctx, example)
 	e.uninterrupted(t)
 
 	if err != nil {
@@ -251,7 +252,7 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	// Without a file to write or to edit, staging is a copy of what git lists.
-	_, err = seam.Manifest{}.Stage(example, e.repo, listed, seam.Facts{}, nil)
+	_, err = stagedcopy.Stage(seam.Manifest{}, example, e.repo, listed, seam.Facts{}, nil)
 	if err != nil {
 		t.Fatalf("copying %s: %v", example, err)
 	}
@@ -575,7 +576,7 @@ func (e *exampleTest) write(t *testing.T, name, format string) trace {
 		t.Fatal(err)
 	}
 
-	inKey, err := seam.Sum(e.repo, seam.Entry{Path: name, Mode: 0o644})
+	inKey, err := stagedcopy.Sum(e.repo, stagedcopy.Entry{Path: name, Mode: 0o644})
 	if err != nil {
 		t.Fatal(err)
 	}

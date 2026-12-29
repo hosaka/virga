@@ -1,4 +1,4 @@
-package seam
+package stagedcopy
 
 import (
 	"bytes"
@@ -11,12 +11,14 @@ import (
 	"io/fs"
 	"os"
 	"path"
+
+	"hosaka.cc/virga/seam"
 )
 
 // Stage makes the directory dir the staged copy of the repository repo. It
 // deletes everything in dir, or creates dir. Then it copies each of staged,
 // writes each environment file from the facts f, and makes edits in the copy of
-// the placement file. staged is the result of [Manifest.Staged].
+// the placement file. staged is the result of [Staged].
 //
 // sums has the hash of each of staged, in the same order, as [Sum] returns it.
 // Stage takes the hash from the bytes that it copies, before it makes the
@@ -32,7 +34,7 @@ import (
 // Stage follows no link in repo. If a file changed its kind since git listed
 // it, Stage returns an error. After an error that comes later than the
 // refusals, dir can have a part of the copy.
-func (m Manifest) Stage(repo, dir string, staged []Entry, f Facts, edits []Edit) (sums []string, err error) {
+func Stage(m seam.Manifest, repo, dir string, staged []Entry, f seam.Facts, edits []seam.Edit) (sums []string, err error) {
 	if len(edits) > 0 && m.Placement == "" {
 		return nil, errors.New("the seam manifest names no placement file")
 	}
@@ -226,7 +228,7 @@ func create(to *os.Root, name string, mode fs.FileMode, content io.Reader) error
 }
 
 // editFile makes the edits in the copy's placement file.
-func editFile(to *os.Root, name string, edits []Edit) error {
+func editFile(to *os.Root, name string, edits []seam.Edit) error {
 	content, err := to.ReadFile(name)
 	if err != nil {
 		return fmt.Errorf("editing %s: %w", name, err)

@@ -1,4 +1,4 @@
-package seam_test
+package stagedcopy_test
 
 import (
 	"fmt"
@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/seam"
 )
 
@@ -50,16 +51,16 @@ func tree(t *testing.T, dir string) map[string]string {
 }
 
 // stage stages and fails the test unless the hashes of what was copied are the ones Sum gives for the repository's files.
-func stage(t *testing.T, m seam.Manifest, repo, dir string, staged []seam.Entry, f seam.Facts, edits []seam.Edit) {
+func stage(t *testing.T, m seam.Manifest, repo, dir string, staged []stagedcopy.Entry, f seam.Facts, edits []seam.Edit) {
 	t.Helper()
 
-	got, err := m.Stage(repo, dir, staged, f, edits)
+	got, err := stagedcopy.Stage(m, repo, dir, staged, f, edits)
 	must(t, err)
 
 	var want []string
 
 	for _, e := range staged {
-		sum, err := seam.Sum(repo, e)
+		sum, err := stagedcopy.Sum(repo, e)
 		must(t, err)
 
 		want = append(want, sum)
@@ -91,7 +92,7 @@ func stageCopies(t *testing.T, forbid forbidding) {
 	write(t, dir, "environment.auto.tfvars", "earlier")
 
 	manifest := seam.Manifest{Environment: environment("environment.auto.tfvars", "envs/more.auto.tfvars")}
-	staged := manifest.Staged(list(t, repo), "virga")
+	staged := stagedcopy.Staged(manifest, list(t, repo), "virga")
 	stage(t, manifest, repo, dir, staged, seam.Facts{Name: "made-up"}, nil)
 
 	got := tree(t, dir)
@@ -126,10 +127,10 @@ func stageWritesASecretsFile(t *testing.T, forbid forbidding) {
 	manifest := seam.Manifest{Environment: environment("secrets.auto.tfvars")}
 	entries := list(t, repo)
 	wantPaths(t, entries, ".gitignore", "secrets.auto.tfvars.example")
-	must(t, manifest.Check(entries))
+	must(t, stagedcopy.Check(manifest, entries))
 
 	dir := filepath.Join(t.TempDir(), "copy")
-	stage(t, manifest, repo, dir, manifest.Staged(entries, "virga"), seam.Facts{Name: "made-up"}, nil)
+	stage(t, manifest, repo, dir, stagedcopy.Staged(manifest, entries, "virga"), seam.Facts{Name: "made-up"}, nil)
 
 	got := tree(t, dir)
 	want := map[string]string{
@@ -170,7 +171,7 @@ func TestStageAppliesEdits(t *testing.T) {
 		t.Fatalf("the repository's file = %q, %v", kept, err)
 	}
 
-	_, err = seam.Manifest{}.Stage(repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
+	_, err = stagedcopy.Stage(seam.Manifest{}, repo, dir, list(t, repo), seam.Facts{}, placement.Edits())
 	wantError(t, err, "the seam manifest names no placement file")
 }
 
@@ -230,12 +231,12 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 			must(t, os.Symlink("mod", filepath.Join(repo, "app")))
 
 			entries := list(t, repo)
-			changed := entries[slices.IndexFunc(entries, func(e seam.Entry) bool { return e.Path == tc.path })]
+			changed := entries[slices.IndexFunc(entries, func(e stagedcopy.Entry) bool { return e.Path == tc.path })]
 			tc.change(t, repo)
 
 			dir := t.TempDir()
 			want := tc.path + " changed while it was staged"
-			_, err := seam.Manifest{}.Stage(repo, dir, entries, seam.Facts{}, nil)
+			_, err := stagedcopy.Stage(seam.Manifest{}, repo, dir, entries, seam.Facts{}, nil)
 			wantError(t, err, want)
 
 			for path, content := range tree(t, dir) {
@@ -244,7 +245,7 @@ func TestStageRefusesWhatChanged(t *testing.T) {
 				}
 			}
 
-			_, err = seam.Sum(repo, changed)
+			_, err = stagedcopy.Sum(repo, changed)
 			wantError(t, err, want)
 		})
 	}
@@ -296,7 +297,7 @@ func TestStageUnderASwap(t *testing.T) {
 	copies := 0
 
 	for range 200 {
-		_, stageErr := manifest.Stage(repo, dir, entries, seam.Facts{}, nil)
+		_, stageErr := stagedcopy.Stage(manifest, repo, dir, entries, seam.Facts{}, nil)
 
 		content, err := os.ReadFile(filepath.Join(dir, "infra/a.tf")) //nolint:gosec // a file of this test's own directory
 		if string(content) == "secret" {
@@ -327,9 +328,9 @@ func TestStageNeedsAFileUnderTheRoot(t *testing.T) {
 	write(t, repo, "virga/infra/main.tf", "a")
 
 	manifest := seam.Manifest{Root: "virga/infra"}
-	staged := manifest.Staged(list(t, repo), "virga")
+	staged := stagedcopy.Staged(manifest, list(t, repo), "virga")
 
-	_, err := manifest.Stage(repo, t.TempDir(), staged, seam.Facts{}, nil)
+	_, err := stagedcopy.Stage(manifest, repo, t.TempDir(), staged, seam.Facts{}, nil)
 	wantError(t, err, "nothing under virga/infra is staged")
 }
 
@@ -387,7 +388,7 @@ func TestStageEmptiesOnlyACopy(t *testing.T) {
 			from, to := tc.paths(t, repo, copied)
 			before := []map[string]string{tree(t, repo), tree(t, copied)}
 
-			_, err := seam.Manifest{}.Stage(from, to, entries, seam.Facts{}, nil)
+			_, err := stagedcopy.Stage(seam.Manifest{}, from, to, entries, seam.Facts{}, nil)
 			wantError(t, err, tc.want)
 
 			if !maps.Equal(tree(t, repo), before[0]) || !maps.Equal(tree(t, copied), before[1]) {
@@ -431,7 +432,7 @@ func TestStageRefusesACopyThatIsACheckout(t *testing.T) {
 			entries := list(t, copied)
 			before := tree(t, dir)
 
-			_, err := seam.Manifest{}.Stage(copied, dir, entries, seam.Facts{}, nil)
+			_, err := stagedcopy.Stage(seam.Manifest{}, copied, dir, entries, seam.Facts{}, nil)
 
 			after := tree(t, dir)
 			if !maps.Equal(after, before) {
@@ -452,7 +453,7 @@ func TestReadFollowsNoLink(t *testing.T) {
 	entries := list(t, repo)
 	wantPaths(t, entries, ".gitignore", "file")
 
-	content, err := seam.Read(repo, entries[1])
+	content, err := stagedcopy.Read(repo, entries[1])
 	if err != nil || string(content) != "a" {
 		t.Fatalf("Read(file) = %q, %v, want its content", content, err)
 	}
@@ -460,7 +461,7 @@ func TestReadFollowsNoLink(t *testing.T) {
 	must(t, os.Remove(filepath.Join(repo, "file")))
 	must(t, os.Symlink("secret", filepath.Join(repo, "file")))
 
-	_, err = seam.Read(repo, entries[1])
+	_, err = stagedcopy.Read(repo, entries[1])
 	wantError(t, err, "file changed while it was staged")
 }
 
@@ -474,10 +475,10 @@ func TestSum(t *testing.T) {
 		entries := list(t, repo)
 		wantPaths(t, entries, "file", "link")
 
-		ofFile, err := seam.Sum(repo, entries[0])
+		ofFile, err := stagedcopy.Sum(repo, entries[0])
 		must(t, err)
 
-		ofLink, err := seam.Sum(repo, entries[1])
+		ofLink, err := stagedcopy.Sum(repo, entries[1])
 		must(t, err)
 
 		return ofFile, ofLink
