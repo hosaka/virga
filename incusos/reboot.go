@@ -95,14 +95,16 @@ func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why 
 var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member, and bring back what ran on it",
-	Description: `Reboot one member, and bring back what ran on it. Every other member must be Online, and
-its IncusOS must report it as ready, so that the cluster never loses a second member.
-The member itself must be Online or Evacuated.
+	Description: `Reboot one member, and bring back what ran on it. While it reboots, its instances run on
+another member or are stopped. Every other member must be Online, and its IncusOS must
+report it as ready, so that the cluster never loses a second member. The member itself
+must be Online or Evacuated.
 
 Virga does this:
   - Incus evacuates the member. Each instance moves to another member or stops, as its
-    cluster.evacuate says. A module can have all of them stop where they are. Virga
-    waits for as long as this takes.
+    cluster.evacuate says. A module can decide that all of them stop where they are.
+    linstor does so if an app on LINSTOR might not start on another member. Virga waits
+    for as long as this takes.
   - If every other member is still up, the member reboots through its own IncusOS API
     (POST /1.0/system/:reboot).
   - Virga waits until the member is ready and back in the cluster, and the members can

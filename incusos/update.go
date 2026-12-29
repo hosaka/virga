@@ -78,9 +78,10 @@ type RebootRequirer interface {
 var Update = op.New(op.Spec[UpdateArgs]{
 	Name:    "update",
 	Summary: "Update IncusOS on every member, one member at a time",
-	Description: `Update IncusOS on every member, one member at a time. The first part of the update stages
-the new release: every member downloads it, and starts it at its next reboot. The second
-part reboots the members.
+	Description: `Update IncusOS on every member, one member at a time. The first part of the update
+stages the new release: every member downloads it, and starts it at its next reboot.
+This restarts Incus on the member. The second part reboots the members. While a member
+reboots, its instances run on another member or are stopped.
 
 Virga updates to the newest release on the channel that the members follow. It reads
 that from the index of the server that they get their updates from. If every member has
@@ -112,14 +113,14 @@ The update is refused before it changes anything if:
   - Virga can't tell which release is offered, because the members' provider isn't images,
     they name no channel, or the index can't be read or verified
 
-In the last case --stage-only still works. Every member checks for updates, and Virga
-waits until the checks end. Then run virga incusos update again to reboot the members into
-the release that they staged.
+If Virga can't tell which release is offered, --stage-only still works. Every member
+checks for updates, and Virga waits until the checks end. Then run virga incusos update
+again to reboot the members into the release that they staged.
 
 Virtual clusters:
 A virtual cluster stays on the release that it was installed with, until a test offers it
-another one. So outside of a test this command is always refused on an environment. To try
-a release before you update a real cluster, add a test like this to virga/, and import
+another one. So without such a test this command is refused on an environment. To try a
+release before you update a real cluster, add a test like this to virga/, and import
 hosaka.cc/virga/incusos there:
 
     func TestUpdate(t *testing.T) {
@@ -130,7 +131,8 @@ hosaka.cc/virga/incusos there:
     	c.Check(t, cluster.Healthy)
     }
 
-c.Offer names the release to update to. VIRGA_RELEASE names the one to start from:
+c.Offer names the release to update to. It must be the newest one on its channel, or one
+that Virga downloaded while it was the newest. VIRGA_RELEASE names the one to start from:
 
     VIRGA_RELEASE=202612192303 virga test -- -run TestUpdate`,
 	Examples: []string{"virga incusos update --cluster home --dry-run", "virga incusos update --cluster home", "virga incusos update --cluster home --stage-only", "virga incusos update --cluster home --detach"},
