@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
@@ -44,7 +45,7 @@ type InitOptions struct {
 	Stderr  io.Writer
 }
 
-// Init creates In/virga with one passing scenario and tidies its go.mod. When it fails it leaves no directory it made.
+// Init creates In/virga with one passing scenario, tidies its go.mod and has git ignore install images in In. When it fails it leaves no directory it made.
 func Init(ctx context.Context, o InitOptions) (err error) {
 	if !topologyName.MatchString(o.Name) {
 		return fmt.Errorf("%q %w", o.Name, ErrName)
@@ -93,7 +94,41 @@ func Init(ctx context.Context, o InitOptions) (err error) {
 		return fmt.Errorf("go mod tidy: %w", err)
 	}
 
-	return nil
+	return ignoreImages(o.In)
+}
+
+// imagePattern is the line of a .gitignore that ignores the images virga incusos media writes, which may hold a key or a password.
+const imagePattern = "*.img"
+
+// ignoreImages appends imagePattern to dir's .gitignore, which it creates when there is none, unless a line of the file is the pattern.
+func ignoreImages(dir string) error {
+	path := filepath.Join(dir, ".gitignore")
+
+	content, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	for line := range strings.Lines(string(content)) {
+		// As git reads it, without the spaces and the carriage return at its end.
+		if strings.TrimRight(line, " \r\n") == imagePattern {
+			return nil
+		}
+	}
+
+	added := "# virga\n" + imagePattern + "\n"
+	if len(content) > 0 && !bytes.HasSuffix(content, []byte("\n")) {
+		added = "\n" + added
+	}
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+
+	_, err = f.WriteString(added)
+
+	return errors.Join(err, f.Close())
 }
 
 // files are the virga directory's files by name.

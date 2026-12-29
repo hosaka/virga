@@ -68,6 +68,11 @@ func TestInit(t *testing.T) {
 		}
 	}
 
+	ignored, err := os.ReadFile(filepath.Join(in, ".gitignore"))
+	if err != nil || string(ignored) != "# virga\n*.img\n" {
+		t.Fatalf(".gitignore = %q, %v, want install images ignored", ignored, err)
+	}
+
 	top, err := topology.Load(filepath.Join(dir, "topology.yaml"))
 	if err != nil || top.Name != "lab-2" {
 		t.Fatalf("Load(topology.yaml) = %+v, %v, want the name lab-2", top, err)
@@ -127,6 +132,18 @@ func TestInitRefusesADirectoryThatExists(t *testing.T) {
 	if err != nil || string(content) != "mine" {
 		t.Fatalf("main.go holds %q, %v, want mine", content, err)
 	}
+
+	requireNone(t, filepath.Join(in, ".gitignore"))
+}
+
+// requireNone fails the test unless nothing is at path.
+func requireNone(t *testing.T, path string) {
+	t.Helper()
+
+	_, err := os.Lstat(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Lstat(%s) = %v, want nothing there", path, err)
+	}
 }
 
 func TestInitRemovesWhatItWroteWhenTidyFails(t *testing.T) {
@@ -140,8 +157,66 @@ func TestInitRemovesWhatItWroteWhenTidyFails(t *testing.T) {
 		t.Fatalf("Init() = %v, want go mod tidy to fail", err)
 	}
 
-	_, err = os.Stat(filepath.Join(in, "virga"))
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("Stat(virga) = %v, want no directory", err)
+	requireNone(t, filepath.Join(in, "virga"))
+	requireNone(t, filepath.Join(in, ".gitignore"))
+}
+
+func TestIgnoreImages(t *testing.T) {
+	const added = "# virga\n*.img\n"
+
+	for before, want := range map[string]string{
+		"":                   added,
+		"dist/\n":            "dist/\n" + added,
+		"dist/":              "dist/\n" + added,
+		"dist/\r\n":          "dist/\r\n" + added,
+		"!*.img\n":           "!*.img\n" + added,
+		"/disk.img\n":        "/disk.img\n" + added,
+		"# *.img\n":          "# *.img\n" + added,
+		"*.img\n":            "*.img\n",
+		"*.img":              "*.img",
+		"dist/\r\n*.img\r\n": "dist/\r\n*.img\r\n",
+		"*.img  \ndist/\n":   "*.img  \ndist/\n",
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, ".gitignore")
+
+		if before != "" {
+			write(t, path, before)
+		}
+
+		err := adapter.IgnoreImages(dir)
+		got, readErr := os.ReadFile(path)
+
+		if err != nil || readErr != nil || string(got) != want {
+			t.Errorf("a .gitignore of %q became %q, %v, %v, want %q", before, got, err, readErr, want)
+		}
+	}
+}
+
+func TestIgnoreImagesKeepsTheFilesMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".gitignore")
+	write(t, path, "dist/\n")
+
+	err := os.Chmod(path, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = adapter.IgnoreImages(dir)
+	info, statErr := os.Stat(path)
+
+	if err != nil || statErr != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("ignoreImages() = %v, then the mode is %v, %v, want 0600", err, info.Mode(), statErr)
+	}
+}
+
+func TestIgnoreImagesFailsOnADirectory(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, ".gitignore", "a"), "")
+
+	err := adapter.IgnoreImages(dir)
+	if err == nil || !strings.Contains(err.Error(), ".gitignore") {
+		t.Fatalf("ignoreImages() of a directory = %v, want an error that names it", err)
 	}
 }
