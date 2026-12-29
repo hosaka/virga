@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,8 +56,10 @@ type Joiner interface {
 	BeforeJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 
 	// AfterJoin adds to the plan p what the module does when a.Node is a
-	// member with the status Online and has its storage pools. The plan has
-	// a wait for that before the entries of AfterJoin.
+	// member with the status Online and has the storage pools of the
+	// cluster. The plan has a wait for that before the entries of AfterJoin.
+	// The wait passes over a storage pool that is Pending on every member,
+	// so a.Node doesn't have that pool yet.
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
@@ -116,12 +119,24 @@ func takesPartInJoin(m module.Module) bool {
 //   - A step deletes each server certificate that an earlier join left in the
 //     cluster under the name of the node.
 //   - Virga calls [Joiner.BeforeJoin] of each module.
-//   - The node gets its storage and joins, with the keys that
-//     [MemberConfigurer.MemberConfig] of each module returns.
-//   - Virga waits until the node is a member with the status Online and has its
-//     storage pools, and then calls [Joiner.AfterJoin] of each module.
+//   - The node gets its storage and joins, with the keys below.
+//   - Virga waits until the node is a member with the status Online and has the
+//     storage pools of the cluster, and then calls [Joiner.AfterJoin] of each
+//     module.
 //   - Virga waits until every member reaches every other member. It leaves out
 //     a member that was off when the plan was made.
+//
+// When the node joins, it gives Incus these keys:
+//
+//   - For each storage pool that the cluster section of the topology lists and
+//     the cluster has, the source that the topology gives the pool on the node.
+//   - The keys that [MemberConfigurer.MemberConfig] of each module returns.
+//   - For each other storage pool that the cluster has, the source that the
+//     members with the status Online have in common.
+//
+// If a storage pool is Pending on every member that Virga read, other than the
+// node itself, the cluster doesn't have the pool yet. The join then adds no
+// source for the pool and doesn't wait for it.
 //
 // Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
 // for a test.
@@ -178,7 +193,7 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Wait(joinedWait(a.Node, off))
 
 	p.Post(a.Node+" is an online member", MemberIs(a.Node, Online))
-	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
+	p.Post("every pool is created on "+a.Node, poolsJoinedOn(a.Node))
 }
 
 // joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, and the keys outside for the others.
@@ -197,7 +212,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
-		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
+		Check:    every(MemberIs(a.Node, Online), poolsJoinedOn(a.Node)),
 		Deadline: onlineDeadline,
 	})
 
@@ -489,7 +504,7 @@ func commonSource(c *model.Cluster, pool, node string) (string, error) {
 		case first == "":
 			first = member
 		case p.Source != members[first].Source:
-			return "", fmt.Errorf("pool %s has the source %s on %s and %s on %s, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node", pool, members[first].Source, first, p.Source, member)
+			return "", fmt.Errorf("pool %s has %s on %s and %s on %s, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node", pool, theSource(members[first].Source), first, cmp.Or(p.Source, "none"), member)
 		}
 	}
 
@@ -501,6 +516,15 @@ func commonSource(c *model.Cluster, pool, node string) (string, error) {
 	}
 
 	return members[first].Source, nil
+}
+
+// theSource names source in a sentence, and says so when it is empty.
+func theSource(source string) string {
+	if source == "" {
+		return "no source"
+	}
+
+	return "the source " + source
 }
 
 // unusedBySection holds when s puts no pool of its own at source on node, where the pool named pool is.
@@ -515,15 +539,55 @@ func unusedBySection(s Settings, pool, source, node string) error {
 	return nil
 }
 
-// clusterHas says whether a member of c's cluster has the Incus pool named pool in a status other than Pending. An entry that wasn't read counts.
+// clusterHas says whether c's cluster has the Incus pool named pool.
 func clusterHas(c *model.Cluster, pool string) bool {
-	for _, p := range From(c).Pools[pool] {
-		if p.Status != api.StoragePoolStatusPending {
+	return hadBy(From(c).Pools[pool])
+}
+
+// hadBy says whether members, with what each has of one pool, have it: one that was read has it in a status other than Pending, or none was read.
+func hadBy(members map[string]Pool) bool {
+	pending := false
+
+	for _, p := range members {
+		switch {
+		case p.Unread != "":
+			continue
+		case p.Status != api.StoragePoolStatusPending:
 			return true
 		}
+
+		pending = true
 	}
 
-	return false
+	return len(members) > 0 && !pending
+}
+
+// poolsJoinedOn is PoolsCreatedOn(member) over the pools that the other members have in the model it judges.
+func poolsJoinedOn(member string) model.Check {
+	return func(c *model.Cluster) error {
+		err := formed(c)
+		if err != nil {
+			return err
+		}
+
+		s := From(c)
+		if s.PoolsUnread != "" {
+			return fmt.Errorf("the cluster's pools weren't read: %s", s.PoolsUnread)
+		}
+
+		var errs []error
+
+		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
+			others := maps.Clone(s.Pools[pool])
+			delete(others, member)
+
+			if hadBy(others) {
+				errs = append(errs, PoolCreated(pool, member)(c))
+			}
+		}
+
+		return join(errs)
+	}
 }
 
 // formed holds when the cluster is formed and its members were read.
