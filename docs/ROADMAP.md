@@ -159,6 +159,7 @@ The table shows where each operation or part was proven. A decide test runs the 
 | ovn's part in the update | yes | | |
 | a layer built through a bound script, an interrupted apply | yes | yes, by hand | |
 | a released binary, its `virga test` and its layer keys | | yes, `v0.1.0-rc.1` and `v0.1.0`, release 202612240411 | |
+| pools that differ from node to node, a join while a pool is pending | yes, 2026-12-30 | yes, 2026-12-30, release 202612240411 | |
 
 No test saw a LINSTOR satellite reconnect on a cluster while Virga evaluated the gates of a power-off, an update or a reboot, because a test cannot time that moment there. `TestPowerOffRidesOutASatellite` has the case on models. `TestUpdatePart` and `TestRebootPart` make sure that the gates of the other two operations observe for the same time.
 
