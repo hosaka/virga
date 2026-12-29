@@ -10,11 +10,14 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +34,7 @@ import (
 	"hosaka.cc/virga/op"
 	releases "hosaka.cc/virga/release"
 	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/seed"
 	"hosaka.cc/virga/topology"
 )
 
@@ -478,6 +482,67 @@ func TestMediaTakesTheRemotesCertificate(t *testing.T) {
 
 		if bytes.Contains(data, []byte("KEY of")) {
 			t.Fatalf("%s: incus.yaml is %s, want no key in it", r.image, data)
+		}
+	}
+}
+
+// indented are the lines of text from the one that starts with first on that are indented as code is, without their indent.
+func indented(t *testing.T, text, first string) string {
+	t.Helper()
+
+	const indent = "    "
+
+	_, rest, found := strings.Cut(text, "\n"+indent+first)
+	if !found {
+		t.Fatalf("no example that starts with %q in:\n%s", first, text)
+	}
+
+	lines := []string{first}
+
+	for i, line := range strings.Split(rest, "\n") {
+		switch {
+		case i == 0:
+			lines[0] += line
+		case line == "" || strings.HasPrefix(line, indent):
+			lines = append(lines, strings.TrimPrefix(line, indent))
+		default:
+			return strings.Join(lines, "\n")
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// mediaHelp is the description of virga incusos media.
+func mediaHelp() string {
+	return incusos.Module{}.Locals()[0].Description
+}
+
+func TestMediaHelpExampleIsATopology(t *testing.T) {
+	top, err := topology.Parse([]byte("name: home\n" + indented(t, mediaHelp(), "nodes:")))
+	if err != nil {
+		t.Fatalf("Parse(the example) = %v", err)
+	}
+
+	files, err := seed.Real(top, "node-1", "PEM", module.Seeds{})
+	if err != nil {
+		t.Fatalf("Real(the example) = %v", err)
+	}
+
+	for _, name := range []string{"install.yaml", "network.yaml", "services.yaml"} {
+		if len(files[name]) == 0 {
+			t.Errorf("the example gives no %s, only %v", name, slices.Sorted(maps.Keys(files)))
+		}
+	}
+}
+
+func TestMediaHelpListsTheHardware(t *testing.T) {
+	hardware := reflect.TypeFor[topology.Hardware]()
+
+	for i := range hardware.NumField() {
+		name, _, _ := strings.Cut(hardware.Field(i).Tag.Get("yaml"), ",")
+		if !strings.Contains(mediaHelp(), "\n  "+name+" ") {
+			t.Errorf("the help of media doesn't list hardware.%s:\n%s", name, mediaHelp())
 		}
 	}
 }

@@ -23,22 +23,59 @@ const copyChunk = 64 << 20
 // media is virga incusos media.
 var media = op.Local{
 	Name:    "media",
-	Summary: "Build the install image of a real node",
-	Description: `Build the install image of a real node: the release's raw image with the node's seeds
-in its seed partition, for a USB stick. Whoever boots the stick installs IncusOS on
-the disk the node's hardware.install picks.
+	Summary: "Build the image that installs IncusOS on a real node",
+	Description: `Build the image that installs IncusOS on a real node. Write the image to a USB stick and
+boot the node from it. Any machine that boots from the stick installs IncusOS on the disk
+that hardware.install selects, so don't boot another machine from it.
 
-The seeds come from the node's hardware in the topology, and the modules add the
-applications they need. Unless hardware.network sets them, its hostname is the node's
-name and its domain and timezone are the topology's. The release's index has to be
-signed by upstream.
+The image is the release's raw image together with the node's own settings. These come from
+hardware, in the node's entry in the topology:
 
-The node trusts the Incus client's own certificate, client.crt. A remote may have a
-certificate of its own, and Virga then reaches its cluster with that one, so name the
-remote with --remote for the node to trust it.
+  install       the disk to install on, and whether to overwrite data on it. Required
+  network       interfaces, bonds, VLANs, DNS, time and proxy
+  update        the channel to follow, and how often to check for updates
+  provider      the server that updates come from
+  services      services of IncusOS, such as ovn, tailscale or iscsi
+  applications  applications to install beside Incus, such as gpu-support
 
-Only you can read the image, since the seeds may hold a key or a password. An output
-that exists is refused, and a failure leaves none.`,
+IncusOS uses its defaults for everything except install, when it isn't there. For example,
+a node with a fixed address and OVN:
+
+    nodes:
+      - name: node-1
+        address: 10.0.0.11
+        hardware:
+          install:
+            target: {id: nvme-Samsung_SSD_990}
+          network:
+            interfaces:
+              - name: lan
+                hwaddr: 00:16:3e:12:34:56
+                addresses: [10.0.0.11/24]
+                routes: [{to: 0.0.0.0/0, via: 10.0.0.1}]
+                roles: [management, cluster, instances]
+            dns: {nameservers: [10.0.0.1]}
+          services:
+            ovn:
+              enabled: true
+              database: tcp:10.0.0.11:6642
+              tunnel_address: 10.0.0.11
+              tunnel_protocol: geneve
+
+Every field is described at https://linuxcontainers.org/incus-os/docs/main/reference/seed/
+
+Virga adds the hostname, domain and time zone from the topology where network doesn't set
+them, the application incus, and the applications that the loaded modules need.
+
+Virga also adds a client certificate that the node will trust, so that Virga can reach the
+node once it is installed. This is client.crt of your Incus client. If your client has
+another certificate for the cluster's remote, name the remote with --remote.
+
+The command fails if the index of the release isn't signed by the IncusOS project.
+
+The image has the file mode 0600, so that only you can read it, because it may hold a
+password or a private key. A file that exists isn't overwritten. A build that fails leaves
+no file behind.`,
 	Examples: []string{
 		"virga incusos media node-1",
 		"virga incusos media node-1 --remote home",
@@ -46,11 +83,11 @@ that exists is refused, and a failure leaves none.`,
 		"virga incusos media node-1 --architecture aarch64",
 	},
 	Args: []op.Arg{
-		{Name: "node", Help: "the topology's node to build the image for", Positional: true},
-		{Name: "remote", Help: "the cluster's Incus remote, for the node to trust its client certificate, client.crt without it"},
-		{Name: "release", Help: "the IncusOS release to install, the newest on stable without it"},
-		{Name: "architecture", Help: "the node's architecture, x86_64 or aarch64, this machine's without it"},
-		{Name: "output", Help: "the image's path, <node>-<release>.img in the working directory without it"},
+		{Name: "node", Help: "the node to build the image for, by its name in the topology", Positional: true},
+		{Name: "remote", Help: "the Incus remote of the cluster, whose client certificate the node will trust (default client.crt)"},
+		{Name: "release", Help: "the IncusOS release to install (default the newest on stable)"},
+		{Name: "architecture", Help: "the architecture of the node, x86_64 or aarch64 (default this machine's)"},
+		{Name: "output", Help: "the path of the image (default <node>-<release>.img in the working directory)"},
 	},
 	Run: runMedia,
 }

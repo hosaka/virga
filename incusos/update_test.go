@@ -130,7 +130,7 @@ func onDefaultServer(c *model.Cluster) {
 func TestTarget(t *testing.T) {
 	const (
 		stageOnly = ". With --stage-only the update stages what it offers, and a new virga incusos update rolls it"
-		pinned    = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
+		pinned    = ". A virtual cluster stays on its release until a test offers it another one with c.Offer. virga incusos update --help shows such a test"
 	)
 
 	cases := []struct {
@@ -1550,5 +1550,21 @@ func TestResumeChecksAgainAfterACheckThatStagedNothing(t *testing.T) {
 	way := w.OnFailure(w.Check(live))
 	if way != "" {
 		t.Errorf("the wait goes on with %q, want nothing beside the resume", way)
+	}
+}
+
+func TestUpdateHelpNamesTheTest(t *testing.T) {
+	help := incusos.Update.Description()
+
+	for _, want := range []string{"func TestUpdate(t *testing.T) {", "c.Offer(t, ", "c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))", "virga test -- -run TestUpdate"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the update's help lacks %q:\n%s", want, help)
+		}
+	}
+
+	for _, example := range incusos.Update.Examples() {
+		if !strings.Contains(example, "--cluster ") {
+			t.Errorf("the example %q is refused, since only a test updates an environment", example)
+		}
 	}
 }

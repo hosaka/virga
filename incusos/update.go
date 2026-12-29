@@ -45,11 +45,11 @@ const (
 const knownWithin = 10 * time.Second
 
 // pinnedHint ends why a virtual cluster has no target.
-const pinnedHint = ". A virtual cluster is pinned until a test offers it a release, c.Offer in a scenario"
+const pinnedHint = ". A virtual cluster stays on its release until a test offers it another one with c.Offer. virga incusos update --help shows such a test"
 
 // UpdateArgs are the arguments of virga incusos update.
 type UpdateArgs struct {
-	StageOnly bool `flag:"stage-only" help:"Stage the update on every member and reboot none"`
+	StageOnly bool `flag:"stage-only" help:"Stage the release on every member, and reboot none"`
 }
 
 // Updater is a module that takes part in an update.
@@ -77,31 +77,62 @@ type RebootRequirer interface {
 // Update brings every member to the release its provider offers.
 var Update = op.New(op.Spec[UpdateArgs]{
 	Name:    "update",
-	Summary: "Bring every member to the release its provider offers",
-	Description: `Bring every member to the release its provider offers, in two phases, the way Operations
-Center rolls a cluster. The target is the release every member has staged, when one doesn't
-run it yet. Otherwise it is the newest release on the members' channel, read from the index
-of their images provider. A channel no release carries refuses the update. So does a member
-that runs a release newer than the channel's newest, since IncusOS installs no older one.
+	Summary: "Update IncusOS on every member, one member at a time",
+	Description: `Update IncusOS on every member, one member at a time. The first part of the update stages
+the new release: every member downloads it, and starts it at its next reboot. The second
+part reboots the members.
 
-The stage checks each member that hasn't staged the target, one at a time, with
-POST /1.0/system/update/:check on its IncusOS API, which updates its applications at once
-and stages the OS, and waits until the member has staged the target. Incus restarts on each
-member as it is updated, and the members behind are Blocked until the last one is staged,
-so the stage ends with a wait until every member is Online again. --stage-only stops there.
+Virga updates to the newest release on the channel that the members follow, which it reads
+from the index of the server that they get their updates from. If every member has staged
+the same release already and one of them doesn't run it yet, Virga updates to that one.
 
-The roll then reboots each member that doesn't run the target, and each that a module needs
-rebooted all the same, one at a time, as virga incusos reboot does: the members that don't
-vote first, then the voters, the database leader last, in an order the modules that take part
-can constrain. When a module can't tell whether a member has to reboot, the update is refused.
-The roll stops at a member that boots another release than the target. After the last member
-it waits until every member passes a request to the others.
+Part one, the stage:
+  - Each member that hasn't staged the release checks for updates, one after the other
+    (POST /1.0/system/update/:check on its IncusOS API).
+  - IncusOS updates the member's applications at once, which restarts its Incus, and
+    stages the release.
+  - Until every member runs the same version of Incus, those with the older version have
+    the status Blocked. The stage ends when every member is Online again.
+  - With --stage-only the update ends here.
 
-When what the provider offers isn't known, with a provider other than images, with members
-that name no channel or with an index that can't be read or verified, the update is refused
-unless --stage-only, which checks every member and waits for each check to finish. A second
-virga incusos update then rolls the release they staged.`,
-	Examples: []string{"virga incusos update", "virga incusos update --stage-only", "virga incusos update --dry-run", "virga incusos update --detach"},
+Part two, the reboots:
+  - Each member that doesn't run the release reboots, one after the other, as with
+    virga incusos reboot. A module can ask for the reboot of other members too.
+  - Members without a vote in the cluster's database go first, then those with one, and
+    the database leader goes last. A module can put members in another order.
+  - If a member starts another release than the new one, the update stops there.
+  - The update ends when every member can reach every other member.
+
+The update is refused before it changes anything if:
+  - no release is on the members' channel
+  - a member runs a newer release than the newest one on the channel, because IncusOS
+    doesn't install an older release
+  - a module can't tell whether a member has to reboot
+  - Virga can't tell which release is offered, because the members' provider isn't images,
+    they name no channel, or the index can't be read or verified
+
+In the last case --stage-only still works. Every member checks for updates, and Virga
+waits until the checks end. Then run virga incusos update again to reboot the members into
+the release that they staged.
+
+Virtual clusters:
+A virtual cluster stays on the release that it was installed with, until a test offers it
+another one. So outside of a test this command is always refused on an environment. To try
+a release before you update a real cluster, add a test like this to virga/, and import
+hosaka.cc/virga/incusos there:
+
+    func TestUpdate(t *testing.T) {
+    	c := harness.Start(t, setup, cluster.Clustered, nil)
+
+    	c.Offer(t, "202612240411")
+    	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
+    	c.Check(t, cluster.Healthy)
+    }
+
+c.Offer names the release to update to. VIRGA_RELEASE names the one to start from:
+
+    VIRGA_RELEASE=202612192303 virga test -- -run TestUpdate`,
+	Examples: []string{"virga incusos update --cluster home --dry-run", "virga incusos update --cluster home", "virga incusos update --cluster home --stage-only", "virga incusos update --cluster home --detach"},
 	Observe:  observeOffers,
 	Plan:     planUpdate,
 	TakesPart: func(m module.Module) bool {
