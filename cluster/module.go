@@ -135,7 +135,17 @@ func (Module) DecodePart(data []byte) (any, error) {
 
 // Checks are what virga status evaluates.
 func (Module) Checks() []model.NamedCheck {
-	return []model.NamedCheck{{Name: "cluster.healthy", Check: Healthy}}
+	return []model.NamedCheck{{
+		Name:    "cluster.healthy",
+		Check:   Healthy,
+		Summary: "Check that every member is online and every storage pool is created",
+		Covers: `The check passes when every member of the Incus cluster has the status Online and every
+storage pool has the status Created on every member. It fails when Virga can't read the
+cluster's pools, instances or certificates.
+
+It doesn't look at replicated storage, at the overlay network or at whether an instance
+runs. The linstor and ovn modules have checks for the first two.`,
+	}}
 }
 
 // Operations are bootstrap, join, remove, poweroff and poweron.
@@ -156,8 +166,8 @@ func (Module) PowerOn() op.Intent {
 // StatusColumns are whether something answers at each node's address and whether its Incus says it's clustered.
 func (Module) StatusColumns() []module.Column {
 	return []module.Column{
-		{Header: "ANSWERS", Value: answers},
-		{Header: "CLUSTERED", Value: clustered},
+		{Header: "ANSWERS", Help: "whether anything answers at the node's address", Value: answers},
+		{Header: "CLUSTERED", Help: "whether the node's own Incus says that it is part of a cluster", Value: clustered},
 	}
 }
 
