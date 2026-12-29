@@ -23,16 +23,17 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// section is the cluster section, whose pools are on drives of node-1 and in IncusOS's pool local on the others.
+// section is the cluster section. The pools data and bulk are on drives of node-1 and in IncusOS's pool local on the others, and late is in local on every node.
 const section = `pools:
   - {name: data, driver: zfs, drives: [data], in_local: [node-2, node-3], local_quota: 2GiB}
   - {name: bulk, driver: zfs, drives: [bulk], in_local: [node-2, node-3], created_by: code}
+  - {name: late, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}
 `
 
 // dataQuota is the section's local_quota of data, in bytes.
 const dataQuota = 2147483648
 
-// members are the nodes of the topology, and pools the Incus pools that the cluster ends up with.
+// members are the nodes of the topology, and pools the Incus pools that the cluster has when it loses node-3.
 var (
 	members = []string{"node-1", "node-2", "node-3"}
 	pools   = []string{"data", "bulk", "local"}
@@ -43,6 +44,7 @@ var sources = map[string]map[string]string{
 	"data":  {"node-1": "data/incus", "node-2": "local/data", "node-3": "local/data"},
 	"bulk":  {"node-1": "bulk/incus", "node-2": "local/bulk", "node-3": "local/bulk"},
 	"local": {"node-1": "local/incus", "node-2": "local/incus", "node-3": "local/incus"},
+	"late":  {"node-1": "local/late", "node-2": "local/late", "node-3": "local/late"},
 }
 
 // storageTest is the cluster that TestClusterStorageNode's steps share, each working on what the ones before it left.
@@ -50,7 +52,7 @@ type storageTest struct {
 	c *harness.Cluster
 }
 
-// TestClusterStorageNode bootstraps a cluster in which node-1 alone has drives, creates the pools that Virga leaves to the code, then loses node-3 and joins it again.
+// TestClusterStorageNode bootstraps a cluster in which node-1 alone has drives, creates the pools that Virga leaves to the code, then loses node-3 and joins it again while the pool late is Pending.
 func TestClusterStorageNode(t *testing.T) {
 	n := suite.Name(t)
 	setup := virga.Setup{
@@ -69,6 +71,7 @@ func TestClusterStorageNode(t *testing.T) {
 		{Name: "healthy", Run: s.healthy},
 		{Name: "lost", Run: s.lost},
 		{Name: "rejoined", Run: s.rejoined},
+		{Name: "late", Run: s.late},
 	})
 }
 
@@ -96,13 +99,13 @@ func storageTopology(t *testing.T, name string) *topology.Topology {
 	return top
 }
 
-// bootstrapped finds the pool data created, and of bulk the storage alone.
+// bootstrapped finds the pool data created, and of bulk and late the storage alone.
 func (s *storageTest) bootstrapped(t *testing.T) {
-	s.requirePool(t, "data", members...)
+	s.requirePool(t, "data", api.StoragePoolStatusCreated, members...)
 
 	names, err := s.incus(t).GetStoragePoolNames()
-	if err != nil || slices.Contains(names, "bulk") {
-		t.Fatalf("after the bootstrap the cluster has the pools %q, %v, want no bulk, which is left to the code", names, err)
+	if err != nil || slices.Contains(names, "bulk") || slices.Contains(names, "late") {
+		t.Fatalf("after the bootstrap the cluster has the pools %q, %v, want no bulk and no late, which are left to the code", names, err)
 	}
 
 	s.requireVolume(t, "node-1", "bulk", "incus", 0)
@@ -111,30 +114,17 @@ func (s *storageTest) bootstrapped(t *testing.T) {
 		s.requireVolume(t, node, "local", "data", dataQuota)
 		s.requireVolume(t, node, "local", "bulk", 0)
 	}
+
+	for _, node := range members {
+		s.requireVolume(t, node, "local", "late", 0)
+	}
 }
 
 // code creates bulk and an Incus pool local through the API as a repository's code does.
 func (s *storageTest) code(t *testing.T) {
-	srv := s.incus(t)
-
 	for _, pool := range []string{"bulk", "local"} {
-		for _, member := range members {
-			source := sources[pool][member]
-
-			err := srv.UseTarget(member).CreateStoragePool(api.StoragePoolsPost{
-				Name:           pool,
-				Driver:         "zfs",
-				StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"source": source}},
-			})
-			if err != nil {
-				t.Fatalf("defining pool %s on %s with the source %s: %v", pool, member, source, err)
-			}
-		}
-
-		err := srv.CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "zfs"})
-		if err != nil {
-			t.Fatalf("creating pool %s, defined on every member: %v", pool, err)
-		}
+		s.define(t, pool, members...)
+		s.create(t, pool)
 	}
 }
 
@@ -143,11 +133,11 @@ func (s *storageTest) healthy(t *testing.T) {
 	s.c.Check(t, cluster.PoolSources)
 
 	for _, pool := range pools {
-		s.requirePool(t, pool, members...)
+		s.requirePool(t, pool, api.StoragePoolStatusCreated, members...)
 	}
 }
 
-// lost kills node-3, removes it and installs it again.
+// lost kills node-3, removes it and installs it again, then defines late on the members that are left and doesn't create it.
 func (s *storageTest) lost(t *testing.T) {
 	s.c.Kill(t, "node-3")
 	s.c.Eventually(t, cluster.MemberIs("node-3", cluster.Offline))
@@ -158,18 +148,67 @@ func (s *storageTest) lost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("node-3 after its reinstall: %v", err)
 	}
+
+	s.define(t, "late", "node-1", "node-2")
+	s.requirePool(t, "late", api.StoragePoolStatusPending, "node-1", "node-2")
 }
 
-// rejoined joins node-3, which has no drive to wipe.
+// rejoined joins node-3, which has no drive to wipe, while late is Pending. It doesn't ask Healthy, which fails until late is created.
 func (s *storageTest) rejoined(t *testing.T) {
 	s.c.Do(t, cluster.Join.With(cluster.JoinArgs{Node: "node-3"}))
-	s.c.Eventually(t, cluster.Healthy)
+
+	late, _, err := s.incus(t).UseTarget("node-3").GetStoragePool("late")
+	if err != nil || late.Status != "Unknown" || late.Config["source"] != "" {
+		t.Fatalf("pool late on node-3, where nobody defined it, is %+v, %v, want it Unknown without a source", late, err)
+	}
+
+	s.c.Check(t, cluster.PoolSources)
 
 	for _, pool := range pools {
-		s.requirePool(t, pool, "node-3")
+		s.requirePool(t, pool, api.StoragePoolStatusCreated, "node-3")
 	}
 
 	s.requireVolume(t, "node-3", "local", "data", dataQuota)
+	s.requireVolume(t, "node-3", "local", "late", 0)
+}
+
+// late defines late on node-3 too and creates it, as the code's next apply does.
+func (s *storageTest) late(t *testing.T) {
+	s.define(t, "late", "node-3")
+	s.create(t, "late")
+
+	s.c.Eventually(t, cluster.Healthy)
+	s.requirePool(t, "late", api.StoragePoolStatusCreated, members...)
+}
+
+// define defines the pool on each of on, with its source there, which leaves it Pending.
+func (s *storageTest) define(t *testing.T, pool string, on ...string) {
+	t.Helper()
+
+	srv := s.incus(t)
+
+	for _, member := range on {
+		source := sources[pool][member]
+
+		err := srv.UseTarget(member).CreateStoragePool(api.StoragePoolsPost{
+			Name:           pool,
+			Driver:         "zfs",
+			StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"source": source}},
+		})
+		if err != nil {
+			t.Fatalf("defining pool %s on %s with the source %s: %v", pool, member, source, err)
+		}
+	}
+}
+
+// create creates the pool, which every member has defined, for the cluster.
+func (s *storageTest) create(t *testing.T, pool string) {
+	t.Helper()
+
+	err := s.incus(t).CreateStoragePool(api.StoragePoolsPost{Name: pool, Driver: "zfs"})
+	if err != nil {
+		t.Fatalf("creating pool %s, defined on every member: %v", pool, err)
+	}
 }
 
 // incus is a plain Incus client of node-1, which stays in the cluster.
@@ -179,8 +218,8 @@ func (s *storageTest) incus(t *testing.T) incus.InstanceServer {
 	return suite.NodeClient(t, harnessenv.Of(s.c), "node-1")
 }
 
-// requirePool checks through Incus that the pool is Created on each of on, with its source there.
-func (s *storageTest) requirePool(t *testing.T, name string, on ...string) {
+// requirePool checks through Incus that the pool has the status on each of on, and its source there.
+func (s *storageTest) requirePool(t *testing.T, name, status string, on ...string) {
 	t.Helper()
 
 	srv := s.incus(t)
@@ -189,8 +228,8 @@ func (s *storageTest) requirePool(t *testing.T, name string, on ...string) {
 		want := sources[name][member]
 
 		pool, _, err := srv.UseTarget(member).GetStoragePool(name)
-		if err != nil || pool.Status != api.StoragePoolStatusCreated || pool.Config["source"] != want {
-			t.Fatalf("pool %s on %s is %+v, %v, want it Created with the source %s", name, member, pool, err, want)
+		if err != nil || pool.Status != status || pool.Config["source"] != want {
+			t.Fatalf("pool %s on %s is %+v, %v, want it %s with the source %s", name, member, pool, err, status, want)
 		}
 	}
 }
