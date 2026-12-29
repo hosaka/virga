@@ -135,8 +135,8 @@ func takesPartInJoin(m module.Module) bool {
 //     members with the status Online have in common.
 //
 // If a storage pool is Pending on every member that Virga read, other than the
-// node itself, the cluster doesn't have the pool yet. The join then adds no
-// source for the pool and doesn't wait for it.
+// node itself, the cluster doesn't have the pool yet. Virga itself then adds no
+// source for the pool, and the join doesn't wait for it.
 //
 // Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
 // for a test.
@@ -153,9 +153,13 @@ The node joins under its name in the topology. If the cluster still has the lost
 of that name, remove it first with virga cluster remove. If an earlier join left a
 server certificate under the name, Virga deletes it.
 
-The node gets its storage, then it joins. For each storage pool it brings its own
-source, such as one of its drives. The join ends when every member can reach every other
-member. It doesn't wait for a member that was down already when Virga made the plan.`,
+The node gets its storage, then it joins. For each storage pool that the cluster has, the
+join gives the node a source, which says where the pool is on that node. If a pool is
+Pending on every member, the cluster doesn't have it yet. Virga then adds no source for
+the pool, and the join doesn't wait for it.
+
+The join ends when every member can reach every other member. It doesn't wait for a member
+that was down already when Virga made the plan.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
@@ -171,6 +175,7 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Gate("the cluster is formed", formed)
 	p.Gate(fmt.Sprintf("node %s can join", a.Node), joinable(a.Node))
 	p.Gate("release of "+a.Node, releaseOf(a.Node))
+	p.Gate("sources of the pools", onlineSources)
 
 	outside, err := outsidePools(p, c, s.settings, a)
 	if len(outside) > 0 || err != nil {
@@ -500,7 +505,7 @@ func commonSource(c *model.Cluster, pool, node string) (string, error) {
 		case member == node || c.Members[member].Status != Online:
 			continue
 		case p.Unread != "":
-			return "", fmt.Errorf("pool %s on %s wasn't read: %s", pool, member, p.Unread)
+			return "", unreadOn(pool, member, p)
 		case first == "":
 			first = member
 		case p.Source != members[first].Source:
@@ -544,7 +549,7 @@ func clusterHas(c *model.Cluster, pool string) bool {
 	return hadBy(From(c).Pools[pool])
 }
 
-// hadBy says whether members, with what each has of one pool, have it: one that was read has it in a status other than Pending, or none was read.
+// hadBy says whether members, with what each has of one pool, have it: one that was read has it in a status other than Pending, or there are members and none was read.
 func hadBy(members map[string]Pool) bool {
 	pending := false
 
@@ -588,6 +593,11 @@ func poolsJoinedOn(member string) model.Check {
 
 		return join(errs)
 	}
+}
+
+// onlineSources is PoolSources over the members that are Online, whose pools must have been read.
+func onlineSources(c *model.Cluster) error {
+	return compareSources(c, func(member string, _ Pool) bool { return c.Members[member].Status == Online })
 }
 
 // formed holds when the cluster is formed and its members were read.

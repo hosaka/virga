@@ -85,7 +85,7 @@ func realNodes(n int) *model.Cluster {
 	return c
 }
 
-// formed is c with members Online, each with its drive data in pool data, the volume incus in it and the Incus pool data created.
+// formed is c with members Online, each with its drive data in pool data, the volume incus in it and the Incus pool data created on that.
 func formed(c *model.Cluster, members ...string) *model.Cluster {
 	c.Server = &model.Server{Version: "7.8", Config: map[string]string{}}
 
@@ -95,7 +95,7 @@ func formed(c *model.Cluster, members ...string) *model.Cluster {
 	for _, name := range members {
 		c.Members[name] = model.Member{Address: c.Nodes[name].Address, Status: cluster.Online, Message: "Fully operational"}
 		s.Nodes[name] = cluster.Node{Answers: true, Clustered: true}
-		s.Pools["data"][name] = cluster.Pool{Status: api.StoragePoolStatusCreated}
+		s.Pools["data"][name] = createdFrom("data/incus")
 
 		changeNode(c, name, func(n *incusos.Node) {
 			n.Drives = []incusos.Drive{{ID: dataID, MemberPool: "data"}}
@@ -118,12 +118,20 @@ const poolsThatDiffer = `pools:
   - {name: data, driver: zfs, drives: [data], in_local: [node-2, node-3], local_quota: 2GiB}
   - {name: bulk, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`
 
-// recordedWithPoolsThatDiffer is the recorded model of file with poolsThatDiffer as its cluster section.
+// recordedWithPoolsThatDiffer is the recorded model of file with poolsThatDiffer as its cluster section and data where that puts it.
 func recordedWithPoolsThatDiffer(t *testing.T, file string) *model.Cluster {
 	t.Helper()
 
 	c := recorded(t, file)
 	c.Topology.Modules["cluster"] = withSection(t, poolsThatDiffer).Modules["cluster"]
+
+	data := cluster.From(c).Pools["data"]
+	for _, node := range []string{"node-2", "node-3"} {
+		_, ok := data[node]
+		if ok {
+			data[node] = createdFrom("local/data")
+		}
+	}
 
 	return c
 }

@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"cmp"
 	"errors"
 	"testing"
 
@@ -33,6 +34,17 @@ func requireError(t *testing.T, err error, want string) {
 
 	if err == nil || err.Error() != want {
 		t.Fatalf("the check returned %v, want %q", err, want)
+	}
+}
+
+// requireCheck fails the test unless err's text is want, or err is nil when want is "".
+func requireCheck(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if want != "" {
+		requireError(t, err, want)
+	} else if err != nil {
+		t.Fatalf("the check returned %v, want it to hold", err)
 	}
 }
 
@@ -70,6 +82,127 @@ func TestHealthy(t *testing.T) {
 	c = healthy()
 	cluster.From(c).PoolsUnread = "boom"
 	requireError(t, cluster.Healthy(c), "the cluster's pools weren't read: boom")
+}
+
+func TestPoolSources(t *testing.T) {
+	const (
+		inLocal = `pools:
+  - {name: data, driver: zfs, drives: [data], in_local: [node-2]}`
+		withBulk = `pools:
+  - {name: data, driver: zfs, drives: [data]}
+  - {name: bulk, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`
+		differs = "pool data has the source local/dta on node-2, and the topology gives it data/incus there"
+	)
+
+	from := func(status, source string) cluster.Pool { return cluster.Pool{Status: status, Source: source} }
+
+	for name, tc := range map[string]struct {
+		section string // "" for the recorded one
+		change  func(c *model.Cluster, pools map[string]map[string]cluster.Pool)
+		want    string // "" when the check holds
+		healthy string // what Healthy says, "" for the same as want
+	}{
+		"as recorded": {},
+		"another dataset than the topology's": {
+			section: inLocal,
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/dta")
+			},
+			want: "pool data has the source local/dta on node-2, and the topology gives it local/data there",
+		},
+		"the topology's source on each node": {
+			section: inLocal,
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/data")
+			},
+		},
+		"no source": {
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "")
+			},
+			want: "pool data on node-2 has no source in the model",
+		},
+		"two pools, two members": {
+			section: withBulk,
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-3"] = from("Created", "")
+				pools["data"]["node-2"] = from("Created", "local/dta")
+				pools["bulk"] = map[string]cluster.Pool{"node-1": from("Created", "bulk")}
+			},
+			want: "pool bulk has the source bulk on node-1, and the topology gives it local/bulk there, " + differs + ", pool data on node-3 has no source in the model",
+		},
+		"an unread entry": {
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = cluster.Pool{Unread: "no route"}
+			},
+			healthy: "pool data on node-2 wasn't read: no route",
+		},
+		"the pools unread": {
+			change: func(c *model.Cluster, _ map[string]map[string]cluster.Pool) {
+				s := cluster.From(c)
+				s.Pools, s.PoolsUnread = map[string]map[string]cluster.Pool{}, "no route"
+			},
+			healthy: "the cluster's pools weren't read: no route",
+		},
+		"a pool that the model lacks": {section: withBulk},
+		"a pool that the section lacks": {
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["local"] = map[string]cluster.Pool{"node-1": from("Created", "local/incus"), "node-2": from("Created", "")}
+			},
+		},
+		"a pool that is Pending on every member": {
+			section: withBulk,
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["bulk"] = map[string]cluster.Pool{"node-1": from("Pending", ""), "node-2": from("Pending", "local/blk")}
+			},
+			healthy: "pool bulk is Pending on node-1, pool bulk is Pending on node-2",
+		},
+		"a pool that is Pending on one member": {
+			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Pending", "local/dta")
+			},
+			want:    differs,
+			healthy: "pool data is Pending on node-2, " + differs,
+		},
+		"a member that is Offline": {
+			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/dta")
+				memberAs(c, "node-2", cluster.Offline, false)
+			},
+			want:    differs,
+			healthy: "node-2 is Offline: no heartbeat, " + differs,
+		},
+		"no topology": {
+			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/dta")
+				c.Topology = nil
+			},
+		},
+		"no section": {
+			change: func(c *model.Cluster, pools map[string]map[string]cluster.Pool) {
+				pools["data"]["node-2"] = from("Created", "local/dta")
+				delete(c.Topology.Modules, "cluster")
+			},
+		},
+		"a section that isn't valid": {
+			section: "pools: [{name: data, driver: btrfs, drives: [data]}]",
+			want:    `topology reference: the section of module cluster: pool data has driver "btrfs", and Virga creates zfs pools only`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := recorded(t, "clustered.json")
+			if tc.section != "" {
+				c.Topology = withSection(t, tc.section)
+			}
+
+			if tc.change != nil {
+				tc.change(c, cluster.From(c).Pools)
+			}
+
+			requireCheck(t, cluster.PoolSources(c), tc.want)
+			requireCheck(t, cluster.Healthy(c), cmp.Or(tc.healthy, tc.want))
+		})
+	}
 }
 
 func TestMemberIs(t *testing.T) {

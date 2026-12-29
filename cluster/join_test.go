@@ -57,7 +57,7 @@ func TestJoinPlan(t *testing.T) {
 	c := formed(nodes(3), "node-1", "node-2")
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
 
-	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "drive node-3:data"})
+	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", "drive node-3:data"})
 	requireNames(t, "entries", entryNames(p), append(joining("node-3"), "every member reaches the others"))
 	requireNames(t, "notes", p.Notes(), nil)
 	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3"})
@@ -750,6 +750,62 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 	}
 }
 
+func TestJoinGateOnTheSources(t *testing.T) {
+	const (
+		sourcesGate = "sources of the pools"
+		differs     = "pool data has the source local/dta on node-2, and the topology gives it data/incus there"
+	)
+
+	// withNode2 is a cluster of node-1 and node-2 that node-3 is to join, with data on node-2 as pool has it.
+	withNode2 := func(status model.MemberStatus, pool cluster.Pool) *model.Cluster {
+		c := memberAs(toJoin(recorded(t, "clustered.json"), "node-3"), "node-2", status, true)
+		cluster.From(c).Pools["data"]["node-2"] = pool
+
+		return c
+	}
+
+	asRecorded := withNode2(cluster.Online, createdFrom("data/incus"))
+	planned := gateOf(t, joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}), sourcesGate)
+
+	for name, tc := range map[string]struct {
+		c    *model.Cluster
+		want string // "" when the join goes on
+	}{
+		"the topology's source":                 {asRecorded, ""},
+		"another source":                        {withNode2(cluster.Online, createdFrom("local/dta")), differs},
+		"no source":                             {withNode2(cluster.Online, createdFrom("")), "pool data on node-2 has no source in the model"},
+		"unread":                                {withNode2(cluster.Online, cluster.Pool{Unread: "no route"}), "pool data on node-2 wasn't read: no route"},
+		"another source on an Offline member":   {withNode2(cluster.Offline, createdFrom("local/dta")), ""},
+		"unread on an Offline member":           {withNode2(cluster.Offline, cluster.Pool{Unread: "no route"}), ""},
+		"another source on an Evacuated member": {withNode2(cluster.Evacuated, createdFrom("local/dta")), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gates := joinPlan(tc.c, cluster.JoinArgs{Node: "node-3"}).Gates()
+
+			for _, gate := range gates {
+				want := ""
+				if gate.Name == sourcesGate {
+					want = tc.want
+				}
+
+				requireCheck(t, gate.Check(tc.c), want)
+			}
+
+			// A resume judges a newer model than the one that the plan is made from.
+			requireCheck(t, planned(tc.c), tc.want)
+		})
+	}
+
+	cluster.From(asRecorded).Pools["local"] = map[string]cluster.Pool{"node-1": createdFrom("local/incus"), "node-2": createdFrom("local/incus")}
+	requireNames(t, "gates with a pool outside the section", namesOf(joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}).Gates()),
+		[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", sourcesGate, outsideGate, "drive node-3:data"})
+
+	bootstrap := namesOf(bootstrapPlan(asRecorded, cluster.BootstrapArgs{}).Gates())
+	if slices.Contains(bootstrap, sourcesGate) {
+		t.Fatalf("the gates of a bootstrap are %q, want no %s", bootstrap, sourcesGate)
+	}
+}
+
 func TestAResumedJoinAnswersFromTheModelItWasPlannedOn(t *testing.T) {
 	withLocal := func(source string) *model.Cluster {
 		c := toJoin(recorded(t, "clustered.json"), "node-3")
@@ -949,7 +1005,7 @@ func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, 
 		n.Handle("/os/1.0/system/storage", osapi.SystemStorage{})
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
-		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})
+		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated, StoragePoolPut: api.StoragePoolPut{Config: map[string]string{"source": "data/incus"}}})
 
 		// A POST asks for a join token.
 		n.HandleFunc("/1.0/cluster/members", func(r *http.Request) (int, any) {

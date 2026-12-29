@@ -95,6 +95,10 @@ creates the storage pools on it. Then the other nodes join in the order of the t
 as with virga cluster join. Each member has its name in the topology. The bootstrap ends
 when every member can reach every other member.
 
+Virga doesn't create a storage pool that has created_by: code in the topology. It prepares
+the storage of the pool on each node, and the code of your repository creates the Incus
+pool later.
+
 For a real cluster, give the name of the new cluster with --cluster. Other commands need
 an Incus remote of that name. Here your Incus client must not have one yet, because the
 last step adds it.`,

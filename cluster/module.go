@@ -25,9 +25,10 @@
 // # The checks
 //
 // A check is a function that judges a model. [Healthy] is the check behind
-// virga cluster healthy. [MemberIs], [PoolsCreatedOn] and [PoolCreated] make a
-// check for one member or one pool. Give a check to a gate, a wait or a
-// postcondition of a plan, or to a test.
+// virga cluster healthy. [PoolSources] is the part of it that compares the
+// source of each storage pool with the topology. [MemberIs], [PoolsCreatedOn]
+// and [PoolCreated] make a check for one member or one pool. Give a check to a
+// gate, a wait or a postcondition of a plan, or to a test.
 //
 // # The operations
 //
@@ -260,10 +261,12 @@ func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{
 		Name:    "cluster.healthy",
 		Check:   Healthy,
-		Summary: "Check that every member is online and every storage pool is created",
+		Summary: "Check that every member is online and every storage pool is created with the right source",
 		Covers: `The check passes when every member of the Incus cluster has the status Online and every
-storage pool has the status Created on every member. It fails when Virga can't read the
-cluster's pools, instances or certificates.
+storage pool has the status Created on every member. Each storage pool of the topology
+must also have, on each member, the source that the topology gives it. The source says
+where Incus keeps the pool on that member, such as local/data. The check fails when Virga
+can't read the cluster's pools, instances or certificates.
 
 It doesn't look at replicated storage, at the overlay network or at whether an instance
 runs. The linstor and ovn modules have checks for the first two.`,
