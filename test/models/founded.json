@@ -112,7 +112,8 @@
     "pools": {
       "data": {
         "node-1": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         }
       }
     },
