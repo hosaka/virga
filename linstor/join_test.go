@@ -195,13 +195,13 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 			changeNode(c, "node-3", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
 		}, ""},
 		"no controller": {func(c *model.Cluster) { linstor.From(c).Controller = linstor.Controller{} }, ""},
-		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "whether LINSTOR still lists an old storage pool on node-3 isn't known, the controller's lists weren't read: no route"},
+		"unread lists":  {func(c *model.Cluster) { linstor.From(c).Unread = "no route" }, "Virga can't tell whether LINSTOR still lists an old storage pool on node-3: the controller's lists weren't read: no route"},
 		"an unread node": {func(c *model.Cluster) {
 			changeNode(c, "node-3", func(n *incusos.Node) { n.Unread = "no route" })
-		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 doesn't answer: no route"},
+		}, "Virga can't tell whether node-3 has the IncusOS pool linstor: node-3 doesn't answer: no route"},
 		"a node that boots": {func(c *model.Cluster) {
 			changeNode(c, "node-3", func(n *incusos.Node) { n.Ready = false })
-		}, "whether node-3 has the IncusOS pool linstor isn't known, node-3 isn't ready yet"},
+		}, "Virga can't tell whether node-3 has the IncusOS pool linstor: node-3 isn't ready yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := rebuilt(t)
@@ -227,7 +227,7 @@ func TestJoinGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 
 	p := joinPlan(t, c)
 	requireNoError(t, "a join resumed after its own pool step, with unread lists", checkOf(t, p.Gates(), gate)(c))
-	requireUnjudged(t, p, c, "the pool remote can place on node-3", "whether the pool remote can place on node-3 isn't known, the controller's lists weren't read: no route")
+	requireUnjudged(t, p, c, "the pool remote can place on node-3", "Virga can't tell whether the pool remote can place on node-3: the controller's lists weren't read: no route")
 }
 
 func TestJoinNamesTheControllerOnce(t *testing.T) {
@@ -246,7 +246,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, "the controller's lists weren't read: no route, node-3 has no satellite staged"+getsApplication, pool+"node-3", places+"node-3")
 
 	changeNode(c, "node-3", func(n *incusos.Node) { n.Ready = false })
-	requireJudged(t, joinPlan(t, c), c, pool+"node-3", "whether node-3 has the IncusOS pool linstor isn't known, node-3 isn't ready yet")
+	requireJudged(t, joinPlan(t, c), c, pool+"node-3", "Virga can't tell whether node-3 has the IncusOS pool linstor: node-3 isn't ready yet")
 
 	// Every join of a bootstrap needs the controller, and those after the first have a reason of their own alone.
 	c = silent(bootstrapped(t))
@@ -367,7 +367,7 @@ func TestJoinGateOnAResourceGroupThatWasNotRead(t *testing.T) {
 }
 
 func TestResumedJoinWithAnotherSourceThanTheResourceGroup(t *testing.T) {
-	const want = "the plan joins node-3 with the source remote of the pool remote, whose resource group is lab, and Incus would refuse it. Abandon the operation and run it again, which plans with the group"
+	const want = "the plan joins node-3 with the source remote for the pool remote, but the pool's resource group is lab now, so Incus would refuse the join. Abandon the operation and run it again. The new plan has the right group"
 
 	for name, section := range map[string]linstor.Settings{"the pool remote can place on node-3": remote, "the pool remote has a source for node-3": withoutStorage("node-3")} {
 		// As in a record from before the module read the groups.

@@ -148,14 +148,14 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 		// A node that isn't ready may still have to import its pools.
 		err := incusos.NodeReady(node)(c)
 		if err != nil {
-			return fmt.Errorf("whether %s has the IncusOS pool %s isn't known, %w", node, settings.OSPool, err)
+			return fmt.Errorf("Virga can't tell whether %s has the IncusOS pool %s: %w", node, settings.OSPool, err)
 		}
 
 		switch {
 		case slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == settings.OSPool }):
 			return nil
 		case s.Unread != "":
-			return fmt.Errorf("whether LINSTOR still lists an old storage pool on %s isn't known, %w", node, listsUnread(s))
+			return fmt.Errorf("Virga can't tell whether LINSTOR still lists an old storage pool on %s: %w", node, listsUnread(s))
 		case !hasPool(s.Satellites[node].StoragePools, settings.StoragePool):
 			return nil
 		}
@@ -183,7 +183,7 @@ func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first stri
 		case joined:
 			return nil
 		case read && group != source:
-			err = fmt.Errorf("the plan joins %s with the source %s of the pool %s, whose resource group is %s, and Incus would refuse it. Abandon the operation and run it again, which plans with the group", node, source, settings.Pool, group)
+			err = fmt.Errorf("the plan joins %s with the source %s for the pool %s, but the pool's resource group is %s now, so Incus would refuse the join. Abandon the operation and run it again. The new plan has the right group", node, source, settings.Pool, group)
 		case !read && s.IncusUnread != "":
 			err = fmt.Errorf("the resource group of the pool %s isn't known, %w", settings.Pool, incusUnread(s))
 		}
@@ -206,7 +206,7 @@ func placesOnStoragePool(settings *Settings, node string, joins model.Check) mod
 
 		s := From(c)
 		if s.Unread != "" {
-			return fmt.Errorf("whether the pool %s can place on %s isn't known, %w", settings.Pool, node, listsUnread(s))
+			return fmt.Errorf("Virga can't tell whether the pool %s can place on %s: %w", settings.Pool, node, listsUnread(s))
 		}
 
 		places := s.PlacesOn[settings.Pool]

@@ -430,19 +430,19 @@ func TestIdle(t *testing.T) {
 		s.Resources[1].Replicas[2].InUse = nil
 		setConnection(s, "node-3", "VERSION_MISMATCH")
 	}))
-	requireError(t, err, "app is in use on node-2, whether 1 replica on node-3 is in use is unknown while its satellite is VERSION_MISMATCH")
+	requireError(t, err, "app is in use on node-2, Virga can't tell whether 1 replica on node-3 is in use while its satellite is VERSION_MISMATCH")
 }
 
 func TestIdleOfASatelliteWithoutState(t *testing.T) {
 	err := linstor.Idle(stateless(t, "node-2", "VERSION_MISMATCH"))
-	requireError(t, err, "whether 2 replicas on node-2 are in use is unknown while its satellite is VERSION_MISMATCH")
+	requireError(t, err, "Virga can't tell whether 2 replicas on node-2 are in use while its satellite is VERSION_MISMATCH")
 	requireWontRecover(t, err, false)
 
 	c := stateless(t, "node-3", "ONLINE")
 	s := linstor.From(c)
 	s.Resources = s.Resources[:1]
 	delete(s.Satellites, "node-3")
-	requireError(t, linstor.Idle(c), "whether 1 replica on node-3 is in use is unknown while its satellite is not listed")
+	requireError(t, linstor.Idle(c), "Virga can't tell whether 1 replica on node-3 is in use while its satellite is not listed")
 }
 
 // rebootFirst is the refusal of the replicas on node-2, of which a satellite of another version gives no state.
@@ -469,7 +469,7 @@ func TestUseKnown(t *testing.T) {
 	requireWontRecover(t, err, true)
 
 	err = linstor.UseKnown(stateless(t, "node-2", "OFFLINE"))
-	requireError(t, err, "whether 2 replicas on node-2 are in use is unknown while its satellite is OFFLINE")
+	requireError(t, err, "Virga can't tell whether 2 replicas on node-2 are in use while its satellite is OFFLINE")
 	requireWontRecover(t, err, false)
 }
 
