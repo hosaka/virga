@@ -28,22 +28,26 @@ func (a *app) envCommand() *cobra.Command {
 		Use: "env",
 		// What a first user types without env.
 		SuggestFor: []string{"list", "create", "shell"},
-		Short:      "Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on",
-		Long: `Create, start, stop, snapshot and delete environments, the virtual clusters Virga tests on.
+		Short:      "Create, run and delete environments, the virtual clusters that Virga tests on",
+		Long: `Create, run and delete environments. An environment is a virtual cluster that Virga
+builds for tests. It has a virtual machine for each node of the topology, and a test
+network. These commands never reach a real cluster.
 
-An environment is the Incus project virga-<name> on the Incus server of the virga
-remote, with its machines, its test LAN and everything Virga knows about it as the
-project's config keys. Its name is the topology's unless another is given. The env
-commands take it as their argument, not --env.
+An environment is the project virga-<name> on the Incus server that your Incus client
+has as the remote virga. The project holds the machines, the network and everything that
+Virga knows about the environment.
 
-An environment keeps its layers as snapshots, each the whole cluster at one point of
-its build. create builds an environment up to a layer and starts it, stop and start
-power its cluster off and on, reinstall installs one node again, rebuild builds a layer
-again, and virga env snapshot restores, takes, lists and deletes the snapshots. shell
-opens a shell whose incus reaches the cluster, and continue lets a test go on that
-waits on a person.
+The environment has the topology's name, unless you give another one. Give the name as
+an argument here, not with --env.
 
-The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
+Virga saves the state of an environment at several points of its build. Such a saved
+state is called a layer. You can go back to a layer, which is faster than to build the
+cluster again. virga env snapshot has the commands for that.
+
+The layers here, from the first to the last, are ` + layerNames(a.knownLayers()) + `.
+
+The layer empty has new machines without a system, and installed has IncusOS on every
+node.
 
 Exit codes:
   0  done
@@ -60,7 +64,7 @@ Exit codes:
 		RunE: help,
 	}
 
-	takesNoTarget(group, "An env command takes the environment's name as its argument, and works on the virga remote alone")
+	takesNoTarget(group, "An env command takes the environment's name as its argument, and never reaches a real cluster")
 	group.AddCommand(a.envCreateCommand(), a.envDeleteCommand(), a.envListCommand(), a.envShowCommand(), a.envStartCommand(), a.envStopCommand(),
 		a.envShellCommand(), a.envContinueCommand(), a.envReinstallCommand(), a.envRebuildCommand(), a.envUnlockCommand(), a.envSnapshotCommand())
 
@@ -78,35 +82,40 @@ func (a *app) envCreateCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create an environment, build it to a layer and start it",
-		Long: `Create an environment, install its release on every node, build it to the layer
---layer names, installed when it isn't given, and start it.
+		Short: "Create an environment and start it",
+		Long: `Create an environment and start it. Virga creates a virtual machine for each node of the
+topology and a test network, and installs IncusOS on every node.
 
-create makes the environment's project, test LAN and machines and keeps them as the
-layer empty, then installs IncusOS on every node at once and keeps the nodes as the
-layer installed. It builds each layer above that up to --layer's, keeping each as a
-snapshot, and ends with the nodes running. It pins the release --release names, else
-the topology's, else the newest on stable, and fetches what the install needs into the
-release store.
+Virga builds the environment up to the layer installed, or up to the one that you name
+with --layer. A layer is a saved state of the environment, and Virga saves each one on
+the way.
 
-The layers create builds to are ` + layerNames(built) + `.
+You can name one of these layers: ` + layerNames(built) + `.
 
-The machines are on the storage pool --pool names, which Virga uses and never changes.
-Without --pool they are on Virga's own pool, virga, created the first time it's needed.
-IncusOS needs Secure Boot, and create finds out which of Incus's UEFI firmwares has it
-on this host. --secureboot takes the Secure Boot firmware and --secureboot=false the
-generic one without finding out. Both settings are stored with the environment.
+The environment gets the IncusOS release that you give with --release. Without it, that
+is the release in the topology, or else the newest one on the channel stable. Virga
+downloads what it needs into the release store, which virga release --help describes.
 
-The environment is locked while create runs. A failed create leaves the environment
-as the failure left it, for virga env delete <name> to remove.
+The machines are on Virga's own storage pool, virga, which Virga creates when it first
+needs it. With --pool they are on an existing pool that you name. Virga uses that pool
+and never changes it.
+
+IncusOS needs Secure Boot. Incus has more than one UEFI firmware for virtual machines,
+and Virga finds out which of them has Secure Boot on this host. To choose it yourself,
+give --secureboot for Incus's Secure Boot firmware, or --secureboot=false for the
+generic one. The environment keeps its pool and its firmware.
+
+While the command runs, the environment is locked, and other commands can't change it.
+If the command fails, the environment stays as the failure left it. Delete it with virga
+env delete <name>.
 
 Exit codes:
-  0  the environment is at the layer, and runs
-  1  the create, the install, a build or the start failed
-  2  refused with nothing changed: a usage error, a layer this binary doesn't
-     know, no virga remote, an environment of that name exists, a binary that
-     can't tell what code it was built from, or a layer that needs your repository
-     when it can't be staged`,
+  0  the environment is built up to the layer, and runs
+  1  the environment couldn't be created, built or started
+  2  refused with nothing changed: a usage error, an unknown layer, no remote named
+     virga, an environment of that name exists, a virga that can't tell what code it was
+     built from, or a layer that needs a copy of your repository when Virga can't make
+     one`,
 		Example: `  virga env create
   virga env create --layer clustered
   virga env create lab --release 202612151427
@@ -131,10 +140,10 @@ Exit codes:
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&top, "layer", layer.Installed.Name(), "the layer to build to, one of "+layerNames(built))
-	flags.StringVar(&version, "release", "", "the release to pin, else the topology's, else the newest on stable")
-	flags.StringVar(&settings.Pool, "pool", "", "an existing storage pool for the machines, else Virga's own pool virga")
-	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "give the machines Incus's Secure Boot firmware, or with =false its generic one, else the one IncusOS boots on")
+	flags.StringVar(&top, "layer", layer.Installed.Name(), "the layer to build up to, one of "+layerNames(built))
+	flags.StringVar(&version, "release", "", "the IncusOS release to install (default the topology's, else the newest on stable)")
+	flags.StringVar(&settings.Pool, "pool", "", "an existing storage pool for the machines (default Virga's own pool, virga)")
+	flags.BoolVar(&settings.SecureBoot, "secureboot", false, "use Incus's Secure Boot firmware, or with =false the generic one (default the one that IncusOS boots on)")
 
 	return cmd
 }
@@ -196,31 +205,33 @@ func (a *app) envRebuildCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "rebuild <layer> [name]",
-		Short: "Build a layer of an environment again and leave it stopped there",
-		Long: `Build a layer of an environment again, even when its snapshot's key still matches,
-and leave the environment stopped at it.
+		Short: "Build a layer of an environment again",
+		Long: `Build a layer of an environment again, even if the saved one is still current. A layer
+is a saved state of the environment. The environment is left stopped at the new one.
 
-rebuild restores the highest layer below whose key matches and builds every layer from
-there up, each ending with the cluster stopped and its snapshot taken. The environment's
-unfinished operation is abandoned, with a line saying so. Rebuilding empty, or any layer
-once empty's key no longer matches, deletes the environment with every snapshot it has,
-the named layers among them, and creates it again under its name, with a new id.
+Virga goes back to the highest layer below that is current, and builds each layer from
+there up to the one that you name. After each layer it stops the cluster and takes a
+snapshot. If the environment has an unfinished operation, Virga gives it up and says so.
 
-The layers this binary knows are ` + layerNames(a.knownLayers()) + `.
+The layers here, from the first to the last, are ` + layerNames(a.knownLayers()) + `.
 
---release builds on another release: it pins the environment to it and builds from
-installed up. The snapshots of the old release stay, for virga env snapshot prune to
-delete.
+If you rebuild empty, Virga deletes the environment with all of its snapshots, also
+those from virga env snapshot create. Then it creates the environment again under the
+same name, with a new id. The same happens for any other layer if empty is no longer
+current.
 
-The environment is locked while rebuild runs.
+--release changes the release of the environment and builds from installed up. The
+snapshots of the old release stay until you delete them with virga env snapshot prune.
+
+While the command runs, the environment is locked, and other commands can't change it.
 
 Exit codes:
   0  the layer is built, and the environment is stopped at it
   1  a build failed
-  2  refused with nothing changed: a usage error, a layer this binary doesn't
-     know, no virga remote, an environment that doesn't exist, is of another schema
-     or is in use, a binary that can't tell what code it was built from, or a layer
-     that needs your repository when it can't be staged`,
+  2  refused with nothing changed: a usage error, an unknown layer, no remote named
+     virga, an environment that doesn't exist or that this version of Virga can't read,
+     one that is in use, a virga that can't tell what code it was built from, or a layer
+     that needs a copy of your repository when Virga can't make one`,
 		Example: `  virga env rebuild clustered
   virga env rebuild clustered lab --release 202612151427`,
 		Args: cobra.RangeArgs(1, 2),
@@ -231,7 +242,7 @@ Exit codes:
 		}),
 	}
 
-	cmd.Flags().StringVar(&version, "release", "", "the release to build on, else the environment's own")
+	cmd.Flags().StringVar(&version, "release", "", "the IncusOS release to build on (default the environment's own)")
 
 	return cmd
 }
@@ -270,19 +281,19 @@ func (a *app) envDeleteCommand() *cobra.Command {
 		Use:   "delete <name>",
 		Short: "Delete an environment and everything in it",
 		Long: `Delete an environment and everything in it: its machines with their volumes and
-snapshots, its test LAN and its project. The storage pool stays.
+snapshots, its test network and its project. The storage pool stays.
 
-delete takes the environment's lock first, so it refuses an environment another process
-is using. A lock whose process on this host is gone is taken over, with a line saying
-so. An environment that doesn't exist is already deleted.
+If another process uses the environment, the command is refused. If the environment is
+locked by a process on this host that is gone, Virga takes the lock over and says so.
 
-The environment's unfinished operation is abandoned with it, with a line saying so,
-since the cluster it worked on is gone. Its record stays readable.
+If the environment has an unfinished operation, Virga gives it up and says so. Its
+record stays, and virga operation show still shows it.
 
 Exit codes:
-  0  the environment is gone
-  1  the delete failed
-  2  refused with nothing changed: a usage error, no virga remote, or the environment is in use`,
+  0  the environment is gone, or there was none of that name
+  1  the environment couldn't be deleted
+  2  refused with nothing changed: a usage error, no remote named virga, or an
+     environment that is in use`,
 		Example: `  virga env delete ` + a.topology.Name,
 		Args:    cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
@@ -388,22 +399,28 @@ func (a *app) envListCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List the environments on the virga remote",
-		Long: `List the environments on the virga remote by name: whether its machines run, the
-release each is pinned to, its count of nodes, its test LAN, when it was created and
-from which directory, and the process that holds its lock, - when it's free. It lists an
-environment of another schema too, for virga env delete to remove.
+		Short: "List the environments",
+		Long: `List the environments by name. An environment is a virtual cluster that Virga built for
+tests.
 
-A test leaves its cluster running, and one that runs takes the memory of all its nodes.
-virga env stop powers it off. An environment that says no directory is of an older Virga.
+A test leaves its cluster running, and a running environment takes the memory of all its
+nodes. Stop it with virga env stop.
 
 ` + columns.help() + `
-json and yaml print every environment's whole record, whatever -c says.
+STATE says whether the machines run. SUBNET is the test network. CREATED and FROM say
+when the environment was created, and from which directory. If FROM is -, an older
+version of Virga created it. LOCK is the process that uses the environment, or - if none
+does.
+
+The list also has the environments that this version of Virga can't read, so that you
+can delete them with virga env delete.
+
+json and yaml print everything about every environment, whatever -c says.
 
 Exit codes:
   0  listed
-  1  the list failed
-  2  refused: a usage error or no virga remote`,
+  1  the environments couldn't be listed
+  2  refused: a usage error, or no remote named virga`,
 		Example: `  virga env list
   virga env list -c nScf
   virga env list --format csv`,
@@ -435,19 +452,26 @@ func (a *app) envShowCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "show [name]",
-		Short: "Show an environment as a document",
-		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
-release, the directory it was created from, the layer its machines run from, subnet, host
-settings and lock, who last used its cluster since that layer was put there, the nodes a
-fault destroyed, which virga env start leaves down, each node's address and MAC, and the
-topology it was created from. The environment's client key is never shown, and its
-certificate is left out.
+		Short: "Show everything that Virga knows about an environment",
+		Long: `Show everything that Virga knows about an environment, as YAML, or as JSON with --format
+json:
+
+  - its id, its release, its test network and the version of its stored data, called
+    schema
+  - its storage pool and its Secure Boot setting
+  - the directory and the topology that it was created from
+  - the layer that its machines run from, and who last used the cluster since then
+  - the process that has it locked
+  - the address and the MAC address of each node
+  - the nodes that a test destroyed, which virga env start leaves off
+
+The output never has the environment's client key, and leaves its certificate out.
 
 Exit codes:
   0  shown
   1  the environment couldn't be read
-  2  refused: a usage error, a format other than yaml and json, no virga remote,
-     or an environment that doesn't exist or is of another schema`,
+  2  refused: a usage error, a format other than yaml and json, no remote named virga,
+     or an environment that doesn't exist or that this version of Virga can't read`,
 		Example: `  virga env show
   virga env show ` + a.topology.Name + ` --format json`,
 		Args: cobra.MaximumNArgs(1),
@@ -476,7 +500,7 @@ Exit codes:
 	}
 
 	// It shadows the root's --format, whose default is table.
-	cmd.Flags().Var(&f, "format", "the document's format, yaml or json")
+	cmd.Flags().Var(&f, "format", "the format of the output, yaml or json")
 
 	return cmd
 }
@@ -554,18 +578,20 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 func (a *app) envUnlockCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "unlock <name>",
-		Short: "Remove an environment's lock, whoever holds it",
-		Long: `Remove an environment's lock, whoever holds it, and say whose it was.
+		Short: "Remove the lock of an environment",
+		Long: `Remove the lock of an environment, and say whose it was. First make sure that the
+command that holds the lock no longer runs. Otherwise two commands can change the
+environment at the same time.
 
-A command that finds the lock held refuses and says who holds it. A lock whose process
-on this host is gone is taken over on its own, so unlock is for the others: a lock held
-on another host, or one Virga can't read. Removing the lock of a process that is still
-running lets a second process use the environment beside it.
+A Virga command locks the environment that it works on, and other commands are refused
+for that time. If the process that holds the lock ran on this host and is gone, the next
+command takes the lock over by itself. So you need unlock only for a lock from another
+host, or for one that Virga can't read.
 
 Exit codes:
   0  the environment is unlocked
-  1  the unlock failed
-  2  refused with nothing changed: a usage error, no virga remote, or an
+  1  the lock couldn't be removed
+  2  refused with nothing changed: a usage error, no remote named virga, or an
      environment that doesn't exist`,
 		Example: `  virga env unlock ` + a.topology.Name,
 		Args:    cobra.ExactArgs(1),

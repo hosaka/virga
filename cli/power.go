@@ -14,30 +14,32 @@ import (
 func (a *app) envStartCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start [name]",
-		Short: "Start an environment's machines and power its cluster on",
-		Long: `Start an environment's machines, power its cluster on and wait until every node is
-ready.
+		Short: "Start an environment and wait until every node is ready",
+		Long: `Start the machines of an environment, power its cluster on, and wait until every node is
+ready. You can run it on an environment that runs already. Then it only does the
+power-on again.
 
-start starts every machine that is stopped, then asks each node's own Incus whether it
-is a cluster, for 15 minutes at most, since a clustered node that starts answers only
-once its database has a quorum. Once one node answers that it is, start runs virga
-cluster poweron, which waits until every member is online and passes a request to the
-others, then starts the apps the last power-off stopped. Nodes that aren't clustered
-need no power-on. start does what is left to do, so on an environment that runs it only
-runs the power-on again. A node a fault destroyed is lost: start leaves its machine down
-and doesn't wait for it, until virga env reinstall rebuilds it or virga env snapshot
-restore brings every node back. The power-on still waits for a lost node that is a
-member, so until virga cluster remove takes it out of the cluster a start times out.
+If the nodes form a cluster, Virga runs virga cluster poweron, which starts the apps
+that the last power-off stopped. To find out whether they do, Virga asks each node for
+15 minutes at most, because a node answers only once the cluster's database has a
+majority. Nodes that form no cluster need no power-on.
 
-The environment is locked while start runs.
+A node that a test destroyed is called lost. Virga leaves its machine off and doesn't
+wait for it. virga env reinstall rebuilds the node, and virga env snapshot restore
+brings every node back.
+
+If a lost node is still a member of the cluster, the power-on waits for it until the
+time runs out. Remove the member first, with virga cluster remove.
+
+While the command runs, the environment is locked, and other commands can't change it.
 
 Exit codes:
   0  every node is ready
-  1  the start or the power-on failed, or a power-on refused after start had
-     started a machine
-  2  refused with nothing changed: a usage error, no virga remote, an environment
-     that doesn't exist, is of another schema or is in use, or a power-on that
-     refuses on an environment whose machines all ran already`,
+  1  a machine couldn't be started, the power-on failed, or the power-on was refused
+     after a machine was started
+  2  refused with nothing changed: a usage error, no remote named virga, an environment
+     that doesn't exist or that this version of Virga can't read, one that is in use, or
+     a power-on that is refused while all machines ran already`,
 		Example: `  virga env start
   virga env start lab`,
 		Args: cobra.MaximumNArgs(1),
@@ -54,27 +56,30 @@ func (a *app) envStopCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "stop [name]",
-		Short: "Power an environment's cluster off and stop its machines",
-		Long: `Power an environment's cluster off and stop its machines.
+		Short: "Power off the cluster of an environment and stop its machines",
+		Long: `Power off the cluster of an environment and stop its machines. The environment keeps
+everything, and virga env start starts it again.
 
-stop runs virga cluster poweroff when the nodes form a cluster: it keeps the list of
-the apps that run, stops them, and powers the members off one after the other, the
-database leader last. Then it stops every machine that still runs. When the cluster
-gives no list of its members, as without a quorum, stop runs no poweroff and prints so.
-A poweroff that refuses changes nothing, and says why. An environment that is stopped
-already is left as it is.
+If the nodes form a cluster, Virga runs virga cluster poweroff. That saves a list of the
+apps that run, stops them, and powers off one member after the other, the database
+leader last. Then Virga stops every machine that still runs.
 
---force stops every machine at once and runs no operation, as a power cut does. It is
-the way out of an environment whose poweroff refuses.
+If the cluster can't list its members, for example because its database has no majority,
+Virga stops the machines without a power-off and says so. If the power-off is refused,
+nothing changes, and Virga says why.
 
-The environment is locked while stop runs.
+--force stops every machine at once, as a power cut does, and runs no power-off. Use it
+if the power-off is refused.
+
+If the environment is stopped already, nothing changes. While the command runs, the
+environment is locked, and other commands can't change it.
 
 Exit codes:
   0  every machine is stopped
-  1  the stop or the power-off failed
-  2  refused with nothing changed: a usage error, no virga remote, an environment
-     that doesn't exist, is of another schema or is in use, or a poweroff that
-     refuses`,
+  1  the power-off failed, or a machine couldn't be stopped
+  2  refused with nothing changed: a usage error, no remote named virga, an environment
+     that doesn't exist or that this version of Virga can't read, one that is in use, or
+     a power-off that is refused`,
 		Example: `  virga env stop
   virga env stop lab --force`,
 		Args: cobra.MaximumNArgs(1),
@@ -85,7 +90,7 @@ Exit codes:
 		}),
 	}
 
-	cmd.Flags().BoolVar(&force, "force", false, "stop every machine at once and run no operation, as a power cut does")
+	cmd.Flags().BoolVar(&force, "force", false, "stop every machine at once, as a power cut does, without a power-off")
 
 	return cmd
 }

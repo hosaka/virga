@@ -496,7 +496,7 @@ func TestOperationHelp(t *testing.T) {
 		"Mark a key of the test's world, then each --also key.",
 		"No other module takes part.",
 		"0  done",
-		"1  failed, and left unfinished for virga operation resume",
+		"1  failed, and unfinished. virga operation resume goes on with it",
 		"2  refused with nothing changed",
 		"  virga ops mark a --also b --also c",
 		"mark <key>",
@@ -536,8 +536,8 @@ func TestCommandOperationHelp(t *testing.T) {
 	}))
 
 	code, stdout, stderr := withOps(t, o, nil, "ops", "carry", "--help")
-	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
-		strings.Contains(stdout, "left unfinished") {
+	if code != 0 || !strings.Contains(stdout, "The external command ./carry.sh carries this operation out.\nIt gets the arguments as JSON on stdin. Virga checks the result.") ||
+		strings.Contains(stdout, "virga operation resume goes on") {
 		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
 	}
 }

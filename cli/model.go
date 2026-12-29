@@ -14,8 +14,8 @@ const modelKind = "model"
 func (a *app) modelCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "model",
-		Short: "Record a cluster's model for a decide test",
-		Long: `Record a cluster's model for a decide test.
+		Short: "Save the state of a cluster to a file, for tests to read",
+		Long: `Save the state of a cluster to a file, for tests to read.
 
 Exit codes:
   0  done

@@ -33,13 +33,16 @@ func runStore(r *runtime.Run) *release.Store {
 func (a *app) releaseCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "release",
-		Short: "List, fetch and delete the IncusOS releases in the release store",
-		Long: `List, fetch and delete the IncusOS releases in the release store.
+		Short: "List, fetch and delete the IncusOS releases on this machine",
+		Long: `List, fetch and delete the IncusOS releases on this machine. Virga keeps the releases
+that it installs in environments in a directory, called the release store.
 
-The store keeps a directory per release under $XDG_CACHE_HOME/virga/releases, or
-~/.cache/virga/releases: the newest signed index that lists the release, and the
-files environments have needed, each checked against its sha256. A release upstream
-has pruned stays usable for as long as its directory is in the store.
+The store has a directory for each release, in virga/releases under $XDG_CACHE_HOME, or
+under ~/.cache if that is unset. It holds the files that environments needed, each
+checked against its SHA-256, and the newest signed index that lists the release.
+
+The IncusOS project deletes old releases from its server. A release in the store can
+still be used after that.
 
 Exit codes:
   0  done
@@ -70,11 +73,14 @@ func (a *app) releaseListCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the releases in the store",
-		Long: `List the releases in the store, newest first: the channels the stored index lists
-each on, whether its install ISO is in the store, and the size of its directory.
+		Long: `List the releases in the store, the newest first.
 
 ` + columns.help() + `
-json and yaml print every release's whole record, whatever -c says.
+CHANNELS are the channels that have the release, by the index in the store. ISO says
+whether the installation ISO is in the store. SIZE is the size of the release's
+directory.
+
+json and yaml print everything about every release, whatever -c says.
 
 Exit codes:
   0  listed
@@ -103,16 +109,18 @@ Exit codes:
 func (a *app) releaseFetchCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "fetch [version]",
-		Short: "Fetch a release's index and install ISO into the store",
-		Long: `Fetch what creating an environment needs first into the store: the release's signed
-index and its install ISO for this machine's architecture, decompressed. Without a
-version it fetches the newest release on stable. A file already in the store isn't
-downloaded again, and the release's other files come from upstream the first time a
-node asks for them.
+		Short: "Download a release into the store",
+		Long: `Download a release into the store: its signed index, and its installation ISO for the
+architecture of this machine, decompressed. Without a version, Virga downloads the
+newest release on the channel stable.
+
+You don't have to do this first, because virga env create downloads what it needs. A
+file that is in the store already isn't downloaded again. The other files of the release
+are downloaded when a node asks for them for the first time.
 
 Exit codes:
   0  the release is in the store
-  1  the fetch failed
+  1  the download failed
   2  a usage error`,
 		Example: `  virga release fetch
   virga release fetch 202612151427`,
@@ -146,12 +154,12 @@ func (a *app) releaseDeleteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <version>",
 		Short: "Delete a release from the store",
-		Long: `Delete a release's directory from the store. An environment pinned to it fetches it
-again when it needs it, for as long as upstream lists it.
+		Long: `Delete a release from the store. If an environment needs the release later, Virga
+downloads it again, for as long as the server of the IncusOS project has it.
 
 Exit codes:
   0  the release is deleted
-  1  the release isn't in the store, or the delete failed
+  1  the release isn't in the store, or it couldn't be deleted
   2  a usage error`,
 		Example: `  virga release delete 202612151427`,
 		Args:    cobra.ExactArgs(1),

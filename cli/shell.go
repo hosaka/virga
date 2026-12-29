@@ -23,38 +23,43 @@ import (
 func (a *app) envShellCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "shell [name] [-- <command>...]",
-		Short: "Open a shell, or run a command, whose incus reaches an environment's cluster",
-		Long: `Open a local shell, or run one command, whose Incus client reaches the environment's
-cluster and no other.
+		Short: "Open a shell where incus reaches the cluster of an environment",
+		Long: `Open a shell where the incus command reaches the cluster of an environment, and no other
+cluster. The shell runs on this machine, not on a node.
 
-shell writes an Incus client configuration whose default remote is the environment's
-cluster under the environment's name, beside images, the public image server, and points
-INCUS_CONF at it, as an external command gets its target. A plain incus then reaches the
-cluster under test, whatever INCUS_REMOTE or a system-wide configuration says. Its
-address is that of a member that answers, or on nodes that aren't clustered of the first
-node by name that answers. It is a shell on this machine, not inside a node.
+If you give a command after --, Virga runs that command in place of a shell. This is the
+way for scripts and agents. Without a command, Virga starts $SHELL, or /bin/sh if SHELL
+is unset. That needs a terminal.
 
-A command after -- runs in place of the shell, which is how a script or an agent uses
-shell. Without one, shell runs $SHELL, /bin/sh when it's unset, and needs a terminal on
-stdin. The configuration holds the environment's client key, in a directory only you
-can read, and is removed when the shell or the command ends.
+In the shell, the cluster is the default remote, and it has the environment's name. So
+incus list shows the instances of that cluster. INCUS_REMOTE and a system-wide
+configuration don't change this. The only other remote is images, the public image
+server.
 
-A shell on an environment no test has used counts as work by hand, which virga test
-doesn't replace unasked. One on what a test left doesn't count, so the next virga test
-replaces what you change there.
+To do this, Virga writes a configuration for the Incus client and sets INCUS_CONF to its
+directory. The configuration holds the environment's client key, so only you can read
+the directory. Virga deletes it when the shell or the command ends.
 
-shell takes no lock, so it opens on an environment a test holds, such as one whose test
-waits on a person for virga env continue. Run virga env continue outside this shell. A
-virga started inside finds no virga remote, since the configuration has only the
-environment's and images.
+The address of the remote is that of a member that answers. If the nodes form no
+cluster, it is that of the first node, by name, that answers.
+
+This configuration has no remote named virga, so most virga commands don't work in the
+shell. Run virga env continue outside of it, for example.
+
+You can open a shell while a test uses the environment, because the shell doesn't take
+the lock.
+
+If no test has used the environment yet, Virga takes the shell as a sign that you
+changed the cluster by hand. virga test then doesn't replace it, unless you give
+--replace. After a test used the environment, a shell doesn't count, and the next test
+replaces what you changed.
 
 Exit codes:
-  n  the shell's or the command's own exit code, once it ran
-  1  the configuration couldn't be written, or the shell or the command couldn't
-     start
-  2  refused before anything ran: a usage error, no -- <command> on a stdin that
-     isn't a terminal, no virga remote, an environment that doesn't exist or is of
-     another schema, or an interrupt before the shell or the command started`,
+  n  the exit code of the shell or of the command, if it ran
+  1  the configuration couldn't be written, or the shell or the command couldn't start
+  2  refused before anything ran: a usage error, no command and no terminal, no remote
+     named virga, an environment that doesn't exist or that this version of Virga can't
+     read, or an interrupt before the shell or the command started`,
 		Example: `  virga env shell
   virga env shell lab
   virga env shell lab -- incus cluster list lab:
@@ -212,22 +217,22 @@ func exitOf(err error) error {
 func (a *app) envContinueCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "continue [name]",
-		Short: "Let a test go on that waits on a person",
-		Long: `Let the test go on that waits on a person in the environment.
+		Short: "Let a test go on that waits for you",
+		Long: `Let a test go on that waits for you. A test can leave an operation to a person. It
+prints the steps to do, called the runbook, and waits. Do the steps, then run this
+command. The test goes on and checks the result.
 
-A test that leaves an operation to a person prints the operation's runbook and waits
-until continue is run. Carry the operation out, with virga env shell for a shell on the
-cluster meanwhile, then run continue: the test goes on and checks the operation's
-postconditions. A person at a terminal and an agent finish the pause the same way.
+To reach the cluster while the test waits, use virga env shell. An agent does the steps
+and ends the wait in the same way as a person.
 
-continue takes no lock, since the test that waits holds it. It refuses when no test
-waits, so a continue run too early or twice lets no later pause pass.
+If no test waits, the command is refused. So if you run it too early or twice, a later
+wait isn't affected. The command works although the test has the environment locked.
 
 Exit codes:
-  0  the test that waits goes on
-  1  the continue failed
-  2  refused with nothing changed: a usage error, no virga remote, an environment
-     that doesn't exist or is of another schema, or no test waits on it`,
+  0  the test goes on
+  1  the test couldn't be told to go on
+  2  refused with nothing changed: a usage error, no remote named virga, an environment
+     that doesn't exist or that this version of Virga can't read, or no test that waits`,
 		Example: `  virga env continue
   virga env continue lab`,
 		Args: cobra.MaximumNArgs(1),
@@ -262,30 +267,35 @@ func (a *app) envContinue(name string) error {
 func (a *app) envReinstallCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reinstall <node> [name]",
-		Short: "Install a node of an environment again, its data drives as they were",
-		Long: `Install IncusOS again on one of the environment's nodes, with the node's data drives
-as they were, and leave the node running outside any cluster.
+		Short: "Install IncusOS again on a node of an environment",
+		Long: `Install IncusOS again on one node of an environment. This deletes everything on the
+node's root disk, also if the node is a member of the cluster. Its data drives keep what
+they hold. The node is left running, outside any cluster.
 
-reinstall installs the release the environment's other nodes run, so a node rebuilt
-after an update is on the release of the cluster it joins, and records that release as
-the environment's. It refuses while those nodes run more than one release, and with
-no other node that answers it installs the release the environment is recorded at.
+Use it to rebuild a node that a test destroyed. Virga calls such a node lost, and virga
+env start leaves it off until it is reinstalled.
 
-reinstall destroys the node's system, a member's included: the node's root disk, TPM and
-firmware variables go back to the layer empty and IncusOS is installed on them as create
-installs it. Its data drives keep what they hold, so the node meets its old pool when it
-joins again. It is how a node a fault destroyed is rebuilt: once reinstalled the node is
-no longer lost, and virga env start starts it with the others. virga cluster join <node>
-joins it, with --wipe <node>:<drive> for a drive that holds its old pool.
+Virga sets the root disk, the TPM and the firmware variables of the node back to the
+layer empty, a saved state without a system. Then it installs IncusOS as virga env
+create does.
 
-The environment is locked while reinstall runs.
+The node gets the release that the other nodes run, so that it can join them, also after
+an update. Virga records that release as the environment's. If the other nodes run more
+than one release, the command is refused. If none of them answers, the node gets the
+release that is recorded for the environment.
+
+To add the node to the cluster again, run virga cluster join <node>. If a data drive
+still holds the node's old storage pool, give --wipe <node>:<drive> there.
+
+While the command runs, the environment is locked, and other commands can't change it.
 
 Exit codes:
   0  the node is installed and runs
-  1  the install failed
-  2  refused with nothing changed: a usage error, a node the environment's topology
-     lacks, other nodes that run more than one release, no virga remote, or an
-     environment that doesn't exist, is of another schema or is in use`,
+  1  the installation failed
+  2  refused with nothing changed: a usage error, a node that isn't in the environment's
+     topology, other nodes that run more than one release, no remote named virga, an
+     environment that doesn't exist or that this version of Virga can't read, or one
+     that is in use`,
 		Example: `  virga env reinstall node-3
   virga env reinstall node-3 lab`,
 		Args: cobra.RangeArgs(1, 2),

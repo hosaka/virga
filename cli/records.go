@@ -31,24 +31,33 @@ const namesItsCluster = "A record names the cluster its operation is on"
 func (a *app) recordsCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "operation",
-		Short: "List, show, wait for, resume, abandon and delete the records of operations",
-		Long: `List, show, wait for, resume, abandon and delete the records of operations.
+		Short: "List, show, resume and delete the records of operations",
+		Long: `List, show, resume and delete the records of operations. An operation is a command that
+changes a cluster, such as virga cluster poweroff or virga incusos update. Virga keeps a
+record of each one on this machine.
 
-Every run of an operation writes a record in <state>/virga/operations/<id>, <state>
-being $XDG_STATE_HOME or else ~/.local/state: the model observed at its start, the
-arguments of each run, and a log of every gate, step, wait and postcondition with its
-outcome.
-An operation is unfinished from its first step until it is done or abandoned, and a
-cluster has at most one unfinished operation. A record names its cluster, so the
-operation commands take no --cluster and no --env. An operation run with --detach
-goes on in the background, and virga operation wait waits for it to end. Each run also
-keeps a full log, whose path virga operation log prints.
+A record has the state of the cluster at the start, the arguments of each run, and a
+log. The log says how each step ended, and each of these:
+  - a gate, a condition that must be true before the operation changes anything
+  - a wait, for something that takes time, such as the reboot of a member
+  - a postcondition, a condition that must be true after the last step
+
+An operation is unfinished from its first step until it is done. A cluster can have only
+one unfinished operation. If one failed, go on with it with virga operation resume, or
+give it up with virga operation abandon.
+
+An operation that you start with --detach goes on in the background, and virga operation
+wait waits for it to end. These commands take no --cluster and no --env, because a
+record names its cluster.
+
+The records are in the directory virga/operations/<id> under $XDG_STATE_HOME, or under
+~/.local/state if that is unset. Each run also writes a full log, and virga operation
+log prints its path.
 
 Exit codes:
   0  done
   2  a usage error
-  3  virga operation wait's own: the operation was still running when its timeout
-     passed`,
+  3  only from virga operation wait: the operation still ran when the timeout passed`,
 		Example: `  virga operation list
   virga operation log ` + exampleID + `
   virga operation wait ` + exampleID + ` --timeout 20m
@@ -78,13 +87,14 @@ func (a *app) operationListCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List the operations of this machine, newest first",
-		Long: `List the operations this machine ran, newest first: each one's id, its operation,
-the environment or remote it ran on, whether it is unfinished, done or abandoned,
-and when it started.
+		Short: "List the operations that ran on this machine",
+		Long: `List the operations that ran on this machine, the newest first.
 
 ` + columns.help() + `
-json and yaml print every operation's whole record, whatever -c says.
+TARGET is the environment or the Incus remote that the operation ran on. STATUS is
+unfinished, done or abandoned.
+
+json and yaml print the whole record of every operation, whatever -c says.
 
 Exit codes:
   0  listed
@@ -120,17 +130,18 @@ func (a *app) operationShowCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "show <id>",
-		Short: "Show an operation's record as a document",
-		Long: `Show an operation's record as a YAML document, or JSON with --format json: its
-operation, the cluster it is on and the environment or remote that names it, the
-arguments and id of each run, its status, how its last run failed, when it started
-and ended, and the process running it.
+		Short: "Show the record of an operation",
+		Long: `Show the record of an operation, as YAML, or as JSON with --format json. It has:
+
+  - the operation, its status, and when it started and ended
+  - the cluster, and the environment or the Incus remote that names it
+  - the id and the arguments of each run, and how the last run failed
+  - the process that runs it
 
 Exit codes:
   0  shown
   1  the record couldn't be read
-  2  refused: a usage error, a format other than yaml and json, or an id no
-     record has`,
+  2  refused: a usage error, a format other than yaml and json, or an unknown id`,
 		Example: `  virga operation show ` + exampleID + `
   virga operation show ` + exampleID + ` --format json`,
 		Args: cobra.ExactArgs(1),
@@ -149,7 +160,7 @@ Exit codes:
 	}
 
 	// It shadows the root's --format, whose default is table.
-	cmd.Flags().Var(&f, "format", "the document's format, yaml or json")
+	cmd.Flags().Var(&f, "format", "the format of the output, yaml or json")
 
 	return cmd
 }
@@ -157,23 +168,27 @@ Exit codes:
 func (a *app) operationLogCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "log <id>",
-		Short: "Print an operation's log, and where each run's full log is",
-		Long: `Print an operation's log: how each gate, step, wait and postcondition of each of its
-runs ended, by the sections of its plan, as "<time> <kind> <name>: <outcome>, <message>",
-with how long it took from 10 seconds on. The gates that held share a line. A step an
-earlier run did is skipped in a later one. A step that is started and has no other line
-still runs, or its process was killed.
+		Short: "Print the log of an operation",
+		Long: `Print the log of an operation: how each part of each run ended, in the order of the
+plan. The parts are the gates, the steps, the waits and the postconditions, which virga
+operation --help explains.
 
-Each run ends with the path of its full log, <state>/virga/runs/<run>/log, where <state> is
-$XDG_STATE_HOME or ~/.local/state. It has every line the run printed, with its time, and
-every request the run sent.
+A line has the form "<time> <kind> <name>: <outcome>, <message>". If the part took 10
+seconds or more, the line also says how long. The gates that passed share one line.
 
-json and yaml print the outcomes as a document, the start of each step included.
+A step that an earlier run did is marked as skipped in the later ones. If a step was
+started and no other line follows for it, it still runs, or its process was killed.
+
+At the end of each run is the path of its full log, in the directory virga/runs/<run>
+under $XDG_STATE_HOME, or under ~/.local/state if that is unset. The full log has every
+line that the run printed and every request that it sent, with the times.
+
+json and yaml print the same as a document, and also when each step started.
 
 Exit codes:
   0  printed
   1  the log couldn't be read
-  2  refused: a usage error or an id no record has`,
+  2  refused: a usage error, or an unknown id`,
 		Example: `  virga operation log ` + exampleID + `
   virga operation log ` + exampleID + ` --format json`,
 		Args: cobra.ExactArgs(1),
@@ -198,20 +213,23 @@ func (a *app) operationWaitCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "wait <id>",
-		Short: "Wait for an operation to end, such as one run with --detach",
-		Long: `Wait for an operation to end: done, abandoned, or unfinished with no process left
-that runs it. It reads the record every second until then, or until --timeout passes.
-An operation held by a process of another host counts as running, since this host
-can't tell whether that process is gone.
+		Short: "Wait for an operation to end",
+		Long: `Wait for an operation to end, for example one that you started with --detach. It ended
+if it is done, if it was given up, or if it is unfinished and no process runs it any
+more.
 
-A long operation is waited for in pieces that fit a tool's time limit, by running
-wait again for as long as it exits 3.
+If the operation still runs when the time of --timeout is over, the command ends with
+the exit code 3, and the operation goes on. You can then run the command again. In this
+way a tool with a time limit can wait for a long operation.
+
+Virga reads the record every second. If a process on another host runs the operation,
+Virga can't tell whether that process is gone, so it counts the operation as running.
 
 Exit codes:
   0  the operation is done
-  1  it ended unfinished or was abandoned, or its record couldn't be read
-  2  refused: a usage error or an id no record has
-  3  the operation was still running when the timeout passed`,
+  1  it ended unfinished or was given up, or its record couldn't be read
+  2  refused: a usage error, or an unknown id
+  3  the operation still ran when the timeout passed`,
 		Example: `  virga operation wait ` + exampleID + `
   virga operation wait ` + exampleID + ` --timeout 20m`,
 		Args: cobra.ExactArgs(1),
@@ -291,27 +309,33 @@ func (running) Unwrap() error {
 func (a *app) operationResumeCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resume <id> [flags]",
-		Short: "Go on with an unfinished operation, with its flags changed or not",
-		Long: `Go on with an unfinished operation, with its flags changed or not.
+		Short: "Go on with an unfinished operation",
+		Long: `Go on with an unfinished operation, for example one that failed or was interrupted.
+Virga skips the steps that are done and carries out the rest.
 
-resume rebuilds the operation's plan from the model recorded at its start and the
-arguments of its last run, each flag given here replacing the recorded value. Its
-positional arguments can't change. It is checked as a first run is: it observes the
-cluster, runs every gate again and prints the plan with what is done and what is left,
-and a real cluster asks for a confirmation again, or needs --yes.
+Virga checks as much as in the first run. It reads the cluster, checks every gate again,
+and prints the plan with what is done and what is left. A gate is a condition that must
+be true before anything changes. A real cluster also needs your confirmation again, or
+--yes.
 
-It takes the operation's own flags, which virga <module> <operation> --help lists,
---dry-run, --yes, --detach and --format. It works on the cluster the record names:
-the environment by its name, the real cluster by its remote, or by the topology's
-addresses for an operation that began on it before it had a remote.
+Virga makes the plan from the state of the cluster that it saved at the start, and from
+the arguments of the last run. If you give a flag here, it replaces the saved value. The
+positional arguments, such as the name of a member, can't change.
+
+You can give the flags of the operation itself, which virga <module> <operation> --help
+lists, and also --dry-run, --yes, --detach and --format.
+
+Virga works on the cluster that the record names: an environment by its name, and a real
+cluster by its Incus remote. If a real cluster had no remote yet when the operation
+began, Virga uses the addresses in the topology.
 
 Exit codes:
-  0  done, or with --detach going on in the background
-  1  failed, and left unfinished for virga operation resume
-  2  refused with nothing changed: a usage error, an id no record has, an operation
-     that is done or abandoned, one a process is still running, one of another
-     cluster, one of an operation or module this binary lacks, or one whose
-     recorded model lacks one of this binary's modules`,
+  0  done, or started in the background with --detach
+  1  failed, and still unfinished, so you can resume it again
+  2  refused with nothing changed: a usage error, an unknown id, an operation that is
+     done, was given up or still runs, one of another cluster, one of a module or an
+     operation that isn't loaded here, or one whose record lacks a module that is
+     loaded here`,
 		Example: `  virga operation resume ` + exampleID + `
   virga operation resume ` + exampleID + ` --dry-run
   virga operation resume ` + exampleID + ` --yes --format json`,
@@ -352,7 +376,7 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 	flags := pflag.NewFlagSet(cmd.CommandPath(), pflag.ContinueOnError)
 	addArgFlags(flags, d.Args())
 	addRunFlags(flags, &run)
-	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
+	flags.Var(&a.format, "format", "the format of the output, one of "+strings.Join(formats, ", "))
 	hideTarget(flags)
 
 	err = flags.Parse(args[1:])
@@ -414,16 +438,18 @@ func (a *app) operationAbandonCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "abandon <id>",
 		Short: "Give up an unfinished operation",
-		Long: `Give up an unfinished operation, so its cluster can start another. Nothing on the
-cluster changes, and the record stays readable. abandon refuses an operation a
-process of this host is still running. An operation that ended already stays as it
-is, with a line saying so.
+		Long: `Give up an unfinished operation, so that you can start another one on its cluster.
+Nothing changes on the cluster, so whatever the operation did stays. You can't resume
+the operation afterwards, but its record stays.
+
+If a process on this host still runs the operation, the command is refused. If the
+operation has ended already, nothing changes, and Virga says so.
 
 Exit codes:
-  0  the operation is abandoned, or it had ended already
+  0  the operation is given up, or it had ended already
   1  the record couldn't be written
-  2  refused with nothing changed: a usage error, an id no record has, or an
-     operation a process of this host is still running`,
+  2  refused with nothing changed: a usage error, an unknown id, or an operation that a
+     process on this host still runs`,
 		Example: `  virga operation abandon ` + exampleID,
 		Args:    cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
@@ -460,15 +486,18 @@ func (a *app) abandon(id string) error {
 func (a *app) operationDeleteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <id>",
-		Short: "Delete an operation's record",
-		Long: `Delete an operation's record: its recorded model, its arguments and its log.
-delete refuses an unfinished operation, which virga operation abandon gives up first.
+		Short: "Delete the record of an operation",
+		Long: `Delete the record of an operation: the state of the cluster that it saved, its arguments
+and its log. Nothing changes on the cluster.
+
+If the operation is unfinished, the command is refused. Give the operation up first with
+virga operation abandon.
 
 Exit codes:
   0  the record is gone
-  1  the delete failed
-  2  refused with nothing changed: a usage error, an id no record has, or an
-     unfinished operation`,
+  1  the record couldn't be deleted
+  2  refused with nothing changed: a usage error, an unknown id, or an unfinished
+     operation`,
 		Example: `  virga operation delete ` + exampleID,
 		Args:    cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {

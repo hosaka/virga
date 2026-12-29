@@ -216,18 +216,22 @@ func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "virga",
 		Short: "Run routine operations on Incus and IncusOS clusters and test them on a virtual copy",
-		Long: `Virga runs routine operations on Incus and IncusOS clusters and tests them on a virtual copy.
+		Long: `Virga runs routine operations on Incus and IncusOS clusters, and tests them on a virtual
+copy of the cluster.
 
-A command reaches a real cluster only when --cluster names its Incus remote, and never
-through the Incus client's default remote. Without --cluster it works on the environment
---env names, a virtual cluster on the Incus server of the virga remote.
+Without --cluster, a command works on an environment. That is a virtual cluster that
+Virga builds for tests, on the Incus server that your Incus client has as the remote
+virga. --env names another one than the default.
+
+A command works on a real cluster only if you name the Incus remote of that cluster with
+--cluster. Virga never uses the default remote of your Incus client. Before Virga
+changes a real cluster, it prints what it will do and asks you to confirm.
 
 Exit codes:
   0  done
   1  failed
   2  refused with nothing changed
-  3  virga operation wait's own: the operation was still running when its timeout
-     passed`,
+  3  only from virga operation wait: the operation still ran when the timeout passed`,
 		Example: `  virga status
   virga status --cluster home --format json`,
 		SilenceUsage:      true,
@@ -243,9 +247,9 @@ Exit codes:
 	root.Flags().Bool("version", false, "print the version of Virga that runs")
 
 	flags := root.PersistentFlags()
-	flags.StringVar(&a.cluster, "cluster", "", "the Incus remote of the real cluster to work on")
-	flags.StringVar(&a.env, "env", a.topology.Name, "the environment to work on")
-	flags.Var(&a.format, "format", "the output's format, one of "+strings.Join(formats, ", "))
+	flags.StringVar(&a.cluster, "cluster", "", "work on the real cluster that has this Incus remote")
+	flags.StringVar(&a.env, "env", a.topology.Name, "work on this environment")
+	flags.Var(&a.format, "format", "the format of the output, one of "+strings.Join(formats, ", "))
 
 	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand())
 
