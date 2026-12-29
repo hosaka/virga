@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/internal/adapter"
 )
 
 // examples are the examples by name. One that is missing fails the test.

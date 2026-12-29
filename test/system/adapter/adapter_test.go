@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/test/suite"
 )
 

@@ -50,8 +50,8 @@ import (
 
 	"golang.org/x/term"
 
-	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"

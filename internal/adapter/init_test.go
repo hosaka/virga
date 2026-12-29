@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )

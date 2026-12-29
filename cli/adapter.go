@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/internal/adapter"
 )
 
 // develVersion is Go's version of a module built from a directory.

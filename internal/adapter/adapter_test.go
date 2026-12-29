@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/internal/fake"
 )
 
