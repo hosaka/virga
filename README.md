@@ -28,6 +28,12 @@ For other supported systems a binary is also provided under the same link:
 
 Please note that macOS binaries are built but are not actively tested on real hardware.
 
+If you use [mise](https://mise.jdx.dev) to pin the tools of each repository, add Virga there. This needs Go too:
+
+```bash
+mise use go:hosaka.cc/virga/cmd/virga
+```
+
 ## Getting Started
 
 Virga tests on virtual machines, so this needs Linux on x86_64 with KVM and an Incus server under the remote `virga`:
@@ -44,7 +50,7 @@ virga init
 virga test
 ```
 
-`virga init` creates `virga/` with a topology of three nodes and one scenario. `virga test` builds that cluster and checks that it is healthy. It takes about 7 minutes and 12 GiB of memory, and the first run downloads an IncusOS release too.
+`virga init` creates `virga/` with a topology of three nodes and a first test. `virga test` builds that cluster on virtual machines and checks that it is healthy. It takes about 7 minutes and 12 GiB of memory, and the first run downloads an IncusOS release too.
 
 `virga init` also adds `*.img` to your `.gitignore`, since an install image may hold a password or a key.
 
@@ -55,6 +61,25 @@ virga status
 virga env shell -- incus cluster list
 virga env delete my-cluster
 ```
+
+## Modules
+
+`virga init` loads the modules `cluster` and `incusos`. Virga has three more: `linstor` for LINSTOR, `ovn` for OVN, and `tofu`, which applies your OpenTofu code to the virtual cluster. To load one, import it in `virga/main.go` and add it to `Modules`:
+
+```go
+import "hosaka.cc/virga/linstor"
+
+Modules: []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}},
+```
+
+Then run `go mod tidy` in `virga/`. Without it the build fails with `missing go.sum entry`:
+
+```bash
+cd virga
+go mod tidy
+```
+
+`tofu` also needs to know which files of your code differ on a virtual cluster. `examples/cluster-basic` shows how, and the other directories in `examples/` do the same for `linstor` and `ovn`.
 
 ## Versions
 
