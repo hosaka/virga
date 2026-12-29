@@ -16,32 +16,69 @@ const (
 	keyHolder   = "user.virga.holder"
 )
 
-// ErrLocked means another process holds the environment's lock.
+// ErrLocked is the error that [Env.Lock] and [Delete] wrap when another process
+// holds the lock of the environment. The text of the returned error names the
+// holder.
 var ErrLocked = errors.New("the environment is in use")
 
-// ErrExists means an environment of that name is already on the host.
+// ErrExists is the error that [Create] and [CheckFree] wrap when the server has
+// an environment of the name already.
 var ErrExists = errors.New("the environment already exists")
 
-// ErrSchema means the environment's keys are of a schema this Virga can't read.
+// ErrSchema is the error that [Open] wraps when another version of Virga stored
+// the environment in a schema that this version can't read. The constant
+// [Schema] is the schema that this version reads.
 var ErrSchema = errors.New("this version of Virga can't read the environment")
 
-// ErrNotFound means the host has no environment of that name.
+// ErrNotFound is the error that [Open] and [ForceUnlock] wrap when the server
+// has no environment of the name.
 var ErrNotFound = errors.New("the environment doesn't exist")
 
-// Holder is the process that holds an environment's lock. Its zero value is a holder that can't be told.
+// Holder is the process that holds the lock of an environment. The zero Holder
+// stands for a lock whose holder Virga can't read.
 type Holder struct {
-	Host    string    `json:"host"`
-	PID     int       `json:"pid"`
-	Command string    `json:"command"`
+	// Host is the host name of the computer that the process runs on.
+	Host string `json:"host"`
+
+	// PID is the process ID on that computer.
+	PID int `json:"pid"`
+
+	// Command is what the process said that it does when it took the lock,
+	// such as "virga env start".
+	Command string `json:"command"`
+
+	// Started is when the process took the lock, to the second.
 	Started time.Time `json:"started"`
 }
 
-// Lock takes the environment's lock for this process. takenFrom is the dead holder whose lock was taken over.
+// Lock takes the lock of the environment for this process. A Virga command
+// locks the environment that it works on, and other commands are refused for
+// that time. command says what this process does. Other processes see it as the
+// Command of the [Holder].
+//
+// The result depends on who holds the lock:
+//
+//   - If the lock is free, Lock takes it and returns nil, nil.
+//   - If this process holds it already, Lock changes nothing and returns nil,
+//     nil.
+//   - If a process of this host held it and is gone, Lock takes the lock over
+//     and returns that holder as takenFrom.
+//   - If any other process holds it, or a holder that Virga can't read, the
+//     error wraps [ErrLocked] and its text names the holder.
+//
+// Lock never takes over the lock of a process on another host, because it can't
+// tell whether that process still runs. Two processes that take over the same
+// lock at the same moment can both get it.
+//
+// The lock is the profile virga-lock of the project. Lock doesn't set the
+// Holder field of e.
 func (e *Env) Lock(command string) (takenFrom *Holder, err error) {
 	return lock(e.Project, e.Name, command)
 }
 
-// Unlock releases the lock when this process holds it, else does nothing.
+// Unlock releases the lock of the environment when this process holds it. If
+// another process holds the lock, or nobody, Unlock does nothing and returns
+// nil.
 func (e *Env) Unlock() error {
 	host, err := os.Hostname()
 	if err != nil {
@@ -56,7 +93,12 @@ func (e *Env) Unlock() error {
 	return e.Project.DeleteProfile(lockProfile)
 }
 
-// ForceUnlock releases an environment's lock whoever holds it, and returns that holder. It is nil when the environment wasn't locked.
+// ForceUnlock releases the lock of the environment name on h, whoever holds it,
+// and returns that holder. It returns nil, nil when the environment wasn't
+// locked. The error wraps [ErrNotFound] when h has no environment of the name.
+//
+// ForceUnlock doesn't make sure that the holder is gone. If the holder still
+// runs, two processes can change the environment at the same time.
 func ForceUnlock(h *substrate.Host, name string) (*Holder, error) {
 	p, err := openProject(h, name)
 	if err != nil {

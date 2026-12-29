@@ -1,4 +1,47 @@
-// Package env holds environments: virtual clusters whose state lives on their Incus project.
+// Package env has the environments of Virga. An environment is a virtual
+// cluster that Virga builds for tests. It has a virtual machine for each node
+// of a topology and a test network, on the Incus server that the Incus client
+// has as the remote virga.
+//
+// An environment is the Incus project virga-<name> on that server. The project
+// has the machines, and its configuration keys under user.virga. have what
+// Virga stores about the environment: the topology, the release, the subnet of
+// the test network, the layers and the documents that the modules keep. [Open]
+// reads an [Env] from those keys.
+//
+// # What a module author does with it
+//
+// A module doesn't import this package. You meet [Env] in a scenario, which is
+// a Go test in your virga/ directory. There, the Env method of
+// [hosaka.cc/virga/harness.Cluster] returns the environment of the test's
+// cluster. With it, a scenario can do three things:
+//
+//   - Make the target of the cluster with [hosaka.cc/virga/runtime.ForEnv], and
+//     connect to the Incus API through the target as a module does.
+//   - Read where the cluster is, from the fields Name, Topology and Subnet and
+//     from the methods [Env.Gateway], [Env.NodeAddress] and [Env.MAC].
+//   - Get the virtual machine of a node with [Env.Machine], for example to run
+//     a command on the node.
+//
+// Start reading at [Env].
+//
+// # What Virga calls
+//
+// Every other name is for Virga's own commands and for the harness that runs a
+// scenario:
+//
+//   - [Create], [Open], [List] and [Delete] make, read and delete environments.
+//   - [Env.Lock] and [Env.Unlock] stop two processes from changing one
+//     environment at the same time.
+//   - [Env.Snapshot], [Env.Restore], [Env.Taken] and [Env.Restored] save a
+//     layer and go back to one. A layer is the saved state of the whole
+//     environment at one point of its build.
+//   - [Env.SetLost], [Env.SetUse] and [Env.Pause] record what happened to the
+//     cluster.
+//
+// A scenario doesn't call these. The harness takes the lock when the test
+// starts and holds it until the test ends, and it records what the test does to
+// the cluster.
 package env
 
 import (
@@ -20,10 +63,15 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// EmptySnapshot is the snapshot of a machine before anything is installed.
+// EmptySnapshot is the name of the snapshot that [Create] takes of every
+// machine, before anything is installed on it. It is also the name of the
+// lowest layer, which is this state, and [SnapshotName] returns it for that
+// layer.
 const EmptySnapshot = "empty"
 
-// Schema is the version of the keys this Virga writes and reads, the environment's user.virga.schema.
+// Schema is the version of the data that this version of Virga stores on the
+// project of an environment. [Create] writes it. If an environment has another
+// schema, [Open] refuses it with an error that wraps [ErrSchema].
 const Schema = "1"
 
 const (
@@ -38,64 +86,155 @@ const (
 	keyFrom        = "user.virga.from"
 )
 
-// Spec is what an environment is created from.
+// Spec says what [Create] creates an environment from.
 type Spec struct {
-	// Name is the environment's name, the topology's name when empty.
+	// Name is the name of the environment. If it is "", the environment
+	// gets the name of Topology.
 	Name string
 
+	// Topology describes the cluster. Create makes a machine for each of
+	// its nodes, with the drives of the node. It can't be nil.
 	Topology *topology.Topology
 
-	// Release is the pinned release, resolved by the caller.
+	// Release is the version of IncusOS that Virga installs on the nodes
+	// later. Create stores it and installs nothing. It can't be "".
 	Release string
 
+	// Settings are the storage pool and the Secure Boot setting of the
+	// machines.
 	Settings Settings
 
-	// Command takes the environment's lock as soon as its project exists, no lock when empty.
+	// Command names what the calling process does, such as "virga env
+	// create". If it isn't "", Create takes the lock of the environment
+	// under this name as soon as the project exists, and the environment is
+	// locked when Create returns. If it is "", Create takes no lock.
 	Command string
 
-	// From is the directory the environment is created from, "" when it isn't told.
+	// From is the directory that the environment is created from, such as
+	// the root of your repository. Create stores it, and virga env list
+	// shows it. It is "" when the caller doesn't say.
 	From string
 }
 
-// Env is an environment, rebuilt from its project's keys.
+// Env is one environment, as [Open] read it from its project or as [Create]
+// made it.
+//
+// The fields are a copy from that moment. They don't change when another
+// process changes the environment, so open the environment again to see such a
+// change. The methods that read what Virga stores, such as [Env.Lost] and
+// [Env.Layer], ask the Incus server on each call.
+//
+// The methods reach the Incus server of the environment and never a node.
+// [Env.Gateway], [Env.NodeAddress], [Env.MAC] and [Env.Machine] send no request
+// at all.
 type Env struct {
+	// Name is the name of the environment. ID is the random identifier that
+	// Create gave it, which is 16 hexadecimal digits. An environment that
+	// is deleted and created again under the same name gets another ID.
+	// Release is the version of IncusOS that Virga installs on the nodes.
 	Name, ID, Release string
-	From              string // Spec.From
-	Topology          *topology.Topology
-	Subnet            netip.Prefix
-	Settings          Settings
 
-	// ClientCertificate is the PEM certificate the nodes trust.
+	// From is the directory that the environment was created from, as the
+	// From of Spec gave it. It is "" when the project stores none.
+	From string
+
+	// Topology is the description of the cluster that the environment was
+	// created from. Each of its nodes has a machine.
+	Topology *topology.Topology
+
+	// Subnet is the subnet of the test network, such as 10.171.0.0/24. The
+	// bridge has its first address, and the nodes have the addresses from
+	// .11 on.
+	Subnet netip.Prefix
+
+	// Settings are the storage pool and the Secure Boot setting that the
+	// machines were created with.
+	Settings Settings
+
+	// ClientCertificate is the certificate that Virga presents to the
+	// nodes, as PEM. Create makes it, and the install of a node tells the
+	// node to trust it.
 	ClientCertificate []byte
 
-	// ClientKey is the PEM key of ClientCertificate.
+	// ClientKey is the private key of ClientCertificate, as PEM.
 	ClientKey []byte
 
+	// Project is the Incus project of the environment, on the server behind
+	// the remote virga. It has the machines and the keys that Virga stores.
 	Project *substrate.Project
 
-	// Holder is who held the lock when Open read it, nil when it was free.
+	// Holder is the process that held the lock of the environment when Open
+	// read it. It is nil when the lock was free. Create and Lock don't set
+	// it.
 	Holder *Holder
 }
 
-// Summary is what List reads of an environment.
+// Summary is what [List] reads about one environment.
 type Summary struct {
-	Name    string `json:"name"`
+	// Name is the name of the environment.
+	Name string `json:"name"`
+
+	// Release is the version of IncusOS that Virga installs on the nodes.
 	Release string `json:"release"`
-	Schema  string `json:"schema"`
-	Subnet  string `json:"subnet"`
-	Nodes   int    `json:"nodes"`
 
-	Machines int        `json:"machines"`
-	Running  int        `json:"running"` // how many of Machines aren't stopped
-	Created  *time.Time `json:"created"` // the oldest machine's, nil with none
-	From     string     `json:"from"`    // the directory it was created from, "" when it isn't recorded
-	Use      *Use       `json:"use"`     // nil when none is recorded, or one Virga can't read
+	// Schema is the version of the data that the project stores. If it
+	// isn't the constant Schema, Open refuses the environment.
+	Schema string `json:"schema"`
 
-	// Holder is who holds the lock, nil when it's free.
+	// Subnet is the subnet of the test network as text, such as
+	// "10.171.0.0/24".
+	Subnet string `json:"subnet"`
+
+	// Nodes is the number of nodes in the topology. It is 0 when List can't
+	// parse the stored topology.
+	Nodes int `json:"nodes"`
+
+	// Machines is the number of instances in the project.
+	Machines int `json:"machines"`
+
+	// Running is how many of Machines aren't stopped. Each of them takes
+	// its memory on the server.
+	Running int `json:"running"`
+
+	// Created is when the oldest machine was created. It is nil when the
+	// project has no machine.
+	Created *time.Time `json:"created"`
+
+	// From is the directory that the environment was created from. It is ""
+	// when the project stores none.
+	From string `json:"from"`
+
+	// Use says who last used the cluster. It is nil when the project stores
+	// no use, and when List can't parse the stored one.
+	Use *Use `json:"use"`
+
+	// Holder is the process that holds the lock. It is nil when the lock is
+	// free.
 	Holder *Holder `json:"lock"`
 }
 
-// Create makes an environment's project, bridge and machines, each with its empty snapshot. A failure in the bridge or the machines deletes what it made.
+// Create makes a new environment on h from s and returns it. It makes the
+// project virga-<name> with the stored keys, the bridge of the test network,
+// and a stopped virtual machine for each node of the topology with the drives
+// of the node. Then it takes the snapshot [EmptySnapshot] of every machine. It
+// installs nothing and starts no machine.
+//
+// Create picks what s doesn't say: a free subnet for the test network, a new
+// client certificate and a new ID. If the Pool of s.Settings is "", it uses
+// Virga's own storage pool and creates the pool when h doesn't have it. The
+// Settings of the result name the pool that it used.
+//
+// Create returns an error before it changes anything when s has no topology or
+// no release, when [CheckTopology] or [CheckName] refuses the topology or the
+// name, and when h has an environment of the name already. That last error
+// wraps [ErrExists]. If the bridge or a machine fails after the project is
+// there, Create deletes the project with all that it made and returns the
+// error.
+//
+// If s.Command isn't "", the environment is locked for this process when Create
+// returns, and the caller releases the lock with [Env.Unlock]. If Create can't
+// take that lock, it returns the error and leaves the project, because the
+// project can be another process's.
 func Create(h *substrate.Host, s Spec) (*Env, error) {
 	if s.Topology == nil || s.Release == "" {
 		return nil, errors.New("an environment needs a topology and a release")
@@ -253,7 +392,15 @@ func (e *Env) keys() (map[string]string, error) {
 	}, nil
 }
 
-// Open rebuilds an environment from its project's keys.
+// Open reads the environment name from its project on h and returns it. It
+// takes no lock and changes nothing. The Holder of the result says who held the
+// lock at that moment.
+//
+// The error wraps [ErrNotFound] when h has no environment of the name. It wraps
+// [ErrSchema] when another version of Virga stored the environment in a schema
+// that this version can't read. The text of each error says what to do. Open
+// also returns an error for a project virga-<name> that Virga didn't make, and
+// for a stored key that it can't parse.
 func Open(h *substrate.Host, name string) (*Env, error) {
 	p, err := openProject(h, name)
 	if err != nil {
@@ -302,7 +449,10 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 	return e, nil
 }
 
-// Exists is whether the environment's project is on the host. A project of its name that Virga didn't make is an error.
+// Exists reports whether h has an environment of the name, which is the case
+// when h has the project virga-<name>. It doesn't read what the project stores,
+// so it reports true for an environment that [Open] refuses with [ErrSchema]. A
+// project of that name that Virga didn't make is an error.
 func Exists(h *substrate.Host, name string) (bool, error) {
 	_, err := openProject(h, name)
 	if errors.Is(err, ErrNotFound) {
@@ -312,7 +462,9 @@ func Exists(h *substrate.Host, name string) (bool, error) {
 	return err == nil, err
 }
 
-// CheckFree refuses with ErrExists when the host has an environment of the name.
+// CheckFree returns nil when h has no environment of the name, so that [Create]
+// can use the name. If h has one, the error wraps [ErrExists], and its text
+// says how to delete the environment.
 func CheckFree(h *substrate.Host, name string) error {
 	exists, err := Exists(h, name)
 	if err != nil {
@@ -341,7 +493,19 @@ func openProject(h *substrate.Host, name string) (*substrate.Project, error) {
 	return p, err
 }
 
-// Delete takes an environment's lock, then deletes it and everything in it but the pool. takenFrom is the dead holder whose lock it took, even when the delete fails.
+// Delete deletes the environment name from h with everything in it: its
+// machines with their volumes and snapshots, the bridge of its test network and
+// its project. The storage pool stays. If h has no environment of the name,
+// Delete does nothing and returns nil.
+//
+// Delete takes the lock of the environment first. If another process holds the
+// lock, the error wraps [ErrLocked] and nothing is deleted. If a process of
+// this host held the lock and is gone, Delete takes the lock over and returns
+// that holder as takenFrom, also when the delete fails after that. In every
+// other case takenFrom is nil.
+//
+// Delete doesn't read what the project stores, so it also deletes an
+// environment that [Open] refuses with [ErrSchema].
 func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
 	p, err := openProject(h, name)
 	if errors.Is(err, ErrNotFound) {
@@ -360,7 +524,13 @@ func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
 	return takenFrom, h.DeleteProject(p.Name())
 }
 
-// List reads the environments on the host by name, from their keys, their machines and their lock, so it lists one Open would refuse.
+// List returns a [Summary] of every environment on h, in the order of their
+// names. It returns an empty list, and not nil, when h has none.
+//
+// List reads the stored keys, the machines and the lock of each environment,
+// and it doesn't judge the schema. So it also lists an environment that [Open]
+// refuses with [ErrSchema]. It leaves out an environment that another process
+// deletes during the read.
 func List(h *substrate.Host) ([]Summary, error) {
 	projects, err := h.Projects()
 	if err != nil {
@@ -433,7 +603,15 @@ func (s *Summary) addMachines(machines []substrate.MachineSummary) {
 	}
 }
 
-// Machine is the node's machine.
+// Machine returns the virtual machine of node. The machine has the name of the
+// node. Machine sends no request and doesn't make sure that the project has the
+// machine. If the project has no machine of that name, the requests of the
+// result fail.
+//
+// A scenario can run a command on a node through the result. Here c is the
+// [hosaka.cc/virga/harness.Cluster] of the test:
+//
+//	out, err := c.Env().Machine(node).Exec(ctx, "cat", "/etc/os-release")
 func (e *Env) Machine(node string) *substrate.Machine {
 	return e.Project.Machine(node)
 }

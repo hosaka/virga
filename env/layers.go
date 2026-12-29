@@ -19,13 +19,24 @@ const (
 	keyManifest = "user.virga.manifest."
 )
 
-// LayerRef names a layer's snapshot by the layer's name and its key.
+// LayerRef names one saved layer of an environment. A layer is the saved state
+// of the whole environment at one point of its build, and Virga keeps it as a
+// snapshot of every machine. The zero LayerRef means no layer.
 type LayerRef struct {
+	// Name is the name of the layer, such as "installed".
 	Name string `json:"name"`
-	Key  string `json:"key"`
+
+	// Key is the key that the layer was saved with. A key is a hash of
+	// everything that the layer is built from, and a saved layer whose key
+	// no longer matches is stale. An environment can have saved layers with
+	// the same name and different keys.
+	Key string `json:"key"`
 }
 
-// SnapshotName is the snapshot of a layer: "empty" for the empty layer, else the name and the first 12 characters of the key.
+// SnapshotName returns the name of the snapshots that hold the layer ref, which
+// is the same on every machine. It is [EmptySnapshot] for the layer of that
+// name. For every other layer it is the name of the layer, a hyphen, and the
+// first 12 characters of the key.
 func SnapshotName(ref LayerRef) string {
 	if ref.Name == EmptySnapshot {
 		return EmptySnapshot
@@ -51,7 +62,15 @@ func manifestRef(key string) (LayerRef, bool) {
 	return LayerRef{Name: rest[:dot], Key: rest[dot+1:]}, true
 }
 
-// Snapshot snapshots every machine under name, all at once. A snapshot of that name some machine already has is replaced.
+// Snapshot takes a snapshot with the given name of every machine and its
+// drives, all machines at the same time. Every machine must be stopped. If one
+// runs, Snapshot changes nothing and returns an error that names the running
+// nodes.
+//
+// Snapshot first deletes the snapshots of that name that the machines have. If
+// it fails after that, some machines can be without a snapshot of the name.
+//
+// Snapshot records no layer. [Env.Taken] does that.
 func (e *Env) Snapshot(name string) error {
 	running, err := e.Running()
 	if err != nil {
@@ -72,7 +91,13 @@ func (e *Env) Snapshot(name string) error {
 	return e.each(func(m *substrate.Machine) error { return m.Snapshot(name) })
 }
 
-// Restore stops every machine by force and brings each back to the snapshot name, all at once, each stop ended by ctx.
+// Restore stops every machine by force and brings each one back to the snapshot
+// name, with its drives. It works on all machines at the same time and leaves
+// them stopped. ctx ends the stops and not the restores, so a machine that is
+// stopped when ctx ends is still restored. The error of Restore has the error
+// of every machine that failed.
+//
+// Restore records nothing. [Env.Restored] does that.
 func (e *Env) Restore(ctx context.Context, name string) error {
 	return e.each(func(m *substrate.Machine) error {
 		err := m.Stop(ctx, 0)
@@ -84,7 +109,9 @@ func (e *Env) Restore(ctx context.Context, name string) error {
 	})
 }
 
-// Snapshots are the names of the snapshots every machine has.
+// Snapshots returns the names of the snapshots that every machine of the
+// environment has. A snapshot that one machine lacks, or one drive of a
+// machine, isn't in the result.
 func (e *Env) Snapshots() ([]string, error) {
 	var names []string
 
@@ -104,7 +131,9 @@ func (e *Env) Snapshots() ([]string, error) {
 	return names, nil
 }
 
-// DeleteSnapshot deletes the snapshot name of every machine.
+// DeleteSnapshot deletes the snapshot name from every machine and its drives,
+// on all machines at the same time. A machine that has no such snapshot is not
+// an error.
 func (e *Env) DeleteSnapshot(name string) error {
 	return e.each(func(m *substrate.Machine) error { return m.DeleteSnapshot(name) })
 }
@@ -123,7 +152,13 @@ func (e *Env) each(do func(*substrate.Machine) error) error {
 	return errors.Join(errs...)
 }
 
-// Manifests are the documents under user.virga.manifest.<layer>.<key>.
+// Manifests returns the manifest of every saved layer of the environment. The
+// manifest of a layer is the JSON document that Virga stores when it takes the
+// layer, a [hosaka.cc/virga/layer.Manifest]. It says what the layer was built
+// from.
+//
+// A manifest in the result doesn't prove that the snapshots of the layer are
+// there. Compare [SnapshotName] of the layer with [Env.Snapshots] to know that.
 func (e *Env) Manifests() (map[LayerRef]json.RawMessage, error) {
 	keys, err := e.Project.Keys()
 	if err != nil {
@@ -142,12 +177,16 @@ func (e *Env) Manifests() (map[LayerRef]json.RawMessage, error) {
 	return docs, nil
 }
 
-// SetManifest writes a layer's manifest. A nil one removes it.
+// SetManifest stores doc as the manifest of the layer ref. A nil or empty doc
+// removes the manifest.
 func (e *Env) SetManifest(ref LayerRef, doc json.RawMessage) error {
 	return e.Project.SetKeys(map[string]string{manifestKey(ref): string(doc)})
 }
 
-// Layer is the layer the machines run from, user.virga.layer, the zero value when none is set.
+// Layer returns the layer that the machines run from, which is the layer that
+// Virga last took or went back to. It returns the zero [LayerRef] when the
+// project stores none. That is the case for a new environment, and while Virga
+// restores a layer.
 func (e *Env) Layer() (LayerRef, error) {
 	keys, err := e.Project.Keys()
 	if err != nil {
@@ -169,7 +208,8 @@ func (e *Env) Layer() (LayerRef, error) {
 	return ref, nil
 }
 
-// SetLayer sets the layer the machines run from. The zero ref removes user.virga.layer, for machines that run from no layer.
+// SetLayer records ref as the layer that the machines run from. The zero ref
+// removes the record, which means that the machines run from no layer.
 func (e *Env) SetLayer(ref LayerRef) error {
 	value, err := layerValue(ref)
 	if err != nil {
@@ -179,7 +219,9 @@ func (e *Env) SetLayer(ref LayerRef) error {
 	return e.Project.SetKeys(map[string]string{keyLayer: value})
 }
 
-// Taken records the snapshot of ref just taken, in one project update: doc is its manifest, and the machines run from it.
+// Taken records that [Env.Snapshot] took the snapshot of the layer ref. In one
+// update of the project, it stores doc as the manifest of the layer and records
+// ref as the layer that the machines run from.
 func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
 	value, err := layerValue(ref)
 	if err != nil {
@@ -189,7 +231,20 @@ func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
 	return e.Project.SetKeys(map[string]string{manifestKey(ref): string(doc), keyLayer: value})
 }
 
-// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, no node is lost, no test waits on a person, nobody has used them since, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
+// Restored records that [Env.Restore] brought the machines back to the snapshot
+// of the layer ref. In one update of the project, it does all of this:
+//
+//   - It records ref as the layer that the machines run from.
+//   - It removes the list of the lost nodes, the record that a test waits for a
+//     person, and the record of the last use.
+//   - It replaces the documents that the modules keep with kept, which has the
+//     document of each module by the name of the module. The document of a
+//     module that kept doesn't have is removed.
+//   - It stores release as the release of the environment, unless release is
+//     "".
+//   - It stores top as the topology of the environment, unless top is nil.
+//
+// Restored also sets the Release and the Topology of e when it stored them.
 func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release string, top *topology.Topology) error {
 	set, err := e.keptKeys(kept)
 	if err != nil {
@@ -265,7 +320,9 @@ func (e *Env) keptKeys(docs map[string]json.RawMessage) (map[string]string, erro
 	return set, nil
 }
 
-// SetRelease pins the environment to another release, user.virga.release.
+// SetRelease stores version as the release of the environment and sets the
+// Release of e. It installs nothing. The release is the version of IncusOS that
+// Virga installs on a node from then on.
 func (e *Env) SetRelease(version string) error {
 	err := e.Project.SetKeys(map[string]string{keyRelease: version})
 	if err != nil {
@@ -277,7 +334,9 @@ func (e *Env) SetRelease(version string) error {
 	return nil
 }
 
-// Running are the nodes whose machines run.
+// Running returns the names of the nodes whose machines run, in the order of
+// the topology. It returns nil when none runs. It asks the Incus server once
+// for each node.
 func (e *Env) Running() ([]string, error) {
 	var running []string
 

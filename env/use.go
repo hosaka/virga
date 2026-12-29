@@ -8,14 +8,25 @@ import (
 
 const keyUse = "user.virga.use"
 
-// Use is who last used an environment's cluster since its layer was put there.
+// Use says who last used the cluster of an environment. Virga removes the
+// record when it goes back to a layer, so the record is about the cluster as it
+// is now. Virga reads it before a test replaces the cluster, so that a test
+// doesn't delete work that a person did by hand.
 type Use struct {
-	Command string    `json:"command"`
-	Test    bool      `json:"test"` // a test started on it, not a person
-	Time    time.Time `json:"time"`
+	// Command is the command that used the cluster, such as "virga cluster
+	// join" or "go test TestJoin".
+	Command string `json:"command"`
+
+	// Test is true when a test started on the cluster, and false when a
+	// person ran a command on it.
+	Test bool `json:"test"`
+
+	// Time is when the use started.
+	Time time.Time `json:"time"`
 }
 
-// Use is the last use of the environment's cluster, nil when nothing is recorded since its layer was put there.
+// Use returns the last use of the cluster of the environment. It returns nil
+// when the project stores none.
 func (e *Env) Use() (*Use, error) {
 	keys, err := e.Project.Keys()
 	if err != nil {
@@ -30,7 +41,8 @@ func (e *Env) Use() (*Use, error) {
 	return u, nil
 }
 
-// SetUse records the last use of the environment's cluster, nil for none.
+// SetUse stores u as the last use of the cluster of the environment. A nil u
+// removes the stored use.
 func (e *Env) SetUse(u *Use) error {
 	value := ""
 

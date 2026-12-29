@@ -12,7 +12,15 @@ import (
 // keyKept is the prefix of what a module keeps, user.virga.kept.<module>.
 const keyKept = "user.virga.kept."
 
-// Keeper stores what modules keep on the environment's project, user.virga.kept.<module>.
+// Keeper returns the store of the documents that the modules keep about the
+// cluster of the environment. A kept document is JSON that a module saves in a
+// step of an operation and gets back in each later observation.
+// [hosaka.cc/virga/runtime.ForEnv] puts this store into the target of the
+// environment.
+//
+// The store holds the document of a module on the project, under the key
+// user.virga.kept.<module>. The project is for one cluster, so Load and Save of
+// the store ignore the cluster that they are given.
 func (e *Env) Keeper() module.Keeper {
 	return keeper{project: e.Project}
 }
