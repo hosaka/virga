@@ -106,7 +106,7 @@ func SettingsOf(t *topology.Topology) (Settings, error) {
 	return s, nil
 }
 
-// checkPools refuses a pool listed twice, a drive in two pools, and a pool Virga can't create on every node of t.
+// checkPools refuses a pool that is listed twice, a drive in two pools, and a pool whose own keys break a rule on t.
 func checkPools(t *topology.Topology, pools []PoolSettings) error {
 	seen := map[string]bool{}
 	poolOf := map[string]string{} // by drive
@@ -136,7 +136,7 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 	return nil
 }
 
-// check refuses a pool Virga can't create on every node of t.
+// check refuses a pool with a key that breaks a rule of PoolSettings, by itself or on the nodes of t.
 func (p PoolSettings) check(t *topology.Topology) error {
 	switch {
 	case p.Name == "":

@@ -327,20 +327,46 @@ func TestClearCertificate(t *testing.T) {
 func joinFakes(t *testing.T, answer func(n *fake.Node), others ...module.Module) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
 	t.Helper()
 
-	node1, node3 := fake.NewNode(t), fake.NewNode(t)
+	return joinFakesOf(t, formed(nodes(3), "node-1"), "node-3", answer, func(c *model.Cluster) *plan.Plan {
+		return joinPlan(c, cluster.JoinArgs{Node: "node-3"}, others...)
+	})
+}
+
+// joinFakesOf are the fakes of node-1, a member, and joining, whose PUT /1.0/cluster answer sets, with the step that joins it in the plan planOf builds from c at the fakes.
+func joinFakesOf(t *testing.T, c *model.Cluster, joining string, answer func(n *fake.Node), planOf func(c *model.Cluster) *plan.Plan) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
+	t.Helper()
+
+	member, node := fake.NewNode(t), fake.NewNode(t)
 
 	s := server("node-1", true)
-	s.Environment.Certificate = node1.Certificate()
-	node1.Handle("/1.0", s)
-	node1.Operation("/1.0/cluster/members", token("node-3"))
+	s.Environment.Certificate = member.Certificate()
+	member.Handle("/1.0", s)
+	member.Operation("/1.0/cluster/members", token(joining))
 
-	node3.Handle("/1.0", server("node-3", false))
-	answer(node3)
+	node.Handle("/1.0", server(joining, false))
+	answer(node)
 
-	c := at(at(formed(nodes(3), "node-1"), "node-1", node1), "node-3", node3)
-	a, _ := action(envTarget(t, []*fake.Node{node1, node3}))
+	a, _ := action(envTarget(t, []*fake.Node{member, node}))
 
-	return node1, node3, stepOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}, others...), "join node-3"), a
+	return member, node, stepOf(t, planOf(at(at(c, "node-1", member), joining, node)), "join "+joining), a
+}
+
+// sentMemberConfig is the member config that joining sends when it joins node-1 by the plan planOf builds from c.
+func sentMemberConfig(t *testing.T, c *model.Cluster, joining string, planOf func(c *model.Cluster) *plan.Plan) []api.ClusterMemberConfigKey {
+	t.Helper()
+
+	_, node, step, a := joinFakesOf(t, c, joining, func(n *fake.Node) { n.Operation("/1.0/cluster", nil) }, planOf)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	var put api.ClusterPut
+
+	decodeOne(t, node.Bodies("/1.0/cluster"), &put)
+
+	return put.MemberConfig
 }
 
 func TestJoin(t *testing.T) {
@@ -432,6 +458,36 @@ func TestJoinSendsAModulesMemberConfig(t *testing.T) {
 
 	if !slices.Equal(put.MemberConfig, want) {
 		t.Fatalf("node-3's PUT /1.0/cluster has the member config\n%+v\nwant\n%+v", put.MemberConfig, want)
+	}
+}
+
+func TestJoinAnswersForThePoolsTheClusterHas(t *testing.T) {
+	data := api.ClusterMemberConfigKey{Entity: "storage-pool", Name: "data", Key: "source", Value: "local/data"}
+	bulk := api.ClusterMemberConfigKey{Entity: "storage-pool", Name: "bulk", Key: "source", Value: "local/bulk"}
+
+	for _, tc := range []struct {
+		status string // of bulk on node-1 and node-2, "" when the cluster lacks it
+		want   []api.ClusterMemberConfigKey
+	}{
+		{"", []api.ClusterMemberConfigKey{data}},
+		{api.StoragePoolStatusCreated, []api.ClusterMemberConfigKey{data, bulk}},
+		{api.StoragePoolStatusPending, []api.ClusterMemberConfigKey{data}},
+	} {
+		c := recordedWithPoolsThatDiffer(t, "clustered.json")
+		delete(c.Members, "node-3")
+
+		s := cluster.From(c)
+		s.Nodes["node-3"] = cluster.Node{Answers: true}
+		delete(s.Pools["data"], "node-3")
+
+		if tc.status != "" {
+			s.Pools["bulk"] = map[string]cluster.Pool{"node-1": {Status: tc.status}, "node-2": {Status: tc.status}}
+		}
+
+		got := sentMemberConfig(t, c, "node-3", func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) })
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("with bulk %q on the members, node-3 joins with the member config\n%+v\nwant\n%+v", tc.status, got, tc.want)
+		}
 	}
 }
 

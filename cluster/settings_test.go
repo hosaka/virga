@@ -62,6 +62,8 @@ func TestSettingsOf(t *testing.T) {
 		{"pools: [{name: data, driver: zfs, drives: [data]}, {name: data, driver: zfs, drives: [fast]}]", []string{"data"}},
 		{"pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}, {name: quick, driver: zfs, drives: [fast]}]", []string{"drive fast", "data", "quick"}},
 		{"pools: [{name: data, driver: zfs, drives: [data], size: 4GiB}]", []string{"cluster", "size"}},
+		{`pools: [{name: "a_b.c:d-e", driver: zfs, drives: [data], in_local: [node-2]}]`, nil},
+		{"pools: [{name: 1data, driver: zfs, drives: [data], in_local: [node-2]}]", []string{`pool 1data has in_local, and its name isn't one that ZFS takes for a volume: a letter, then letters, digits, "_", ".", ":" or "-"`}},
 	} {
 		_, err := cluster.SettingsOf(withSection(t, tc.section))
 
@@ -202,5 +204,19 @@ func TestPoolSpecs(t *testing.T) {
 	onDrives := []incusos.PoolSpec{{Name: "data", Type: "zfs-raid0", Drives: []incusos.DriveSpec{{Name: "data", ID: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"}}}}
 	if !reflect.DeepEqual(got, onDrives) {
 		t.Fatalf("PoolSpecs(node-1) of a pool that is in local on node-2 = %+v, want %+v", got, onDrives)
+	}
+
+	unlimited := withSection(t, "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2]}]")
+
+	s, err = cluster.SettingsOf(unlimited)
+	if err != nil {
+		t.Fatalf("SettingsOf: %v", err)
+	}
+
+	got = s.PoolSpecs(unlimited, true, "node-2")
+
+	withoutQuota := []incusos.PoolSpec{{Name: "local", Volume: "data", Quota: 0}}
+	if !reflect.DeepEqual(got, withoutQuota) {
+		t.Fatalf("PoolSpecs(node-2) of a pool in local without a quota = %+v, want %+v", got, withoutQuota)
 	}
 }

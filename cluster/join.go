@@ -66,9 +66,10 @@ type Joiner interface {
 type MemberConfigurer interface {
 	// MemberConfig returns the keys that the node a.Node gives Incus when
 	// it joins, each with its value. Virga itself adds the source of each
-	// storage pool in the cluster section of the topology. So return the
-	// keys of what your module made, such as the source of a pool that it
-	// created, or nil when there are none.
+	// storage pool that the cluster section of the topology lists, if the
+	// cluster has the pool. So return the keys of what your module made,
+	// such as the source of a pool that it created, or nil when there are
+	// none.
 	//
 	// Virga calls MemberConfig while it makes the plan, and c is the model
 	// that the plan is made from.
@@ -153,7 +154,9 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
 	p.Summary(fmt.Sprintf("joins %s to the cluster of %s", a.Node, strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return name == a.Node }), ", ")))
-	joinEntries(p, c, s, a, onlineMembers(c))
+
+	answered := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
+	joinEntries(p, c, s, a, onlineMembers(c), answered)
 
 	off := offBeside(c, a.Node)
 	for _, member := range off {
@@ -166,8 +169,8 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
 }
 
-// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers.
-func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string) {
+// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each pool of answered.
+func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, answered []PoolSettings) {
 	if c.Nodes[a.Node].OwnCertificate != "" {
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
@@ -179,7 +182,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a)))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, answered)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
@@ -390,11 +393,12 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 	}
 }
 
-// memberConfig is a joining member's own source for each pool of s, then what each module of p answers for it.
-func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) []api.ClusterMemberConfigKey {
-	config := make([]api.ClusterMemberConfigKey, len(s.Pools))
-	for i, pool := range s.Pools {
-		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool.Name, Key: "source", Value: source(pool.Name)}
+// memberConfig is the joining member's own source for each pool of answered, as s gives it, then what each module of p answers for it.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, answered []PoolSettings) []api.ClusterMemberConfigKey {
+	config := make([]api.ClusterMemberConfigKey, len(answered))
+	for i, pool := range answered {
+		source, _ := s.Source(pool.Name, a.Node)
+		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool.Name, Key: "source", Value: source}
 	}
 
 	for _, h := range plan.Hooks[MemberConfigurer](p) {
@@ -404,9 +408,15 @@ func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) []api.
 	return config
 }
 
-// source is a member's source of the Incus pool named pool: the volume for Incus in its IncusOS pool of that name.
-func source(pool string) string {
-	return pool + "/" + incusos.IncusVolume
+// clusterHas says whether c's cluster has the Incus pool named pool, which a pool that is Pending on every member isn't yet.
+func clusterHas(c *model.Cluster, pool string) bool {
+	for _, p := range From(c).Pools[pool] {
+		if p.Status != api.StoragePoolStatusPending {
+			return true
+		}
+	}
+
+	return false
 }
 
 // formed holds when the cluster is formed and its members were read.
@@ -610,8 +620,11 @@ func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only st
 // pooledDrives are node's drives that a pool is on, one of the scope's or of another module's of p.
 func (s scope) pooledDrives(p *plan.Plan, c *model.Cluster, node string) ([]string, error) {
 	var drives []string
+
 	for _, pool := range s.settings.Pools {
-		drives = append(drives, pool.Drives...)
+		if !pool.inLocal(node) {
+			drives = append(drives, pool.Drives...)
+		}
 	}
 
 	for _, h := range plan.Hooks[DriveOwner](p) {
@@ -626,7 +639,7 @@ func (s scope) pooledDrives(p *plan.Plan, c *model.Cluster, node string) ([]stri
 	return drives, nil
 }
 
-// pools are the IncusOS pools node has for the scope's pools.
+// pools are what node needs from IncusOS for the scope's pools.
 func (s scope) pools(c *model.Cluster, node string) []incusos.PoolSpec {
 	return s.settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, node)
 }

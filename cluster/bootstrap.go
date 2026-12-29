@@ -48,7 +48,9 @@ type Bootstrapper interface {
 	// ClusterFormed adds to the plan p what the module does when the
 	// founder is a cluster of one member, before any other node joins. The
 	// steps before it give the founder its storage, form the cluster on it
-	// and create the storage pools of the topology there.
+	// and create the storage pools of the topology there. A pool whose
+	// CreatedBy is [CreatedByCode] has its storage then, but Incus doesn't
+	// have the pool yet.
 	//
 	// Virga calls ClusterFormed while it makes the plan, and c is the model
 	// that the plan is made from. That model is from before the first step
@@ -63,7 +65,8 @@ type Bootstrapper interface {
 
 // Bootstrap is the operation behind virga cluster bootstrap. It forms a cluster
 // from the installed nodes of the topology and creates the storage pools of the
-// topology on it.
+// topology on it. For a pool whose CreatedBy is [CreatedByCode], it prepares the
+// storage on each node, and the code of the repository creates the pool later.
 //
 // Its plan has these parts, in this order:
 //
@@ -145,8 +148,10 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	incusos.StorageSteps(p, c, founder, s.pools(c, founder), s.wipe[founder])
 	p.Step(formStep(c, founder))
 
-	for _, pool := range s.settings.Pools {
-		p.Step(poolStep(c, founder, pool))
+	created := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return pool.CreatedBy == CreatedByCode })
+	for _, pool := range created {
+		source, _ := s.settings.Source(pool.Name, founder)
+		p.Step(poolStep(c, founder, pool, source))
 	}
 
 	a.Founder = founder
@@ -164,7 +169,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 
 		if node != founder {
 			p.Section(node)
-			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address})
+			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, created)
 		}
 	}
 
@@ -240,15 +245,15 @@ func formStep(c *model.Cluster, founder string) plan.Step {
 	}
 }
 
-// poolStep creates the Incus pool on founder with its source there.
-func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
+// poolStep creates the Incus pool on founder with source, its source there.
+func poolStep(c *model.Cluster, founder string, pool PoolSettings, source string) plan.Step {
 	return plan.Step{
 		Name: "create pool " + pool.Name,
-		Say:  fmt.Sprintf("create the Incus pool %s, %s on %s's %s, with POST /1.0/storage-pools", pool.Name, pool.Driver, founder, source(pool.Name)),
+		Say:  fmt.Sprintf("create the Incus pool %s, %s on %s's %s, with POST /1.0/storage-pools", pool.Name, pool.Driver, founder, source),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			post := api.StoragePoolsPost{Name: pool.Name, Driver: pool.Driver}
 
-			return CreatePool(ctx, a.Target, c, founder, post, api.ConfigMap{"source": source(pool.Name)})
+			return CreatePool(ctx, a.Target, c, founder, post, api.ConfigMap{"source": source})
 		},
 		Done: PoolCreated(pool.Name, founder),
 	}
