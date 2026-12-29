@@ -62,6 +62,10 @@ repository's topology, with one scenario that passes. It needs the go tool.
   *_test.go       the scenarios and their bindings
   go.mod, go.sum  the version of Virga and of every module, pinned
 
+It also adds *.img to the .gitignore beside virga/, or creates that file, unless a line
+of it is *.img already. virga incusos media writes an install image into the working
+directory, and one may hold a password or a key.
+
 The topology's name is --name, else the working directory's name in lower case
 with each character other than a-z, 0-9 and - replaced by -.
 
@@ -70,7 +74,7 @@ released version needs --virga, a Virga checkout to use instead.
 
 Exit codes:
   0  created
-  1  go mod tidy failed, and virga/ was removed
+  1  go mod tidy failed or .gitignore couldn't be written, and virga/ was removed
   2  refused with nothing changed`,
 		Example: `  virga init
   virga init --name lab --virga ../virga-checkout`,
