@@ -74,3 +74,11 @@ func TestParseStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestTheHelpNamesWhatAnObservationRuns(t *testing.T) {
+	for _, command := range ovn.Commands() {
+		if !strings.Contains(ovn.Module{}.Executes(), command) {
+			t.Errorf("the help says that the module %q, want %s in it", ovn.Module{}.Executes(), command)
+		}
+	}
+}
