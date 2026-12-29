@@ -13,11 +13,11 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -85,7 +85,7 @@ func losing(t *testing.T, clustered bool, still []string) (c *Cluster, nodes []*
 
 	out := &output{w: t.Output()}
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: out, Target: target})
+	r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: out, Target: target})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

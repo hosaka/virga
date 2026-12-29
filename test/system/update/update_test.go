@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/harnessenv"
@@ -28,7 +29,6 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
@@ -268,7 +268,7 @@ func (u *updateTest) hooks(t *testing.T) {
 		t.Fatalf("operation log = %d, %q, want 0", code, stderr)
 	}
 
-	var log []runtime.Outcome
+	var log []engine.Outcome
 
 	err := json.Unmarshal([]byte(stdout), &log)
 	if err != nil {
@@ -369,11 +369,11 @@ func (u *updateTest) reinstall(t *testing.T) {
 func (u *updateTest) eventually(t *testing.T, e *env.Env, check model.Check) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{
+	r, err := engine.Start(engine.Options{
 		Out:     t.Output(),
-		Target:  runtime.ForEnv(e),
+		Target:  engine.ForEnv(e),
 		Modules: suite.Modules(),
-		Machine: func(node string) runtime.Machine { return e.Machine(node) },
+		Machine: func(node string) engine.Machine { return e.Machine(node) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -391,7 +391,7 @@ func (u *updateTest) reboot(t *testing.T) {
 		t.Fatalf("incusos reboot node-2 = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	log, err := runtime.OpenRecords("").Log(suite.DoneOperation(stdout))
+	log, err := engine.OpenRecords("").Log(suite.DoneOperation(stdout))
 	if err != nil {
 		t.Fatalf("the log of the reboot: %v", err)
 	}
@@ -437,7 +437,7 @@ func (u *updateTest) records(t *testing.T) []string {
 		t.Fatalf("operation list = %d, %q, want 0", code, stderr)
 	}
 
-	var list []runtime.Record
+	var list []engine.Record
 
 	err := json.Unmarshal([]byte(stdout), &list)
 	if err != nil {
@@ -514,10 +514,10 @@ func incusOf(c *model.Cluster, node string) string {
 func watchMembers(t *testing.T, e *env.Env) (stop func() ([]string, *model.Cluster)) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{
-		Target:  runtime.ForEnv(e),
+	r, err := engine.Start(engine.Options{
+		Target:  engine.ForEnv(e),
 		Modules: suite.Modules(),
-		Machine: func(node string) runtime.Machine { return e.Machine(node) },
+		Machine: func(node string) engine.Machine { return e.Machine(node) },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -22,11 +22,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -182,7 +182,7 @@ func TestACarriedJoinOfAnUnknownNodeIsNotDone(t *testing.T) {
 
 	var out bytes.Buffer
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestACarriedJoinOfAnUnknownNodeIsNotDone(t *testing.T) {
 		}
 	})
 
-	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Observed: recorded(t, "clustered.json"), By: runtime.Command{Path: script}, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-9"})})
+	err = r.Operate(t.Context(), engine.Request{Name: "cluster.join", Observed: recorded(t, "clustered.json"), By: engine.Command{Path: script}, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-9"})})
 	if err == nil || !strings.Contains(err.Error(), "Virga checked nothing") || strings.Contains(out.String(), "operation ") {
 		t.Fatalf("Operate() = %v with the output %q, want nothing checked and no line of the operation", err, out.String())
 	}
@@ -650,19 +650,19 @@ func joinHome(t *testing.T, joining *fake.Node, members ...*fake.Node) joinRun {
 	state := t.TempDir()
 
 	return func(resume string, confirm func(printed string)) (string, string, error) {
-		target := &module.Target{Name: "home", Topology: top, ClientCertificate: cert, ClientKey: key, ServerCertificate: members[0].Certificate(), Keeper: runtime.FileKeeper(state)}
+		target := &module.Target{Name: "home", Topology: top, ClientCertificate: cert, ClientKey: key, ServerCertificate: members[0].Certificate(), Keeper: engine.FileKeeper(state)}
 		for _, n := range members {
 			target.Entries = append(target.Entries, n.URL())
 		}
 
 		var out bytes.Buffer
 
-		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+		r, err := engine.Start(engine.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 
-		joined := r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Resume: resume, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), Confirm: func(string) (bool, error) {
+		joined := r.Operate(t.Context(), engine.Request{Name: "cluster.join", Resume: resume, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-3"}), Confirm: func(string) (bool, error) {
 			confirm(out.String())
 
 			return true, nil

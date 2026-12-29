@@ -14,12 +14,12 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/ovn"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -142,7 +142,7 @@ func (o *ovnTest) power(t *testing.T) {
 		t.Fatalf("env start = %d, %q, %q, want 0", code, stdout, stderr)
 	}
 
-	log, err := runtime.OpenRecords("").Log(suite.DoneOperation(stdout))
+	log, err := engine.OpenRecords("").Log(suite.DoneOperation(stdout))
 	if err != nil {
 		t.Fatalf("the log of the power-on: %v", err)
 	}
@@ -220,7 +220,7 @@ func (o *ovnTest) join(t *testing.T) {
 
 	o.RequireCode(t, 0, "cluster", "join", "node-3", "--wipe", "node-3:data")
 
-	target := runtime.ForEnv(e)
+	target := engine.ForEnv(e)
 	joined, member := serviceOf(t, target, "node-3"), serviceOf(t, target, "node-1")
 
 	if !joined.Enabled || joined.Database != member.Database {
@@ -264,7 +264,7 @@ func (o *ovnTest) requireOVN(t *testing.T) {
 func (o *ovnTest) observe(t *testing.T) *model.Cluster {
 	t.Helper()
 
-	c, err := module.Observe(t.Context(), runtime.ForEnv(suite.Open(t, o.Name)), o.Setup.Modules)
+	c, err := module.Observe(t.Context(), engine.ForEnv(suite.Open(t, o.Name)), o.Setup.Modules)
 	if err != nil {
 		t.Fatalf("observing the cluster: %v", err)
 	}
@@ -278,11 +278,11 @@ func (o *ovnTest) within(t *testing.T, deadline time.Duration, check model.Check
 
 	e := suite.Open(t, o.Name)
 
-	r, err := runtime.Start(runtime.Options{
+	r, err := engine.Start(engine.Options{
 		Out:     t.Output(),
-		Target:  runtime.ForEnv(e),
+		Target:  engine.ForEnv(e),
 		Modules: o.Setup.Modules,
-		Machine: func(node string) runtime.Machine { return e.Machine(node) },
+		Machine: func(node string) engine.Machine { return e.Machine(node) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -343,10 +343,10 @@ func changeState(t *testing.T, srv incus.InstanceServer, instance, action string
 }
 
 // waitDone is when the operation's log has the wait done.
-func waitDone(t *testing.T, log []runtime.Outcome, wait string) time.Time {
+func waitDone(t *testing.T, log []engine.Outcome, wait string) time.Time {
 	t.Helper()
 
-	i := slices.IndexFunc(log, func(o runtime.Outcome) bool { return o.Kind == "wait" && o.Name == wait && o.Outcome == "done" })
+	i := slices.IndexFunc(log, func(o engine.Outcome) bool { return o.Kind == "wait" && o.Name == wait && o.Outcome == "done" })
 	if i < 0 {
 		t.Fatalf("the operation's log has no wait %s done", wait)
 	}

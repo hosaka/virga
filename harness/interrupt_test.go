@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/tofu"
 )
@@ -203,7 +203,7 @@ func interruptedApply(t *testing.T, signals int, settings string) {
 	endGroup(t, filepath.Join(dir, "pid"))
 
 	interrupted(t, dir, func() bool {
-		logs, _ := filepath.Glob(filepath.Join(runtime.RunDir(dir, "*"), "log"))
+		logs, _ := filepath.Glob(filepath.Join(engine.RunDir(dir, "*"), "log"))
 
 		return len(logs) == 1 && strings.Contains(read(t, logs[0]), "tofu hangs")
 	}, signals, 20*time.Second)
@@ -213,7 +213,7 @@ func interruptedApply(t *testing.T, signals int, settings string) {
 		t.Errorf("tofu was interrupted %d times, want once", got)
 	}
 
-	docs, err := runtime.FileKeeper(dir).Load(t.Context(), cluster)
+	docs, err := engine.FileKeeper(dir).Load(t.Context(), cluster)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,9 +250,9 @@ func applying(t *testing.T, dir, id string) *Cluster {
 	c.modules = []module.Module{incusos.Module{}, tofu.Module{}}
 
 	target := c.run.Target()
-	target.ID, target.Keeper = id, runtime.FileKeeper(dir)
+	target.ID, target.Keeper = id, engine.FileKeeper(dir)
 
-	r, err := runtime.Start(runtime.Options{
+	r, err := engine.Start(engine.Options{
 		StateDir: dir, Out: c.out, Target: target, Modules: c.modules,
 		Seam: &seam.Manifest{Root: "infra", Providers: []string{"lxc/incus"}}, Facts: &seam.Facts{},
 	})

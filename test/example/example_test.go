@@ -30,8 +30,8 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/test/pick"
 	"hosaka.cc/virga/test/suite"
@@ -545,7 +545,7 @@ func passed(test string) string { return "--- PASS: " + test + " (" }
 func (e *exampleTest) last() string { return e.layers[len(e.layers)-1] }
 
 // states are the environment's layers as the launcher lists them, which have to be the example's.
-func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
+func (e *exampleTest) states(t *testing.T) []engine.LayerState {
 	t.Helper()
 
 	code, stdout, stderr := e.virga(t, "env", "snapshot", "list", e.name, "--format", "json")
@@ -554,7 +554,7 @@ func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
 	}
 
 	states := suite.LayerStates(t, stdout)
-	if !slices.EqualFunc(states, e.layers, func(s runtime.LayerState, name string) bool { return s.Layer == name }) {
+	if !slices.EqualFunc(states, e.layers, func(s engine.LayerState, name string) bool { return s.Layer == name }) {
 		t.Fatalf("the layers are %+v, want %q", states, e.layers)
 	}
 

@@ -11,11 +11,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/runtime"
 )
 
 // ownNouns are Virga's own commands, which no module may be named as.
@@ -243,7 +243,7 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 				return err
 			}
 
-			return a.operate(cmd, r, e, runtime.Request{Name: owner.Name() + "." + d.Name(), Intent: intent, DryRun: run.dryRun, Yes: run.yes}, run.detach)
+			return a.operate(cmd, r, e, engine.Request{Name: owner.Name() + "." + d.Name(), Intent: intent, DryRun: run.dryRun, Yes: run.yes}, run.detach)
 		}),
 	}
 
@@ -254,7 +254,7 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 }
 
 // operate runs q on r's cluster, recording on the environment e that q changes it and holding e's lock unless q is a dry run, and releasing it when q returns. With detach it hands the record over to a process of its own once the lock is released.
-func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.Request, detach bool) error {
+func (a *app) operate(cmd *cobra.Command, r *engine.Run, e *env.Env, q engine.Request, detach bool) error {
 	q.Confirm = a.confirm
 
 	var id string

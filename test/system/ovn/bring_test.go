@@ -20,9 +20,9 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -82,7 +82,7 @@ func (o *ovnTest) bringUp(t *testing.T, members ...string) {
 	}
 
 	for _, n := range e.Topology.Nodes {
-		err := enableService(t.Context(), runtime.ForEnv(e), n.Name, connection(e, southboundPort))
+		err := enableService(t.Context(), engine.ForEnv(e), n.Name, connection(e, southboundPort))
 		if err != nil {
 			t.Fatalf("switching %s's OVN service on: %v", n.Name, err)
 		}

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/runtime"
 )
 
 func TestEnvCommandsNeedTheVirgaRemote(t *testing.T) {
@@ -62,7 +62,7 @@ func TestEnvCommandUsage(t *testing.T) {
 
 func TestSnapshotColumns(t *testing.T) {
 	taken := time.Date(2026, 12, 20, 10, 15, 30, 0, time.UTC)
-	states := []runtime.LayerState{
+	states := []engine.LayerState{
 		{Layer: "clustered", Key: "0123456789abcdef", Below: "installed", Taken: taken, Current: true, Running: true},
 		{Layer: "installed", Key: "fedcba9876543210", Below: "empty", Taken: taken.Add(-time.Hour), Changed: []string{"the release changed"}},
 		{Layer: "platform", Below: "clustered"},

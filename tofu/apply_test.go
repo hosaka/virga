@@ -22,10 +22,10 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/tofu"
 )
@@ -215,7 +215,7 @@ func (b *bench) workspace(ctx context.Context) (*seam.Workspace, error) {
 
 	b.open++
 
-	w := seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, runtime.ClientEnv(b.conf), seam.Facts{}, func() error {
+	w := seam.NewWorkspace(dir, filepath.Join(dir, "infra"), b.scratch, engine.ClientEnv(b.conf), seam.Facts{}, func() error {
 		b.open--
 
 		return nil

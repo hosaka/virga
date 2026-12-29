@@ -11,12 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -140,7 +140,7 @@ func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *mode
 	signals, release := holdSignals()
 	defer release()
 
-	dir, _, err := runtime.ClientConfig(cmd.Context(), t, c)
+	dir, _, err := engine.ClientConfig(cmd.Context(), t, c)
 	if err == nil {
 		defer func() {
 			removed := removeConfig(dir)
@@ -168,7 +168,7 @@ func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *mode
 		command = []string{cmp.Or(os.Getenv("SHELL"), "/bin/sh")}
 	}
 
-	return runChild(cmd, command, runtime.ClientEnv(dir), signals)
+	return runChild(cmd, command, engine.ClientEnv(dir), signals)
 }
 
 // runChild runs argv with environ and the command's stdin, stdout and stderr, relays the SIGTERM and SIGHUP of signals to it, and is its exit code as a childExit unless it's 0.

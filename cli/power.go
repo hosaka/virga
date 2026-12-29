@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
-	"hosaka.cc/virga/runtime"
 )
 
 func (a *app) envStartCommand() *cobra.Command {
@@ -43,7 +43,7 @@ Exit codes:
   virga env start lab`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *runtime.Run, e *env.Env) error {
+			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *engine.Run, e *env.Env) error {
 				return r.StartEnv(cmd.Context(), e)
 			})
 		}),
@@ -83,7 +83,7 @@ Exit codes:
   virga env stop lab --force`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *runtime.Run, e *env.Env) error {
+			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *engine.Run, e *env.Env) error {
 				return envStop(cmd.Context(), r, e, force)
 			})
 		}),
@@ -95,9 +95,9 @@ Exit codes:
 }
 
 // envStop stops the environment, and names --force when its poweroff refuses.
-func envStop(ctx context.Context, r *runtime.Run, e *env.Env, force bool) error {
+func envStop(ctx context.Context, r *engine.Run, e *env.Env, force bool) error {
 	err := r.StopEnv(ctx, e, force)
-	if errors.Is(err, runtime.ErrPowerOffRefused) {
+	if errors.Is(err, engine.ErrPowerOffRefused) {
 		return fmt.Errorf("%w. %s", err, forceHint(e.Name))
 	}
 

@@ -15,7 +15,7 @@ const keyKept = "user.virga.kept."
 // Keeper returns the store of the documents that the modules keep about the
 // cluster of the environment. A kept document is JSON that a module saves in a
 // step of an operation and gets back in each later observation.
-// [hosaka.cc/virga/runtime.ForEnv] puts this store into the target of the
+// [hosaka.cc/virga/internal/engine.ForEnv] puts this store into the target of the
 // environment.
 //
 // The store holds the document of a module on the project, under the key

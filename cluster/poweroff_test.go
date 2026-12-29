@@ -22,11 +22,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 )
 
@@ -1132,7 +1132,7 @@ func newNamed(t *testing.T, n int) *named {
 
 	cert, key := fake.ClientCertificate(t)
 	h.target = func() *module.Target {
-		return &module.Target{Name: "home", Entries: entries, ClientCertificate: cert, ClientKey: key, ServerCertificate: h.nodes[0].Certificate(), Keeper: runtime.FileKeeper(h.state)}
+		return &module.Target{Name: "home", Entries: entries, ClientCertificate: cert, ClientKey: key, ServerCertificate: h.nodes[0].Certificate(), Keeper: engine.FileKeeper(h.state)}
 	}
 
 	return h
@@ -1156,13 +1156,13 @@ func (h *named) powerOff(t *testing.T, resume string) (string, string, error) {
 
 	var out bytes.Buffer
 
-	id, err := h.operate(t.Context(), t, &out, runtime.Request{Resume: resume})
+	id, err := h.operate(t.Context(), t, &out, engine.Request{Resume: resume})
 
 	return out.String(), id, err
 }
 
 // operate runs a power-off of the cluster as q says, printing to out, and is its run's id and its error.
-func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q runtime.Request) (string, error) {
+func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q engine.Request) (string, error) {
 	t.Helper()
 
 	q.Name, q.Intent = "cluster.poweroff", cluster.PowerOff.With(cluster.PowerOffArgs{})
@@ -1171,10 +1171,10 @@ func (h *named) operate(ctx context.Context, t *testing.T, out io.Writer, q runt
 }
 
 // run runs q on the cluster, printing to out, and is the run's id and its error.
-func (h *named) run(ctx context.Context, t *testing.T, out io.Writer, q runtime.Request) (string, error) {
+func (h *named) run(ctx context.Context, t *testing.T, out io.Writer, q engine.Request) (string, error) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+	r, err := engine.Start(engine.Options{StateDir: h.state, Out: out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1259,7 +1259,7 @@ func TestPowerOffByHand(t *testing.T) {
 			defer stop()
 
 			out := &onLine{text: "wait postconditions: waiting", do: stop}
-			_, err := h.operate(ctx, t, out, runtime.Request{By: runtime.ByHand{Env: person(func() { tc.person(h) })}})
+			_, err := h.operate(ctx, t, out, engine.Request{By: engine.ByHand{Env: person(func() { tc.person(h) })}})
 			held := strings.Contains(out.String(), "post no member answers: ok")
 
 			if tc.waiting == "" && (err != nil || !held) {
@@ -1355,7 +1355,7 @@ func TestAMemberNeverAskedIsNotOff(t *testing.T) {
 	h := newNamed(t, 3)
 	out := &onLine{text: "step stop the apps of priority 0: done", do: h.forget}
 
-	_, err := h.operate(t.Context(), t, out, runtime.Request{})
+	_, err := h.operate(t.Context(), t, out, engine.Request{})
 
 	requireNames(t, "lines that say off", saidOff(out.String()), []string{})
 	requireFails(t, err, "step power off node-1", "lookup node-1.home")
@@ -1421,7 +1421,7 @@ func requireRefusedOver(t *testing.T, err error, text string) {
 
 	requireFails(t, err, "gate every member answers at its address: "+text)
 
-	if !errors.Is(err, runtime.ErrRefused) || strings.Contains(err.Error(), "node-1's address") {
+	if !errors.Is(err, engine.ErrRefused) || strings.Contains(err.Error(), "node-1's address") {
 		t.Fatalf("the resume's Operate() = %v, want it refused for node-2 alone", err)
 	}
 }

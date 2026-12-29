@@ -9,11 +9,11 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -54,7 +54,7 @@ func TestPowerCycleFailsWithEitherHalf(t *testing.T) {
 			f := &fakeTB{TB: t}
 			out := &output{w: t.Output()}
 
-			r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: out, Target: &module.Target{Name: "lab", Virtual: true, Addresses: map[string]string{}, ClientCertificate: cert, ClientKey: key}})
+			r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: out, Target: &module.Target{Name: "lab", Virtual: true, Addresses: map[string]string{}, ClientCertificate: cert, ClientKey: key}})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}

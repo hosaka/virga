@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
 )
 
 // interruptGrace is how long a command may take to end once interrupted, more than the 45 seconds virga test gives what it runs.
@@ -18,7 +18,7 @@ const interruptGrace = 60 * time.Second
 func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
 	parent := os.Getppid()
 
-	ctx, release := signal.NotifyContext(ctx, append(runtime.Interrupts(), syscall.SIGQUIT, syscall.SIGPIPE)...)
+	ctx, release := signal.NotifyContext(ctx, append(engine.Interrupts(), syscall.SIGQUIT, syscall.SIGPIPE)...)
 	ctx, cancel := context.WithCancel(ctx)
 
 	go func() {

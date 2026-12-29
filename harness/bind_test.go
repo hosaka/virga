@@ -12,11 +12,11 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -38,10 +38,10 @@ func TestBindingCarriers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		b    Binding
-		want runtime.Carrier
+		want engine.Carrier
 	}{
-		{"Command(x.sh)", Command("x.sh"), runtime.Command{Path: "x.sh", Dir: workingDirectory(t)}},
-		{"ByHand", ByHand, runtime.ByHand{Env: e}},
+		{"Command(x.sh)", Command("x.sh"), engine.Command{Path: "x.sh", Dir: workingDirectory(t)}},
+		{"ByHand", ByHand, engine.ByHand{Env: e}},
 		{"nil", nil, nil},
 	} {
 		got, err := carrierOf(tc.b, e)
@@ -56,7 +56,7 @@ func TestOptionsHaveTheBindings(t *testing.T) {
 
 	o, err := options(s, Bindings{cluster.PowerOff: Command("testdata/off.sh"), cluster.PowerOn: ByHand, cluster.Remove: nil}, io.Discard)
 
-	want := map[op.Definition]runtime.Command{cluster.PowerOff: {Path: "testdata/off.sh", Dir: workingDirectory(t)}}
+	want := map[op.Definition]engine.Command{cluster.PowerOff: {Path: "testdata/off.sh", Dir: workingDirectory(t)}}
 	if err != nil || !maps.Equal(o.Bound, want) {
 		t.Errorf("options() has %+v bound, %v, want %+v, without what a person carries out", o.Bound, err, want)
 	}

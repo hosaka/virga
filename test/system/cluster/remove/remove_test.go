@@ -19,9 +19,9 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -213,7 +213,7 @@ func TestClusterStartLeavesALostNodeDown(t *testing.T) {
 		t.Fatalf("node-1's machine after env start: %v, %v, want it not running", machine, err)
 	}
 
-	m, err := module.Observe(t.Context(), runtime.ForEnv(suite.Open(t, l.Name)), l.Setup.Modules)
+	m, err := module.Observe(t.Context(), engine.ForEnv(suite.Open(t, l.Name)), l.Setup.Modules)
 	if err != nil {
 		t.Fatalf("observing the cluster: %v", err)
 	}

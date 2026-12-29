@@ -23,10 +23,10 @@ import (
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 )
 
 // root is what GET /1.0 answers, as far as the tests read it.
@@ -405,7 +405,7 @@ func TestClientFollowsNoRedirect(t *testing.T) {
 			cert, key := fake.ClientCertificate(t)
 			target := &module.Target{Name: "test", Virtual: true, ClientCertificate: cert, ClientKey: key, Insecure: true}
 
-			r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: io.Discard, Target: target})
+			r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: io.Discard, Target: target})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}

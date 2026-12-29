@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/seam"
 )
 
@@ -66,7 +66,7 @@ func checkPlacement(ctx context.Context, m *seam.Manifest, edits []seam.Edit) er
 		return errors.New("the seam manifest names no placement file")
 	}
 
-	repo, staged, err := runtime.Repository(ctx, m, "")
+	repo, staged, err := engine.Repository(ctx, m, "")
 	if err != nil {
 		return err
 	}

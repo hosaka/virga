@@ -29,12 +29,12 @@ import (
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	releases "hosaka.cc/virga/release"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -340,7 +340,7 @@ func TestMediaCommand(t *testing.T) {
 			return "", err
 		}
 
-		return runtime.ClientCertificate(conf, remote)
+		return engine.ClientCertificate(conf, remote)
 	}
 
 	in := op.LocalInput{Topology: o.Topology, Store: o.Store, Seeds: seeds, ClientCertificate: certificate, Out: &out}

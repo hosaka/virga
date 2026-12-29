@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	goruntime "runtime"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -15,16 +15,16 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 )
 
 // NodeClient is a plain Incus client of node's own API with the environment's certificate.
 func NodeClient(t *testing.T, e *env.Env, node string) incus.InstanceServer {
 	t.Helper()
 
-	srv, err := incus.ConnectIncus("https://"+runtime.ForEnv(e).Addresses[node], &incus.ConnectionArgs{
+	srv, err := incus.ConnectIncus("https://"+engine.ForEnv(e).Addresses[node], &incus.ConnectionArgs{
 		TLSClientCert:      string(e.ClientCertificate),
 		TLSClientKey:       string(e.ClientKey),
 		InsecureSkipVerify: true,
@@ -62,7 +62,7 @@ func StartProbe(t *testing.T, name, node string) *probe.Probe {
 
 	var upload uploadTimer
 
-	target := runtime.ForEnv(Open(t, name))
+	target := engine.ForEnv(Open(t, name))
 	target.Wrap = upload.wrap
 
 	m, err := module.Observe(t.Context(), target, Modules())
@@ -137,7 +137,7 @@ func (r *Recorder) Output() io.Writer {
 // Fatalf keeps the text, then ends the call's goroutine as testing.T's does.
 func (r *Recorder) Fatalf(format string, args ...any) {
 	r.Failure = fmt.Sprintf(format, args...)
-	goruntime.Goexit()
+	runtime.Goexit()
 }
 
 // Fatal keeps the text, then ends the call's goroutine.

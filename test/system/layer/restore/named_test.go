@@ -11,8 +11,8 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -74,7 +74,7 @@ func named(t *testing.T, c suite.OnEnv) {
 	c.RequireCode(t, 0, "env", "snapshot", "delete", "mine")
 
 	states = c.Layers(t)
-	if slices.ContainsFunc(states, func(s runtime.LayerState) bool { return s.Layer == "mine" }) {
+	if slices.ContainsFunc(states, func(s engine.LayerState) bool { return s.Layer == "mine" }) {
 		t.Fatalf("the layers are %+v after mine was deleted", states)
 	}
 

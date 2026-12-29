@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 )
 
 // marker is in every client key of a test, so what holds it leaks the key.
@@ -168,7 +168,7 @@ func TestControllerOnHTTPS(t *testing.T) {
 				target.ServerCertificate, target.Entries = nodes[0].Certificate(), []string{nodes[0].URL()}
 			}
 
-			run, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Target: target})
+			run, err := engine.Start(engine.Options{StateDir: t.TempDir(), Target: target})
 			if err != nil {
 				t.Fatal(err)
 			}

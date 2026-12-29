@@ -25,12 +25,12 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -69,7 +69,7 @@ func TestMain(m *testing.M) {
 
 // runStarted runs the command line of a process --detach or a test started, cancelled by the signals virga.Run takes, and returns its exit code.
 func runStarted() int {
-	ctx, stop := signal.NotifyContext(context.Background(), runtime.Interrupts()...)
+	ctx, stop := signal.NotifyContext(context.Background(), engine.Interrupts()...)
 	defer stop()
 
 	context.AfterFunc(ctx, stop)

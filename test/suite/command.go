@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/cli"
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
 )
 
 // RunVirga runs a command line in the test's process, built with config, and returns the exit code, stdout and stderr.
@@ -83,10 +83,10 @@ func RunLog(t *testing.T, id string) string {
 }
 
 // OutcomeAt is when the operation's log has the step's outcome.
-func OutcomeAt(t *testing.T, log []runtime.Outcome, step, outcome string) time.Time {
+func OutcomeAt(t *testing.T, log []engine.Outcome, step, outcome string) time.Time {
 	t.Helper()
 
-	i := slices.IndexFunc(log, func(o runtime.Outcome) bool { return o.Kind == "step" && o.Name == step && o.Outcome == outcome })
+	i := slices.IndexFunc(log, func(o engine.Outcome) bool { return o.Kind == "step" && o.Name == step && o.Outcome == outcome })
 	if i < 0 {
 		t.Fatalf("the operation's log has no step %s %s", step, outcome)
 	}

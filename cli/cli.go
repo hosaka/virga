@@ -14,13 +14,13 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
@@ -69,8 +69,8 @@ type app struct {
 	env     string
 	format  format
 
-	parsed bool         // cobra parsed the command line, and the command's own code ran
-	run    *runtime.Run // nil until the command starts one
+	parsed bool        // cobra parsed the command line, and the command's own code ran
+	run    *engine.Run // nil until the command starts one
 }
 
 // refusal is an error that refused a command before it changed anything.
@@ -111,7 +111,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	}
 
 	if err == nil {
-		err = runtime.CheckSeam(c.Seam, modules)
+		err = engine.CheckSeam(c.Seam, modules)
 	}
 
 	if err != nil {
@@ -172,10 +172,10 @@ func exitCode(err error) int {
 	var r refusal
 
 	switch {
-	case errors.Is(err, runtime.ErrRunning):
+	case errors.Is(err, engine.ErrRunning):
 		return 3
 	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
-		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, runtime.ErrRefused), errors.Is(err, runtime.ErrNoRecord), errors.Is(err, op.ErrRefused),
+		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, engine.ErrRefused), errors.Is(err, engine.ErrNoRecord), errors.Is(err, op.ErrRefused),
 		errors.Is(err, install.ErrReleasesDiffer):
 		return 2
 	default:
@@ -322,7 +322,7 @@ func help(cmd *cobra.Command, _ []string) error {
 }
 
 // start starts a run on the cluster the flags name, and is its environment when it's one. forms is startRemote's.
-func (a *app) start(cmd *cobra.Command, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) start(cmd *cobra.Command, forms bool) (*engine.Run, *module.Target, *env.Env, error) {
 	if !cmd.Flags().Changed("cluster") {
 		r, target, e, err := a.startEnv(a.env)
 		if errors.Is(err, substrate.ErrNoRemote) {
@@ -340,7 +340,7 @@ func (a *app) start(cmd *cobra.Command, forms bool) (*runtime.Run, *module.Targe
 }
 
 // startEnv starts a run on the environment name, whose diagnosis reads its machines, with the host's trace in the run's log.
-func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) startEnv(name string) (*engine.Run, *module.Target, *env.Env, error) {
 	h, err := substrate.Connect()
 	if err != nil {
 		return nil, nil, nil, err
@@ -351,9 +351,9 @@ func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, err
 		return nil, nil, nil, err
 	}
 
-	target, facts := runtime.ForEnv(e), runtime.FactsOf(e)
+	target, facts := engine.ForEnv(e), engine.FactsOf(e)
 
-	r, err := a.startRun(runtime.Options{Target: target, Facts: &facts, Machine: func(node string) runtime.Machine { return e.Machine(node) }})
+	r, err := a.startRun(engine.Options{Target: target, Facts: &facts, Machine: func(node string) engine.Machine { return e.Machine(node) }})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -367,7 +367,7 @@ func (a *app) startEnv(name string) (*runtime.Run, *module.Target, *env.Env, err
 }
 
 // startRemote starts a run on the real cluster behind the Incus remote. An operation that forms its cluster starts on the topology's nodes when the client has no such remote.
-func (a *app) startRemote(remote string, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) startRemote(remote string, forms bool) (*engine.Run, *module.Target, *env.Env, error) {
 	conf, err := a.clientConfig()
 	if err != nil {
 		return nil, nil, nil, err
@@ -375,20 +375,20 @@ func (a *app) startRemote(remote string, forms bool) (*runtime.Run, *module.Targ
 
 	_, known := conf.Remotes[remote]
 	if forms && !known {
-		return a.startReal(runtime.ForTopology(conf, remote, a.topology))
+		return a.startReal(engine.ForTopology(conf, remote, a.topology))
 	}
 
-	return a.startReal(runtime.ForRemote(conf, remote, a.topology))
+	return a.startReal(engine.ForRemote(conf, remote, a.topology))
 }
 
 // startUnremoted starts a run on the topology's nodes as the real cluster name, whether or not the Incus client has a remote of that name.
-func (a *app) startUnremoted(name string) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) startUnremoted(name string) (*engine.Run, *module.Target, *env.Env, error) {
 	conf, err := a.clientConfig()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	return a.startReal(runtime.ForTopology(conf, name, a.topology))
+	return a.startReal(engine.ForTopology(conf, name, a.topology))
 }
 
 // clientConfig is the Incus client's configuration, which asks for a key's password as the command does.
@@ -403,23 +403,23 @@ func (a *app) clientConfig() (*cliconfig.Config, error) {
 	return conf, nil
 }
 
-// clientCertificate is the certificate the Incus client presents to the remote, as runtime.ClientCertificate.
+// clientCertificate is the certificate the Incus client presents to the remote, as engine.ClientCertificate.
 func (a *app) clientCertificate(remote string) (string, error) {
 	conf, err := a.clientConfig()
 	if err != nil {
 		return "", err
 	}
 
-	return runtime.ClientCertificate(conf, remote)
+	return engine.ClientCertificate(conf, remote)
 }
 
 // startReal starts a run on a real cluster's target, and refuses the command when making the target failed with err.
-func (a *app) startReal(target *module.Target, err error) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) startReal(target *module.Target, err error) (*engine.Run, *module.Target, *env.Env, error) {
 	if err != nil {
 		return nil, nil, nil, refusal{err}
 	}
 
-	r, err := a.startRun(runtime.Options{Target: target})
+	r, err := a.startRun(engine.Options{Target: target})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -440,13 +440,13 @@ func (a *app) askPassword(file string) (string, error) {
 }
 
 // startRun starts the invocation's run on the target of o, none when it has none, with its events in JSON when --format is json.
-func (a *app) startRun(o runtime.Options) (*runtime.Run, error) {
+func (a *app) startRun(o engine.Options) (*engine.Run, error) {
 	o.Out, o.JSON, o.Color = a.stdout, a.format == formatJSON, !color.NoColor
 	o.Modules, o.Seam, o.Dir = a.modules, a.seam, a.dir
 
 	var err error
 
-	a.run, err = runtime.Start(o)
+	a.run, err = engine.Start(o)
 
 	return a.run, err
 }
@@ -459,11 +459,11 @@ func (a *app) say(kind, text string) {
 		return
 	}
 
-	runtime.Say(a.stdout, a.format == formatJSON, kind, text)
+	engine.Say(a.stdout, a.format == formatJSON, kind, text)
 }
 
 // trace sends the requests, agent commands and console reads of the host to the run's log.
-func trace(h *substrate.Host, r *runtime.Run) error {
+func trace(h *substrate.Host, r *engine.Run) error {
 	return h.SetTrace(substrate.Trace{Wrap: r.Transport, Note: r.Log})
 }
 

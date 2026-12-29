@@ -52,9 +52,9 @@ import (
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
@@ -114,7 +114,7 @@ func Topology(file string, data []byte) *topology.Topology {
 // If stdin is a terminal, Run asks there before a command changes a real
 // cluster, and for the password of a client key.
 func Run(s Setup) {
-	ctx, stop := signal.NotifyContext(context.Background(), runtime.Interrupts()...)
+	ctx, stop := signal.NotifyContext(context.Background(), engine.Interrupts()...)
 
 	// Once the first signal cancelled ctx, a second has its default effect.
 	context.AfterFunc(ctx, stop)

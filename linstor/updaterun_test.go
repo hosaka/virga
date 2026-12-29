@@ -17,12 +17,12 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 )
 
 // replay is a cluster that is observed as each of models, one after the other and the last of them from then on.
@@ -78,7 +78,7 @@ type ended struct {
 }
 
 // runUpdate runs q as an update with a on a cluster observed as each of models, and ends it once it printed until, unless that is "".
-func runUpdate(t *testing.T, q runtime.Request, a incusos.UpdateArgs, until string, models ...*model.Cluster) ended {
+func runUpdate(t *testing.T, q engine.Request, a incusos.UpdateArgs, until string, models ...*model.Cluster) ended {
 	t.Helper()
 
 	nodes, target := threeNodes(t), newTarget(t)
@@ -111,7 +111,7 @@ func runUpdate(t *testing.T, q runtime.Request, a incusos.UpdateArgs, until stri
 
 	from := &replay{models: models}
 
-	r, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Out: printed(func(p []byte) {
+	r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: printed(func(p []byte) {
 		out.Write(p)
 
 		if until != "" && strings.Contains(string(p), until) {
@@ -211,8 +211,8 @@ func TestAnUpdateLooksAgain(t *testing.T) {
 			t.Run(name+" with "+work, func(t *testing.T) {
 				t.Parallel()
 
-				got := runUpdate(t, runtime.Request{DryRun: true}, incusos.UpdateArgs{}, "", asRead(change(updated(t)), tc.planned), asRead(change(updated(t)), tc.now))
-				if errors.Is(got.err, runtime.ErrRefused) != tc.refused || !tc.refused && got.err != nil {
+				got := runUpdate(t, engine.Request{DryRun: true}, incusos.UpdateArgs{}, "", asRead(change(updated(t)), tc.planned), asRead(change(updated(t)), tc.now))
+				if errors.Is(got.err, engine.ErrRefused) != tc.refused || !tc.refused && got.err != nil {
 					t.Errorf("the update returned %v, want it refused: %t", got.err, tc.refused)
 				}
 
@@ -299,7 +299,7 @@ func TestAnUpdateByACommandLeavesNoMemberToReboot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got := runUpdate(t, runtime.Request{Yes: true, By: runtime.Command{Path: script}}, incusos.UpdateArgs{}, "wait postconditions: waiting", tc.planned(), asRun(tc.left()))
+			got := runUpdate(t, engine.Request{Yes: true, By: engine.Command{Path: script}}, incusos.UpdateArgs{}, "wait postconditions: waiting", tc.planned(), asRun(tc.left()))
 			done, waited := linesOf(got.out, "operation incusos.update: "), linesOf(got.out, "wait postconditions: ")
 
 			if tc.want != "" {

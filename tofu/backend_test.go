@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	goruntime "runtime"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,9 +15,9 @@ import (
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/tofu"
 )
 
@@ -93,7 +93,7 @@ func TestAProviderOfALocalModuleIsRefusedUnfetched(t *testing.T) {
 
 // TestAPlantedProviderIsNeverStarted runs the real tofu on a root whose provider is also a script in each directory where tofu looks for one unless its CLI configuration says otherwise.
 func TestAPlantedProviderIsNeverStarted(t *testing.T) {
-	const plugin = "plugins/registry.opentofu.org/lxc/incus/1.2.1/" + goruntime.GOOS + "_" + goruntime.GOARCH + "/terraform-provider-incus_v1.2.1"
+	const plugin = "plugins/registry.opentofu.org/lxc/incus/1.2.1/" + runtime.GOOS + "_" + runtime.GOARCH + "/terraform-provider-incus_v1.2.1"
 
 	for name, lock := range map[string]string{
 		"no lock file":                "",
@@ -160,7 +160,7 @@ func TestALocalExecReachesTheEnvironment(t *testing.T) {
 
 	const address = "https://10.71.3.11:8443"
 
-	b.conf, _, err = runtime.ClientConfig(t.Context(), &module.Target{Name: "lab", Entries: []string{address}}, model.New())
+	b.conf, _, err = engine.ClientConfig(t.Context(), &module.Target{Name: "lab", Entries: []string{address}}, model.New())
 	if err != nil {
 		t.Fatal(err)
 	}

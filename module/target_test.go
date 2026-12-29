@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 )
 
 func TestRehome(t *testing.T) {
@@ -32,7 +32,7 @@ func TestRehome(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		k := runtime.FileKeeper(t.TempDir())
+		k := engine.FileKeeper(t.TempDir())
 
 		for name, doc := range docs {
 			err := k.Save(t.Context(), "remote:home", name, json.RawMessage(doc))

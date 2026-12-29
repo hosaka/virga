@@ -18,11 +18,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/ovn"
-	"hosaka.cc/virga/runtime"
 )
 
 const (
@@ -704,7 +704,7 @@ func TestAServicesKeyStaysOut(t *testing.T) {
 
 	target := newTarget(t)
 
-	run, err := runtime.Start(runtime.Options{StateDir: t.TempDir(), Target: target})
+	run, err := engine.Start(engine.Options{StateDir: t.TempDir(), Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

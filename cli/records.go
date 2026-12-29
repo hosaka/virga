@@ -13,10 +13,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/runtime"
 )
 
 // operationKind is the kind of the events the operation commands print of their own.
@@ -74,12 +74,12 @@ Exit codes:
 }
 
 // recordColumns are operation list's columns.
-var recordColumns = []column[runtime.Record]{
-	{'i', "ID", func(r runtime.Record) string { return r.ID }},
-	{'o', "OPERATION", func(r runtime.Record) string { return r.Operation }},
-	{'t', "TARGET", func(r runtime.Record) string { return r.Target }},
-	{'s', "STATUS", func(r runtime.Record) string { return string(r.Status) }},
-	{'S', "STARTED", func(r runtime.Record) string { return r.Started.Format(time.RFC3339) }},
+var recordColumns = []column[engine.Record]{
+	{'i', "ID", func(r engine.Record) string { return r.ID }},
+	{'o', "OPERATION", func(r engine.Record) string { return r.Operation }},
+	{'t', "TARGET", func(r engine.Record) string { return r.Target }},
+	{'s', "STATUS", func(r engine.Record) string { return string(r.Status) }},
+	{'S', "STARTED", func(r engine.Record) string { return r.Started.Format(time.RFC3339) }},
 }
 
 func (a *app) operationListCommand() *cobra.Command {
@@ -105,13 +105,13 @@ Exit codes:
   virga operation list --format json`,
 		Args: cobra.NoArgs,
 		RunE: a.runs(func(*cobra.Command, []string) error {
-			list, err := runtime.OpenRecords("").List()
+			list, err := engine.OpenRecords("").List()
 			if err != nil {
 				return err
 			}
 
 			if list == nil {
-				list = []runtime.Record{}
+				list = []engine.Record{}
 			}
 
 			header, rows := columns.table(list)
@@ -150,7 +150,7 @@ Exit codes:
 				return refusal{fmt.Errorf("operation show prints yaml or json, not %s", f)}
 			}
 
-			rec, err := runtime.OpenRecords("").Get(args[0])
+			rec, err := engine.OpenRecords("").Get(args[0])
 			if err != nil {
 				return err
 			}
@@ -193,7 +193,7 @@ Exit codes:
   virga operation log ` + exampleID + ` --format json`,
 		Args: cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
-			records := runtime.OpenRecords("")
+			records := engine.OpenRecords("")
 			if a.format != formatJSON && a.format != formatYAML {
 				return records.WriteLog(a.stdout, args[0], !color.NoColor)
 			}
@@ -249,19 +249,19 @@ Exit codes:
 
 // wait waits within timeout for operation id to end, and says it is done or is the error of how it ended.
 func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
-	records := runtime.OpenRecords("")
+	records := engine.OpenRecords("")
 
 	rec, err := records.Wait(cmd.Context(), id, timeout)
 
 	switch {
-	case errors.Is(err, runtime.ErrRunning):
+	case errors.Is(err, engine.ErrRunning):
 		return running{fmt.Sprintf("operation %s is still running after %s%s", id, timeout, lastEntry(records, id))}
 	case err != nil:
 		return err
-	case rec.Status == runtime.Abandoned:
+	case rec.Status == engine.Abandoned:
 		return fmt.Errorf("operation %s was abandoned", id)
-	case rec.Status == runtime.Unfinished:
-		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, gone(rec)), runtime.GoOn(id))
+	case rec.Status == engine.Unfinished:
+		return fmt.Errorf("operation %s is unfinished: %s. %s", id, cmp.Or(rec.Failure, gone(rec)), engine.GoOn(id))
 	}
 
 	a.say(operationKind, fmt.Sprintf("operation %s: done", id))
@@ -270,7 +270,7 @@ func (a *app) wait(cmd *cobra.Command, id string, timeout time.Duration) error {
 }
 
 // gone says that the process of rec, which left no failure, is gone, and where its output is when a file has it.
-func gone(rec runtime.Record) string {
+func gone(rec engine.Record) string {
 	text := "its process is gone"
 
 	path := detachedOutput("", rec)
@@ -282,7 +282,7 @@ func gone(rec runtime.Record) string {
 }
 
 // lastEntry is ", at <kind> <name>" of the last line of operation id's log, "" when it has none or can't be read.
-func lastEntry(records *runtime.Records, id string) string {
+func lastEntry(records *engine.Records, id string) string {
 	log, err := records.Log(id)
 	if err != nil || len(log) == 0 {
 		return ""
@@ -293,7 +293,7 @@ func lastEntry(records *runtime.Records, id string) string {
 	return fmt.Sprintf(", at %s %s", last.Kind, last.Name)
 }
 
-// running is runtime.ErrRunning of an operation in its own words.
+// running is engine.ErrRunning of an operation in its own words.
 type running struct {
 	text string
 }
@@ -303,7 +303,7 @@ func (r running) Error() string {
 }
 
 func (running) Unwrap() error {
-	return runtime.ErrRunning
+	return engine.ErrRunning
 }
 
 func (a *app) operationResumeCommand() *cobra.Command {
@@ -362,14 +362,14 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 
 	id := args[0]
 
-	rec, err := runtime.OpenRecords("").Get(id)
+	rec, err := engine.OpenRecords("").Get(id)
 	if err != nil {
 		return err
 	}
 
 	d, ok := op.Find(a.modules, rec.Operation)
 	if !ok {
-		return fmt.Errorf("%w: this virga has no operation %s. The record is from a virga with other modules", runtime.ErrRefused, rec.Operation)
+		return fmt.Errorf("%w: this virga has no operation %s. The record is from a virga with other modules", engine.ErrRefused, rec.Operation)
 	}
 
 	var run runFlags
@@ -411,11 +411,11 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	return a.operate(cmd, r, e, runtime.Request{Name: rec.Operation, Intent: intent, DryRun: run.dryRun, Yes: run.yes, Resume: id}, run.detach)
+	return a.operate(cmd, r, e, engine.Request{Name: rec.Operation, Intent: intent, DryRun: run.dryRun, Yes: run.yes, Resume: id}, run.detach)
 }
 
 // lastArgs are the arguments of the record's last run, nil when it has none.
-func lastArgs(rec runtime.Record) json.RawMessage {
+func lastArgs(rec engine.Record) json.RawMessage {
 	if len(rec.Args) == 0 {
 		return nil
 	}
@@ -424,7 +424,7 @@ func lastArgs(rec runtime.Record) json.RawMessage {
 }
 
 // startRecorded starts a run on the cluster the record names: the environment by its name, the cluster its operation forms by the topology it began on, or another real cluster by its remote.
-func (a *app) startRecorded(rec runtime.Record, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
+func (a *app) startRecorded(rec engine.Record, forms bool) (*engine.Run, *module.Target, *env.Env, error) {
 	switch {
 	case rec.Virtual:
 		return a.startEnv(rec.Target)
@@ -461,14 +461,14 @@ Exit codes:
 
 // abandon gives up the unfinished operation id, or says that it ended already.
 func (a *app) abandon(id string) error {
-	records := runtime.OpenRecords("")
+	records := engine.OpenRecords("")
 
 	rec, err := records.Get(id)
 	if err != nil {
 		return err
 	}
 
-	if rec.Status != runtime.Unfinished {
+	if rec.Status != engine.Unfinished {
 		a.say(operationKind, fmt.Sprintf("operation %s had ended already, it is %s", id, rec.Status))
 
 		return nil
@@ -502,7 +502,7 @@ Exit codes:
 		Example: `  virga operation delete ` + exampleID,
 		Args:    cobra.ExactArgs(1),
 		RunE: a.runs(func(_ *cobra.Command, args []string) error {
-			err := runtime.OpenRecords("").Delete(args[0])
+			err := engine.OpenRecords("").Delete(args[0])
 			if err != nil {
 				return err
 			}

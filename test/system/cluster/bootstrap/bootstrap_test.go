@@ -21,9 +21,9 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
@@ -121,12 +121,12 @@ func (b *bootstrapTest) dryRun(t *testing.T) {
 		t.Fatalf("cluster bootstrap --dry-run = %d, %q, %q, want 0 and the form step to do", code, stdout, stderr)
 	}
 
-	list, err := runtime.OpenRecords("").List()
+	list, err := engine.OpenRecords("").List()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if slices.ContainsFunc(list, func(r runtime.Record) bool { return r.Target == b.name }) {
+	if slices.ContainsFunc(list, func(r engine.Record) bool { return r.Target == b.name }) {
 		t.Fatalf("the dry run left a record")
 	}
 
@@ -145,7 +145,7 @@ func (b *bootstrapTest) killedRun(t *testing.T) {
 	b.killed = b.bootstrapKilled(t, "formed")
 
 	code, stdout, stderr := b.virga(t, "operation", "list", "--format", "csv")
-	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == b.killed && r[3] == string(runtime.Unfinished) }) {
+	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == b.killed && r[3] == string(engine.Unfinished) }) {
 		t.Fatalf("operation list = %d, %q, %q, want %s unfinished", code, stdout, stderr, b.killed)
 	}
 
@@ -186,8 +186,8 @@ func (b *bootstrapTest) resume(t *testing.T) {
 		}
 	}
 
-	rec, err := runtime.OpenRecords("").Get(b.killed)
-	if err != nil || rec.Status != runtime.Done || len(rec.Runs) != 2 {
+	rec, err := engine.OpenRecords("").Get(b.killed)
+	if err != nil || rec.Status != engine.Done || len(rec.Runs) != 2 {
 		t.Fatalf("the record of %s is %+v, %v, want it done with two runs", b.killed, rec, err)
 	}
 }
@@ -320,7 +320,7 @@ func (b *bootstrapTest) join(t *testing.T) {
 		t.Fatalf("cluster join node-3 --wipe node-2:data --dry-run = %d, %q, %q, want 2 naming --wipe node-2:data", code, stdout, stderr)
 	}
 
-	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
+	rec, err := engine.OpenRecords("").Unfinished(engine.ForEnv(b.env).ID)
 	if err != nil || rec != nil {
 		t.Fatalf("after the refused join the environment's unfinished operation is %+v, %v, want none", rec, err)
 	}
@@ -410,7 +410,7 @@ func (b *bootstrapTest) bootstrapKilled(t *testing.T, moment string) string {
 		t.Fatalf("cluster bootstrap = %d, %q, and a's step at the moment %s never ran", code, stderr, moment)
 	}
 
-	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
+	rec, err := engine.OpenRecords("").Unfinished(engine.ForEnv(b.env).ID)
 	if err != nil || rec == nil {
 		t.Fatalf("the environment's unfinished operation is %v, %v, want the killed bootstrap", rec, err)
 	}
@@ -457,7 +457,7 @@ func (b *bootstrapTest) failJoin(t *testing.T, founder incus.InstanceServer) {
 		t.Fatalf("the join token for node-3: %v", err)
 	}
 
-	addresses := runtime.ForEnv(b.env).Addresses
+	addresses := engine.ForEnv(b.env).Addresses
 
 	o, err = suite.NodeClient(t, b.env, "node-3").UpdateCluster(api.ClusterPut{
 		Cluster: api.Cluster{
@@ -525,8 +525,8 @@ func (b *bootstrapTest) restore(t *testing.T, unfinished string) {
 	}
 
 	if unfinished != "" {
-		rec, err := runtime.OpenRecords("").Get(unfinished)
-		if err != nil || rec.Status != runtime.Abandoned {
+		rec, err := engine.OpenRecords("").Get(unfinished)
+		if err != nil || rec.Status != engine.Abandoned {
 			t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", unfinished, rec, err)
 		}
 	}
@@ -542,7 +542,7 @@ func (b *bootstrapTest) restore(t *testing.T, unfinished string) {
 		}
 	}
 
-	rec, err := runtime.OpenRecords("").Unfinished(runtime.ForEnv(b.env).ID)
+	rec, err := engine.OpenRecords("").Unfinished(engine.ForEnv(b.env).ID)
 	if err != nil || rec != nil {
 		t.Fatalf("after the restore the environment's unfinished operation is %+v, %v, want none", rec, err)
 	}
@@ -552,7 +552,7 @@ func (b *bootstrapTest) restore(t *testing.T, unfinished string) {
 func (b *bootstrapTest) changes(log string) []string {
 	hosts := map[string]bool{}
 
-	for _, address := range runtime.ForEnv(b.env).Addresses {
+	for _, address := range engine.ForEnv(b.env).Addresses {
 		host, _, err := net.SplitHostPort(address)
 		if err == nil {
 			hosts[host] = true

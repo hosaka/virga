@@ -18,10 +18,10 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -78,7 +78,7 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 
 	h := Host(t)
 
-	r, err := runtime.Start(runtime.Options{Out: t.Output(), Modules: Modules()})
+	r, err := engine.Start(engine.Options{Out: t.Output(), Modules: Modules()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +101,9 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
 
 	s := keptSetup(name)
-	layers := runtime.Layers{Known: s.Layers, Topology: s.Topology.WithoutHardware(), Release: version, Store: releases, Code: layer.NewHasher("")}
+	layers := engine.Layers{Known: s.Layers, Topology: s.Topology.WithoutHardware(), Release: version, Store: releases, Code: layer.NewHasher("")}
 
-	e, err := r.Ensure(t.Context(), h, runtime.Want{
+	e, err := r.Ensure(t.Context(), h, engine.Want{
 		Name:     name,
 		Settings: Settings(t),
 		Layer:    l.Name(),
@@ -126,7 +126,7 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 }
 
 // dropOthers deletes every snapshot of e that isn't current, and every named one, with a line for each.
-func dropOthers(ctx context.Context, r *runtime.Run, e *env.Env, layers runtime.Layers) error {
+func dropOthers(ctx context.Context, r *engine.Run, e *env.Env, layers engine.Layers) error {
 	pruned, err := r.PruneLayers(ctx, e, layers)
 	sayDeleted(r, pruned)
 
@@ -161,7 +161,7 @@ func dropOthers(ctx context.Context, r *runtime.Run, e *env.Env, layers runtime.
 }
 
 // sayDeleted says which layers were deleted, a line each as the engine's own.
-func sayDeleted(r *runtime.Run, refs []env.LayerRef) {
+func sayDeleted(r *engine.Run, refs []env.LayerRef) {
 	for _, ref := range refs {
 		r.Say("layer", fmt.Sprintf("layer %s: deleted, key %.12s", ref.Name, ref.Key))
 	}
@@ -251,7 +251,7 @@ func stopKept(h *substrate.Host, name string) error {
 		return err
 	}
 
-	r, err := runtime.Start(runtime.Options{Out: io.Discard, Modules: Modules()})
+	r, err := engine.Start(engine.Options{Out: io.Discard, Modules: Modules()})
 	if err != nil {
 		return errors.Join(err, e.Unlock())
 	}
@@ -301,7 +301,7 @@ func (c OnEnv) RequireCode(t *testing.T, want int, args ...string) {
 }
 
 // Layers are the environment's layers as env snapshot list --format json prints them.
-func (c OnEnv) Layers(t *testing.T) []runtime.LayerState {
+func (c OnEnv) Layers(t *testing.T) []engine.LayerState {
 	t.Helper()
 
 	code, stdout, stderr := c.Virga(t, "env", "snapshot", "list", "--format", "json")
@@ -313,10 +313,10 @@ func (c OnEnv) Layers(t *testing.T) []runtime.LayerState {
 }
 
 // LayerStates are the layers in what env snapshot list --format json printed.
-func LayerStates(t *testing.T, stdout string) []runtime.LayerState {
+func LayerStates(t *testing.T, stdout string) []engine.LayerState {
 	t.Helper()
 
-	var states []runtime.LayerState
+	var states []engine.LayerState
 
 	err := json.Unmarshal([]byte(stdout), &states)
 	if err != nil {
@@ -327,11 +327,11 @@ func LayerStates(t *testing.T, stdout string) []runtime.LayerState {
 }
 
 // Mine is the environment's one snapshot of the named layer mine.
-func (c OnEnv) Mine(t *testing.T) runtime.LayerState {
+func (c OnEnv) Mine(t *testing.T) engine.LayerState {
 	t.Helper()
 
 	states := c.Layers(t)
-	named := slices.DeleteFunc(slices.Clone(states), func(s runtime.LayerState) bool { return s.Layer != "mine" })
+	named := slices.DeleteFunc(slices.Clone(states), func(s engine.LayerState) bool { return s.Layer != "mine" })
 
 	if len(named) != 1 {
 		t.Fatalf("the layers are %+v, want mine once", states)
@@ -417,7 +417,7 @@ func (c OnEnv) RequireKeys(t *testing.T, keys map[string]string, when string) {
 	t.Helper()
 
 	states := c.Layers(t)
-	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool { return !s.Current || s.Key != keys[s.Layer] }) {
+	if len(states) != 3 || slices.ContainsFunc(states, func(s engine.LayerState) bool { return !s.Current || s.Key != keys[s.Layer] }) {
 		t.Fatalf("%s the layers are %+v, want the keys the test began with %v, each current", when, states, keys)
 	}
 }

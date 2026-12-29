@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"testing"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/op"
-	"hosaka.cc/virga/runtime"
 )
 
 // command is the binding of Command.
@@ -81,7 +81,7 @@ func Command(path string) Binding {
 var ByHand Binding = byHand{}
 
 // carrierOf is who carries an operation bound to b out on e, nil for none. A command's relative path is from the working directory, which go test sets to the test's package.
-func carrierOf(b Binding, e *env.Env) (runtime.Carrier, error) {
+func carrierOf(b Binding, e *env.Env) (engine.Carrier, error) {
 	switch b := b.(type) {
 	case command:
 		dir, err := os.Getwd()
@@ -89,9 +89,9 @@ func carrierOf(b Binding, e *env.Env) (runtime.Carrier, error) {
 			return nil, fmt.Errorf("the directory of the command %s: %w", b.path, err)
 		}
 
-		return runtime.Command{Path: b.path, Dir: dir}, nil
+		return engine.Command{Path: b.path, Dir: dir}, nil
 	case byHand:
-		return runtime.ByHand{Env: e}, nil
+		return engine.ByHand{Env: e}, nil
 	default:
 		return nil, nil
 	}
@@ -127,8 +127,8 @@ func (c *Cluster) Do(t testing.TB, i op.Intent) {
 // because a gate of its plan doesn't hold.
 //
 // Refused returns the refusal, so that the scenario can read the reason in its
-// text. The error wraps [runtime.ErrRefused]. Refused fails the test when the
-// operation is done, and when it fails in another way than a refusal.
+// text. Refused fails the test when the operation is done, and when it fails in
+// another way than a refusal.
 func (c *Cluster) Refused(t testing.TB, i op.Intent) error {
 	t.Helper()
 
@@ -141,7 +141,7 @@ func (c *Cluster) Refused(t testing.TB, i op.Intent) error {
 	switch {
 	case err == nil:
 		c.fail(t, fmt.Errorf("%s is done, and the test wants it refused", q.Name))
-	case !errors.Is(err, runtime.ErrRefused):
+	case !errors.Is(err, engine.ErrRefused):
 		c.fail(t, fmt.Errorf("%s failed, and the test wants it refused with nothing changed: %w", q.Name, err))
 	}
 
@@ -174,7 +174,7 @@ func (c *Cluster) Fails(t testing.TB, i op.Intent) *Unfinished {
 	switch {
 	case err == nil:
 		c.fail(t, fmt.Errorf("%s is done, and the test wants it to fail midway", q.Name))
-	case errors.Is(err, runtime.ErrRefused):
+	case errors.Is(err, engine.ErrRefused):
 		c.fail(t, fmt.Errorf("%s was refused, and the test wants it to fail midway: %w", q.Name, err))
 	}
 
@@ -252,14 +252,14 @@ func (u *Unfinished) Resume(t testing.TB, i op.Intent) {
 }
 
 // operate carries q out. An interrupt ends what it runs, then this process.
-func (c *Cluster) operate(t testing.TB, q runtime.Request) error {
+func (c *Cluster) operate(t testing.TB, q engine.Request) error {
 	t.Helper()
 
-	return runtime.Interruptible(t.Context(), func(ctx context.Context) error { return c.run.Operate(ctx, q) })
+	return engine.Interruptible(t.Context(), func(ctx context.Context) error { return c.run.Operate(ctx, q) })
 }
 
 // request is the request that carries i out through its binding, under the name of the module that owns it. It fails the test when none of the setup's modules does.
-func (c *Cluster) request(t testing.TB, i op.Intent) runtime.Request {
+func (c *Cluster) request(t testing.TB, i op.Intent) engine.Request {
 	t.Helper()
 
 	d := i.Definition()
@@ -274,18 +274,18 @@ func (c *Cluster) request(t testing.TB, i op.Intent) runtime.Request {
 		c.fail(t, err)
 	}
 
-	return runtime.Request{Name: name, Intent: i, By: by}
+	return engine.Request{Name: name, Intent: i, By: by}
 }
 
 // carriedBy is the entry of who carries q's operation out in place of its plan, "" when its plan does.
-func carriedBy(q runtime.Request) string {
+func carriedBy(q engine.Request) string {
 	command := q.Intent.Definition().Command()
 
 	switch {
 	case q.By != nil:
 		return q.By.Entry()
 	case command != "":
-		return runtime.Command{Path: command}.Entry()
+		return engine.Command{Path: command}.Entry()
 	default:
 		return ""
 	}

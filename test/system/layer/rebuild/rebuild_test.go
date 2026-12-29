@@ -12,9 +12,9 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
@@ -160,9 +160,9 @@ func (c *rebuildTest) release(t *testing.T) {
 
 	states := c.Layers(t)
 	for _, name := range []string{"installed", "clustered"} {
-		of := slices.DeleteFunc(slices.Clone(states), func(s runtime.LayerState) bool { return s.Layer != name })
-		current := slices.IndexFunc(of, func(s runtime.LayerState) bool { return s.Current })
-		stale := slices.IndexFunc(of, func(s runtime.LayerState) bool {
+		of := slices.DeleteFunc(slices.Clone(states), func(s engine.LayerState) bool { return s.Layer != name })
+		current := slices.IndexFunc(of, func(s engine.LayerState) bool { return s.Current })
+		stale := slices.IndexFunc(of, func(s engine.LayerState) bool {
 			return !s.Current && slices.Contains(s.Changed, "the release changed")
 		})
 
@@ -180,7 +180,7 @@ func (c *rebuildTest) release(t *testing.T) {
 	}
 
 	states = c.Layers(t)
-	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool { return !s.Current }) {
+	if len(states) != 3 || slices.ContainsFunc(states, func(s engine.LayerState) bool { return !s.Current }) {
 		t.Fatalf("after the prune the layers are %+v, want three, all current", states)
 	}
 }

@@ -118,6 +118,7 @@ import (
 
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/harnessenv"
@@ -129,7 +130,6 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
@@ -180,12 +180,12 @@ func init() {
 // and a call that doesn't work ends that test as t.Fatal does.
 type Cluster struct {
 	env     *env.Env
-	run     *runtime.Run
+	run     *engine.Run
 	out     *output
 	modules []module.Module
 	bind    Bindings
-	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
-	code    *layer.Hasher  // which keys a named layer on the test's code
+	layers  engine.Layers // the setup's, with the release store a reinstall installs from
+	code    *layer.Hasher // which keys a named layer on the test's code
 
 	seam *seam.Manifest
 
@@ -251,7 +251,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatalf("the setup's layers: %v", err)
 	}
 
-	err = runtime.CheckSeam(s.Seam, s.Modules)
+	err = engine.CheckSeam(s.Seam, s.Modules)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	r, err := runtime.Start(o)
+	r, err := engine.Start(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,9 +312,9 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Channel:  v.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, o.Dir)}
+	c.layers = engine.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: engine.Staged(s.Seam, o.Dir)}
 
-	w := runtime.Want{
+	w := engine.Want{
 		Name:       v.env,
 		Settings:   v.settings,
 		Layer:      l.Name(),
@@ -334,7 +334,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		}
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) (err error) {
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) (err error) {
 		c.env, err = r.Ensure(ctx, h, w)
 
 		return err
@@ -352,7 +352,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, reuseHint(err))
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -362,22 +362,22 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	return c
 }
 
-// options are what Start gives runtime.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
-func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, error) {
+// options are what Start gives engine.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
+func options(s virga.Setup, bind Bindings, out io.Writer) (engine.Options, error) {
 	dir, err := adapterDir(s.Modules)
 	if err != nil {
-		return runtime.Options{}, err
+		return engine.Options{}, err
 	}
 
-	o := runtime.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
+	o := engine.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]engine.Command{}}
 
 	for d, b := range bind {
 		by, err := carrierOf(b, nil)
 		if err != nil {
-			return runtime.Options{}, err
+			return engine.Options{}, err
 		}
 
-		command, ok := by.(runtime.Command)
+		command, ok := by.(engine.Command)
 		if ok {
 			o.Bound[d] = command
 		}
@@ -701,7 +701,7 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 		c.fail(t, fmt.Errorf("layer %s: %w, so it can't key a layer", name, err))
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) error {
 		err := c.run.SnapshotLayer(ctx, c.env, c.layers, name, code)
 		if err != nil {
 			return err
@@ -731,7 +731,7 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	restore := c.out.to(t)
 	defer restore()
 
-	err := runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+	err := engine.Interruptible(t.Context(), func(ctx context.Context) error {
 		err := c.run.StopEnv(ctx, c.env, false)
 		if err != nil {
 			return err
@@ -755,7 +755,7 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 // client certificate of the environment. Target sends no request, and each call
 // returns a new target.
 func (c *Cluster) Target() *module.Target {
-	return runtime.ForEnv(c.env)
+	return engine.ForEnv(c.env)
 }
 
 // Gateway returns the address of the gateway of the cluster's test network,
@@ -830,7 +830,7 @@ func (c *Cluster) RecordedModel(t testing.TB, id string) *model.Cluster {
 }
 
 // named is the named layer l as Ensure wants it: the layer it is taken on and the test's code, none when the test can't tell it, which only VIRGA_REUSE_STALE gets past.
-func (c *Cluster) named(l layer.Layer) (*runtime.Named, error) {
+func (c *Cluster) named(l layer.Layer) (*engine.Named, error) {
 	below, _ := l.Below()
 
 	code, err := c.code.Tests()
@@ -838,14 +838,14 @@ func (c *Cluster) named(l layer.Layer) (*runtime.Named, error) {
 		return nil, fmt.Errorf("layer %s: %w", l.Name(), err)
 	}
 
-	return &runtime.Named{Below: below.Name(), Code: code}, nil
+	return &engine.Named{Below: below.Name(), Code: code}, nil
 }
 
 // fail prints the diagnosis, unless a wait printed it already, and the shell command, then fails the test with err and the run's log.
 func (c *Cluster) fail(t testing.TB, err error) {
 	t.Helper()
 
-	if !errors.Is(err, runtime.ErrTimeout) && !errors.Is(err, runtime.ErrStalled) {
+	if !errors.Is(err, engine.ErrTimeout) && !errors.Is(err, engine.ErrStalled) {
 		c.diagnose(t.Context())
 	}
 

@@ -7,9 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/substrate"
-	"hosaka.cc/virga/runtime"
 )
 
 // layerKind is the kind of the events the snapshot commands print of their own.
@@ -101,9 +101,9 @@ Exit codes:
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			name := argOr(args[1:], a.topology.Name)
 
-			err := a.lockedEnv(cmd, name, func(r *runtime.Run, e *env.Env) error {
+			err := a.lockedEnv(cmd, name, func(r *engine.Run, e *env.Env) error {
 				err := r.SnapshotLayer(cmd.Context(), e, a.layersAt(r, ""), args[0], nil)
-				if errors.Is(err, runtime.ErrPowerOffRefused) {
+				if errors.Is(err, engine.ErrPowerOffRefused) {
 					return fmt.Errorf("%w. %s, and virga env snapshot create %s %s after it takes the layer", err, forceHint(e.Name), args[0], e.Name)
 				}
 
@@ -153,7 +153,7 @@ Exit codes:
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			name := argOr(args[1:], a.topology.Name)
 
-			err := a.lockedEnv(cmd, name, func(r *runtime.Run, e *env.Env) error {
+			err := a.lockedEnv(cmd, name, func(r *engine.Run, e *env.Env) error {
 				return r.RestoreLayer(cmd.Context(), e, a.layersAt(r, ""), args[0], reuseStale)
 			})
 			if err != nil {
@@ -172,13 +172,13 @@ Exit codes:
 }
 
 // layerColumns are env snapshot list's columns.
-var layerColumns = []column[runtime.LayerState]{
-	{'l', "LAYER", func(s runtime.LayerState) string { return s.Layer }},
-	{'k', "KEY", func(s runtime.LayerState) string { return orDash(s.Key[:min(len(s.Key), 12)]) }},
-	{'b', "BELOW", func(s runtime.LayerState) string { return s.Below }},
-	{'t', "TAKEN", func(s runtime.LayerState) string { return timeText(s.Taken) }},
+var layerColumns = []column[engine.LayerState]{
+	{'l', "LAYER", func(s engine.LayerState) string { return s.Layer }},
+	{'k', "KEY", func(s engine.LayerState) string { return orDash(s.Key[:min(len(s.Key), 12)]) }},
+	{'b', "BELOW", func(s engine.LayerState) string { return s.Below }},
+	{'t', "TAKEN", func(s engine.LayerState) string { return timeText(s.Taken) }},
 	{'s', "STATE", stateText},
-	{'r', "RUNS", func(s runtime.LayerState) string { return runsText(s.Running) }},
+	{'r', "RUNS", func(s engine.LayerState) string { return runsText(s.Running) }},
 }
 
 func (a *app) snapshotListCommand() *cobra.Command {
@@ -230,7 +230,7 @@ Exit codes:
 				return err
 			}
 
-			states, err := runtime.LayerStates(cmd.Context(), e, a.modules, a.dir, a.layersAt(nil, ""))
+			states, err := engine.LayerStates(cmd.Context(), e, a.modules, a.dir, a.layersAt(nil, ""))
 			if err != nil {
 				return err
 			}
@@ -274,7 +274,7 @@ Exit codes:
   virga env snapshot delete clustered lab --key 0123456789ab`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.lockedEnv(cmd, argOr(args[1:], a.topology.Name), func(r *runtime.Run, e *env.Env) error {
+			return a.lockedEnv(cmd, argOr(args[1:], a.topology.Name), func(r *engine.Run, e *env.Env) error {
 				deleted, err := r.DeleteLayer(e, args[0], key)
 				a.sayDeleted(deleted)
 
@@ -319,7 +319,7 @@ Exit codes:
   virga env snapshot prune lab`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *runtime.Run, e *env.Env) error {
+			return a.lockedEnv(cmd, argOr(args, a.topology.Name), func(r *engine.Run, e *env.Env) error {
 				deleted, err := r.PruneLayers(cmd.Context(), e, a.layersAt(r, ""))
 				a.sayDeleted(deleted)
 
@@ -356,7 +356,7 @@ func timeText(t time.Time) string {
 }
 
 // stateText is a layer's state: not built, current or stale.
-func stateText(s runtime.LayerState) string {
+func stateText(s engine.LayerState) string {
 	switch {
 	case s.Key == "":
 		return "not built"

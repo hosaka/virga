@@ -24,12 +24,12 @@ import (
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -246,10 +246,10 @@ func withOps(t *testing.T, o ops, confirm func(string) (bool, error), args ...st
 }
 
 // records are the operation records of the test's state.
-func records(t *testing.T) []runtime.Record {
+func records(t *testing.T) []engine.Record {
 	t.Helper()
 
-	list, err := runtime.OpenRecords("").List()
+	list, err := engine.OpenRecords("").List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -667,7 +667,7 @@ func TestDetachAsksThenHandsOver(t *testing.T) {
 		t.Fatalf("operation wait %s = %d, %q, %q, want 0 and it done", id, code, stdout, stderr)
 	}
 
-	rec, err := runtime.OpenRecords("").Get(id)
+	rec, err := engine.OpenRecords("").Get(id)
 	if err != nil || len(rec.Runs) != 2 || rec.Runs[0] != id {
 		t.Fatalf("Get() = %+v, %v, want the foreground's run and the detached process's", rec, err)
 	}
@@ -795,7 +795,7 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it began with %s and how to go on", code, stdout, stderr, id)
 	}
 
-	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {
+	if list[0].Status != engine.Unfinished || list[0].Holder != (engine.Holder{}) {
 		t.Fatalf("the record is %+v, want it unfinished and held by no process", list[0])
 	}
 }
@@ -813,10 +813,10 @@ func TestARunWithSIGHUPIgnoredGoesOn(t *testing.T) {
 		name   string
 		argv   []string
 		code   int
-		status runtime.Status
+		status engine.Status
 	}{
-		{"SIGHUP ignored", slices.Concat([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, mark), 0, runtime.Done},
-		{"SIGHUP not ignored", mark, 1, runtime.Unfinished},
+		{"SIGHUP ignored", slices.Concat([]string{"sh", "-c", `trap "" HUP; exec "$@"`, "sh"}, mark), 0, engine.Done},
+		{"SIGHUP not ignored", mark, 1, engine.Unfinished},
 	}
 
 	for _, tc := range cases {
