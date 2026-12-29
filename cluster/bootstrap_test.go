@@ -20,11 +20,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -572,7 +572,7 @@ func addingRemote(t *testing.T, path string) (*plan.Step, *plan.Action, *fake.No
 	}
 
 	cert, key := fake.ClientCertificate(t)
-	a, _ := action(&module.Target{Name: "home", ID: module.RemoteID("home"), Config: path, ClientCertificate: cert, ClientKey: key, Insecure: true, Keeper: runtime.FileKeeper(t.TempDir())})
+	a, _ := action(&module.Target{Name: "home", ID: module.RemoteID("home"), Config: path, ClientCertificate: cert, ClientKey: key, Insecure: true, Keeper: engine.FileKeeper(t.TempDir())})
 
 	return stepOf(t, bootstrapPlan(c, cluster.BootstrapArgs{Founder: "node-2"}), "add the client's remote"), a, founder
 }

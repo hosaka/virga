@@ -11,8 +11,8 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/harness"
-	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -74,7 +74,7 @@ func named(t *testing.T, c suite.OnEnv) {
 	c.RequireCode(t, 0, "env", "snapshot", "delete", "mine")
 
 	states = c.Layers(t)
-	if slices.ContainsFunc(states, func(s runtime.LayerState) bool { return s.Layer == "mine" }) {
+	if slices.ContainsFunc(states, func(s engine.LayerState) bool { return s.Layer == "mine" }) {
 		t.Fatalf("the layers are %+v after mine was deleted", states)
 	}
 
@@ -98,12 +98,12 @@ func mineByTest(t *testing.T, c suite.OnEnv, below string) string {
 		t.FailNow()
 	}
 
-	code, err := layer.NewHasher("").Tests()
+	code, err := layerkey.NewHasher("").Tests()
 	if err != nil {
 		t.Fatalf("the test's code: %v", err)
 	}
 
-	want := layer.NamedManifest("mine", layer.Manifest{Layer: "clustered", Key: below}, code).Key
+	want := layerkey.NamedManifest("mine", layerkey.Manifest{Layer: "clustered", Key: below}, code).Key
 
 	mine := c.Mine(t)
 	if mine.Key != want || !mine.Current || !mine.Running {

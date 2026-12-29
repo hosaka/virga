@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/substrate"
+	public "hosaka.cc/virga/release"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
@@ -166,7 +167,7 @@ func (m *mediaTest) media(t *testing.T) {
 		Node:              "node-1",
 		Release:           m.release,
 		Output:            filepath.Join(m.dir, "node-1.img"),
-		Store:             suite.Store(),
+		Store:             (*public.Store)(suite.Store()),
 		ClientCertificate: m.cert,
 	})
 	if err != nil {

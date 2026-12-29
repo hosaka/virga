@@ -13,14 +13,14 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cli"
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/substrate"
 )
 
 func TestEnvColumns(t *testing.T) {
@@ -127,10 +127,10 @@ func changeOf(gate error, done bool, first, second func(context.Context, *plan.A
 }
 
 // runOn is a new run on the environment lab under state.
-func runOn(t *testing.T, state string) *runtime.Run {
+func runOn(t *testing.T, state string) *engine.Run {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{StateDir: state, Target: &module.Target{Name: "lab", Virtual: true}, Out: t.Output()})
+	r, err := engine.Start(engine.Options{StateDir: state, Target: &module.Target{Name: "lab", Virtual: true}, Out: t.Output()})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestAnOperationMarksTheEnvironmentAsUsedByHand(t *testing.T) {
 			t.Fatalf("SetUse: %v", err)
 		}
 
-		err = cli.OperateOn(t.Context(), runOn(t, t.TempDir()), e, runtime.Request{Name: "some.change", Intent: changeOf(tc.gate, tc.done, ok, ok), DryRun: tc.dryRun})
+		err = cli.OperateOn(t.Context(), runOn(t, t.TempDir()), e, engine.Request{Name: "some.change", Intent: changeOf(tc.gate, tc.done, ok, ok), DryRun: tc.dryRun})
 		if (err != nil) != (tc.gate != nil) {
 			t.Errorf("%s = %v, want a refusal %t", name, err, tc.gate != nil)
 		}
@@ -193,14 +193,14 @@ func TestAResumeOfATestsOperationLeavesTheClusterTheTests(t *testing.T) {
 		r := runOn(t, state)
 
 		// The harness runs an operation without the command line.
-		err = r.Operate(t.Context(), runtime.Request{Name: "some.change", Intent: changeOf(nil, false, tc.first, tc.second)})
+		err = r.Operate(t.Context(), engine.Request{Name: "some.change", Intent: changeOf(nil, false, tc.first, tc.second)})
 
 		records, listErr := r.Records().List()
 		if err == nil || listErr != nil || len(records) != 1 {
 			t.Fatalf("the first run = %v with the records %v, %v, want an unfinished one", err, records, listErr)
 		}
 
-		err = cli.OperateOn(t.Context(), runOn(t, state), e, runtime.Request{Name: "some.change", Intent: changeOf(nil, false, ok, ok), Resume: records[0].ID})
+		err = cli.OperateOn(t.Context(), runOn(t, state), e, engine.Request{Name: "some.change", Intent: changeOf(nil, false, ok, ok), Resume: records[0].ID})
 		if err != nil {
 			t.Errorf("a resume %s = %v, want nil", name, err)
 		}

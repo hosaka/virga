@@ -11,10 +11,10 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )

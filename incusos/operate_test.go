@@ -22,12 +22,12 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 )
 
@@ -282,15 +282,15 @@ func (l *lab) lose(i int) {
 }
 
 // operate runs the operation name as intent has it, or goes on with the operation resume, and is its run and its error.
-func (l *lab) operate(t *testing.T, name string, intent op.Intent, resume string) (*runtime.Run, error) {
+func (l *lab) operate(t *testing.T, name string, intent op.Intent, resume string) (*engine.Run, error) {
 	t.Helper()
 
-	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: io.MultiWriter(t.Output(), l), Target: l.target(), Modules: append([]module.Module{incusos.Module{}, cluster.Module{}}, l.hooks...)})
+	r, err := engine.Start(engine.Options{StateDir: l.state, Out: io.MultiWriter(t.Output(), l), Target: l.target(), Modules: append([]module.Module{incusos.Module{}, cluster.Module{}}, l.hooks...)})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	err = r.Operate(t.Context(), runtime.Request{Name: name, Intent: intent, Yes: true, Resume: resume})
+	err = r.Operate(t.Context(), engine.Request{Name: name, Intent: intent, Yes: true, Resume: resume})
 
 	closed := r.Close()
 	if closed != nil {
@@ -301,14 +301,14 @@ func (l *lab) operate(t *testing.T, name string, intent op.Intent, resume string
 }
 
 // reboot reboots node-2, or goes on with the operation resume.
-func (l *lab) reboot(t *testing.T, resume string) (*runtime.Run, error) {
+func (l *lab) reboot(t *testing.T, resume string) (*engine.Run, error) {
 	t.Helper()
 
 	return l.operate(t, "incusos.reboot", incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}), resume)
 }
 
 // update updates the cluster, or goes on with the operation resume.
-func (l *lab) update(t *testing.T, resume string) (*runtime.Run, error) {
+func (l *lab) update(t *testing.T, resume string) (*engine.Run, error) {
 	t.Helper()
 
 	return l.operate(t, "incusos.update", incusos.Update.With(incusos.UpdateArgs{}), resume)
@@ -339,7 +339,7 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 			}
 
 			r, err := l.reboot(t, "")
-			if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), stopped) || !strings.Contains(err.Error(), "the cluster didn't list its members") {
+			if !errors.Is(err, engine.ErrTimeout) || !strings.Contains(err.Error(), stopped) || !strings.Contains(err.Error(), "the cluster didn't list its members") {
 				t.Fatalf("a reboot whose list is lost once node-2 is Evacuated = %v, want the wait after the evacuation run out for the list", err)
 			}
 
@@ -353,7 +353,7 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 			}
 
 			_, err = l.reboot(t, r.ID)
-			if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), strings.TrimSuffix(goesOn, ". Operation ")) || len(l.rebootsAsked()) > 0 {
+			if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), strings.TrimSuffix(goesOn, ". Operation ")) || len(l.rebootsAsked()) > 0 {
 				t.Fatalf("its resume while the list is unread = %v after %q, want it refused with %q and no reboot", err, l.rebootsAsked(), goesOn)
 			}
 
@@ -485,7 +485,7 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	incusos.ShortenReboot(t, time.Second)
 
 	r, err := l.reboot(t, "")
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "node-2 is still Evacuated. Once") || len(l.rebootsAsked()) > 0 {
+	if !errors.Is(err, engine.ErrTimeout) || !strings.Contains(err.Error(), "node-2 is still Evacuated. Once") || len(l.rebootsAsked()) > 0 {
 		t.Fatalf("a reboot of node-2 that lost node-3 once node-2 was Evacuated = %v after %q, want it run out before the reboot with the ways on", err, l.rebootsAsked())
 	}
 
@@ -494,14 +494,14 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	want := fmt.Sprintf(ways, "go on with virga operation resume", "virga operation abandon, then ")
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), want) {
+	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("its resume = %v, want it refused with %q", err, want)
 	}
 
 	remove := cluster.Remove.With(cluster.RemoveArgs{Member: "node-3"})
 
 	_, err = l.operate(t, "cluster.remove", remove, "")
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "abandon "+r.ID) {
+	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), "abandon "+r.ID) {
 		t.Fatalf("the removal of node-3 before the abandon = %v, want it refused for the operation", err)
 	}
 
@@ -513,12 +513,12 @@ func requireTheWayOut(t *testing.T, l *lab) {
 	want = fmt.Sprintf(ways, "start this again", "")
 
 	_, err = l.reboot(t, "")
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), want) {
+	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("another reboot of node-2 = %v, want it refused with %q", err, want)
 	}
 
 	_, err = l.operate(t, "cluster.remove", remove, "")
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "a majority needs 2") {
+	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), "a majority needs 2") {
 		t.Fatalf("the removal of node-3 before the restore = %v, want it refused for the majority", err)
 	}
 
@@ -626,7 +626,7 @@ func TestAResumedRebootAfterARefusedEvacuation(t *testing.T) {
 
 	// The operation's own ways out follow the report at once.
 	want := "node-3 is Offline: as the lab has it. Operation " + r.ID + " is unfinished."
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Evacuated") {
+	if !errors.Is(err, engine.ErrTimeout) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Evacuated") {
 		t.Fatalf("its resume with node-3 off = %v, want its first wait run out with %q and no word on an evacuation", err, want)
 	}
 }
@@ -650,7 +650,7 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	}
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster didn't list its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
+	if !errors.Is(err, engine.ErrTimeout) || !strings.Contains(err.Error(), "the cluster didn't list its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume before node-2 has rebooted = %v after %q, want its first wait run out with the ways on and no other reboot", err, l.rebootsAsked())
 	}
 

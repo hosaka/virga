@@ -15,7 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
 )
 
 // DetachedEnv is set for the process --detach starts.
@@ -40,7 +40,7 @@ var children sync.WaitGroup
 
 // handOver starts this binary as virga operation resume <id> --yes and returns once the record has its run.
 func (a *app) handOver(cmd *cobra.Command, id string) error {
-	records := runtime.OpenRecords("")
+	records := engine.OpenRecords("")
 
 	rec, err := records.Get(id)
 	if err != nil {
@@ -51,7 +51,7 @@ func (a *app) handOver(cmd *cobra.Command, id string) error {
 
 	child, ended, err := a.startDetached(id)
 	if err != nil {
-		return fmt.Errorf("the detached process of operation %s: %w. The operation is unfinished. %s", id, err, runtime.GoOn(id))
+		return fmt.Errorf("the detached process of operation %s: %w. The operation is unfinished. %s", id, err, engine.GoOn(id))
 	}
 
 	tick := time.NewTicker(takeInterval)
@@ -147,13 +147,13 @@ func (a *app) relay(cmd *cobra.Command, id string) error {
 		copyFile(cmd.ErrOrStderr(), filepath.Join(a.run.Dir, detachedStderr)),
 	)
 
-	return errors.Join(fmt.Errorf("the background process ended before it began with operation %s, which is unfinished. %s", id, runtime.GoOn(id)), err)
+	return errors.Join(fmt.Errorf("the background process ended before it began with operation %s, which is unfinished. %s", id, engine.GoOn(id)), err)
 }
 
 // detachedOutput is the detached.stderr in the directory of rec's last run or the one before it, which started that one, "" when neither has one.
-func detachedOutput(stateDir string, rec runtime.Record) string {
+func detachedOutput(stateDir string, rec engine.Record) string {
 	for _, id := range slices.Backward(rec.Runs[max(0, len(rec.Runs)-2):]) {
-		path := filepath.Join(runtime.RunDir(stateDir, id), detachedStderr)
+		path := filepath.Join(engine.RunDir(stateDir, id), detachedStderr)
 
 		_, err := os.Stat(path)
 		if err == nil {

@@ -23,11 +23,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/hooked"
 )
 
@@ -317,7 +317,7 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 		node.Handle("/1.0/instances/x", x)
 	}
 
-	keeper := runtime.FileKeeper(h.state)
+	keeper := engine.FileKeeper(h.state)
 	name := h.target().Identity(observe(t, h.target()))
 	list := `{"stopped":[{"project":"default","name":"x","last_used":"2026-10-24T08:00:00Z"}]}`
 
@@ -329,12 +329,12 @@ func TestAnAppBrokenForGoodBlocksNothing(t *testing.T) {
 	for run := range 2 {
 		var out bytes.Buffer
 
-		r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: &out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+		r, err := engine.Start(engine.Options{StateDir: h.state, Out: &out, Target: h.target(), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 
-		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
+		err = r.Operate(t.Context(), engine.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
 
 		closed := r.Close()
 		if err != nil || closed != nil || !strings.Contains(out.String(), "operation "+r.ID+": done") {
@@ -479,7 +479,7 @@ func (h *restarting) powerOn(t *testing.T, resume string, a cluster.PowerOnArgs)
 
 	var out bytes.Buffer
 
-	id, err := h.run(t.Context(), t, &out, runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(a), Resume: resume})
+	id, err := h.run(t.Context(), t, &out, engine.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(a), Resume: resume})
 
 	return out.String(), id, err
 }
@@ -637,7 +637,7 @@ func TestAResumeStartsAnAppThatOnlyRanWhileIncusCleanedUp(t *testing.T) {
 
 			out := &onLine{text: "wait postconditions: waiting", do: stop}
 
-			id, err := h.run(ctx, t, out, runtime.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(tc.args)})
+			id, err := h.run(ctx, t, out, engine.Request{Name: "cluster.poweron", Intent: cluster.PowerOn.With(tc.args)})
 			if err == nil || !strings.Contains(out.String(), "step start the apps of priority 0: done\n") || !strings.Contains(out.String(), "default/x is still stopped") {
 				t.Fatalf("the power-on = %v, want the start step done and the postcondition to name x:\n%s", err, out)
 			}
@@ -1009,7 +1009,7 @@ func TestRestartWithoutTheMemberList(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newNamed(t, 3)
 
-			r, err := runtime.Start(runtime.Options{StateDir: h.state, Out: t.Output(), Target: of(h.target()), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
+			r, err := engine.Start(engine.Options{StateDir: h.state, Out: t.Output(), Target: of(h.target()), Modules: []module.Module{incusos.Module{}, cluster.Module{}}})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}

@@ -22,8 +22,6 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
-	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/tofu"
 )
@@ -97,7 +95,7 @@ func TestPowerOffKeepsAGrownVolume(t *testing.T) {
 		t.Fatalf("the power cycle left no record of its power-on, the newest is %q", after.ID)
 	}
 
-	kept := keptByPowerOff(t, after)
+	kept := keptByPowerOff(t, c, after)
 	if len(kept.Stopped) != 1 || kept.Stopped[0].Name != "app" || !slices.Equal(kept.Infrastructure, []cluster.KeptInstance{{Project: "default", Name: "linstor-controller"}}) {
 		t.Fatalf("the power-off kept %+v, want app as the one it stopped and linstor-controller as the infrastructure it left running", kept)
 	}
@@ -269,7 +267,7 @@ func moveApp(t *testing.T, c *harness.Cluster, member string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
-	target := runtime.ForEnv(c.Env())
+	target := c.Target()
 
 	srv, err := target.Incus(ctx, "https://"+target.Addresses[member])
 	if err != nil {
@@ -435,7 +433,7 @@ func nodeOf(t *testing.T, replicas []linstor.Replica, diskless bool) string {
 func onMember(t *testing.T, c *harness.Cluster, member string, argv ...string) string {
 	t.Helper()
 
-	out, err := c.Env().Machine(member).Exec(t.Context(), argv...)
+	out, err := c.Exec(t.Context(), member, argv...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,32 +442,24 @@ func onMember(t *testing.T, c *harness.Cluster, member string, argv ...string) s
 }
 
 // newestPowerOn is the record of the cluster's last power-on, empty when it has none.
-func newestPowerOn(t *testing.T, c *harness.Cluster) runtime.Record {
+func newestPowerOn(t *testing.T, c *harness.Cluster) harness.Record {
 	t.Helper()
 
-	list, err := runtime.OpenRecords("").List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	list := c.Records(t)
 
-	at := slices.IndexFunc(list, func(r runtime.Record) bool { return r.Target == c.Env().Name && r.Operation == "cluster.poweron" })
+	at := slices.IndexFunc(list, func(r harness.Record) bool { return r.Operation == "cluster.poweron" })
 	if at < 0 {
-		return runtime.Record{}
+		return harness.Record{}
 	}
 
 	return list[at]
 }
 
 // keptByPowerOff is the list a power-off kept, which powerOn, the record of the power-on after it, has in its model.
-func keptByPowerOff(t *testing.T, powerOn runtime.Record) cluster.Kept {
+func keptByPowerOff(t *testing.T, c *harness.Cluster, powerOn harness.Record) cluster.Kept {
 	t.Helper()
 
-	m, err := runtime.OpenRecords("").Model(powerOn.ID, module.Codec(setup.Modules))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	kept := cluster.From(m).Kept
+	kept := cluster.From(c.RecordedModel(t, powerOn.ID)).Kept
 	if kept == nil {
 		t.Fatal("the power-on found no list of the apps the power-off stopped")
 	}

@@ -8,7 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/seam"
 )
 
@@ -66,22 +67,22 @@ func checkPlacement(ctx context.Context, m *seam.Manifest, edits []seam.Edit) er
 		return errors.New("the seam manifest names no placement file")
 	}
 
-	repo, staged, err := runtime.Repository(ctx, m, "")
+	repo, staged, err := engine.Repository(ctx, m, "")
 	if err != nil {
 		return err
 	}
 
 	name := path.Join(m.Root, m.Placement)
 
-	at := slices.IndexFunc(staged, func(e seam.Entry) bool { return e.Path == name })
+	at := slices.IndexFunc(staged, func(e stagedcopy.Entry) bool { return e.Path == name })
 	if at < 0 {
 		return fmt.Errorf("the placement file %s isn't among the files Virga stages", name)
 	}
 
-	content, err := seam.Read(repo, staged[at])
+	content, err := stagedcopy.Read(repo, staged[at])
 	if err != nil {
 		return err
 	}
 
-	return seam.CheckEdits(name, content, edits)
+	return stagedcopy.CheckEdits(name, content, edits)
 }

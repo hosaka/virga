@@ -23,13 +23,6 @@ package seam
 // module does.
 type User interface{ StagedCopy() }
 
-// IsUser reports whether v implements [User].
-func IsUser(v any) bool {
-	_, ok := v.(User)
-
-	return ok
-}
-
 // Workspace is one staged copy of your repository, ready for a tool such as
 // tofu, together with a directory where the tool keeps files of its own. A step
 // of a plan gets it from the Workspace of [hosaka.cc/virga/plan.Action], and

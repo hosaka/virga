@@ -40,6 +40,12 @@
 //     OpenTofu code of the repository.
 //   - [Cluster.Snapshot] keeps the cluster as a layer of its own, which another
 //     scenario starts from.
+//   - [Cluster.Target], [Cluster.Exec] and [Cluster.Gateway] reach the cluster
+//     for what the other methods don't cover: a request to the Incus API of a
+//     node, a command on the machine of a node, and the address of the gateway
+//     of the test network.
+//   - [Cluster.Records] and [Cluster.RecordedModel] read what Virga saved of
+//     the operations that ran on the cluster.
 //
 // Each of these methods takes the test that calls it as its first argument. In
 // a subtest, give the t of the subtest, because the lines that the call prints
@@ -101,6 +107,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,19 +117,22 @@ import (
 	"time"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness/probe"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/fault"
+	"hosaka.cc/virga/internal/harnessenv"
+	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/release"
+	"hosaka.cc/virga/internal/stagedcopy"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 
@@ -158,22 +168,26 @@ type Binding interface{ binding() }
 // other places.
 type Bindings map[op.Definition]Binding
 
+func init() {
+	harnessenv.Of = func(c any) *env.Env { return c.(*Cluster).env }
+}
+
 // Cluster is the cluster of a scenario: an environment that [Start] brought to
 // a layer and started. The scenario runs its operations, checks, faults and
 // probes through the methods of the Cluster.
 //
 // Get a Cluster from Start, because the zero value doesn't work. Every method
-// but [Cluster.Env] takes the test that calls it. The lines that the call
-// prints go to the output of that test, and a call that doesn't work ends that
-// test as t.Fatal does.
+// but [Cluster.Target], [Cluster.Gateway] and [Cluster.Exec] takes the test
+// that calls it. The lines that the call prints go to the output of that test,
+// and a call that doesn't work ends that test as t.Fatal does.
 type Cluster struct {
 	env     *env.Env
-	run     *runtime.Run
+	run     *engine.Run
 	out     *output
 	modules []module.Module
 	bind    Bindings
-	layers  runtime.Layers // the setup's, with the release store a reinstall installs from
-	code    *layer.Hasher  // which keys a named layer on the test's code
+	layers  engine.Layers    // the setup's, with the release store a reinstall installs from
+	code    *layerkey.Hasher // which keys a named layer on the test's code
 
 	seam *seam.Manifest
 
@@ -239,7 +253,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatalf("the setup's layers: %v", err)
 	}
 
-	err = runtime.CheckSeam(s.Seam, s.Modules)
+	err = engine.CheckSeam(s.Seam, s.Modules)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,12 +288,12 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	r, err := runtime.Start(o)
+	r, err := engine.Start(o)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layer.NewHasher(""), seam: s.Seam}
+	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layerkey.NewHasher(""), seam: s.Seam}
 
 	t.Cleanup(func() {
 		err := r.Close()
@@ -300,9 +314,9 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Channel:  v.channel,
 	}
 
-	c.layers = runtime.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: runtime.Staged(s.Seam, o.Dir)}
+	c.layers = engine.Layers{Known: s.Layers, Topology: s.Topology, Release: v.release, Store: releases, Code: c.code, Staged: engine.Staged(s.Seam, o.Dir)}
 
-	w := runtime.Want{
+	w := engine.Want{
 		Name:       v.env,
 		Settings:   v.settings,
 		Layer:      l.Name(),
@@ -322,7 +336,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		}
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) (err error) {
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) (err error) {
 		c.env, err = r.Ensure(ctx, h, w)
 
 		return err
@@ -340,7 +354,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		c.fail(t, reuseHint(err))
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) error { return r.StartEnv(ctx, c.env) })
 	if err != nil {
 		c.fail(t, err)
 	}
@@ -350,22 +364,22 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	return c
 }
 
-// options are what Start gives runtime.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
-func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, error) {
+// options are what Start gives engine.Start for the setup s, its lines going to out. A binding ByHand isn't in them, since nobody waits at a layer's build.
+func options(s virga.Setup, bind Bindings, out io.Writer) (engine.Options, error) {
 	dir, err := adapterDir(s.Modules)
 	if err != nil {
-		return runtime.Options{}, err
+		return engine.Options{}, err
 	}
 
-	o := runtime.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]runtime.Command{}}
+	o := engine.Options{Out: out, Modules: s.Modules, Dir: dir, Seam: s.Seam, Bound: map[op.Definition]engine.Command{}}
 
 	for d, b := range bind {
 		by, err := carrierOf(b, nil)
 		if err != nil {
-			return runtime.Options{}, err
+			return engine.Options{}, err
 		}
 
-		command, ok := by.(runtime.Command)
+		command, ok := by.(engine.Command)
 		if ok {
 			o.Bound[d] = command
 		}
@@ -376,7 +390,7 @@ func options(s virga.Setup, bind Bindings, out io.Writer) (runtime.Options, erro
 
 // adapterDir is the directory of the adapter the test is in, where the binary has the relative path of an operation's own command from. Outside an adapter it is "", and an error when an operation of modules has such a command.
 func adapterDir(modules []module.Module) (string, error) {
-	repo, adapter, err := seam.Locate("")
+	repo, adapter, err := stagedcopy.Locate("")
 	if err == nil {
 		return filepath.Join(repo, adapter), nil
 	}
@@ -399,7 +413,7 @@ func adapterDir(modules []module.Module) (string, error) {
 
 // reuseHint is err of Ensure, with what gets past it when the layer has no key.
 func reuseHint(err error) error {
-	if errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+	if errors.Is(err, layerkey.ErrUnknownCode) || errors.Is(err, layerkey.ErrNoStagedCopy) {
 		return fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
 	}
 
@@ -689,7 +703,7 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 		c.fail(t, fmt.Errorf("layer %s: %w, so it can't key a layer", name, err))
 	}
 
-	err = runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+	err = engine.Interruptible(t.Context(), func(ctx context.Context) error {
 		err := c.run.SnapshotLayer(ctx, c.env, c.layers, name, code)
 		if err != nil {
 			return err
@@ -719,7 +733,7 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	restore := c.out.to(t)
 	defer restore()
 
-	err := runtime.Interruptible(t.Context(), func(ctx context.Context) error {
+	err := engine.Interruptible(t.Context(), func(ctx context.Context) error {
 		err := c.run.StopEnv(ctx, c.env, false)
 		if err != nil {
 			return err
@@ -732,32 +746,108 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	}
 }
 
-// Env returns the environment of the cluster, for what the methods of the
-// Cluster don't cover. For example, [env.Env.Machine] gives the virtual machine
-// of a node, which can run a command on the node. [runtime.ForEnv] makes the
-// [module.Target] of the environment, which reaches the Incus API of each node
-// for requests of your own.
-func (c *Cluster) Env() *env.Env {
-	return c.env
+// Target returns the target of the cluster, which is the cluster as a module
+// reaches it. A scenario sends requests of its own through it, for example to
+// the Incus API of a node:
+//
+//	target := c.Target()
+//	srv, err := target.Incus(ctx, "https://"+target.Addresses["node-1"])
+//
+// The target reaches each node at the node's own address, and it presents the
+// client certificate of the environment. Target sends no request, and each call
+// returns a new target.
+func (c *Cluster) Target() *module.Target {
+	return engine.ForEnv(c.env)
+}
+
+// Gateway returns the address of the gateway of the cluster's test network,
+// such as 10.171.0.1. It is the first address of the subnet that the nodes are
+// in, and the host of the environment answers on it.
+func (c *Cluster) Gateway() netip.Addr {
+	return c.env.Gateway()
+}
+
+// Exec runs the command argv on the machine of node and returns what the
+// command wrote to its standard output. argv has the program and its arguments,
+// and no shell reads it. The command runs in IncusOS itself, and not in an
+// instance of the cluster.
+//
+// If the command exits with another code than 0, Exec returns the output with
+// an error that has the exit code and what the command wrote to its standard
+// error. Exec also returns an error when the machine doesn't run. ctx ends the
+// wait for the command.
+func (c *Cluster) Exec(ctx context.Context, node string, argv ...string) (string, error) {
+	return c.env.Machine(node).Exec(ctx, argv...)
+}
+
+// Record says which operation Virga carried out on the cluster of a scenario.
+// Virga saves a record of each operation, and Records of the Cluster returns
+// them.
+type Record struct {
+	// ID is the id of the operation, such as "20261219-101530-1a2b3c4d".
+	// The command virga operation show takes it.
+	ID string
+
+	// Operation is the name of the operation after the name of its module,
+	// such as "cluster.poweron".
+	Operation string
+}
+
+// Records returns the records of the operations that Virga carried out on this
+// cluster, the newest first. An operation that a scenario ran with [Cluster.Do]
+// is among them, and so are the operations that the harness ran itself, such as
+// the power-on of [Cluster.PowerCycle]. It returns nil when the cluster has no
+// record.
+func (c *Cluster) Records(t testing.TB) []Record {
+	t.Helper()
+
+	list, err := c.run.Records().List()
+	if err != nil {
+		c.failCall(t, err)
+	}
+
+	var records []Record
+
+	for _, rec := range list {
+		if rec.Cluster == c.run.Target().ID {
+			records = append(records, Record{ID: rec.ID, Operation: rec.Operation})
+		}
+	}
+
+	return records
+}
+
+// RecordedModel returns the model that Virga saved with the record id, which is
+// the model that the operation planned from. A scenario reads from it what the
+// cluster was like when the operation started.
+func (c *Cluster) RecordedModel(t testing.TB, id string) *model.Cluster {
+	t.Helper()
+
+	m, err := c.run.Records().Model(id, module.Codec(c.modules))
+	if err != nil {
+		c.failCall(t, err)
+	}
+
+	return m
 }
 
 // named is the named layer l as Ensure wants it: the layer it is taken on and the test's code, none when the test can't tell it, which only VIRGA_REUSE_STALE gets past.
-func (c *Cluster) named(l layer.Layer) (*runtime.Named, error) {
+func (c *Cluster) named(l layer.Layer) (*engine.Named, error) {
 	below, _ := l.Below()
 
 	code, err := c.code.Tests()
-	if err != nil && !errors.Is(err, layer.ErrUnknownCode) {
+	if err != nil && !errors.Is(err, layerkey.ErrUnknownCode) {
 		return nil, fmt.Errorf("layer %s: %w", l.Name(), err)
 	}
 
-	return &runtime.Named{Below: below.Name(), Code: code}, nil
+	return &engine.Named{Below: below.Name(), Code: code}, nil
 }
 
 // fail prints the diagnosis, unless a wait printed it already, and the shell command, then fails the test with err and the run's log.
 func (c *Cluster) fail(t testing.TB, err error) {
 	t.Helper()
 
-	if !errors.Is(err, runtime.ErrTimeout) && !errors.Is(err, runtime.ErrStalled) {
+	if !errors.Is(err, engine.ErrTimeout) && !errors.Is(err, engine.ErrStalled) {
 		c.diagnose(t.Context())
 	}
 

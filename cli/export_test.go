@@ -8,14 +8,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 )
 
 // SnapshotTable is env snapshot list's header and rows of states, in the columns letters picks, every one for "".
-func SnapshotTable(states []runtime.LayerState, letters string) ([]string, [][]string, error) {
+func SnapshotTable(states []engine.LayerState, letters string) ([]string, [][]string, error) {
 	columns := newColumns(layerColumns...)
 
 	if letters != "" {
@@ -60,7 +60,7 @@ func ShellOn(ctx context.Context, stdout io.Writer, name string, t *module.Targe
 }
 
 // OperateOn carries q out through r on the environment e, as an operation's command does.
-func OperateOn(ctx context.Context, r *runtime.Run, e *env.Env, q runtime.Request) error {
+func OperateOn(ctx context.Context, r *engine.Run, e *env.Env, q engine.Request) error {
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
 

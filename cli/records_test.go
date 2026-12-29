@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/runtime"
 )
 
 // listed are the rows of operation list --format csv.
@@ -66,15 +66,15 @@ func TestOperationFailsAndResumes(t *testing.T) {
 
 	code, stdout, stderr = withOps(t, o, nil, "operation", "show", id, "--format", "json")
 
-	var rec runtime.Record
+	var rec engine.Record
 
 	err := json.Unmarshal([]byte(stdout), &rec)
-	if code != 0 || err != nil || rec.Status != runtime.Done || len(rec.Args) != 2 {
+	if code != 0 || err != nil || rec.Status != engine.Done || len(rec.Args) != 2 {
 		t.Fatalf("operation show %s = %d, %q, %q, %v, want it done with two runs' arguments", id, code, stdout, stderr, err)
 	}
 
 	code, stdout, stderr = withOps(t, o, nil, "operation", "log", id)
-	if code != 0 || !strings.Contains(stdout, " step mark a: done\n") || !strings.Contains(stdout, " step fail: failed, it fails\n") || !strings.Contains(stdout, "\nfull log: "+runtime.RunDir("", id)+"/log\n") {
+	if code != 0 || !strings.Contains(stdout, " step mark a: done\n") || !strings.Contains(stdout, " step fail: failed, it fails\n") || !strings.Contains(stdout, "\nfull log: "+engine.RunDir("", id)+"/log\n") {
 		t.Fatalf("operation log %s = %d, %q, %q, want each outcome's line and where the full log is", id, code, stdout, stderr)
 	}
 }
@@ -173,7 +173,7 @@ func TestResumeRefusesOnTheCommandLine(t *testing.T) {
 	}
 
 	gone := "20261219-101530-00000001"
-	data, err := json.Marshal(runtime.Record{ID: gone, Operation: "gone.mark", Cluster: "x", Target: "lab", Status: runtime.Unfinished})
+	data, err := json.Marshal(engine.Record{ID: gone, Operation: "gone.mark", Cluster: "x", Target: "lab", Status: engine.Unfinished})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestAbandonAndDelete(t *testing.T) {
 }
 
 // thisProcess is the holder that names this test's process, as a record names the process that runs it.
-func thisProcess(t *testing.T) runtime.Holder {
+func thisProcess(t *testing.T) engine.Holder {
 	t.Helper()
 
 	host, err := os.Hostname()
@@ -244,21 +244,21 @@ func thisProcess(t *testing.T) runtime.Holder {
 		t.Fatalf("the start in /proc/self/stat: %v", err)
 	}
 
-	return runtime.Holder{Host: host, PID: os.Getpid(), Boot: strings.TrimSpace(string(boot)), Start: start}
+	return engine.Holder{Host: host, PID: os.Getpid(), Boot: strings.TrimSpace(string(boot)), Start: start}
 }
 
 // hold rewrites the record of operation id as held by holder.
-func hold(t *testing.T, id string, holder runtime.Holder) {
+func hold(t *testing.T, id string, holder engine.Holder) {
 	t.Helper()
 
-	amend(t, id, func(rec *runtime.Record) { rec.Holder = holder })
+	amend(t, id, func(rec *engine.Record) { rec.Holder = holder })
 }
 
 // amend rewrites the record of operation id with change.
-func amend(t *testing.T, id string, change func(*runtime.Record)) {
+func amend(t *testing.T, id string, change func(*engine.Record)) {
 	t.Helper()
 
-	rec, err := runtime.OpenRecords("").Get(id)
+	rec, err := engine.OpenRecords("").Get(id)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestWaitSaysWhereADeadDetachedProcessPrinted(t *testing.T) {
 		t.Fatalf("operation resume %s = %d, %q, want 1", id, code, stderr)
 	}
 
-	amend(t, id, func(rec *runtime.Record) { rec.Failure = "" })
+	amend(t, id, func(rec *engine.Record) { rec.Failure = "" })
 
 	code, _, stderr = withOps(t, o, nil, "operation", "wait", id)
 	if code != 1 || !strings.Contains(stderr, "its process is gone") || strings.Contains(stderr, printed) {
@@ -331,7 +331,7 @@ func TestOperationWait(t *testing.T) {
 		t.Fatalf("operation wait of the unfinished %s = %d, %q, want 1 with its failure and how to go on", id, code, stderr)
 	}
 
-	for _, holder := range []runtime.Holder{thisProcess(t), {Host: "elsewhere", PID: 1}} {
+	for _, holder := range []engine.Holder{thisProcess(t), {Host: "elsewhere", PID: 1}} {
 		hold(t, id, holder)
 
 		code, _, stderr = withOps(t, o, nil, "operation", "wait", id, "--timeout", "100ms")

@@ -13,10 +13,11 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/fault"
+	"hosaka.cc/virga/internal/harnessenv"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -85,7 +86,7 @@ func (l *removeTest) answers(t *testing.T) {
 		t.Fatalf("the removal of node-1 that answers is refused with %v, want a refusal that says it is Online", err)
 	}
 
-	err = fault.Start(t.Context(), l.c.Env(), "node-1")
+	err = fault.Start(t.Context(), harnessenv.Of(l.c), "node-1")
 	if err == nil || !strings.Contains(err.Error(), "node-1") || !strings.Contains(err.Error(), "isn't lost") {
 		t.Fatalf("fault.Start of node-1 that runs = %v, want an error that says node-1 isn't lost", err)
 	}
@@ -148,7 +149,7 @@ func (l *removeTest) reinstall(t *testing.T) {
 	l.c.Reinstall(t, "node-1")
 	took := time.Since(begun)
 
-	err := install.Ready(t.Context(), l.c.Env(), "node-1", nil)
+	err := install.Ready(t.Context(), harnessenv.Of(l.c), "node-1", nil)
 	if err != nil {
 		t.Fatalf("node-1 after its reinstall: %v", err)
 	}
@@ -204,7 +205,7 @@ func (l *removeTest) named(t *testing.T) {
 func (l *removeTest) trusted(t *testing.T, name string) bool {
 	t.Helper()
 
-	certificates, err := suite.NodeClient(t, l.c.Env(), "node-2").GetCertificates()
+	certificates, err := suite.NodeClient(t, harnessenv.Of(l.c), "node-2").GetCertificates()
 	if err != nil {
 		t.Fatalf("the trust store through node-2: %v", err)
 	}

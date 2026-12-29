@@ -160,7 +160,7 @@ func inImage(ctx context.Context, a *plan.Action, version string) (string, error
 
 	store := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream, Client: client}
 
-	_, err := store.Ensure(ctx, version)
+	err := store.Ensure(ctx, version)
 	if err != nil {
 		return "", err
 	}

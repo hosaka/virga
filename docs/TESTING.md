@@ -12,7 +12,7 @@ just test system <area>...
 
 - **`just test unit`** runs the unit tests. `just test` alone does the same.
 - **`just test system <area>...`** runs the areas the branch touches, on the development workstation.
-- **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
+- **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `internal/adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
 - **A change to any other package** is a change to the engine and touches every area.
 - **A change under `test/system/`** touches the area of its directory, and one to `test/suite`, the helpers the areas share, touches every area.
 - **A change to `linstor` or `tofu`** touches no area. Its proof is an example, at the end of this file.
@@ -137,7 +137,7 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 | `cluster` | `cluster/remove`, `cluster/rejoin`, `cluster/bootstrap`, `cluster/power` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | 25 | `cluster`, the engine |
 | `update` | `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | 12 | `incusos`, the engine |
 | `ovn` | `ovn` | OVN with a central down, a member's reboot, power-off and power-on, a node that joins again | the 2 `TestOVN…` | the kept `clustered` | 12 | `ovn`, the `install.sh` of `examples/cluster-ovn`, the engine |
-| `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 7 | `adapter`, `cmd/virga`, the engine |
+| `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 7 | `internal/adapter`, `cmd/virga`, the engine |
 | `ci` | `ci` | `test/ci clean` | `TestCIClean` | nothing. It takes the whole host and deletes the kept environments. | under 1 | `test/ci`, `test/pick`, `.forgejo/`, the engine |
 
 The minutes are from the development workstation, each area alone in one environment, with the kept environment's layers current. Those of `install` include the first download of the raw image.

@@ -26,13 +26,13 @@ import (
 
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -276,7 +276,7 @@ func (c *cliTest) fallback(t *testing.T) {
 	at := c.env.NodeAddress("node-1").Addr()
 	direct := netip.AddrPortFrom(at, 8443).String()
 
-	client, err := incusos.NewClient(runtime.ForEnv(c.env), incusos.Endpoint{Name: "node-1", Address: direct, Fallback: netip.AddrPortFrom(at, 8445).String()})
+	client, err := incusos.NewClient(engine.ForEnv(c.env), incusos.Endpoint{Name: "node-1", Address: direct, Fallback: netip.AddrPortFrom(at, 8445).String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,8 +351,8 @@ func (c *cliTest) delete(t *testing.T) {
 		t.Fatalf("env delete = %d, %q, %q, want 0 and operation %s abandoned", code, stdout, stderr, id)
 	}
 
-	rec, err := runtime.OpenRecords("").Get(id)
-	if err != nil || rec.Status != runtime.Abandoned {
+	rec, err := engine.OpenRecords("").Get(id)
+	if err != nil || rec.Status != engine.Abandoned {
 		t.Fatalf("the record of operation %s is %+v, %v, want it abandoned", id, rec, err)
 	}
 
@@ -367,17 +367,17 @@ func (c *cliTest) unfinished(t *testing.T) string {
 		p.Step(plan.Step{Name: "fail", Do: func(context.Context, *plan.Action) error { return plan.Final(errors.New("on purpose")) }})
 	}})
 
-	r, err := runtime.Start(runtime.Options{Target: runtime.ForEnv(c.env), Modules: suite.Modules()})
+	r, err := engine.Start(engine.Options{Target: engine.ForEnv(c.env), Modules: suite.Modules()})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = errors.Join(r.Operate(t.Context(), runtime.Request{Name: "test.fail", Intent: fail.With(struct{}{})}), r.Close())
+	err = errors.Join(r.Operate(t.Context(), engine.Request{Name: "test.fail", Intent: fail.With(struct{}{})}), r.Close())
 	if err == nil || !strings.Contains(err.Error(), "on purpose") {
 		t.Fatalf("test.fail = %v, want its step's error", err)
 	}
 
-	rec, err := r.Records().Unfinished(runtime.ForEnv(c.env).ID)
+	rec, err := r.Records().Unfinished(engine.ForEnv(c.env).ID)
 	if err != nil || rec == nil {
 		t.Fatalf("the environment's unfinished operation is %v, %v, want test.fail's", rec, err)
 	}
@@ -422,11 +422,11 @@ func (c *cliTest) timeout(t *testing.T, w plan.Wait) string {
 
 	var out bytes.Buffer
 
-	r, err := runtime.Start(runtime.Options{
+	r, err := engine.Start(engine.Options{
 		Out:     &out,
-		Target:  runtime.ForEnv(c.env),
+		Target:  engine.ForEnv(c.env),
 		Modules: suite.Modules(),
-		Machine: func(node string) runtime.Machine { return c.env.Machine(node) },
+		Machine: func(node string) engine.Machine { return c.env.Machine(node) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func (c *cliTest) timeout(t *testing.T, w plan.Wait) string {
 	err = errors.Join(r.Wait(t.Context(), w), r.Close())
 	t.Logf("the wait printed:\n%s", out.String())
 
-	if !errors.Is(err, runtime.ErrTimeout) {
+	if !errors.Is(err, engine.ErrTimeout) {
 		t.Fatalf("the wait for %s = %v, want ErrTimeout", w.Name, err)
 	}
 

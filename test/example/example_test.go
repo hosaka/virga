@@ -29,9 +29,10 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga/adapter"
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/test/pick"
 	"hosaka.cc/virga/test/suite"
@@ -243,7 +244,7 @@ func (e *exampleTest) copy(t *testing.T) {
 
 	example := filepath.Join(e.checkout, "examples", e.name)
 
-	listed, err := seam.List(e.ctx, example)
+	listed, err := stagedcopy.List(e.ctx, example)
 	e.uninterrupted(t)
 
 	if err != nil {
@@ -251,7 +252,7 @@ func (e *exampleTest) copy(t *testing.T) {
 	}
 
 	// Without a file to write or to edit, staging is a copy of what git lists.
-	_, err = seam.Manifest{}.Stage(example, e.repo, listed, seam.Facts{}, nil)
+	_, err = stagedcopy.Stage(seam.Manifest{}, example, e.repo, listed, seam.Facts{}, nil)
 	if err != nil {
 		t.Fatalf("copying %s: %v", example, err)
 	}
@@ -545,7 +546,7 @@ func passed(test string) string { return "--- PASS: " + test + " (" }
 func (e *exampleTest) last() string { return e.layers[len(e.layers)-1] }
 
 // states are the environment's layers as the launcher lists them, which have to be the example's.
-func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
+func (e *exampleTest) states(t *testing.T) []engine.LayerState {
 	t.Helper()
 
 	code, stdout, stderr := e.virga(t, "env", "snapshot", "list", e.name, "--format", "json")
@@ -554,7 +555,7 @@ func (e *exampleTest) states(t *testing.T) []runtime.LayerState {
 	}
 
 	states := suite.LayerStates(t, stdout)
-	if !slices.EqualFunc(states, e.layers, func(s runtime.LayerState, name string) bool { return s.Layer == name }) {
+	if !slices.EqualFunc(states, e.layers, func(s engine.LayerState, name string) bool { return s.Layer == name }) {
 		t.Fatalf("the layers are %+v, want %q", states, e.layers)
 	}
 
@@ -575,7 +576,7 @@ func (e *exampleTest) write(t *testing.T, name, format string) trace {
 		t.Fatal(err)
 	}
 
-	inKey, err := seam.Sum(e.repo, seam.Entry{Path: name, Mode: 0o644})
+	inKey, err := stagedcopy.Sum(e.repo, stagedcopy.Entry{Path: name, Mode: 0o644})
 	if err != nil {
 		t.Fatal(err)
 	}

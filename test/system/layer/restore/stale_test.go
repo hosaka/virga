@@ -14,8 +14,8 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -111,7 +111,7 @@ func TestLayerOutsideItsSource(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	states := c.Layers(t)
-	if len(states) != 3 || slices.ContainsFunc(states, func(s runtime.LayerState) bool {
+	if len(states) != 3 || slices.ContainsFunc(states, func(s engine.LayerState) bool {
 		return s.Current || len(s.Changed) != 1 || !strings.Contains(s.Changed[0], "outside its source")
 	}) {
 		t.Fatalf("outside the source the layers are %+v, want three, none current, each saying only that it runs outside its source", states)

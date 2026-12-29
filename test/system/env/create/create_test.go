@@ -18,8 +18,8 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cli"
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/runtime"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )
@@ -288,7 +288,7 @@ func TestEnvKeeps(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	target := runtime.ForEnv(e)
+	target := engine.ForEnv(e)
 	if target.ID != "env:"+e.Name+":"+e.ID {
 		t.Fatalf("ForEnv().ID = %q, want env:%s:%s", target.ID, e.Name, e.ID)
 	}

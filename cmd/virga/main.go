@@ -9,9 +9,9 @@ import (
 	"syscall"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/adapter"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/adapter"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"

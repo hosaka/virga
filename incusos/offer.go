@@ -9,9 +9,9 @@ import (
 
 	"github.com/lxc/incus-os/incus-osd/api/images"
 
+	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/release"
 )
 
 // imagesProvider is the provider that reads its updates from an images server's signed index.

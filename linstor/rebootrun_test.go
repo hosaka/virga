@@ -16,11 +16,11 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 )
 
 // rebootLab is a cluster of three fakes that do what a reboot of node-1, where LINSTOR's controller runs, asks of them. LINSTOR stays in sync, and Incus's own start of the app fails.
@@ -49,7 +49,7 @@ func newRebootLab(t *testing.T) *rebootLab {
 
 	state := t.TempDir()
 	l := &rebootLab{
-		nodes: threeNodes(t), state: state, keeper: runtime.FileKeeper(state),
+		nodes: threeNodes(t), state: state, keeper: engine.FileKeeper(state),
 		status: "Online", boot: "first", instances: map[string]*api.Instance{}, ran: map[string]bool{}, printed: func(string) {},
 	}
 
@@ -255,7 +255,7 @@ func (k keeping) Observe(_ context.Context, _ *module.Target, _ *model.Cluster, 
 }
 
 // run reboots node-1 as q says, and is the run's id, what it printed and its error. A run that waits on its postconditions is ended there.
-func (l *rebootLab) run(t *testing.T, q runtime.Request) (id string, lines []string, err error) {
+func (l *rebootLab) run(t *testing.T, q engine.Request) (id string, lines []string, err error) {
 	t.Helper()
 
 	target := newTarget(t)
@@ -286,7 +286,7 @@ func (l *rebootLab) run(t *testing.T, q runtime.Request) (id string, lines []str
 
 	c := on(l.nodes, inSync(t))
 
-	r, err := runtime.Start(runtime.Options{StateDir: l.state, Out: out, Target: target, Modules: []module.Module{booting{lab: l, from: c}, cluster.Module{}, keeping{from: c}}})
+	r, err := engine.Start(engine.Options{StateDir: l.state, Out: out, Target: target, Modules: []module.Module{booting{lab: l, from: c}, cluster.Module{}, keeping{from: c}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestAnAppThatFailedInIncussOwnStartIsStarted(t *testing.T) {
 		}
 	}
 
-	_, lines, err := l.run(t, runtime.Request{})
+	_, lines, err := l.run(t, engine.Request{})
 	if err != nil {
 		t.Fatalf("the reboot = %v, want it done:\n%s", err, strings.Join(lines, "\n"))
 	}
@@ -419,7 +419,7 @@ func TestTheListEndsWithTheReboot(t *testing.T) {
 		}
 	}
 
-	_, lines, err := l.run(t, runtime.Request{})
+	_, lines, err := l.run(t, engine.Request{})
 	if err != nil {
 		t.Fatalf("the reboot = %v, want it done:\n%s", err, strings.Join(lines, "\n"))
 	}
@@ -454,7 +454,7 @@ func TestAResumeStillStartsIt(t *testing.T) {
 				}
 			}
 
-			id, lines, err := l.run(t, runtime.Request{})
+			id, lines, err := l.run(t, engine.Request{})
 			l.printed = func(string) {}
 
 			requireContains(t, err, "step "+startStopped+": default/app: "+tc.why+". Operation "+id+" is unfinished")
@@ -463,12 +463,12 @@ func TestAResumeStillStartsIt(t *testing.T) {
 				t.Fatalf("after the failed start linstor keeps %s, want %s:\n%s", l.kept(t, "linstor"), noted, strings.Join(lines, "\n"))
 			}
 
-			_, _, err = l.run(t, runtime.Request{Resume: id})
+			_, _, err = l.run(t, engine.Request{Resume: id})
 			requireContains(t, err, "step "+startStopped+": default/app: "+tc.why+". Operation "+id+" is unfinished")
 
 			l.refused, l.ends = "", false
 
-			_, lines, err = l.run(t, runtime.Request{Resume: id})
+			_, lines, err = l.run(t, engine.Request{Resume: id})
 			if err != nil || l.instances["app"].Status != "Running" || l.kept(t, "linstor") != "" {
 				t.Fatalf("the resume = %v with the app %s and %q kept, want it done, Running and nothing:\n%s", err, l.instances["app"].Status, l.kept(t, "linstor"), strings.Join(lines, "\n"))
 			}
@@ -488,7 +488,7 @@ func TestARebootThatCantReadWhatRunsEvacuatesNothing(t *testing.T) {
 		}
 	}
 
-	id, lines, err := l.run(t, runtime.Request{})
+	id, lines, err := l.run(t, engine.Request{})
 	requireContains(t, err, "step "+noteRan+": what Incus lists in Error on node-1 wasn't read: ")
 	requireContains(t, err, "default/app: no connection to node-1")
 
@@ -498,7 +498,7 @@ func TestARebootThatCantReadWhatRunsEvacuatesNothing(t *testing.T) {
 
 	l.printed, l.hidden = func(string) {}, false
 
-	_, lines, err = l.run(t, runtime.Request{Resume: id})
+	_, lines, err = l.run(t, engine.Request{Resume: id})
 	if err != nil {
 		t.Fatalf("the resume = %v, want it done:\n%s", err, strings.Join(lines, "\n"))
 	}
@@ -527,7 +527,7 @@ func TestAKilledRebootStillStartsIt(t *testing.T) {
 				}
 			}
 
-			id, lines, err := l.run(t, runtime.Request{})
+			id, lines, err := l.run(t, engine.Request{})
 			if err == nil {
 				t.Fatalf("the reboot ended as done, want it killed:\n%s", strings.Join(lines, "\n"))
 			}
@@ -535,7 +535,7 @@ func TestAKilledRebootStillStartsIt(t *testing.T) {
 			l.cutAfter(t, id, tc.step, tc.outcome)
 			l.printed = func(string) {}
 
-			_, lines, err = l.run(t, runtime.Request{Resume: id})
+			_, lines, err = l.run(t, engine.Request{Resume: id})
 			if err != nil || l.kept(t, "linstor") != "" {
 				t.Fatalf("the resume = %v with %q kept, want it done and nothing:\n%s", err, l.kept(t, "linstor"), strings.Join(lines, "\n"))
 			}
@@ -560,7 +560,7 @@ func (continued) Unpause() error           { return nil }
 func TestACarriedRebootKeepsNoList(t *testing.T) {
 	l := newRebootLab(t)
 
-	_, lines, err := l.run(t, runtime.Request{By: runtime.ByHand{Env: continued{}}})
+	_, lines, err := l.run(t, engine.Request{By: engine.ByHand{Env: continued{}}})
 	if err != nil || l.kept(t, "linstor") != "" {
 		t.Fatalf("the reboot = %v with %s kept, want it done and nothing:\n%s", err, l.kept(t, "linstor"), strings.Join(lines, "\n"))
 	}

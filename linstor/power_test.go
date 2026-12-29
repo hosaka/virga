@@ -19,12 +19,12 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 )
 
 // The gates and the waits of the module's part in a power-off, by their names in the plan.
@@ -386,10 +386,10 @@ func dryPowerOffFrom(t *testing.T, recorded *linstor.State, parts ...*linstor.St
 
 	state := t.TempDir()
 
-	run := func(q runtime.Request, parts []*linstor.State) (string, error) {
+	run := func(q engine.Request, parts []*linstor.State) (string, error) {
 		var out bytes.Buffer
 
-		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
+		r, err := engine.Start(engine.Options{StateDir: state, Out: &out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, replaying{parts: &parts}}})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -404,13 +404,13 @@ func dryPowerOffFrom(t *testing.T, recorded *linstor.State, parts ...*linstor.St
 
 	if recorded != nil {
 		// A detached run ends once its record is written.
-		out, err := run(runtime.Request{Yes: true, Detach: func(began string) { id = began }}, []*linstor.State{recorded})
+		out, err := run(engine.Request{Yes: true, Detach: func(began string) { id = began }}, []*linstor.State{recorded})
 		if err != nil {
 			t.Fatalf("the operation to resume: %v\n%s", err, out)
 		}
 	}
 
-	return run(runtime.Request{DryRun: true, Resume: id}, parts)
+	return run(engine.Request{DryRun: true, Resume: id}, parts)
 }
 
 func TestPowerOffRidesOutASatellite(t *testing.T) {
@@ -428,7 +428,7 @@ func TestPowerOffRidesOutASatellite(t *testing.T) {
 	out, err = dryPowerOff(t, linstor.From(reconnecting), linstor.From(withVolume(t, drift)))
 	requireContains(t, err, "gate "+grownGate+": containers/incus-volume-app grew since this was planned. Start the power-off again")
 
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(out, waiting) {
+	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(out, waiting) {
 		t.Fatalf("with a volume grown meanwhile the power-off returned %v, want a refusal after %q:\n%s", err, waiting, out)
 	}
 }
@@ -893,7 +893,7 @@ func TestPowerOnOfAControllerKeptAsAnApp(t *testing.T) {
 	}
 
 	node, target := fake.NewNode(t), newTarget(t)
-	target.ID, target.Addresses, target.Keeper = "env:test:1", map[string]string{"node-1": node.Addr()}, runtime.FileKeeper(t.TempDir())
+	target.ID, target.Addresses, target.Keeper = "env:test:1", map[string]string{"node-1": node.Addr()}, engine.FileKeeper(t.TempDir())
 
 	node.Handle("/1.0", server("node-1", nil))
 	node.Handle("/1.0/cluster/members", []api.ClusterMember{{ServerName: "node-1", URL: node.URL(), Status: "Online"}})
@@ -934,12 +934,12 @@ func TestPowerOnOfAControllerKeptAsAnApp(t *testing.T) {
 	powerOn := func(resume string) (string, string, error) {
 		var out bytes.Buffer
 
-		r, err := runtime.Start(runtime.Options{StateDir: state, Out: &out, Target: target, Modules: modules})
+		r, err := engine.Start(engine.Options{StateDir: state, Out: &out, Target: target, Modules: modules})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 
-		err = r.Operate(t.Context(), runtime.Request{Name: "cluster.poweron", Resume: resume, Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
+		err = r.Operate(t.Context(), engine.Request{Name: "cluster.poweron", Resume: resume, Intent: cluster.PowerOn.With(cluster.PowerOnArgs{}), Yes: true})
 
 		return r.ID, out.String(), errors.Join(err, r.Close())
 	}
@@ -950,7 +950,7 @@ func TestPowerOnOfAControllerKeptAsAnApp(t *testing.T) {
 	id, out, err := powerOn("")
 	requireContains(t, err, "wait every member's satellite is online: ", "the controller's lists weren't read: no route. "+startController+". Operation "+id+" is unfinished")
 
-	if !errors.Is(err, runtime.ErrTimeout) || appRuns.Load() {
+	if !errors.Is(err, engine.ErrTimeout) || appRuns.Load() {
 		t.Fatalf("Operate() = %v with app started: %t, want ErrTimeout before any start:\n%s", err, appRuns.Load(), out)
 	}
 

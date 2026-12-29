@@ -15,12 +15,12 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -82,7 +82,7 @@ func (c *powerTest) stop(t *testing.T) {
 
 	c.RequireMachines(t, api.Stopped)
 
-	log, err := runtime.OpenRecords("").Log(suite.DoneOperation(stdout))
+	log, err := engine.OpenRecords("").Log(suite.DoneOperation(stdout))
 	if err != nil {
 		t.Fatalf("the log of the power-off: %v", err)
 	}
@@ -102,10 +102,10 @@ func (c *powerTest) stop(t *testing.T) {
 
 // timeout starts the stopped environment with a second for the nodes to say whether they are a cluster.
 func (c *powerTest) timeout(t *testing.T) {
-	deadline := runtime.FormedDeadline
-	runtime.FormedDeadline = time.Second
+	deadline := engine.FormedDeadline
+	engine.FormedDeadline = time.Second
 
-	t.Cleanup(func() { runtime.FormedDeadline = deadline })
+	t.Cleanup(func() { engine.FormedDeadline = deadline })
 
 	code, stdout, stderr := c.Virga(t, "env", "start")
 	diagnosed := slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, "diagnosis ") })
@@ -156,7 +156,7 @@ func (c *powerTest) start(t *testing.T) {
 
 // evacuated asks node-3's IncusOS through node-2 while node-2 is Evacuated, as a machine that dials node-2 alone does while its reboot waits for the others.
 func (c *powerTest) evacuated(t *testing.T) {
-	target := runtime.ForEnv(suite.Open(t, c.Name))
+	target := engine.ForEnv(suite.Open(t, c.Name))
 
 	changeState(t, suite.NodeClient(t, suite.Open(t, c.Name), "node-1"), "evacuate", cluster.Evacuated)
 
@@ -268,7 +268,7 @@ func givesNoList(t *testing.T, e *env.Env, node string) error {
 	ctx, cancel := context.WithTimeout(t.Context(), module.RequestTimeout)
 	defer cancel()
 
-	target := runtime.ForEnv(e)
+	target := engine.ForEnv(e)
 
 	srv, err := target.Incus(ctx, "https://"+target.Addresses[node])
 	if err == nil {

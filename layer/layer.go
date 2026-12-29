@@ -1,5 +1,4 @@
-// Package layer has the layers of an environment, and the keys that say whether
-// a saved layer is still current.
+// Package layer has the layers of an environment.
 //
 // An environment is a virtual cluster that Virga builds for tests. A layer is
 // the saved state of a whole environment at one point of its build. Virga keeps
@@ -57,11 +56,9 @@
 //
 // # What Virga calls
 //
-// The rest of the package computes and compares the keys, and Virga itself
-// calls it. [Wanted] returns a [Manifest] for each layer, which has the key and
-// every [Input] that made it. [Diff] and [Explain] say what changed since Virga
-// took a snapshot. [Hasher] hashes the Go code. [Check] makes sure that Virga
-// can build the layers of a setup.
+// Virga itself calls the other names of the package. [Check] makes sure that
+// Virga can build the layers of a setup, [Find] returns a layer by its name,
+// and the methods of [Layer] return what a layer was declared with.
 package layer
 
 import (

@@ -12,11 +12,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 
@@ -139,7 +140,7 @@ Exit codes:
 				return usage{err}
 			}
 
-			w := runtime.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath(), FindSecureBoot: !cmd.Flags().Changed("secureboot")}
+			w := engine.Want{Name: name, Settings: settings, Layer: top, New: true, Command: cmd.CommandPath(), FindSecureBoot: !cmd.Flags().Changed("secureboot")}
 
 			return a.envCreate(cmd.Context(), w, version)
 		}),
@@ -164,7 +165,7 @@ func howToDelete(err error, name string) error {
 }
 
 // envCreate creates the environment w names with its lock at the release version, builds it to w's layer, starts it and unlocks it.
-func (a *app) envCreate(ctx context.Context, w runtime.Want, version string) error {
+func (a *app) envCreate(ctx context.Context, w engine.Want, version string) error {
 	h, r, err := a.hostRun()
 	if err != nil {
 		return err
@@ -245,7 +246,7 @@ Exit codes:
   virga env rebuild clustered lab --release 202612151427`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			w := runtime.Want{Name: argOr(args[1:], a.topology.Name), Layer: args[0], Rebuild: true, Command: cmd.CommandPath()}
+			w := engine.Want{Name: argOr(args[1:], a.topology.Name), Layer: args[0], Rebuild: true, Command: cmd.CommandPath()}
 
 			return a.envRebuild(cmd.Context(), w, version)
 		}),
@@ -257,7 +258,7 @@ Exit codes:
 }
 
 // envRebuild builds w's layer again on the environment w names at the release version, and leaves it stopped and unlocked.
-func (a *app) envRebuild(ctx context.Context, w runtime.Want, version string) error {
+func (a *app) envRebuild(ctx context.Context, w engine.Want, version string) error {
 	h, r, err := a.hostRun()
 	if err != nil {
 		return err
@@ -357,7 +358,7 @@ func (a *app) envDelete(name string) error {
 }
 
 // unfinishedOn is the unfinished operation of the environment, nil for one of another schema, whose id this Virga doesn't read.
-func unfinishedOn(h *substrate.Host, records *runtime.Records, name string) (*runtime.Record, error) {
+func unfinishedOn(h *substrate.Host, records *engine.Records, name string) (*engine.Record, error) {
 	e, err := env.Open(h, name)
 	if errors.Is(err, env.ErrSchema) {
 		return nil, nil
@@ -367,7 +368,7 @@ func unfinishedOn(h *substrate.Host, records *runtime.Records, name string) (*ru
 		return nil, err
 	}
 
-	return records.Unfinished(runtime.ForEnv(e).ID)
+	return records.Unfinished(engine.ForEnv(e).ID)
 }
 
 // envColumns are env list's columns.
@@ -635,13 +636,13 @@ func (a *app) envUnlock(name string) error {
 }
 
 // hostRun reaches the virga remote, then starts a run that prints the command's lines, with the host's trace in its log.
-func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
+func (a *app) hostRun() (*substrate.Host, *engine.Run, error) {
 	h, err := substrate.Connect()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	r, err := a.startRun(runtime.Options{})
+	r, err := a.startRun(engine.Options{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -655,7 +656,7 @@ func (a *app) hostRun() (*substrate.Host, *runtime.Run, error) {
 }
 
 // lockedEnv starts a run on the environment name and runs do on it with its lock taken for cmd, releasing it when do returns.
-func (a *app) lockedEnv(cmd *cobra.Command, name string, do func(r *runtime.Run, e *env.Env) error) error {
+func (a *app) lockedEnv(cmd *cobra.Command, name string, do func(r *engine.Run, e *env.Env) error) error {
 	r, _, e, err := a.startEnv(name)
 	if err != nil {
 		return err
@@ -684,13 +685,13 @@ func usedByHand(e *env.Env, command string) error {
 }
 
 // layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store unless r is nil.
-func (a *app) layersAt(r *runtime.Run, version string) runtime.Layers {
+func (a *app) layersAt(r *engine.Run, version string) engine.Layers {
 	// Built here and not in Run, since it runs go list.
 	if a.code == nil {
-		a.code = layer.NewHasher(a.dir)
+		a.code = layerkey.NewHasher(a.dir)
 	}
 
-	return runtime.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code, Staged: runtime.Staged(a.seam, a.dir)}
+	return engine.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code, Staged: engine.Staged(a.seam, a.dir)}
 }
 
 // knownLayers are the layers the binary knows, the engine's first.

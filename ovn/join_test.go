@@ -14,13 +14,13 @@ import (
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/ovn"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/topology"
 )
 
@@ -537,18 +537,18 @@ func (l *lab) join(t *testing.T, state, record string, out *bytes.Buffer) (id st
 	t.Helper()
 
 	target := newTarget(t)
-	target.ID, target.Keeper, target.Addresses = "env:test:1", runtime.FileKeeper(state), map[string]string{}
+	target.ID, target.Keeper, target.Addresses = "env:test:1", engine.FileKeeper(state), map[string]string{}
 
 	for name, n := range l.c.Nodes {
 		target.Addresses[name] = n.Address
 	}
 
-	r, err := runtime.Start(runtime.Options{StateDir: state, Out: out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}}})
+	r, err := engine.Start(engine.Options{StateDir: state, Out: out, Target: target, Modules: []module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Observed: l.c, Resume: record, Intent: join("node-4"), Yes: true})
+	err = r.Operate(t.Context(), engine.Request{Name: "cluster.join", Observed: l.c, Resume: record, Intent: join("node-4"), Yes: true})
 
 	closed := r.Close()
 	if closed != nil {
