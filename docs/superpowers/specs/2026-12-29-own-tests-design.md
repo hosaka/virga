@@ -70,7 +70,7 @@ Two workflow files, System tests and System tests daily, run the same recipe, `j
 | Checks | by a pull request and by a push to `main` | nothing, it runs `just check` and `just test unit` |
 | System tests | by a push to `main` that changes more than `docs/` and the markdown files of the repository's root, and by hand, for the branch named | the newest stable release, or by hand the version its `release` input names as `VIRGA_RELEASE`, a daily build included |
 | System tests daily | on a schedule, `15 21 * * *`, after upstream publishes its daily build at about 20:45 UTC, and by hand | the newest build on upstream's `daily` channel |
-| Release | by a pushed tag `v*` | nothing, it runs no system test. It runs `just check`, `just test unit` and the release, [Build](../../SPEC.md#build). |
+| Release | by a pushed tag `v*` | nothing, it runs no system test. It runs `just check`, `just test unit` and the release, [Build](2026-12-29-toolchain-design.md#build). |
 
 Around `just test system`, the action's steps are the commands of `test/ci`, run as `go run ./test/ci <command>`. They read `VIRGA_CHANNEL` and `VIRGA_RELEASE` as the tests do. Each exits 0 when it is done and 1 when it failed, and `clean` and `passed` exit 2 when they refuse.
 

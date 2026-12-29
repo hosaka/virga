@@ -9,7 +9,7 @@ A stage between two phases that changes no operation. It is built beside phase 1
 - **The Release workflow,** [Virga's own tests](2026-12-29-own-tests-design.md), which a pushed `v*` tag starts, in a container on `linux-amd64`, since it needs no KVM. It runs `just check` and `just test`, fails unless a build of the tag prints the tag as its version, and then runs goreleaser. It starts no system test. goreleaser publishes with the token the forge makes for each job, which it gets as `GITEA_TOKEN` through `env:`, so the repository keeps no secret for it. `just check` fails on a secret in a `run:` line.
 - **`virga --version`,** [Command line interface](2026-12-29-cli-design.md), which prints the version of Virga that runs, from its build info and nothing else.
 - **How a release is made,** in `.forgejo/README.md`: the maintainer tags, signed, a commit on `main` whose Full run passed.
-- **How a release is installed and what a version means,** in [Build](../../SPEC.md#build), [Layers and the cache](2026-12-29-layers-design.md), [The adapter](2026-12-29-adapter-design.md) and [Command line interface](2026-12-29-cli-design.md), the README and AGENTS.md.
+- **How a release is installed and what a version means,** in [Build](2026-12-29-toolchain-design.md#build), [Layers and the cache](2026-12-29-layers-design.md), [The adapter](2026-12-29-adapter-design.md) and [Command line interface](2026-12-29-cli-design.md), the README and AGENTS.md.
 
 **Proven by:** the releases `v0.1.0-rc.1` and `v0.1.0`, both on `7bf3fa4`, whose Full run passed too.
 - `goreleaser release --snapshot --clean` builds the four binaries on the workstation. The one for Linux on x86_64 has the main module's version and a sum for each of its 76 dependencies.

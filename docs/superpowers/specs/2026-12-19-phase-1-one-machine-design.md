@@ -9,6 +9,6 @@
 - The node is stopped, snapshotted, restored and started, and is ready again, which it can't be without its TPM state.
 - Deleting the environment leaves no project, bridge, machine or volume of it on the host, and the pool as it was.
 
-**Settles:** Whether the host's firewall lets a node reach the mirror on the bridge. Whether IncusOS reads the seed ISO's plain names, or the seed image becomes FAT, [Dependencies](../../SPEC.md#dependencies). How far below 4 GiB the memory default can go.
+**Settles:** Whether the host's firewall lets a node reach the mirror on the bridge. Whether IncusOS reads the seed ISO's plain names, or the seed image becomes FAT, [Dependencies](2026-12-29-toolchain-design.md#dependencies). How far below 4 GiB the memory default can go.
 
 The schema check and the lock on an environment came with phase 2.
