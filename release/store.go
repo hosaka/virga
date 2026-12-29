@@ -22,7 +22,8 @@ import (
 	"github.com/lxc/incus-os/incus-osd/api/images"
 )
 
-// Upstream is where IncusOS publishes its releases.
+// Upstream is the URL of the server on which the IncusOS project publishes its
+// releases. It is the usual value for the Upstream of a [Store].
 const Upstream = "https://images.linuxcontainers.org/os"
 
 const (
@@ -34,36 +35,64 @@ const (
 // namePattern is what a version or a channel matches before it becomes part of a path.
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// Store keeps releases on disk, one directory per release.
+// Store is a release store: a directory that keeps the releases that Virga
+// downloaded, with one directory for each release. Make one with its fields:
+//
+//	store := &release.Store{Dir: release.DefaultDir(), Upstream: release.Upstream}
+//
+// A Store has no state beside the directory, so two values with the same Dir
+// work on the same releases.
+//
+// For each release, the store keeps an index that lists the release, and the
+// files of the release that something asked for. Call [Store.Ensure] first to
+// store the index. Then [Store.File], [Store.ISO], [Store.Raw] and
+// [Store.Package] download what the store doesn't have yet.
+//
+// The methods that take a ctx can send requests to Upstream, and ctx ends such
+// a request. The store sets no time limit of its own. [Store.Index],
+// [Store.Newest], [Store.OfferChannel], [Store.List] and [Store.Delete] read
+// and change the directory only.
 type Store struct {
-	// Dir is the store's root, DefaultDir for the user's store.
+	// Dir is the directory of the store. DefaultDir returns the one of the
+	// user's store. The directory doesn't have to exist.
 	Dir string
 
-	// Upstream is the base URL releases are fetched from.
+	// Upstream is the base URL of the server that the store downloads from,
+	// without a slash at its end. The constant Upstream is the server of
+	// the IncusOS project.
 	Upstream string
 
-	// Client fetches from Upstream, http.DefaultClient when nil.
+	// Client sends the requests to Upstream. If it is nil, the store uses
+	// http.DefaultClient.
 	Client *http.Client
 
-	// Channel is the channel Resolve takes the newest release of when none is named, stable when empty.
+	// Channel is the channel whose newest release Resolve returns when the
+	// caller names no version. If it is "", the channel is stable.
 	Channel string
 }
 
-// Stored is a release in the store.
+// Stored is what [Store.List] says about one release in the store.
 type Stored struct {
+	// Version is the version of the release, which is also the name of its
+	// directory in the store.
 	Version string `json:"version"`
 
-	// Channels are the channels the stored index lists the release on.
+	// Channels are the channels that the stored index lists the release on.
+	// It is nil when the index of the release can't be read.
 	Channels []string `json:"channels"`
 
-	// ISO is whether the decompressed install ISO is in the store.
+	// ISO is true when the store has the install ISO of the release for the
+	// architecture of this machine, decompressed.
 	ISO bool `json:"iso"`
 
-	// Bytes is the size of the release's directory.
+	// Bytes is the size of all files in the directory of the release, in
+	// bytes.
 	Bytes int64 `json:"bytes"`
 }
 
-// DefaultDir is the user's release store, under $XDG_CACHE_HOME or ~/.cache.
+// DefaultDir returns the directory of the user's release store. It is
+// virga/releases under $XDG_CACHE_HOME, or under ~/.cache when that variable is
+// empty. DefaultDir creates nothing.
 func DefaultDir() string {
 	cache := os.Getenv("XDG_CACHE_HOME")
 	if cache == "" {
@@ -74,12 +103,24 @@ func DefaultDir() string {
 	return filepath.Join(cache, "virga", "releases")
 }
 
-// Fetch reads upstream's current index and stores nothing.
+// Fetch reads the current index of Upstream, as [ReadIndex] does, and returns
+// it. It downloads no release, stores nothing and doesn't verify the signature
+// of the index.
 func (s *Store) Fetch(ctx context.Context) (*Index, error) {
 	return ReadIndex(ctx, s.Client, s.Upstream)
 }
 
-// Resolve names the release to use: want when the store or upstream has it, the newest on the store's channel when want is empty.
+// Resolve returns the version of the release to use, for a version that the
+// user named or left out. It downloads no release and stores nothing.
+//
+// If want is "", Resolve reads the index of Upstream and returns the newest
+// release on the Channel of the store. It returns an error when no release is
+// on that channel, and the error lists the channels that the index has.
+//
+// If want is a version, Resolve returns it when the store has an index of that
+// release, and then it sends no request. Otherwise it reads the index of
+// Upstream, and returns want when the index lists it and an error when it
+// doesn't.
 func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	if want != "" {
 		_, err := s.Index(want)
@@ -112,7 +153,14 @@ func (s *Store) Resolve(ctx context.Context, want string) (string, error) {
 	return want, nil
 }
 
-// StableBefore is the newest stable release older than version, upstream or in the store, "" when upstream was read and neither has one.
+// StableBefore returns the newest release on the channel stable that is older
+// than version. It looks at the releases that the index of Upstream lists and
+// at the releases in the store.
+//
+// If no such release exists, StableBefore returns "" and a nil error. If the
+// index of Upstream can't be read, the releases in the store alone answer, and
+// StableBefore returns an error when the store has no such release either. It
+// also returns an error when the store can't be read.
 func (s *Store) StableBefore(ctx context.Context, version string) (string, error) {
 	var stable []string
 
@@ -148,7 +196,19 @@ func (s *Store) StableBefore(ctx context.Context, version string) (string, error
 	return before, nil
 }
 
-// Ensure stores upstream's index when it lists version, and otherwise falls back to the stored copy.
+// Ensure makes sure that the store has an index of the release version, and
+// returns that index. Call it before the methods that read the stored index:
+// [Store.Index], [Store.File], [Store.ISO], [Store.Raw] and [Store.Package].
+// Ensure downloads no file of the release.
+//
+// Ensure reads the current index of Upstream. If that index lists the release,
+// Ensure stores it in place of the one that the store had, and returns it. If
+// Upstream can't be read, or doesn't list the release any longer, Ensure
+// returns the index that the store has. It returns an error when neither has
+// the release.
+//
+// The store also keeps, for each channel, the last index in which the release
+// was the newest on that channel. [Store.Newest] returns that index.
 func (s *Store) Ensure(ctx context.Context, version string) (*Index, error) {
 	_, err := s.versionDir(version)
 	if err != nil {
@@ -264,7 +324,12 @@ func (s *Store) saveNewest(version string, stored, fetched *Index) error {
 	return nil
 }
 
-// Index is the stored index of a release.
+// Index returns the stored index of the release version, which is the index
+// that [Store.Ensure] stored last. It sends no request.
+//
+// If the store has no index of the release, the error wraps [fs.ErrNotExist].
+// Index also returns an error when version can't be the name of a release, and
+// when the stored index doesn't list the release.
 func (s *Store) Index(version string) (*Index, error) {
 	dir, err := s.versionDir(version)
 	if err != nil {
@@ -274,7 +339,13 @@ func (s *Store) Index(version string) (*Index, error) {
 	return readStored(filepath.Join(dir, indexFile), version)
 }
 
-// Newest is the stored index in which version is the newest on channel.
+// Newest returns the stored index in which the release version is the newest
+// release on channel. A mirror serves this index to offer the release to the
+// nodes that follow the channel, also when upstream has a newer release by now.
+//
+// Newest returns an error when the store has no such index. That is the case
+// when the release was not the newest on the channel at any time that
+// [Store.Ensure] stored its index.
 func (s *Store) Newest(version, channel string) (*Index, error) {
 	idx, ok, err := s.newest(version, channel)
 	if err != nil {
@@ -288,7 +359,13 @@ func (s *Store) Newest(version, channel string) (*Index, error) {
 	return idx, nil
 }
 
-// OfferChannel is the channel on which the store can offer version as the newest: stable, else one its stored index lists it on.
+// OfferChannel returns a channel on which the store can offer the release
+// version as the newest, which is a channel that [Store.Newest] has an index
+// for. It tries stable first, and then the other channels that the stored index
+// lists the release on, in the order of that list.
+//
+// OfferChannel returns an error when the store has no index of the release, and
+// when the release is the newest on none of these channels in any stored index.
 func (s *Store) OfferChannel(version string) (string, error) {
 	stored, err := s.Index(version)
 	if err != nil {
@@ -383,7 +460,16 @@ func readStored(path, version string) (*Index, error) {
 	return idx, nil
 }
 
-// File is the path of a file the release's stored index lists, downloaded and checked when the store holds none of its size.
+// File returns the path of one file of the release version in the store.
+// filename is the name of the file as the stored index of the release lists it.
+//
+// If the store doesn't have the file in the size that the index gives, File
+// downloads it from Upstream first. The file gets its place in the store only
+// when it is complete and has the SHA-256 that the index gives, so a download
+// that fails puts no file at the path.
+//
+// File returns an error when the store has no index of the release, when the
+// index doesn't list the file, and when the download fails.
 func (s *Store) File(ctx context.Context, version, filename string) (string, error) {
 	idx, err := s.Index(version)
 	if err != nil {
@@ -413,17 +499,32 @@ func (s *Store) File(ctx context.Context, version, filename string) (string, err
 	return path, nil
 }
 
-// ISO is the path of the release's install ISO for this machine's architecture, decompressed.
+// ISO returns the path of the install ISO of the release version for the
+// architecture of this machine, decompressed. If the store doesn't have it yet,
+// ISO downloads it as [Store.File] does and decompresses it. It returns an
+// error when the stored index lists no ISO for the architecture.
 func (s *Store) ISO(ctx context.Context, version string) (string, error) {
 	return s.image(ctx, version, images.UpdateFileTypeImageISO, hostArch())
 }
 
-// Raw is the path of the release's raw image for the architecture, decompressed. An empty architecture is this machine's.
+// Raw returns the path of the raw image of the release version for
+// architecture, decompressed. architecture is "x86_64" or "aarch64", and ""
+// means the architecture of this machine. If the store doesn't have the image
+// yet, Raw downloads it as [Store.File] does and decompresses it. It returns an
+// error when the stored index lists no raw image for the architecture.
 func (s *Store) Raw(ctx context.Context, version, architecture string) (string, error) {
 	return s.image(ctx, version, images.UpdateFileTypeImageRaw, cmp.Or(images.UpdateFileArchitecture(architecture), hostArch()))
 }
 
-// Package is the version of the Debian package name in version's OS image for this machine's architecture, as the image's manifest lists it.
+// Package returns the version of the Debian package name in the OS image of the
+// release version, such as "1:26.09.0-1". It reads the manifest of the image
+// for the architecture of this machine, which lists the packages of the image.
+// If the store doesn't have the manifest yet, Package downloads it as
+// [Store.File] does.
+//
+// Package reads the stored index, so call [Store.Ensure] first. It returns an
+// error when the stored index lists no manifest of the OS image for the
+// architecture, and when the manifest doesn't list the package.
 func (s *Store) Package(ctx context.Context, version, name string) (string, error) {
 	idx, err := s.Index(version)
 	if err != nil {
@@ -471,7 +572,10 @@ func (s *Store) image(ctx context.Context, version string, kind images.UpdateFil
 	return s.decompressed(ctx, version, f.Filename)
 }
 
-// List is the releases in the store, newest first. A store that doesn't exist yet is empty.
+// List returns the releases in the store, the newest first. It returns an empty
+// list when the directory of the store doesn't exist. A release whose index
+// can't be read is in the list too, without its channels, so that the user can
+// see and delete it.
 func (s *Store) List() ([]Stored, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -523,7 +627,8 @@ func (s *Store) stored(version string) (Stored, error) {
 	return r, err
 }
 
-// Delete removes a release's directory from the store.
+// Delete removes the release version from the store, with its index and all its
+// files. It returns an error when the store has no directory of that release.
 func (s *Store) Delete(version string) error {
 	dir, err := s.versionDir(version)
 	if err != nil {
