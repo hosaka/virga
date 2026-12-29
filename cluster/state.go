@@ -52,8 +52,8 @@ type State struct {
 	// Incus lists them.
 	Instances []Instance `json:"instances"`
 
-	// Pools has the status of each storage pool on each member, by the name
-	// of the pool and then by the name of the member.
+	// Pools has the status and the source of each storage pool on each
+	// member, by the name of the pool and then by the name of the member.
 	Pools map[string]map[string]Pool `json:"pools"`
 
 	// Drivers has the driver of each storage pool, by the name of the pool.
@@ -229,14 +229,15 @@ type Instance struct {
 	Networks []string `json:"networks,omitempty"`
 }
 
-// Pool is the status of one storage pool on one member.
+// Pool is what Incus has for one storage pool on one member.
 type Pool struct {
 	// Status is the status that Incus gives the pool on the member, such as
 	// "Created", "Pending" or "Errored".
 	Status string `json:"status"`
 
 	// Source is the source that the pool's config has on the member, such as
-	// "local/data". It is "" when the pool wasn't read.
+	// "local/data". It is "" when the pool wasn't read. It is also "" when
+	// the pool was read and its config has no source on the member.
 	Source string `json:"source,omitempty"`
 
 	// Unread says why the pool couldn't be read on the member. It is ""

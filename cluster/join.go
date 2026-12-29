@@ -71,6 +71,11 @@ type MemberConfigurer interface {
 	// such as the source of a pool that it created, or nil when there are
 	// none.
 	//
+	// The cluster can also have a pool that is not in that section and whose
+	// source no module returns. For such a pool, [Join] adds the source that
+	// the members have. It refuses the join when they have no source in
+	// common.
+	//
 	// Virga calls MemberConfig while it makes the plan, and c is the model
 	// that the plan is made from.
 	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
@@ -151,12 +156,19 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Gate("the cluster is formed", formed)
 	p.Gate(fmt.Sprintf("node %s can join", a.Node), joinable(a.Node))
 	p.Gate("release of "+a.Node, releaseOf(a.Node))
+
+	outside, err := outsidePools(p, c, s.settings, a)
+	if len(outside) > 0 || err != nil {
+		// The join sends what the model of the plan has, which on a resume is the recorded one, so the gate judges that and no newer model.
+		p.Gate("sources of the pools outside the topology", func(*model.Cluster) error { return err })
+	}
+
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
 	p.Summary(fmt.Sprintf("joins %s to the cluster of %s", a.Node, strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return name == a.Node }), ", ")))
 
-	answered := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
-	joinEntries(p, c, s, a, onlineMembers(c), answered)
+	pools := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
+	joinEntries(p, c, s, a, onlineMembers(c), pools, outside)
 
 	off := offBeside(c, a.Node)
 	for _, member := range off {
@@ -169,8 +181,8 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Post("every pool is created on "+a.Node, PoolsCreatedOn(a.Node))
 }
 
-// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each pool of answered.
-func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, answered []PoolSettings) {
+// joinEntries adds the entries that join a.Node to the cluster, reached at the first of members that answers. The node gives its source for each of pools, which the section lists, and the keys outside for the others.
+func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []string, pools []PoolSettings, outside []api.ClusterMemberConfigKey) {
 	if c.Nodes[a.Node].OwnCertificate != "" {
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
@@ -182,7 +194,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 	}
 
 	incusos.StorageSteps(p, c, a.Node, s.pools(c, a.Node), s.wipe[a.Node])
-	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, answered)))
+	p.Step(joinStep(c, a.Node, members, memberConfig(p, c, s.settings, a, pools, outside)))
 	p.Wait(plan.Wait{
 		Name:     a.Node + " is online with its pools",
 		Check:    every(MemberIs(a.Node, Online), PoolsCreatedOn(a.Node)),
@@ -393,13 +405,20 @@ func joinStep(c *model.Cluster, node string, members []string, config []api.Clus
 	}
 }
 
-// memberConfig is the joining member's own source for each pool of answered, as s gives it, then what each module of p answers for it.
-func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, answered []PoolSettings) []api.ClusterMemberConfigKey {
-	config := make([]api.ClusterMemberConfigKey, len(answered))
-	for i, pool := range answered {
+// memberConfig is the joining member's own source for each of pools, as s gives it, then what the modules of p answer for it, then the keys outside.
+func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, pools []PoolSettings, outside []api.ClusterMemberConfigKey) []api.ClusterMemberConfigKey {
+	config := make([]api.ClusterMemberConfigKey, len(pools))
+	for i, pool := range pools {
 		source, _ := s.Source(pool.Name, a.Node)
-		config[i] = api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool.Name, Key: "source", Value: source}
+		config[i] = sourceKey(pool.Name, source)
 	}
+
+	return append(append(config, modulesConfig(p, c, a)...), outside...)
+}
+
+// modulesConfig is what the modules of p answer for a.Node's own config, in their order.
+func modulesConfig(p *plan.Plan, c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey {
+	var config []api.ClusterMemberConfigKey
 
 	for _, h := range plan.Hooks[MemberConfigurer](p) {
 		config = append(config, h.MemberConfig(c, a)...)
@@ -408,7 +427,93 @@ func memberConfig(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs, answer
 	return config
 }
 
-// clusterHas says whether c's cluster has the Incus pool named pool, which a pool that is Pending on every member isn't yet.
+// sourceKey is the key that gives a joining member source for the pool named pool.
+func sourceKey(pool, source string) api.ClusterMemberConfigKey {
+	return api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool, Key: "source", Value: source}
+}
+
+// outsidePools are the keys that give a.Node the members' source of each pool that c's cluster has, s lacks and no module of p answers for. It fails with every pool that has no such source.
+func outsidePools(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) ([]api.ClusterMemberConfigKey, error) {
+	state := From(c)
+	if state.PoolsUnread != "" {
+		return nil, fmt.Errorf("the cluster's pools weren't read: %s", state.PoolsUnread)
+	}
+
+	var (
+		keys []api.ClusterMemberConfigKey
+		errs []error
+	)
+
+	modules := modulesConfig(p, c, a)
+
+	for _, pool := range slices.Sorted(maps.Keys(state.Pools)) {
+		_, listed := s.Source(pool, a.Node)
+		byModule := slices.ContainsFunc(modules, func(k api.ClusterMemberConfigKey) bool { return k == sourceKey(pool, k.Value) })
+
+		if listed || byModule || !clusterHas(c, pool) {
+			continue
+		}
+
+		source, err := commonSource(c, pool, a.Node)
+		if err == nil {
+			err = unusedBySection(s, pool, source, a.Node)
+		}
+
+		keys = append(keys, sourceKey(pool, source))
+		errs = append(errs, err)
+	}
+
+	err := join(errs)
+	if err != nil {
+		return nil, err
+	}
+
+	return keys, nil
+}
+
+// commonSource is the source that every member of c that is Online has for the pool named pool, node left out.
+func commonSource(c *model.Cluster, pool, node string) (string, error) {
+	members := From(c).Pools[pool]
+	first := "" // the first member that was read
+
+	for _, member := range slices.Sorted(maps.Keys(members)) {
+		p := members[member]
+
+		switch {
+		case member == node || c.Members[member].Status != Online:
+			continue
+		case p.Unread != "":
+			return "", fmt.Errorf("pool %s on %s wasn't read: %s", pool, member, p.Unread)
+		case first == "":
+			first = member
+		case p.Source != members[first].Source:
+			return "", fmt.Errorf("pool %s has the source %s on %s and %s on %s, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node", pool, members[first].Source, first, p.Source, member)
+		}
+	}
+
+	switch {
+	case first == "":
+		return "", fmt.Errorf("pool %s isn't in the cluster section of the topology, and no member that is Online gave its source", pool)
+	case members[first].Source == "":
+		return "", fmt.Errorf("pool %s isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it", pool)
+	}
+
+	return members[first].Source, nil
+}
+
+// unusedBySection holds when s puts no pool of its own at source on node, where the pool named pool is.
+func unusedBySection(s Settings, pool, source, node string) error {
+	for _, own := range s.Pools {
+		at, _ := s.Source(own.Name, node)
+		if at == source {
+			return fmt.Errorf("pool %s has the source %s, which is where the topology puts pool %s on %s. Give one of them another name", pool, source, own.Name, node)
+		}
+	}
+
+	return nil
+}
+
+// clusterHas says whether a member of c's cluster has the Incus pool named pool in a status other than Pending. An entry that wasn't read counts.
 func clusterHas(c *model.Cluster, pool string) bool {
 	for _, p := range From(c).Pools[pool] {
 		if p.Status != api.StoragePoolStatusPending {

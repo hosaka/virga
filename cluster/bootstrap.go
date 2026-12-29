@@ -148,8 +148,8 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 	incusos.StorageSteps(p, c, founder, s.pools(c, founder), s.wipe[founder])
 	p.Step(formStep(c, founder))
 
-	created := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return pool.CreatedBy == CreatedByCode })
-	for _, pool := range created {
+	toCreate := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return pool.CreatedBy == CreatedByCode })
+	for _, pool := range toCreate {
 		source, _ := s.settings.Source(pool.Name, founder)
 		p.Step(poolStep(c, founder, pool, source))
 	}
@@ -169,7 +169,7 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 
 		if node != founder {
 			p.Section(node)
-			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, created)
+			joinEntries(p, c, s, JoinArgs{Node: node, Wipe: a.Wipe}, []string{c.Nodes[founder].Address}, toCreate, nil)
 		}
 	}
 
