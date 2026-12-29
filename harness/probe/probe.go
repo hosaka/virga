@@ -114,7 +114,9 @@ type Check func(ctx context.Context, p *Probe) error
 // probe's executable in the container, and the executable prints the marker
 // file. So the node must answer and the container must run. The read fails when
 // it takes longer than 30 seconds.
-var MarkerIntact Check = func(ctx context.Context, p *Probe) error {
+var MarkerIntact Check = checkMarkerIntact
+
+func checkMarkerIntact(ctx context.Context, p *Probe) error {
 	got, err := p.exec(ctx, "read", marker)
 	if err != nil {
 		return err
@@ -134,7 +136,9 @@ var MarkerIntact Check = func(ctx context.Context, p *Probe) error {
 // Gone connects to the cluster with the model that the probe was started on. In
 // an environment it tries the members that were online then, in the order of
 // their names.
-var Gone Check = func(ctx context.Context, p *Probe) error {
+var Gone Check = checkGone
+
+func checkGone(ctx context.Context, p *Probe) error {
 	srv, err := p.target.Cluster(ctx, p.cluster)
 	if err != nil {
 		return err
