@@ -89,6 +89,7 @@ type Summary struct {
 	Running  int        `json:"running"` // how many of Machines aren't stopped
 	Created  *time.Time `json:"created"` // the oldest machine's, nil with none
 	From     string     `json:"from"`    // the directory it was created from, "" when it isn't recorded
+	Use      *Use       `json:"use"`     // nil when none is recorded, or one Virga can't read
 
 	// Holder is who holds the lock, nil when it's free.
 	Holder *Holder `json:"lock"`
@@ -390,6 +391,8 @@ func List(h *substrate.Host) ([]Summary, error) {
 		if err == nil {
 			s.Nodes = len(top.Nodes)
 		}
+
+		s.Use, _ = parseUse(keys[keyUse])
 
 		machines, err := p.Machines()
 		if api.StatusErrorCheck(err, http.StatusNotFound) {

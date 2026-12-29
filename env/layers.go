@@ -189,7 +189,7 @@ func (e *Env) Taken(ref LayerRef, doc json.RawMessage) error {
 	return e.Project.SetKeys(map[string]string{manifestKey(ref): string(doc), keyLayer: value})
 }
 
-// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, no node is lost, no test waits on a person, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
+// Restored records the machines brought back to the snapshot of ref, in one project update: they run from ref, no node is lost, no test waits on a person, nobody has used them since, kept replaces what every module keeps, and release and top become the environment's unless they are "" and nil.
 func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release string, top *topology.Topology) error {
 	set, err := e.keptKeys(kept)
 	if err != nil {
@@ -203,6 +203,7 @@ func (e *Env) Restored(ref LayerRef, kept map[string]json.RawMessage, release st
 
 	set[keyLost] = ""
 	set[keyContinue] = ""
+	set[keyUse] = ""
 
 	if release != "" {
 		set[keyRelease] = release

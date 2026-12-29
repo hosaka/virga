@@ -101,8 +101,8 @@ func TestListReadsTheMachines(t *testing.T) {
 	h := machinesHost(t, map[string]map[string]string{
 		"virga-empty":  {},
 		"virga-gone":   {},
-		"virga-lab":    {keyFrom: "/srv/lab"},
-		"virga-schema": {keySchema: "99", keyTopology: "of: another schema"},
+		"virga-lab":    {keyFrom: "/srv/lab", keyUse: `{"command":"go test TestX","test":true,"time":"2026-12-20T10:00:00Z"}`},
+		"virga-schema": {keySchema: "99", keyTopology: "of: another schema", keyUse: "of another schema"},
 	}, map[string][]api.Instance{
 		"virga-empty":  {},
 		"virga-lab":    {machine("node-1", api.Running, ten), machine("node-2", api.Stopped, ten.Add(-time.Hour))},
@@ -122,6 +122,10 @@ func TestListReadsTheMachines(t *testing.T) {
 
 	if lab.Machines != 2 || lab.Running != 1 || lab.Created == nil || !lab.Created.Equal(ten.Add(-time.Hour)) || lab.From != "/srv/lab" {
 		t.Errorf("lab = %+v, want 1 of 2 machines running, created with its oldest at 09:00, from /srv/lab", lab)
+	}
+
+	if lab.Use == nil || *lab.Use != (Use{Command: "go test TestX", Test: true, Time: ten}) || empty.Use != nil || schema.Use != nil {
+		t.Errorf("the uses are %+v, %+v and %+v, want lab's alone", lab.Use, empty.Use, schema.Use)
 	}
 
 	if schema.Machines != 1 || schema.Running != 1 || schema.Nodes != 0 {
