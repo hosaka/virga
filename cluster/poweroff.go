@@ -49,12 +49,20 @@ type PowerOffer interface {
 var PowerOff = op.New(op.Spec[PowerOffArgs]{
 	Name:    "poweroff",
 	Summary: "Stop the apps and power off every member",
-	Description: `Stop the apps and power off every member, for maintenance. Before the first stop it keeps
-the list of the apps that run, which virga cluster poweron starts. The apps stop one
-boot.stop.priority at a time from the highest, each cleanly within its
-boot.host_shutdown_timeout and then by force. Infrastructure isn't stopped, it goes down
-with its member. Then each member is powered off through its own IncusOS API, one after the
-other with the database leader last.`,
+	Description: `Stop the apps and power off every member, for maintenance. To start again, power the
+machines on and run virga cluster poweron. For an environment, virga env start does
+both.
+
+An app is an instance that the cluster itself doesn't need. Other instances are part of
+the cluster, such as the controller of LINSTOR or the databases of OVN. Virga calls
+these infrastructure. It doesn't stop them, so they go down with their member.
+
+Virga first saves a list of the apps that run, for virga cluster poweron. Then it stops
+the apps, those with the highest boot.stop.priority first. Each app has the time in its
+boot.host_shutdown_timeout to stop cleanly. After that Virga stops it by force.
+
+Then Virga powers off one member after the other through its IncusOS API. The database
+leader is the last one.`,
 	Examples: []string{"virga cluster poweroff", "virga cluster poweroff --dry-run"},
 	Plan:     planPowerOff,
 	TakesPart: func(m module.Module) bool {
@@ -269,11 +277,11 @@ func clusterToPowerOff(began bool) model.Check {
 
 		for _, n := range From(c).Nodes {
 			if n.Answers {
-				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", err)
+				return fmt.Errorf("%w. If the nodes form no cluster, stop them with virga env stop", err)
 			}
 		}
 
-		return errors.New("nothing answers at any node's address, so whether a cluster runs can't be told")
+		return errors.New("nothing answers at any node's address, so Virga can't tell whether a cluster runs")
 	}
 }
 
@@ -551,7 +559,7 @@ func stopStep(c *model.Cluster, priority int, group []Instance) plan.Step {
 func appsStopped(group []Instance, broken *sync.Map) model.Check {
 	return func(c *model.Cluster) error {
 		if c.Server == nil {
-			return errors.New("the cluster wasn't read, so whether the apps are stopped can't be told")
+			return errors.New("the cluster wasn't read, so Virga can't tell whether the apps are stopped")
 		}
 
 		err := instancesRead(c)

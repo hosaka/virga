@@ -15,7 +15,7 @@ import (
 var examples = map[string]kept{
 	"cluster-basic": {
 		Main: []string{
-			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"// This is the setup of Virga for this repository: its modules, its topology, the layers its tests start from, and the files that Virga fills in for a test.",
 			"\t\"hosaka.cc/virga/tofu\"",
 			"// platform is the cluster with the repository's root applied.",
 			`var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))`,
@@ -27,7 +27,7 @@ var examples = map[string]kept{
 	},
 	"cluster-linstor": {
 		Main: []string{
-			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"// This is the setup of Virga for this repository: its modules, its topology, the layers its tests start from, and the files that Virga fills in for a test.",
 			"\t\"cluster-linstor/virga/controller\"",
 			"",
 			"\t\"hosaka.cc/virga/linstor\"",
@@ -42,7 +42,7 @@ var examples = map[string]kept{
 	},
 	"cluster-ovn": {
 		Main: []string{
-			"// Command virga is Virga with this repository's modules, topology and seam.",
+			"// This is the setup of Virga for this repository: its modules, its topology, the layers its tests start from, and the files that Virga fills in for a test.",
 			"\t\"cluster-ovn/virga/centrals\" // this repository's own module",
 			"",
 			"\t\"hosaka.cc/virga/ovn\"",

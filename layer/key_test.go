@@ -405,7 +405,7 @@ func TestWantedWithoutASeam(t *testing.T) {
 
 	_, err := layer.Wanted(platform, data(), modules, fakeCoder{})
 
-	want := "layer platform: module u works on the staged copy and the setup has no seam manifest"
+	want := "layer platform: module u works on a copy of the repository, and the setup doesn't describe that copy. Set Seam in virga/main.go"
 	if err == nil || err.Error() != want || errors.Is(err, layer.ErrNoStagedCopy) {
 		t.Errorf("Wanted without a seam = %v, want %s", err, want)
 	}

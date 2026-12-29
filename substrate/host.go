@@ -178,7 +178,7 @@ func (h *Host) EnsurePool(given string) (string, bool, error) {
 	case "dir":
 		return "", false, fmt.Errorf("storage pool %s uses the dir driver, which copies every disk at each snapshot and restore. Give Virga a btrfs pool", name)
 	default:
-		return "", false, fmt.Errorf("storage pool %s uses the %s driver, which Virga hasn't proven yet. Give Virga a btrfs pool", name, pool.Driver)
+		return "", false, fmt.Errorf("storage pool %s uses the %s driver, which isn't tested with Virga yet. Give Virga a btrfs pool", name, pool.Driver)
 	}
 }
 

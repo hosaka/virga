@@ -60,7 +60,7 @@ func FactsOf(e *env.Env) seam.Facts {
 // ForTopology is the target of the real cluster name before the Incus client has a remote for it, its nodes at t's addresses with their servers unverified. It has the client's own certificate, connects to nothing and keeps in FileKeeper's files under module.RemoteID.
 func ForTopology(conf *cliconfig.Config, name string, t *topology.Topology) (*module.Target, error) {
 	if !t.Real() {
-		return nil, refused(fmt.Sprintf("reaching %s without a remote of the Incus client takes a topology whose nodes have addresses, and those of topology %s have none", name, t.Name))
+		return nil, refused(fmt.Sprintf("Virga reaches the nodes of the new cluster %s at their addresses in the topology, but the nodes of the topology %s have no address. Give each node its address there", name, t.Name))
 	}
 
 	err := checkRemoteName(name)

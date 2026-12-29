@@ -29,8 +29,8 @@ const (
 
 // JoinArgs are the arguments of virga cluster join.
 type JoinArgs struct {
-	Node string   `arg:"node" help:"The node to join, by its name in the topology"`
-	Wipe []string `flag:"wipe" help:"A drive to wipe before its pool is created, as <node>:<drive>. Never implied"`
+	Node string   `arg:"node" help:"The node to add, by its name in the topology"`
+	Wipe []string `flag:"wipe" help:"Erase this drive before its pool is created, given as <node>:<drive>. Can be given more than once"`
 }
 
 // Joiner is a module that takes part in a join, bootstrap's joins included.
@@ -66,13 +66,17 @@ func takesPartInJoin(m module.Module) bool {
 // Join joins an installed node to the cluster.
 var Join = op.New(op.Spec[JoinArgs]{
 	Name:    "join",
-	Summary: "Join an installed node to the cluster",
-	Description: `Join an installed node to the cluster under its name in the topology, a new node or one
-rebuilt after a loss once its old member is removed. A server certificate an earlier join
-left under its name is deleted, the node gets its storage, then it joins with its own
-source for each pool. The join ends once every member passes a request to the others, but
-waits for no member that was down already as it was planned. A drive is wiped only when
---wipe names it.`,
+	Summary: "Add an installed node to the cluster",
+	Description: `Add an installed node to the cluster, either a new one or one that you installed again
+after it was lost. No drive is erased unless you name it with --wipe.
+
+The node joins under its name in the topology. If the cluster still has the lost member
+of that name, remove it first with virga cluster remove. If an earlier join left a
+server certificate under the name, Virga deletes it.
+
+The node gets its storage, then it joins. For each storage pool it brings its own
+source, such as one of its drives. The join ends when every member can reach every other
+member. It doesn't wait for a member that was down already when Virga made the plan.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,

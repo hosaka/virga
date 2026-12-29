@@ -840,8 +840,8 @@ func TestObserveAClusterThatGivesNoList(t *testing.T) {
 
 	t.Run("before any", func(t *testing.T) {
 		_, err := module.Observe(t.Context(), remote(nodes...), nil)
-		if err == nil || !strings.Contains(err.Error(), "the remote home gives no list of its members: ") || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "none of its addresses") {
-			t.Errorf("Observe() = %v, want an error that the remote home gives no list of its members, with %q", err, reason)
+		if err == nil || !strings.Contains(err.Error(), "the remote home didn't list its members: ") || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "none of its addresses") {
+			t.Errorf("Observe() = %v, want an error that the remote home didn't list its members, with %q", err, reason)
 		}
 	})
 
@@ -916,7 +916,7 @@ func TestObserveAnotherClusterThatGivesNoList(t *testing.T) {
 		earlier *model.Cluster
 		want    string
 	}{
-		{"without a cluster before it", nil, unformed, "the remote home gives no list of its members: "},
+		{"without a cluster before it", nil, unformed, "the remote home didn't list its members: "},
 		{"at one of its addresses", []int{2}, earlier, nodes[2].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
 		{"at every address", []int{0, 1}, earlier, nodes[0].URL() + " answers as the cluster f2 and not as " + earlier.Server.Fingerprint},
 	} {

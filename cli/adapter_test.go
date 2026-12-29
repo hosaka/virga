@@ -79,24 +79,26 @@ func TestVersionFlag(t *testing.T) {
 }
 
 func TestInitInsideAnAdapter(t *testing.T) {
-	refusesInit(t, cli.Config{Dir: "/x/virga"}, "this repository has virga/ already, at /x/virga")
+	refusesInit(t, cli.Config{Dir: "/x/virga"}, "this repository has a virga/ directory already, at /x/virga")
 }
 
 func TestInitRefusesWhatIsntACheckout(t *testing.T) {
 	for _, path := range []string{".", "/dev/null"} {
-		refusesInit(t, cli.Config{}, "isn't a checkout of hosaka.cc/virga", "--virga", path)
+		refusesInit(t, cli.Config{}, "isn't the source code of hosaka.cc/virga", "--virga", path)
 	}
 }
 
 func TestInitRefusesABadName(t *testing.T) {
 	cli.SetVersion(t, "v0.3.1")
-	refusesInit(t, cli.Config{}, `"Not A Name" can't name a topology, which has lower-case letters, digits and hyphens and starts with a letter or a digit. Give --name`, "--name", "Not A Name")
+	refusesInit(t, cli.Config{}, `"Not A Name" isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first. Give one with --name`, "--name", "Not A Name")
 }
 
 func TestTestNeedsAnAdapter(t *testing.T) {
+	const want = "Error: this repository has no virga/ directory. Use virga init to create one\n"
+
 	code, stdout, stderr := virga(t, "test")
-	if code != 2 || !strings.Contains(stderr, "virga init") {
-		t.Errorf("test without virga/ = %d, %q, %q, want 2 and virga init", code, stdout, stderr)
+	if code != 2 || stderr != want {
+		t.Errorf("test without virga/ = %d, %q, %q, want 2 and %q", code, stdout, stderr, want)
 	}
 }
 

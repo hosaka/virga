@@ -162,7 +162,7 @@ func TestPowerOffGates(t *testing.T) {
 		{controllerGate, func(s *linstor.State) { s.Controller.Project, s.Controller.Instance = "", "" }, ""},
 		{syncName, func(s *linstor.State) { setConnection(s, "node-2", "OFFLINE") }, offline},
 		{satelliteGate, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.34.0"} }, "node-2 has satellite 1.34.0 staged while the controller is " + linstor.From(inSync(t)).Controller.Version},
-		{useGate, func(s *linstor.State) { s.Resources[0].Replicas[1].InUse = nil }, "whether 1 replica on node-2 is in use is unknown while its satellite is ONLINE"},
+		{useGate, func(s *linstor.State) { s.Resources[0].Replicas[1].InUse = nil }, "Virga can't tell whether 1 replica on node-2 is in use while its satellite is ONLINE"},
 		{sizeGate, func(s *linstor.State) {
 			s.Volumes[0].Devices, s.Volumes[0].DevicesUnread = nil, map[string]string{"node-1": noContainer}
 		}, ""},
@@ -250,7 +250,7 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 
 	unread := on("data")
 	cluster.From(unread).PoolsUnread, cluster.From(unread).Drivers = "no route", nil
-	requireError(t, gate(unread), "which pools are on LINSTOR isn't known: no route")
+	requireError(t, gate(unread), "Virga can't tell which pools are on LINSTOR: no route")
 
 	// The controller can have a volume there too while its instance isn't known, on a resume as well.
 	const (
@@ -609,7 +609,7 @@ func TestPowerOffOutOfSyncSaysHowToGoOn(t *testing.T) {
 
 	requireError(t, checkOf(t, first.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), states)
 	requireError(t, checkOf(t, resumed.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), states+". "+seeTo)
-	requireError(t, checkOf(t, resumed.Gates(), useGate)(stateless(t, "node-2", "OFFLINE")), "whether 2 replicas on node-2 are in use is unknown while its satellite is OFFLINE")
+	requireError(t, checkOf(t, resumed.Gates(), useGate)(stateless(t, "node-2", "OFFLINE")), "Virga can't tell whether 2 replicas on node-2 are in use while its satellite is OFFLINE")
 	requireError(t, checkOf(t, resumed.Gates(), satelliteGate)(unreadLists(t)), "the controller wasn't read: no route")
 	requireWontRecover(t, checkOf(t, resumed.Gates(), useGate)(booted(t, "1.36.0", "1.35.3")), true)
 }

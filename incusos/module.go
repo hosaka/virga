@@ -226,9 +226,36 @@ func (Module) DecodePart(data []byte) (any, error) {
 // Checks are what virga status evaluates.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{
-		{Name: "incusos.ready", Check: Ready},
-		{Name: "incusos.diagnosable", Check: Diagnosable},
-		{Name: "incusos.trusted", Check: Trusted},
+		{
+			Name:    "incusos.ready",
+			Check:   Ready,
+			Summary: "Check that IncusOS reports every node as ready",
+			Covers: `The check passes when every node answers on its IncusOS API and reports that the system
+is ready. It doesn't look at the nodes' status in the Incus cluster, which is what
+virga cluster healthy checks.`,
+		},
+		{
+			Name:    "incusos.diagnosable",
+			Check:   Diagnosable,
+			Summary: "Check that Virga could still reach every node if its Incus failed",
+			Covers: `The IncusOS API of a node is normally reached through its Incus. When Incus fails to
+start, IncusOS opens a second way in, the fallback listener. The check passes when the
+fallback listener of every node has a fixed port and trusts the client certificate that
+Virga uses. Without both, Virga can't read the logs of a node whose Incus failed.
+
+It says nothing about whether a node has a problem now.`,
+		},
+		{
+			Name:    "incusos.trusted",
+			Check:   Trusted,
+			Summary: "Check that IncusOS reports the security state of every node as trusted",
+			Covers: `On a real cluster the check passes when IncusOS on every node reports its security state
+as trusted. If a node reports it as degraded, the check fails and prints the reason that
+IncusOS gives.
+
+The virtual machines of an environment report it as degraded, because they have a TPM in
+software and run the Incus agent. The check accepts these two reasons there, and no other.`,
+		},
 	}
 }
 
@@ -240,17 +267,17 @@ func (Module) Operations() []op.Definition {
 // StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
 func (Module) StatusColumns() []module.Column {
 	return []module.Column{
-		readColumn("RELEASE", func(_ *State, n Node) string { return n.Release }),
-		readColumn("NEXT", func(_ *State, n Node) string { return dash(n.NextRelease) }),
-		{Header: "READY", Value: readiness},
-		readColumn("ROUTE", func(_ *State, n Node) string { return string(n.Route) }),
-		readColumn("FALLBACK", fallbackListener),
+		readColumn("RELEASE", "the IncusOS release that runs", func(_ *State, n Node) string { return n.Release }),
+		readColumn("NEXT", "the IncusOS release that is staged. It is downloaded already, and the node starts it at its next reboot, whatever the reason for that reboot. - when none is staged", func(_ *State, n Node) string { return dash(n.NextRelease) }),
+		{Header: "READY", Help: "whether IncusOS says that the system is ready, or no answer", Value: readiness},
+		readColumn("ROUTE", "how Virga reached the node's IncusOS API: direct is at the node's own address, member is through another member, and fallback is through its fallback listener", func(_ *State, n Node) string { return string(n.Route) }),
+		readColumn("FALLBACK", "the address of the fallback listener, which IncusOS opens when Incus fails to start. With random port or untrusted, Virga can't use it", fallbackListener),
 	}
 }
 
 // readColumn is a column whose value is "-" for a node that wasn't read.
-func readColumn(header string, value func(s *State, n Node) string) module.Column {
-	return module.Column{Header: header, Value: func(c *model.Cluster, node string) string {
+func readColumn(header, help string, value func(s *State, n Node) string) module.Column {
+	return module.Column{Header: header, Help: help, Value: func(c *model.Cluster, node string) string {
 		s := From(c)
 
 		n, ok := s.Nodes[node]

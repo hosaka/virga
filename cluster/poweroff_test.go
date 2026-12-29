@@ -259,8 +259,8 @@ func TestPowerOffGatesOnResume(t *testing.T) {
 
 	cluster.From(off).Nodes["node-3"] = cluster.Node{Unresolved: "node-3.home"}
 	requireHold(t, p.Gates(), off)
-	requireFails(t, stepOf(t, p, "power off node-3").Done(off), "the name node-3.home doesn't resolve, so whether node-3 is off can't be told")
-	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Probe(t.Context(), nil), "the name node-3 doesn't resolve, so whether node-3 is off can't be told")
+	requireFails(t, stepOf(t, p, "power off node-3").Done(off), "the name node-3.home doesn't resolve, so Virga can't tell whether node-3 is off")
+	requireFails(t, waitOf(t, p, "nothing answers at any member's address").Probe(t.Context(), nil), "the name node-3 doesn't resolve, so Virga can't tell whether node-3 is off")
 	requireFails(t, p.Posts()[0].Check(off), "node-3.home")
 
 	// node-1 and node-3 are off, and node-2 answers alone without a quorum, so it gives no list of the members.
@@ -1061,7 +1061,7 @@ func TestStopTheAppsDone(t *testing.T) {
 
 	requireFails(t, done(withA("Running")), "default/a")
 	requireFails(t, done(withA("Error")), "default/a")
-	requireFails(t, done(dark(nodes(3))), "the cluster wasn't read, so whether the apps are stopped can't be told")
+	requireFails(t, done(dark(nodes(3))), "the cluster wasn't read, so Virga can't tell whether the apps are stopped")
 }
 
 // named is a real cluster whose members are fakes at the names node-1.home and up, with the app a on node-1.
@@ -1247,7 +1247,7 @@ func TestPowerOffByHand(t *testing.T) {
 	}{
 		{"every member is off", func(h *named) { h.nodes[0].Stop(); h.nodes[1].Stop() }, ""},
 		{"a member still answers", func(h *named) { h.nodes[0].Stop() }, "node-2 still answers at node-2.home"},
-		{"no name resolves", func(h *named) { h.forget() }, "the name node-1.home doesn't resolve, so whether node-1 is off can't be told"},
+		{"no name resolves", func(h *named) { h.forget() }, "the name node-1.home doesn't resolve, so Virga can't tell whether node-1 is off"},
 	}
 
 	for _, tc := range cases {
@@ -1397,7 +1397,7 @@ func TestResumePowerOffWithoutTheNames(t *testing.T) {
 	out, _, err := h.powerOff(t, id)
 
 	requireNames(t, "lines that say off", saidOff(out), []string{})
-	requireFails(t, err, "the name node-1.home doesn't resolve, so whether node-1 is off can't be told")
+	requireFails(t, err, "the name node-1.home doesn't resolve, so Virga can't tell whether node-1 is off")
 }
 
 func TestResumePowerOffAsksAMemberThatDoesNotAnswer(t *testing.T) {
@@ -1578,7 +1578,7 @@ func TestPowerOffOfARealClusterThatLosesItsList(t *testing.T) {
 	}
 
 	_, _, err := h.powerOff(t, "")
-	requireFails(t, err, "step stop the apps of priority 0", "the cluster gives no list of its members")
+	requireFails(t, err, "step stop the apps of priority 0", "the cluster didn't list its members")
 
 	for _, node := range h.nodes {
 		if slices.Contains(node.Requests(), "POST /os/1.0/system/:poweroff") {
@@ -1592,7 +1592,7 @@ func TestPowerOffStopsNoAppUnseen(t *testing.T) {
 		lose func(h *named)
 		want string
 	}{
-		"no member gives the list": {(*named).loseList, "the cluster gives no list of its members"},
+		"no member gives the list": {(*named).loseList, "the cluster didn't list its members"},
 		"no member answers as one": {func(h *named) {
 			for _, node := range h.nodes {
 				node.HandleFunc("/1.0", func(*http.Request) (int, any) { return http.StatusServiceUnavailable, "starting" })

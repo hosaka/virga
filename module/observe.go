@@ -205,7 +205,7 @@ func (t *Target) unclustered(c *model.Cluster, reads []read) (*model.Cluster, er
 
 	what := "answers at none of its addresses"
 	if c.MembersUnread != "" {
-		what = "gives no list of its members"
+		what = "didn't list its members"
 	}
 
 	return nil, fmt.Errorf("the remote %s %s: %w", t.Name, what, errors.Join(reasons...))

@@ -266,7 +266,7 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 	}
 
 	if keys[keySchema] != Schema {
-		return nil, &refusal{fmt.Sprintf("environment %s has schema %s, this Virga reads %s. Delete it with virga env delete %s and create it again", name, keys[keySchema], Schema, name), ErrSchema}
+		return nil, &refusal{fmt.Sprintf("environment %s is from another version of Virga, which stored its data in the schema %s, and this one reads the schema %s. Delete the environment with virga env delete %s and create it again", name, keys[keySchema], Schema, name), ErrSchema}
 	}
 
 	e := &Env{

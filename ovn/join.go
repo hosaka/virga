@@ -143,7 +143,7 @@ func onlineBeside(c *model.Cluster, node string) []string {
 
 // unread is that member's OVN service wasn't read, for err.
 func unread(member string, err error) error {
-	return fmt.Errorf("%s isn't read: %w", member, err)
+	return fmt.Errorf("%s wasn't read: %w", member, err)
 }
 
 // isOff is that member's OVN service is off.
@@ -167,7 +167,7 @@ func noOldChassis(node string) model.Check {
 		s := From(c)
 		n, leader := s.Nodes[node], HasLeader(c)
 		notKnown := func(why string) error {
-			return fmt.Errorf("whether OVN lists an old chassis of %s isn't known, %s", node, why)
+			return fmt.Errorf("Virga can't tell whether OVN lists an old chassis of %s: %s", node, why)
 		}
 
 		switch {
@@ -176,7 +176,7 @@ func noOldChassis(node string) model.Check {
 		case n.Unread != "":
 			return notKnown(unread(node, errors.New(n.Unread)).Error())
 		case n.Hostname == "":
-			return notKnown(node + " gives no host name")
+			return notKnown(node + " reports no host name")
 		case s.Connection == "": // the key was unset or the members weren't read since the plan
 			return model.Unjudged(leader, leaderGate)
 		case s.ChassisUnread != "" && leader != nil:

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -22,15 +23,15 @@ var ownNouns = []string{"status", "model", "env", "release", "operation", "init"
 
 // operationExitCodes are the exit codes of every operation, the end of its description.
 const operationExitCodes = `Exit codes:
-  0  done, or with --detach going on in the background
-  1  failed, and left unfinished for virga operation resume
+  0  done, or started in the background with --detach
+  1  failed, and unfinished. virga operation resume goes on with it
   2  refused with nothing changed`
 
 // commandExitCodes are the exit codes of an operation an external command carries out, which leaves no record.
 const commandExitCodes = `Exit codes:
   0  done
-  1  failed: the command failed, or its postconditions didn't hold
-  2  refused with nothing changed, by the command's own exit code 2 too`
+  1  failed: the external command failed, or the result isn't as it must be
+  2  refused with nothing changed, by Virga or by the exit code 2 of the command`
 
 // localExitCodes are the exit codes of every local command, the end of its description.
 const localExitCodes = `Exit codes:
@@ -100,18 +101,36 @@ func checkName(m module.Module, check model.NamedCheck) string {
 	return strings.TrimPrefix(check.Name, m.Name()+".")
 }
 
+// planFirst says what every operation does before it changes anything.
+const planFirst = `Virga prints a plan before it changes anything. The plan has conditions that must be
+true first, called gates. If one of them isn't, the command is refused and nothing
+changes. Before Virga changes a real cluster, it asks you to confirm, unless you give
+--yes. With --dry-run Virga prints the plan and stops there.`
+
 // aboutClusterCommands says what an operation and a check do, in the help of a module that has either.
-const aboutClusterCommands = `An operation changes the cluster by a plan: its gates, then its steps and waits, then
-its postconditions. --dry-run prints the plan and changes nothing, and --detach
-carries it out in the background. A check observes the cluster once and says whether
-it holds.`
+const aboutClusterCommands = `An operation changes the cluster. Virga prints a plan before it changes anything. The
+plan has three parts:
+  - the gates, the conditions that must be true before anything changes. If one isn't,
+    the command is refused
+  - the steps, and what Virga waits for between them
+  - the postconditions, the conditions that must be true after the last step
+
+With --dry-run Virga prints the plan and stops there. With --detach the operation goes
+on in the background.
+
+` + aboutChecks
+
+// aboutChecks says what a check does, in the help of a module that has one.
+const aboutChecks = `A check reads the cluster once, changes nothing, and says whether the cluster passes.`
 
 // aboutLocalCommands says what a local command does, in the help of a module that has one.
-const aboutLocalCommands = `A local command reaches no cluster and has no plan.`
+const aboutLocalCommands = `A local command works on this machine only. It reaches no cluster and has no plan.`
 
 // contents names the kinds of command m's group holds, and says what each of them does.
 func contents(m module.Module) (kinds, about string) {
 	switch {
+	case len(operationsOf(m)) == 0 && len(localsOf(m)) == 0:
+		return "Checks", aboutChecks
 	case len(localsOf(m)) == 0:
 		return "Operations and checks", aboutClusterCommands
 	case len(operationsOf(m)) == 0 && len(m.Checks()) == 0:
@@ -336,10 +355,10 @@ func placeholder(arg op.Arg) string {
 func (a *app) operationHelp(owner module.Module, d op.Definition) string {
 	var text strings.Builder
 
-	text.WriteString(d.Description() + "\n\n")
+	text.WriteString(d.Description() + "\n\n" + planFirst + "\n\n")
 
 	if d.Command() != "" {
-		text.WriteString("Carried out by the external command " + d.Command() + ",\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.\n\n")
+		text.WriteString("The external command " + d.Command() + " carries this operation out.\nIt gets the arguments as JSON on stdin. Virga checks the result.\n\n")
 	}
 
 	text.WriteString(positionalsHelp(d.Args()))
@@ -408,9 +427,9 @@ type runFlags struct {
 
 // addRunFlags adds the flags every operation has, for a run that changes nothing, one that needs no confirmation and one in the background.
 func addRunFlags(flags *pflag.FlagSet, f *runFlags) {
-	flags.BoolVar(&f.dryRun, "dry-run", false, "print the plan and change nothing")
-	flags.BoolVar(&f.yes, "yes", false, "change a real cluster without asking")
-	flags.BoolVar(&f.detach, "detach", false, "run in the background and print the operation's id, which virga operation wait waits for")
+	flags.BoolVar(&f.dryRun, "dry-run", false, "print the plan, and change nothing")
+	flags.BoolVar(&f.yes, "yes", false, "change a real cluster without asking you to confirm")
+	flags.BoolVar(&f.detach, "detach", false, "go on in the background, and print the id for virga operation wait")
 }
 
 // check refuses --detach with --dry-run.
@@ -457,18 +476,26 @@ func (a *app) checkCommand(m module.Module, check model.NamedCheck) *cobra.Comma
 	name := checkName(m, check)
 	line := "virga " + m.Name() + " " + name
 
+	summary := cmp.Or(check.Summary, "Run the check "+check.Name)
+
+	covers := ""
+	if check.Covers != "" {
+		covers = check.Covers + "\n\n"
+	}
+
 	return &cobra.Command{
 		Use:   name,
-		Short: "Observe the cluster once and say whether " + check.Name + " holds",
-		Long: `Observe the cluster once and say whether the check ` + check.Name + ` holds.
+		Short: summary,
+		Long: summary + `.
 
-It observes with GET requests alone and prints "ok    ` + check.Name + `", or
-"fail  ` + check.Name + `: <reason>". json and yaml print the check's result as a
-document. A check that doesn't hold prints nothing on stderr.
+` + covers + readsOnly(a.modules) + `
+
+It prints "ok    ` + check.Name + `" or "fail  ` + check.Name + `: <reason>".
+json and yaml print the result as a document. A check that fails prints nothing on stderr.
 
 Exit codes:
-  0  the check holds
-  1  the check doesn't hold, or the observation failed
+  0  the check passes
+  1  the check fails, or the cluster couldn't be read
 ` + refusedBeforeReading,
 		Example: "  " + line + "\n  " + line + " --cluster home --format json",
 		Args:    cobra.NoArgs,

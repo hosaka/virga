@@ -462,8 +462,8 @@ func TestStopSaysThatItSkipsThePowerOff(t *testing.T) {
 		force   bool
 		want    []string // what the line on the skipped power-off holds, none when there is no such line
 	}{
-		{"a cluster without a member list", unlisted, down, both, powered, false, []string{"the nodes are in a cluster that gives no list of its members" + ending}},
-		{"a node that doesn't answer beside one that isn't clustered", alone, down, both, powered, false, []string{"whether the nodes are a cluster isn't known: ", "node-2: ", "connection refused", ending}},
+		{"a cluster without a member list", unlisted, down, both, powered, false, []string{"the nodes are in a cluster that didn't list its members" + ending}},
+		{"a node that doesn't answer beside one that isn't clustered", alone, down, both, powered, false, []string{"Virga can't tell whether the nodes are a cluster: ", "node-2: ", "connection refused", ending}},
 		{"nodes that aren't clustered", alone, other, both, powered, false, nil},
 		{"a node that isn't clustered beside a stopped machine", alone, down, both[:1], powered, false, nil},
 		{"a cluster without a member list, by force", unlisted, down, both, powered, true, nil},

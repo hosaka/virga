@@ -7,10 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/cli"
+	"hosaka.cc/virga/cluster"
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -61,12 +66,24 @@ func TestInit(t *testing.T) {
 	}
 
 	dir := filepath.Join(in, "virga")
-	for _, name := range []string{"go.mod", "go.sum", "main.go", "topology.yaml", "cluster_test.go"} {
-		_, err = os.Stat(filepath.Join(dir, name))
-		if err != nil {
-			t.Error(err)
-		}
+
+	created, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	var names []string
+	for _, entry := range created {
+		names = append(names, entry.Name())
+	}
+
+	listed := createdInHelp(t)
+	if !slices.Equal(names, listed) {
+		t.Errorf("Init created %q, and virga init --help lists %q", names, listed)
+	}
+
+	explains(t, filepath.Join(dir, "main.go"), "go mod tidy")
+	explains(t, filepath.Join(dir, "topology.yaml"), "virga incusos media --help")
 
 	ignored, err := os.ReadFile(filepath.Join(in, ".gitignore"))
 	if err != nil || string(ignored) != "# virga\n*.img\n" {
@@ -83,6 +100,11 @@ func TestInit(t *testing.T) {
 		t.Fatalf("topology.yaml = %q, %v, want no release", written, err)
 	}
 
+	// The test that the update's help shows, with the starter's imports.
+	_, scenario, _ := strings.Cut(incusos.Update.Description(), "    func TestUpdate")
+	scenario, _, _ = strings.Cut("func TestUpdate"+scenario, "\n\nc.Offer names")
+	write(t, filepath.Join(dir, "update_test.go"), "//go:build virga\n\npackage main\n\nimport (\n\t\"testing\"\n\n\t\"hosaka.cc/virga/cluster\"\n\t\"hosaka.cc/virga/harness\"\n\t\"hosaka.cc/virga/incusos\"\n)\n\n"+scenario+"\n")
+
 	vet := exec.CommandContext(t.Context(), goTool, "vet", "-tags", "virga", ".")
 	vet.Dir = dir
 
@@ -93,6 +115,49 @@ func TestInit(t *testing.T) {
 
 	finds(t, in, dir)
 	refusesTopology(t, dir)
+}
+
+// createdInHelp are the files that virga init --help says it creates, sorted.
+func createdInHelp(t *testing.T) []string {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	code := cli.Run(t.Context(), cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference()}, []string{"init", "--help"}, &stdout, &stderr)
+	_, list, found := strings.Cut(stdout.String(), "It creates these files in virga/:\n")
+
+	if code != 0 || !found {
+		t.Fatalf("init --help = %d, %q, %q, want a list of the files it creates", code, &stdout, &stderr)
+	}
+
+	list, _, _ = strings.Cut(strings.TrimPrefix(list, "\n"), "\n\n")
+
+	var names []string
+
+	for line := range strings.Lines(list) {
+		names = append(names, strings.Fields(line)[0])
+	}
+
+	slices.Sort(names)
+
+	return names
+}
+
+// explains fails the test unless the file at path starts with a comment and has want in one.
+func explains(t *testing.T, path, want string) {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, _, _ := strings.Cut(string(content), "\n")
+	commented := strings.HasPrefix(first, "# ") || strings.HasPrefix(first, "// ")
+
+	if !commented || strings.Contains(first, "virga is Virga") || !strings.Contains(string(content), want) {
+		t.Errorf("%s starts with %q, want a comment that says what it is for, and %q in the file", path, first, want)
+	}
 }
 
 // refusesTopology fails the test unless a mistake in dir's topology.yaml ends a command of dir's build with one line and exit code 2.

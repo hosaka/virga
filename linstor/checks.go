@@ -470,7 +470,7 @@ func useUnknown(s *State, node string, n int) error {
 	replicas, verb := count(n, "replica")
 	status := cmp.Or(s.Satellites[node].Connection, "not listed")
 
-	return fmt.Errorf("whether %s on %s %s in use is unknown while its satellite is %s", replicas, node, verb, status)
+	return fmt.Errorf("Virga can't tell whether %s on %s %s in use while its satellite is %s", replicas, node, verb, status)
 }
 
 // sizesUnread are the failures of those of volumes with an exact size and a replica that no node has a size of that counts.

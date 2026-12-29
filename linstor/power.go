@@ -267,7 +267,7 @@ func noInfrastructureOnLINSTOR(p *plan.Plan) model.Check {
 	return onCluster(func(c *model.Cluster, _ *State) error {
 		local := cluster.From(c)
 		if local.PoolsUnread != "" {
-			return fmt.Errorf("which pools are on LINSTOR isn't known: %s", local.PoolsUnread)
+			return fmt.Errorf("Virga can't tell which pools are on LINSTOR: %s", local.PoolsUnread)
 		}
 
 		var errs []error

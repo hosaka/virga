@@ -22,14 +22,14 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 
 	hardware := t.Nodes[i].Hardware
 	if hardware.Install == nil {
-		return nil, fmt.Errorf("node %s has no hardware.install, and an image with no install seed runs from the stick and installs nothing", node)
+		return nil, fmt.Errorf("node %s has no hardware.install in the topology. An image without it runs IncusOS from the stick and installs nothing", node)
 	}
 
 	names := realApplications(hardware.Applications, more.Applications)
 
 	second := slices.IndexFunc(names, func(name string) bool { return slices.Contains(otherPrimaries, name) })
 	if second >= 0 {
-		return nil, fmt.Errorf("node %s: an image has one primary application, Incus, and the node's applications name %s too", node, names[second])
+		return nil, fmt.Errorf("node %s: hardware.applications has %s, which can't be installed beside Incus. IncusOS takes one primary application, and that is Incus", node, names[second])
 	}
 
 	net := osseed.Network{Version: seedVersion}
@@ -48,7 +48,7 @@ func Real(t *topology.Topology, node, clientCertificate string, more module.Seed
 
 	if hardware.Update != nil {
 		if !validUpdate(*hardware.Update) {
-			return nil, fmt.Errorf("node %s: IncusOS refuses its hardware.update, by the check_frequency or the maintenance_windows", node)
+			return nil, fmt.Errorf("node %s: IncusOS doesn't accept hardware.update in the topology. Its check_frequency or its maintenance_windows are wrong", node)
 		}
 
 		seeds["update"] = hardware.Update

@@ -136,7 +136,7 @@ var centralsKnown = onOVN(func(_ *model.Cluster, s *State) error {
 
 	err := report(reasons)
 	if err != nil {
-		return fmt.Errorf("which instances OVN's centrals run in isn't known: %w", err)
+		return fmt.Errorf("Virga can't tell which instances OVN's centrals run in: %w", err)
 	}
 
 	return nil
@@ -205,11 +205,11 @@ func (central Central) offOVN(c *model.Cluster, s *State) error {
 
 	switch {
 	case s.NetworksUnread != "":
-		return fmt.Errorf("which networks are OVN's isn't known: %s", s.NetworksUnread)
+		return fmt.Errorf("Virga can't tell which networks are OVN's: %s", s.NetworksUnread)
 	case local.Unread != "":
-		return fmt.Errorf("which networks OVN's centrals are on isn't known: %s", local.Unread)
+		return fmt.Errorf("Virga can't tell which networks OVN's centrals are on: %s", local.Unread)
 	case at < 0:
-		return fmt.Errorf("which networks %s is on isn't known: it isn't among the cluster's instances", central.called())
+		return fmt.Errorf("Virga can't tell which networks %s is on: it isn't among the cluster's instances", central.called())
 	}
 
 	var errs []error

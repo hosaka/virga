@@ -77,7 +77,7 @@ func Decode(data []byte, codec Codec) (*Cluster, error) {
 	for _, module := range slices.Sorted(maps.Keys(doc)) {
 		decode, ok := codec[module]
 		if !ok {
-			return nil, fmt.Errorf("the recorded model has a part of module %s, which this binary doesn't have", module)
+			return nil, fmt.Errorf("the saved state has a part of module %s, which isn't loaded here", module)
 		}
 
 		part, err := decode(doc[module])

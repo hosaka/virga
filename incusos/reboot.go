@@ -94,18 +94,27 @@ func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why 
 // Reboot reboots one member and brings back what ran on it.
 var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
-	Summary: "Reboot one member and bring back what ran on it",
-	Description: `Reboot one member and bring back what ran on it. Every other member has to be Online and
-ready, as its own IncusOS API says, so the cluster never loses a second one, and the member
-itself Online or Evacuated. The member is evacuated through Incus, each instance moving or
-stopping as its cluster.evacuate says, or every one stopping where it is when a module that
-takes part says so, for as long as that takes. Once every other member is still up, it is
-rebooted through its own IncusOS API, POST /1.0/system/:reboot. Once it has booted again, is
-ready and is back in the cluster, and it and the others reach each other, the modules that
-take part do what they do after a reboot, and only then is the member restored, since an
-instance can't start while its storage isn't ready. The member is then Online, and every
-instance that ran on it runs again, on it or elsewhere. The reboot ends once every member
-passes a request to the others.`,
+	Summary: "Reboot one member, and bring back what ran on it",
+	Description: `Reboot one member, and bring back what ran on it. While it reboots, its instances run on
+another member or are stopped. Every other member must be Online, and its IncusOS must
+report it as ready, so that the cluster never loses a second member. The member itself
+must be Online or Evacuated.
+
+Virga does this:
+  - Incus evacuates the member. Each instance moves to another member or stops, as its
+    cluster.evacuate says. A module can decide that all of them stop where they are.
+    linstor does so if an app on LINSTOR might not start on another member. Virga waits
+    for as long as this takes.
+  - If every other member is still up, the member reboots through its own IncusOS API
+    (POST /1.0/system/:reboot).
+  - Virga waits until the member is ready and back in the cluster, and the members can
+    reach each other.
+  - The modules that take part do their work after a reboot. This comes before the
+    instances, because an instance can't start while its storage isn't ready.
+  - Incus restores the member. The member is Online then, and every instance that ran on
+    it runs again, there or on another member.
+
+The reboot ends when every member can reach every other member.`,
 	Examples:  []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
 	Plan:      planReboot,
 	TakesPart: takesPartInReboot,

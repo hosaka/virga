@@ -1,3 +1,6 @@
+# The cluster: its nodes, their drives and the settings of each module.
+# The nodes of a real cluster also have an address, an id for each drive, and the settings to
+# install IncusOS with, under hardware. virga incusos media --help lists them with an example.
 name: cluster-basic
 domain: virga.test
 timezone: UTC

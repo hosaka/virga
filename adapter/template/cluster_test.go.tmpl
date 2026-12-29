@@ -9,7 +9,7 @@ import (
 	"hosaka.cc/virga/harness"
 )
 
-// TestClusterForms starts the topology's cluster and checks that it is healthy.
+// TestClusterForms builds the topology's cluster on virtual machines and checks that it is healthy.
 func TestClusterForms(t *testing.T) {
 	c := harness.Start(t, setup, cluster.Clustered, nil)
 

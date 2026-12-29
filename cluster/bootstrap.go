@@ -29,8 +29,8 @@ const formDeadline = time.Minute
 
 // BootstrapArgs are the arguments of virga cluster bootstrap.
 type BootstrapArgs struct {
-	Founder string   `flag:"founder" help:"The node that forms the cluster, the topology's first when not given"`
-	Wipe    []string `flag:"wipe" help:"A drive to wipe before its pool is created, as <node>:<drive>. Never implied"`
+	Founder string   `flag:"founder" help:"The node that forms the cluster (default the first in the topology)"`
+	Wipe    []string `flag:"wipe" help:"Erase this drive before its pool is created, given as <node>:<drive>. Can be given more than once"`
 }
 
 // Bootstrapper is a module that takes part in bootstrap.
@@ -42,15 +42,18 @@ type Bootstrapper interface {
 // Bootstrap forms the cluster the topology describes from its installed nodes.
 var Bootstrap = op.New(op.Spec[BootstrapArgs]{
 	Name:    "bootstrap",
-	Summary: "Form the cluster the topology describes from its installed nodes",
-	Description: `Form the cluster the topology describes from its installed nodes. The founder gets its
-storage and forms the cluster under its name in the topology, and the cluster's pools are
-created on it. Then every other node joins in topology order, each with its storage, as
-virga cluster join joins it, and the bootstrap waits until every member passes a request to
-the others. A drive is wiped only when --wipe names it.
+	Summary: "Form a cluster from the installed nodes of the topology",
+	Description: `Form a cluster from the installed nodes of the topology, and create its storage pools.
+No drive is erased unless you name it with --wipe.
 
-On real hardware --cluster gives the new cluster's name, one the Incus client has no remote
-of yet, and the last step adds that remote.`,
+One node, the founder, comes first. It gets its storage and forms the cluster, and Virga
+creates the storage pools on it. Then the other nodes join in the order of the topology,
+as with virga cluster join. Each member has its name in the topology. The bootstrap ends
+when every member can reach every other member.
+
+For a real cluster, give the name of the new cluster with --cluster. Other commands need
+an Incus remote of that name. Here your Incus client must not have one yet, because the
+last step adds it.`,
 	Examples: []string{
 		"virga cluster bootstrap",
 		"virga cluster bootstrap --founder node-2 --dry-run",

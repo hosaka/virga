@@ -267,8 +267,8 @@ func TestCheckTakenOn(t *testing.T) {
 	}
 
 	refused := map[string]layer.Manifest{
-		"layer two would be taken on layer mine, which this binary doesn't build, and a named layer starts only from one it does: installed, clustered":    layer.NamedManifest("mine", clustered, nil),
-		"layer two would be taken on layer empty, whose machines have no system, and a named layer starts only from one that has it: installed, clustered": storedAt("empty", "e1", noon),
+		"the environment runs from the layer mine, which Virga doesn't build here, so no test could start from two. First go back to one of the layers installed, clustered": layer.NamedManifest("mine", clustered, nil),
+		"the environment runs from the layer empty, whose machines have no system, so no test could start from two. First go back to one of the layers installed, clustered": storedAt("empty", "e1", noon),
 	}
 
 	for want, on := range refused {
@@ -411,8 +411,8 @@ func TestCheckNoneLost(t *testing.T) {
 	}
 
 	err = runtime.CheckNoneLost("lab", []string{"node-1", "node-3"})
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "env lab: node-1, node-3 lost") ||
-		!strings.Contains(err.Error(), "virga env reinstall <node> lab rebuilds one") {
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "environment lab has nodes that are lost: node-1, node-3. ") ||
+		!strings.Contains(err.Error(), "with virga env reinstall <node> lab") {
 		t.Fatalf("checkNoneLost(node-1 and node-3 lost) = %v, want a refusal that names them and virga env reinstall", err)
 	}
 }
@@ -449,6 +449,45 @@ func (coder) Code(roots [][]string) ([][]layer.Input, error) {
 // boundTo is staged as layer.Data takes it, with the test's context.
 func boundTo(t *testing.T, staged func(context.Context) ([]layer.Input, []string, error)) func() ([]layer.Input, []string, error) {
 	return func() ([]layer.Input, []string, error) { return staged(t.Context()) }
+}
+
+// unknownCoder is a binary that can't tell its code.
+type unknownCoder struct{}
+
+func (unknownCoder) Code(roots [][]string) ([][]layer.Input, error) {
+	return nil, layer.ErrUnknownCode
+}
+
+func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
+	const release = "202612151427"
+
+	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	f := former{worldModule{w: newWorld()}, oneStep("form", nil, nil)}
+	modules := []module.Module{f}
+	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
+
+	taken, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
+	if err != nil {
+		t.Fatalf("Wanted: %v", err)
+	}
+
+	_, connected := hostOf(t, top, release, taken)
+
+	e, err := env.Open(connected, "lab")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	r, _ := start(t, runtime.Options{StateDir: t.TempDir(), Modules: modules})
+	layers := runtime.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: unknownCoder{}}
+
+	_, pruneErr := r.PruneLayers(t.Context(), e, layers)
+
+	for name, err := range map[string]error{"a restore": r.RestoreLayer(t.Context(), e, layers, "clustered", false), "a prune": pruneErr} {
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "in the directory of its source code") {
+			t.Errorf("%s = %v, want a refusal that says where to run this virga", name, err)
+		}
+	}
 }
 
 func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
@@ -548,7 +587,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 		r, _ := run()
 
 		err := do(r)
-		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), "source tree") || strings.Contains(err.Error(), "env rebuild") {
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), "source code") || strings.Contains(err.Error(), "env rebuild") {
 			t.Errorf("%s = %v, want a refusal with the repository's alone", name, err)
 		}
 

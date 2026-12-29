@@ -68,7 +68,7 @@ var command = "tofu"
 
 // ApplyArgs are what an apply takes.
 type ApplyArgs struct {
-	Targets []string `flag:"target" help:"Apply this resource and what it depends on alone, as tofu's -target"`
+	Targets []string `flag:"target" help:"Apply only this resource and what it depends on, as -target of tofu does. Can be given more than once"`
 }
 
 // Kept is what the module keeps: tofu's state, in itself or in a file, and the file tofu is writing while an apply runs.
@@ -81,11 +81,14 @@ type Kept struct {
 // Apply applies the repository's root to an environment.
 var Apply = op.New(op.Spec[ApplyArgs]{
 	Name:    "apply",
-	Summary: "Apply the repository's tofu root to an environment",
-	Description: `Apply the repository's tofu root to an environment. It runs tofu init and tofu apply on a
-copy of what git lists of the repository, with the environment files written from the
-machines' facts, and keeps tofu's state with the environment. A real cluster is refused,
-run tofu in your own root there.`,
+	Summary: "Apply the repository's OpenTofu code to an environment",
+	Description: `Apply the repository's OpenTofu code to an environment, with tofu init and tofu apply. A
+real cluster is refused. For that one, run tofu in your repository yourself.
+
+Virga works on a copy of the files that git lists in your repository. In the copy it
+writes the files with the settings of the cluster, such as addresses, for the machines
+of the environment. virga/ says which files these are. Virga keeps the state of tofu
+with the environment.`,
 	Examples: []string{"virga tofu apply", "virga tofu apply --target incus_instance.app"},
 	Plan:     Entries,
 })

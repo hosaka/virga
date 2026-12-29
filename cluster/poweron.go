@@ -46,7 +46,7 @@ const leaderLost = "Failed to get leader cluster member address"
 
 // PowerOnArgs are the arguments of virga cluster poweron.
 type PowerOnArgs struct {
-	AllStopped bool `flag:"all-stopped" help:"Start every stopped app, not only the ones the last power-off stopped"`
+	AllStopped bool `flag:"all-stopped" help:"Start every stopped app, not only those that the last power-off stopped"`
 }
 
 // PowerOner is a module that takes part in a power-on.
@@ -58,18 +58,30 @@ type PowerOner interface {
 // PowerOn starts the apps once every member is back on.
 var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Name:    "poweron",
-	Summary: "Start the apps once every member is back on",
-	Description: `Start the apps once every member is back on, after the machines were powered on. It
-waits for every member to be online and for each pool to be read on every member, so the
-cluster answers for each. Meanwhile it restarts Incus on a member that isn't online or
-whose pools can't be read, when its journal shows it lost the cluster's leader, and on no
-other. Then it waits until every member passes a request to the others and for every
-infrastructure instance to run, and starts the apps the last virga cluster poweroff
-stopped, one boot.autostart.priority at a time from the highest, and removes that list,
-but for the apps it couldn't start, those in Error or still stopped as the power-off or a
-failed start left them, which the next power-on finds there. Other stopped apps, and those
-started since the power-off, are named and left alone. --all-stopped starts every stopped
-app, and one whose start fails after Incus has set its last_used_at joins that list.`,
+	Summary: "Start the apps again after a power-off",
+	Description: `Start the apps again after a power-off. Power the machines on yourself first, because
+this command doesn't. For an environment, virga env start does both. Virga waits for the
+members, and starts the apps once the cluster is ready for them.
+
+Virga waits until:
+  - every member is online, and every storage pool can be read on every member
+  - every member can reach every other member
+  - every infrastructure instance runs. These are the instances that the cluster itself
+    needs, such as the controller of LINSTOR. Every other instance is an app
+
+If a member isn't online or its pools can't be read, Virga reads the member's journal.
+If it shows that Incus there lost the leader of the cluster, Virga restarts Incus on
+that member. It restarts Incus on no other member.
+
+Then Virga starts the apps on the list that the last virga cluster poweroff saved, those
+with the highest boot.autostart.priority first. An app that starts comes off the list.
+One that has the status Error, or that is still stopped as the power-off or a failed
+start left it, stays on it for the next power-on.
+
+Virga names the other stopped apps, and those that were started since the power-off, and
+leaves them alone. With --all-stopped it starts every stopped app. If such a start fails
+after Incus set the app's last_used_at, the app is added to the list, so that the next
+power-on tries it again.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {

@@ -140,7 +140,7 @@ func TestRealSeedsRefuse(t *testing.T) {
 		want     string // in the error
 	}{
 		{"an unknown node", home(), "node-9", "node-9"},
-		{"a node with no hardware.install", home(), "node-2", "an image with no install seed runs from the stick and installs nothing"},
+		{"a node with no hardware.install", home(), "node-2", "An image without it runs IncusOS from the stick and installs nothing"},
 		{"an update seed IncusOS refuses", invalid, "node-1", "hardware.update"},
 	}
 
@@ -159,8 +159,8 @@ func TestRealSeedsRefuseASecondPrimaryApplication(t *testing.T) {
 		top.Nodes[0].Hardware.Applications = &osseed.Applications{Version: "1", Applications: []osseed.Application{{Name: "gpu-support"}, {Name: name}}}
 
 		_, err := seed.Real(top, "node-1", "PEM", module.Seeds{})
-		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "an image has one primary application, Incus") {
-			t.Fatalf("Real with %s = %v, want an error naming it that says an image has one primary application, Incus", name, err)
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "IncusOS takes one primary application, and that is Incus") {
+			t.Fatalf("Real with %s = %v, want an error naming it that says IncusOS takes one primary application, and that is Incus", name, err)
 		}
 	}
 }

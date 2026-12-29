@@ -66,7 +66,7 @@ var removeAll = os.RemoveAll
 func removeClientConfig(dir string, t *module.Target) error {
 	err := removeAll(dir)
 	if err != nil {
-		return fmt.Errorf("%s holds the client key of %s and is left behind: %w", dir, t.Name, err)
+		return fmt.Errorf("%s, which holds the client key of %s, couldn't be deleted. Delete it yourself: %w", dir, t.Name, err)
 	}
 
 	return nil

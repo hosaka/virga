@@ -43,7 +43,7 @@ func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 
 	for _, each := range modules {
 		if seam.IsUser(each) {
-			return fmt.Errorf("module %s works on the staged copy and the setup has no seam manifest", each.Name())
+			return fmt.Errorf("module %s works on a copy of the repository, and the setup doesn't describe that copy. Set Seam in virga/main.go", each.Name())
 		}
 	}
 

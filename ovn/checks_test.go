@@ -89,7 +89,7 @@ const (
 	unset        = "network.ovn.northbound_connection is unset, so this cluster has no OVN"
 	outside      = "OVN's centrals run in no instance of this cluster, so their databases can't be read"
 	badKey       = `network.ovn.northbound_connection: "x" isn't an address like tcp:10.0.0.101:6641`
-	down3        = "default/ovn-central-3 isn't read: no running instance has the address 10.0.0.103"
+	down3        = "default/ovn-central-3 wasn't read: no running instance has the address 10.0.0.103"
 	disconnected = "disconnected from the cluster (election timeout)"
 )
 
@@ -142,14 +142,14 @@ func TestRaftComplete(t *testing.T) {
 		checkCase{"one whose instance isn't known", func(_ *model.Cluster, s *ovn.State) {
 			down(s, 2)
 			s.Centrals[2].Project, s.Centrals[2].Instance = "", ""
-		}, "OVN's central at 10.0.0.103 isn't read: no running instance has the address 10.0.0.103"},
+		}, "OVN's central at 10.0.0.103 wasn't read: no running instance has the address 10.0.0.103"},
 		checkCase{"two down", func(_ *model.Cluster, s *ovn.State) {
 			down(s, 1)
 			down(s, 2)
-		}, "default/ovn-central-2 isn't read: no running instance has the address 10.0.0.102, " + down3},
+		}, "default/ovn-central-2 wasn't read: no running instance has the address 10.0.0.102, " + down3},
 		checkCase{"one database unread", func(_ *model.Cluster, s *ovn.State) {
 			s.Centrals[1].Southbound = ovn.Raft{Unread: "boom"}
-		}, "default/ovn-central-2's southbound database isn't read: boom"},
+		}, "default/ovn-central-2's southbound database wasn't read: boom"},
 		checkCase{
 			"no leader", func(_ *model.Cluster, s *ovn.State) { s.Centrals[0].Southbound.Leader = "unknown" },
 			"default/ovn-central-1's southbound database has no leader",
@@ -183,7 +183,7 @@ func TestHasLeader(t *testing.T) {
 			raft.Status, raft.Leader = disconnected, "unknown"
 		}
 	}
-	others := ", default/ovn-central-2 isn't read: no running instance has the address 10.0.0.102, " + down3
+	others := ", default/ovn-central-2 wasn't read: no running instance has the address 10.0.0.102, " + down3
 
 	run(t, ovn.HasLeader, append(databaseCases(),
 		checkCase{"one central of three down", func(_ *model.Cluster, s *ovn.State) { down(s, 2) }, ""},
@@ -213,10 +213,10 @@ func chassisCases() []checkCase {
 		checkCase{"the service off", func(_ *model.Cluster, s *ovn.State) {
 			s.Nodes["node-3"] = ovn.Node{Hostname: "node-3.virga.test"}
 		}, "node-3's OVN service is off"},
-		checkCase{"the node unread", func(_ *model.Cluster, s *ovn.State) { s.Nodes["node-3"] = ovn.Node{Unread: "boom"} }, "node-3 isn't read: boom"},
+		checkCase{"the node unread", func(_ *model.Cluster, s *ovn.State) { s.Nodes["node-3"] = ovn.Node{Unread: "boom"} }, "node-3 wasn't read: boom"},
 		checkCase{"no host name", func(_ *model.Cluster, s *ovn.State) {
 			s.Nodes["node-3"] = ovn.Node{Service: ovn.Service{Enabled: true}}
-		}, "node-3 gives no host name, so its chassis can't be told"},
+		}, "node-3 reports no host name, so Virga can't tell whether it has a chassis"},
 	)
 }
 
@@ -257,7 +257,7 @@ func TestChassisComplete(t *testing.T) {
 			s.Chassis = append(s.Chassis[:1], s.Chassis[2], stray)
 		}, "node-1's OVN service is off, node-2 has no chassis of its host name, node-2.virga.test, " + old},
 		// Its chassis can't be told from one of no member.
-		checkCase{"a chassis while a host name isn't known", func(_ *model.Cluster, s *ovn.State) { s.Nodes["node-3"] = ovn.Node{Unread: "boom"} }, "node-3 isn't read: boom"},
+		checkCase{"a chassis while a host name isn't known", func(_ *model.Cluster, s *ovn.State) { s.Nodes["node-3"] = ovn.Node{Unread: "boom"} }, "node-3 wasn't read: boom"},
 	))
 }
 
@@ -278,7 +278,7 @@ func networkCases() []checkCase {
 		{"the networks unread", func(_ *model.Cluster, s *ovn.State) { s.Networks, s.NetworksUnread = nil, "boom" }, "the OVN networks weren't read: boom"},
 		{"unavailable", on(ovn.NetworkOn{Status: "Unavailable"}), unavailable},
 		{"no port", on(ovn.NetworkOn{Status: "Created", PortMissing: true}), noPort},
-		{"unread", on(ovn.NetworkOn{Status: "Created", Unread: "boom"}), "default/apps on node-2 isn't read: boom"},
+		{"unread", on(ovn.NetworkOn{Status: "Created", Unread: "boom"}), "default/apps on node-2 wasn't read: boom"},
 		{"unknown", on(ovn.NetworkOn{Status: "Unknown"}), ""},
 		{"without an uplink", func(_ *model.Cluster, s *ovn.State) { s.Networks[0].Uplink = "none" }, ""},
 		{"never created", func(_ *model.Cluster, s *ovn.State) {
@@ -299,7 +299,7 @@ func networkCases() []checkCase {
 func TestNetworksStarted(t *testing.T) {
 	run(t, ovn.NetworksStarted, append(networkCases(),
 		checkCase{"evacuated", evacuated, ""},
-		checkCase{"a member without the network", func(_ *model.Cluster, s *ovn.State) { delete(s.Networks[0].Members, "node-2") }, "default/apps on node-2 isn't read"},
+		checkCase{"a member without the network", func(_ *model.Cluster, s *ovn.State) { delete(s.Networks[0].Members, "node-2") }, "default/apps on node-2 wasn't read"},
 		checkCase{"every member and network", func(_ *model.Cluster, s *ovn.State) {
 			web := ovn.Network{Project: "team", Name: "web", Status: "Created", Members: map[string]ovn.NetworkOn{"node-1": {Status: "Created"}, "node-2": {Status: "Created"}, "node-3": {Status: "Unavailable"}}}
 			s.Networks = append(s.Networks, web)
@@ -315,7 +315,7 @@ func TestNetworksStartedOn(t *testing.T) {
 	run(t, ovn.NetworksStartedOn("node-2"), append(networkCases(),
 		checkCase{"another member's", func(_ *model.Cluster, s *ovn.State) { setOn(s, "node-1", ovn.NetworkOn{Status: "Unavailable"}) }, ""},
 		checkCase{"evacuated", evacuated, "node-2 is Evacuated, not Online"},
-		checkCase{"a member without the network", func(_ *model.Cluster, s *ovn.State) { delete(s.Networks[0].Members, "node-2") }, "default/apps on node-2 isn't read"},
+		checkCase{"a member without the network", func(_ *model.Cluster, s *ovn.State) { delete(s.Networks[0].Members, "node-2") }, "default/apps on node-2 wasn't read"},
 	))
 
 	run(t, ovn.NetworksStartedOn("node-9"), []checkCase{{"no member", nil, "node-9 isn't a member"}})

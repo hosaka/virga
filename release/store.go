@@ -319,7 +319,7 @@ func (s *Store) OfferChannel(version string) (string, error) {
 }
 
 func (s *Store) neverNewest(version, channels string) error {
-	return fmt.Errorf("release %s was never the newest on %s in an index the store at %s holds", version, channels, s.Dir)
+	return fmt.Errorf("release %s is in no index in the store at %s as the newest on %s", version, s.Dir, channels)
 }
 
 // newest is the index Newest gives, and whether the store holds one.

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -25,10 +26,10 @@ var (
 	ErrExists = errors.New("exists already")
 
 	// ErrName means a topology can't have the name given.
-	ErrName = errors.New("can't name a topology, which has lower-case letters, digits and hyphens and starts with a letter or a digit")
+	ErrName = errors.New("isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first")
 
 	// ErrNotCheckout means a directory isn't a checkout of Virga.
-	ErrNotCheckout = errors.New("isn't a checkout of " + Own)
+	ErrNotCheckout = errors.New("isn't the source code of " + Own)
 )
 
 var topologyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -96,6 +97,12 @@ func Init(ctx context.Context, o InitOptions) (err error) {
 
 	return ignoreImages(o.In)
 }
+
+// topologyComment starts the topology.yaml that Init writes.
+const topologyComment = `# The cluster: its nodes, their drives and the settings of each module.
+# The nodes of a real cluster also have an address, an id for each drive, and the settings to
+# install IncusOS with, under hardware. virga incusos media --help lists them with an example.
+`
 
 // imagePattern is the line of a .gitignore that ignores the images virga incusos media writes, which may hold a key or a password.
 const imagePattern = "*.img"
@@ -166,10 +173,12 @@ func (o InitOptions) files() (map[string][]byte, error) {
 	top := topology.Reference()
 	top.Name = o.Name
 
-	files["topology.yaml"], err = top.YAML()
+	document, err := top.YAML()
 	if err != nil {
 		return nil, err
 	}
+
+	files["topology.yaml"] = slices.Concat([]byte(topologyComment), document)
 
 	return files, nil
 }

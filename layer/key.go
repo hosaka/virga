@@ -76,10 +76,10 @@ type Coder interface {
 }
 
 // ErrUnknownCode means the binary can't tell what code it was built from.
-var ErrUnknownCode = errors.New("this binary can't tell what code it was built from")
+var ErrUnknownCode = errors.New("this virga can't tell what code it was built from")
 
 // ErrNoStagedCopy means the repository can't be staged: Wanted returns it with the manifests, Key "" from the first layer that takes the copy up, and their Inputs, lacking its files, aren't to be compared.
-var ErrNoStagedCopy = errors.New("the repository can't be staged")
+var ErrNoStagedCopy = errors.New("Virga can't make a copy of the repository")
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
 const belowChanged = "the layer below changed"
@@ -253,7 +253,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	}
 
 	if d.Staged == nil {
-		return nil, nil, fmt.Errorf("module %s works on the staged copy and the setup has no seam manifest", builders[user].Name())
+		return nil, nil, fmt.Errorf("module %s works on a copy of the repository, and the setup doesn't describe that copy. Set Seam in virga/main.go", builders[user].Name())
 	}
 
 	files, of, err := d.Staged()

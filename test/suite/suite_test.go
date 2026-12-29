@@ -30,7 +30,7 @@ func TestKeptPlace(t *testing.T) {
 
 func TestStopLeftSaysHowToDeleteWhatItCantOpen(t *testing.T) {
 	for what, tc := range map[string]struct{ schema, topology, want string }{
-		"another schema":   {"0", "", "Delete it with virga env delete sys-kept and create it again"},
+		"another schema":   {"0", "", "Delete the environment with virga env delete sys-kept and create it again"},
 		"an unknown field": {env.Schema, "colour: red\n", "Delete it on the branch that created it: go run ./cmd/virga env delete sys-kept"},
 	} {
 		t.Run(what, func(t *testing.T) {

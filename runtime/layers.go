@@ -174,7 +174,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 		// A rebuild can't key the layer either.
 		switch {
 		case j.unknown != nil:
-			text += ", or run it from its source tree"
+			text += ", or run it in the directory of its source code"
 		case known && j.keys[name] != "":
 			text += ", or build it again with virga env rebuild " + name
 		}
@@ -247,7 +247,7 @@ func keptByHand(e *env.Env) error {
 func checkNamed(known []layer.Layer, name string) error {
 	_, builds := layer.Find(known, name)
 	if builds {
-		return refused(fmt.Sprintf("layer %s is one this binary builds. Give the snapshot another name", name))
+		return refused(fmt.Sprintf("Virga builds a layer %s itself. Give the snapshot another name", name))
 	}
 
 	err := layer.CheckName(name)
@@ -277,7 +277,7 @@ func takenOn(e *env.Env, known []layer.Layer, name string, stored []layer.Manife
 
 	i := slices.IndexFunc(stored, func(m layer.Manifest) bool { return refOf(m) == running })
 	if i < 0 {
-		return layer.Manifest{}, refused(fmt.Sprintf("environment %s runs from no layer it has a snapshot of. Restore one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
+		return layer.Manifest{}, refused(fmt.Sprintf("environment %s doesn't run from a layer that it has a snapshot of. Go back to one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
 	}
 
 	return stored[i], checkTakenOn(known, name, stored[i])
@@ -291,12 +291,12 @@ func checkTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
 		return nil
 	}
 
-	why := "which this binary doesn't build, and a named layer starts only from one it does"
+	why := "which Virga doesn't build here"
 	if on.Layer == layer.Empty.Name() {
-		why = "whose machines have no system, and a named layer starts only from one that has it"
+		why = "whose machines have no system"
 	}
 
-	return refused(fmt.Sprintf("layer %s would be taken on layer %s, %s: %s", name, on.Layer, why, strings.Join(startable, ", ")))
+	return refused(fmt.Sprintf("the environment runs from the layer %s, %s, so no test could start from %s. First go back to one of the layers %s", on.Layer, why, name, strings.Join(startable, ", ")))
 }
 
 // olderKeys are the stored layers of m's name and layer below that have another key.
@@ -318,13 +318,13 @@ func checkNoneLost(name string, lost []string) error {
 		return nil
 	}
 
-	return refused(fmt.Sprintf("env %s: %s lost, and a layer doesn't keep that. virga env reinstall <node> %s rebuilds one", name, strings.Join(lost, ", "), name))
+	return refused(fmt.Sprintf("environment %s has nodes that are lost: %s. A layer can't save that, so rebuild them first with virga env reinstall <node> %s", name, strings.Join(lost, ", "), name))
 }
 
 // DeleteLayer deletes the snapshots of the layer and their manifests, the ones whose key starts with key, every one with "", and is what it deleted.
 func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) {
 	if name == layer.Empty.Name() {
-		return nil, refused(fmt.Sprintf("empty is the environment itself, virga env delete %s deletes it", e.Name))
+		return nil, refused(fmt.Sprintf("the layer empty is the environment itself. Delete the environment with virga env delete %s", e.Name))
 	}
 
 	manifests, err := e.Manifests()
@@ -361,11 +361,11 @@ func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.Laye
 	}
 
 	if j.unknown != nil {
-		return nil, fmt.Errorf("%w: %w, so it can't tell which layers are current. Run it from its source tree", ErrRefused, j.unknown)
+		return nil, fmt.Errorf("%w: %w, so it can't tell which layers are current. Run it in the directory of its source code", ErrRefused, j.unknown)
 	}
 
 	if j.unstaged != nil {
-		return nil, fmt.Errorf("%w: it can't tell which layers are current: %w", ErrRefused, j.unstaged)
+		return nil, fmt.Errorf("%w: Virga can't tell which layers are current: %w", ErrRefused, j.unstaged)
 	}
 
 	manifests, err := e.Manifests()
@@ -424,7 +424,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 
 	top, ok := layer.Find(w.Known, w.Layer)
 	if !ok {
-		return nil, refused(fmt.Sprintf("this binary knows no layer %s, only %s", w.Layer, strings.Join(knownNames(w.Known), ", ")))
+		return nil, refused(fmt.Sprintf("there is no layer %s here, only %s", w.Layer, strings.Join(knownNames(w.Known), ", ")))
 	}
 
 	name := cmp.Or(w.Name, w.Topology.Name)
@@ -545,7 +545,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
 	below, ok := layer.Find(w.Known, w.Named.Below)
 	if !ok {
-		return nil, refused(fmt.Sprintf("layer %s is taken on layer %s, and this binary knows no layer %s, only %s", w.Layer, w.Named.Below, w.Named.Below, strings.Join(knownNames(w.Known), ", ")))
+		return nil, refused(fmt.Sprintf("layer %s is on the layer %s, and there is no layer %s here, only %s", w.Layer, w.Named.Below, w.Named.Below, strings.Join(knownNames(w.Known), ", ")))
 	}
 
 	err := checkNamed(w.Known, w.Layer)
@@ -701,7 +701,7 @@ func cantKey(err error) error {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 
-	return fmt.Errorf("%w: %w, so it can't key a layer. Run it from its source tree", ErrRefused, err)
+	return fmt.Errorf("%w: %w, so it can't build a layer. Run it in the directory of its source code", ErrRefused, err)
 }
 
 // existing is the environment of name, locked for w's Command, nil when the host has none. With New it opens none, and refuses a name an environment has.
@@ -1088,7 +1088,7 @@ func routeToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool,
 
 // noNamedSnapshot refuses the named layer of environment envName, saying why no snapshot of it matches.
 func noNamedSnapshot(name, envName, why string) error {
-	return refused(fmt.Sprintf("layer %s has no snapshot whose key matches in environment %s: %s. The test that calls c.Snapshot(t, %q) takes it, and VIRGA_REUSE_STALE=1 restores a stale one", name, envName, why, name))
+	return refused(fmt.Sprintf("environment %s has no current snapshot of layer %s: %s. The test that calls c.Snapshot(t, %q) takes one. With VIRGA_REUSE_STALE=1 a test starts from a stale one", envName, name, why, name))
 }
 
 // matches reports whether a stored manifest is of w's layer and key. A key of "" matches nothing.

@@ -372,8 +372,8 @@ func TestFormsRefusesARemoteOfNoCluster(t *testing.T) {
 	setRemote(t, node, node.Certificate())
 
 	code, stdout, stderr := runWith(t, opsAt(newOps(), node), "ops", "forms", "--cluster", "home", "--dry-run")
-	if code != 2 || !strings.Contains(stderr, "the server behind the remote home isn't clustered") || !strings.Contains(stderr, "incus remote remove home") {
-		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't clustered and naming incus remote remove home", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "the server of the remote home isn't in a cluster") || !strings.Contains(stderr, "incus remote remove home") {
+		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't in a cluster and naming incus remote remove home", code, stdout, stderr)
 	}
 }
 
@@ -496,7 +496,7 @@ func TestOperationHelp(t *testing.T) {
 		"Mark a key of the test's world, then each --also key.",
 		"No other module takes part.",
 		"0  done",
-		"1  failed, and left unfinished for virga operation resume",
+		"1  failed, and unfinished. virga operation resume goes on with it",
 		"2  refused with nothing changed",
 		"  virga ops mark a --also b --also c",
 		"mark <key>",
@@ -536,8 +536,8 @@ func TestCommandOperationHelp(t *testing.T) {
 	}))
 
 	code, stdout, stderr := withOps(t, o, nil, "ops", "carry", "--help")
-	if code != 0 || !strings.Contains(stdout, "Carried out by the external command ./carry.sh,\nwhich gets its arguments as JSON on stdin. Virga checks its postconditions.") ||
-		strings.Contains(stdout, "left unfinished") {
+	if code != 0 || !strings.Contains(stdout, "The external command ./carry.sh carries this operation out.\nIt gets the arguments as JSON on stdin. Virga checks the result.") ||
+		strings.Contains(stdout, "virga operation resume goes on") {
 		t.Fatalf("ops carry --help = %d, %q, %q, want the command named and no record to resume", code, stdout, stderr)
 	}
 }
@@ -791,8 +791,8 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 	id := list[0].ID
 
 	if code != 1 || strings.Contains(stdout, "detached") || !strings.Contains(stderr, "the key is blocked in the background") ||
-		!strings.Contains(stderr, "ended before it took operation "+id) || !strings.Contains(stderr, "virga operation resume "+id) {
-		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it took %s and how to go on", code, stdout, stderr, id)
+		!strings.Contains(stderr, "ended before it began with operation "+id) || !strings.Contains(stderr, "virga operation resume "+id) {
+		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it began with %s and how to go on", code, stdout, stderr, id)
 	}
 
 	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {

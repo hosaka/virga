@@ -11,6 +11,9 @@ type Check func(c *Cluster) error
 type NamedCheck struct {
 	Name  string // "incusos.ready"
 	Check Check
+
+	Summary string // what it checks, in one line of the help, "" for its name alone
+	Covers  string // when it passes and what it leaves out, for the help, "" for nothing
 }
 
 // ErrWontRecover marks a check's failure that waiting won't fix.
