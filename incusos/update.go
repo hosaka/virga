@@ -148,7 +148,10 @@ type RebootRequirer interface {
 //
 //	c.Offer(t, "202612240411")
 //	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
-var Update = op.New(op.Spec[UpdateArgs]{
+var Update = op.New(updateSpec)
+
+// updateSpec is what declares Update: its help and its plan.
+var updateSpec = op.Spec[UpdateArgs]{
 	Name:    "update",
 	Summary: "Update IncusOS on every member, one member at a time",
 	Description: `Update IncusOS on every member, one member at a time. The first part of the update
@@ -218,7 +221,7 @@ that Virga downloaded while it was the newest. VIRGA_RELEASE names the one to st
 
 		return updater || orderer || requirer || takesPartInReboot(m)
 	},
-})
+}
 
 // planUpdate stages the target on each member that hasn't and, unless a.StageOnly, rolls the members toReboot names, ending at one that boots another release.
 func planUpdate(p *plan.Plan, c *model.Cluster, a UpdateArgs) {
@@ -604,19 +607,19 @@ func missed(planned, c *model.Cluster, err error) error {
 		}
 	}
 
-	return missedError{err, StartOver(c, first...)}
+	return missedError{err, StartOverAdvice(c, first...)}
 }
 
-// StartOver returns the sentence that tells the user to give an update up and
-// to start a new one, such as "Run virga operation abandon and the update
+// StartOverAdvice returns the sentence that tells the user to give an update up
+// and to start a new one, such as "Run virga operation abandon and the update
 // again". first are the commands that the user must run between the two, and
 // the sentence names them in that order.
 //
-// StartOver puts virga incusos update --stage-only after first when a new
+// StartOverAdvice puts virga incusos update --stage-only after first when a new
 // update of c has no release to bring the members to. That is so when the
 // provider of the members doesn't say what it offers, unless every member
 // staged the same release and one of them doesn't run it yet.
-func StartOver(c *model.Cluster, first ...string) string {
+func StartOverAdvice(c *model.Cluster, first ...string) string {
 	read := membersRead(c)
 	if len(read) > 0 {
 		_, staged := stagedByAll(c, read)

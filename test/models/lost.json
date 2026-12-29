@@ -226,7 +226,7 @@
   },
   "incusos": {
     "virtual": true,
-    "client": "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf",
+    "client_fingerprint": "f41c3b41e2360f71c68e8025de9b3e2f89a1d1b512186291e5d28c91e3377fdf",
     "nodes": {
       "node-1": {
         "unread": "GET /1.0: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, member 10.171.0.12:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, member 10.171.0.13:8443: 503 Service Unavailable Cluster member \"node-1\" is offline, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",

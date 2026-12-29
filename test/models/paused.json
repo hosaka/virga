@@ -58,7 +58,7 @@
   },
   "incusos": {
     "virtual": true,
-    "client": "fea46498a9d87e5662d48937edd5e0df34016da5ca323bc9e0edb335906a6238",
+    "client_fingerprint": "fea46498a9d87e5662d48937edd5e0df34016da5ca323bc9e0edb335906a6238",
     "nodes": {
       "node-1": {
         "unread": "GET /1.0: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",

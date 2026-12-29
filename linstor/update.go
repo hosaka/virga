@@ -431,7 +431,7 @@ func targetStaged(c *model.Cluster) error {
 		return err
 	}
 
-	return fmt.Errorf("%w. No member was rebooted. %s, which stages it", err, incusos.StartOver(c))
+	return fmt.Errorf("%w. No member was rebooted. %s, which stages it", err, incusos.StartOverAdvice(c))
 }
 
 // everyMemberPins holds when every member pins the application.

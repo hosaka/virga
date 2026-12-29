@@ -113,7 +113,7 @@ func diagnosable(s *State, name string, n Node) error {
 		return fmt.Errorf("%s's fallback listener is on a random port", name)
 	}
 
-	if !slices.Contains(n.Fallback.Trusted, s.Client) {
+	if !slices.Contains(n.Fallback.Trusted, s.ClientFingerprint) {
 		return fmt.Errorf("%s's fallback listener doesn't trust the certificate Virga uses", name)
 	}
 

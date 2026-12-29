@@ -21,9 +21,9 @@ type State struct {
 	// environment, which is a virtual cluster that Virga builds for tests.
 	Virtual bool `json:"virtual"`
 
-	// Client is the SHA-256 fingerprint of the client certificate that the
-	// observation used, in hexadecimal.
-	Client string `json:"client"`
+	// ClientFingerprint is the SHA-256 fingerprint of the client
+	// certificate that the observation used, in hexadecimal.
+	ClientFingerprint string `json:"client_fingerprint"`
 
 	// Nodes has what each node said, by the name of the node. It has every
 	// node of the model, and a node that couldn't be read has the reason in

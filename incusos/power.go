@@ -24,10 +24,8 @@ func PowerOff(ctx context.Context, a *plan.Action, c *model.Cluster, node string
 	return post(ctx, a, c, node, "/1.0/system/:poweroff")
 }
 
-// RebootNode asks the IncusOS of node to reboot the machine, with POST
-// /1.0/system/:reboot. It doesn't evacuate the node first, and it doesn't wait
-// for the boot. Its arguments and its errors are those of [PowerOff].
-func RebootNode(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
+// rebootNode asks the IncusOS of node to reboot the machine, without an evacuation and without a wait for the boot.
+func rebootNode(ctx context.Context, a *plan.Action, c *model.Cluster, node string) error {
 	return post(ctx, a, c, node, "/1.0/system/:reboot")
 }
 

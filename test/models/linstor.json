@@ -243,7 +243,7 @@
   "controller": {},
   "incusos": {
     "virtual": true,
-    "client": "0a33aec08400b011ef2ef9634b1170eef79241d23e17398d7a219bdbf126a933",
+    "client_fingerprint": "0a33aec08400b011ef2ef9634b1170eef79241d23e17398d7a219bdbf126a933",
     "nodes": {
       "node-1": {
         "route": "direct",

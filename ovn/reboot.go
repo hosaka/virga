@@ -77,7 +77,7 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	// The member can be booting still, and no other may give the list of the members.
 	if rebootBegan {
 		wait.Deadline = bootDeadline
-		wait.OnFailure = func(error) string { return incusos.BeforeRestore(p, member, "Once its Incus answers") }
+		wait.OnFailure = func(error) string { return incusos.RestoreAdvice(p, member, "Once its Incus answers") }
 	}
 
 	p.Wait(wait)
@@ -101,7 +101,7 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 		Name:      "OVN has a leader before " + member + "'s restore",
 		Check:     unlessOutside(HasLeader),
 		Deadline:  waitDeadline,
-		OnFailure: func(error) string { return incusos.BeforeRestore(p, member, "") },
+		OnFailure: func(error) string { return incusos.RestoreAdvice(p, member, "") },
 	})
 }
 

@@ -45,9 +45,9 @@
 // the fallback listener. The fallback listener is a second way into the API,
 // which IncusOS opens when Incus fails to start.
 //
-// [PowerOff], [RebootNode], [RestartIncus] and [Journal] each send one request
-// from a step of a plan. [AnswerLost] and [ErrorAnswer] say what happened to a
-// change that failed.
+// [PowerOff], [RestartIncus] and [Journal] each send one request from a step of
+// a plan. [AnswerLost] and [ErrorAnswer] say what happened to a change that
+// failed.
 //
 // # An update or a reboot
 //

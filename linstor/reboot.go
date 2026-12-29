@@ -806,7 +806,7 @@ func beforeRestore(p *plan.Plan, member string) func(report error) string {
 			return controller
 		}
 
-		way := incusos.BeforeRestore(p, member, "")
+		way := incusos.RestoreAdvice(p, member, "")
 
 		journal := journalOf(member)(report)
 		if journal != "" {

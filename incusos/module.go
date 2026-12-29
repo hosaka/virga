@@ -101,7 +101,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		}
 	}
 
-	s := &State{Virtual: t.Virtual, Client: fingerprint, Nodes: map[string]Node{}, Kept: k}
+	s := &State{Virtual: t.Virtual, ClientFingerprint: fingerprint, Nodes: map[string]Node{}, Kept: k}
 
 	var (
 		mu sync.Mutex
@@ -370,7 +370,7 @@ func fallbackListener(s *State, n Node) string {
 		value = "random port"
 	}
 
-	if !slices.Contains(n.Fallback.Trusted, s.Client) {
+	if !slices.Contains(n.Fallback.Trusted, s.ClientFingerprint) {
 		value += " untrusted"
 	}
 

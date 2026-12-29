@@ -266,7 +266,7 @@
   },
   "incusos": {
     "virtual": true,
-    "client": "0f46c1bc8b4cc3f16d98160f06eab10e12241df8108fd295df851afe2333f85b",
+    "client_fingerprint": "0f46c1bc8b4cc3f16d98160f06eab10e12241df8108fd295df851afe2333f85b",
     "nodes": {
       "node-1": {
         "route": "direct",
