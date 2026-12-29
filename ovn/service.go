@@ -26,7 +26,34 @@ type settings struct {
 	works  bool           // whether the node was a chassis as the plan was made, so a service that is on with the database needs nothing
 }
 
-// ServiceEntries adds a step for each member of c that switches its OVN service on, with the southbound database that southbound gives once the first of them runs. It sends nothing to a member that is on with that database and a chassis in c, unless an earlier run began the step. Without a list of the members it adds none, so the operation needs a gate that refuses then.
+// ServiceEntries adds a step to the plan p for each member of the model c. The
+// step switches on the OVN service of the member and gives it OVN's southbound
+// database, with a PUT request on the IncusOS API of the member. The member
+// then becomes a chassis. Call ServiceEntries in the plan of an operation of
+// your own that brings OVN up, after the entries that make the centrals:
+//
+//	ovn.ServiceEntries(p, c, southboundOf)
+//
+// southbound returns the connection to the southbound database, such as
+// "tcp:10.0.0.101:6642,tcp:10.0.0.102:6642". Virga calls it when the first of
+// the steps runs and not when it makes the plan, so southbound can read what an
+// earlier step made. The later steps use the same answer. If southbound returns
+// an error or "", the step fails and sends nothing.
+//
+// A step sends nothing to a member that works already. That is a member that
+// was a chassis in c, by [ChassisOn], and whose service is on with the same
+// database. When virga operation resume goes on with the operation, a step that
+// began in an earlier run sends the configuration in each case. The request
+// keeps every other field of the service's configuration as the member has it.
+//
+// If IncusOS answers the PUT request with an error, the error of the step has
+// the status of the answer and not its text, because the text can have the TLS
+// key of the service.
+//
+// ServiceEntries adds no step when c has no list of the members, so give the
+// plan a gate that fails on such a model, such as [cluster.Healthy]. It adds no
+// wait either. To wait until the members are chassis, add [ChassisComplete] as
+// a wait or as a postcondition.
 func ServiceEntries(p *plan.Plan, c *model.Cluster, southbound func(ctx context.Context, a *plan.Action) (string, error)) {
 	database := "" // until a step has asked for it
 

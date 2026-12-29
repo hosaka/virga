@@ -26,7 +26,28 @@ const servicePath = "/1.0/services/ovn"
 // listTable starts a command that prints a table of a central's southbound database, asked of its own server whether or not that leads.
 var listTable = []string{"ovn-sbctl", "--db=unix:/run/ovn/ovnsb_db.sock", "--no-leader-only", "--timeout=10", "--format=json"}
 
-// Observe reads each node's OVN service, and once the cluster uses OVN its networks and its centrals beside them, with the rafts and then the chassis. What can't be read is recorded with the reason.
+// Observe reads the state of OVN from the cluster behind t and returns it as a
+// *[State]. Virga calls it each time it reads a cluster to build the model. The
+// model c has the parts of the incusos and the cluster module then. Observe
+// doesn't use the last parameter, because this module keeps no document about a
+// cluster.
+//
+// Observe reads the host name and the OVN service of every node from the
+// IncusOS API of the node. If the cluster uses OVN, it also reads:
+//
+//   - The OVN networks of every project, and each network on each member that
+//     is online.
+//   - The instance of each central. Observe takes it from the Earlier of t when
+//     that model has it. Otherwise it reads the state of the instances and
+//     looks for the address of the central.
+//   - Both databases on each central, with ovs-appctl in the instance of the
+//     central.
+//   - The chassis, with ovn-sbctl in the first central whose southbound
+//     database has a leader.
+//
+// Each read has the time limit [module.RequestTimeout]. When a read fails,
+// Observe puts the reason into the Unread field beside what it didn't read, and
+// the checks report it. Observe returns an error only when ctx ended.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, _ json.RawMessage) (any, error) {
 	s := &State{Connection: connectionOf(c), Centrals: []Central{}, Chassis: []Chassis{}, Networks: []Network{}}
 

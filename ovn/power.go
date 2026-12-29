@@ -34,7 +34,25 @@ var (
 	_ cluster.PowerOner  = Module{}
 )
 
-// AppsRunning adds the gates on the centrals, and notes centrals outside the cluster and other infrastructure on an OVN network.
+// AppsRunning adds to the plan p what OVN needs before virga cluster poweroff
+// stops the first app. Virga calls it as a method of [cluster.PowerOffer]. It
+// adds nothing when virga operation resume goes on with a power-off that began
+// to power off a member.
+//
+// It adds these gates:
+//
+//   - "OVN's centrals are known": Virga knows which instance each central runs
+//     in, or that no running instance has the address of the central. The gate
+//     also fails when the plan stops the instance of a central as an app,
+//     because Virga found the instance only after it made the plan.
+//   - "no central is on an OVN network": no instance of a central has a network
+//     device on an OVN network.
+//   - "OVN is complete": [RaftComplete] passes. AppsRunning leaves this gate
+//     out when the centrals run in no instance of the cluster.
+//
+// It also adds notes to the plan: one when the centrals run in no instance of
+// the cluster, and one for each other instance that a module names as
+// infrastructure and that is on an OVN network.
 func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs) {
 	s := From(c)
 	if s.Connection == "" || cluster.PowerOffBegan(p, c) {
@@ -60,10 +78,22 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	centralGates(p, c, true)
 }
 
-// AppsStopped adds nothing, since each central goes down with its member.
+// AppsStopped adds nothing to the plan. It is there because
+// [cluster.PowerOffer] has it. The instances of the centrals are
+// infrastructure, so each one runs until its member powers off.
 func (Module) AppsStopped(*plan.Plan, *model.Cluster, cluster.PowerOffArgs) {}
 
-// InfrastructureRunning waits until OVN is up on every member, and of centrals outside the cluster for the networks alone.
+// InfrastructureRunning adds three waits to the plan p of virga cluster
+// poweron, each with a deadline of 5 minutes. Virga calls it as a method of
+// [cluster.PowerOner], for the time after the infrastructure instances run and
+// before the first app starts.
+//
+//   - "OVN is complete": [RaftComplete] passes.
+//   - "every member is a chassis": [ChassisOn] passes for every member.
+//   - "every OVN network has started": [NetworksStarted] passes.
+//
+// If the centrals run in no instance of the cluster, it adds a note about that
+// and the last wait alone.
 func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOnArgs) {
 	s := From(c)
 	if s.Connection == "" {
