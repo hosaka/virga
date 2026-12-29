@@ -411,7 +411,7 @@ func TestNewestFallsBackToTheStoredIndex(t *testing.T) {
 		t.Fatalf("Newest(200, stable) = %v, want the stored index, in which 200 is the newest stable", err)
 	}
 
-	want := "release 100 was never the newest on stable in an index the store at " + s.Dir + " holds"
+	want := "release 100 is in no index in the store at " + s.Dir + " as the newest on stable"
 
 	_, err = s.Newest("100", "stable")
 	if err == nil || err.Error() != want {
