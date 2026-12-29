@@ -23,7 +23,25 @@ var (
 // onControllersVersion ends the name of the gate on a joining node's satellite.
 const onControllersVersion = "'s satellite is the controller's version"
 
-// BeforeJoin brings the node's satellite up as one the controller places volumes on, since Incus creates its pool on LINSTOR as the node joins.
+// BeforeJoin adds what makes the node a.Node a satellite with its storage,
+// before the node joins the cluster. Virga calls it for the plan of virga
+// cluster join and for each join of a bootstrap. BeforeJoin adds nothing when
+// the topology has no section for linstor.
+//
+// The gates make sure of four things:
+//
+//   - The section is valid.
+//   - The node has the version of the controller staged.
+//   - LINSTOR lists no old storage pool on the node.
+//   - The Incus pool on LINSTOR takes the node. The source that the plan joins
+//     the node with must be the resource group of the pool, and that group must
+//     place volumes on the storage pool that the node gets.
+//
+// The steps are those that [Module.ClusterFormed] has for the founder, without
+// the controller and the Incus pool. They create the IncusOS pool, switch on
+// the LINSTOR service, pin the application, register the satellite, wait until
+// it is ONLINE, and create the storage pool of LINSTOR. A diskless node gets no
+// IncusOS pool and no storage pool.
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := sectionGate(p, c, "the linstor section, for "+a.Node)
 	if s == nil {
@@ -57,10 +75,17 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	satelliteEntries(p, c, s, a.Node)
 }
 
-// AfterJoin adds nothing, the cluster module waits for the member's pools.
+// AfterJoin adds nothing. The module does all of its work for a join in
+// [Module.BeforeJoin].
 func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 
-// MemberConfig is the source of the Incus pool on LINSTOR, a diskless node's too.
+// MemberConfig returns the key that Incus takes from a node as it joins, for
+// the Incus pool on LINSTOR. The key is the source of the pool, and its value
+// is the resource group of the pool in LINSTOR. While the model has no resource
+// group for the pool, the value is the name of the pool. A diskless node gets
+// the same key.
+//
+// MemberConfig returns nil when the topology has no valid section for linstor.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
 	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
@@ -75,7 +100,10 @@ func sourceOf(c *model.Cluster, pool string) string {
 	return cmp.Or(From(c).ResourceGroups[pool], pool)
 }
 
-// OwnDrives are the section's drives, none on a diskless node.
+// OwnDrives returns the drives of node that the IncusOS pool for LINSTOR is on,
+// by their names in the topology. They are the Drives of the [Settings]. It
+// returns nil for a diskless node, and when the topology has no section for
+// linstor. It returns the error of [SettingsOf] when the section isn't valid.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 	s, err := SettingsOf(c.Topology)
 	if s == nil || s.isDiskless(node) {

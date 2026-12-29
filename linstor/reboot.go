@@ -45,7 +45,21 @@ var (
 	_ incusos.RollEvacuator = Module{}
 )
 
-// EvacuationMode stops every instance on member where it is while an app on LINSTOR might not start on another member, and when the evacuation would move the controller with the others.
+// EvacuationMode says how member evacuates before it reboots. It returns the
+// mode "stop" and the reason when every instance on member must stop where it
+// is, whatever its cluster.evacuate says. It returns "" and "" when each
+// instance can do what its cluster.evacuate says, and when Incus uses no
+// controller.
+//
+// It returns "stop" in three cases:
+//
+//   - The members or the lists of the controller weren't read, so Virga can't
+//     tell whether an app on LINSTOR can start on another member.
+//   - Another member is Online and its satellite isn't ONLINE, so no app on
+//     LINSTOR can start there.
+//   - The instance of the controller is on member, and its configuration
+//     doesn't make it stop there in an evacuation. The evacuation then moves
+//     the controller with the other instances.
 func (Module) EvacuationMode(c *model.Cluster, member string) (mode, why string) {
 	s := From(c)
 	if s.Controller.Connection == "" {
@@ -100,7 +114,15 @@ func controllerMoves(ctl cluster.Instance) string {
 	return fmt.Sprintf("LINSTOR's controller %s would move with the others", refOf(ctl))
 }
 
-// RollEvacuationMode is EvacuationMode once the members before member have rebooted into the controller's version, while each of later still runs the satellite it has on c.
+// RollEvacuationMode returns what [Module.EvacuationMode] answers at the turn
+// of member in an update, when the members before it rebooted already. later
+// are the members that reboot after member.
+//
+// If the update changes the version of LINSTOR and later isn't empty, it
+// returns "stop". The members of later still run the old satellite at that
+// time, so no app on LINSTOR can start on them. In every other case it judges
+// as [Module.EvacuationMode] does, but it looks at the satellites of later
+// only.
 func (Module) RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string) {
 	if From(c).Controller.Connection == "" {
 		return "", ""
@@ -159,7 +181,27 @@ func noteController(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	}
 }
 
-// BeforeReboot waits until LINSTOR is in sync, and clears the exact size of the volumes on the member that grew, which it would shrink as it attaches them again.
+// BeforeReboot adds the part of the module that comes before the evacuation to
+// the plan of a reboot of the member a.Member. Virga calls it for virga incusos
+// reboot and for each reboot of an update. It adds nothing when Incus uses no
+// controller.
+//
+// It adds these entries:
+//
+//   - A gate that the sizes of the volumes with an exact size on the member
+//     were read.
+//   - On a first run, a gate that LINSTOR is in sync. Outside an update, a
+//     second gate makes sure that the member has the version of the controller
+//     staged.
+//   - A wait of up to 15 minutes until LINSTOR is in sync and the member has
+//     the version of the controller staged.
+//   - A step that clears DrbdOptions/ExactSize for each volume on the member
+//     whose DRBD device is larger than its exact size, so that the device keeps
+//     its size when the member attaches it again.
+//   - If the controller runs on the member, a step that keeps the list of the
+//     instances that run beside it, as the Ran of a [Kept].
+//
+// On a resume after the evacuation began, the two steps are left out.
 func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	if From(c).Controller.Connection == "" {
 		return
@@ -202,7 +244,24 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	}
 }
 
-// AfterReboot brings the controller back when it ran on the member, and waits until the member's instances can start.
+// AfterReboot adds the part of the module that comes after the member a.Member
+// is back and before Incus restores it. It adds nothing when Incus uses no
+// controller, and on a resume that is past this point of the reboot.
+//
+// If the controller ran on the member, two steps come first. One brings the
+// member back into the cluster with nothing started on it, and one starts the
+// instance of the controller. Then three waits follow:
+//
+//   - Up to 5 minutes until the satellite of the member is ONLINE.
+//   - Up to 5 minutes until the member has its storage pools.
+//   - Up to 15 minutes until LINSTOR is in sync, as [Synced] says. If an
+//     instance that ran on the member is stopped there, the wait ends as soon
+//     as every replica on the member can be opened.
+//
+// When the report of the last wait stays the same for 5 minutes, Virga
+// deactivates and activates in LINSTOR each replica whose disk is behind, that
+// nothing uses and that its peers can do without. This makes DRBD attach the
+// disk again.
 func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	member := a.Member
 	if From(c).Controller.Connection == "" || incusos.RestoreBegan(p, member) || laterUnderWay(p, c) {
@@ -222,7 +281,15 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 	p.Wait(plan.Wait{Name: member + " can be restored", Check: canBeRestored(c, member), Deadline: inSyncDeadline, Remedy: reattachRemedy(member), Stall: reattachStall, OnFailure: wayOn})
 }
 
-// AfterRestore starts what Incus's own start left stopped when the controller runs on the member, and waits until LINSTOR is in sync with the member back.
+// AfterRestore adds the part of the module that comes right after Incus
+// restored the member a.Member. It adds nothing when Incus uses no controller,
+// and on a resume that is past the reboot of this member.
+//
+// If the controller runs on the member, a step starts each instance in the Ran
+// of the [Kept] that is still stopped, because the restore can leave such an
+// instance stopped. Then a wait of up to 15 minutes follows until LINSTOR is in
+// sync, as [Synced] says. The wait re-attaches replicas as the last wait of
+// [Module.AfterReboot] does.
 func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	member := a.Member
 	if From(c).Controller.Connection == "" || laterUnderWay(p, c) {

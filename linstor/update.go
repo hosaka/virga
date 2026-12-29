@@ -31,9 +31,35 @@ const (
 	afterUpgrade  = "LINSTOR's controller runs the staged version"
 )
 
-// ControllerUpgrader is a module that installs a new version of the LINSTOR controller, since where it runs is the repository's to decide.
+// ControllerUpgrader is a module that installs a new version of the LINSTOR
+// controller in virga incusos update. The linstor module doesn't upgrade the
+// controller, because the repository decides where the controller runs.
+//
+// Implement ControllerUpgrader on a module of your own. The module needs
+// nothing else to take part in the update. Without a ControllerUpgrader, an
+// update that changes the version of LINSTOR stops before the first reboot. It
+// goes on with virga operation resume after someone installed the new version
+// of the controller.
 type ControllerUpgrader interface {
-	// UpgradeController adds what brings the controller to the satellite version every member has staged. That is known only once they staged it, so a step takes Version of the run's newest model, and ControllerUpgraded as its Done. Its Deadline should be the 5 minutes that the wait after it gives the new controller to answer.
+	// UpgradeController adds to p the steps that bring the controller to
+	// the version of the satellite that every member staged. The linstor
+	// module calls it for every update that reboots a member, on a cluster
+	// whose Incus uses a controller. The steps come after the steps that
+	// stage the satellites and before the first reboot.
+	//
+	// The version isn't known when the plan is made, because the members
+	// stage their satellites in earlier steps of the same plan. So the Do
+	// of a step calls Version with the newest model of the run. That model
+	// is the Earlier of the step's target, or c while the target has none:
+	//
+	// 	version, err := linstor.Version(cmp.Or(a.Target.Earlier, c))
+	//
+	// Give the step ControllerUpgraded as its Done and 5 minutes as its
+	// Deadline. Virga doesn't run a step whose Done holds, so the step does
+	// nothing when the controller has the version already. If an earlier
+	// run was cut short, a resume runs the step again. The 5 minutes are
+	// the time that the wait after the step gives the new controller to
+	// answer.
 	UpgradeController(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs)
 }
 
@@ -43,7 +69,14 @@ var (
 	_ incusos.RebootRequirer = Module{}
 )
 
-// MemberOrder puts the members with LINSTOR storage before those without, and the controller's member after every other with storage. Only the controller's lists tell.
+// MemberOrder returns the order that the module needs for the reboots of an
+// update, as pairs of members. Each member with LINSTOR storage comes before
+// each member without it, and the member that the controller runs on comes
+// after every other member with storage. A member has LINSTOR storage when its
+// satellite has a storage pool.
+//
+// It returns an error when the lists of the controller weren't read, because
+// only the lists say which member has storage.
 func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	s := From(c)
 	if s.Unread != "" {
@@ -72,7 +105,21 @@ func (Module) MemberOrder(c *model.Cluster) ([]plan.Before, error) {
 	return order, nil
 }
 
-// NeedsReboot reports whether member has to reboot to run the satellite an update to release leaves it with, and why, or why that isn't known.
+// NeedsReboot reports whether an update to release must reboot member for its
+// satellite, also when the member runs the release already. It returns false
+// and nil when the satellite needs no reboot, and when Incus uses no
+// controller.
+//
+// It returns true, with the reason in why, in three cases:
+//
+//   - The member staged its satellite from an older release than the update
+//     brings, so the update stages a new satellite.
+//   - The member has another version of the satellite staged than the version
+//     of the controller.
+//   - The satellite of the member is at VERSION_MISMATCH.
+//
+// It returns false with an error in why when it can't tell, for example because
+// the lists of the controller weren't read or the satellite isn't ONLINE.
 func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool, why error) {
 	s := From(c)
 	if s.Controller.Connection == "" {
@@ -163,7 +210,13 @@ func createCommand(s *State, member string) string {
 	return command + " " + addresses[0]
 }
 
-// BeforeStaging says what the update does to LINSTOR's version, and adds the gates on the pins and on Synced, but on a resume, whose earlier run can have left a member unpinned or out of sync.
+// BeforeStaging adds the part of the module that comes first in the plan of
+// virga incusos update. It adds a line to the summary of the plan, which says
+// whether the update changes the version of LINSTOR, and from which version to
+// which. On a first run it also adds two gates: the application incus-linstor
+// is pinned on every member, and LINSTOR is in sync, as [Synced] says.
+//
+// BeforeStaging adds nothing when Incus uses no controller.
 func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
 	if From(c).Controller.Connection == "" {
 		return
@@ -183,10 +236,30 @@ func (Module) BeforeStaging(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs
 	}
 }
 
-// BeforeCheck adds nothing, since the pin keeps the satellite as it is through a member's whole check.
+// BeforeCheck adds nothing. The application incus-linstor is pinned, so the
+// satellite of a member stays as it is while the member checks for updates.
 func (Module) BeforeCheck(*plan.Plan, *model.Cluster, incusos.UpdateArgs, string) {}
 
-// BeforeFirstReboot stages the satellites and has the repository's modules upgrade the controller to their version, unless an earlier run got past that and evacuated a member.
+// BeforeFirstReboot adds the upgrade of LINSTOR to the plan of virga incusos
+// update, after the members staged the release and before the first reboot. It
+// adds nothing when Incus uses no controller.
+//
+// It adds the postcondition that the satellite of every member is ONLINE. Then
+// these entries follow, unless an earlier run of the update evacuated a member
+// already:
+//
+//   - For each member, a step that stages the satellite. It unpins the
+//     application incus-linstor, has IncusOS check the application for an
+//     update, and pins it again.
+//   - A wait of up to 5 minutes until the members have one version of the
+//     satellite staged and the controller isn't newer than that version.
+//   - A wait of up to 15 minutes until LINSTOR is in sync, as [Synced] says.
+//   - The entries of each [ControllerUpgrader].
+//   - A wait of up to 5 minutes until the controller runs the staged version.
+//
+// If the version of LINSTOR changes and no [ControllerUpgrader] adds an entry,
+// the plan has a caution that the controller must run the new version before
+// the first reboot.
 func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.UpdateArgs) {
 	if From(c).Controller.Connection == "" {
 		return
@@ -312,7 +385,13 @@ func cautionOfController(p *plan.Plan, c *model.Cluster) {
 	}
 }
 
-// ControllerUpgraded holds when every member has staged the satellite of the update's target or of a newer release, and the controller runs that version. Its failure says how the update goes on.
+// ControllerUpgraded is a check that passes when an update brought the
+// controller to its new version. Every member must have staged the satellite of
+// the release that the update brings, or of a newer release, and the controller
+// must run the version of those satellites.
+//
+// Its error says how the update goes on. Use it as the Done of the step that a
+// [ControllerUpgrader] adds.
 var ControllerUpgraded = onCluster(func(c *model.Cluster, s *State) error {
 	err := controllerRead(s)
 	if err == nil {

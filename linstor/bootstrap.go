@@ -15,9 +15,31 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// ControllerHost is a module that brings the LINSTOR controller, since where it runs is the repository's to decide.
+// ControllerHost is a module that brings the LINSTOR controller in virga
+// cluster bootstrap. The linstor module doesn't bring the controller, because
+// the repository decides where the controller runs.
+//
+// Implement ControllerHost on a module of your own. The linstor module then
+// calls Controller when it adds its own part to the plan of the bootstrap. The
+// module needs nothing else to take part in the bootstrap.
 type ControllerHost interface {
-	// Controller adds what makes storage.linstor.controller_connection name a controller that answers at the satellites' version. a.Founder is set whether --founder named it or not.
+	// Controller adds to p the steps and the waits that bring the
+	// controller. When they are done, the key
+	// storage.linstor.controller_connection of Incus must name a controller
+	// that answers and that runs the version of the satellites. After these
+	// entries, the linstor module waits up to 5 minutes for such a
+	// controller.
+	//
+	// c is the model that the plan is made from, and Version returns the
+	// version of the satellites for it. A gate of the linstor module
+	// refuses the plan when the nodes don't have one version staged, so
+	// Controller can ignore the error of Version.
+	//
+	// a has the arguments of the command. a.Founder is always set, also
+	// when --founder didn't name the founder.
+	//
+	// The entries run when the founder is the only member of the cluster
+	// and Incus has no pool on LINSTOR yet.
 	Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
 }
 
@@ -26,7 +48,11 @@ var (
 	_ op.Through           = Module{}
 )
 
-// TakesPartThrough reports whether m brings the controller in a bootstrap, or upgrades it in an update.
+// TakesPartThrough reports whether the module m takes part in the operation d
+// through the linstor module. It reports true when d is [cluster.Bootstrap] and
+// m is a [ControllerHost], and when d is [incusos.Update] and m is a
+// [ControllerUpgrader]. Virga calls it to find the modules that work in an
+// operation.
 func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
 	_, hosts := m.(ControllerHost)
 	_, upgrades := m.(ControllerUpgrader)
@@ -34,7 +60,29 @@ func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
 	return hosts && d == cluster.Bootstrap || upgrades && d == incusos.Update
 }
 
-// ClusterFormed brings the founder's satellite up, has the repository's modules bring the controller, and creates the pools on the founder.
+// ClusterFormed adds what brings LINSTOR up on the founder to the plan of virga
+// cluster bootstrap. Virga calls it when it makes that plan. a.Founder is the
+// founder. ClusterFormed adds nothing when the topology has no section for
+// linstor.
+//
+// The gates make sure that the section is valid, that every node has the
+// application incus-linstor with one version of the satellite staged, and that
+// LINSTOR lists no old storage pool on the founder. Then the steps and the
+// waits come in this order:
+//
+//   - Create the IncusOS pool for LINSTOR on the drives of the founder. A drive
+//     that --wipe names is erased first.
+//   - Switch on the LINSTOR service of the founder, and pin the application
+//     incus-linstor so that the satellite stays at its version.
+//   - Run the entries of each [ControllerHost], and wait up to 5 minutes until
+//     [ControllerAnswers] passes.
+//   - Register the founder in LINSTOR as a satellite, wait up to 2 minutes
+//     until the satellite is ONLINE, and create the storage pool of LINSTOR on
+//     the founder.
+//   - Create the Incus pool on LINSTOR.
+//
+// A diskless founder gets no IncusOS pool and no storage pool. The
+// postcondition is that the satellite of every member is ONLINE.
 func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs) {
 	s := sectionGate(p, c, "the linstor section")
 	if s == nil {
@@ -120,7 +168,14 @@ func unstaged(c *model.Cluster, nodes []string) []error {
 	return errs
 }
 
-// Version is the one satellite version every member of c has staged, every node before there are members, and an error that names the nodes when they differ or one is unread.
+// Version returns the version of the satellite that every member of c has
+// staged, such as "1.35.3". This is the version that the controller must run.
+// When c has no member yet, Version looks at every node of c.
+//
+// It returns an error when the staged satellite of one of them isn't known, and
+// when they don't all have the same version staged. The error names the nodes.
+// Version reads the model only, and it panics when c has no part of the linstor
+// module.
 func Version(c *model.Cluster) (string, error) {
 	members := slices.Sorted(maps.Keys(c.Members))
 	if len(members) == 0 {

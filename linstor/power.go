@@ -48,7 +48,11 @@ var (
 	_ cluster.Infrastructure = Module{}
 )
 
-// Infrastructure is the instance the controller runs in, none while that isn't known.
+// Infrastructure names the instance that the controller runs in as
+// infrastructure, which is an instance that the cluster itself needs. A
+// power-off doesn't stop such an instance. The result has the project and the
+// name of the instance and no other field. It is nil while the model has no
+// instance for the controller.
 func (Module) Infrastructure(c *model.Cluster) []cluster.Instance {
 	ctl := From(c).Controller
 	if ctl.Instance == "" {
@@ -58,7 +62,28 @@ func (Module) Infrastructure(c *model.Cluster) []cluster.Instance {
 	return []cluster.Instance{{Project: ctl.Project, Name: ctl.Instance}}
 }
 
-// AppsRunning adds the gates, and clears the exact size of each volume that grew. That comes before the first stop, since a stop can have LINSTOR shrink a device back to its exact size.
+// AppsRunning adds the part of the module that comes before the apps stop to
+// the plan of virga cluster poweroff. It adds nothing when Incus uses no
+// controller, and on a resume after an earlier run began to power a member off.
+//
+// The gates make sure of these things:
+//
+//   - The instance that the controller runs in is known, and the power-off
+//     leaves it running.
+//   - No instance that a module names as infrastructure has a volume on
+//     LINSTOR.
+//   - LINSTOR is in sync, as [Synced] says.
+//   - Every member has the version of the controller staged, as
+//     [ControllerAnswers] says.
+//   - The satellites say of each replica whether it is in use, as [UseKnown]
+//     says.
+//   - The size of every volume with an exact size was read, as [SizesRead]
+//     says, and no volume grew after the plan was made.
+//
+// For each volume whose DRBD device is larger than its exact size, a step
+// clears DrbdOptions/ExactSize on the resource definition, so that the device
+// keeps its size. These steps come before the first stop, because a stop can
+// make LINSTOR shrink a device back to its exact size.
 func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs) {
 	if !powersOff(p, c) {
 		return
@@ -84,7 +109,13 @@ func (Module) AppsRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	}
 }
 
-// AppsStopped waits until LINSTOR is in sync and no replica is in use.
+// AppsStopped adds two waits to the plan of virga cluster poweroff, after the
+// apps stopped and before the first member powers off. The first wait is up to
+// 5 minutes until LINSTOR is in sync, as [Synced] says. The second wait is up
+// to 2 minutes until no replica is in use, as [Idle] says.
+//
+// AppsStopped adds nothing in the cases in which [Module.AppsRunning] adds
+// nothing.
 func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs) {
 	if !powersOff(p, c) {
 		return
@@ -104,7 +135,12 @@ func (Module) AppsStopped(p *plan.Plan, c *model.Cluster, _ cluster.PowerOffArgs
 	})
 }
 
-// InfrastructureRunning waits for every member's satellite and until LINSTOR is in sync, on a cluster whose Incus uses a controller.
+// InfrastructureRunning adds two waits to the plan of virga cluster poweron,
+// after the infrastructure runs and before the first app starts. The first wait
+// is up to 5 minutes until the satellite of every member is ONLINE. The second
+// wait is up to 15 minutes until LINSTOR is in sync, as [Synced] says.
+//
+// InfrastructureRunning adds nothing when Incus uses no controller.
 func (Module) InfrastructureRunning(p *plan.Plan, c *model.Cluster, _ cluster.PowerOnArgs) {
 	if From(c).Controller.Connection == "" {
 		return
