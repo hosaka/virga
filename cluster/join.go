@@ -448,7 +448,9 @@ func outsidePools(p *plan.Plan, c *model.Cluster, s Settings, a JoinArgs) ([]api
 
 	for _, pool := range slices.Sorted(maps.Keys(state.Pools)) {
 		_, listed := s.Source(pool, a.Node)
-		byModule := slices.ContainsFunc(modules, func(k api.ClusterMemberConfigKey) bool { return k == sourceKey(pool, k.Value) })
+		byModule := slices.ContainsFunc(modules, func(k api.ClusterMemberConfigKey) bool {
+			return k.Entity == "storage-pool" && k.Name == pool && k.Key == "source"
+		})
 
 		if listed || byModule || !clusterHas(c, pool) {
 			continue

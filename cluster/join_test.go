@@ -518,6 +518,9 @@ func createdFrom(source string) cluster.Pool {
 func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 	const own = "local/incus"
 
+	described := sourceKey("remote", "remote/node-3")
+	described.Description = "the source of remote"
+
 	unread := cluster.Pool{Unread: "no route"}
 	local := func(node1, node2 cluster.Pool) map[string]map[string]cluster.Pool {
 		return map[string]map[string]cluster.Pool{"local": {"node-1": node1, "node-2": node2}}
@@ -549,6 +552,16 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/node-1"), "node-2": createdFrom("remote/node-2")}},
 			others:  []module.Module{configurer{}},
 			modules: []api.ClusterMemberConfigKey{sourceKey("remote", "remote/node-3")},
+		},
+		"a module answers with a description, one source": {
+			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/x"), "node-2": createdFrom("remote/x")}},
+			others:  []module.Module{configurer{description: described.Description}},
+			modules: []api.ClusterMemberConfigKey{described},
+		},
+		"a module answers with a description, two sources": {
+			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/x"), "node-2": createdFrom("remote/y")}},
+			others:  []module.Module{configurer{description: described.Description}},
+			modules: []api.ClusterMemberConfigKey{described},
 		},
 		"Pending on every member": {
 			pools: local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: "local/other"}),
