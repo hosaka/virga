@@ -58,7 +58,14 @@ type StatusColumns interface {
 // Column is one column of virga status, with a value per node.
 type Column struct {
 	Header string
+	Help   string // what its values say, for virga status --help, "" for nothing
 	Value  func(c *model.Cluster, node string) string
+}
+
+// Executor is a module whose Observe runs commands in instances of the cluster, which takes more than GET requests.
+type Executor interface {
+	// Executes is which commands it runs and where, as the help says it after "The <name> module also".
+	Executes() string
 }
 
 // Seeds is a module's part in one node's seeds.
