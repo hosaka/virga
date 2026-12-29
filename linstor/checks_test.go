@@ -385,7 +385,7 @@ func booted(t *testing.T, staged, controller string) *model.Cluster {
 
 	c := stateless(t, "node-2", "VERSION_MISMATCH")
 	linstor.From(c).Controller.Version = controller
-	linstor.From(c).Members["node-2"] = linstor.Member{Staged: staged}
+	linstor.From(c).Nodes["node-2"] = linstor.Node{Staged: staged}
 
 	return c
 }
@@ -496,16 +496,16 @@ func TestStagedMatchesController(t *testing.T) {
 	version := linstor.From(inSync(t)).Controller.Version
 
 	// The satellite's service not being read says nothing of what is staged.
-	err := check(changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: version, Unread: "boom"} }))
+	err := check(changed(t, func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Staged: version, Unread: "boom"} }))
 	if err != nil {
 		t.Fatalf("StagedMatchesController on the controller's version: %v", err)
 	}
 
 	for want, change := range map[string]func(s *linstor.State){
-		"node-2 has satellite 1.34.0 staged while the controller is " + version: func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.34.0"} },
-		"node-2 has no satellite staged":                                        func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} },
-		"node-2's satellite wasn't read: no route":                              func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} },
-		"node-2 isn't in the model":                                             func(s *linstor.State) { delete(s.Members, "node-2") },
+		"node-2 has satellite 1.34.0 staged while the controller is " + version: func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Staged: "1.34.0"} },
+		"node-2 has no satellite staged":                                        func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{} },
+		"node-2's satellite wasn't read: no route":                              func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Unread: "no route"} },
+		"node-2 isn't in the model":                                             func(s *linstor.State) { delete(s.Nodes, "node-2") },
 		"the controller wasn't read: no route":                                  func(s *linstor.State) { s.Controller = linstor.Controller{Connection: "x", Unread: "no route"} },
 		"storage.linstor.controller_connection is unset":                        func(s *linstor.State) { s.Controller = linstor.Controller{} },
 	} {
@@ -517,13 +517,13 @@ func TestStagedMatchesController(t *testing.T) {
 
 func TestControllerAnswers(t *testing.T) {
 	// A node that is no member yet has no say.
-	err := linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Members["node-4"] = linstor.Member{Staged: "1.34.0"} }))
+	err := linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Nodes["node-4"] = linstor.Node{Staged: "1.34.0"} }))
 	if err != nil {
 		t.Fatalf("ControllerAnswers on the members' version: %v", err)
 	}
 
 	// A wait's report names the member it waits for.
-	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} }))
+	err = linstor.ControllerAnswers(changed(t, func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Unread: "no route"} }))
 	requireError(t, err, "node-2's satellite wasn't read: no route")
 	requireWontRecover(t, err, false)
 
@@ -545,7 +545,7 @@ func TestReportsHaveNoCommaOfTheirOwn(t *testing.T) {
 		setConnection(s, "node-2", "VERSION_MISMATCH")
 		s.Resources[0].Replicas[1].Deleting = true
 	})
-	unread := changed(t, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} })
+	unread := changed(t, func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Unread: "no route"} })
 	older := changed(t, func(s *linstor.State) { s.Controller.Version = "1.34.0" })
 	down := withVolume(t, linstor.VolumeDefinition{Exact: true, DevicesUnread: map[string]string{"node-1": "/sys/block/drbd1001/size is 0 because the device isn't up", "node-2": noContainer}})
 	lost := memberDown(t)

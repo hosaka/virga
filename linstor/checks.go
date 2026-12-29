@@ -44,7 +44,9 @@ const (
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var Synced = onCluster(func(c *model.Cluster, s *State) error {
+var Synced = onCluster(checkSynced)
+
+func checkSynced(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
@@ -85,7 +87,7 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // SatelliteOnline returns a check that passes when the satellite of member is
 // ONLINE in the lists of the controller. member is the name of a node, which
@@ -110,7 +112,9 @@ func SatelliteOnline(member string) model.Check {
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var Idle = onCluster(func(c *model.Cluster, s *State) error {
+var Idle = onCluster(checkIdle)
+
+func checkIdle(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
@@ -132,7 +136,7 @@ var Idle = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // UseKnown is a check that passes when the satellites say of every replica
 // whether it is in use. A replica that is in use doesn't fail it. It fails when
@@ -144,7 +148,9 @@ var Idle = onCluster(func(c *model.Cluster, s *State) error {
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
+var UseKnown = onCluster(checkUseKnown)
+
+func checkUseKnown(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
@@ -172,7 +178,7 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // Agrees is the check linstor.agrees, which virga linstor agrees runs. It
 // passes when every volume and every snapshot that Incus has on LINSTOR exists
@@ -185,7 +191,9 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var Agrees = onCluster(func(c *model.Cluster, s *State) error {
+var Agrees = onCluster(checkAgrees)
+
+func checkAgrees(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 
 	switch {
@@ -212,7 +220,7 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // SizesRead is a check that passes when Virga read the size of the DRBD device
 // of every volume with an exact size, on at least one node where the size
@@ -230,14 +238,16 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
+var SizesRead = onCluster(checkSizesRead)
+
+func checkSizesRead(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
 	}
 
 	return report(sizesUnread(s, s.Volumes))
-})
+}
 
 // NoDrift is a check that passes when [SizesRead] passes and no volume with an
 // exact size has a DRBD device that is larger than that size. Of the sizes that
@@ -248,7 +258,9 @@ var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 //
 // On a cluster whose Incus uses no controller it passes, unless the topology
 // has a section for linstor.
-var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
+var NoDrift = onCluster(checkNoDrift)
+
+func checkNoDrift(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
 		return err
@@ -261,7 +273,7 @@ var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // StagedMatchesController returns a check that passes when the satellite that
 // member has staged is the version of the controller. The staged satellite is
@@ -287,7 +299,9 @@ func StagedMatchesController(member string) model.Check {
 // It fails when Incus uses no controller. When a member has another version
 // staged, the error wraps [model.ErrWontRecover], because the controller
 // refuses that satellite until one of the two versions changes.
-var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
+var ControllerAnswers = onCluster(checkControllerAnswers)
+
+func checkControllerAnswers(c *model.Cluster, s *State) error {
 	err := controllerRead(s)
 	if err != nil {
 		return err
@@ -305,7 +319,7 @@ var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 var (
 	errUnset            = errors.New(connectionKey + " is unset")
@@ -429,7 +443,7 @@ func satelliteOnline(s *State, node string) error {
 
 // bootedOther is the version node has staged, and whether that is known and another than the controller's. A satellite at VERSION_MISMATCH then runs it, as after a power cut, and a reboot doesn't help.
 func bootedOther(s *State, node string) (version string, other bool) {
-	version = s.Members[node].Staged
+	version = s.Nodes[node].Staged
 
 	return version, version != "" && s.Controller.Version != "" && version != s.Controller.Version
 }
@@ -880,7 +894,7 @@ func controllerRead(s *State) error {
 
 // staged is the satellite member starts at its next boot, or why it isn't known.
 func staged(s *State, member string) (string, error) {
-	m, ok := s.Members[member]
+	m, ok := s.Nodes[member]
 
 	switch {
 	case !ok:
@@ -912,7 +926,7 @@ func stagedMatches(s *State, member string) error {
 func stagedForGood(s *State, member string) error {
 	err := stagedMatches(s, member)
 
-	staged := s.Members[member].Staged
+	staged := s.Nodes[member].Staged
 	if staged != "" && staged != s.Controller.Version {
 		return model.WontRecover(err)
 	}

@@ -410,7 +410,7 @@ func startsControllers(member string) model.Check {
 
 		err = stagedForGood(s, member)
 		if errors.Is(err, model.ErrWontRecover) {
-			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Nodes[member].Staged, s.Controller.Version))
 		}
 
 		return err

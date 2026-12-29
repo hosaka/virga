@@ -102,17 +102,17 @@ func TestJoinGateRefusesAWrongSection(t *testing.T) {
 func TestJoinGateRefusesAnotherVersion(t *testing.T) {
 	for _, tc := range []struct {
 		ctl  linstor.Controller
-		node linstor.Member
+		node linstor.Node
 		want string
 	}{
-		{atVersion("1.36.0"), linstor.Member{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged"},
-		{atVersion("1.35.3"), linstor.Member{Staged: "1.36.0"}, "node-3 has satellite 1.36.0 staged while the controller is 1.35.3. The join needs node-3 to have 1.35.3 staged, or the controller upgraded to 1.36.0"},
-		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Member{Staged: "1.35.3"}, "the controller wasn't read: no route"},
-		{atVersion("1.35.3"), linstor.Member{Unread: "no route"}, "node-3's satellite wasn't read: no route"},
-		{atVersion("1.35.3"), linstor.Member{}, "node-3 has no satellite staged" + getsApplication},
+		{atVersion("1.36.0"), linstor.Node{Staged: "1.35.3"}, "node-3 has satellite 1.35.3 staged while the controller is 1.36.0. The join needs node-3 to have 1.36.0 staged"},
+		{atVersion("1.35.3"), linstor.Node{Staged: "1.36.0"}, "node-3 has satellite 1.36.0 staged while the controller is 1.35.3. The join needs node-3 to have 1.35.3 staged, or the controller upgraded to 1.36.0"},
+		{linstor.Controller{Connection: "x", Unread: "no route"}, linstor.Node{Staged: "1.35.3"}, "the controller wasn't read: no route"},
+		{atVersion("1.35.3"), linstor.Node{Unread: "no route"}, "node-3's satellite wasn't read: no route"},
+		{atVersion("1.35.3"), linstor.Node{}, "node-3 has no satellite staged" + getsApplication},
 	} {
 		c := founded(installed(t, remote), tc.ctl)
-		linstor.From(c).Members["node-3"] = tc.node
+		linstor.From(c).Nodes["node-3"] = tc.node
 
 		requireError(t, checkOf(t, joinPlan(t, c).Gates(), "node-3's satellite is the controller's version")(c), tc.want)
 	}
@@ -242,7 +242,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, unread, pool+"node-3", places+"node-3")
 
 	// A reason of the node's own comes with the controller's, which the others wait on.
-	linstor.From(c).Members["node-3"] = linstor.Member{}
+	linstor.From(c).Nodes["node-3"] = linstor.Node{}
 	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, "the controller's lists weren't read: no route, node-3 has no satellite staged"+getsApplication, pool+"node-3", places+"node-3")
 
 	changeNode(c, "node-3", func(n *incusos.Node) { n.Ready = false })
@@ -253,7 +253,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
 	requireUnjudged(t, p, c, "node-2"+version, unread, places+"node-2", "node-3"+version, places+"node-3")
 
-	linstor.From(c).Members["node-3"] = linstor.Member{}
+	linstor.From(c).Nodes["node-3"] = linstor.Node{}
 	requireJudged(t, p, c, "node-3"+version, "node-3 has no satellite staged"+getsApplication)
 
 	// The founder's gate comes before those of the joins, whichever node founds the cluster.
@@ -266,7 +266,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	// A controller that gives its version and no lists leaves the gate on the version nothing to wait for.
 	c = rebuilt(t)
 	linstor.From(c).Unread = "no route"
-	linstor.From(c).Members["node-3"] = linstor.Member{Staged: "1.0.0"}
+	linstor.From(c).Nodes["node-3"] = linstor.Node{Staged: "1.0.0"}
 	requireUnjudged(t, joinPlan(t, c), c, "node-3"+version, "the controller's lists weren't read: no route, node-3 has satellite 1.0.0 staged while the controller is "+linstor.From(c).Controller.Version+". The join needs node-3 to have "+linstor.From(c).Controller.Version+" staged", pool+"node-3", places+"node-3")
 }
 

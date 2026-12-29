@@ -34,11 +34,11 @@ func installed(t *testing.T, section any) *model.Cluster {
 		t.Fatal(err)
 	}
 
-	s := &linstor.State{Members: map[string]linstor.Member{}, Satellites: map[string]linstor.Satellite{}}
+	s := &linstor.State{Nodes: map[string]linstor.Node{}, Satellites: map[string]linstor.Satellite{}}
 
 	for i, n := range c.Topology.Nodes {
 		c.Topology.Nodes[i].Drives = append(n.Drives, topology.Drive{Name: "linstor"})
-		s.Members[n.Name] = linstor.Member{Staged: "1.35.3", Addresses: []string{strings.TrimSuffix(c.Nodes[n.Name].Address, ":8443")}}
+		s.Nodes[n.Name] = linstor.Node{Staged: "1.35.3", Addresses: []string{strings.TrimSuffix(c.Nodes[n.Name].Address, ":8443")}}
 
 		node := incusos.From(c).Nodes[n.Name]
 		node.Drives = append(node.Drives, incusos.Drive{ID: linstorID})
@@ -287,14 +287,14 @@ func TestBootstrapGates(t *testing.T) {
 		change func(s *linstor.State)
 		want   string
 	}{
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{} }, "node-2 has no satellite staged" + getsApplication},
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Members["node-3"] = linstor.Member{Unread: "no route"} }, "node-3's satellite wasn't read: no route"},
-		{"every node runs incus-linstor", func(s *linstor.State) { delete(s.Members, "node-3") }, "node-3 isn't in the model"},
+		{"every node runs incus-linstor", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{} }, "node-2 has no satellite staged" + getsApplication},
+		{"every node runs incus-linstor", func(s *linstor.State) { s.Nodes["node-3"] = linstor.Node{Unread: "no route"} }, "node-3's satellite wasn't read: no route"},
+		{"every node runs incus-linstor", func(s *linstor.State) { delete(s.Nodes, "node-3") }, "node-3 isn't in the model"},
 		{"every node runs incus-linstor", func(s *linstor.State) {
-			s.Members["node-2"], s.Members["node-3"] = linstor.Member{}, linstor.Member{Unread: "no route"}
+			s.Nodes["node-2"], s.Nodes["node-3"] = linstor.Node{}, linstor.Node{Unread: "no route"}
 		}, "node-2 has no satellite staged, node-3's satellite wasn't read: no route" + getsApplication},
-		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.36.0"} }, "the nodes have different satellites staged: node-1 1.35.3, node-2 1.36.0, node-3 1.35.3"},
-		{"one satellite version", func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Unread: "no route"} }, "node-2's satellite wasn't read: no route"},
+		{"one satellite version", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Staged: "1.36.0"} }, "the nodes have different satellites staged: node-1 1.35.3, node-2 1.36.0, node-3 1.35.3"},
+		{"one satellite version", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Unread: "no route"} }, "node-2's satellite wasn't read: no route"},
 	} {
 		c := installed(t, remote)
 		tc.change(linstor.From(c))
@@ -353,16 +353,16 @@ func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	got, err := linstor.Version(installed(t, remote))
+	got, err := linstor.StagedVersion(installed(t, remote))
 	if err != nil || got != "1.35.3" {
 		t.Fatalf("Version() = %q, %v, want 1.35.3", got, err)
 	}
 
 	// Once there are members, a node of the topology that is none yet has no say.
 	c := founded(installed(t, remote), linstor.Controller{})
-	linstor.From(c).Members["node-2"] = linstor.Member{Unread: "no route"}
+	linstor.From(c).Nodes["node-2"] = linstor.Node{Unread: "no route"}
 
-	got, err = linstor.Version(c)
+	got, err = linstor.StagedVersion(c)
 	if err != nil || got != "1.35.3" {
 		t.Fatalf("Version() with node-2 no member = %q, %v, want 1.35.3", got, err)
 	}
@@ -534,12 +534,12 @@ func TestEnableTheSatellite(t *testing.T) {
 		t.Fatalf("the service is %v after %v, want %v after one PUT", service, node.Requests(), want)
 	}
 
-	for want, m := range map[string]linstor.Member{"switched off": {Staged: "1.35.3"}, "no route": {Unread: "no route"}} {
-		linstor.From(c).Members["node-1"] = m
+	for want, m := range map[string]linstor.Node{"switched off": {Staged: "1.35.3"}, "no route": {Unread: "no route"}} {
+		linstor.From(c).Nodes["node-1"] = m
 		requireContains(t, step.Done(c), "node-1", want)
 	}
 
-	linstor.From(c).Members["node-1"] = linstor.Member{Enabled: true}
+	linstor.From(c).Nodes["node-1"] = linstor.Node{Enabled: true}
 
 	err := step.Done(c)
 	if err != nil {
@@ -555,9 +555,9 @@ func TestEnableTheSatellite(t *testing.T) {
 
 // pinned is c with the satellite of every node pinned.
 func pinned(c *model.Cluster) *model.Cluster {
-	for name, m := range linstor.From(c).Members {
+	for name, m := range linstor.From(c).Nodes {
 		m.Pinned = true
-		linstor.From(c).Members[name] = m
+		linstor.From(c).Nodes[name] = m
 	}
 
 	return c
@@ -608,7 +608,7 @@ func TestPinStep(t *testing.T) {
 		t.Fatalf("Done with the application pinned: %v", err)
 	}
 
-	linstor.From(c).Members["node-1"] = linstor.Member{Unread: "no route"}
+	linstor.From(c).Nodes["node-1"] = linstor.Node{Unread: "no route"}
 	requireError(t, step.Done(c), "node-1's satellite wasn't read: no route")
 }
 
@@ -637,9 +637,9 @@ func withoutNode1(t *testing.T) map[string][]byte {
 
 // setAddresses makes addresses those of node-1 in c, as if a host name resolved to them.
 func setAddresses(c *model.Cluster, addresses ...string) *model.Cluster {
-	m := linstor.From(c).Members["node-1"]
+	m := linstor.From(c).Nodes["node-1"]
 	m.Addresses = addresses
-	linstor.From(c).Members["node-1"] = m
+	linstor.From(c).Nodes["node-1"] = m
 
 	return c
 }
@@ -725,7 +725,7 @@ func TestRegisterWithoutAnAddress(t *testing.T) {
 	step, a := toDo(t, installed(t, remote), "register node-1 in LINSTOR", ctl.URL)
 
 	live := observed(t, ctl.URL)
-	linstor.From(live).Members["node-1"] = linstor.Member{AddressesUnread: "no such host"}
+	linstor.From(live).Nodes["node-1"] = linstor.Node{AddressesUnread: "no such host"}
 	a.Target.Earlier = live
 
 	requireContains(t, step.Done(live), "node-1", "no such host")

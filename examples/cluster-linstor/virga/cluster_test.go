@@ -232,7 +232,7 @@ func bootOf(t *testing.T, c *harness.Cluster, member string) (boot string) {
 // everyMemberRuns holds when every member runs the release, its satellite is that release's, online and pinned, and the controller has the satellites' version.
 func everyMemberRuns(release string) model.Check {
 	return func(c *model.Cluster) error {
-		version, err := linstor.Version(c)
+		version, err := linstor.StagedVersion(c)
 		if err != nil {
 			return err
 		}

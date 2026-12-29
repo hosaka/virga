@@ -56,8 +56,8 @@
 //     bootstrap forms the cluster.
 //   - Implement [ControllerUpgrader] to install a new version of the controller
 //     in virga incusos update.
-//   - Call [Version] for the version that the controller must run, which is the
-//     version of the satellites.
+//   - Call [StagedVersion] for the version that the controller must run, which
+//     is the version of the satellites.
 //   - Use [ControllerUpgraded] as the check that an upgrade worked.
 //
 // Without such a module, the operation stops at its wait for the controller.

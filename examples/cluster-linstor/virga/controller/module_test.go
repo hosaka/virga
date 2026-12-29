@@ -26,14 +26,14 @@ const satellite = "1.35.3"
 // entries are what the module adds to a bootstrap from founder, with satellite staged on every node.
 func entries(founder string) []plan.Entry {
 	c := model.New()
-	members := map[string]linstor.Member{}
+	members := map[string]linstor.Node{}
 
 	for _, node := range []string{"node-1", "node-2", "node-3"} {
 		c.Nodes[node] = model.Node{}
-		members[node] = linstor.Member{Staged: satellite}
+		members[node] = linstor.Node{Staged: satellite}
 	}
 
-	c.SetPart("linstor", &linstor.State{Members: members})
+	c.SetPart("linstor", &linstor.State{Nodes: members})
 
 	p := plan.New(nil)
 	Module{}.Controller(p, c, cluster.BootstrapArgs{Founder: founder})
@@ -341,7 +341,7 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 func staging(version, release string) *model.Cluster {
 	c := model.New()
 	c.Server, c.Members = &model.Server{}, map[string]model.Member{}
-	nodes, members := map[string]incusos.Node{}, map[string]linstor.Member{}
+	nodes, members := map[string]incusos.Node{}, map[string]linstor.Node{}
 
 	for _, name := range []string{"node-1", "node-2", "node-3"} {
 		c.Members[name] = model.Member{}
@@ -350,13 +350,13 @@ func staging(version, release string) *model.Cluster {
 			Applications: map[string]incusos.Application{"incus-linstor": {Version: release}},
 		}
 
-		members[name] = linstor.Member{Staged: version}
+		members[name] = linstor.Node{Staged: version}
 	}
 
 	c.SetPart("incusos", &incusos.State{Nodes: nodes})
 	c.SetPart("linstor", &linstor.State{
 		Controller: linstor.Controller{Connection: "http://10.0.0.101:3370", Version: satellite},
-		Members:    members,
+		Nodes:      members,
 	})
 	c.SetPart("cluster", &cluster.State{Instances: []cluster.Instance{
 		{Project: "other", Name: instance, Member: "node-2", Status: "Stopped"},

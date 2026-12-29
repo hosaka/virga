@@ -49,10 +49,12 @@ type ControllerUpgrader interface {
 	//
 	// The version isn't known when the plan is made, because the members
 	// stage their satellites in earlier steps of the same plan. So the Do
-	// of a step calls Version with the newest model of the run. That model
-	// is the Earlier of the step's target, or c while the target has none:
+	// of a step calls StagedVersion with the newest model of the run. That
+	// model is the Earlier of the step's target, or c while the target has
+	// none:
 	//
-	// 	version, err := linstor.Version(cmp.Or(a.Target.Earlier, c))
+	// 	newest := cmp.Or(a.Target.Earlier, c)
+	// 	version, err := linstor.StagedVersion(newest)
 	//
 	// Give the step ControllerUpgraded as its Done and 5 minutes as its
 	// Deadline. Virga doesn't run a step whose Done holds, so the step does
@@ -154,7 +156,7 @@ func notBehind(c *model.Cluster, s *State, member, release string) error {
 // otherStaged is why member, which has another version staged than the controller's, has to reboot. Where the controller is the newer one, no update goes on before a release has a satellite as new.
 func otherStaged(s *State, member string) error {
 	why := stagedMatches(s, member)
-	if !older(s.Members[member].Staged, s.Controller.Version) {
+	if !older(s.Nodes[member].Staged, s.Controller.Version) {
 		return why
 	}
 
@@ -164,7 +166,7 @@ func otherStaged(s *State, member string) error {
 // releaseNeeded is the release whose satellite member has to have after an update to release: that one, or a newer one that another member staged a satellite of another version from. One of member's own version is no reason to reboot it.
 func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
 	for other := range c.Members {
-		if s.Members[other].Staged != s.Members[member].Staged {
+		if s.Nodes[other].Staged != s.Nodes[member].Staged {
 			release = max(release, releaseStaged(c, other))
 		}
 	}
@@ -176,7 +178,7 @@ func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
 func runsStaged(s *State, member string) error {
 	const unknown = "whether %s has to reboot for its satellite isn't known, "
 
-	m := s.Members[member]
+	m := s.Nodes[member]
 	satellite, err := satelliteOf(s, member)
 
 	switch {
@@ -298,7 +300,7 @@ func comingVersion(c *model.Cluster) (string, error) {
 	release := releaseToStage(c)
 
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-		staged := From(c).Members[member].Staged
+		staged := From(c).Nodes[member].Staged
 		if staged != "" && release != "" && releaseStaged(c, member) >= release {
 			return staged, nil
 		}
@@ -392,7 +394,9 @@ func cautionOfController(p *plan.Plan, c *model.Cluster) {
 //
 // Its error says how the update goes on. Use it as the Done of the step that a
 // [ControllerUpgrader] adds.
-var ControllerUpgraded = onCluster(func(c *model.Cluster, s *State) error {
+var ControllerUpgraded = onCluster(checkControllerUpgraded)
+
+func checkControllerUpgraded(c *model.Cluster, s *State) error {
 	err := controllerRead(s)
 	if err == nil {
 		err = targetStaged(c)
@@ -408,7 +412,7 @@ var ControllerUpgraded = onCluster(func(c *model.Cluster, s *State) error {
 	}
 
 	return fmt.Errorf("%w. %s", err, way)
-})
+}
 
 // targetStaged holds when every member has staged the satellite of the update's target or of a newer release. Where no offer names a target, the release each member has staged itself takes its place. A resume stages what its first run would have, so the satellite of a release that shipped since takes another update.
 func targetStaged(c *model.Cluster) error {
@@ -440,7 +444,7 @@ var everyMemberPins = onCluster(func(c *model.Cluster, s *State) error {
 
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
 		_, err := staged(s, member)
-		if err == nil && !s.Members[member].Pinned {
+		if err == nil && !s.Nodes[member].Pinned {
 			err = fmt.Errorf(`%s doesn't pin %s, so the check would move its satellite off the controller's version. PUT {"config":{"%s":true}} to %s on its IncusOS API`, member, application, pinKey, applicationPath)
 		}
 
@@ -581,7 +585,7 @@ func orCutShort(p *plan.Plan, wayOn func(report error) string) func(report error
 
 // oneVersionStaged holds when every member has one satellite version staged and the controller was read and isn't newer.
 var oneVersionStaged = onCluster(func(c *model.Cluster, s *State) error {
-	version, err := Version(c)
+	version, err := StagedVersion(c)
 
 	switch {
 	case errors.Is(err, errVersionsDiffer):
@@ -611,7 +615,7 @@ func controllerNotNewer(s *State, version string) error {
 var controllerRunsStaged = onCluster(func(c *model.Cluster, s *State) error {
 	err := ControllerAnswers(c)
 
-	version, unknown := Version(c)
+	version, unknown := StagedVersion(c)
 	if unknown != nil || !errors.Is(err, model.ErrWontRecover) {
 		return err
 	}

@@ -161,7 +161,7 @@ func TestPowerOffGates(t *testing.T) {
 		{controllerGate, func(s *linstor.State) { s.Controller.InstanceUnread = "no route" }, "the instance it runs in isn't known and could be stopped as an app: no route"},
 		{controllerGate, func(s *linstor.State) { s.Controller.Project, s.Controller.Instance = "", "" }, ""},
 		{syncName, func(s *linstor.State) { setConnection(s, "node-2", "OFFLINE") }, offline},
-		{satelliteGate, func(s *linstor.State) { s.Members["node-2"] = linstor.Member{Staged: "1.34.0"} }, "node-2 has satellite 1.34.0 staged while the controller is " + linstor.From(inSync(t)).Controller.Version},
+		{satelliteGate, func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Staged: "1.34.0"} }, "node-2 has satellite 1.34.0 staged while the controller is " + linstor.From(inSync(t)).Controller.Version},
 		{useGate, func(s *linstor.State) { s.Resources[0].Replicas[1].InUse = nil }, "Virga can't tell whether 1 replica on node-2 is in use while its satellite is ONLINE"},
 		{sizeGate, func(s *linstor.State) {
 			s.Volumes[0].Devices, s.Volumes[0].DevicesUnread = nil, map[string]string{"node-1": noContainer}

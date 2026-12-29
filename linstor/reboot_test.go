@@ -581,7 +581,7 @@ func TestRebootGateOnTheStagedSatellite(t *testing.T) {
 	staged := func(satellite, version string) *model.Cluster {
 		return changed(t, func(s *linstor.State) {
 			s.Controller.Version = version
-			s.Members["node-2"] = linstor.Member{Staged: satellite}
+			s.Nodes["node-2"] = linstor.Node{Staged: satellite}
 		})
 	}
 
