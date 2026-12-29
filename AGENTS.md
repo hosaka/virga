@@ -10,18 +10,9 @@
 # Specs and plans
 
  - `docs/SPEC.md` is the overview of what Virga is. It changes only when Virga gains a large feature or its architecture changes.
- - `docs/SPEC.md` refers only to other files under `docs/*.md`. It has no link to `docs/superpowers/` and doesn't name it.
- - A design for a change is a dated file in `docs/superpowers/specs/`, and its plan goes in `docs/superpowers/plans/`, the superpowers defaults.
- - A new design names the earlier designs it changes.
- - A design isn't edited once its change is built, apart from a link that broke. What changes later goes into a new design, which names the earlier one.
- - A design by subject, dated 2026-12-29, holds the state of one part of Virga on the day `docs/SPEC.md` was split.
- - A design of a phase is that phase's record, and `docs/ROADMAP.md` links to each.
- - The first design, `2026-12-18-virga-design.md`, is background only. Where it differs from a later design the later one is right.
- - A plan's `Spec:` names the design it implements.
  - `docs/ROADMAP.md` changes when a phase starts or is done.
  - `docs/UPSTREAM.md` gets a row when work finds a fact about upstream.
- - In `docs/TESTING.md` and `docs/UPSTREAM.md` a link to a design stays only where a reader can't follow the text without it.
- - `docs/*.md` is written with the `/simple-english` skill. What goes under `docs/superpowers/` is written as usual.
+ - `docs/*.md` are written with the `/simple-english` skill.
 
 # Formatting
 
@@ -43,10 +34,10 @@
 
 # Testing / validation
 
- - `docs/TESTING.md` says how tests are run and written. Read it before running or writing one.
+ - `docs/TESTING.md` says how tests are run and written.
  - The commit structure described in `CONTRIBUTING.md` should generally be followed.
  - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster.
- - Never `go run` or a fresh build with `--cluster`, never `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
+ - Never `go run` or a fresh build with `--cluster`, never pass `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
 
  # External references
 

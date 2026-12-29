@@ -1,5 +1,7 @@
 # Virga design
 
+This is a first design of Virga, it is not a guide, it was written as the first draft and should only be used for historical reference. Where a current design differs from this document, the current design should be treated as the correct one.
+
 Rain that evaporates before reaching the ground. Your changes fall on a cluster before reaching production or real hardware.
 
 One tool that runs the routine operations on an Incus and IncusOS cluster and tests them on a virtual copy. Its engine knows Incus, IncusOS and clusters. Operations are Go modules: Virga ships the basics (bootstrap, join, removing a lost node, OS updates, LINSTOR, OVN), you write the rest for your use cases the same way, and anyone can reuse either. A thin adapter in your repository lists the modules and says what's specific to you. Your infrastructure code stays the code production runs, and gets everything environment-specific through one explicit seam.

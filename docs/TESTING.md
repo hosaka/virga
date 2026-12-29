@@ -1,6 +1,6 @@
 # How Virga is tested
 
-This document says how to run and write the tests of Virga.
+This document says how to run and write the tests for Virga.
 
 ## What a branch runs
 
@@ -21,14 +21,14 @@ just test system <area>...
 
 ## Where the full run happens
 
-The whole suite runs on the CI runner after a merge, by the System tests workflow, on the newest release of the stable channel. A push that changes only `docs/` and the markdown files of the repository's root starts none.
+The whole suite runs on the CI runner after a merge, by the System tests workflow, on the newest release of the stable channel. A push that changes only documentation or the markdown files does not start a full run.
 
 The whole suite runs in two more ways:
 
 - **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 - **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. [A runner for the system tests](#a-runner-for-the-system-tests) below says how to set up the runner.
+A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged, unless no changes were made to the functionality of Virga. [A runner for the system tests](#a-runner-for-the-system-tests) below says how to set up the runner.
 
 ### How many environments to give the runner
 
