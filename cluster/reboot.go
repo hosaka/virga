@@ -15,11 +15,12 @@ var _ incusos.Rebooter = Module{}
 // stoppingModes are the values of cluster.evacuate that stop an instance in place of moving it.
 var stoppingModes = []string{"stop", "stateful-stop", "force-stop"}
 
-// Stays reports whether the evacuation of its member stops the instance there
-// and doesn't move it. That is the case when the cluster.evacuate of the
-// instance is "stop", "stateful-stop" or "force-stop". It is also the case when
-// cluster.evacuate is "auto" or not set and FixedBy names a device.
-func (i Instance) Stays() bool {
+// StopsOnEvacuation reports whether the evacuation of its member stops the
+// instance there and doesn't move it. That is the case when the
+// cluster.evacuate of the instance is "stop", "stateful-stop" or "force-stop".
+// It is also the case when cluster.evacuate is "auto" or not set and FixedBy
+// names a device.
+func (i Instance) StopsOnEvacuation() bool {
 	byDevice := len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto")
 
 	return byDevice || slices.Contains(stoppingModes, i.Evacuate)
@@ -73,7 +74,7 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 // cautionUnlisted cautions of what wasn't read that an instance on member may stop or be copied for.
 func cautionUnlisted(p *plan.Plan, s *State, member string) {
 	if s.VolumesUnread != "" {
-		p.Caution("more of " + member + "'s instances may stop or be copied, since the pools' volumes weren't all listed")
+		p.Caution("more of " + member + "'s instances may be copied, since the pools' volumes weren't all listed")
 	}
 
 	if s.NetworksUnread != "" {

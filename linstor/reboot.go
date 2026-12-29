@@ -102,7 +102,7 @@ func evacuationBeside(c *model.Cluster, member string, others []string) (mode, w
 	}
 
 	ctl, found := controllerOn(c, member)
-	if found && !ctl.Stays() {
+	if found && !ctl.StopsOnEvacuation() {
 		return stopInPlace, controllerMoves(ctl)
 	}
 
