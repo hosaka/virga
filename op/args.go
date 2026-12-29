@@ -10,13 +10,25 @@ import (
 	"strconv"
 )
 
-// Arg is an argument of an operation or a local command, a positional or a flag.
+// Arg describes one argument of an operation or of a local command, for the
+// command line and its help. For an operation, [New] makes the Args from the
+// arguments struct. For a [Local], the module writes them.
 type Arg struct {
-	Name       string
-	Help       string
+	// Name is the name of the argument. A positional argument shows as
+	// <name> in the usage line, and a flag is --name.
+	Name string
+
+	// Help is the text that the help prints for the argument.
+	Help string
+
+	// Positional is true for a positional argument and false for a flag.
 	Positional bool
-	List       bool // takes more than one value
-	Bool       bool
+
+	// List is true when the argument takes more than one value.
+	List bool
+
+	// Bool is true for a flag that takes no value.
+	Bool bool
 }
 
 // reserved are the flags the CLI adds to every operation.
