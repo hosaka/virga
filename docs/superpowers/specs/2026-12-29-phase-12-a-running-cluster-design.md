@@ -6,7 +6,9 @@ The stages are in the order in which they hold up a test of the repository's cod
 
 ## Phase 12a: a pool differs from node to node
 
-**The problem:** Incus wants every pool on every member and lets only a few of its keys differ between them, `source` among them. So where one node holds the drives of a pool, each of the others contributes a small volume on its boot drive, in IncusOS's own pool `local`. The cluster module's section can describe neither half, [cluster](2026-12-29-module-cluster-design.md). Its pools are on drives that every node has, and none can be a volume in `local`.
+This stage is built, and [cluster](2026-12-29-module-cluster-design.md) and [incusos](2026-12-29-module-incusos-design.md) have what it brought. The problem below is that of a Virga without the stage.
+
+**The problem:** Incus wants every pool on every member and lets only a few of its keys differ between them, `source` among them. So where one node holds the drives of a pool, each of the others contributes a small volume on its boot drive, in IncusOS's own pool `local`. The cluster module's section can describe neither half. Its pools are on drives that every node has, and none can be a volume in `local`.
 
 Incus can have a pool named `local` too, and the topology has no place for it either. When a node has no Incus seed, or one that asks for the defaults, IncusOS makes it on `local/incus`. Virga's seeds switch the defaults off, [Installing IncusOS](2026-12-29-installing-incusos-design.md) and [incusos](2026-12-29-module-incusos-design.md), so a node that Virga installs has IncusOS's pool of that name and not Incus's.
 
@@ -14,7 +16,7 @@ A repository's code can also create its Incus pools itself, those that differ fr
 
 This is where it fails, as read in the code and not tried:
 
-- **A join** answers Incus with the source of each pool that the topology lists, and of another one only where a module of the repository does, [cluster](2026-12-29-module-cluster-design.md). For a ZFS pool without a source, Incus refuses the join on IncusOS with `Loop backed pools aren't supported on IncusOS`, `Create` in `internal/server/storage/drivers/driver_zfs.go` at 7.8.0.
+- **A join** answers Incus with the source of each pool that the topology lists, and of another one only where a module of the repository does. For a ZFS pool without a source, Incus refuses the join on IncusOS with `Loop backed pools aren't supported on IncusOS`, `Create` in `internal/server/storage/drivers/driver_zfs.go` at 7.8.0.
 - **A virtual copy** has the pools of its topology alone, so infrastructure code that uses another one without creating it fails there.
 
 **Delivers:** a topology that describes a cluster with such a storage node. A virtual copy of it has its pools, and a node that joins gets its own source for each. A pool can be left to the repository's code. Virga then prepares the storage under it on each node and answers the join for it. Nobody has to describe Incus's pool `local`.
@@ -37,22 +39,22 @@ modules:
 
 | Key | What it says |
 |---|---|
-| `name` | as today. It can't be `local`, since the IncusOS pool of a node with drives has the pool's name, and `local` is IncusOS's own. |
+| `name` | the name of the Incus pool. It can't be `local`, since the IncusOS pool of a node with drives has the pool's name, and `local` is IncusOS's own. With `in_local` it must be a name that ZFS takes for a volume. |
 | `driver` | the driver of the Incus pool, whoever creates it. It is required on every pool and must be `zfs`, because the storage that Virga prepares under a pool is a ZFS volume and no other driver can use one. |
-| `drives`, `layout` | as today, for the nodes that `in_local` doesn't list. Each of those nodes must have each drive. When `in_local` lists every node, a pool can have no drives. |
+| `drives`, `layout` | the drives of the pool and the type of the IncusOS pool on them, for the nodes that `in_local` doesn't list. Each of those nodes must have each drive. When `in_local` lists every node, a pool can have no drives. |
 | `in_local` | the nodes that have the pool as a volume in IncusOS's pool `local`. linstor's `diskless` lists nodes the same way, [linstor](2026-12-29-module-linstor-design.md). |
-| `local_quota` | the quota of that volume, a size such as `20GiB`. Without it the volume has no quota. It is refused on a pool without `in_local`. |
-| `created_by` | `code` says that the repository's code creates the Incus pool. Without it, bootstrap creates the pool, as today. |
+| `local_quota` | the quota of that volume, a size above zero such as `20GiB`. Without it the volume has no quota. It is refused on a pool without `in_local`. |
+| `created_by` | `code` says that the repository's code creates the Incus pool. Without it, bootstrap creates the pool. |
 
-Both names are fixed. On a node with drives the IncusOS pool is named after the pool and the source is `<pool>/incus`, as today. On a node in `in_local` the volume is named after the pool and the source is `local/<pool>`. No key names either otherwise. A running cluster with other names is a question of 12d.
+Both names are fixed. On a node with drives the IncusOS pool is named after the pool and the source is `<pool>/incus`. On a node in `in_local` the volume is named after the pool and the source is `local/<pool>`. No key names either otherwise. A running cluster with other names is a question of 12d.
 
-`cluster.Settings` gets an exported method that returns the source of a pool on a node. Bootstrap, the join and the check use it, so the rule for a source is in one place. A repository's Go can call it with its own topology.
+`cluster.Settings` has an exported method, `Source`, that returns the source of a pool on a node. Bootstrap, the join and the check use it, so the rule for a source is in one place. A repository's Go can call it with its own topology.
 
 The linstor section builds its IncusOS pool from drives and a layout as before. It gets none of the three keys in this stage.
 
 ### What Virga does for a pool
 
-Virga prepares the storage under every pool of the section, on every node, before Incus needs it. On a node with drives that is the IncusOS pool and its volume `incus`, as today. On a node in `in_local` it is one step, which creates the volume `<pool>` in `local` with the quota, through `POST /1.0/system/storage/:create-volume`. Once the volume is there, the step is done.
+Virga prepares the storage under every pool of the section, on every node, before Incus needs it. On a node with drives that is the IncusOS pool and its volume `incus`. On a node in `in_local` it is one step, which creates the volume `<pool>` in `local` with the quota, through `POST /1.0/system/storage/:create-volume`. Once the volume is there, the step is done.
 
 A node in `in_local` always has that step, with or without a quota. Incus creates a missing dataset itself and sets `incusos:use=incus` on it, so without a quota the step does nothing that Incus doesn't do. It is there for three reasons:
 
@@ -68,7 +70,7 @@ What happens to the Incus pool depends on `created_by`:
 | A join of bootstrap | answers with the node's source | sends nothing for the pool, since the cluster doesn't have it yet |
 | A join after the apply | answers with the node's source | answers with the node's source |
 
-So a join answers for the pools of the section that the cluster has, each with the source that the topology gives the node. A join of bootstrap can't read which pools the cluster has, because bootstrap plans from a model of the time before the cluster formed. It goes by `created_by`, as the table says. The postconditions `every pool is created on ...` count the pools of the cluster already, so a pool that waits for the code doesn't fail them.
+So a join answers for the pools of the section that the cluster has, each with the source that the topology gives the node. A join of bootstrap can't read which pools the cluster has, because bootstrap plans from a model of the time before the cluster formed. It goes by `created_by`, as the table says. A join's wait and its postcondition go by the pools that the cluster has too, and the postcondition of bootstrap by the pools that Incus lists. So a pool that waits for the code fails none of them.
 
 ### A pool that the section lacks
 
@@ -94,10 +96,10 @@ The check reads `source` and not `volatile.initial_source`. Incus leaves `source
 
 ### The gates, the drive rule and `--wipe`
 
-- The gate `topology` also refuses a node in `in_local` that the topology lacks, a node that is listed twice, a pool named `local`, a `local_quota` that isn't a size or that is on a pool without `in_local`, and a `created_by` other than `code`.
+- The gate `topology` also refuses a node in `in_local` that the topology lacks, a node that is listed twice, a pool named `local`, a pool with `in_local` whose name ZFS doesn't take for a volume, a `local_quota` that isn't a size above zero or that is on a pool without `in_local`, and a `created_by` other than `code`.
 - It still refuses a drive that a node lacks, for every node that `in_local` doesn't list.
 - The drive rule says nothing for a node in `in_local`, since no drive is touched there.
-- `--wipe <node>:<drive>` for such a node is refused with the text there is today, `names drive data, which no pool of topology ... has on node-2`.
+- `--wipe <node>:<drive>` for such a node is refused, `names drive data, which no pool of topology ... has on node-2`.
 
 ### The quota
 
@@ -128,22 +130,28 @@ The example waits for a provider release with that import, [Further work](../../
 | The size of the volume | `local_quota` on the pool | No size: nothing stops the pool from filling the boot drive. A second size for a copy in the topology's `virtual` part: two places for one number, and a quota isn't a hardware fact. |
 | The proof of `created_by: code` | the area `cluster`, with the pool defined and created through the API | An example whose code creates the pool: no release of the provider imports a pool's entry of one member, and the provider drops the entry of a member that is removed. |
 
-**Its plan settles:**
+**Settles:**
 
-- The name of the check and the texts of the new refusals.
-- What the check says for a member whose pool wasn't read, in `virga status` and as the join's gate.
-- What Virga does with two pools that have the same source on one node, one of the section and one that the section lacks. A pool named `incus` with `in_local` has `local/incus`, which is where Incus's `local` is.
-- What a join does with a volume in `local` that still holds an earlier pool, on a node that was removed and not reinstalled. Incus refuses a dataset that isn't empty.
-- Which names a pool can have now that a volume takes its name. IncusOS refuses a `/` in a volume's name.
-- Which package of the area `cluster` has the cluster with a storage node, and which layers it keeps, since that cluster isn't the reference topology.
+- **The check is `cluster.PoolSources`,** and `cluster.Healthy` runs it. It isn't a named check of its own, so `virga status` has one line for the cluster. For a source that differs it says `pool data has the source local/dta on node-2, and the topology gives it local/data there`. For a pool that was read without a source it says `pool data on node-2 has no source in the model`. It passes on a model without a topology and on a topology without the section, and it fails on a section that isn't valid.
+- **A pool that wasn't read on a member** is passed over by `PoolSources`, since `Healthy` reports it already, `pool data on node-2 wasn't read: <why>`. The join's gate refuses such a pool on a member that is `Online`, with the same text, and passes over a member that isn't.
+- **A join goes by the pools that the cluster has,** in its answer, in its wait `<node> is online with its pools` and in its postcondition `every pool is created on <node>`. A join while a pool is `Pending` on every member goes through, and the repository's code defines the pool on the new member with its next apply. The exported `PoolsCreatedOn` and `Healthy` keep their meaning, and such a pool can still fail them. `PoolSources` and the join's gate on the sources pass over it.
+- **The cluster has a pool** when the model has the pool and, among its entries that were read, at least one isn't `Pending`. It also has the pool when no entry was read.
+- **A module answers for a pool outside the section** when one of its keys has the pool's entity, name and key, whatever the key's value or description. A module's keys are sent whatever the pool's status.
+- **Two pools with one source on a node** are refused by the join's gate, when one is of the section and the other isn't: `pool local has the source local/incus, which is where the topology puts pool incus on node-3. Give one of them another name`. The gate `topology` says nothing about them, since it can't know a pool outside the section.
+- **A volume in `local` that still holds an earlier pool** stays as it is. The volume step is done, since the volume is there, and Incus refuses the join with `Provided ZFS pool (or dataset) isn't empty`. The gate `node <node> can join` refuses a node before that when it was removed and not reinstalled, because its Incus is still clustered. [cluster](2026-12-29-module-cluster-design.md) says how to delete the volume.
+- **The name of a pool with `in_local`** is a letter, then letters, digits, `_`, `.`, `:` or `-`. A pool without `in_local` can have any name but `local`.
+- **A quota is sent in bytes and printed as a size,** in the largest unit from B to EiB that divides it with nothing left over. So the text is exact, and the topology's parser reads it back as the same number.
+- **The test has a package of its own in the area `cluster`,** `test/system/cluster/storage`. It makes an environment of its own and deletes it, so the kept environment stays the reference topology.
+- **The recorded models under `test/models/` weren't replaced as a whole.** They got only the `source` of each pool entry that was read, with the value that recording runs of the system tests and of the two examples observed. The reason is that 13 unit tests of `incusos`, `linstor` and `ovn` hold only on what the earlier runs happened to have: no `boot_id`, an update offer, the nodes where LINSTOR placed the replicas, and the member that leads. Phase 12b takes this up, [Phase 12b](#phase-12b-code-that-brings-linstor-s-controller).
 
 **Proven by:**
 
-- The area `cluster`, on a virtual cluster with one node whose drives the others lack. Its topology has two pools that differ from node to node, one that bootstrap creates and one with `created_by: code`. After the bootstrap the first pool is `Created` on every member, on the storage that the topology gives it there. The storage of the second is on every node, a volume in `local` has its quota, and the cluster has no pool of the second's name.
-- The same test then does what a repository's code does. It defines the second pool on each member with the topology's source and creates it, and it creates an Incus pool `local` on `local/incus`, all through the API. The cluster is healthy, with the check on the sources.
-- A node in `in_local` is then lost, removed, installed again and joined. It has its own source again for each of the three pools.
-- Decide tests of what the gate `topology` refuses, of the join's gate on a recorded model whose members differ in a source, and of the refusal for a pool that the section lacks and whose sources differ.
-- Unit tests of the check, and of the method that returns a source.
+- `TestClusterStorageNode` of the area `cluster`, on a virtual cluster with one node whose drives the others lack. Its topology has two pools that differ from node to node, one that bootstrap creates and one with `created_by: code`. After the bootstrap the first pool is `Created` on every member, on the storage that the topology gives it there. The storage of the second is on every node, a volume in `local` has its quota, and the cluster has no pool of the second's name.
+- The same test then does what a repository's code does. It defines the second pool on each member with the topology's source and creates it, and it creates an Incus pool `local` on `local/incus`, all through the API. The cluster is healthy, with the check on the sources, and Incus gives each of the three pools the source that a table in the test has.
+- A node in `in_local` is then lost, removed, installed again and joined. It has its own source again for each of the three pools, and the volume of the first pool has its quota again.
+- Unit tests of what the gate `topology` refuses and of the source that `Settings.Source` returns.
+- Decide tests of a join on a recorded model: the gate on members that differ in a source, each refusal for a pool that the section lacks, and a join while a pool is `Pending` on every member.
+- Unit tests of the check, on `clustered.json` with sources that differ. `cluster.Healthy`, with the check, also holds on `linstor.json` and `ovn.json`, the models of the two examples, each with its own topology.
 
 ## Phase 12b: code that brings LINSTOR's controller
 
@@ -158,6 +166,7 @@ The module that brings the controller is also longer than its work. One that ans
 - **A repository tests the code its real cluster runs, without a stand-in for the controller.** Or its author learns from the docs, before they write a module, that the code has to be able to create the controller on a single member.
 - **A module with one job is its hook, its step and little else,** and `examples/cluster-linstor` shows it that way, with `cluster.Exec`.
 - **The linstor section takes `created_by: code`,** beside its `pool`, with the meaning that 12a gives the key on a pool of the cluster section. Bootstrap then leaves the Incus pool on LINSTOR to the repository's code. 12a doesn't deliver it, because leaving that pool to the code changes the moment of its creation, and that order is what this stage's plan settles.
+- **The recorded models are recorded again as a whole.** The unit tests of `incusos`, `linstor` and `ovn` hold on models that are recorded again as `docs/TESTING.md` describes, and the models under `test/models/` are then recorded that way. 12a gave them only the source of each pool, because 13 of these tests hold only on what one earlier run happened to have, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node).
 
 **Its plan settles:**
 
@@ -224,7 +233,7 @@ What it does with them:
   - which files of values the root has, `*.auto.tfvars` for one, since the seam manifest has to name each, [Working with your HCL](2026-12-29-seam-design.md)
   - which providers it needs
   - where member names are written into resources instead of a placement file
-- **`virga status` compares the topology with the cluster,** which it doesn't do today.
+- **`virga status` compares the topology with the cluster.** Without this stage it compares the source of each pool alone, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node).
 - **The comparison shows a quota that differs from `local_quota`, and it fails nothing.** IncusOS sets a quota at a volume's creation alone, so only a new volume corrects it, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node). The import reads each volume's quota for the same key.
 
 **Its plan settles:**

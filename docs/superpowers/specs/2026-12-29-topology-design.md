@@ -1,6 +1,6 @@
 # The topology
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node).
 
 A topology is the one description of a cluster: its nodes, their drives and what each node is for. It is used three ways.
 
@@ -57,6 +57,7 @@ modules:
 
 - **Every node is a full cluster member.** A role beyond that, where OVN's centrals run for one, belongs to the section of the module that needs it.
 - **A module's settings are its own section under `modules`,** typed by the module, as its part of the model is. A section for a module the binary doesn't have is an error. [cluster](2026-12-29-module-cluster-design.md) has the cluster module's and [linstor](2026-12-29-module-linstor-design.md) the linstor module's.
+- **A pool can differ from node to node,** on drives of one node and as a volume in IncusOS's own pool `local` on another, [cluster](2026-12-29-module-cluster-design.md#its-section-of-the-topology).
 - **A topology whose nodes have an `address` describes real hardware.** Every node has one or none does. It is an IP address or a host name, with Incus's port 8443 unless it gives another, `10.0.0.11` for one, and the founder's becomes its `cluster.https_address`. A prefix length, unbalanced brackets, an empty port and port 0 are refused, and so are two nodes at the same address and port. A virtual cluster made from the same topology ignores them.
 - **`hardware` holds IncusOS's own seed types and only `virga incusos media` reads it,** [incusos](2026-12-29-module-incusos-design.md): `install`, `network`, `update`, `provider`, `services` and `applications`. A node has its own because nodes differ in them. `services` can hold OVN settings that name the node, and an application such as `gpu-support` belongs to the node that has the GPU.
 - **It may hold secrets,** a WireGuard key for one, and stays out of everything else Virga writes, [The model and checks](2026-12-29-model-and-checks-design.md). The file is in your repository all the same, and a build that embeds it holds it too, [What Virga reads and writes](2026-12-29-files-design.md).
