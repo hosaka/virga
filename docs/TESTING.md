@@ -1,6 +1,6 @@
 # How Virga is tested
 
-This is how Virga's tests are run and written. It isn't part of the specification. `docs/SPEC.md` is, and [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has what these tests promise.
+This document says how to run and write the tests of Virga. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) says what these tests promise.
 
 ## What a branch runs
 
@@ -28,7 +28,7 @@ The whole suite runs in two more ways:
 - **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 - **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has the workflows and [A runner for the system tests](SPEC.md#a-runner-for-the-system-tests) the runner.
+A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has the workflows, and [A runner for the system tests](#a-runner-for-the-system-tests) below says how to set up the runner.
 
 ### How many environments to give the runner
 
@@ -44,6 +44,83 @@ The repository's Actions variable `VIRGA_SYSTEM_ENVS` says how many environments
 - **The area `ovn` isn't in these times.** It adds about 13 minutes in one environment.
 - **Count 4 CPUs and 12 GiB of memory for each environment.** A run used less memory than that, but 12 GiB is what its three nodes may take.
 - **More environments help less and less.** On this runner 3 is the best choice: with 4 all the CPUs were busy at times, and the run was only 4 minutes shorter.
+
+## A runner for the system tests
+
+A runner that runs `just test system` for the workflows is the host of a virtual cluster. So it needs everything that [Requirements](SPEC.md#requirements) asks of such a host. This section says what it needs in addition.
+
+Virga expects a runner that this repository has to itself, and a job that runs on the host.
+
+The job runs on the host, and not in a container, because of the network. The mirror is the part of Virga that serves a release to the nodes, [Releases](superpowers/specs/2026-12-29-incusos-releases-design.md). It listens on the address of the bridge of the environment, and the tests connect to the nodes over that bridge, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). So the tests must run in the network namespace in which the Incus daemon makes its bridges. A job on the host does. A job in a container has a namespace of its own. Forgejo's runner sets the network for all of its jobs at once, and it ignores `--network` in the container options of a job. This was seen on runner 13.2.
+
+The repository has the runner to itself for two reasons. A run holds the machine for 40 to 110 minutes. And the job of a run is root on a host that has KVM and the Incus daemon. A runner that is registered for this repository alone gives neither the wait nor the host to the jobs of another repository.
+
+### What the runner needs
+
+| The runner needs | Why |
+|---|---|
+| Incus 7.0 or newer, [Incus and IncusOS](SPEC.md#incus-and-incusos), installed on the host as a service that keeps running after a job ends | The package of a distribution can be older. Debian 13 has 6.0. Incus brings QEMU, the UEFI firmware and swtpm, which [Requirements](SPEC.md#requirements) asks for. A run first deletes what an earlier run left, [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md). |
+| The `virga` remote in the Incus client configuration of the user that runs the jobs | Virga builds virtual clusters only on the Incus server behind this remote, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). When you set up the runner, add it one time: `incus remote add virga unix://`. |
+| The cache directory of that user, kept between jobs, with about 33 GB | It holds the release store, [What Virga reads and writes](superpowers/specs/2026-12-29-files-design.md). "The cache directory" below has the numbers. |
+| Room for the pool: 200 GiB where Incus keeps its loop files, or a btrfs pool that exists already and that `VIRGA_POOL` names | "The pool" below says how much the tests can use. |
+| Memory that belongs to the runner for the whole run: 12 GiB for each environment that runs at the same time, and room for the daemon, the build and the page cache | The reference topology takes 12 GiB. If a node loses its memory during a test, the run fails, and the failure looks like a fault of Virga. |
+| 4 CPUs for each environment that runs at the same time | The table above shows what a run used. |
+| One job at a time | A run starts by deleting every environment on the daemon, and that includes the environments of another run. |
+| A time limit for the job that a whole run fits in | `just test system` stops a package of the tests at 60 minutes, and it has no limit for the whole run. The workflows give the job 170 minutes. |
+| git, curl and Node on the host | The actions of the workflow run on the host. Go and `just` come from mise, [Dependencies](superpowers/specs/2026-12-29-toolchain-design.md#dependencies). |
+| The internet | The tests read the index and the files of upstream, and the node that `TestInstallFromMedia` installs follows its default provider. The area `ovn` takes images from `images.linuxcontainers.org`, and packages from `pkgs.zabbly.com` and the mirrors of Debian. "Running them" below says more. |
+
+### The pool
+
+For each environment that runs at the same time, the pool can hold two environments: the kept environment, and the environment that a test makes. Each of the two can grow to 162 GiB at most. The disks are thin, so the environments use less, [The topology](superpowers/specs/2026-12-29-topology-design.md).
+
+The loop file that Virga creates is sparse, and 200 GiB is the most that it can grow to, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). If the loop file is on a file system of its own, it cannot fill the file system that the runner works on. A btrfs pool that has a disk to itself cannot fill it either. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) says which of the two the runs use.
+
+### The cache directory
+
+The cache directory holds the release store. Beside the store it holds the files that name the release that last passed the tests on each channel. The store takes most of the room, and these are its numbers:
+
+- A release is about 4.3 GB.
+- The release under test is 3.9 GB more, about 8.2 GB, because `TestInstallFromMedia` downloads its raw image.
+- A nightly run is a run of System tests daily. If the store held nothing else, a nightly run that passes leaves three releases, about 17 GB: the daily build that it tested, the stable release that it took as the older release, and the stored stable release before that one.
+- A run of System tests on a stable release that passes leaves two releases there.
+- A run of System tests between two nightly runs tests the newest stable release. That release is in the store already, so the run adds only its raw image, 3.9 GB. The store then holds about 21 GB.
+- The next nightly run adds the new build under test, 8.2 GB. While it runs, `TestInstallFromMedia` also makes an image beside the store, which is about as large as the raw image, 3.4 GB. This is about 32 GB in all.
+
+The 33 GB are enough for all of this while no build fails. They are not enough for more. A new stable release that a run takes as the older release adds 4.3 GB until the run passes. A run that fails deletes nothing. So each build that failed stays until a later run passes, and each can take 8.2 GB, [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md).
+
+### The configuration of the host
+
+The workflows name no host. They read the configuration of the host from the Actions variables of the repository:
+
+- `VIRGA_SECUREBOOT` is the Secure Boot configuration of the host, [The substrate](superpowers/specs/2026-12-29-substrate-design.md).
+- `VIRGA_POOL` is the btrfs pool of the host to use.
+- `VIRGA_SYSTEM_ENVS` is the number of environments that run at the same time. Give the number that the runner has the memory, the CPUs and the pool for. When the variable is unset, it is 1.
+- `VIRGA_FIRMWARE_COMMAND` is a command that prints the version of the firmware that the daemon uses. The summary of a run shows it. The Incus API gives its own version and the version of QEMU, but nothing gives the version of the firmware.
+
+### The firewall
+
+Incus keeps firewall rules of its own. It has an nftables table with rules for its bridges only, and the bridge of an environment exists only while the environment exists.
+
+If the firewall of the host drops packets by default, it must let the nodes connect to the address of the bridge on any port, because the mirror listens there. It must also forward and masquerade what the nodes send out. Every host of a virtual cluster needs this, [Requirements](SPEC.md#requirements).
+
+A second container runtime on the host is the usual cause of a conflict. Docker sets the policy of the forward chain to drop, and then you must allow by hand what the bridges of Incus need. A runner that the repository has to itself has no other runtime.
+
+### A runner that is a virtual machine
+
+A runner can be a virtual machine. The nodes are then guests of a guest. The tests of Virga start containers in the nodes and never a virtual machine, so a runner needs no more than these two levels.
+
+Such a runner needs this from its hypervisor:
+
+- Nested virtualization is on, and the runner gets a CPU model that has the virtualization extension. In practice this is the CPU model of the host. `/dev/kvm` in the runner shows both.
+- The memory of the runner is fixed, with no ballooning. A hypervisor that takes memory back from the runner takes it from nodes that run. With no swap, the kernel of the runner then kills a node.
+- The file system of the pool is a disk of its own from the hypervisor. You can then size, wipe and replace it without the system disk of the runner.
+
+The nodes boot the firmware that the Incus of the runner ships, whatever firmware the hypervisor has. `VIRGA_SECUREBOOT` follows the package that the Incus of the runner comes from, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). A package that brings its own QEMU and firmware decides its value, whatever the distribution under it.
+
+A run takes longer than on hardware. On the runner below, a run in two environments took 61 minutes. The development workstation took 43 minutes for the same tests. The table above has the times for other numbers of environments.
+
+The runner that this was seen on is a virtual machine with Debian 13 and kernel 6.12. Its Incus 7.8 comes from Zabbly's package, which brings its own QEMU 11.2 and UEFI firmware, and swtpm in its `incus-base`. `VIRGA_SECUREBOOT` is `false` there, and the pool is a btrfs pool that existed already, on a disk of its own.
 
 ## The areas
 
@@ -127,6 +204,8 @@ What a run needs, beside what [Requirements](SPEC.md#requirements) asks of the h
 - **Room on the pool.** A node has a 50 GiB root and a 4 GiB data drive, thin on the pool, so an environment of three nodes takes 162 GiB at most. Each place can have two environments on the pool, its kept one and the one a test makes. The pool Virga creates has 200 GiB, less than the two ceilings together.
 - **The release store.** The two newest stable releases are about 1.7 GB of downloads and 8.5 GB in the store. `TestInstallFromMedia` downloads the raw image, 510 MB, the first time.
 - **The internet,** for upstream's index, the downloads and the node of `TestInstallFromMedia`. The area `ovn` takes its containers' images from `images.linuxcontainers.org` and installs OVN from `pkgs.zabbly.com` and Debian's mirrors in each test. It fails when `pkgs.zabbly.com` doesn't have the OVN series that the members of the release under test run.
+
+The development workstation runs Void Linux with kernel 6.18, Incus 7.6 and QEMU 11.1, and it has a btrfs pool.
 
 The variables a run reads:
 
