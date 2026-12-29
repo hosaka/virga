@@ -348,7 +348,7 @@ import (
 )
 
 func TestScenario(t *testing.T) {
-	fmt.Printf("reuse=%s\ncgo=%s\n", os.Getenv("VIRGA_REUSE_STALE"), os.Getenv("CGO_ENABLED"))
+	fmt.Printf("reuse=%s\ncgo=%s\nreplace=%s\n", os.Getenv("VIRGA_REUSE_STALE"), os.Getenv("CGO_ENABLED"), os.Getenv("VIRGA_REPLACE"))
 }
 
 func TestFails(t *testing.T) {
@@ -380,6 +380,7 @@ func runTest(t *testing.T, dir string, o adapter.TestOptions) (int, string) {
 func TestTestRunsTheScenarios(t *testing.T) {
 	dir := scenarios(t)
 	t.Setenv("VIRGA_REUSE_STALE", "")
+	t.Setenv("VIRGA_REPLACE", "")
 	t.Setenv("CGO_ENABLED", "1")
 	t.Setenv("FAIL_IT", "")
 	write(t, filepath.Join(dir, "sub", "sub_test.go"), `//go:build virga
@@ -394,13 +395,18 @@ func TestInSub(t *testing.T) {}
 `)
 
 	code, stdout := runTest(t, dir, adapter.TestOptions{})
-	if code != 0 || !strings.Contains(stdout, "--- PASS: TestScenario") || !strings.Contains(stdout, "reuse=\ncgo=0\n") {
-		t.Errorf("Test() = %d with stdout\n%s\nwant 0, TestScenario passing, reuse= empty and cgo=0", code, stdout)
+	if code != 0 || !strings.Contains(stdout, "--- PASS: TestScenario") || !strings.Contains(stdout, "reuse=\ncgo=0\nreplace=\n") {
+		t.Errorf("Test() = %d with stdout\n%s\nwant 0, TestScenario passing, reuse= and replace= empty and cgo=0", code, stdout)
 	}
 
 	code, stdout = runTest(t, dir, adapter.TestOptions{ReuseStale: true})
 	if code != 0 || !strings.Contains(stdout, "reuse=1\n") {
 		t.Errorf("Test() with ReuseStale = %d with stdout\n%s\nwant 0 and reuse=1", code, stdout)
+	}
+
+	code, stdout = runTest(t, dir, adapter.TestOptions{Replace: true})
+	if code != 0 || !strings.Contains(stdout, "reuse=\ncgo=0\nreplace=1\n") {
+		t.Errorf("Test() with Replace = %d with stdout\n%s\nwant 0 and replace=1 alone", code, stdout)
 	}
 
 	code, stdout = runTest(t, dir, adapter.TestOptions{Args: []string{"-run", "TestNone"}})
