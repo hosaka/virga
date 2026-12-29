@@ -250,7 +250,7 @@ func (t *Topology) Section(module string, out any) (found bool, err error) {
 func (t *Topology) CheckModules(names []string) error {
 	for _, module := range slices.Sorted(maps.Keys(t.Modules)) {
 		if !slices.Contains(names, module) {
-			return fmt.Errorf("topology %s has a section for module %s, which this binary doesn't have", t.Name, module)
+			return fmt.Errorf("topology %s has a section for module %s, which isn't loaded. Import the module in virga/main.go, add it to Modules there and run go mod tidy in virga/", t.Name, module)
 		}
 	}
 
