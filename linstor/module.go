@@ -56,7 +56,10 @@ replica is being deleted.
 
 A satellite of another version than LINSTOR's controller reports nothing about its
 replicas. If it is on a member, the check accepts it, so the state of those replicas isn't
-known. On a cluster without LINSTOR the check passes.`,
+known.
+
+On a cluster without LINSTOR the check passes, unless the topology has a section for
+linstor.`,
 		},
 		{
 			Name:    "linstor.agrees",
@@ -65,8 +68,10 @@ known. On a cluster without LINSTOR the check passes.`,
 			Covers: `The check passes when every volume and snapshot that Incus has on LINSTOR exists in
 LINSTOR, and the other way around. It ignores a resource that Incus didn't create.
 
-It only compares the two lists. virga linstor synced checks the replicas. On a cluster
-without LINSTOR the check passes.`,
+It only compares the two lists. virga linstor synced checks the replicas.
+
+On a cluster without LINSTOR the check passes, unless the topology has a section for
+linstor.`,
 		},
 	}
 }
