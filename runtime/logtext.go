@@ -11,7 +11,20 @@ import (
 	"github.com/fatih/color"
 )
 
-// WriteLog writes the log of operation id for a person, colored or plain: each run with its outcomes by section, the gates that held in one line and a step's start left out once it ended, and where the run's full log is.
+// WriteLog writes the log of the operation id to w as text for a person. This
+// is what virga operation log prints. If colored is true, the text has colors
+// for a terminal.
+//
+// The text has a part for each run of the operation. A part starts with the id
+// of the run. Then it has a line for each [Outcome], under the title of its
+// section of the plan, in the form "<time> <kind> <name>: <outcome>,
+// <message>". If the entry took 10 seconds or more, the line also says how
+// long. The gates that held share one line. WriteLog leaves out the line that
+// says that a step started when a later line says how the step ended. The part
+// ends with the path of the log of the run, or with the path that the log had
+// when the file is gone.
+//
+// WriteLog returns the errors of [Records.Log], and the error of w.
 func (s *Records) WriteLog(w io.Writer, id string, colored bool) error {
 	log, err := s.Log(id)
 	if err != nil {

@@ -21,7 +21,11 @@ import (
 // stopGrace is a machine's shutdown before it is stopped by force.
 var stopGrace = 2 * time.Minute
 
-// FormedDeadline bounds how long virga env start waits for the nodes to say whether they are a cluster, for poweron's gates and, after a poweron that a carrier carried out, for the members to reach each other. Tests shorten it.
+// FormedDeadline is how long [Run.StartEnv] waits, in all, for the nodes to say
+// whether they are a cluster and for the gates of the power-on to hold. If a
+// command carries out the power-on, the members also have the rest of this time
+// to reach each other, and 2 minutes at least. It is a variable so that a test
+// can set a shorter time.
 var FormedDeadline = 15 * time.Minute
 
 // formedWait is the wait of Formed, which asks the nodes' own Incus.
@@ -30,7 +34,9 @@ const formedWait = "the nodes say whether they are a cluster"
 // envKind is the kind of the lines that stop and start an environment.
 const envKind = "env"
 
-// ErrPowerOffRefused means the poweroff of a stop refused, so nothing changed. It comes with ErrRefused.
+// ErrPowerOffRefused is the error that [Run.StopEnv] and [Run.SnapshotLayer]
+// wrap when Virga refused the power-off of the cluster, so no machine stopped.
+// Such an error wraps [ErrRefused] too.
 var ErrPowerOffRefused = errors.New("the poweroff refused")
 
 // powerOffRefusal is the refusal of a stop's poweroff, with that refusal's text.
@@ -46,7 +52,25 @@ func (p powerOffRefusal) Unwrap() []error {
 	return []error{ErrPowerOffRefused, p.refusal}
 }
 
-// StopEnv powers the environment's cluster off when one is formed, then stops every machine that still runs through the host. A poweroff that refuses is ErrPowerOffRefused. With force it stops every machine at once and runs no operation.
+// StopEnv stops the machines of the environment e, as virga env stop does. The
+// target of the run must be the target of e.
+//
+// If a cluster is formed on the nodes, StopEnv first powers it off. It carries
+// out the power-off operation of the module that implements [op.Power], as
+// [Run.Operate] does. Then it stops each machine that still runs. A machine has
+// 2 minutes to shut down before StopEnv stops it by force.
+//
+// If no module implements op.Power, StopEnv runs no operation and stops the
+// machines. It does the same when the model has no formed cluster. In that case
+// it prints why it powers nothing off, unless every node answers that it is in
+// no cluster.
+//
+// With force, StopEnv observes nothing, runs no operation and stops every
+// machine at once, as a power cut does.
+//
+// If no machine runs, StopEnv prints that the environment is stopped already
+// and returns nil. If Virga refuses the power-off, the error wraps
+// [ErrPowerOffRefused] and [ErrRefused], and nothing changed.
 func (r *Run) StopEnv(ctx context.Context, e *env.Env, force bool) error {
 	running, err := e.Running()
 	if err != nil {
@@ -145,7 +169,34 @@ func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
 	}
 }
 
-// StartEnv starts every machine that doesn't run, waits within FormedDeadline for the nodes to say whether they are a cluster and, when they are, for the power-on's gates, then powers the cluster on. It ends once every node is ready. It starts no lost node's machine and doesn't wait for one itself, with a line that names them, though the plan of the power-on still waits for a lost node that is a member until virga cluster remove takes it out. A power-on that refuses is a refusal only when every machine ran already.
+// StartEnv starts the machines of the environment e and powers its cluster on,
+// as virga env start does. The target of the run must be the target of e.
+// StartEnv works in this order:
+//
+//  1. It starts each machine that doesn't run.
+//  2. It waits until the nodes say whether they are a cluster, as [Run.Formed]
+//     does.
+//  3. If they are a cluster, it waits until the gates of the power-on operation
+//     hold, and then it carries that operation out. This is the power-on of the
+//     module that implements [op.Power]. Without such a module, StartEnv skips
+//     this.
+//  4. It waits until the IncusOS of every node reports that the system is
+//     ready.
+//
+// The waits of 2 and 3 share the time of [FormedDeadline]. If a command carries
+// out the power-on, StartEnv also waits until every member reaches the others.
+//
+// A lost node is a node that a fault destroyed. A fault is something that Virga
+// does to an environment in a test and that an operator never does on purpose.
+// StartEnv doesn't start the machine of a lost node and doesn't wait for it,
+// and it prints a line that names the lost nodes. The plan of the power-on
+// still waits for a lost node that is a member, until virga cluster remove
+// takes it out of the cluster.
+//
+// If a wait ran out of time, the error wraps [ErrTimeout] and says how to go
+// on. If Virga refuses the power-on, the error wraps [ErrRefused] only when
+// every machine ran already. When StartEnv started a machine before, something
+// changed, and the error doesn't wrap it.
 func (r *Run) StartEnv(ctx context.Context, e *env.Env) error {
 	end := time.Now().Add(FormedDeadline)
 
@@ -338,7 +389,18 @@ func eachNode(nodes []string, do func(node string) error) error {
 	return errors.Join(errs...)
 }
 
-// Formed waits until the nodes say whether they are a cluster. It is true once one of nodes answers clustered, which one that starts does only once its database has a quorum, and false once every one has answered that it isn't. An error says that neither came to pass within deadline, ErrTimeout with the last report, or that ctx ended, and false then says nothing about the nodes.
+// Formed waits until the nodes say whether they are a cluster. nodes are names
+// in the Addresses of the run's target. Formed asks the Incus of every one of
+// them at the same time, at once and then every 10 seconds, and it prints a
+// line each time the answers change.
+//
+// Formed returns true as soon as one node answers that it is clustered. It
+// returns false when every node answered that it is not clustered.
+//
+// If neither happened within deadline, Formed prints the diagnosis of the nodes
+// and returns an error that wraps [ErrTimeout] and has the last answers. If ctx
+// ends, it returns the error of ctx. With an error the result is false, and
+// that says nothing about the nodes.
 func (r *Run) Formed(ctx context.Context, nodes []string, deadline time.Duration) (bool, error) {
 	var a answers
 

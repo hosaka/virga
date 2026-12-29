@@ -35,7 +35,12 @@ func (u unstageable) Unwrap() error {
 	return u.error
 }
 
-// CheckSeam refuses a setup whose manifest m doesn't hold whatever the repository, or that has none while one of modules works on the staged copy.
+// CheckSeam makes sure that the seam manifest m of a setup fits modules.
+//
+// If m is not nil, CheckSeam returns the error of its Validate, which doesn't
+// look at a repository. If m is nil, it returns an error when one of modules
+// works on the staged copy, which is a module that implements [seam.User]. Such
+// a setup must have a manifest.
 func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 	if m != nil {
 		return m.Validate()
@@ -50,7 +55,17 @@ func CheckSeam(m *seam.Manifest, modules []module.Module) error {
 	return nil
 }
 
-// Repository is the repository whose adapter is at or above dir, "" for the working directory, and the files of it that m stages, once git's list has passed m's check. It copies nothing.
+// Repository finds the repository that Virga makes the staged copy of. It
+// returns the path of the repository and the files of it that the seam manifest
+// m stages. It copies nothing.
+//
+// dir is the virga/ directory of the repository, or a directory in it. If dir
+// is "", Repository starts from the working directory. The repository is the
+// directory above the virga/ directory.
+//
+// Repository lists the files of the repository with git, which has 30 seconds
+// for that. It returns an error when it finds no virga/ directory, when git
+// fails, and when the list doesn't fit m. m must not be nil.
 func Repository(ctx context.Context, m *seam.Manifest, dir string) (repo string, staged []seam.Entry, err error) {
 	repo, adapter, err := seam.Locate(dir)
 	if err != nil {
@@ -94,7 +109,15 @@ func fileInput(e seam.Entry, sum string) layer.Input {
 	return layer.Input{Name: filePrefix + e.Path, Hash: sum}
 }
 
-// Staged is Layers.Staged: an input "file <path>" for each file that m stages from the repository of dir, and the packages that write the environment files. It is nil for a nil m.
+// Staged returns the function for the Staged of [Layers]. m is the seam
+// manifest of the setup, and dir is as in [Repository]. Staged returns nil when
+// m is nil, which is the right value for a setup without a seam manifest.
+//
+// The function reads the repository on each call. It returns an input for each
+// file that m stages, with the name "file <path>" and the hash of the file. It
+// also returns the import paths of the packages that write the environment
+// files into the staged copy. The key of each layer that needs the staged copy
+// is made of both.
 func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layer.Input, []string, error) {
 	if m == nil {
 		return nil
@@ -187,12 +210,16 @@ func noneSays(working []module.Module) string {
 	return "none of its modules " + strings.Join(names[:last], ", ") + " and " + names[last] + " says so"
 }
 
-// SetPlacement gives the run the placement edits that each staging from now on makes, in place of the ones it had.
+// SetPlacement sets the placement edits of the run. A placement edit sets one
+// placement attribute to a member of the cluster. From now on Virga makes these
+// edits in the placement file of each staged copy of this run, in place of the
+// edits that the run had before. The run keeps a copy of edits.
 func (r *Run) SetPlacement(edits []seam.Edit) {
 	r.placement = slices.Clone(edits)
 }
 
-// Placement is the placement edits that each staging makes.
+// Placement returns a copy of the placement edits that Virga makes in each
+// staged copy of this run, as [Run.SetPlacement] set them.
 func (r *Run) Placement() []seam.Edit {
 	return slices.Clone(r.placement)
 }

@@ -34,13 +34,47 @@ const (
 	consoleLines   = 40
 )
 
-// ErrTimeout means a wait's check didn't hold by its deadline.
+// ErrTimeout is the error that a wait wraps when its check didn't hold by its
+// deadline. A wait of [Run.Wait], [Run.Operate], [Run.Formed], [Run.StartEnv]
+// or [Run.Ensure] can end with it. When one does, the run printed the diagnosis
+// of the nodes already.
 var ErrTimeout = errors.New("the wait's deadline passed")
 
-// ErrStalled means a wait's remedy fixed something and its report still didn't change.
+// ErrStalled is the error that a wait wraps when its remedy fixed something and
+// the report of its check still stayed the same. The remedy is what a wait runs
+// to fix what keeps its check from holding. A wait of [Run.Wait],
+// [Run.Operate], [Run.StartEnv] or [Run.Ensure] can end with it. When one does,
+// the run printed the diagnosis of the nodes already.
 var ErrStalled = errors.New("the wait's remedy changed nothing")
 
-// Wait waits as held does, without the model.
+// Wait carries out the wait w: it asks the check of w again and again until the
+// check holds. Wait observes the cluster at once and then every 10 seconds, and
+// it asks the check about each model. If w has a Probe, Wait asks the probe
+// every 2 seconds in place of the check, and it doesn't observe. It prints a
+// line each time the report changes, and a line when the wait ends.
+//
+// Wait returns nil when the check holds. Otherwise it returns one of these
+// errors:
+//
+//   - An error that wraps [ErrTimeout], when the Deadline of w passed.
+//   - An error that wraps [model.ErrWontRecover], when the check reported that
+//     waiting won't help.
+//   - An error that wraps [ErrStalled], when the Remedy of w fixed something
+//     and the report stayed the same after it.
+//   - The error of the Remedy, when the remedy marked it with [plan.Final].
+//   - The error of ctx, when ctx ended.
+//
+// Each of the first three errors has the last report of the check, and the text
+// of the OnFailure of w after it. Before a timeout and a stall, Wait prints the
+// diagnosis as [Run.Diagnose] does, and the path of the log of the run.
+//
+// Wait runs the Remedy of w when the report stayed the same for the Stall of w.
+// It runs the remedy again after each further Stall, until the remedy fixes
+// something. From then on the report must change within the Settle of the
+// remedy, or within Stall when Settle is 0. Otherwise the wait stalled.
+//
+// The check never gets the model of a cluster that didn't list its members.
+// Such an observation counts as a report that the check doesn't hold.
 func (r *Run) Wait(ctx context.Context, w plan.Wait) error {
 	_, err := r.held(ctx, w)
 
@@ -245,7 +279,17 @@ func (r *Run) diagnosed(ctx context.Context, name, why string, last *model.Clust
 	r.event(Event{Kind: "log", Message: filepath.Join(r.Dir, "log")})
 }
 
-// Diagnose prints what each node of c sees on its own, the nodes asked in parallel, each within a minute.
+// Diagnose prints the diagnosis of the nodes of the model c, which is what each
+// node says when Virga asks it at its own address. It asks every
+// [module.Diagnoser] among the modules of the run about every node. It asks all
+// nodes at the same time, and each node has one minute. Then it prints the
+// findings under the name of each node, in the order of the names, as lines of
+// the kind "diagnosis".
+//
+// If no module got an answer from a node of an environment, Diagnose adds what
+// the virtual machine of the node says. That is the last 20 entries of the
+// journals of incus-osd and incus, when the Incus agent in the machine answers,
+// and the last 40 lines of the console log.
 func (r *Run) Diagnose(ctx context.Context, c *model.Cluster) {
 	r.diagnosis(fmt.Sprintf("diagnosis of %s, what each node sees on its own:", r.target.Name))
 

@@ -19,21 +19,68 @@ import (
 // postDeadline is how long the postconditions may take to hold, which tests shorten.
 var postDeadline = 5 * time.Minute
 
-// ErrRefused means an operation was refused before it changed anything.
+// ErrRefused is the error that this package wraps when it refuses to do
+// something before it changed anything. Test for it with errors.Is.
+//
+// [Run.Operate] refuses an operation when a gate fails, when the cluster has an
+// unfinished operation, and when nobody confirms a change to a real cluster.
+// The functions for targets, layers and records refuse too, and the comment of
+// each says when.
 var ErrRefused = errors.New("refused, nothing changed")
 
-// Request is one run of an operation.
+// Request is one run of an operation, as [Run.Operate] takes it. Name and
+// Intent are required.
 type Request struct {
-	Name     string // "cluster.bootstrap"
-	Intent   op.Intent
-	DryRun   bool
-	Yes      bool
-	Confirm  func(prompt string) (bool, error) // nil when stdin isn't a terminal
-	Resume   string                            // the id of the record to go on with, "" starts one
-	Observed *model.Cluster                    // the model to plan from, nil observes first
-	By       Carrier                           // nil: the plan's gates and steps, or its spec's command
-	Detach   func(id string)                   // set: Operate stops once the record is written, leaves it held by no process and calls Detach with its id
-	Begins   func(again bool) error            // called before the first change of this run, with again when an earlier run of the operation changed something
+	// Name is the name of the operation after the name of its module, such
+	// as "cluster.bootstrap". Virga prints it and saves it in the record.
+	Name string
+
+	// Intent is the operation with its arguments. It makes the plan.
+	Intent op.Intent
+
+	// DryRun makes Operate stop after it asked the gates and printed the
+	// plan. It changes nothing and writes no record. A dry run on a cluster
+	// with an unfinished operation is not refused. It notes that operation
+	// in the plan.
+	DryRun bool
+
+	// Yes says that the user confirmed the change to a real cluster
+	// already, so Operate doesn't ask.
+	Yes bool
+
+	// Confirm asks the user to confirm a change to a real cluster. It gets
+	// the prompt and returns whether the user typed yes. If it is nil and
+	// Yes is false, Operate refuses to change a real cluster. Operate never
+	// asks about an environment.
+	Confirm func(prompt string) (bool, error)
+
+	// Resume is the id of the record of the unfinished operation to go on
+	// with. If it is "", Operate starts a new operation.
+	Resume string
+
+	// Observed is the model to make the plan from. If it is nil, Operate
+	// observes first.
+	Observed *model.Cluster
+
+	// By carries out the operation in place of the gates and the steps of
+	// the plan. If it is nil, the external command of the operation's
+	// definition does that when the definition has one. Otherwise Virga
+	// carries out the plan itself.
+	By Carrier
+
+	// Detach makes Operate stop when it wrote the record, before the first
+	// step. Operate then leaves the record without a holder and calls
+	// Detach with the id of the record, so that another process can go on
+	// with it as a resume. If Detach is nil, Operate carries the plan out
+	// itself.
+	Detach func(id string)
+
+	// Begins is the function that Operate calls before the first change
+	// that this run makes to the cluster. again is true when an earlier run
+	// of the same operation changed something already, or may have. If
+	// Begins returns an error, Operate doesn't make that change. Begins can
+	// be nil.
+	Begins func(again bool) error
 }
 
 // operation is one Operate: the request, its record, its plan and the newest model.
@@ -51,7 +98,57 @@ type operation struct {
 	changes bool           // Begins was called, since something is about to change
 }
 
-// Operate observes, unless the request gives the model, has the operation read what else it needs into that model, plans, refuses on a failed gate or a repository that a module of the operation can't stage, and carries the plan out under the operation's record. A resume goes on with the record Request.Resume names, its plan built from the recorded model. The plan's model pins the nodes that are no members for the run. A carrier carries the operation out in place of the gates and the steps that keep no fact, with no record, and its plan's postconditions are checked after it. Request.Detach leaves the record for another process to go on with.
+// Operate carries out the operation of q on the target of the run. The run must
+// have a target. Operate works in this order:
+//
+//  1. It observes the cluster, unless q has a model in Observed. Then the
+//     operation reads what else it needs into the model.
+//  2. It makes the plan and asks every gate. If a gate fails and the plan gives
+//     it time, Operate observes again every 2 seconds for that long and asks
+//     all gates again.
+//  3. It prints the plan when the target is a real cluster, in a dry run, in a
+//     resume and in a detached run. A dry run ends here.
+//  4. It asks the user to confirm when the target is a real cluster, unless q
+//     has Yes.
+//  5. It creates the record of the operation, and it carries out the steps and
+//     the waits in the order of the plan. It skips a step that is done already.
+//  6. It waits until every postcondition holds, for 5 minutes at most, and then
+//     it sets the record to done.
+//
+// Up to the confirmation, Operate changes nothing, and an error that wraps
+// [ErrRefused] says that it refused. These are the main cases:
+//
+//   - A gate fails. The error has the reason of each gate that fails.
+//   - The cluster has an unfinished operation, and q is neither a dry run nor a
+//     resume.
+//   - A module of the operation works on the staged copy, and the repository
+//     can't be staged.
+//   - The target is a real cluster, and the user doesn't confirm or can't be
+//     asked.
+//
+// After Operate created the record, an error leaves the operation unfinished.
+// The error then ends with the sentence of [GoOn], which names the commands
+// that resume and abandon the operation. If a wait failed, the error wraps
+// [ErrTimeout] or [ErrStalled]. Operate also stops when ctx ends.
+//
+// If q has the id of a record in Resume, Operate goes on with that operation.
+// It makes the plan from the model in the record, and it asks the gates about a
+// new observation. Operate refuses the resume when the record doesn't exist,
+// when the operation is not unfinished, when the record is of another operation
+// or of another cluster, and when a process may still carry the operation out.
+// It also refuses when the model in the record can't be read with the modules
+// of the run.
+//
+// If a carrier carries out the operation, which is the By of q or the external
+// command of the operation, Operate asks no gate and creates no record. It runs
+// only the steps of the plan that keep a fact, lets the carrier work, and then
+// waits for the postconditions. A plan without a postcondition is an error
+// then, because Virga can't tell whether the operation is done. Operate refuses
+// a resume and a detached run for such an operation.
+//
+// Operate calls Pin of the target with the model that it makes the plan from.
+// So a node that is not a member of a real cluster can't present another
+// certificate in the middle of the operation.
 func (r *Run) Operate(ctx context.Context, q Request) error {
 	r.running = q.Intent.Definition()
 	defer func() { r.running = nil }()
@@ -348,7 +445,10 @@ func (o *operation) unfinished(identity string) (*Record, error) {
 	return o.r.records.Unfinished(module.RemoteID(o.r.target.Name))
 }
 
-// GoOn says how the unfinished operation id goes on or is given up.
+// GoOn returns the sentence that says how to go on with the unfinished
+// operation id, or how to give it up: "Go on with virga operation resume <id>,
+// or give it up with virga operation abandon <id>". Virga ends an error about
+// an unfinished operation with it.
 func GoOn(id string) string {
 	return fmt.Sprintf("Go on with virga operation resume %s, or give it up with virga operation abandon %s", id, id)
 }

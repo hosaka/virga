@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-// Interrupts are the signals that end a run: SIGINT, SIGTERM, and SIGHUP unless it's ignored, as under nohup. Asking for a signal stops it being ignored.
+// Interrupts returns the signals that end a run: SIGINT and SIGTERM, and SIGHUP
+// unless the process ignores it, as a process under nohup does. A process that
+// asks for a signal no longer ignores it, so Interrupts leaves an ignored
+// SIGHUP out.
 func Interrupts() []os.Signal {
 	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
@@ -18,7 +21,16 @@ func Interrupts() []os.Signal {
 	return signals
 }
 
-// Interruptible is f's error, with a context that ends at the first of Interrupts. It holds every one of them until f ends. A process that handles none of them itself then ends by the one it got, without its cleanups.
+// Interruptible calls f and returns the error of f. f gets a context that ends
+// when ctx ends, and when the process gets one of the signals of [Interrupts].
+// So f can stop its work and clean up after a signal.
+//
+// While f runs, Interruptible takes every one of those signals, so none of them
+// ends the process. If a signal came, Interruptible sends the first one to the
+// process again after f returned. A process without a handler of its own for
+// the signal, such as a test binary, ends by it then, and the code after the
+// call doesn't run. If a handler of the caller took the signal too and ended
+// ctx, Interruptible doesn't send it again.
 func Interruptible(ctx context.Context, f func(ctx context.Context) error) error {
 	working, cancel := context.WithCancel(ctx)
 	defer cancel()

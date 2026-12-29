@@ -25,15 +25,40 @@ import (
 // layerKind is the kind of the lines that restore, build and take a layer.
 const layerKind = "layer"
 
-// Layers is what an environment's layers are judged and built with.
+// Layers is what Virga judges and builds the layers of an environment with. A
+// layer is the saved state of the whole environment at one point of its build,
+// kept as a snapshot of every machine. Each layer has a key, which is a hash of
+// everything that the layer is built from. A snapshot is current while its key
+// is the key that this binary gives the layer, and it is stale after that.
+//
+// Virga always knows the layers empty and installed. The other layers come from
+// the setup, in Known.
 type Layers struct {
-	Known    []layer.Layer      // the setup's
-	Topology *topology.Topology // the setup's, which empty's key is judged by
-	Release  string             // the wanted release, "" for the environment's own
-	Store    *release.Store     // for a build of installed
-	Code     layer.Coder
+	// Known are the layers of the setup. Each one is above the layer
+	// installed.
+	Known []layer.Layer
 
-	Staged func(ctx context.Context) ([]layer.Input, []string, error) // the inputs of the staged copy, from Staged, nil for a setup without a seam
+	// Topology is the topology of the setup. Run.Ensure makes a new
+	// environment from it, and the key of the layer empty is made from it.
+	Topology *topology.Topology
+
+	// Release is the IncusOS release that the layers are wanted for. If it
+	// is "", Run.Ensure uses the release of the environment, and for a new
+	// environment the release of the topology.
+	Release string
+
+	// Store is the release store, which is the directory that keeps the
+	// downloaded releases. Run.Ensure finds the version of Release in it
+	// and installs the layer installed from it.
+	Store *release.Store
+
+	// Code hashes the code that builds each layer, for the keys.
+	Code layer.Coder
+
+	// Staged returns what the staged copy of the repository adds to the
+	// keys. Set it to the result of the function Staged. It is nil for a
+	// setup without a seam manifest.
+	Staged func(ctx context.Context) ([]layer.Input, []string, error)
 
 	bound map[op.Definition]string // the file of each command bound in the run that works on them
 }
@@ -65,38 +90,109 @@ func (r *Run) boundFiles() map[op.Definition]string {
 	return files
 }
 
-// LayerState is one snapshot of an environment's layers, or a layer the binary knows that has none.
+// LayerState is one row of the list of an environment's layers, as
+// [LayerStates] returns it and virga env snapshot list prints it. A row is one
+// snapshot of a layer, or a layer that this binary knows and that was never
+// built.
 type LayerState struct {
-	Layer   string    `json:"layer"`
-	Key     string    `json:"key"` // "" when the layer was never built
-	Below   string    `json:"below"`
-	Taken   time.Time `json:"taken"`
-	Current bool      `json:"current"` // its key is the one this binary gives the layer
-	Running bool      `json:"running"` // the machines run from it
-	Changed []string  `json:"changed"` // what changed since it was taken, when it isn't current
+	// Layer is the name of the layer.
+	Layer string `json:"layer"`
+
+	// Key is the key of the snapshot, which is a hash of everything that
+	// the layer was built from. It is "" for a layer that was never built.
+	Key string `json:"key"`
+
+	// Below is the name of the layer that this one is built on. It is ""
+	// for the layer empty.
+	Below string `json:"below"`
+
+	// Taken is when the snapshot was taken. It is the zero time for a layer
+	// that was never built.
+	Taken time.Time `json:"taken"`
+
+	// Current is true when the snapshot is current. The snapshot of a layer
+	// that Virga builds is current while its key is the key that this
+	// binary gives the layer. The snapshot of a named layer is current
+	// while the snapshot below it is. Every other snapshot is stale.
+	Current bool `json:"current"`
+
+	// Running is true for the snapshot that the machines run from. That is
+	// the one that the environment was built to or brought back to last.
+	Running bool `json:"running"`
+
+	// Changed says what changed since the snapshot was taken, with one text
+	// for each thing. It is empty for a current snapshot and for a layer
+	// that was never built.
+	Changed []string `json:"changed"`
 }
 
-// Want is the environment a command or a test asks for.
+// Want describes the environment that a command or a test asks [Run.Ensure]
+// for: which environment, at which layer, and what Ensure can do to get there.
 type Want struct {
-	Name       string
-	Settings   env.Settings // a new environment's host settings
-	Layer      string
-	New        bool   // create the environment, refused with env.ErrExists when one of its name is there
-	Rebuild    bool   // build Layer even when its key matches
-	ReuseStale bool   // restore the newest snapshot of Layer whatever its key
-	Command    string // the lock's holder
-	Named      *Named // Layer is a named layer, restored only by its whole key
-	Test       bool   // a test asks for it, which is refused an environment that holds work done by hand
-	Replace    bool   // with Test, it may replace that work
+	// Name is the name of the environment. If it is "", Ensure uses the
+	// name of the Topology.
+	Name string
+
+	// Settings are the settings of a new environment on its Incus server,
+	// such as the storage pool. An environment that exists keeps its own
+	// settings.
+	Settings env.Settings
+
+	// Layer is the name of the layer that the environment must be at.
+	Layer string
+
+	// New makes Ensure create the environment. If the host has an
+	// environment of that name already, Ensure returns an error that wraps
+	// env.ErrExists.
+	New bool
+
+	// Rebuild makes Ensure build Layer again, also when a snapshot of Layer
+	// has the wanted key. Ensure restores the layers below it as usual.
+	Rebuild bool
+
+	// ReuseStale makes Ensure restore the newest snapshot of Layer when no
+	// snapshot has the wanted key, whatever the key of that snapshot is. It
+	// does nothing when Rebuild is set.
+	ReuseStale bool
+
+	// Command names the command or the test that asks. Ensure locks the
+	// environment for it.
+	Command string
+
+	// Named says that Layer is a named layer, which is a layer that a
+	// person or a test saved under a name of their own. Ensure restores a
+	// named layer and never builds it. Named is nil for a layer that Virga
+	// builds.
+	Named *Named
+
+	// Test says that a test asks. Ensure refuses to give a test an
+	// environment that holds work done by hand, unless Replace is set.
+	Test bool
+
+	// Replace lets a test replace work done by hand. It does nothing
+	// without Test.
+	Replace bool
+
+	// Layers is what Ensure judges and builds the layers with.
 	Layers
 
-	FindSecureBoot bool // find a new environment's Settings.SecureBoot from the host's firmware
+	// FindSecureBoot makes Ensure find the Secure Boot setting of a new
+	// environment from the firmware of the host. The result takes the place
+	// of the SecureBoot of Settings.
+	FindSecureBoot bool
 }
 
-// Named is a named layer as a test wants it.
+// Named describes a named layer as a test wants it, in the Named of a [Want].
 type Named struct {
-	Below string        // the layer it is taken on
-	Code  []layer.Input // the test binary's, Hasher.Tests
+	// Below is the name of the layer that the named layer was taken on. It
+	// must be a layer that this binary knows.
+	Below string
+
+	// Code has the inputs of the test binary, as Tests of layer.Hasher
+	// returns them. The key of the named layer is made of them. Without any
+	// input the named layer has no key, and Ensure restores it only with
+	// ReuseStale.
+	Code []layer.Input
 }
 
 // route is how an environment gets to a layer.
@@ -107,7 +203,16 @@ type route struct {
 	build    []layer.Manifest // the wanted manifests to build above it, lowest first
 }
 
-// LayerStates are the environment's snapshots, each layer of Known first in chain order, then every other by name, the named ones and those of layers the setup no longer declares. It starts no run, so it takes the modules and dir that Options would give one.
+// LayerStates returns one [LayerState] for each snapshot of the layers of the
+// environment e. First come the layers that this binary knows, from empty up. A
+// layer of those that was never built has one row without a key. Then come the
+// other snapshots by the name of their layer: the named layers, which a person
+// or a test saved under a name of their own, and the layers that the setup no
+// longer has. The snapshots of one layer are in order, the newest first.
+//
+// LayerStates starts no run, so it takes modules and dir. They are the Modules
+// and the Dir that [Options] gives a run. It reads the environment and changes
+// nothing.
 func LayerStates(ctx context.Context, e *env.Env, modules []module.Module, dir string, l Layers) ([]LayerState, error) {
 	j, err := judge(ctx, e, modules, dir, l)
 	if err != nil {
@@ -141,7 +246,20 @@ func LayerStates(ctx context.Context, e *env.Env, modules []module.Module, dir s
 	return states, nil
 }
 
-// RestoreLayer stops the environment by force and brings it back to the snapshot of the layer whose key matches. With reuseStale it takes the newest of that name whatever its key, and says what changed.
+// RestoreLayer brings the environment e back to the layer name, as virga env
+// snapshot restore does. It stops every machine at once, as a power cut does.
+// Then it restores the current snapshot of the layer on every machine, with
+// what the modules kept then and the release that the environment had. It
+// leaves the environment stopped. If e has an unfinished operation,
+// RestoreLayer abandons it first and says so.
+//
+// If no snapshot of the layer is current and reuseStale is true, RestoreLayer
+// restores the newest snapshot of the layer and prints what changed since it
+// was taken.
+//
+// RestoreLayer returns an error that wraps [ErrRefused], before a machine
+// stops, when the layer has no snapshot, and when no snapshot is current and
+// reuseStale is false. The second error says what changed.
 func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name string, reuseStale bool) error {
 	j, err := judge(ctx, e, r.modules, r.commandDir, r.withBound(l))
 	if err != nil {
@@ -185,7 +303,34 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 	return r.restore(ctx, e, m, l.Topology, changed)
 }
 
-// SnapshotLayer stops the environment and keeps it as the named layer on the layer it runs from, keyed with code, nil for the command line, then deletes the older keys of the name on that layer. It refuses while a node is lost, on empty and on a layer the binary doesn't build, before anything stops.
+// SnapshotLayer saves the state of the environment e as the named layer name,
+// as virga env snapshot create does. A named layer is a layer that a person or
+// a test saves under a name of their own. SnapshotLayer stops the environment
+// as [Run.StopEnv] does without force. Then it takes a snapshot of every
+// machine, with what the modules keep, and leaves the environment stopped. The
+// named layer belongs to the layer that the environment runs from.
+//
+// After that, SnapshotLayer deletes the older snapshots of the same name on
+// that layer, which have another key, and prints a line for each. If the
+// environment was last used by hand, it no longer counts as that, because the
+// layer now has the work.
+//
+// code has the inputs of the test binary that takes the layer, and the key is
+// made of them. Give nil for the command line.
+//
+// Before anything stops, SnapshotLayer returns an error that wraps [ErrRefused]
+// in these cases:
+//
+//   - name is the name of a layer that Virga builds, or it can't be the name of
+//     a layer.
+//   - A node of the environment is lost, which means that a test destroyed it
+//     on purpose. A layer can't save that.
+//   - The environment runs from no layer that it has a snapshot of.
+//   - The environment runs from the layer empty or from a layer that this
+//     binary doesn't build, so no test can start from the named layer.
+//
+// If Virga refuses the power-off of the cluster, the error wraps
+// [ErrPowerOffRefused], and nothing changed.
 func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
 	err := checkNamed(l.Known, name)
 	if err != nil {
@@ -321,7 +466,15 @@ func checkNoneLost(name string, lost []string) error {
 	return refused(fmt.Sprintf("environment %s has nodes that are lost: %s. A layer can't save that, so rebuild them first with virga env reinstall <node> %s", name, strings.Join(lost, ", "), name))
 }
 
-// DeleteLayer deletes the snapshots of the layer and their manifests, the ones whose key starts with key, every one with "", and is what it deleted.
+// DeleteLayer deletes snapshots of the layer name from every machine of the
+// environment e, and returns the name and the key of each one that it deleted.
+// It deletes the snapshots whose key starts with key. If key is "", it deletes
+// every snapshot of the layer. The machines stay as they are, also when they
+// run from that layer.
+//
+// DeleteLayer returns an error that wraps [ErrRefused] for the layer empty,
+// which is the environment itself, and when no snapshot matches. If a delete
+// fails, it returns the error with what it deleted before.
 func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) {
 	if name == layer.Empty.Name() {
 		return nil, refused(fmt.Sprintf("the layer empty is the environment itself. Delete the environment with virga env delete %s", e.Name))
@@ -353,7 +506,16 @@ func (r *Run) DeleteLayer(e *env.Env, name, key string) ([]env.LayerRef, error) 
 	return deleted, nil
 }
 
-// PruneLayers deletes every snapshot that isn't current, and is what it deleted.
+// PruneLayers deletes every snapshot of the environment e that is not current,
+// and returns the name and the key of each one that it deleted. It also deletes
+// the snapshots that a failed build left on some of the machines. The layer
+// empty always stays.
+//
+// PruneLayers returns an error that wraps [ErrRefused] when Virga can't tell
+// which snapshots are current. That is so when the binary can't tell what code
+// it was built from, and when a layer needs the staged copy and the repository
+// can't be staged. If a delete fails, it returns the error with what it deleted
+// before.
 func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.LayerRef, error) {
 	j, err := judge(ctx, e, r.modules, r.commandDir, r.withBound(l))
 	if err != nil {
@@ -414,7 +576,39 @@ func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.Laye
 	return deleted, nil
 }
 
-// Ensure is the environment at the layer, stopped and locked for Command: created when the host has none or New asks for it, deleted and created again when its empty layer is stale, and the layer restored by its key or built from the highest layer below whose key matches. A named layer is restored and never built. It sets the run's target. On an error it is the environment as the error left it, still locked, and nil when there is none.
+// Ensure brings the environment that w describes to the layer of w, on the
+// Incus server behind h. It returns the environment stopped and locked for the
+// Command of w. The caller releases the lock with Unlock of [env.Env].
+//
+// Ensure takes the shortest way to the layer:
+//
+//   - If the host has no such environment, or w has New, Ensure creates the
+//     environment. It also creates the storage pool of the environment when the
+//     host doesn't have it.
+//   - If a snapshot of the layer has the wanted key, Ensure restores it.
+//   - Otherwise Ensure restores the highest layer below that has a snapshot
+//     with its wanted key. Then it builds each layer above that one, in order,
+//     and takes a snapshot after each. To build the layer installed, it
+//     installs IncusOS on every node. To build another layer, it starts the
+//     environment, carries out the operations of the layer and stops the
+//     environment.
+//   - If no snapshot has its wanted key, not even the one of the layer empty,
+//     Ensure deletes the environment with every snapshot and creates it again.
+//
+// If w has Named, the layer is a named layer, which a person or a test saved
+// under a name of their own. Ensure only restores such a layer. It builds
+// neither that layer nor a layer below it.
+//
+// Before a restore, Ensure abandons an unfinished operation of the environment
+// and says so. Ensure sets the target of the run to the environment, so the run
+// must have no target before.
+//
+// If Ensure returns an error, it also returns the environment as the error left
+// it, still locked, or nil when there is none. An error that wraps [ErrRefused]
+// says that nothing changed. Ensure refuses a layer that this binary doesn't
+// know, a layer that it has to build and can't make the key of, a named layer
+// without a current snapshot, and a test that takes the place of work done by
+// hand without Replace.
 func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, error) {
 	w.Layers = r.withBound(w.Layers)
 
