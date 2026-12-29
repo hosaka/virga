@@ -696,3 +696,32 @@ func TestEnvCreateSaysOnceHowToDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestNoVirgaRemote(t *testing.T) {
+	const (
+		add   = "Error: the Incus client has no remote named virga, the only server Virga builds virtual clusters on. Add it once with:\n\n    incus remote add virga unix://\n"
+		named = "\nA real cluster needs no such remote. --cluster <remote> names its own\n"
+	)
+
+	clientConfig(t, "remotes: {}\n", nil)
+
+	file := filepath.Join(t.TempDir(), "lab.json")
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"env", "list"}, add},
+		{[]string{"env", "show"}, add},
+		{[]string{"env", "start"}, add},
+		{[]string{"status"}, add + named},
+		{[]string{"cluster", "healthy"}, add + named},
+		{[]string{"cluster", "remove", "node-1"}, add + named},
+		{[]string{"model", "record", file}, add + named},
+	} {
+		code, stdout, stderr := virga(t, tc.args...)
+		if code != 2 || stdout != "" || stderr != tc.want {
+			t.Errorf("%v with no virga remote = %d, %q, %q, want 2 and\n%s", tc.args, code, stdout, stderr, tc.want)
+		}
+	}
+}

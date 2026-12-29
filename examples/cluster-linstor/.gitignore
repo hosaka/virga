@@ -6,3 +6,6 @@ crash.log
 
 # Values that stay on this machine
 secrets.auto.tfvars
+
+# virga
+*.img

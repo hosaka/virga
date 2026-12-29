@@ -158,7 +158,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 		return child.code
 	}
 
-	_, _ = fmt.Fprintf(stderr, "Error: %s\n", oneLine(err))
+	_, _ = fmt.Fprintf(stderr, "Error: %s\n", errorText(err))
 
 	if a.run != nil {
 		_, _ = fmt.Fprintf(stderr, "log: %s\n", filepath.Join(a.run.Dir, "log"))
@@ -191,6 +191,15 @@ func usageText(err error) string {
 	}
 
 	return text + ". "
+}
+
+// errorText is the error's text on one line, unless it is laid out around a command to copy.
+func errorText(err error) string {
+	if errors.Is(err, substrate.ErrNoRemote) {
+		return err.Error()
+	}
+
+	return oneLine(err)
 }
 
 // oneLine is the error's text with its line breaks as commas, as a run prints an event.
@@ -241,9 +250,15 @@ Exit codes:
 	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand())
 
 	for _, m := range a.modules {
-		if len(operationsOf(m)) > 0 || len(m.Checks()) > 0 || len(localsOf(m)) > 0 {
-			root.AddCommand(a.moduleCommand(m))
+		if len(operationsOf(m)) == 0 && len(m.Checks()) == 0 && len(localsOf(m)) == 0 {
+			continue
 		}
+
+		if !root.ContainsGroup(modulesGroup) {
+			root.AddGroup(&cobra.Group{ID: modulesGroup, Title: heading("Modules:")})
+		}
+
+		root.AddCommand(a.moduleCommand(m))
 	}
 
 	return root
@@ -298,7 +313,12 @@ func help(cmd *cobra.Command, _ []string) error {
 // start starts a run on the cluster the flags name, and is its environment when it's one. forms is startRemote's.
 func (a *app) start(cmd *cobra.Command, forms bool) (*runtime.Run, *module.Target, *env.Env, error) {
 	if !cmd.Flags().Changed("cluster") {
-		return a.startEnv(a.env)
+		r, target, e, err := a.startEnv(a.env)
+		if errors.Is(err, substrate.ErrNoRemote) {
+			err = fmt.Errorf("%w\n\nA real cluster needs no such remote. --cluster <remote> names its own", err)
+		}
+
+		return r, target, e, err
 	}
 
 	if cmd.Flags().Changed("env") {

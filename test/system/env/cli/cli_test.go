@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -124,6 +125,21 @@ func (c *cliTest) list(t *testing.T) {
 		t.Fatalf("env list = %d, %q, %q, want a record of %s at %s", code, stdout, stderr, c.name, c.env.Release)
 	}
 
+	u := c.listed(t)
+	if u != nil {
+		t.Fatalf("a new environment's use is %+v, want none", u)
+	}
+
+	code, stdout, stderr = c.virga(t, "env", "shell", c.name, "--", "true")
+	if code != 0 {
+		t.Fatalf("env shell -- true = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	u = c.listed(t)
+	if u == nil || u.Test || u.Command != "virga env shell" {
+		t.Fatalf("after a shell the use is %+v, want virga env shell's", u)
+	}
+
 	address := c.env.NodeAddress("node-1").Addr().String()
 
 	code, stdout, stderr = c.virga(t, "env", "show", c.name)
@@ -135,6 +151,32 @@ func (c *cliTest) list(t *testing.T) {
 	if code != 0 || !slices.ContainsFunc(suite.Records(t, stdout), func(r []string) bool { return r[0] == c.env.Release && r[2] == "yes" }) {
 		t.Fatalf("release list = %d, %q, %q, want %s with its ISO", code, stdout, stderr, c.env.Release)
 	}
+}
+
+// listed is the use env list has of the environment. It fails the test unless the list says that its one machine runs, that it is new and that it is from the test's directory.
+func (c *cliTest) listed(t *testing.T) *env.Use {
+	t.Helper()
+
+	code, stdout, stderr := c.virga(t, "env", "list", "--format", "json")
+
+	var list []env.Summary
+
+	err := json.Unmarshal([]byte(stdout), &list)
+	if code != 0 || err != nil {
+		t.Fatalf("env list --format json = %d, %q, %q, %v, want 0 and a document", code, stdout, stderr, err)
+	}
+
+	from, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(list, func(s env.Summary) bool { return s.Name == c.name })
+	if i < 0 || list[i].Machines != 1 || list[i].Running != 1 || list[i].Created == nil || time.Since(*list[i].Created) > time.Hour || list[i].From != from {
+		t.Fatalf("env list has %s, want %s with its one machine running, created within the hour from %s", stdout, c.name, from)
+	}
+
+	return list[i].Use
 }
 
 func (c *cliTest) status(t *testing.T) {

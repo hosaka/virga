@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -186,6 +187,28 @@ func (p *Project) Keys() (map[string]string, error) {
 	}
 
 	return keys, nil
+}
+
+// MachineSummary is what a project's list says of a machine.
+type MachineSummary struct {
+	Name    string
+	Running bool // it isn't stopped, so it takes its memory
+	Created time.Time
+}
+
+// Machines are the project's machines, read in one request.
+func (p *Project) Machines() ([]MachineSummary, error) {
+	instances, err := p.server.GetInstances(api.InstanceTypeAny)
+	if err != nil {
+		return nil, fmt.Errorf("project %s: %w", p.name, err)
+	}
+
+	machines := make([]MachineSummary, 0, len(instances))
+	for _, i := range instances {
+		machines = append(machines, MachineSummary{Name: i.Name, Running: i.StatusCode != api.Stopped, Created: i.CreatedAt})
+	}
+
+	return machines, nil
 }
 
 // SetKeys sets keys on the project and leaves its other keys as they are.

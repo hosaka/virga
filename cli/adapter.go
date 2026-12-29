@@ -62,6 +62,10 @@ repository's topology, with one scenario that passes. It needs the go tool.
   *_test.go       the scenarios and their bindings
   go.mod, go.sum  the version of Virga and of every module, pinned
 
+It also adds *.img to the .gitignore beside virga/, or creates that file, unless a line
+of it is *.img already. virga incusos media writes an install image into the working
+directory, and one may hold a password or a key.
+
 The topology's name is --name, else the working directory's name in lower case
 with each character other than a-z, 0-9 and - replaced by -.
 
@@ -70,7 +74,7 @@ released version needs --virga, a Virga checkout to use instead.
 
 Exit codes:
   0  created
-  1  go mod tidy failed, and virga/ was removed
+  1  go mod tidy failed or .gitignore couldn't be written, and virga/ was removed
   2  refused with nothing changed`,
 		Example: `  virga init
   virga init --name lab --virga ../virga-checkout`,
@@ -90,10 +94,10 @@ Exit codes:
 }
 
 func (a *app) testCommand() *cobra.Command {
-	var reuseStale bool
+	var reuseStale, replace bool
 
 	cmd := &cobra.Command{
-		Use:   "test [--reuse-stale] [-- <go test flags>]",
+		Use:   "test [--reuse-stale] [--replace] [-- <go test flags>]",
 		Short: "Run the scenarios of this repository's virga directory",
 		Long: `Run the scenarios of this repository's virga/, the tests behind the build tag virga,
 one package at a time with go test -v. It needs the go tool. Flags after -- are go
@@ -106,6 +110,16 @@ environment takes the newest on the channel VIRGA_CHANNEL names, stable when uns
 VIRGA_POOL is the storage pool of a new environment. Its Secure Boot setting is found
 from the host's firmware, unless VIRGA_SECUREBOOT is true or false. An environment that
 exists keeps its own, so delete it with virga env delete to change either.
+
+A scenario replaces the cluster in that environment: it goes back to the layer the
+scenario starts from, and stays as the scenario leaves it. A scenario refuses to when
+you changed the cluster by hand last: an operation of yours changed it, or you opened
+virga env shell on it before any test used it. virga env snapshot create keeps such work
+as a layer. An edited topology can mean that the environment has to be created again,
+which a scenario refuses while it has a layer you took.
+
+--replace sets VIRGA_REPLACE=1, which lets the scenarios replace the cluster, and delete
+the layers you took where the environment has to be created again.
 
 --reuse-stale sets VIRGA_REUSE_STALE=1, which restores a snapshot whatever its key.
 
@@ -124,19 +138,20 @@ Exit codes are go test's own, so 2 doesn't always mean that nothing changed:
 			return cobra.NoArgs(cmd, beforeDash(cmd, args))
 		},
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
-			return a.testDir(cmd, reuseStale, args)
+			return a.testDir(cmd, adapter.TestOptions{ReuseStale: reuseStale, Replace: replace, Args: args})
 		}),
 	}
 
 	takesNoTarget(cmd, "The environment of virga test is VIRGA_ENV's or the topology's")
 
 	cmd.Flags().BoolVar(&reuseStale, "reuse-stale", false, "restore snapshots whose key no longer matches")
+	cmd.Flags().BoolVar(&replace, "replace", false, "replace work done by hand, the cluster and the layers taken of it")
 
 	return cmd
 }
 
-// testDir runs the scenarios of the virga directory with go test's flags, and is its exit code as a childExit unless it's 0.
-func (a *app) testDir(cmd *cobra.Command, reuseStale bool, flags []string) error {
+// testDir runs the scenarios of the virga directory as o says, their output going to the command's, and is go test's exit code as a childExit unless it's 0.
+func (a *app) testDir(cmd *cobra.Command, o adapter.TestOptions) error {
 	if a.dir == "" {
 		return refusal{errors.New("this repository has no virga/. virga init creates one")}
 	}
@@ -145,7 +160,8 @@ func (a *app) testDir(cmd *cobra.Command, reuseStale bool, flags []string) error
 	_, release := holdSignals()
 	defer release()
 
-	code, err := adapter.Test(cmd.Context(), a.dir, adapter.TestOptions{ReuseStale: reuseStale, Args: flags, Stdout: a.stdout, Stderr: cmd.ErrOrStderr()})
+	o.Stdout, o.Stderr = a.stdout, cmd.ErrOrStderr()
+	code, err := adapter.Test(cmd.Context(), a.dir, o)
 
 	switch {
 	case errors.Is(err, adapter.ErrNoGo):

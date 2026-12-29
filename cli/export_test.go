@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
@@ -27,6 +28,11 @@ func SnapshotTable(states []runtime.LayerState, letters string) ([]string, [][]s
 	header, rows := columns.table(states)
 
 	return header, rows, nil
+}
+
+// EnvTable is env list's header and rows of list, in every column.
+func EnvTable(list []env.Summary) ([]string, [][]string) {
+	return newColumns(envColumns...).table(list)
 }
 
 // WaitForChildren waits until every process --detach started has ended.
@@ -51,6 +57,19 @@ func ShellOn(ctx context.Context, stdout io.Writer, name string, t *module.Targe
 	default:
 		return exitCode(err), err
 	}
+}
+
+// OperateOn carries q out through r on the environment e, as an operation's command does.
+func OperateOn(ctx context.Context, r *runtime.Run, e *env.Env, q runtime.Request) error {
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+
+	return (&app{stdout: io.Discard}).operate(cmd, r, e, q, false)
+}
+
+// UsedInShell records on e that env shell opens on it.
+func UsedInShell(e *env.Env) error {
+	return usedInShell(e)
 }
 
 // SetRemoveConfig has env shell remove its configuration with remove.

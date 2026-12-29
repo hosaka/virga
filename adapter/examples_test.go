@@ -104,6 +104,14 @@ func keepsWhatInitWrites(t *testing.T, source, dir, name string) {
 		}
 	}
 
+	// Nobody runs init in an example, so its .gitignore has init's lines already.
+	ignored := linesBut(t, filepath.Join(dir, "..", ".gitignore"))
+	for _, line := range linesBut(t, filepath.Join(written, "..", ".gitignore")) {
+		if !slices.Contains(ignored, line) {
+			t.Errorf(".gitignore lacks init's line %q", line)
+		}
+	}
+
 	if name != "cluster-basic" {
 		return
 	}

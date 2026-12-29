@@ -51,6 +51,11 @@ func (m Manifest) Built() bool {
 	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
 }
 
+// TakenByHand reports whether m is of a named layer that virga env snapshot create took, the only one with no input.
+func (m Manifest) TakenByHand() bool {
+	return len(m.Inputs) == 0
+}
+
 // Data is what an environment's layers read.
 type Data struct {
 	Topology *topology.Topology
@@ -343,7 +348,7 @@ func NamedManifest(name string, below Manifest, code []Input) Manifest {
 
 // Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input, or one alone when the stored has no input to compare.
 func Diff(stored, wanted Manifest) []string {
-	if len(stored.Inputs) == 0 && len(wanted.Inputs) > 0 {
+	if stored.TakenByHand() && len(wanted.Inputs) > 0 {
 		return []string{takenWithoutCode}
 	}
 

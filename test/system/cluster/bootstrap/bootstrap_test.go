@@ -258,7 +258,18 @@ func (b *bootstrapTest) again(t *testing.T) {
 		t.Fatalf("cluster bootstrap on the cluster changed the nodes: %q", changes)
 	}
 
-	if !maps.Equal(suite.ProjectConfig(t, b.name), before) {
+	after := suite.ProjectConfig(t, b.name)
+
+	// The hooked steps ran, so the operation is the cluster's last use.
+	const use = "user.virga.use"
+	if !strings.Contains(after[use], `"virga cluster bootstrap"`) {
+		t.Fatalf("after cluster bootstrap the environment's use is %q, want the bootstrap's", after[use])
+	}
+
+	delete(before, use)
+	delete(after, use)
+
+	if !maps.Equal(after, before) {
 		t.Fatalf("cluster bootstrap on the cluster changed the environment's keys")
 	}
 }

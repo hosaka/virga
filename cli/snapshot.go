@@ -160,7 +160,7 @@ var layerColumns = []column[runtime.LayerState]{
 	{'l', "LAYER", func(s runtime.LayerState) string { return s.Layer }},
 	{'k', "KEY", func(s runtime.LayerState) string { return orDash(s.Key[:min(len(s.Key), 12)]) }},
 	{'b', "BELOW", func(s runtime.LayerState) string { return s.Below }},
-	{'t', "TAKEN", func(s runtime.LayerState) string { return takenText(s.Taken) }},
+	{'t', "TAKEN", func(s runtime.LayerState) string { return timeText(s.Taken) }},
 	{'s', "STATE", stateText},
 	{'r', "RUNS", func(s runtime.LayerState) string { return runsText(s.Running) }},
 }
@@ -312,8 +312,8 @@ func (a *app) sayDeleted(refs []env.LayerRef) {
 	}
 }
 
-// takenText is when a snapshot was taken, "-" when it never was.
-func takenText(t time.Time) string {
+// timeText is a time in a list, "-" for one that never was.
+func timeText(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/tls"
@@ -34,6 +35,7 @@ const (
 	keyHost        = "user.virga.host"
 	keyCertificate = "user.virga.client.certificate"
 	keyKey         = "user.virga.client.key"
+	keyFrom        = "user.virga.from"
 )
 
 // Spec is what an environment is created from.
@@ -50,11 +52,15 @@ type Spec struct {
 
 	// Command takes the environment's lock as soon as its project exists, no lock when empty.
 	Command string
+
+	// From is the directory the environment is created from, "" when it isn't told.
+	From string
 }
 
 // Env is an environment, rebuilt from its project's keys.
 type Env struct {
 	Name, ID, Release string
+	From              string // Spec.From
 	Topology          *topology.Topology
 	Subnet            netip.Prefix
 	Settings          Settings
@@ -79,6 +85,12 @@ type Summary struct {
 	Subnet  string `json:"subnet"`
 	Nodes   int    `json:"nodes"`
 
+	Machines int        `json:"machines"`
+	Running  int        `json:"running"` // how many of Machines aren't stopped
+	Created  *time.Time `json:"created"` // the oldest machine's, nil with none
+	From     string     `json:"from"`    // the directory it was created from, "" when it isn't recorded
+	Use      *Use       `json:"use"`     // nil when none is recorded, or one Virga can't read
+
 	// Holder is who holds the lock, nil when it's free.
 	Holder *Holder `json:"lock"`
 }
@@ -94,7 +106,7 @@ func Create(h *substrate.Host, s Spec) (*Env, error) {
 		return nil, err
 	}
 
-	e := &Env{Name: s.Name, Release: s.Release, Topology: s.Topology, Settings: s.Settings}
+	e := &Env{Name: s.Name, Release: s.Release, Topology: s.Topology, Settings: s.Settings, From: s.From}
 	if e.Name == "" {
 		e.Name = s.Topology.Name
 	}
@@ -237,6 +249,7 @@ func (e *Env) keys() (map[string]string, error) {
 		keyHost:        string(host),
 		keyCertificate: string(e.ClientCertificate),
 		keyKey:         string(e.ClientKey),
+		keyFrom:        e.From,
 	}, nil
 }
 
@@ -260,6 +273,7 @@ func Open(h *substrate.Host, name string) (*Env, error) {
 		Name:              name,
 		ID:                keys[keyID],
 		Release:           keys[keyRelease],
+		From:              keys[keyFrom],
 		ClientCertificate: []byte(keys[keyCertificate]),
 		ClientKey:         []byte(keys[keyKey]),
 		Project:           p,
@@ -346,7 +360,7 @@ func Delete(h *substrate.Host, name string) (takenFrom *Holder, err error) {
 	return takenFrom, h.DeleteProject(p.Name())
 }
 
-// List reads the environments on the host by name, from their keys and their lock, so it lists one Open would refuse.
+// List reads the environments on the host by name, from their keys, their machines and their lock, so it lists one Open would refuse.
 func List(h *substrate.Host) ([]Summary, error) {
 	projects, err := h.Projects()
 	if err != nil {
@@ -370,13 +384,26 @@ func List(h *substrate.Host) ([]Summary, error) {
 			return nil, err
 		}
 
-		s := Summary{Name: name, Release: keys[keyRelease], Schema: keys[keySchema], Subnet: keys[keySubnet]}
+		s := Summary{Name: name, Release: keys[keyRelease], Schema: keys[keySchema], Subnet: keys[keySubnet], From: keys[keyFrom]}
 
 		// A topology of another schema may not parse, and its count of nodes is unknown.
 		top, err := topology.Parse([]byte(keys[keyTopology]))
 		if err == nil {
 			s.Nodes = len(top.Nodes)
 		}
+
+		s.Use, _ = parseUse(keys[keyUse])
+
+		machines, err := p.Machines()
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		s.addMachines(machines)
 
 		s.Holder, err = lockHolder(p)
 		if err != nil {
@@ -389,6 +416,21 @@ func List(h *substrate.Host) ([]Summary, error) {
 	slices.SortFunc(list, func(a, b Summary) int { return strings.Compare(a.Name, b.Name) })
 
 	return list, nil
+}
+
+// addMachines counts the environment's machines and takes its age from the oldest.
+func (s *Summary) addMachines(machines []substrate.MachineSummary) {
+	s.Machines = len(machines)
+
+	for _, m := range machines {
+		if m.Running {
+			s.Running++
+		}
+
+		if s.Created == nil || m.Created.Before(*s.Created) {
+			s.Created = &m.Created
+		}
+	}
 }
 
 // Machine is the node's machine.

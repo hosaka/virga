@@ -33,6 +33,11 @@ func SetSlow(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { slow = before })
 }
 
+// Origin is where an environment created by a run with the command directory dir is from.
+func Origin(dir string) (string, error) {
+	return origin(dir)
+}
+
 // HolderOf is the holder that process pid of this host is.
 func HolderOf(pid int) (Holder, error) {
 	return holderOf(pid)

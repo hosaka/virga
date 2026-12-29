@@ -226,7 +226,7 @@ The user says which server Virga may use by adding the remote once:
 incus remote add virga unix://
 ```
 
-Without it, every command that needs a host refuses and prints that line. The same remote later names a remote Incus server.
+Without it, every command that needs a host refuses and prints that command on a line of its own, ready to copy. A command that can reach a real cluster also says how, with `--cluster <remote>`, section 7.2. The same remote later names a remote Incus server.
 
 #### Virga touches only what it made
 
@@ -875,7 +875,7 @@ The manifest also holds what the modules kept when the snapshot was taken, secti
 
 `virga env create`, `virga env rebuild` and `harness.Start` bring an environment to a layer the same way. The layer's snapshot is restored when its key matches. Otherwise the highest layer below whose key matches is restored, and every layer from there up is built.
 
-- **`empty` is the environment as `virga env create` makes it.** When its key doesn't match, or `virga env rebuild empty` asks for it, the environment is deleted with every snapshot it has, the named layers among them, and created again under its name, with a new id, on the same pool and with the same Secure Boot setting. A line says so, with what changed.
+- **`empty` is the environment as `virga env create` makes it.** When its key doesn't match, or `virga env rebuild empty` asks for it, the environment is deleted with every snapshot it has, the named layers among them, and created again under its name, with a new id, on the same pool and with the same Secure Boot setting. A line says so, with what changed. `harness.Start` refuses that while the environment holds work done by hand, section 5.8.
 - **Every restore puts back** what the modules kept and the release the layer was built on, both from its manifest. A restore by key puts back the setup's topology too, so a build above it reads the module sections its key was made of. Until every machine is back, `user.virga.layer` names no layer, and the restored layer's keys are written in one update.
 - **A layer is there** when every machine and every volume attached to it has its snapshot and the project its manifest. A snapshot that failed halfway leaves a layer that isn't there.
 
@@ -916,6 +916,8 @@ Everything Virga knows about an environment is on its project, as `user.virga.*`
 | `user.virga.layer` | the name and key of the layer its machines currently run from, none while a restore runs |
 | `user.virga.manifest.<layer>.<key>` | a layer's manifest, section 5.7 |
 | `user.virga.kept.<module>` | what a module keeps, section 5.5 |
+| `user.virga.from` | the directory `virga/` was in when the environment was created, or the working directory of a `virga` without one |
+| `user.virga.use` | who used the cluster last since its layer was put there, below: the command, whether a test ran it, and when |
 | `user.virga.continue` | `waiting` while a test waits on a person, set by the test, then `continued`, set by `virga env continue`. The test removes it once it goes on or gives up, and a restore removes it, section 10.1. |
 | `user.virga.lost` | the nodes a fault destroyed, a JSON array of their names, sorted, section 5.9 |
 | `user.virga.client.certificate`, `user.virga.client.key` | the client certificate the nodes trust, and its key |
@@ -930,9 +932,22 @@ Layers are snapshots of the environment's machines and volumes, so an environmen
 - **The names `local` and `images` are refused.** An environment's cluster is a remote under the environment's name in every client configuration Virga writes, section 7.1. The Incus client keeps the remote name `local` for itself, and `images` is the public image server there. `virga env create` refuses either with exit code 2 before it asks for the host, and `harness.Start` fails the test before it touches anything. The name is the environment's, so a topology with such a name is created under another one.
 - **An environment that doesn't exist is refused** with exit code 2 wherever a command names one, and the error names `virga env create <name>` and `virga env list`. `virga env delete` is the exception: it says the environment doesn't exist and exits 0.
 
+`virga env list` shows whether each environment runs: `running`, `stopped`, `2 of 3 running` for one of which some machines run, and `no machines`. After its release, its nodes and its subnet it shows when the oldest of its machines was created, the directory it was created from and who holds its lock. It has a `-` for the directory of an environment that an earlier Virga created.
+
 The release a layer is built on is the one `--release` or `VIRGA_RELEASE` names, else the environment's own, the recorded one. `virga env rebuild <layer> --release` pins the environment to another release and builds from `installed` up. The snapshots of the old release stay, for `virga env snapshot prune` to delete. A reinstall after an update changes the recorded release, section 5.9, and with it the key of `installed` where no release is named, so the layers built before the update are no longer current.
 
 `virga env create` and `harness.Start` end with the environment running. `virga env rebuild`, `virga env snapshot create` and `virga env snapshot restore` leave it stopped, and say that `virga env start` starts it.
+
+#### Work done by hand
+
+A test starts by putting a layer back, which replaces the cluster in the environment. So the environment records who used its cluster last, and a test refuses to replace one that was last used by hand, before it changes anything.
+
+- **An operation counts as work by hand** from its first change on, a detached one too. A dry run, a check, a refused operation and one that finds nothing to do don't count. A resume of what a test's operation began leaves the cluster the test's, since a failed test names that resume as the way on.
+- **`virga env shell` counts where nothing is recorded yet.** On what a test left it doesn't, since such a shell is there to look at a failure and would otherwise block the next run, so the next test replaces what was changed there. It records nothing on an environment another process holds.
+- **What Virga can make again doesn't count,** so `virga env create`, `start`, `stop`, `reinstall`, `rebuild` and `virga env snapshot restore` record nothing. Putting a layer back removes the record.
+- **`virga env snapshot create` removes a record of work by hand,** since the layer keeps that work.
+- **An environment with a layer taken by hand isn't created again** for a test either. A stale `empty` asks for that, section 5.7, and it deletes every layer the environment has. `c.Snapshot` still replaces a layer of its own name on the same layer, section 5.7.
+- **The refusal names what would go,** the cluster, the layers that `virga env snapshot create` took, or both, and the ways on: give the tests another environment with `VIRGA_ENV`, or let them replace all of it with `virga test --replace`, which sets `VIRGA_REPLACE=1`. It names `virga env snapshot create` too where that would keep the work. A test doesn't ask, since `go test` gives it no terminal.
 
 #### Stopping and starting
 
@@ -2236,7 +2251,7 @@ The adapter is a Go module in a `virga/` directory next to your infrastructure c
 
 It has its own `go.mod` so the repository root doesn't become a Go project, and tofu reads only the `.tf` files of the root, so it never sees the directory.
 
-`virga init` creates one and `virga test` runs its scenarios, section 9.
+`virga init` creates one, has git ignore the install images beside it, and `virga test` runs its scenarios, section 9.
 
 #### The launcher
 
@@ -2614,6 +2629,8 @@ People and agents use the same CLI. It follows the Incus CLI's conventions, and 
 
 The headings of a command's help are highlighted, as Incus highlights its own. They are plain text where stdout isn't a terminal, as for an agent or a pipe, and when `NO_COLOR` is set.
 
+`virga --help` lists the loaded modules under `Modules:`, apart from Virga's own commands.
+
 #### The commands
 
 The binary is built with a repository's modules, so its help lists exactly the operations that setup has.
@@ -2645,6 +2662,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 - **The name** is `--name`, else the working directory's name in lower case with every character other than a letter, a digit or a hyphen replaced by a hyphen. It starts with a letter or a digit.
 - **`go.mod` asks for the version of the `virga` that runs.** One with no released version, a development build, needs `--virga <checkout>`, which replaces the dependency by that checkout. A clean build of a commit without a tag has a version, section 5.7, and `go mod tidy` can fetch it once the commit is on the forge.
 - **It then runs `go mod tidy`.** When that fails, the directory is removed and the exit code is 1.
+- **It has git ignore install images.** `virga incusos media` writes one into the working directory, and one may hold a password or a key. So `virga init` appends the lines `# virga` and `*.img` to the `.gitignore` beside `virga/`, or creates the file. It changes nothing when a line of the file is `*.img` already. When the file can't be written, `virga/` is removed and the exit code is 1.
 - **It refuses with exit code 2** a repository that has a `virga/` already, a name it can't use, a `--virga` that isn't a checkout, and a machine with no go tool on the path.
 
 `virga test` runs `go test` in the `virga/` directory, `-tags virga -count=1 -p 1 -timeout 120m -v ./...`, and what follows `--` after that, `virga test -- -run TestClusterForms` for one.
@@ -2676,6 +2694,7 @@ A module is a noun and its operations, checks and local commands are its verbs. 
 | `--force` | `virga env stop` | stops every machine at once and runs no operation, section 5.8 |
 | `--key <prefix>` | `virga env snapshot delete` | deletes only the snapshots whose key starts with it |
 | `--reuse-stale` | `virga env snapshot restore`, `virga test` | restores a stale layer, section 5.7. `virga test` sets `VIRGA_REUSE_STALE` for the scenarios. |
+| `--replace` | `virga test` | lets the scenarios replace work done by hand, the cluster and the layers taken of it, section 5.8. It sets `VIRGA_REPLACE` for them. |
 | `--name <name>`, `--virga <checkout>` | `virga init` | the topology's name, and the Virga checkout to build with, above |
 | `--version` | `virga` alone | prints the version of Virga that runs, section 7.1, without the `v` of its tag, and nothing else |
 
@@ -2770,7 +2789,7 @@ func TestRemoveLostNode(t *testing.T) {
 | `c.Placement(t, fn)` | sets attributes of the placement file for the test's run, section 7.3. A later edit of an attribute replaces an earlier one. It fails the test at the call when the setup has no seam manifest or the manifest no placement file, when the repository doesn't pass the check of section 7.3, and when an attribute isn't in the file or isn't a plain string. |
 
 - **Tests run one at a time.** `virga test` runs `go test` with the tag, one package at a time, and the environment's lock refuses a second run.
-- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, and a run finds the second itself when it is unset, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, and `VIRGA_REUSE_STALE` restores a stale layer, section 5.7. An environment named `local` or `images` fails the test, section 5.8.
+- **The environment is the topology's,** unless `VIRGA_ENV` names another. It can name a virtual cluster only. `VIRGA_POOL` and `VIRGA_SECUREBOOT` give the host settings when a run creates the environment, and a run finds the second itself when it is unset, section 5.2. `VIRGA_RELEASE` names the release to build on, section 5.8, `VIRGA_CHANNEL` names the channel whose newest a new environment takes when none is named, `stable` when it is unset, `VIRGA_REUSE_STALE` restores a stale layer, section 5.7, and `VIRGA_REPLACE` replaces work done by hand, section 5.8. An environment named `local` or `images` fails the test, section 5.8.
 - **`harness.Start` checks what the binary checks.** It fails the test when the topology has a section for a module the setup lacks, when the setup's layers don't pass the check of section 5.7 or its seam manifest that of section 7.3, for a layer that isn't one of them or a named layer whose layer below isn't, for `empty`, whose machines have no system to start, and for a zero `layer.Layer`. Its refusal for a binary that can't tell its code, or for a layer that has no key because the repository can't be staged, names `VIRGA_REUSE_STALE`, which can still restore there.
 - **A run's lines go to the output of the test that made the call,** a subtest's to that subtest, and its lock names `go test` and the test. A failure once the run has started ends with the path of the run's log, and so does a failure of the run's cleanup.
 - **A failure prints the diagnosis** of section 7.4, unless a wait's timeout printed it already, and the command that opens a shell on the environment. Every call on the running cluster fails this way, `c.Check` and `c.Eventually` included, and so does a check of a probe.

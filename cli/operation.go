@@ -139,8 +139,9 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 	kinds, about := contents(m)
 
 	group := &cobra.Command{
-		Use:   m.Name(),
-		Short: kinds + " of the " + m.Name() + " module",
+		Use:     m.Name(),
+		GroupID: modulesGroup,
+		Short:   kinds + " of the " + m.Name() + " module",
 		Long: kinds + ` of the ` + m.Name() + ` module.
 
 ` + about + `
@@ -233,13 +234,17 @@ func (a *app) operationCommand(owner module.Module, d op.Definition) *cobra.Comm
 	return cmd
 }
 
-// operate runs q on r's cluster, holding the environment e's lock unless q is a dry run, and releasing it when q returns. With detach it hands the record over to a process of its own once the lock is released.
+// operate runs q on r's cluster, recording on the environment e that q changes it and holding e's lock unless q is a dry run, and releasing it when q returns. With detach it hands the record over to a process of its own once the lock is released.
 func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.Request, detach bool) error {
 	q.Confirm = a.confirm
 
 	var id string
 	if detach {
 		q.Detach = func(detached string) { id = detached }
+	}
+
+	if e != nil {
+		q.Begins = func(again bool) error { return usedByOperation(e, q.Name, again) }
 	}
 
 	operate := func() error { return r.Operate(cmd.Context(), q) }
@@ -256,6 +261,18 @@ func (a *app) operate(cmd *cobra.Command, r *runtime.Run, e *env.Env, q runtime.
 	}
 
 	return a.handOver(cmd, id)
+}
+
+// usedByOperation records on the environment e that a person's operation, cluster.bootstrap for one, changes its cluster. One that goes on again with what a test began leaves the cluster the test's.
+func usedByOperation(e *env.Env, operation string, again bool) error {
+	if again {
+		use, err := e.Use()
+		if err != nil || use != nil && use.Test {
+			return err
+		}
+	}
+
+	return usedByHand(e, "virga "+strings.Replace(operation, ".", " ", 1))
 }
 
 // use is the command's name, then each of its positionals.

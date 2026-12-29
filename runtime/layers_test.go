@@ -91,6 +91,27 @@ func TestRecreating(t *testing.T) {
 	}
 }
 
+func TestOrigin(t *testing.T) {
+	in, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(in)
+
+	for dir, want := range map[string]string{
+		"":                        in,
+		"virga":                   in,
+		"/srv/lab/virga":          "/srv/lab",
+		"/srv/examples/ovn/virga": "/srv/examples/ovn",
+	} {
+		got, err := runtime.Origin(dir)
+		if err != nil || got != want {
+			t.Errorf("origin(%q) = %q, %v, want %q", dir, got, err, want)
+		}
+	}
+}
+
 func TestRouteTo(t *testing.T) {
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	wanted := chain("e1", "i1", "c1")

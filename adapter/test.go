@@ -16,6 +16,7 @@ var testGrace = 45 * time.Second
 // TestOptions is how Test runs a virga directory's scenarios.
 type TestOptions struct {
 	ReuseStale     bool
+	Replace        bool     // replace work done by hand in the environment
 	Args           []string // go test's own flags
 	Stdout, Stderr io.Writer
 }
@@ -38,6 +39,10 @@ func Test(ctx context.Context, dir string, o TestOptions) (int, error) {
 
 	if o.ReuseStale {
 		cmd.Env = append(cmd.Env, "VIRGA_REUSE_STALE=1")
+	}
+
+	if o.Replace {
+		cmd.Env = append(cmd.Env, "VIRGA_REPLACE=1")
 	}
 
 	var deadline time.Time

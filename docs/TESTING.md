@@ -60,7 +60,7 @@ A test starts from nothing, from an environment of its own, or from the layer `c
 | `cluster` | `cluster/remove`, `cluster/rejoin`, `cluster/bootstrap`, `cluster/power` | bootstrap, join, power-off and power-on, a lost node removed three ways and rejoined | the 6 `TestCluster…` | the kept `clustered`. `TestClusterBootstrap` creates its own, since it asserts that three installs run at once. | 25 | `cluster`, the engine |
 | `update` | `update` | an update from the previous stable, detached, a reinstall after it, a reboot | `TestUpdateFromThePreviousStable` | its own, on the older release with `test/hooked` | 12 | `incusos`, the engine |
 | `ovn` | `ovn` | OVN with a central down, a member's reboot, power-off and power-on, a node that joins again | the 2 `TestOVN…` | the kept `clustered` | 12 | `ovn`, the `install.sh` of `examples/cluster-ovn`, the engine |
-| `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 5 | `adapter`, `cmd/virga`, the engine |
+| `adapter` | `adapter` | the launcher, `virga init`, `virga test` | `TestAdapterInitAndTest` | its own, by its scenario | 7 | `adapter`, `cmd/virga`, the engine |
 | `ci` | `ci` | `test/ci clean` | `TestCIClean` | nothing. It takes the whole host and deletes the kept environments. | under 1 | `test/ci`, `test/pick`, `.forgejo/`, the engine |
 
 The minutes are from the development workstation, each area alone in one environment, with the kept environment's layers current. Those of `install` include the first download of the raw image.
@@ -69,7 +69,7 @@ The minutes are from the development workstation, each area alone in one environ
 
 What some of the tests do. The older release is the newest stable one before the release under test.
 
-- **`TestEnvCLI`** installs one node through the CLI, reads it in every format, times out two waits and records three models.
+- **`TestEnvCLI`** installs one node through the CLI, finds in the list that it runs, how old it is and where it was created from, opens a shell on it, which then counts as work by hand, reads it in every format, times out two waits and records three models.
 - **`TestInstallUpstreamIndexVerifies`** verifies upstream's live index against the embedded root.
 - **`TestInstallFromMedia`** builds an install image with `incusos.Media`, installs a machine from it, SPEC.md section 5.4, and reads the node at the address of its network seed with the client's certificate. The node follows its default provider. The image is made beside the release store, since it takes gigabytes, and goes with the test.
 - **`TestLayerCreateAndRebuild`** creates its environment at `clustered` on the older release and starts it with `harness.Start` and `VIRGA_RELEASE` unset, which has to restore the layer on the environment's own release. Then it rebuilds it on the release under test, prunes the older layers and deletes it.
@@ -90,7 +90,7 @@ What some of the tests do. The older release is the newest stable one before the
   - Its last steps reboot node-2 alone and delete the environment.
 - **`TestOVNRebootAndPowerCycle`** runs OVN's three centrals in a project of their own, one on each member, where a volume on the member's own pool keeps each. A network without an uplink is beside one with an uplink. With a central stopped `virga ovn raft` fails and the reboot of a member is refused. Then it reboots the member whose central leads the southbound database, and powers the cluster off and on.
 - **`TestOVNNodeJoins`** runs the centrals on node-1 and node-2, loses node-3, removes it and installs it again. Its join is refused until the old chassis is deleted. After the join a container on node-3 reaches one on node-1 over OVN.
-- **`TestAdapterInitAndTest`** builds the launcher from the checkout, creates an adapter with `virga init --virga`, adds a module of its own to it and runs its scenario with `virga test`, which builds an environment up to `clustered`. An edit to the module then makes `clustered` stale and names the package.
+- **`TestAdapterInitAndTest`** builds the launcher from the checkout, creates an adapter with `virga init --virga`, adds a module of its own to it and runs its scenario with `virga test`, which builds an environment up to `clustered`. It then powers the cluster off by hand, finds `virga test` refused with the record as it was, and has `virga test --replace` replace the cluster. An edit to the module makes `clustered` stale and names the package.
 - **`TestCIClean`** runs `test/ci clean` after it has made an environment whose lock names a holder on another host, a project that isn't Virga's, a state directory and an image as a media test leaves one. Without `VIRGA_CI_CLEAN` the command exits 2 with a line on stderr that names the variable and what `clean` deletes, and deletes nothing. With it the environment, the state directory and the image go, and the project stays. `clean` deletes every environment on the `virga` remote, so the test skips where the remote holds one that is neither its own nor a kept one, as a developer's machine may. Otherwise it deletes the kept ones itself first. It takes the whole host: it waits until no other system test has an environment, and the others wait for it.
 
 ## Running them

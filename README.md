@@ -46,7 +46,9 @@ virga test
 
 `virga init` creates `virga/` with a topology of three nodes and one scenario. `virga test` builds that cluster and checks that it is healthy. It takes about 7 minutes and 12 GiB of memory, and the first run downloads an IncusOS release too.
 
-The cluster stays up for you to poke around, until you decide to delete it:
+`virga init` also adds `*.img` to your `.gitignore`, since an install image may hold a password or a key.
+
+The cluster stays up for you to poke around, until the next `virga test` replaces it or you delete it:
 
 ```bash
 virga status

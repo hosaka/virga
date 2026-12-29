@@ -106,7 +106,7 @@ func TestOutputGoesToTheCall(t *testing.T) {
 func TestVariablesFor(t *testing.T) {
 	top := topology.Reference()
 
-	for _, name := range []string{"VIRGA_ENV", "VIRGA_RELEASE", "VIRGA_CHANNEL", "VIRGA_POOL", "VIRGA_SECUREBOOT", "VIRGA_REUSE_STALE"} {
+	for _, name := range []string{"VIRGA_ENV", "VIRGA_RELEASE", "VIRGA_CHANNEL", "VIRGA_POOL", "VIRGA_SECUREBOOT", "VIRGA_REUSE_STALE", "VIRGA_REPLACE"} {
 		t.Setenv(name, "")
 	}
 
@@ -120,19 +120,24 @@ func TestVariablesFor(t *testing.T) {
 	t.Setenv("VIRGA_POOL", "fast")
 	t.Setenv("VIRGA_SECUREBOOT", "true")
 	t.Setenv("VIRGA_REUSE_STALE", "1")
+	t.Setenv("VIRGA_REPLACE", "true")
 
-	want := variables{env: "lab", release: "1", settings: env.Settings{Pool: "fast", SecureBoot: true}, reuseStale: true}
+	want := variables{env: "lab", release: "1", settings: env.Settings{Pool: "fast", SecureBoot: true}, reuseStale: true, replace: true}
 
 	v, err = variablesFor(top)
 	if err != nil || v != want {
 		t.Fatalf("set: %+v, %v, want %+v", v, err, want)
 	}
 
-	t.Setenv("VIRGA_REUSE_STALE", "maybe")
+	for _, name := range []string{"VIRGA_REUSE_STALE", "VIRGA_REPLACE"} {
+		t.Setenv(name, "maybe")
 
-	_, err = variablesFor(top)
-	if err == nil || !strings.Contains(err.Error(), "VIRGA_REUSE_STALE") {
-		t.Fatalf("maybe: %v, want an error naming VIRGA_REUSE_STALE", err)
+		_, err = variablesFor(top)
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("maybe: %v, want an error naming %s", err, name)
+		}
+
+		t.Setenv(name, "")
 	}
 }
 

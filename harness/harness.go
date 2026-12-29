@@ -149,6 +149,8 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		Settings:   v.settings,
 		Layer:      l.Name(),
 		ReuseStale: v.reuseStale,
+		Test:       true,
+		Replace:    v.replace,
 		Command:    "go test " + t.Name(),
 		Layers:     c.layers,
 
@@ -581,6 +583,7 @@ type variables struct {
 	channel    string // VIRGA_CHANNEL
 	settings   env.Settings
 	reuseStale bool // VIRGA_REUSE_STALE
+	replace    bool // VIRGA_REPLACE
 
 	findSecureBoot bool // VIRGA_SECUREBOOT is unset
 }
@@ -606,15 +609,30 @@ func variablesFor(top *topology.Topology) (variables, error) {
 		return variables{}, err
 	}
 
-	value := os.Getenv("VIRGA_REUSE_STALE")
-	if value == "" {
-		return v, nil
+	v.reuseStale, err = boolVariable("VIRGA_REUSE_STALE")
+	if err != nil {
+		return variables{}, err
 	}
 
-	v.reuseStale, err = strconv.ParseBool(value)
+	v.replace, err = boolVariable("VIRGA_REPLACE")
 	if err != nil {
-		return variables{}, fmt.Errorf("VIRGA_REUSE_STALE=%q: %w", value, err)
+		return variables{}, err
 	}
 
 	return v, nil
+}
+
+// boolVariable is the yes or no of the environment variable name, false when it's unset or empty.
+func boolVariable(name string) (bool, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return false, nil
+	}
+
+	yes, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s=%q: %w", name, value, err)
+	}
+
+	return yes, nil
 }
