@@ -208,9 +208,9 @@ func oneLine(err error) string {
 }
 
 // refusedBeforeReading is exit code 2 of a command that reads a cluster, the end of its description.
-const refusedBeforeReading = `  2  refused before anything was read: a usage error, --cluster with --env,
-     a remote Virga can't use, no virga remote, or an environment that doesn't
-     exist or is of another schema`
+const refusedBeforeReading = `  2  refused before anything was read: a usage error, --cluster together with --env,
+     a remote that Virga can't use, no remote named virga, or an environment that
+     doesn't exist or that this version of Virga can't read`
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{

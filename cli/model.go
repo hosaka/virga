@@ -27,15 +27,21 @@ Exit codes:
 
 	group.AddCommand(&cobra.Command{
 		Use:   "record <file>",
-		Short: "Observe the cluster once and write its model to a file",
-		Long: `Observe the cluster once and write its model to a file, for a decide test to read.
+		Short: "Save the state of the cluster to a file, for tests to read",
+		Long: `Save the state of the cluster to a file, for tests to read.
 
-The file is the model's JSON document: the core, then each module's part under the
-module's name. Like virga status --format json, it holds no secret.
+A test of a module of your own can load the file and check what the module would do on
+that cluster, without a cluster to run on.
+
+` + readsOnly(a.modules) + `
+
+The file is JSON and is called the model. It has what every module read about the cluster,
+under the module's name, and holds no secret. virga status --format json prints the same
+state, with the results of the checks.
 
 Exit codes:
-  0  the model was written
-  1  the observation or the write failed
+  0  the file was written
+  1  the cluster couldn't be read, or the file couldn't be written
 ` + refusedBeforeReading,
 		Example: `  virga model record node-3-offline.json
   virga model record home.json --cluster home`,

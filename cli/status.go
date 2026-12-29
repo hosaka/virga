@@ -17,21 +17,23 @@ import (
 func (a *app) statusCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show the cluster's nodes and whether every module's checks hold",
-		Long: `Show the cluster's nodes and whether every module's checks hold.
+		Short: "Show the cluster's nodes and the result of every check",
+		Long: `Show the cluster's nodes and the result of every check.
 
-status observes the cluster once, with GET requests alone, and prints a row per node:
-its address, its member status and roles, then each module's columns. table and
-compact then print a line per check, ok or fail with the reason. csv prints the rows
-alone, json and yaml the whole model and every check's result.
+` + readsOnly(a.modules) + `
 
-A node of a real cluster's topology that isn't a member presents a certificate of its
-own, which nothing has verified. A last column gives its SHA-256, and the checks that
-judge every node fail on it.
+The output has a row for each node, then a line for each check: ok, or fail with the
+reason. Every check is a command of its own too, such as virga cluster healthy, and its
+--help says what the check covers.
+
+` + columnsHelp(append(tableColumns(a.modules), ownCertificateColumn)) + `
+
+The checks are in the table and compact formats. csv has only the rows, and json and yaml
+have everything that Virga read, with the results of the checks.
 
 Exit codes:
-  0  the cluster was observed, whatever its checks say
-  1  the observation failed
+  0  the cluster was read, whether its checks pass or not
+  1  the cluster couldn't be read
 ` + refusedBeforeReading,
 		Example: `  virga status
   virga status --env lab
@@ -124,14 +126,21 @@ func judge(check model.NamedCheck, c *model.Cluster) result {
 
 // coreColumns are the columns of every node table: its name, its address, and its status and roles as a member.
 var coreColumns = []module.Column{
-	{Header: "NODE", Value: func(_ *model.Cluster, node string) string { return node }},
-	{Header: "ADDRESS", Value: func(c *model.Cluster, node string) string { return c.Nodes[node].Address }},
-	{Header: "MEMBER", Value: memberStatus},
-	{Header: "ROLES", Value: roles},
+	{Header: "NODE", Help: "the node's name", Value: func(_ *model.Cluster, node string) string { return node }},
+	{Header: "ADDRESS", Help: "the address of its Incus", Value: func(c *model.Cluster, node string) string { return c.Nodes[node].Address }},
+	{Header: "MEMBER", Help: "its status in the Incus cluster, such as Online or Evacuated. - when it isn't a member", Value: memberStatus},
+	{Header: "ROLES", Help: "its roles in the Incus cluster, such as database-leader", Value: roles},
 }
 
-// nodeTable is the header and a row per node by name: the core's columns, then each module's in module order, then a node's own certificate when one was read on it.
-func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string) {
+// ownCertificateColumn is the last column, which the table has only when a node was read on a certificate of its own.
+var ownCertificateColumn = module.Column{
+	Header: "OWN CERTIFICATE",
+	Help:   "the SHA-256 of the certificate that a node presents, which nothing has verified. The column is only there when a node of a real cluster's topology isn't a member, and the incusos checks fail on such a node",
+	Value:  ownCertificate,
+}
+
+// tableColumns are the core's columns, then each module's in module order.
+func tableColumns(modules []module.Module) []module.Column {
 	columns := slices.Clone(coreColumns)
 
 	for _, m := range modules {
@@ -141,8 +150,15 @@ func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string)
 		}
 	}
 
+	return columns
+}
+
+// nodeTable is the header and a row per node by name: the core's columns, then each module's in module order, then a node's own certificate when one was read on it.
+func nodeTable(modules []module.Module, c *model.Cluster) ([]string, [][]string) {
+	columns := tableColumns(modules)
+
 	if slices.ContainsFunc(slices.Collect(maps.Values(c.Nodes)), func(n model.Node) bool { return n.OwnCertificate != "" }) {
-		columns = append(columns, module.Column{Header: "OWN CERTIFICATE", Value: ownCertificate})
+		columns = append(columns, ownCertificateColumn)
 	}
 
 	header := make([]string, 0, len(columns))

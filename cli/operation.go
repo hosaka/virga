@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -457,18 +458,26 @@ func (a *app) checkCommand(m module.Module, check model.NamedCheck) *cobra.Comma
 	name := checkName(m, check)
 	line := "virga " + m.Name() + " " + name
 
+	summary := cmp.Or(check.Summary, "Run the check "+check.Name)
+
+	covers := ""
+	if check.Covers != "" {
+		covers = check.Covers + "\n\n"
+	}
+
 	return &cobra.Command{
 		Use:   name,
-		Short: "Observe the cluster once and say whether " + check.Name + " holds",
-		Long: `Observe the cluster once and say whether the check ` + check.Name + ` holds.
+		Short: summary,
+		Long: summary + `.
 
-It observes with GET requests alone and prints "ok    ` + check.Name + `", or
-"fail  ` + check.Name + `: <reason>". json and yaml print the check's result as a
-document. A check that doesn't hold prints nothing on stderr.
+` + covers + readsOnly(a.modules) + `
+
+It prints "ok    ` + check.Name + `" or "fail  ` + check.Name + `: <reason>".
+json and yaml print the result as a document. A check that fails prints nothing on stderr.
 
 Exit codes:
-  0  the check holds
-  1  the check doesn't hold, or the observation failed
+  0  the check passes
+  1  the check fails, or the cluster couldn't be read
 ` + refusedBeforeReading,
 		Example: "  " + line + "\n  " + line + " --cluster home --format json",
 		Args:    cobra.NoArgs,
