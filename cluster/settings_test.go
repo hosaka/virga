@@ -2,6 +2,7 @@ package cluster_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,6 +81,81 @@ func TestSettingsOf(t *testing.T) {
 	}
 }
 
+func TestSettingsOfAPoolInLocal(t *testing.T) {
+	s, err := cluster.SettingsOf(withSection(t, "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2, node-3], local_quota: 20GiB, created_by: code}]"))
+
+	want := cluster.Settings{Pools: []cluster.PoolSettings{{Name: "data", Driver: "zfs", Drives: []string{"data"}, InLocal: []string{"node-2", "node-3"}, LocalQuota: "20GiB", CreatedBy: cluster.CreatedByCode}}}
+	if err != nil || !reflect.DeepEqual(s, want) {
+		t.Fatalf("SettingsOf() of a pool with all keys = %+v, %v, want %+v", s, err, want)
+	}
+
+	for _, tc := range []struct {
+		section string
+		lacking string // the node that lacks the drive data, "" for none
+		want    string // the error after its prefix, "" for none
+	}{
+		{section: "pools: [{name: local, driver: zfs, drives: [data]}]", want: "pool local has the name of IncusOS's own pool"},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-9]}]", want: "pool data has node-9 in in_local, which isn't a node of the topology"},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2, node-2]}]", want: "pool data has node-2 in in_local twice"},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], local_quota: 20GiB}]", want: "pool data has local_quota and no node in in_local"},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: big}]", want: `pool data has local_quota "big", which isn't a size such as 20GiB`},
+		{section: `pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: "0"}]`, want: `pool data has local_quota "0", and a quota is above zero`},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: -1GiB}]", want: `pool data has local_quota "-1GiB", and a quota is above zero`},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], created_by: virga}]", want: `pool data has created_by "virga", and the only value is code`},
+		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data], in_local: [node-2]}]`, want: `pool my_pool! has in_local, and its name isn't one that ZFS takes for a volume: a letter, then letters, digits, "_", ".", ":" or "-"`},
+		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data]}]`},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2]}]", lacking: "node-3", want: "pool data is on drive data, which node node-3 lacks"},
+		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-3]}]", lacking: "node-3"},
+		{section: "pools: [{name: data, driver: zfs, in_local: [node-1, node-2]}]", want: "pool data has no drives"},
+		{section: "pools: [{name: data, driver: zfs, in_local: [node-1, node-2, node-3]}]"},
+	} {
+		topo := withSection(t, tc.section)
+
+		for i, n := range topo.Nodes {
+			if n.Name == tc.lacking {
+				topo.Nodes[i].Drives = slices.DeleteFunc(n.Drives, func(d topology.Drive) bool { return d.Name == "data" })
+			}
+		}
+
+		_, err := cluster.SettingsOf(topo)
+
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+
+		want := tc.want
+		if want != "" {
+			want = "topology " + topo.Name + ": the section of module cluster: " + want
+		}
+
+		if got != want {
+			t.Fatalf("SettingsOf() of %s = %q, want %q", tc.section, got, want)
+		}
+	}
+}
+
+func TestSource(t *testing.T) {
+	s, err := cluster.SettingsOf(withSection(t, "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2, node-3]}]"))
+	if err != nil {
+		t.Fatalf("SettingsOf: %v", err)
+	}
+
+	for _, tc := range []struct {
+		pool, node, want string
+		ok               bool
+	}{
+		{"data", "node-1", "data/incus", true},
+		{"data", "node-2", "local/data", true},
+		{"bulk", "node-1", "", false},
+	} {
+		got, ok := s.Source(tc.pool, tc.node)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("Source(%s, %s) = %q, %t, want %q, %t", tc.pool, tc.node, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestPoolSpecs(t *testing.T) {
 	ref := topology.Reference()
 
@@ -105,5 +181,26 @@ func TestPoolSpecs(t *testing.T) {
 	got = s.PoolSpecs(mirrored, true, "node-2")
 	if len(got) != 1 || got[0].Type != "zfs-raid1" || len(got[0].Drives) != 2 {
 		t.Fatalf("PoolSpecs(node-2) of a mirrored pool = %+v, want one zfs-raid1 pool on two drives", got)
+	}
+
+	local := withSection(t, "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: 2GiB}]")
+
+	s, err = cluster.SettingsOf(local)
+	if err != nil {
+		t.Fatalf("SettingsOf: %v", err)
+	}
+
+	got = s.PoolSpecs(local, true, "node-2")
+
+	inLocal := []incusos.PoolSpec{{Name: "local", Volume: "data", Quota: 2147483648}}
+	if !reflect.DeepEqual(got, inLocal) {
+		t.Fatalf("PoolSpecs(node-2) of a pool in local = %+v, want %+v", got, inLocal)
+	}
+
+	got = s.PoolSpecs(local, true, "node-1")
+
+	onDrives := []incusos.PoolSpec{{Name: "data", Type: "zfs-raid0", Drives: []incusos.DriveSpec{{Name: "data", ID: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_data"}}}}
+	if !reflect.DeepEqual(got, onDrives) {
+		t.Fatalf("PoolSpecs(node-1) of a pool that is in local on node-2 = %+v, want %+v", got, onDrives)
 	}
 }
