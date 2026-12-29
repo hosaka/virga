@@ -27,7 +27,27 @@ var (
 // variables are a machine's UEFI variables, by GUID and then name.
 type variables = map[string]map[string]*api.InstanceNVRAMVariable
 
-// SecureBoot finds the security.secureboot that gives the host's machines firmware with Secure Boot, from what the generic firmware writes when an empty machine on the pool starts. The machine is gone when it returns, interrupted or not. It is false on a server without the API extension instance_nvram, which can't tell.
+// SecureBoot finds the security.secureboot that the machines on this server
+// need so that their firmware has Secure Boot, and returns it. An environment
+// uses the result for all of its machines.
+//
+// SecureBoot makes a project of its own with an empty machine on the storage
+// pool named pool. It starts the machine with security.secureboot off and reads
+// the UEFI variables that the firmware writes. If that firmware has Secure Boot
+// already, the result is false. If it doesn't, the result is true.
+//
+// SecureBoot gives up if the firmware doesn't tell within 30 seconds, counted
+// from the moment that SecureBoot starts to make the project. It deletes its
+// project before it returns, also when ctx ends, and the deletion has 30
+// seconds again. If it can't delete the project, the error has the incus
+// command that does. SecureBoot also deletes the projects that earlier calls
+// left behind because their process was killed. It takes a project of this kind
+// as left behind when the project is over two minutes old.
+//
+// On a server without the API extension instance_nvram, SecureBoot can't read
+// the variables, and it returns false with a nil error. If it can't find the
+// setting for another reason, the text of the error says how to give the
+// setting by hand.
 func (h *Host) SecureBoot(ctx context.Context, pool string) (bool, error) {
 	if !h.server.HasExtension("instance_nvram") {
 		h.noted("security.secureboot is false unless it is given, since an Incus without the API extension instance_nvram can't tell what the host's firmware needs")

@@ -22,28 +22,48 @@ const (
 	projectKey = "user.virga.project"
 )
 
-// ErrProjectExists means the host has a project of that name already.
+// ErrProjectExists is the error that [Host.CreateProject] wraps when the server
+// has a project of the name already.
 var ErrProjectExists = errors.New("the project exists already")
 
-// Project is a project Virga made, and what it holds.
+// Project is an Incus project that Virga made, on a [Host]. The project of an
+// environment has the machines of the environment, their volumes, and the
+// configuration keys that hold what Virga stores about the environment.
+//
+// [Host.CreateProject], [Host.OpenProject] and [Host.Projects] return a
+// Project. A module author gets one as the Project field of
+// [hosaka.cc/virga/env.Env].
 type Project struct {
 	host   *Host
 	name   string
 	server incus.InstanceServer
 }
 
-// Bridge is an environment's test LAN.
+// Bridge describes the bridge of an environment's test network, for
+// [Project.CreateBridge].
 type Bridge struct {
+	// Name is the name of the network. Incus gives the network's interface
+	// on the server the same name.
 	Name string
 
-	// Gateway is the bridge's address with its prefix, 10.171.0.1/24.
+	// Gateway is the address of the bridge with the prefix length of the
+	// subnet, such as 10.171.0.1/24.
 	Gateway netip.Prefix
 
+	// DHCPFrom is the first address that the bridge gives out with DHCP.
 	DHCPFrom netip.Addr
-	DHCPTo   netip.Addr
+
+	// DHCPTo is the last address that the bridge gives out with DHCP.
+	DHCPTo netip.Addr
 }
 
-// CreateProject creates a marked project with the given keys, refused with ErrProjectExists when the host has one of its name.
+// CreateProject creates the project name on the server and returns it. The
+// project gets keys as configuration keys, and [OwnedKey], which marks it as
+// Virga's. It has profiles and storage volumes of its own, and it uses the
+// networks of the default project.
+//
+// If the server has a project of the name already, the error wraps
+// [ErrProjectExists].
 func (h *Host) CreateProject(name string, keys map[string]string) (*Project, error) {
 	return h.createProject(name, "A Virga environment", keys)
 }
@@ -74,7 +94,10 @@ func (h *Host) createProject(name, description string, keys map[string]string) (
 	return h.project(name), nil
 }
 
-// OpenProject opens a project Virga made.
+// OpenProject returns the project name of the server. It returns an error when
+// the project lacks [OwnedKey], because Virga didn't make such a project. If
+// the server has no project of the name, the error wraps the error of Incus,
+// and [api.StatusErrorCheck] finds the status 404 in it.
 func (h *Host) OpenProject(name string) (*Project, error) {
 	project, _, err := h.server.GetProject(name)
 	if err != nil {
@@ -88,7 +111,9 @@ func (h *Host) OpenProject(name string) (*Project, error) {
 	return h.project(name), nil
 }
 
-// Projects are the projects that carry Virga's mark.
+// Projects returns every project of the server that has [OwnedKey]. These are
+// the projects of the environments, and the projects that [Host.SecureBoot]
+// makes for a short time. It returns nil when the server has none.
 func (h *Host) Projects() ([]*Project, error) {
 	projects, err := h.server.GetProjects()
 	if err != nil {
@@ -106,7 +131,13 @@ func (h *Host) Projects() ([]*Project, error) {
 	return owned, nil
 }
 
-// DeleteProject deletes a project Virga made with everything in it and its bridges. A missing project is fine.
+// DeleteProject deletes the project name with everything in it: its instances,
+// which it stops by force, its custom volumes, the bridges that
+// [Project.CreateBridge] made for it, and its profiles. The storage pool stays.
+//
+// If the server has no project of the name, DeleteProject does nothing and
+// returns nil. It refuses a project that lacks [OwnedKey]. If it fails, a part
+// of the project can be gone already.
 func (h *Host) DeleteProject(name string) error {
 	return h.deleteProject(context.Background(), name)
 }
@@ -166,12 +197,14 @@ func notOwned(project string) error {
 	return fmt.Errorf("project %s lacks %s, so Virga didn't make it and won't touch it", project, OwnedKey)
 }
 
-// Name is the project's name.
+// Name returns the name of the project.
 func (p *Project) Name() string {
 	return p.name
 }
 
-// Keys are the project's user.virga.* keys.
+// Keys returns the configuration keys of the project whose names start with
+// "user.virga.", with their values. These keys hold what Virga stores about an
+// environment. Keys reads the project from the server on each call.
 func (p *Project) Keys() (map[string]string, error) {
 	project, _, err := p.host.server.GetProject(p.name)
 	if err != nil {
@@ -189,14 +222,21 @@ func (p *Project) Keys() (map[string]string, error) {
 	return keys, nil
 }
 
-// MachineSummary is what a project's list says of a machine.
+// MachineSummary is what [Project.Machines] says about one machine.
 type MachineSummary struct {
-	Name    string
-	Running bool // it isn't stopped, so it takes its memory
+	// Name is the name of the machine.
+	Name string
+
+	// Running is true when the machine isn't stopped. Such a machine takes
+	// its memory on the server.
+	Running bool
+
+	// Created is when the machine was created.
 	Created time.Time
 }
 
-// Machines are the project's machines, read in one request.
+// Machines returns a [MachineSummary] of every instance of the project. It
+// reads all of them in one request.
 func (p *Project) Machines() ([]MachineSummary, error) {
 	instances, err := p.server.GetInstances(api.InstanceTypeAny)
 	if err != nil {
@@ -211,7 +251,12 @@ func (p *Project) Machines() ([]MachineSummary, error) {
 	return machines, nil
 }
 
-// SetKeys sets keys on the project and leaves its other keys as they are.
+// SetKeys sets each of keys on the project and leaves the other keys of the
+// project as they are. Incus removes a key whose value is "". All of keys
+// change in one update of the project.
+//
+// SetKeys reads the project and writes it back. If another request changed the
+// project in between, Incus refuses the write and SetKeys returns the error.
 func (p *Project) SetKeys(keys map[string]string) error {
 	project, etag, err := p.host.server.GetProject(p.name)
 	if err != nil {
@@ -229,7 +274,12 @@ func (p *Project) SetKeys(keys map[string]string) error {
 	return nil
 }
 
-// CreateProfile creates a profile in the project. It is false when the project already has one of that name.
+// CreateProfile creates the profile name in the project, with config as its
+// configuration. It reports true when it created the profile. It reports false,
+// with a nil error, when the project has a profile of that name already.
+//
+// Virga locks an environment with it: the process that created the lock's
+// profile holds the lock.
 func (p *Project) CreateProfile(name string, config map[string]string) (bool, error) {
 	var err error
 
@@ -253,7 +303,9 @@ func (p *Project) CreateProfile(name string, config map[string]string) (bool, er
 	return false, fmt.Errorf("creating profile %s: %w", name, err)
 }
 
-// ProfileConfig is a profile's config, not found when the project lacks the profile.
+// ProfileConfig returns the configuration of the profile name of the project,
+// and true. It returns nil and false, with a nil error, when the project has no
+// such profile.
 func (p *Project) ProfileConfig(name string) (map[string]string, bool, error) {
 	profile, _, err := p.server.GetProfile(name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
@@ -267,7 +319,8 @@ func (p *Project) ProfileConfig(name string) (map[string]string, bool, error) {
 	return profile.Config, true, nil
 }
 
-// DeleteProfile deletes a profile of the project. A missing profile is fine.
+// DeleteProfile deletes the profile name of the project. A profile that the
+// project doesn't have is not an error.
 func (p *Project) DeleteProfile(name string) error {
 	err := p.server.DeleteProfile(name)
 	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
@@ -277,7 +330,14 @@ func (p *Project) DeleteProfile(name string) error {
 	return nil
 }
 
-// CreateBridge creates the project's bridge in the default project, marked with the project's name.
+// CreateBridge creates the bridge b for the project. The network is in the
+// default project of the server, because a project of Virga has no networks of
+// its own. CreateBridge marks it with [OwnedKey] and with the name of the
+// project, so that [Host.DeleteProject] deletes it with the project.
+//
+// The bridge has the address b.Gateway and gives out the addresses from
+// b.DHCPFrom to b.DHCPTo with DHCP. It does NAT for IPv4, has no IPv6 address
+// and has an MTU of 9000.
 func (p *Project) CreateBridge(b Bridge) error {
 	err := p.host.server.CreateNetwork(api.NetworksPost{
 		Name: b.Name,
@@ -302,7 +362,9 @@ func (p *Project) CreateBridge(b Bridge) error {
 	return nil
 }
 
-// ImportISO imports an ISO image as a custom volume of the project.
+// ImportISO reads an ISO image from r and imports it into the project, as the
+// custom volume named volume on the storage pool named pool. It returns when
+// the import is done.
 func (p *Project) ImportISO(pool, volume string, r io.Reader) error {
 	op, err := p.server.CreateStoragePoolVolumeFromISO(pool, incus.StorageVolumeBackupArgs{BackupFile: r, Name: volume})
 	if err == nil {
@@ -316,7 +378,8 @@ func (p *Project) ImportISO(pool, volume string, r io.Reader) error {
 	return nil
 }
 
-// HasVolume tells whether the project has a custom volume on the pool.
+// HasVolume reports whether the project has the custom volume named volume on
+// the storage pool named pool.
 func (p *Project) HasVolume(pool, volume string) (bool, error) {
 	_, _, err := p.server.GetStoragePoolVolume(pool, "custom", volume)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
@@ -330,7 +393,8 @@ func (p *Project) HasVolume(pool, volume string) (bool, error) {
 	return true, nil
 }
 
-// DeleteVolume deletes a custom volume of the project. A missing volume is fine.
+// DeleteVolume deletes the custom volume named volume of the project from the
+// storage pool named pool. A volume that isn't there is not an error.
 func (p *Project) DeleteVolume(pool, volume string) error {
 	err := p.server.DeleteStoragePoolVolume(pool, "custom", volume)
 	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
