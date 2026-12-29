@@ -179,10 +179,10 @@ Read more in [Command line interface](superpowers/specs/2026-12-29-cli-design.md
 
 | Document | What it holds |
 |---|---|
-| [`README.md`](../README.md) | How to install Virga and take the first steps |
-| [`docs/TESTING.md`](TESTING.md) | How to run and write the tests of Virga, and how to set up a runner |
-| [`docs/ROADMAP.md`](ROADMAP.md) | Each phase with its state, the further work, the limitations, and what was tested on real hardware |
-| [`docs/UPSTREAM.md`](UPSTREAM.md) | What Virga relies on in Incus, IncusOS and other upstream projects without a promise in their documentation |
+| `README.md`, [Virga](../README.md) | How to install Virga and take the first steps |
+| `docs/TESTING.md`, [How Virga is tested](TESTING.md) | How to run and write the tests of Virga, and how to set up a runner |
+| `docs/ROADMAP.md`, [Roadmap](ROADMAP.md) | Each phase with its state, the further work, the limitations, and what was tested on real hardware |
+| `docs/UPSTREAM.md`, [Assumptions about upstream](UPSTREAM.md) | What Virga relies on in Incus, IncusOS and other upstream projects without a promise in their documentation |
 | `docs/superpowers/specs/` | The designs, each a dated file |
 | `docs/superpowers/plans/` | The plans, each of which implements a design |
 
