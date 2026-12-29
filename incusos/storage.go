@@ -45,8 +45,8 @@ type PoolSpec struct {
 	// count without Drives.
 	Type string
 
-	// Drives are the drives that the pool is made of. If there are none, the
-	// node has the pool already.
+	// Drives are the drives that the pool is made of. If there are none,
+	// the node has the pool already.
 	Drives []DriveSpec
 
 	// Volume is the name of the volume to create in the pool. If it is "",
