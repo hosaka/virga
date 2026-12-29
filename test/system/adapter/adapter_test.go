@@ -4,6 +4,7 @@ package adapter
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/adapter"
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -70,6 +72,7 @@ func TestAdapterInitAndTest(t *testing.T) {
 		{Name: "build", Run: a.build},
 		{Name: "init", Run: a.initRepo},
 		{Name: "scenario", Run: a.scenario},
+		{Name: "by hand", Run: a.byHand},
 		{Name: "stale", Run: a.stale},
 		{Name: "delete", Run: a.delete},
 	})
@@ -91,6 +94,11 @@ func (a *adapterTest) initRepo(t *testing.T) {
 	code, stdout, stderr := a.virga(t, "init", "--virga", a.checkout, "--name", a.name)
 	if code != 0 || stdout != "created virga/ with the topology "+a.name+" and one scenario. virga test runs it\n" {
 		t.Fatalf("virga init = %d, %q, %q, want 0 with what it created", code, stdout, stderr)
+	}
+
+	ignored, err := os.ReadFile(filepath.Join(a.repo, ".gitignore"))
+	if err != nil || string(ignored) != "# virga\n*.img\n" {
+		t.Fatalf(".gitignore = %q, %v, want install images ignored", ignored, err)
 	}
 
 	dir := filepath.Join(a.repo, "virga")
@@ -116,6 +124,53 @@ func (a *adapterTest) scenario(t *testing.T) {
 	code, stdout, stderr := a.virga(t, "test")
 	if code != 0 || !strings.Contains(stdout, "--- PASS: TestClusterForms") {
 		t.Fatalf("virga test = %d, want 0 with TestClusterForms passed, and on stderr\n%s", code, stderr)
+	}
+}
+
+// byHand looks at what the scenario left, which stays the test's, then powers the cluster off by hand, which virga test replaces only with --replace.
+func (a *adapterTest) byHand(t *testing.T) {
+	code, stdout, stderr := a.virga(t, "env", "shell", "--", "true")
+	if code != 0 {
+		t.Fatalf("env shell -- true = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	a.requireUse(t, "go test TestClusterForms", true)
+
+	code, stdout, stderr = a.virga(t, "cluster", "poweroff")
+	if code != 0 {
+		t.Fatalf("cluster poweroff = %d, %q, %q, want 0", code, stdout, stderr)
+	}
+
+	a.requireUse(t, "virga cluster poweroff", false)
+
+	code, stdout, _ = a.virga(t, "test")
+	if code != 1 || !strings.Contains(stdout, "environment "+a.name+" was last used by hand, by virga cluster poweroff at ") || !strings.Contains(stdout, "virga test --replace") || strings.Contains(stdout, "restored, key") {
+		t.Fatalf("virga test after work by hand = %d, want 1 with the refusal and nothing restored", code)
+	}
+
+	a.requireUse(t, "virga cluster poweroff", false)
+
+	code, stdout, _ = a.virga(t, "test", "--replace")
+	if code != 0 || !strings.Contains(stdout, "--- PASS: TestClusterForms") {
+		t.Fatalf("virga test --replace = %d, want 0 with TestClusterForms passed", code)
+	}
+
+	a.requireUse(t, "go test TestClusterForms", true)
+}
+
+// requireUse fails the test unless env show says that command used the environment last, a test's with test.
+func (a *adapterTest) requireUse(t *testing.T, command string, test bool) {
+	t.Helper()
+
+	code, stdout, stderr := a.virga(t, "env", "show", "--format", "json")
+
+	var shown struct {
+		Use *env.Use `json:"use"`
+	}
+
+	err := json.Unmarshal([]byte(stdout), &shown)
+	if code != 0 || err != nil || shown.Use == nil || shown.Use.Command != command || shown.Use.Test != test {
+		t.Fatalf("env show = %d, %q, %v with the use %+v, want %s by a test %t", code, stderr, err, shown.Use, command, test)
 	}
 }
 
