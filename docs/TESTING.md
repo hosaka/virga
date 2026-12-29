@@ -102,7 +102,7 @@ The workflows name no host. They read the configuration of the host from the Act
 
 Incus keeps firewall rules of its own. It has an nftables table with rules for its bridges only, and the bridge of an environment exists only while the environment exists.
 
-If the firewall of the host drops packets by default, it must let the nodes connect to the address of the bridge on any port, because the mirror listens there. It must also forward and masquerade what the nodes send out. Every host of a virtual cluster needs this, [Requirements](SPEC.md#requirements).
+If the firewall of the host drops packets by default, it must let the nodes connect to the address of the bridge on any port, because the mirror listens there. It must also forward and masquerade what the nodes send out. Every host of a virtual cluster needs this, [Requirements](SPEC.md#requirements). The development workstation needed no change to its firewall for it.
 
 A second container runtime on the host is the usual cause of a conflict. Docker sets the policy of the forward chain to drop, and then you must allow by hand what the bridges of Incus need. A runner that the repository has to itself has no other runtime.
 
