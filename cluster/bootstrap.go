@@ -27,19 +27,57 @@ import (
 // formDeadline is how long the founder's operation may take to form the cluster, and the form step's Done after it.
 const formDeadline = time.Minute
 
-// BootstrapArgs are the arguments of virga cluster bootstrap.
+// BootstrapArgs are the arguments of [Bootstrap], which is the command virga
+// cluster bootstrap.
 type BootstrapArgs struct {
-	Founder string   `flag:"founder" help:"The node that forms the cluster (default the first in the topology)"`
-	Wipe    []string `flag:"wipe" help:"Erase this drive before its pool is created, given as <node>:<drive>. Can be given more than once"`
+	// Founder is the name of the node that forms the cluster, from
+	// --founder. If it is "", the founder is the first node of the
+	// topology. A hook of Bootstrapper gets the name of the founder here in
+	// both cases.
+	Founder string `flag:"founder" help:"The node that forms the cluster (default the first in the topology)"`
+
+	// Wipe names the drives that the bootstrap erases before it creates
+	// their pool, from --wipe. Each value is <node>:<drive>, with the names
+	// of the topology.
+	Wipe []string `flag:"wipe" help:"Erase this drive before its pool is created, given as <node>:<drive>. Can be given more than once"`
 }
 
-// Bootstrapper is a module that takes part in bootstrap.
+// Bootstrapper is a module that takes part in a bootstrap, which is the
+// operation [Bootstrap].
 type Bootstrapper interface {
-	// ClusterFormed adds what the module does once the founder, a.Founder whether --founder named it or not, is a cluster, before any join.
+	// ClusterFormed adds to the plan p what the module does when the
+	// founder is a cluster of one member, before any other node joins. The
+	// steps before it give the founder its storage, form the cluster on it
+	// and create the storage pools of the topology there.
+	//
+	// Virga calls ClusterFormed while it makes the plan, and c is the model
+	// that the plan is made from. That model is from before the first step
+	// ran, also when the operation is resumed, so the cluster is usually
+	// not formed in c. Read what only a formed cluster has in a step or in
+	// the check of a wait, and not from c.
+	//
+	// a has the arguments of the bootstrap. Its Founder names the founder,
+	// also when --founder didn't.
 	ClusterFormed(p *plan.Plan, c *model.Cluster, a BootstrapArgs)
 }
 
-// Bootstrap forms the cluster the topology describes from its installed nodes.
+// Bootstrap is the operation behind virga cluster bootstrap. It forms a cluster
+// from the installed nodes of the topology and creates the storage pools of the
+// topology on it.
+//
+// Its plan has these parts, in this order:
+//
+//   - The founder gets its storage and forms the cluster, and Virga creates the
+//     storage pools on it.
+//   - Virga calls [Bootstrapper.ClusterFormed] of each module.
+//   - Each other node joins, in the order of the topology. A join has the same
+//     entries as [Join] and calls the same hooks.
+//   - Virga waits until every member reaches every other member. For a real
+//     cluster, the last step adds the remote of the cluster to the
+//     configuration of the Incus client.
+//
+// Bootstrap.With(BootstrapArgs{}) returns the intent to run the operation, for
+// a layer or a test. [Clustered] is the layer that it builds.
 var Bootstrap = op.New(op.Spec[BootstrapArgs]{
 	Name:    "bootstrap",
 	Summary: "Form a cluster from the installed nodes of the topology",
@@ -144,7 +182,15 @@ func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {
 // formsCluster begins the name of the step that forms the cluster, which a bootstrap has before its joins.
 const formsCluster = "form the cluster on "
 
-// Bootstraps reports whether p is a bootstrap's plan, whose joins call the hooks of Joiner as virga cluster join does. It goes by p's entries, so it tells nothing before the cluster is formed in them.
+// Bootstraps reports whether p is the plan of a bootstrap. Virga calls the
+// hooks of [Joiner] for virga cluster join and for each join of a bootstrap,
+// and a hook calls Bootstraps to tell the two apart.
+//
+// Bootstraps looks for the step that forms the cluster among the entries of p,
+// so it reports true only when p has that step. The plan of a bootstrap has the
+// step when Virga calls a hook of [Bootstrapper], [Joiner] or
+// [MemberConfigurer]. It doesn't have the step yet when Virga calls
+// [DriveOwner.OwnDrives].
 func Bootstraps(p *plan.Plan) bool {
 	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return strings.HasPrefix(e.Name(), formsCluster) })
 }
@@ -205,7 +251,28 @@ func poolStep(c *model.Cluster, founder string, pool PoolSettings) plan.Step {
 	}
 }
 
-// CreatePool creates the Incus pool post describes through founder's own Incus, unless it is Created. It first defines the pool there with own, the config of that member alone, unless the cluster has it.
+// CreatePool creates a storage pool of Incus through the Incus of founder. It
+// defines the pool on founder and on no other member, so it is for a cluster
+// that has founder as its only member. It is made for the Do of a step that
+// [Bootstrapper.ClusterFormed] adds.
+//
+// post has the name and the driver of the pool, and the configuration that is
+// the same on every member. own is the configuration that founder has for
+// itself, such as source, and it can be nil. t is the target to reach the
+// cluster through, and c is a model that has the address of founder.
+//
+// What CreatePool does depends on what the cluster has of the pool:
+//
+//   - If the cluster doesn't have the pool, CreatePool defines it on founder
+//     with own, and then creates it with post.
+//   - If the pool has the status Created, CreatePool does nothing.
+//   - If the pool has the status Errored, an earlier create failed. Incus kept
+//     the configuration from it and refuses a request that brings one, so
+//     CreatePool creates the pool with post without its configuration.
+//   - If the pool has any other status, CreatePool creates it with post.
+//
+// If Incus answers a request with an error, CreatePool marks the error with
+// [plan.Final], so that the step fails at once.
 func CreatePool(ctx context.Context, t *module.Target, c *model.Cluster, founder string, post api.StoragePoolsPost, own api.ConfigMap) error {
 	srv, _, err := reach(ctx, t, []string{c.Nodes[founder].Address})
 	if err != nil {

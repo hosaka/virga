@@ -12,7 +12,20 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Healthy holds when the cluster is formed, its lists and pools were read, every member is Online and every pool is Created on every member.
+// Healthy is the check that the cluster is in service. It passes when the
+// cluster is formed, every member has the status [Online], and every storage
+// pool has the status Created on every member. It is the check behind virga
+// cluster healthy.
+//
+// It fails when the instances and certificates or the pools of the cluster
+// couldn't be read. Its error wraps [model.ErrNoCluster] when no cluster is
+// formed, and [model.ErrMembersUnread] when the cluster didn't list its
+// members. Any other error names each member and each pool that fails, on one
+// line.
+//
+// Healthy doesn't judge whether an instance runs, and it doesn't look at what
+// other modules own, such as replicated storage. The model must have the part
+// of the cluster module, as for [From].
 var Healthy model.Check = func(c *model.Cluster) error {
 	members, err := c.MemberNames()
 	if err != nil {
@@ -44,7 +57,10 @@ var Healthy model.Check = func(c *model.Cluster) error {
 	return join(errs)
 }
 
-// MemberIs holds when member is a member with status.
+// MemberIs returns a check that passes when member is a member of the cluster
+// and has status, such as [Online] or [Offline]. The check reads only the core
+// of the model, so it also works on a model without the part of the cluster
+// module.
 func MemberIs(member string, status model.MemberStatus) model.Check {
 	return func(c *model.Cluster) error {
 		m, ok := c.Members[member]
@@ -60,7 +76,13 @@ func MemberIs(member string, status model.MemberStatus) model.Check {
 	}
 }
 
-// PoolsCreatedOn holds when every pool of the cluster's part is Created on member.
+// PoolsCreatedOn returns a check that passes when every storage pool of the
+// cluster has the status Created on member. It passes when the cluster has no
+// pool.
+//
+// The check fails when no cluster is formed, when the cluster didn't list its
+// members, and when the pools couldn't be read, on the cluster or on member.
+// The model must have the part of the cluster module, as for [From].
 func PoolsCreatedOn(member string) model.Check {
 	return func(c *model.Cluster) error {
 		err := formed(c)
@@ -82,7 +104,10 @@ func PoolsCreatedOn(member string) model.Check {
 	}
 }
 
-// PoolCreated holds when pool is Created on member.
+// PoolCreated returns a check that passes when the storage pool named pool has
+// the status Created on member. It fails when the pool wasn't read on member,
+// which is also the case when the cluster has no such pool or no such member.
+// The model must have the part of the cluster module, as for [From].
 func PoolCreated(pool, member string) model.Check {
 	return func(c *model.Cluster) error {
 		p, ok := From(c).Pools[pool][member]

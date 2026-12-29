@@ -33,19 +33,47 @@ var (
 	stopMargin = time.Minute
 )
 
-// PowerOffArgs are the arguments of virga cluster poweroff, of which it has none.
+// PowerOffArgs are the arguments of [PowerOff], which is the command virga
+// cluster poweroff. The operation takes no argument, so the type has no field.
 type PowerOffArgs struct{}
 
-// PowerOffer is a module that takes part in a power-off. Both hooks are also called on a model without a server, and on a resume once a member's power-off began, which PowerOffBegan tells.
+// PowerOffer is a module that takes part in a power-off, which is the operation
+// [PowerOff].
+//
+// Virga calls both hooks while it makes the plan, and c is the model that the
+// plan is made from. It calls them in two cases that a hook must be ready for.
+// In the first, no cluster answered, and the Server of c is nil. In the second,
+// the operation is resumed after an earlier run began to power off a member,
+// and [PowerOffBegan] reports true. Some members are off then and the apps are
+// stopped, but c is still the model from the start of the operation.
 type PowerOffer interface {
-	// AppsRunning adds what the module does while every app still runs, before their list is kept.
+	// AppsRunning adds to the plan p what the module does while every app
+	// still runs. Its entries come before the step that keeps the list of
+	// the running apps and before the steps that stop the apps.
 	AppsRunning(p *plan.Plan, c *model.Cluster, a PowerOffArgs)
 
-	// AppsStopped adds what the module does once the apps have stopped, before any member is powered off.
+	// AppsStopped adds to the plan p what the module does when the apps are
+	// stopped, before the first member is powered off.
 	AppsStopped(p *plan.Plan, c *model.Cluster, a PowerOffArgs)
 }
 
-// PowerOff stops the apps and powers off every member.
+// PowerOff is the operation behind virga cluster poweroff. It stops the apps
+// and powers off every member through the IncusOS API of the member. An app is
+// an instance that no module names with [Infrastructure], and PowerOff doesn't
+// stop the instances that a module names.
+//
+// Its plan has these parts, in this order:
+//
+//   - Virga calls [PowerOffer.AppsRunning] of each module.
+//   - A step keeps the list of the apps that run, in a [Kept], for the next
+//     power-on.
+//   - The apps stop, those with the highest boot.stop.priority first.
+//   - Virga calls [PowerOffer.AppsStopped] of each module.
+//   - The members are powered off one after the other, the database leader
+//     last. Virga waits until nothing answers at the address of any member.
+//
+// PowerOff.With(PowerOffArgs{}) returns the intent to run the operation, for a
+// test. [Module.PowerOff] returns the same intent.
 var PowerOff = op.New(op.Spec[PowerOffArgs]{
 	Name:    "poweroff",
 	Summary: "Stop the apps and power off every member",
@@ -257,7 +285,12 @@ func (a asks) wasAsked(member string) error {
 	return nil
 }
 
-// PowerOffBegan reports whether an earlier run of p's operation began the power-off of a member of c, a resume's recorded model.
+// PowerOffBegan reports whether an earlier run of the operation began to power
+// off a member. p is the plan of a power-off, and c is the model that the plan
+// is made from. It reports false on the first run of the operation.
+//
+// A hook of [PowerOffer] calls it to find out whether the power-off is resumed
+// at a point where the apps are stopped and some members are off.
 func PowerOffBegan(p *plan.Plan, c *model.Cluster) bool {
 	return slices.ContainsFunc(powerOffOrder(c), func(m string) bool { return p.Began(powerOffName(m)) })
 }
@@ -393,7 +426,25 @@ func noteStep(p *plan.Plan, c *model.Cluster) plan.Step {
 	}
 }
 
-// ReadInError is all with each instance in Error as Incus has it now, read through c's members, which pass a read on to the instance's own. One that is gone is left out, and one that can't be read stays in Error, with the reason in the error.
+// ReadInError returns all, with each instance that has the status Error read
+// again. Incus lists an instance with the status Error while the member that
+// answers the list can't reach the member of the instance. Incus passes the
+// read of one instance on to the member of that instance, so a second read can
+// give the status that the instance has.
+//
+// ReadInError reads those instances through the first member that answers among
+// the members of c with the status Online. It reads them all at the same time,
+// within [module.RequestTimeout]. In the result:
+//
+//   - An instance that was read has what Incus says now, without its Pools,
+//     FixedBy and Networks.
+//   - An instance that Incus no longer has is left out.
+//   - An instance that couldn't be read is as it was, and the error has its
+//     name and the reason.
+//   - Every other instance of all is as it was.
+//
+// If no member answers, the result is all as it was, and the error names each
+// instance in Error. t is the target to reach the cluster through.
 func ReadInError(ctx context.Context, t *module.Target, c *model.Cluster, all []Instance) ([]Instance, error) {
 	var (
 		refs  []instanceRef

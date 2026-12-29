@@ -14,20 +14,57 @@ import (
 	"hosaka.cc/virga/module"
 )
 
-// NoState begins the reason of a host whose instance may be one that Incus gives no state of.
+// NoState is the text that the Unread of a [Holder] starts with when Incus gave
+// no state of an instance that runs, so that instance may be the one that has
+// the address. Test for it with [strings.HasPrefix].
 const NoState = "Incus gives no state of "
 
-// Holder is what is known of the instance that has an address of one host.
+// Holder is what [HoldersOf] found out about the instance that has an address
+// of one host. At most one of its fields is set.
 type Holder struct {
-	Instance *Instance // nil when none that runs has one
-	Unread   string    // why it isn't known, as when several have one
-	Silent   []string  // without the two, those that run and show no address but may have one, as project/name in order
+	// Instance is the instance that has an address of the host. Only its
+	// Project, Name, Member and Status are set. It is nil when no instance
+	// shows such an address, and when Unread says why the instance isn't
+	// known.
+	Instance *Instance
+
+	// Unread says why the instance isn't known: the host didn't resolve,
+	// the instances couldn't be read, several instances have the address,
+	// or Incus gave no state of an instance that runs. In the last case it
+	// starts with NoState. It is "" otherwise.
+	Unread string
+
+	// Silent lists the instances that run and show no address, although
+	// each has a device that can carry a network. One of them may have the
+	// address of the host. Each entry is <project>/<name>, and the list is
+	// sorted. It is set only when Instance is nil and Unread is "".
+	Silent []string
 }
 
-// HoldersOf asks once, over all projects, which instance has an address of each of hosts.
+// HoldersOf finds the instance that has an address of each of hosts. A module
+// calls it when it knows only the address of a service and must learn which
+// instance of the cluster the service runs in.
 //
-// settled says that a host without an instance is in none that runs: the cluster's instances were read, each that runs and may have an address showed one, and no host is unread.
-// whose says whom the addresses belong to, as "the controller's", and only words the reasons.
+// Each of hosts is an IP address or a host name, which HoldersOf resolves with
+// [Resolve]. Then it reads the instances of every project with their state
+// through the cluster, in one GET request within [module.RequestTimeout], and
+// looks for the addresses of each host among the addresses of the instances. If
+// several instances have an address of one host, and some of them are in the
+// project default, only those in default count.
+//
+// holders has a [Holder] for each of hosts. settled is true when the search is
+// complete, so a host whose Holder has no Instance is in no instance that runs.
+// For that, every host resolved, the instances of the cluster were read, each
+// instance that runs and can have an address showed one, and no Holder has an
+// Unread. If settled is false, a host without an Instance can still be in an
+// instance of the cluster.
+//
+// whose says whose addresses these are, in words such as "the controller's".
+// HoldersOf uses it only in the text of an Unread.
+//
+// c is the model of the cluster, and it must have the part of the cluster
+// module, as for [From]. In the Observe of your module, that is the model that
+// Virga gives you when the Reads of the module names "cluster".
 func HoldersOf(ctx context.Context, t *module.Target, c *model.Cluster, whose string, hosts []string) (holders map[string]Holder, settled bool) {
 	holders = map[string]Holder{}
 	addresses := map[string][]string{} // of each host that resolves
@@ -68,7 +105,12 @@ func HoldersOf(ctx context.Context, t *module.Target, c *model.Cluster, whose st
 	return holders, settled
 }
 
-// Resolve is every IP address of host, an IP address or a name, in order and within RequestTimeout. Without any, unread says why.
+// Resolve returns the IP addresses of host as text, sorted and each one once.
+// host is a host name or an IP address, and the lookup has
+// [module.RequestTimeout].
+//
+// If the lookup fails, addresses is empty and unread says why, on one line.
+// Otherwise unread is "".
 func Resolve(ctx context.Context, host string) (addresses []string, unread string) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()

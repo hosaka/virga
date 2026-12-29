@@ -16,9 +16,28 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// Infrastructure is a module that names the instances the cluster depends on.
+// Infrastructure is a module that names instances that the cluster itself
+// needs, such as the instance that the controller of LINSTOR runs in. The
+// instances that the modules name are the infrastructure of the cluster, and
+// every other instance is an app.
+//
+// The names decide what [PowerOff] and [PowerOn] do with an instance. A
+// power-off stops the apps and not the infrastructure, so an instance of the
+// infrastructure runs until its member goes off. A power-on waits until every
+// instance of the infrastructure runs, and only then starts the apps. The
+// linstor module of Virga, [hosaka.cc/virga/linstor], refuses a power-off while
+// an instance of the infrastructure has a volume on LINSTOR.
 type Infrastructure interface {
-	// Infrastructure names the instances of c the cluster depends on, by project and name. One that isn't in the cluster fails a power-on, and one with a volume on LINSTOR refuses a power-off.
+	// Infrastructure returns the instances that the cluster needs, as the
+	// model c has them. Only the Project and the Name of each Instance
+	// count.
+	//
+	// Virga calls it while it makes a plan, and again for each model that a
+	// check of the plan judges. So take the answer from c and send no
+	// request. Leave an instance out while your module doesn't know it.
+	//
+	// If the cluster has no instance of a name that Infrastructure returns,
+	// the wait of a power-on for the infrastructure fails.
 	Infrastructure(c *model.Cluster) []Instance
 }
 
@@ -29,7 +48,10 @@ func apps(p *plan.Plan, c *model.Cluster) []Instance {
 	return slices.DeleteFunc(sortedInstances(c), func(i Instance) bool { return named[i.ref()] })
 }
 
-// InfrastructureOf are c's instances that a module of p names as infrastructure, by project and name.
+// InfrastructureOf returns the instances of the model c that a module names as
+// infrastructure, sorted by project and name. It asks each module of the plan p
+// that implements [Infrastructure], and it returns each instance as the part of
+// the cluster module has it. c must have that part, as for [From].
 func InfrastructureOf(p *plan.Plan, c *model.Cluster) []Instance {
 	named := infrastructureNames(p, c)
 
@@ -82,7 +104,13 @@ func (i Instance) ref() string {
 	return i.Project + "/" + i.Name
 }
 
-// IsRunning reports whether status is that of an instance that runs, which Incus gives as Ready once its guest has said that it is. A Frozen one is paused and doesn't, though Incus refuses to start it as it does one that runs.
+// IsRunning reports whether status is that of an instance that runs. status is
+// the Status of an [Instance], and IsRunning reports true for "Running" and
+// "Ready". Incus gives an instance the status Ready when its guest said that it
+// is ready.
+//
+// IsRunning reports false for "Frozen". A frozen instance is paused, although
+// Incus refuses to start it as it refuses to start one that runs.
 func IsRunning(status string) bool {
 	return status == api.Running.String() || status == api.Ready.String()
 }

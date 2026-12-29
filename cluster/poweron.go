@@ -44,18 +44,50 @@ const startsApps = "start the apps of priority "
 // leaderLost is the journal line of a member whose Incus stays stuck until it restarts.
 const leaderLost = "Failed to get leader cluster member address"
 
-// PowerOnArgs are the arguments of virga cluster poweron.
+// PowerOnArgs are the arguments of [PowerOn], which is the command virga
+// cluster poweron.
 type PowerOnArgs struct {
+	// AllStopped is true for --all-stopped. The power-on then starts every
+	// stopped app, and not only the apps on the list that the last
+	// power-off kept.
 	AllStopped bool `flag:"all-stopped" help:"Start every stopped app, not only those that the last power-off stopped"`
 }
 
-// PowerOner is a module that takes part in a power-on.
+// PowerOner is a module that takes part in a power-on, which is the operation
+// [PowerOn].
 type PowerOner interface {
-	// InfrastructureRunning adds what the module does once every infrastructure instance runs, before any app starts.
+	// InfrastructureRunning adds to the plan p what the module does when
+	// every instance of the infrastructure runs, before the first app
+	// starts. The waits before it hold when every member is online, every
+	// member reaches every other member, and every instance that a module
+	// names with Infrastructure runs.
+	//
+	// Virga calls InfrastructureRunning while it makes the plan, and c is
+	// the model that the plan is made from. Members can still be off in c.
 	InfrastructureRunning(p *plan.Plan, c *model.Cluster, a PowerOnArgs)
 }
 
-// PowerOn starts the apps once every member is back on.
+// PowerOn is the operation behind virga cluster poweron. It starts the apps
+// again after a power-off, when the cluster is ready for them. It doesn't power
+// the machines on.
+//
+// Its plan has these parts, in this order:
+//
+//   - Virga waits until every member has the status Online and every storage
+//     pool can be read on every member. If a member stays behind and its
+//     journal shows that its Incus lost the leader of the cluster, Virga
+//     restarts Incus on that member.
+//   - Virga waits until every member reaches every other member.
+//   - Virga waits until every instance runs that a module names with
+//     [Infrastructure].
+//   - Virga calls [PowerOner.InfrastructureRunning] of each module.
+//   - The apps start that are on the list of the [Kept], those with the highest
+//     boot.autostart.priority first. With AllStopped of [PowerOnArgs], every
+//     stopped app starts.
+//   - A step removes the list, but for the apps that are still to start.
+//
+// PowerOn.With(PowerOnArgs{}) returns the intent to run the operation, for a
+// test. [Module.PowerOn] returns the same intent.
 var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Name:    "poweron",
 	Summary: "Start the apps again after a power-off",
@@ -147,7 +179,14 @@ func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {
 	p.Post("no app of its list is left to start", nothingLeftToStart(p, planned, toStart))
 }
 
-// AppStartsBegan reports whether an earlier run of p's operation, a power-on, began to start apps. It goes by p's entries, so it tells nothing while p is being planned.
+// AppStartsBegan reports whether an earlier run of the operation began a step
+// that starts apps. p is the plan of a power-on. It reports false on the first
+// run of the operation.
+//
+// AppStartsBegan looks for the steps that start apps among the entries of p.
+// Virga adds those steps after it calls [PowerOner.InfrastructureRunning], so
+// the hook itself always gets false. Call AppStartsBegan when the plan is
+// complete, for example in the OnFailure of a [plan.Wait] that the hook adds.
 func AppStartsBegan(p *plan.Plan) bool {
 	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return strings.HasPrefix(e.Name(), startsApps) && p.Began(e.Name()) })
 }
@@ -666,7 +705,18 @@ func undialed(err error) bool {
 	return ok && failed.Op == "dial"
 }
 
-// StartInstance starts i in its project unless it runs already, reached at c's members, trying once within startDeadline. asked is whether it asked Incus for the start.
+// StartInstance starts the instance i unless it runs already. It is made for
+// the Do of a step, and a is the action of that step. Only the Project and the
+// Name of i count.
+//
+// StartInstance connects to the first member of c that answers at its own
+// address, and it tries the members with the status Online first. It asks Incus
+// for the start once and waits up to ten minutes for the start to end.
+//
+// asked says whether StartInstance asked Incus for the start. It is false when
+// the instance ran already and when no member answered. err is nil when the
+// instance runs, also when the start returned an error and the instance runs
+// after it. An error that Incus answered is marked with [plan.Final].
 func StartInstance(ctx context.Context, a *plan.Action, c *model.Cluster, i Instance) (asked bool, err error) {
 	srv, _, err := reach(ctx, a.Target, memberAddresses(c))
 	if err != nil {
