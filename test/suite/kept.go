@@ -21,6 +21,7 @@ import (
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/topology"
@@ -143,7 +144,7 @@ func dropOthers(ctx context.Context, r *engine.Run, e *env.Env, layers engine.La
 	named := map[string]bool{}
 
 	for ref := range manifests {
-		_, known := layer.Find(layers.Known, ref.Name)
+		_, known := layerset.Find(layers.Known, ref.Name)
 		if !known {
 			named[ref.Name] = true
 		}

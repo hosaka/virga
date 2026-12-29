@@ -57,7 +57,7 @@ func upgradeStep(c *model.Cluster) plan.Step {
 		Do: func(ctx context.Context, a *plan.Action) error {
 			now := cmp.Or(a.Target.Earlier, c)
 
-			version, err := linstor.Version(now)
+			version, err := linstor.StagedVersion(now)
 			if err != nil {
 				return plan.Final(err)
 			}

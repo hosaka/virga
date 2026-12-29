@@ -112,7 +112,10 @@ type Kept struct {
 // Give the intent to [hosaka.cc/virga/layer.New] to build a layer with it, or
 // to Do of [hosaka.cc/virga/harness.Cluster] to run it in a test. The plan of
 // the operation is what [Entries] adds.
-var Apply = op.New(op.Spec[ApplyArgs]{
+var Apply = op.New(applySpec)
+
+// applySpec is what declares Apply: its help and its plan.
+var applySpec = op.Spec[ApplyArgs]{
 	Name:    "apply",
 	Summary: "Apply the repository's OpenTofu code to an environment",
 	Description: `Apply the repository's OpenTofu code to an environment, with tofu init and tofu apply. A
@@ -124,7 +127,7 @@ of the environment. virga/ says which files these are. Virga keeps the state of 
 with the environment.`,
 	Examples: []string{"virga tofu apply", "virga tofu apply --target incus_instance.app"},
 	Plan:     Entries,
-})
+}
 
 // Entries adds the entries of an apply to the plan p: two gates and one step.
 // Call it in the plan of an operation of your own module, or in a method that

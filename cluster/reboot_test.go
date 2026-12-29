@@ -151,12 +151,12 @@ func TestTheSummaryOfAnEvacuationSaysWhatWasNotRead(t *testing.T) {
 	cluster.From(c).Drivers = map[string]cluster.Driver{"linstor": {Name: "linstor", Remote: true}}
 
 	cluster.From(c).VolumesUnread = "boom"
-	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves, "caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed")
+	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves, "caution: more of node-2's instances may be copied, since the pools' volumes weren't all listed")
 	requireSummary(t, rebootPlan(c, "node-3"), "reboots node-3", "node-3: no instance runs on it")
 
 	cluster.From(c).NetworksUnread = "boom"
 	requireSummary(t, rebootPlan(c, "node-2"), "reboots node-2", moves,
-		"caution: more of node-2's instances may stop or be copied, since the pools' volumes weren't all listed",
+		"caution: more of node-2's instances may be copied, since the pools' volumes weren't all listed",
 		"caution: more of node-2's instances may stop, since the cluster's networks weren't read")
 
 	stops := hooked.Module{Label: "a", Mode: func(*model.Cluster, string) (string, string) { return "stop", "it has to" }}
@@ -225,9 +225,9 @@ func TestStays(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got := cluster.Instance{Evacuate: tc.evacuate, FixedBy: tc.fixedBy}.Stays()
+		got := cluster.Instance{Evacuate: tc.evacuate, FixedBy: tc.fixedBy}.StopsOnEvacuation()
 		if got != tc.want {
-			t.Fatalf("with cluster.evacuate %q and fixed_by %q Stays = %t, want %t", tc.evacuate, tc.fixedBy, got, tc.want)
+			t.Fatalf("with cluster.evacuate %q and fixed_by %q StopsOnEvacuation = %t, want %t", tc.evacuate, tc.fixedBy, got, tc.want)
 		}
 	}
 }

@@ -46,9 +46,9 @@ func (upgrader) UpgradeController(p *plan.Plan, _ *model.Cluster, _ incusos.Upda
 
 // setSatellite makes the satellite of release the one that node has staged and pins, of version.
 func setSatellite(c *model.Cluster, node, version, release string) {
-	m := linstor.From(c).Members[node]
+	m := linstor.From(c).Nodes[node]
 	m.Staged, m.Pinned = version, true
-	linstor.From(c).Members[node] = m
+	linstor.From(c).Nodes[node] = m
 
 	changeNode(c, node, func(n *incusos.Node) {
 		n.Applications = maps.Clone(n.Applications)
@@ -189,10 +189,10 @@ func TestUpdatePart(t *testing.T) {
 	requireNames(t, "gates", checkNames(p.Gates()), without(checkNames(p.Gates()), noModule))
 	requireHold(t, p.Gates(), c)
 
-	linstor.From(c).Members["node-2"] = linstor.Member{Staged: "1.35.3"}
+	linstor.From(c).Nodes["node-2"] = linstor.Node{Staged: "1.35.3"}
 	requireError(t, checkOf(t, p.Gates(), pinGate)(c), `node-2 doesn't pin incus-linstor, so the check would move its satellite off the controller's version. PUT {"config":{"pin_current_versions":true}} to /1.0/applications/incus-linstor on its IncusOS API`)
 
-	linstor.From(c).Members["node-2"] = linstor.Member{}
+	linstor.From(c).Nodes["node-2"] = linstor.Node{}
 	requireError(t, checkOf(t, p.Gates(), pinGate)(c), "node-2 has no satellite staged"+getsApplication)
 
 	stageOnly := incusos.UpdateArgs{StageOnly: true}
@@ -255,7 +255,7 @@ var untold = map[string]struct {
 	},
 	"node-2's staged satellite unread": {
 		func(c *model.Cluster) {
-			linstor.From(c).Members["node-2"] = linstor.Member{Unread: "no route"}
+			linstor.From(c).Nodes["node-2"] = linstor.Node{Unread: "no route"}
 			changeNode(c, "node-2", func(n *incusos.Node) {
 				n.Applications = map[string]incusos.Application{"incus-linstor": {Unread: "no route"}}
 			})
@@ -414,9 +414,9 @@ func TestAMemberNotListedIsRegisteredAtItsAddress(t *testing.T) {
 	delete(linstor.From(c).Satellites, "node-2")
 
 	for want, addresses := range map[string][]string{unlisted + " 192.0.2.12": {"192.0.2.12", "192.0.2.13"}, unlisted: nil} {
-		m := linstor.From(c).Members["node-2"]
+		m := linstor.From(c).Nodes["node-2"]
 		m.Addresses = addresses
-		linstor.From(c).Members["node-2"] = m
+		linstor.From(c).Nodes["node-2"] = m
 
 		needed, why := linstor.Module{}.NeedsReboot(c, "node-2", target)
 		requireError(t, why, want)
@@ -885,7 +885,7 @@ func TestTheSatelliteIsStaged(t *testing.T) {
 	setSatellite(newer, "node-1", "1.37.0", later)
 	requireHolds(t, "Done with a newer one", done, newer, true)
 
-	linstor.From(newer).Members["node-1"] = linstor.Member{Staged: "1.37.0"}
+	linstor.From(newer).Nodes["node-1"] = linstor.Node{Staged: "1.37.0"}
 	requireError(t, done(newer), "node-1's incus-linstor isn't pinned")
 }
 
@@ -988,7 +988,7 @@ func TestAnUpgradeThatIsNotDoneGoesOn(t *testing.T) {
 	}
 
 	unread := ahead(at("1.35.3"))
-	linstor.From(unread).Members["node-2"] = linstor.Member{Unread: "refused"}
+	linstor.From(unread).Nodes["node-2"] = linstor.Node{Unread: "refused"}
 
 	// The run goes on with the resume of its plan.
 	resume := updating(t, outdated(t), incusos.UpdateArgs{}, []string{"stage node-3's satellite", upgrade}, linstor.Module{}, upgrader{})

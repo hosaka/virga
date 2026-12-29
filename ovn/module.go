@@ -81,7 +81,7 @@ const moduleName = "ovn"
 // [State], and it has the checks. It also implements these interfaces, which
 // Virga looks for on every module:
 //
-//   - [module.Executor], because it runs commands in the instances of the
+//   - [module.ExecDescriber], because it runs commands in the instances of the
 //     centrals when it reads the cluster.
 //   - [cluster.Infrastructure], to name the instances of the centrals as
 //     instances that the cluster depends on.
@@ -98,7 +98,7 @@ type Module struct{}
 
 var (
 	_ module.Module          = Module{}
-	_ module.Executor        = Module{}
+	_ module.ExecDescriber   = Module{}
 	_ cluster.Infrastructure = Module{}
 )
 

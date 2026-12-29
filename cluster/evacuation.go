@@ -84,7 +84,7 @@ func EvacuationOf(c *model.Cluster, member string) Evacuation {
 
 // add sorts i, whose data is on a local pool when local is set, into e.
 func (e *Evacuation) add(i Instance, local bool) {
-	stays := i.Stays()
+	stays := i.StopsOnEvacuation()
 
 	if i.Status == api.Stopped.String() {
 		// Incus starts a stopped instance it moves when its boot.autostart is true.

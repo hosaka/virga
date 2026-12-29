@@ -88,7 +88,10 @@ type PowerOner interface {
 //
 // PowerOn.With(PowerOnArgs{}) returns the intent to run the operation, for a
 // test. [Module.PowerOn] returns the same intent.
-var PowerOn = op.New(op.Spec[PowerOnArgs]{
+var PowerOn = op.New(powerOnSpec)
+
+// powerOnSpec is what declares PowerOn: its help and its plan.
+var powerOnSpec = op.Spec[PowerOnArgs]{
 	Name:    "poweron",
 	Summary: "Start the apps again after a power-off",
 	Description: `Start the apps again after a power-off. Power the machines on yourself first, because
@@ -122,7 +125,7 @@ power-on tries it again.`,
 
 		return powersOn || names
 	},
-})
+}
 
 // planPowerOn waits for every member, for them to reach each other and for the infrastructure, then starts the apps of its list by priority and clears the list a power-off kept. What that power-off noted as infrastructure is no app, since a module may name it only once it runs.
 func planPowerOn(p *plan.Plan, c *model.Cluster, a PowerOnArgs) {

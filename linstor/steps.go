@@ -186,7 +186,7 @@ func isPinned(node string) model.Check {
 			return err
 		}
 
-		if !From(c).Members[node].Pinned {
+		if !From(c).Nodes[node].Pinned {
 			return fmt.Errorf("%s's %s isn't pinned", node, application)
 		}
 
@@ -197,7 +197,7 @@ func isPinned(node string) model.Check {
 // enabled holds when node's LINSTOR service is switched on, whether or not its satellite runs yet.
 func enabled(node string) model.Check {
 	return func(c *model.Cluster) error {
-		m := From(c).Members[node]
+		m := From(c).Nodes[node]
 
 		switch {
 		case m.Enabled:
@@ -216,7 +216,7 @@ func registerStep(c *model.Cluster, node string) plan.Step {
 		Name: fmt.Sprintf("register %s in LINSTOR", node),
 		Say:  fmt.Sprintf("register %s in LINSTOR as a satellite at %s, with POST /v1/nodes on its controller", node, hostOf(c.Nodes[node].Address)),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(ctx, a, c, From(c).Members[node].Staged)
+			client, err := controllerOf(ctx, a, c, From(c).Nodes[node].Staged)
 			if err != nil {
 				return err
 			}
@@ -269,7 +269,7 @@ func registered(node string) model.Check {
 
 // addressesOf are node's own IP addresses, at least one, or why s has none.
 func addressesOf(s *State, node string) ([]string, error) {
-	m := s.Members[node]
+	m := s.Nodes[node]
 	if len(m.Addresses) == 0 {
 		return nil, fmt.Errorf("the IP address of %s, which LINSTOR takes a satellite at, isn't known: %s", node, cmp.Or(m.AddressesUnread, "it wasn't looked up"))
 	}
@@ -294,7 +294,7 @@ func storagePoolStep(c *model.Cluster, node string, s *Settings) plan.Step {
 		Name: "create LINSTOR's storage pool on " + node,
 		Say:  fmt.Sprintf("create the storage pool %s, zfsthin on %s's %s, with POST /v1/nodes/%s/storage-pools on LINSTOR's controller", s.StoragePool, node, dataset, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			client, err := controllerOf(ctx, a, c, From(c).Members[node].Staged)
+			client, err := controllerOf(ctx, a, c, From(c).Nodes[node].Staged)
 			if err != nil {
 				return err
 			}

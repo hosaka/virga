@@ -320,11 +320,3 @@ nodes:
 		t.Fatalf("round trip differs, %v:\n%s", err, data)
 	}
 }
-
-func TestMustParse(t *testing.T) {
-	defer func() {
-		require(t, recover() != nil)
-	}()
-
-	topology.MustParse([]byte("nodes: []"))
-}

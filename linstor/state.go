@@ -12,22 +12,22 @@ import (
 // it from a model.
 //
 // When no member of a cluster answered, the model has no Server. Then
-// everything but Settings, Members and Kept is empty, and Unread and
-// IncusUnread are "" too.
+// everything but Settings, Nodes and Kept is empty, and Unread and IncusUnread
+// are "" too.
 type State struct {
 	// Settings is the linstor section of the topology, with its defaults
-	// set. It is nil when the topology has no such section, and when
-	// SettingsOf refuses the section.
+	// set. It is nil when the topology has no such section, and when the
+	// section isn't valid.
 	Settings *Settings `json:"settings,omitempty"`
 
 	// Controller is the LINSTOR controller that the Incus of the cluster
 	// uses.
 	Controller Controller `json:"controller"`
 
-	// Members has what the module read about each node of the model apart
+	// Nodes has what the module read about each node of the model apart
 	// from the lists of the controller, by the name of the node. It also
 	// has the nodes that aren't members of the cluster.
-	Members map[string]Member `json:"members"`
+	Nodes map[string]Node `json:"nodes"`
 
 	// Satellites has the nodes that the controller lists, by the name that
 	// LINSTOR has for the node. Virga registers a node in LINSTOR under the
@@ -128,11 +128,11 @@ type Controller struct {
 	InstanceSettled bool `json:"instance_settled,omitempty"`
 }
 
-// Member is what the module read about one node apart from the lists of the
+// Node is what the module read about one node apart from the lists of the
 // controller: the satellite as the IncusOS of the node has it, what the section
 // of the topology says about the node's storage, and the IP addresses of the
 // node.
-type Member struct {
+type Node struct {
 	// Staged is the version of the satellite that the node runs after its
 	// next start, such as "1.35.3". It is "" on a node without the
 	// application incus-linstor, and on a node that wasn't read.

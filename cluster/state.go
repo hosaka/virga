@@ -23,10 +23,6 @@ const (
 	// Evacuated is the status of a member after its evacuation, until
 	// someone restores it.
 	Evacuated = model.Evacuated
-
-	// Blocked is the status of a member that runs an older version of Incus
-	// than the others, so the cluster waits for its update.
-	Blocked = model.Blocked
 )
 
 // State is the part of the cluster module in the model. [From] returns it from

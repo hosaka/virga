@@ -85,7 +85,7 @@ func (t *Target) askPeers(ctx context.Context, leftOut func(c *model.Cluster) []
 	case c.MembersUnread != "":
 		return nil, "", errors.Join(model.ErrMembersUnread, noMember(reads))
 	case c.Server == nil:
-		return nil, "", errors.Join(ErrNoCluster, noMember(reads))
+		return nil, "", errors.Join(model.ErrNoCluster, noMember(reads))
 	}
 
 	except := leftOut(c)

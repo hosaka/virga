@@ -101,12 +101,8 @@ type Evacuator interface {
 	EvacuationMode(c *model.Cluster, member string) (mode, why string)
 }
 
-// EvacuationMode returns how the modules of the plan p have member evacuate on
-// the model c. It asks each [Evacuator] among the modules, in the order of the
-// modules, and returns the first answer whose mode isn't "". It returns two
-// empty strings when no module decides. Each instance then does what its
-// cluster.evacuate says.
-func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why string) {
+// evacuationMode is the first answer of the plan's Evacuators on how member evacuates, empty when none decides.
+func evacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why string) {
 	for _, h := range plan.Hooks[Evacuator](p) {
 		mode, why = h.EvacuationMode(c, member)
 		if mode != "" {
@@ -139,16 +135,18 @@ type RollEvacuator interface {
 // from. A [Rebooter] calls it to say in the plan what the evacuation does to
 // the instances.
 //
-// For the reboot of one member alone, it returns what [EvacuationMode] returns.
-// For a member that an update reboots, it asks RollEvacuationMode of each
-// [RollEvacuator] and EvacuationMode of each other [Evacuator], in the order of
-// the modules, and returns the first answer whose mode isn't "".
+// For the reboot of one member alone, it asks EvacuationMode of each
+// [Evacuator]. For a member that an update reboots, it asks RollEvacuationMode
+// of each [RollEvacuator] and EvacuationMode of each other [Evacuator]. In both
+// cases it asks in the order of the modules, and returns the first answer whose
+// mode isn't "". It returns two empty strings when no module decides, and each
+// instance then does what its cluster.evacuate says.
 //
 // The result is a forecast. The evacuation asks the modules again, with the
 // newest model of the run.
 func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why string) {
 	if !a.rolled {
-		return EvacuationMode(p, c, a.Member)
+		return evacuationMode(p, c, a.Member)
 	}
 
 	for _, h := range plan.Hooks[Evacuator](p) {
@@ -180,7 +178,10 @@ func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why 
 // gives an intent, which is the operation with its arguments:
 //
 //	c.Do(t, incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}))
-var Reboot = op.New(op.Spec[RebootArgs]{
+var Reboot = op.New(rebootSpec)
+
+// rebootSpec is what declares Reboot: its help and its plan.
+var rebootSpec = op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member, and bring back what ran on it",
 	Description: `Reboot one member, and bring back what ran on it. While it reboots, its instances run on
@@ -206,7 +207,7 @@ The reboot ends when every member can reach every other member.`,
 	Examples:  []string{"virga incusos reboot node-2", "virga incusos reboot node-2 --dry-run"},
 	Plan:      planReboot,
 	TakesPart: takesPartInReboot,
-})
+}
 
 // takesPartInReboot reports whether m implements a hook of a member's reboot.
 func takesPartInReboot(m module.Module) bool {
@@ -278,7 +279,7 @@ func rebootEntries(p *plan.Plan, c *model.Cluster, a RebootArgs) {
 		Name:      member + " is ready and back in the cluster",
 		Check:     back(member),
 		Deadline:  rebootDeadline,
-		OnFailure: func(error) string { return BeforeRestore(p, member, "Once its Incus answers") },
+		OnFailure: func(error) string { return RestoreAdvice(p, member, "Once its Incus answers") },
 	})
 	p.Wait(reachedWait(p, member))
 
@@ -305,11 +306,11 @@ func reachedWait(p *plan.Plan, member string) plan.Wait {
 		Name:      member + " and the others reach each other",
 		Probe:     func(ctx context.Context, a *plan.Action) error { return a.Target.AskPeer(ctx, member) },
 		Deadline:  rebootDeadline,
-		OnFailure: func(error) string { return BeforeRestore(p, member, "Through a member that reaches it") }, // as the restore's request goes
+		OnFailure: func(error) string { return RestoreAdvice(p, member, "Through a member that reaches it") }, // as the restore's request goes
 	}
 }
 
-// BeforeRestore returns the text that tells the user how to go on when a wait
+// RestoreAdvice returns the text that tells the user how to go on when a wait
 // between the boot of member and its restore fails. Use it as the result of
 // OnFailure of a [plan.Wait] that a [Rebooter] adds in AfterReboot. What ran on
 // the member can be down until the restore, so the text names two ways.
@@ -319,9 +320,9 @@ func reachedWait(p *plan.Plan, member string) plan.Wait {
 // condition is what such a restore by hand needs first, as the start of that
 // sentence, such as "Once its Incus answers". Give "" when it needs nothing.
 //
-// BeforeRestore returns "" when an earlier run of the operation carried out the
+// RestoreAdvice returns "" when an earlier run of the operation carried out the
 // restore of member to its end.
-func BeforeRestore(p *plan.Plan, member, condition string) string {
+func RestoreAdvice(p *plan.Plan, member, condition string) string {
 	if RebootOver(p, member) {
 		return ""
 	}
@@ -365,7 +366,7 @@ func rebootStep(c *model.Cluster, member string) plan.Step {
 		Name: rebootName(member),
 		Say:  fmt.Sprintf("reboot %s with POST /1.0/system/:reboot on its IncusOS API, done once it has booted again", member),
 		Do: func(ctx context.Context, a *plan.Action) error {
-			return RebootNode(ctx, a, c, member)
+			return rebootNode(ctx, a, c, member)
 		},
 		Done:     Rebooted(c, member),
 		Deadline: rebootDeadline,

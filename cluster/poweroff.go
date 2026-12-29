@@ -74,7 +74,10 @@ type PowerOffer interface {
 //
 // PowerOff.With(PowerOffArgs{}) returns the intent to run the operation, for a
 // test. [Module.PowerOff] returns the same intent.
-var PowerOff = op.New(op.Spec[PowerOffArgs]{
+var PowerOff = op.New(powerOffSpec)
+
+// powerOffSpec is what declares PowerOff: its help and its plan.
+var powerOffSpec = op.Spec[PowerOffArgs]{
 	Name:    "poweroff",
 	Summary: "Stop the apps and power off every member",
 	Description: `Stop the apps and power off every member, for maintenance. To start again, power the
@@ -99,7 +102,7 @@ leader is the last one.`,
 
 		return powersOff || names
 	},
-})
+}
 
 // planPowerOff notes the running apps, stops them by priority and powers off every member, the database leader last.
 func planPowerOff(p *plan.Plan, c *model.Cluster, a PowerOffArgs) {

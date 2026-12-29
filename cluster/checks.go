@@ -26,7 +26,9 @@ import (
 // Healthy doesn't judge whether an instance runs, and it doesn't look at what
 // other modules own, such as replicated storage. The model must have the part
 // of the cluster module, as for [From].
-var Healthy model.Check = func(c *model.Cluster) error {
+var Healthy model.Check = checkHealthy
+
+func checkHealthy(c *model.Cluster) error {
 	members, err := c.MemberNames()
 	if err != nil {
 		return err

@@ -39,9 +39,11 @@ var (
 //
 // The check reads the part of this module with [From], so it panics on a model
 // without that part. This is true for every check of this package.
-var RaftComplete = onDatabases(func(_ *model.Cluster, s *State) error {
+var RaftComplete = onDatabases(checkRaftComplete)
+
+func checkRaftComplete(_ *model.Cluster, s *State) error {
 	return raftsComplete(s, s.Centrals)
-})
+}
 
 // HasLeader is a check that passes when each of OVN's two databases has a
 // leader. For each database, one central is enough: that central must be part
@@ -49,7 +51,9 @@ var RaftComplete = onDatabases(func(_ *model.Cluster, s *State) error {
 // a central is down, when [RaftComplete] fails.
 //
 // It also fails in the cases that RaftComplete lists.
-var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
+var HasLeader = onDatabases(checkHasLeader)
+
+func checkHasLeader(_ *model.Cluster, s *State) error {
 	byDatabase := map[string][]error{}
 
 	for _, central := range s.Centrals {
@@ -69,7 +73,7 @@ var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // ChassisComplete is the check ovn.chassis. It passes when every member takes
 // part in OVN and no other host does. A chassis is a host that OVN runs
@@ -80,7 +84,9 @@ var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
 //
 // It also fails in the cases that [RaftComplete] lists, and when Virga couldn't
 // read the chassis.
-var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
+var ChassisComplete = onChassis(checkChassisComplete)
+
+func checkChassisComplete(c *model.Cluster, s *State) error {
 	var (
 		errs  []error
 		hosts = map[string]bool{}
@@ -107,7 +113,7 @@ var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
 	}
 
 	return report(errs)
-})
+}
 
 // ofNoMember says how to be rid of chassis, whose host is no member. A node whose OVN service is on, as a join that failed leaves it, would register a deleted one again.
 func ofNoMember(s *State, chassis Chassis) error {
@@ -145,11 +151,13 @@ func ChassisOn(member string) model.Check {
 // [model.ErrNoCluster] or [model.ErrMembersUnread]. It fails on a cluster
 // without OVN, and when Virga couldn't read the networks. It doesn't need the
 // centrals in an instance of this cluster, as the checks on the databases do.
-var NetworksStarted = onOVN(func(c *model.Cluster, s *State) error {
+var NetworksStarted = onOVN(checkNetworksStarted)
+
+func checkNetworksStarted(c *model.Cluster, s *State) error {
 	members, _ := c.MemberNames() // onOVN has read them
 
 	return networksStarted(c, s, members)
-})
+}
 
 // NetworksStartedOn returns a check that is [NetworksStarted] for member alone.
 // The check also fails when member is not a member that is online.

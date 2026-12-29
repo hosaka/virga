@@ -102,7 +102,7 @@ func evacuationBeside(c *model.Cluster, member string, others []string) (mode, w
 	}
 
 	ctl, found := controllerOn(c, member)
-	if found && !ctl.Stays() {
+	if found && !ctl.StopsOnEvacuation() {
 		return stopInPlace, controllerMoves(ctl)
 	}
 
@@ -410,7 +410,7 @@ func startsControllers(member string) model.Check {
 
 		err = stagedForGood(s, member)
 		if errors.Is(err, model.ErrWontRecover) {
-			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Members[member].Staged, s.Controller.Version))
+			return fmt.Errorf("%w. %s", err, toOneVersion(member, s.Nodes[member].Staged, s.Controller.Version))
 		}
 
 		return err
@@ -806,7 +806,7 @@ func beforeRestore(p *plan.Plan, member string) func(report error) string {
 			return controller
 		}
 
-		way := incusos.BeforeRestore(p, member, "")
+		way := incusos.RestoreAdvice(p, member, "")
 
 		journal := journalOf(member)(report)
 		if journal != "" {

@@ -78,7 +78,10 @@ type Bootstrapper interface {
 //
 // Bootstrap.With(BootstrapArgs{}) returns the intent to run the operation, for
 // a layer or a test. [Clustered] is the layer that it builds.
-var Bootstrap = op.New(op.Spec[BootstrapArgs]{
+var Bootstrap = op.New(bootstrapSpec)
+
+// bootstrapSpec is what declares Bootstrap: its help and its plan.
+var bootstrapSpec = op.Spec[BootstrapArgs]{
 	Name:    "bootstrap",
 	Summary: "Form a cluster from the installed nodes of the topology",
 	Description: `Form a cluster from the installed nodes of the topology, and create its storage pools.
@@ -105,7 +108,7 @@ last step adds it.`,
 
 		return bootstraps || takesPartInJoin(m)
 	},
-})
+}
 
 // planBootstrap forms the cluster on the founder with its pools, joins every other node to it, waits until they all reach each other, then adds a real cluster's remote.
 func planBootstrap(p *plan.Plan, c *model.Cluster, a BootstrapArgs) {

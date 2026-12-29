@@ -225,8 +225,8 @@ func TestObserveInstalledNode(t *testing.T) {
 	}
 
 	s := incusos.From(c)
-	if !s.Virtual || s.Client != fingerprint {
-		t.Fatalf("the state is virtual %t with client %q, want virtual with %q", s.Virtual, s.Client, fingerprint)
+	if !s.Virtual || s.ClientFingerprint != fingerprint {
+		t.Fatalf("the state is virtual %t with client %q, want virtual with %q", s.Virtual, s.ClientFingerprint, fingerprint)
 	}
 
 	got := s.Nodes["node-1"]

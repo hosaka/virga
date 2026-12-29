@@ -41,11 +41,6 @@ var (
 // nodeProxy picks the proxy an HTTPClient's request goes through, which tests replace.
 var nodeProxy = proxy.FromEnvironment
 
-// ErrNoCluster is [model.ErrNoCluster] under a second name. [Target.Cluster],
-// [Target.AskPeers] and [Target.AskPeer] return an error that wraps it when no
-// cluster is formed.
-var ErrNoCluster = model.ErrNoCluster
-
 // remoteID starts the identity of a real cluster known by its remote's name alone.
 const remoteID = "remote:"
 

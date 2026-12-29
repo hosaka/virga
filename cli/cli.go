@@ -18,6 +18,7 @@ import (
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -108,7 +109,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	}
 
 	if err == nil {
-		err = layer.Check(c.Layers, modules)
+		err = layerset.Check(c.Layers, modules)
 	}
 
 	if err == nil {

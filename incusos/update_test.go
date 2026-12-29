@@ -841,7 +841,7 @@ func TestTheWayToTheNextUpdate(t *testing.T) {
 			tc.run(tc.live)
 			requireGatesHold(t, next(), tc.live)
 
-			again := incusos.StartOver(tc.live)
+			again := incusos.StartOverAdvice(tc.live)
 			if again != "Run virga operation abandon and the update again" {
 				t.Errorf("once that is done the way on is %q, want the update alone", again)
 			}

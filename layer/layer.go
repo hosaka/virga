@@ -56,17 +56,14 @@
 //
 // # What Virga calls
 //
-// Virga itself calls the other names of the package. [Check] makes sure that
-// Virga can build the layers of a setup, [Find] returns a layer by its name,
-// and the methods of [Layer] return what a layer was declared with.
+// Virga itself calls the methods of [Layer], which return what a layer was
+// declared with.
 package layer
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 
-	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 )
 
@@ -103,9 +100,6 @@ var (
 	Installed = Layer{&declaration{name: "installed", below: Empty}}
 )
 
-// validName is a layer name: lower-case letters, digits and hyphens, starting with a letter.
-var validName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-
 // New declares a layer that Virga builds. name is the name of the layer, and
 // below is the layer that it is built on. intents are the operations that build
 // the layer, each with its arguments, in the order that Virga runs them. The
@@ -118,8 +112,8 @@ var validName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // operation, stops the cluster and takes a snapshot.
 //
 // New panics when below is the zero Layer, and it looks at nothing else. Virga
-// calls [Check] with the layers of a setup before it runs a command or a test.
-// For Check to accept the layer:
+// checks the layers of a setup before it runs a command or a test. For Virga to
+// accept the layer:
 //
 //   - The name must have lower-case letters, digits and hyphens only, and start
 //     with a letter. It can't be "empty" or "installed".
@@ -149,8 +143,8 @@ func New(name string, below Layer, intents ...op.Intent) Layer {
 // of the test binary. Start goes back to the snapshot that has this key. If
 // there is none, Start fails the test, because Virga can't build the layer.
 //
-// Don't list a named layer in the Layers of the setup, because [Check] refuses
-// it there. The layer below must be [Empty], [Installed] or a layer that Layers
+// Don't list a named layer in the Layers of the setup, because Virga refuses it
+// there. The layer below must be [Empty], [Installed] or a layer that Layers
 // lists. Named panics when below is the zero Layer.
 func Named(name string, below Layer) Layer {
 	if below.d == nil {
@@ -195,92 +189,4 @@ func (l Layer) Chain() []Layer {
 	slices.Reverse(chain)
 
 	return chain
-}
-
-// Check returns an error when Virga can't build one of layers. Virga calls it
-// with the Layers and the Modules of a setup, before it runs a command or a
-// test. The error names the first layer that Check refuses. Check refuses:
-//
-//   - a name that [CheckName] refuses
-//   - the name of [Empty] or of [Installed]
-//   - a named layer, which is a layer from [Named]
-//   - a layer without an intent
-//   - an intent whose operation no module of modules owns
-//   - a layer whose layer below is not Empty, Installed or one of layers
-//   - a name that layers has twice
-func Check(layers []Layer, modules []module.Module) error {
-	seen := map[string]bool{}
-
-	for _, l := range layers {
-		err := l.check(layers, modules)
-		if err != nil {
-			return err
-		}
-
-		if seen[l.Name()] {
-			return fmt.Errorf("layer %s is listed twice", l.Name())
-		}
-
-		seen[l.Name()] = true
-	}
-
-	return nil
-}
-
-// CheckName returns an error when name can't be the name of a layer. A name has
-// lower-case letters, digits and hyphens only, and it starts with a letter.
-// CheckName accepts "empty" and "installed", which [Check] refuses for a layer
-// of a setup.
-func CheckName(name string) error {
-	if !validName.MatchString(name) {
-		return fmt.Errorf("layer %q: a layer's name is lower-case letters, digits and hyphens, starting with a letter", name)
-	}
-
-	return nil
-}
-
-// check refuses l when it can't be one of layers.
-func (l Layer) check(layers []Layer, modules []module.Module) error {
-	err := CheckName(l.Name())
-	if err != nil {
-		return err
-	}
-
-	_, engine := Find(nil, l.Name())
-
-	switch {
-	case engine:
-		return fmt.Errorf("layer %s: the engine has a layer of that name", l.Name())
-	case l.IsNamed():
-		return fmt.Errorf("layer %s is one a test takes with c.Snapshot, and a setup lists only layers it builds", l.Name())
-	case len(l.d.intents) == 0:
-		return fmt.Errorf("layer %s has no intent", l.Name())
-	}
-
-	for _, i := range l.d.intents {
-		_, _, owned := op.OwnerOf(modules, i.Definition())
-		if !owned {
-			return fmt.Errorf("layer %s: no module owns its operation %s", l.Name(), i.Definition().Name())
-		}
-	}
-
-	below, _ := l.Below()
-	if below != Empty && below != Installed && !slices.Contains(layers, below) {
-		return fmt.Errorf("layer %s is on layer %s, which isn't listed", l.Name(), below.Name())
-	}
-
-	return nil
-}
-
-// Find returns the layer with the name name. It looks at [Empty], at
-// [Installed] and then at layers, and it returns the first that has the name.
-// If none has it, Find returns the zero Layer and false.
-func Find(layers []Layer, name string) (Layer, bool) {
-	for _, l := range append([]Layer{Empty, Installed}, layers...) {
-		if l.Name() == name {
-			return l, true
-		}
-	}
-
-	return Layer{}, false
 }

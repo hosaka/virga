@@ -64,7 +64,7 @@ func evacuate(ctx context.Context, a *plan.Action, p *plan.Plan, c *model.Cluste
 
 // evacuation is the change that evacuates member in the mode p's modules give for the run's newest model, before any the plan's, c. It says when that stops every instance on member.
 func evacuation(a *plan.Action, p *plan.Plan, c *model.Cluster, member string) api.ClusterMemberStatePost {
-	mode, why := EvacuationMode(p, cmp.Or(a.Target.Earlier, c), member)
+	mode, why := evacuationMode(p, cmp.Or(a.Target.Earlier, c), member)
 	if mode != "" {
 		a.Say(fmt.Sprintf("every instance on %s stops where it is: %s", member, why))
 	}

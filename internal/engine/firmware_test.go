@@ -17,17 +17,17 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/topology"
 )
 
 func TestEnsureKeepsAnEnvironmentsSecureBoot(t *testing.T) {
 	const release = "202612151427"
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 	stored := env.Settings{Pool: "fast", SecureBoot: true}
 	modules := []module.Module{worldModule{w: newWorld()}}
 

@@ -20,7 +20,6 @@ import (
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
-	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/test/suite"
 )
 
@@ -220,7 +219,7 @@ func notMember(member string) model.Check {
 
 		switch {
 		case c.Server == nil:
-			return module.ErrNoCluster
+			return model.ErrNoCluster
 		case ok:
 			return fmt.Errorf("%s is a member", member)
 		}

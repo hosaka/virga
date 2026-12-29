@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/layer"
@@ -578,7 +579,7 @@ func TestKeyWithoutABindingIsPinned(t *testing.T) {
 	const command = "scripts/boot.sh"
 
 	l, modules, _ := booted(map[string]string{"bootstrap": command})
-	d := layerkey.Data{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n")), Release: "202612010000", Dir: script(t, command, "#!/bin/sh\n")}
+	d := layerkey.Data{Topology: fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n"), Release: "202612010000", Dir: script(t, command, "#!/bin/sh\n")}
 	got := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	// Another key than this one builds every environment's layers again.

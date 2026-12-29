@@ -125,7 +125,7 @@ func TestRebootPlan(t *testing.T) {
 
 		want := 15 * time.Minute
 		if e.Name() == "every member reaches the others" {
-			want = plan.PeersDeadline
+			want = plan.PeersWait().Deadline
 		}
 
 		if deadline != want {

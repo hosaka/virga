@@ -30,10 +30,10 @@ type ControllerHost interface {
 	// entries, the linstor module waits up to 5 minutes for such a
 	// controller.
 	//
-	// c is the model that the plan is made from, and Version returns the
-	// version of the satellites for it. A gate of the linstor module
+	// c is the model that the plan is made from, and StagedVersion returns
+	// the version of the satellites for it. A gate of the linstor module
 	// refuses the plan when the nodes don't have one version staged, so
-	// Controller can ignore the error of Version.
+	// Controller can ignore the error of StagedVersion.
 	//
 	// a has the arguments of the command. a.Founder is always set, also
 	// when --founder didn't name the founder.
@@ -125,13 +125,13 @@ func firstJoining(c *model.Cluster, founder string) string {
 
 // sectionGate adds the gate name over the topology's linstor section, none without a section. The settings are nil then, and when the gate fails on c.
 func sectionGate(p *plan.Plan, c *model.Cluster, name string) *Settings {
-	s, err := SettingsOf(c.Topology)
+	s, err := settingsOf(c.Topology)
 	if s == nil && err == nil {
 		return nil
 	}
 
 	p.Gate(name, func(c *model.Cluster) error {
-		_, err := SettingsOf(c.Topology)
+		_, err := settingsOf(c.Topology)
 
 		return err
 	})
@@ -168,15 +168,15 @@ func unstaged(c *model.Cluster, nodes []string) []error {
 	return errs
 }
 
-// Version returns the version of the satellite that every member of c has
+// StagedVersion returns the version of the satellite that every member of c has
 // staged, such as "1.35.3". This is the version that the controller must run.
-// When c has no member yet, Version looks at every node of c.
+// When c has no member yet, StagedVersion looks at every node of c.
 //
 // It returns an error when the staged satellite of one of them isn't known, and
 // when they don't all have the same version staged. The error names the nodes.
-// Version reads the model only, and it panics when c has no part of the linstor
-// module.
-func Version(c *model.Cluster) (string, error) {
+// StagedVersion reads the model only, and it panics when c has no part of the
+// linstor module.
+func StagedVersion(c *model.Cluster) (string, error) {
 	members := slices.Sorted(maps.Keys(c.Members))
 	if len(members) == 0 {
 		return versionOn(c, everyNode(c))
@@ -197,7 +197,7 @@ func versionOn(c *model.Cluster, nodes []string) (string, error) {
 	version, differ := "", false
 
 	for _, node := range nodes {
-		on := From(c).Members[node].Staged
+		on := From(c).Nodes[node].Staged
 		differ = differ || (version != "" && on != version)
 		version = on
 		each = append(each, node+" "+on)
@@ -212,7 +212,7 @@ func versionOn(c *model.Cluster, nodes []string) (string, error) {
 
 // controllerWait waits for the controller the cluster's Incus uses, and says how to go on while it uses none.
 func controllerWait(c *model.Cluster) plan.Wait {
-	version, _ := Version(c) // a gate refuses the plan without one
+	version, _ := StagedVersion(c) // a gate refuses the plan without one
 
 	return plan.Wait{
 		Name: "the controller answers",

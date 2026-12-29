@@ -72,15 +72,15 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		}
 	}
 
-	// The operations' gates report a section SettingsOf refuses.
-	s.Settings, _ = SettingsOf(c.Topology)
+	// The operations' gates report a section settingsOf refuses.
+	s.Settings, _ = settingsOf(c.Topology)
 
 	var (
 		wg sync.WaitGroup
 		l  lists
 	)
 
-	wg.Go(func() { s.Members = observeMembers(ctx, t, c, s.Settings) })
+	wg.Go(func() { s.Nodes = observeNodes(ctx, t, c, s.Settings) })
 	wg.Go(func() { s.Incus, s.ResourceGroups, s.IncusUnread = observeIncus(ctx, t, c) })
 	wg.Go(func() { s.Controller, l, s.Unread = observeController(ctx, t, c) })
 
@@ -105,12 +105,12 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 	return s, nil
 }
 
-// observeMembers reads the satellite of every node of c, and looks its address up meanwhile.
-func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, settings *Settings) map[string]Member {
+// observeNodes reads the satellite of every node of c, and looks its address up meanwhile.
+func observeNodes(ctx context.Context, t *module.Target, c *model.Cluster, settings *Settings) map[string]Node {
 	var (
 		mu      sync.Mutex
 		wg      sync.WaitGroup
-		members = map[string]Member{}
+		members = map[string]Node{}
 	)
 
 	for name := range c.Nodes {
@@ -143,22 +143,22 @@ func observeMembers(ctx context.Context, t *module.Target, c *model.Cluster, set
 }
 
 // observeMember is node's satellite, from what the incusos module read of the application and from the node's LINSTOR service.
-func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node string) Member {
+func observeMember(ctx context.Context, t *module.Target, c *model.Cluster, node string) Node {
 	read := incusos.From(c).Nodes[node]
 	app, installed := read.Applications[application]
 
 	switch {
 	case read.Unread != "":
-		return Member{Unread: read.Unread}
+		return Node{Unread: read.Unread}
 	case app.Unread != "":
-		return Member{Unread: app.Unread}
+		return Node{Unread: app.Unread}
 	case !installed:
-		return Member{}
+		return Node{}
 	}
 
 	// IncusOS has "1.35.3 [202612151427]", the version its next start runs and the image that version is from.
 	staged, _, _ := strings.Cut(app.FriendlyVersion, " ")
-	m := Member{Staged: staged, Pinned: app.Pinned}
+	m := Node{Staged: staged, Pinned: app.Pinned}
 
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()

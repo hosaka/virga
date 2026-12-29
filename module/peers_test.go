@@ -409,8 +409,8 @@ func askUnformed(t *testing.T) ([]string, error) {
 
 func TestAskPeersSaysWhatEachNodeAnswered(t *testing.T) {
 	addresses, err := askUnformed(t)
-	if !errors.Is(err, module.ErrNoCluster) {
-		t.Fatalf("AskPeers() without a member that answers = %v, want ErrNoCluster", err)
+	if !errors.Is(err, model.ErrNoCluster) {
+		t.Fatalf("AskPeers() without a member that answers = %v, want model.ErrNoCluster", err)
 	}
 
 	for _, want := range append(addresses, "boom", "isn't clustered") {
@@ -451,8 +451,8 @@ func TestAskPeersOfAClusterThatGivesNoList(t *testing.T) {
 
 	for name, target := range map[string]*module.Target{"an environment": envTarget(t, nodes), "a remote": remote} {
 		err := target.AskPeers(t.Context())
-		if err == nil || errors.Is(err, module.ErrNoCluster) || len(passedOn(nodes...)) != 0 || module.Unreached(err) != nil {
-			t.Fatalf("%s: AskPeers() without a member list = %v after %q, want an error that isn't ErrNoCluster and names no member, and nothing asked", name, err, passedOn(nodes...))
+		if err == nil || errors.Is(err, model.ErrNoCluster) || len(passedOn(nodes...)) != 0 || module.Unreached(err) != nil {
+			t.Fatalf("%s: AskPeers() without a member list = %v after %q, want an error that isn't model.ErrNoCluster and names no member, and nothing asked", name, err, passedOn(nodes...))
 		}
 
 		lines := strings.Split(err.Error(), "\n")

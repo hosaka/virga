@@ -87,7 +87,7 @@ func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 //
 // MemberConfig returns nil when the topology has no valid section for linstor.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
-	s, err := SettingsOf(c.Topology)
+	s, err := settingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil
 	}
@@ -103,9 +103,10 @@ func sourceOf(c *model.Cluster, pool string) string {
 // OwnDrives returns the drives of node that the IncusOS pool for LINSTOR is on,
 // by their names in the topology. They are the Drives of the [Settings]. It
 // returns nil for a diskless node, and when the topology has no section for
-// linstor. It returns the error of [SettingsOf] when the section isn't valid.
+// linstor. It returns an error when the section isn't valid, as [Settings]
+// says.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
-	s, err := SettingsOf(c.Topology)
+	s, err := settingsOf(c.Topology)
 	if s == nil || s.isDiskless(node) {
 		return nil, err
 	}

@@ -72,7 +72,7 @@ func (Module) StagedCopy() {}
 
 // Controller makes the controller's instance on the founder, installs the satellites' version in it and points Incus at it.
 func (Module) Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs) {
-	version, _ := linstor.Version(c) // a gate of linstor's refuses the plan without one
+	version, _ := linstor.StagedVersion(c) // a gate of linstor's refuses the plan without one
 
 	p.Step(placementStep(a.Founder))
 	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_instance.linstor_controller"}})

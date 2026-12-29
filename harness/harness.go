@@ -124,6 +124,7 @@ import (
 	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/internal/layerkey"
+	"hosaka.cc/virga/internal/layerset"
 	"hosaka.cc/virga/internal/release"
 	"hosaka.cc/virga/internal/stagedcopy"
 	"hosaka.cc/virga/internal/substrate"
@@ -248,7 +249,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	err = layer.Check(s.Layers, s.Modules)
+	err = layerset.Check(s.Layers, s.Modules)
 	if err != nil {
 		t.Fatalf("the setup's layers: %v", err)
 	}
@@ -924,7 +925,7 @@ func (o *output) to(t testing.TB) (restore func()) {
 
 // listed reports whether l is one of known or the engine's.
 func listed(known []layer.Layer, l layer.Layer) bool {
-	found, ok := layer.Find(known, l.Name())
+	found, ok := layerset.Find(known, l.Name())
 
 	return ok && found == l
 }

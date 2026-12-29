@@ -41,7 +41,16 @@ var (
 //	    pool: remote
 //	    drives: [linstor]
 //
-// [SettingsOf] reads the section and makes sure that it is valid.
+// The linstor module reads the section when it reads the cluster, sets the
+// defaults of PlaceCount, OSPool and StoragePool, and makes sure that the
+// section is valid. Settings of [State] has the result. A gate of each
+// operation of the module refuses the plan when the section isn't valid.
+//
+// The section isn't valid when it can't be decoded, when the cluster section of
+// the topology isn't valid, and when the section breaks a rule. The rules are
+// those in the comments of the fields. In addition, OSPool must be a name that
+// ZFS takes for a pool, StoragePool must be a name that LINSTOR takes for a
+// storage pool, and Diskless can name only nodes of the topology.
 type Settings struct {
 	// Pool is the name of the Incus pool on LINSTOR, which the bootstrap
 	// creates. It must be set, and no pool of the cluster section can have
@@ -62,33 +71,23 @@ type Settings struct {
 	Diskless []string `json:"diskless,omitempty" yaml:"diskless,omitempty"`
 
 	// PlaceCount is how many replicas LINSTOR makes of a volume in the
-	// pool. If the section doesn't set it, SettingsOf sets 2. It can't be
-	// more than the number of nodes that Diskless doesn't list.
+	// pool. If the section doesn't set it, it is 2. It can't be more than
+	// the number of nodes that Diskless doesn't list.
 	PlaceCount int `json:"place_count,omitempty" yaml:"place_count,omitempty"`
 
 	// OSPool is the name of the IncusOS pool that Virga creates on the
-	// Drives of a node. If the section doesn't set it, SettingsOf sets
-	// "linstor". It can't be "local", which is the pool that IncusOS keeps
-	// on the boot drive, and it can't be the name of a pool of the cluster
-	// section.
+	// Drives of a node. If the section doesn't set it, it is "linstor". It
+	// can't be "local", which is the pool that IncusOS keeps on the boot
+	// drive, and it can't be the name of a pool of the cluster section.
 	OSPool string `json:"os_pool,omitempty" yaml:"os_pool,omitempty"`
 
 	// StoragePool is the name of the storage pool that LINSTOR gets on that
-	// IncusOS pool. If the section doesn't set it, SettingsOf sets
-	// "linstor".
+	// IncusOS pool. If the section doesn't set it, it is "linstor".
 	StoragePool string `json:"storage_pool,omitempty" yaml:"storage_pool,omitempty"`
 }
 
-// SettingsOf reads the linstor section of the topology t and sets the defaults
-// of PlaceCount, OSPool and StoragePool. It returns nil and no error when t is
-// nil, and when t has no section for linstor.
-//
-// SettingsOf returns an error when the section can't be decoded, when the
-// cluster section of t isn't valid, and when the section breaks a rule. The
-// rules are those in the comments of the fields of [Settings]. In addition,
-// OSPool must be a name that ZFS takes for a pool, StoragePool must be a name
-// that LINSTOR takes for a storage pool, and Diskless can name only nodes of t.
-func SettingsOf(t *topology.Topology) (*Settings, error) {
+// settingsOf reads and validates the linstor section of t with its defaults set, nil when t is nil or has none.
+func settingsOf(t *topology.Topology) (*Settings, error) {
 	if t == nil {
 		return nil, nil
 	}

@@ -21,7 +21,9 @@ var virtualIssues = []string{"using swtpm", "incus-agent is/was fully enabled"}
 // with a certificate of its own, because nothing verified that certificate. A
 // node that is not a member of a real cluster answers so. Ready panics when the
 // model has no part of this module.
-var Ready model.Check = func(c *model.Cluster) error {
+var Ready model.Check = checkReady
+
+func checkReady(c *model.Cluster) error {
 	return eachNode(c, ready)
 }
 
@@ -52,7 +54,9 @@ func NodeReady(node string) model.Check {
 // Without both, Virga can't read the logs of a node whose Incus failed. The
 // check says nothing about whether a node has a problem now. It fails for a
 // node that didn't answer.
-var Diagnosable model.Check = func(c *model.Cluster) error {
+var Diagnosable model.Check = checkDiagnosable
+
+func checkDiagnosable(c *model.Cluster) error {
 	return eachNode(c, diagnosable)
 }
 
@@ -65,7 +69,9 @@ var Diagnosable model.Check = func(c *model.Cluster) error {
 // they have a TPM in software and run the Incus agent. On an environment the
 // check accepts these two reasons and no other. It fails for a node that didn't
 // answer.
-var Trusted model.Check = func(c *model.Cluster) error {
+var Trusted model.Check = checkTrusted
+
+func checkTrusted(c *model.Cluster) error {
 	return eachNode(c, trusted)
 }
 
@@ -113,7 +119,7 @@ func diagnosable(s *State, name string, n Node) error {
 		return fmt.Errorf("%s's fallback listener is on a random port", name)
 	}
 
-	if !slices.Contains(n.Fallback.Trusted, s.Client) {
+	if !slices.Contains(n.Fallback.Trusted, s.ClientFingerprint) {
 		return fmt.Errorf("%s's fallback listener doesn't trust the certificate Virga uses", name)
 	}
 

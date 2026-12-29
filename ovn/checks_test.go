@@ -125,7 +125,7 @@ func TestChecksWithoutACluster(t *testing.T) {
 		"NetworksStarted": ovn.NetworksStarted, "ChassisOn": ovn.ChassisOn("node-1"), "NetworksStartedOn": ovn.NetworksStartedOn("node-1"),
 	} {
 		err := check(c)
-		if !errors.Is(err, module.ErrNoCluster) {
+		if !errors.Is(err, model.ErrNoCluster) {
 			t.Errorf("%s with no member answering returned %v, want ErrNoCluster", name, err)
 		}
 
