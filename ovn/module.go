@@ -66,7 +66,8 @@ this cluster, because Virga can't read their databases then.`,
 OVN service on and OVN lists a chassis for it. OVN must not list a chassis for a host that
 isn't a member, such as a node that was removed.
 
-The check fails on a cluster without OVN.`,
+The check fails on a cluster without OVN, and when the centrals, the instances that serve
+OVN's databases, don't run in this cluster. Virga can't read the databases then.`,
 		},
 		{
 			Name:    "ovn.networks",
