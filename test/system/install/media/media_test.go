@@ -13,8 +13,8 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"

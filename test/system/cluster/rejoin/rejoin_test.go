@@ -16,7 +16,7 @@ import (
 	"hosaka.cc/virga/fault"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"

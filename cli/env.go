@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/substrate"

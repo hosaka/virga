@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"

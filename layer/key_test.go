@@ -125,7 +125,7 @@ func TestWantedChain(t *testing.T) {
 		inputs                []string
 	}{
 		{"empty", "", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
-		{"installed", "empty", "202612010000", []string{"the release", "the modules' applications", "package hosaka.cc/virga/install"}},
+		{"installed", "empty", "202612010000", []string{"the release", "the modules' applications", "package hosaka.cc/virga/internal/install"}},
 		{"clustered", "installed", "202612010000", []string{
 			"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m",
 		}},
@@ -160,7 +160,7 @@ func TestWantedAsksForItsCodeOnce(t *testing.T) {
 
 	want := [][]string{
 		{"the topology", "the host settings", "package hosaka.cc/virga/env"},
-		{"the release", "the modules' applications", "package hosaka.cc/virga/install"},
+		{"the release", "the modules' applications", "package hosaka.cc/virga/internal/install"},
 		{"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m"},
 	}
 
@@ -228,7 +228,7 @@ func TestKeyChangesWithEachInput(t *testing.T) {
 		{"another topology release", func(s *setup) { s.data.Topology.Release = "202612020000" }, []bool{false, false, false}},
 		{"other arguments", func(s *setup) { s.pool = "other" }, []bool{false, false, true}},
 		{"another hash of h's package", func(s *setup) { s.code.hashes = map[string]string{"example.test/h": "h1"} }, []bool{false, false, true}},
-		{"another hash of install", func(s *setup) { s.code.hashes = map[string]string{"hosaka.cc/virga/install": "h1"} }, []bool{false, true, true}},
+		{"another hash of install", func(s *setup) { s.code.hashes = map[string]string{"hosaka.cc/virga/internal/install": "h1"} }, []bool{false, true, true}},
 		{"the same inputs", func(*setup) {}, []bool{false, false, false}},
 	} {
 		s := setup{pool: "local", data: data()}
@@ -581,7 +581,7 @@ func TestKeyWithoutABindingIsPinned(t *testing.T) {
 	got := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	// Another key than this one builds every environment's layers again.
-	const want = "6e221b7ed851f518da16a483d7b65d3c505513495dc32a13f48765f197d2ff9d"
+	const want = "19f365e331a719c3f1cca6623e4d951a023aac4bd23d0747154bf6b5e501f102"
 	if got.Key != want {
 		t.Errorf("clustered's key = %s of the inputs %q, want %s", got.Key, names(got), want)
 	}

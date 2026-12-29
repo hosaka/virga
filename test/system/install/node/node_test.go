@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/env"
-	"hosaka.cc/virga/install"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/test/suite"
 )

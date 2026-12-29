@@ -16,8 +16,8 @@ import (
 
 	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/fault"
-	"hosaka.cc/virga/install"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"

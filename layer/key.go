@@ -308,7 +308,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 			return nil, nil, fmt.Errorf("the modules' applications: %w", err)
 		}
 
-		return []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", applications)}, []string{"hosaka.cc/virga/install"}, nil
+		return []Input{hashed("the release", []byte(d.Release)), hashed("the modules' applications", applications)}, []string{"hosaka.cc/virga/internal/install"}, nil
 	}
 
 	var inputs []Input
