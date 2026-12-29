@@ -122,7 +122,14 @@ func upstreamVersion(debian string) string {
 	return version[:at]
 }
 
-// Offered is what the provider of c's members offers on their channel, false when that wasn't read of any.
+// Offered returns what the provider of the members of c offers on their
+// channel: the newest release there, or why the release couldn't be read. It
+// takes the server and the channel from the first member, by name, that was
+// read, and it looks them up in the Offers of the [State].
+//
+// It returns false when no member was read, and when the State has no offer for
+// that server and channel. Only [Update] reads the offers, into the model that
+// it builds its plan from, so Offered returns false on every other model.
 func Offered(c *model.Cluster) (Offer, bool) {
 	read := membersRead(c)
 	if len(read) == 0 {

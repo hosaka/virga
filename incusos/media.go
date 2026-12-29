@@ -92,7 +92,9 @@ no file behind.`,
 	Run: runMedia,
 }
 
-// Locals are the module's local commands.
+// Locals returns the local commands of the module. It has one, virga incusos
+// media, which builds the image that installs IncusOS on a real node. A local
+// command reaches no cluster and has no plan.
 func (Module) Locals() []op.Local {
 	return []op.Local{media}
 }
@@ -132,19 +134,60 @@ func runMedia(ctx context.Context, in op.LocalInput, values map[string][]string)
 	return nil
 }
 
-// MediaOptions are what an install image is built from.
+// MediaOptions are what [Media] builds an install image from.
 type MediaOptions struct {
-	Topology          *topology.Topology
-	Node              string
-	Release           string // "" is the newest on stable
-	Architecture      string // "" is the workstation's
-	Output            string // "" is <node>-<release>.img in the working directory
-	Store             *release.Store
-	Seeds             module.Seeds // the modules' part in the node's seeds
-	ClientCertificate string       // PEM
+	// Topology is the description of the cluster that has the node. The
+	// hardware section of the node's entry gives the configuration of the
+	// install.
+	Topology *topology.Topology
+
+	// Node is the name of the node in Topology.
+	Node string
+
+	// Release is the release of IncusOS to install. If it is "", Media
+	// takes the newest release on the channel of Store.
+	Release string
+
+	// Architecture is the architecture of the node, "x86_64" or "aarch64".
+	// If it is "", it is the architecture of this machine.
+	Architecture string
+
+	// Output is the path of the image to write. If it is "", the image is
+	// <node>-<release>.img in the working directory.
+	Output string
+
+	// Store is the release store, which is the directory that keeps
+	// downloaded releases. Media takes the release from it.
+	Store *release.Store
+
+	// Seeds is what the loaded modules add to the seeds of the node, such
+	// as more IncusOS applications. The seeds are the files from which
+	// IncusOS reads the configuration of a node during the install.
+	Seeds module.Seeds
+
+	// ClientCertificate is the client certificate, as PEM, that the
+	// installed node will trust. Media refuses an empty one.
+	ClientCertificate string
 }
 
-// Media writes the node's install image and returns its path.
+// Media writes the image that installs IncusOS on one real node, and returns
+// the absolute path of the image. The command virga incusos media does the
+// same. Media reaches no cluster.
+//
+// The image is the raw image of the release with the seeds of the node in its
+// seed partition. The seeds are the files from which IncusOS reads the
+// configuration of a node during the install. Media builds them from the
+// hardware section of the node in the topology, from the Seeds of o, and from
+// the ClientCertificate of o.
+//
+// The image has the file mode 0600, because it can hold a password or a private
+// key. Media overwrites no file. If the build fails or ctx ends, Media removes
+// the file that it began to write.
+//
+// The error wraps [op.ErrRefused] when o has no ClientCertificate, when
+// something exists at the path of the output, and when the seeds can't be
+// built, for example because the topology lacks the node. Media also returns an
+// error when the index of the release isn't signed by the IncusOS project.
 func Media(ctx context.Context, o MediaOptions) (string, error) {
 	path, _, err := buildMedia(ctx, o)
 

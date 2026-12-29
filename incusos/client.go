@@ -1,4 +1,89 @@
-// Package incusos is the module that owns a node's operating system, through the node's IncusOS API.
+// Package incusos is the module of Virga that owns the operating system of the
+// nodes of a cluster. It reads what the IncusOS API of each node says, it
+// updates and reboots the members, it creates the local storage pools of a
+// node, and it builds the image that installs a node.
+//
+// A node is a machine, and a member is a node that Incus counts in the cluster.
+// Each node has an IncusOS API of its own beside its Incus API. A release is
+// one version of IncusOS with its applications. A cluster is a real cluster or
+// an environment, which is a virtual cluster that Virga builds for tests.
+//
+// Virga observes a cluster to build the model, which is the state of the
+// cluster as Virga read it at one moment. An observation changes nothing on the
+// cluster. Each module owns one part of the model.
+//
+// To load the module, add a [Module] to the Modules of your
+// [hosaka.cc/virga.Setup]. A module of your own then uses this package in four
+// ways. It reads the part of this module, it uses the checks of this module, it
+// sends requests to the IncusOS API of a node, and it takes part in an update
+// or a reboot. Start with [State] and [NodeClient].
+//
+// # The part
+//
+// [From] returns the part of this module in a model, which is a [State]. It has
+// a [Node] for each node, with the release that runs, the release that is
+// staged, the applications, the drives, the pools and the security state. A
+// node that didn't answer has the reason in its Unread.
+//
+// A module that reads the part must name "incusos" in its Reads, so that Virga
+// observes this module first. [Staged], [BootsAnother] and [Offered] answer
+// common questions about the part.
+//
+// # The checks
+//
+// A check is a function that judges a model. [Ready], [Diagnosable] and
+// [Trusted] judge every node, and virga status runs them. [NodeReady] and
+// [Rebooted] return a check for one node. Give a check to a gate, a wait or a
+// postcondition of a plan.
+//
+// # The IncusOS API of a node
+//
+// [NodeClient] returns a [Client] for one node. It takes a [module.Target],
+// which is the cluster as a module reaches it. [Client.Get] reads from the API,
+// and [Client.Do] sends a change. The client knows more than one route to the
+// node: the node's own address, another member that passes the request on, and
+// the fallback listener. The fallback listener is a second way into the API,
+// which IncusOS opens when Incus fails to start.
+//
+// [PowerOff], [RebootNode], [RestartIncus] and [Journal] each send one request
+// from a step of a plan. [AnswerLost] and [ErrorAnswer] say what happened to a
+// change that failed.
+//
+// # An update or a reboot
+//
+// An operation is a command that changes a cluster. It builds a plan from the
+// model: gates that must hold before the first step, steps that each change one
+// thing, waits, and postconditions that say that the operation worked. This
+// module has two operations, [Update] and [Reboot], which are the commands
+// virga incusos update and virga incusos reboot.
+//
+// A module takes part in them with a hook, which is an interface that the
+// module implements. When Virga builds the plan, it calls the hooks of every
+// loaded module, and each hook adds entries of its own to the plan:
+//
+//   - [Rebooter] adds entries before and after the reboot of each member.
+//   - [Evacuator] decides that the instances on a member stop where they are
+//     when Incus evacuates the member. [RollEvacuator] says so ahead for a
+//     member that an update reboots later.
+//   - [Updater] adds entries to the first part of an update and before its
+//     first reboot.
+//   - [Orderer] puts the members of an update in an order.
+//   - [RebootRequirer] has an update reboot a member that runs the new release
+//     already.
+//
+// Virga saves a record of each operation, and virga operation resume goes on
+// with an operation that stopped. Virga then builds the plan again and calls
+// the hooks again. [EvacuationBegan], [RebootBegan], [RestoreBegan],
+// [RebootOver], [CheckBegan] and [LaterEvacuationBegan] tell a hook how far the
+// earlier run got.
+//
+// # Storage and install media
+//
+// [StorageGates] and [StorageSteps] add to a plan the entries that create local
+// storage pools on a node. Virga's own modules call them when a cluster forms
+// and when a node joins. [Media] writes the image that installs IncusOS on a
+// real node. Both work from the topology, which is the description of a
+// cluster: its nodes and their drives.
 package incusos
 
 import (
@@ -25,26 +110,66 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// Route is a way to a node's IncusOS API.
+// Route names a way to the IncusOS API of a node. The part of this module has
+// the route that answered for each node, and virga status prints it in the
+// column ROUTE.
 type Route string
 
-// The routes, in the order a client tries them, but for the members under maintenance, which it tries by RouteMember after RouteFallback.
+// The routes to the IncusOS API of a node. A [Client] tries them in this order:
+// RouteDirect, then RouteMember through each member that is up, then
+// RouteFallback, and then RouteMember through each member that is under
+// maintenance.
 const (
-	RouteDirect   Route = "direct"   // the node's own address, /os
-	RouteMember   Route = "member"   // another member, /os with ?target=
-	RouteFallback Route = "fallback" // the node's fallback listener
+	// RouteDirect is the node's own address. The Incus of the node passes a
+	// request under /os on to IncusOS.
+	RouteDirect Route = "direct"
+
+	// RouteMember is the address of another member. Its Incus passes a
+	// request under /os with ?target=<node> on to the node.
+	RouteMember Route = "member"
+
+	// RouteFallback is the fallback listener of the node, which IncusOS
+	// opens when Incus fails to start.
+	RouteFallback Route = "fallback"
 )
 
-// Endpoint is where a node's IncusOS API can be reached.
+// Endpoint says where the IncusOS API of one node can be reached. [NodeClient]
+// builds the Endpoint of a node from a model, so a module usually doesn't fill
+// one in. [NewClient] takes an Endpoint that you made yourself.
 type Endpoint struct {
-	Name           string   // the node's member name, for ?target=
-	Address        string   // host:port of its Incus API, "" when the node is reached by its other routes alone
-	Via            []string // other members' host:port, tried in order. Empty when the node isn't a member.
-	Fallback       string   // host:port of its fallback listener, "" when unknown
-	ViaMaintenance []string // like Via, of the members under maintenance, which can be off or hang, so tried after Fallback
+	// Name is the name of the node as a member. A request through another
+	// member names it in ?target=.
+	Name string
+
+	// Address is the host and port of the Incus API of the node. If it is
+	// "", the client doesn't try the node's own address.
+	Address string
+
+	// Via are the hosts and ports of the other members that can pass a
+	// request on, in the order to try them. It is empty for a node that
+	// isn't a member.
+	Via []string
+
+	// Fallback is the host and port of the fallback listener of the node.
+	// If it is "", the client doesn't try the listener.
+	Fallback string
+
+	// ViaMaintenance is as Via, for the members that are under maintenance,
+	// such as an evacuated member. Such a member can be off, or it can take
+	// a request and never answer, so the client tries these after Fallback.
+	ViaMaintenance []string
 }
 
-// Client reaches one node's IncusOS API by the first route that answers, starting at the one that answered last. It is for one goroutine at a time. Each request gets module.RequestTimeout, unless the client is from Within.
+// Client sends requests to the IncusOS API of one node. It knows several routes
+// to the node and uses the first route that answers, so the same code reaches a
+// node whose own Incus is down.
+//
+// Make a Client with [NodeClient]. A Client is for one goroutine at a time.
+// Each request has [module.RequestTimeout], unless the client comes from
+// [Client.Within].
+//
+// The client remembers the route that answered last. [Client.Get] tries that
+// route first, and a request that isn't a GET goes by that route alone.
 type Client struct {
 	endpoint Endpoint
 	http     *http.Client
@@ -73,7 +198,13 @@ func (l lost) Unwrap() error {
 	return l.err
 }
 
-// AnswerLost reports whether err is of a change that went out and got no whole answer, so the node may have carried it out. It isn't when the change never left, nor when an answer refused it.
+// AnswerLost reports whether err is the error of a change that left this
+// machine whole and got no whole answer. The node may have carried such a
+// change out, so look at the node before you send the change again.
+//
+// A change is a request of [Client.Do] that isn't a GET. AnswerLost reports
+// false when the change never left, when an error answer refused it, and for
+// the error of a GET.
 func AnswerLost(err error) bool {
 	_, ok := errors.AsType[lost](err)
 
@@ -96,7 +227,14 @@ func (r refused) Unwrap() error {
 	return r.err
 }
 
-// ErrorAnswer is the error answer to the change err is of, its status and what it says, whether the node gave it or a host on the way. "" when the change got none, as one that never left.
+// ErrorAnswer returns the error answer that refused a change, where err is the
+// error of that change from [Client.Do]. The text is the status of the answer,
+// such as "400 Bad Request", and then the error text of the answer when it has
+// one. The node can be the origin of the answer, and so can a host on the way
+// to the node.
+//
+// It returns "" when err is not from a change that an error answer refused, for
+// example because the change never left this machine.
 func ErrorAnswer(err error) string {
 	r, _ := errors.AsType[refused](err)
 
@@ -131,7 +269,14 @@ func refusal(method string, err error, answer string) error {
 // minRequest is fewer bytes than any request takes, and more than what TLS writes on its own takes together: an alert, a close and the reply to a key update.
 const minRequest = 100
 
-// NewClient is a client for the node at e, presenting the target's client certificate. A redirect is an error answer to it.
+// NewClient returns a client for the node whose routes e has. The client
+// presents the client certificate of the target t and verifies the servers as t
+// does. NewClient sends no request, and it returns an error when the
+// certificates of t can't be read.
+//
+// The client follows no redirect. It takes a redirect as an error answer.
+//
+// Most callers use [NodeClient], which builds the Endpoint from a model.
 func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	client, err := t.HTTPClient()
 	if err != nil {
@@ -144,12 +289,34 @@ func NewClient(t *module.Target, e Endpoint) (*Client, error) {
 	return &Client{endpoint: e, http: client}, nil
 }
 
-// NodeClient is a client for node's IncusOS API by every route c and t's earlier model give it. t is the target for node's own address, from Target.To or Action.To.
+// NodeClient returns a client for the IncusOS API of node, with every route to
+// the node that the model c gives:
+//
+//   - The node's own address.
+//   - Each other member that isn't Offline, when the node is a member.
+//   - The fallback listener of the node, when its port is known.
+//
+// The port of the fallback listener is fixed on the nodes of an environment,
+// which is a virtual cluster. On a real cluster, NodeClient takes the port from
+// the part of this module in the Earlier of t, and otherwise from the part in
+// c. c can be a model that has no part of this module yet.
+//
+// t must be the target for requests to the node's own address. In an
+// observation, get it from [module.Target.To]. In a step of a plan, get it from
+// [plan.Action.To]:
+//
+//	client, err := incusos.NodeClient(a.To(c, node), c, node)
+//
+// NodeClient sends no request. It returns an error when the certificates of t
+// can't be read.
 func NodeClient(t *module.Target, c *model.Cluster, node string) (*Client, error) {
 	return NewClient(t, endpoint(t, c, node))
 }
 
-// Within is a copy of the client that gives each request d, and starts at the route that answered last.
+// Within returns a copy of the client whose requests have d each, in place of
+// [module.RequestTimeout]. The copy starts at the route that answered c last.
+// Use it for a request that IncusOS answers only when the work is done, such as
+// the wipe of a drive.
 func (c *Client) Within(d time.Duration) *Client {
 	bounded := *c.http
 	bounded.Timeout = d
@@ -160,7 +327,8 @@ func (c *Client) Within(d time.Duration) *Client {
 	return &within
 }
 
-// Route is the route that answered last, "" before any answer.
+// Route returns the route that answered the client last. It returns "" before
+// any route answered.
 func (c *Client) Route() Route {
 	if c.last == nil {
 		return ""
@@ -169,12 +337,41 @@ func (c *Client) Route() Route {
 	return c.last.route
 }
 
-// Get decodes the metadata of path, such as "/1.0/system/update", into out. It tries the route that answered last first, then the others in order.
+// Get sends a GET for path on the IncusOS API, such as "/1.0/system/update",
+// and decodes the metadata of the answer into out, as JSON. path can have a
+// query. If out is nil, Get drops the metadata.
+//
+// Get tries the route that answered last first, and then the other routes in
+// order, until one answers. If ctx has a deadline, a route through another
+// member gets only a share of the time that is left, because a member can take
+// a request and never answer. After that share, Get also asks the next route.
+// When no route answers, the error has the reason of each route.
+//
+// A route doesn't answer when the request fails, when the status is 502 or 503,
+// and when another member answers 500. Any other error status is the answer of
+// the node. Get then returns an error that is marked with [plan.Final], so a
+// step that returns it fails at once.
 func (c *Client) Get(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodGet, path, nil, out)
 }
 
-// Do sends a request and decodes its metadata into out. A GET goes as Get says, any other method by the route that answered last and no other. An error status the node answered with is marked with plan.Final.
+// Do sends a request with method for path on the IncusOS API, and decodes the
+// metadata of the answer into out, as JSON. body is the value that Do sends as
+// JSON, or nil for a request without a body. out can be nil.
+//
+// A GET works as [Client.Get] says. Any other method is a change. Do sends a
+// change once, by the route that answered last and by no other route. If no
+// route answered yet, Do first sends GET /1.0 to find one.
+//
+// The error of a change says what happened to the change:
+//
+//   - If an error answer refused the change, [ErrorAnswer] returns that answer.
+//     If the answer is the node's own, the error is also marked with
+//     [plan.Final].
+//   - If the change went out and no whole answer came back, [AnswerLost]
+//     reports true. The node may have carried the change out.
+//   - With any other error, the change didn't go out whole, or its answer came
+//     back and didn't decode into out.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	ref, err := url.Parse(path)
 	if err != nil {
@@ -439,7 +636,10 @@ func (h hop) answers(status int) bool {
 	}
 }
 
-// Journal is the message of each entry of unit's journal in the current boot, the last entries of them.
+// Journal returns the messages of the last entries that the journal of the node
+// has for unit in the current boot. unit is the name of a service, such as
+// "incus" or "incus-osd", and entries is how many entries to ask for. Journal
+// leaves out an entry whose message isn't text.
 func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]string, error) {
 	query := url.Values{"unit": {unit}, "boot": {"0"}, "entries": {strconv.Itoa(entries)}}
 
@@ -462,7 +662,11 @@ func (c *Client) Journal(ctx context.Context, unit string, entries int) ([]strin
 	return messages, nil
 }
 
-// BootID is the kernel's id of the node's current boot, which its journal gives each entry.
+// BootID returns the id that the kernel gave to the current boot of the node.
+// Two different ids show that the node booted again.
+//
+// BootID reads the id from one entry of the node's journal. It returns an error
+// when the journal can't be read and when it gives no entry with an id.
 func (c *Client) BootID(ctx context.Context) (string, error) {
 	const path = "/1.0/debug/log?boot=0&entries=1"
 

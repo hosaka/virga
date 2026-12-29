@@ -29,7 +29,15 @@ const virtualFallbackPort = "8445"
 // journalEntries is how many entries of each journal a diagnosis shows.
 const journalEntries = 20
 
-// Module is the incusos module.
+// Module is the incusos module. It has no fields. Add a value of it to the
+// Modules of your [hosaka.cc/virga.Setup]:
+//
+//	Modules: []module.Module{incusos.Module{}, cluster.Module{}},
+//
+// Besides [module.Module], it implements [module.Diagnoser] and
+// [module.StatusColumns]. It owns the operations [Reboot] and [Update] and the
+// command virga incusos media. Virga calls its methods, and a module of your
+// own doesn't.
 type Module struct{}
 
 var (
@@ -40,17 +48,35 @@ var (
 	_ op.LocalOwner        = Module{}
 )
 
-// Name is the key of its part in the model.
+// Name returns "incusos". That is the key of the module's part in the model and
+// the word after virga in the module's commands.
 func (Module) Name() string {
 	return moduleName
 }
 
-// Reads is nil: incusos reads only the core.
+// Reads returns nil, because the module reads no part of another module. It
+// reads only the core of the model, which is the nodes, the server and the
+// members.
 func (Module) Reads() []string {
 	return nil
 }
 
-// Observe reads every node's IncusOS API in parallel, each within RequestTimeout, and what the module kept. A real node no route read is then tried on the ports the others report for their fallback listeners, and keeps its listener's address from the earlier model. A node that doesn't answer is recorded with the reason.
+// Observe reads the IncusOS API of every node of the model c and returns the
+// part of the module, which is a *[State]. It reads all nodes at the same time,
+// and each node has [module.RequestTimeout]. kept is the document that the
+// module kept about the cluster, and it becomes the Kept of the State.
+//
+// A node that doesn't answer is no error. Its [Node] has the reason in Unread,
+// and a check reports it.
+//
+// On a real cluster, Observe does two more things for a node that no route
+// read. If the port of the node's fallback listener wasn't known, Observe tries
+// the node on each port that the other nodes report for their own listeners.
+// And if the node is still unread, its Node keeps the address of the listener
+// from the Earlier of t.
+//
+// Observe returns an error when kept doesn't decode, when the certificates of t
+// can't be read, and when ctx ended.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	var k Kept
 
@@ -166,7 +192,17 @@ func withSay(c *model.Cluster, nodes map[string]Node) map[string]Node {
 	return counted
 }
 
-// FallbackUntried reports whether node of a real cluster went unanswered by every route while neither its kept address nor a node read gives the port of its fallback listener, so its own listener couldn't be tried.
+// FallbackUntried reports whether the observation behind c had no way to try
+// the fallback listener of node. That is so on a real cluster when no route to
+// node answered, and neither an earlier model nor another node gave a port for
+// the listener.
+//
+// A node whose Incus died while its IncusOS still runs answers only on its
+// fallback listener. So when FallbackUntried reports true, the missing answer
+// doesn't prove that the node is down.
+//
+// It reports false on an environment, and for a node that the part of this
+// module doesn't have. It panics when c has no part of this module.
 func FallbackUntried(c *model.Cluster, node string) bool {
 	s := From(c)
 	n, ok := s.Nodes[node]
@@ -211,7 +247,9 @@ func readByFallback(ctx context.Context, client *http.Client, name, host string,
 	return unread
 }
 
-// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
+// DecodePart reads the part of the module from data, which is the JSON that a
+// saved model has under "incusos". It returns a *[State]. It returns an error
+// when data has a field that State doesn't have.
 func (Module) DecodePart(data []byte) (any, error) {
 	var s State
 
@@ -223,7 +261,10 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks are what virga status evaluates.
+// Checks returns the three checks of the module with their help texts:
+// incusos.ready is [Ready], incusos.diagnosable is [Diagnosable] and
+// incusos.trusted is [Trusted]. virga status runs them, and each one is a
+// command of its own, such as virga incusos ready.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{
 		{
@@ -259,12 +300,24 @@ software and run the Incus agent. The check accepts these two reasons there, and
 	}
 }
 
-// Operations are reboot and update.
+// Operations returns the operations of the module, [Reboot] and [Update]. They
+// are the commands virga incusos reboot and virga incusos update.
 func (Module) Operations() []op.Definition {
 	return []op.Definition{Reboot, Update}
 }
 
-// StatusColumns are each node's release, the one staged, whether it's ready, the route that answered and its fallback listener.
+// StatusColumns returns the columns that the module adds to the table of virga
+// status:
+//
+//   - RELEASE is the release of IncusOS that runs.
+//   - NEXT is the release that is staged, or "-" when none is.
+//   - READY is "yes" or "no", as IncusOS reports it, or "no answer".
+//   - ROUTE is the [Route] on which the IncusOS API of the node answered.
+//   - FALLBACK is the address of the fallback listener, or "random port". The
+//     word "untrusted" follows when the listener doesn't trust the client
+//     certificate of the observation.
+//
+// A node that wasn't read has "-" in every column but READY.
 func (Module) StatusColumns() []module.Column {
 	return []module.Column{
 		readColumn("RELEASE", "the IncusOS release that runs", func(_ *State, n Node) string { return n.Release }),
@@ -324,7 +377,14 @@ func fallbackListener(s *State, n Node) string {
 	return value
 }
 
-// Diagnose says whether the node answers on its IncusOS API and by which route, and when it does the tail of its incus-osd and incus journals.
+// Diagnose asks node on its IncusOS API and returns what it found. Virga calls
+// it when a wait of an operation ran out of time.
+//
+// The first line says whether the API answers and by which route. If it
+// answers, the next lines are the last 20 entries of the journal of incus-osd
+// and of the journal of incus, from the current boot. All requests together
+// have [module.RequestTimeout]. Answered is true in the result when a route
+// answered.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
 	client, err := NodeClient(t.To(c, node), c, node)
 	if err != nil {

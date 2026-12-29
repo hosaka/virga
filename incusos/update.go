@@ -47,34 +47,107 @@ const knownWithin = 10 * time.Second
 // pinnedHint ends why a virtual cluster has no target.
 const pinnedHint = ". A virtual cluster stays on its release until a test offers it another one with c.Offer. virga incusos update --help shows such a test"
 
-// UpdateArgs are the arguments of virga incusos update.
+// UpdateArgs are the arguments of the operation [Update], which is the command
+// virga incusos update. The hooks of an update get them.
 type UpdateArgs struct {
+	// StageOnly is true when the update stages the release on every member
+	// and reboots none. It is the flag --stage-only.
 	StageOnly bool `flag:"stage-only" help:"Stage the release on every member, and reboot none"`
 }
 
-// Updater is a module that takes part in an update.
+// Updater is a module that takes part in an update. Virga calls the three
+// methods when it builds the plan of [Update]. Each method adds entries to the
+// plan p at one place of the update, with the methods of [plan.Plan]. c is the
+// model that the plan is built from.
+//
+// An update has two parts. In the first part, the stage, each member checks for
+// updates, which downloads the new release and stages it. In the second part
+// the members reboot, one at a time. A module that has work around each reboot
+// also implements [Rebooter].
 type Updater interface {
-	// BeforeStaging adds what the module does once, before the first member's check, with --stage-only too. An update with nothing to do has none.
+	// BeforeStaging adds what the module does once, before the check of the
+	// first member. Virga calls it with --stage-only too, and also when
+	// every member staged the release already. Virga doesn't call it when
+	// the update has nothing to do, and when a gate refuses the update
+	// because it has no release to bring the members to.
 	BeforeStaging(p *plan.Plan, c *model.Cluster, a UpdateArgs)
-	// BeforeCheck adds what the module does before member's update check.
+
+	// BeforeCheck adds what the module does before member checks for
+	// updates. Virga calls it for each member that didn't stage the release
+	// yet. If Virga doesn't know which release the update brings, that is
+	// every member.
 	BeforeCheck(p *plan.Plan, c *model.Cluster, a UpdateArgs, member string)
-	// BeforeFirstReboot adds what the module does once, after the stage and before the first member's reboot.
+
+	// BeforeFirstReboot adds what the module does once, after the stage and
+	// before the reboot of the first member. Virga doesn't call it with
+	// --stage-only, and when the update reboots no member.
 	BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a UpdateArgs)
 }
 
-// Orderer is a module that constrains the order an update reboots the members in.
+// Orderer is a module that needs an update to reboot the members in a certain
+// order.
+//
+// Without an Orderer, the members that have no vote in the database of the
+// cluster reboot first, then the members with a vote, and the database leader
+// last. Virga moves a member in that order only where a constraint of an
+// Orderer needs it. If the constraints of all modules can't hold together, a
+// gate refuses the update.
 type Orderer interface {
-	// MemberOrder is the constraints on c's members, and why the module can't tell all of them, which fails a gate of the update that adds how to go on.
+	// MemberOrder returns the constraints of the module on the members of
+	// the model c. Each plan.Before says that one member reboots before
+	// another member, and why.
+	//
+	// If the module can't tell all of its constraints from c, it also
+	// returns an error that says why. A gate then refuses the update with
+	// that error, and Virga adds that the user can run the update again.
 	MemberOrder(c *model.Cluster) ([]plan.Before, error)
 }
 
-// RebootRequirer is a module that can need a member's reboot in an update though the member runs the release already.
+// RebootRequirer is a module that can need the reboot of a member in an update
+// although the member runs the new release already. An update alone reboots
+// only the members that don't run the release.
 type RebootRequirer interface {
-	// NeedsReboot reports whether an update to release has to reboot member whatever release it runs, with why where the module says it, or why the module can't tell and what to bring back, to which the update adds how it goes on. release is "" where the update has no target. The plan's model alone settles which members are rolled. A gate asks again of those the module can't tell of there, and a postcondition of every member, on models that have no offer.
+	// NeedsReboot reports whether an update to release must reboot member,
+	// whatever release member runs. release is "" when the update has no
+	// release to bring the members to.
+	//
+	// The two results have three meanings:
+	//
+	//   - true means that member must reboot. The error can say why, for
+	//     the summary of the plan. Wrap the error with WaitsFor when no
+	//     update can do this reboot before a condition holds.
+	//   - false and nil mean that the module needs no reboot of member.
+	//   - false and an error mean that the module can't tell. The error
+	//     says why, and what the user must bring back first. Virga adds how
+	//     to go on.
+	//
+	// Virga asks when it builds the plan, and the model c of that moment
+	// alone decides which members the update reboots. If the module
+	// couldn't tell about a member there, a gate asks again on newer
+	// models, and it refuses the update when the module still can't tell or
+	// now needs the reboot. A postcondition asks about every member at the
+	// end. The State of those later models has no Offers.
 	NeedsReboot(c *model.Cluster, member, release string) (needed bool, why error)
 }
 
-// Update brings every member to the release its provider offers.
+// Update is the operation that updates IncusOS on every member, one member at a
+// time. It is the command virga incusos update.
+//
+// The update has two parts. In the stage, each member checks for updates, which
+// updates its applications at once and stages the new release of IncusOS. Then
+// each member that doesn't run the release reboots, as [Reboot] does it. With
+// StageOnly in the arguments, the update ends after the stage. [Target] returns
+// the release that the update brings the members to.
+//
+// A module takes part in the update with [Updater], [Orderer] and
+// [RebootRequirer], and in each reboot with [Rebooter] and [Evacuator].
+//
+// A test in your virga/ directory runs the operation with an intent, which is
+// the operation with its arguments. An environment stays on the release that it
+// was installed with, so the test first offers it another one:
+//
+//	c.Offer(t, "202612240411")
+//	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
 var Update = op.New(op.Spec[UpdateArgs]{
 	Name:    "update",
 	Summary: "Update IncusOS on every member, one member at a time",
@@ -367,7 +440,14 @@ func needsReboot(p *plan.Plan, c *model.Cluster, member, release string) (needed
 	return false, unknown
 }
 
-// WaitsFor is why, which NeedsReboot returns of a member that has to reboot, where no update can reboot it before condition holds. The update names it as "once <condition>" in how it goes on.
+// WaitsFor returns the error why with a condition that the next update waits
+// for. A [RebootRequirer] wraps its reason with WaitsFor when a member has to
+// reboot and no update can reboot it before condition holds.
+//
+// condition is a phrase that follows the word "once", such as "a release has
+// the satellite 1.36.0 or a newer one". Where Virga tells the user how the
+// update goes on, it adds "once" and the condition. The result has the text of
+// why, and errors.Is and errors.As find why in it.
 func WaitsFor(why error, condition string) error {
 	return waiting{error: why, condition: condition}
 }
@@ -527,7 +607,15 @@ func missed(planned, c *model.Cluster, err error) error {
 	return missedError{err, StartOver(c, first...)}
 }
 
-// StartOver says to give an update up, to do first, and to run the next one, which needs --stage-only before it where c's provider doesn't say what it offers.
+// StartOver returns the sentence that tells the user to give an update up and
+// to start a new one, such as "Run virga operation abandon and the update
+// again". first are the commands that the user must run between the two, and
+// the sentence names them in that order.
+//
+// StartOver puts virga incusos update --stage-only after first when a new
+// update of c has no release to bring the members to. That is so when the
+// provider of the members doesn't say what it offers, unless every member
+// staged the same release and one of them doesn't run it yet.
 func StartOver(c *model.Cluster, first ...string) string {
 	read := membersRead(c)
 	if len(read) > 0 {
@@ -610,7 +698,23 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 	}
 }
 
-// Target is the release the update brings every member to, or err. unknown says err is that what the provider offers isn't known, which --stage-only passes.
+// Target returns the release that an update brings every member of c to.
+//
+// If every member that was read staged the same release, and one of them
+// doesn't run it yet, that release is the target. Otherwise the target is the
+// newest release that the provider of the members offers on their channel, as
+// [Offered] returns it.
+//
+// If there is no target, release is "" and err says why. unknown is true when
+// the reason is that Virga doesn't know what the provider offers: the provider
+// isn't images, the members name no channel, or the offer wasn't read. An
+// update with --stage-only works all the same then. unknown is false for every
+// other reason: no member was read, the members don't follow the same provider
+// and channel, the provider has no release on the channel, or a member runs a
+// newer release than the offered one.
+//
+// Only the model that [Update] builds its plan from has the offers. On any
+// other model, Target finds a release only when the members staged one.
 func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	s := From(c)
 
@@ -781,7 +885,9 @@ func checkName(member string) string {
 	return "check " + member
 }
 
-// CheckBegan reports whether an earlier run of p's operation began the check of member.
+// CheckBegan reports whether an earlier run of the operation of p began the
+// step that has member check for updates. It reports false in the first run of
+// an operation.
 func CheckBegan(p *plan.Plan, member string) bool {
 	return p.Began(checkName(member))
 }

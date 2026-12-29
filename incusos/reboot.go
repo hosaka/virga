@@ -26,31 +26,86 @@ const (
 	linstorModule      = "linstor"
 )
 
-// RebootArgs are the arguments of virga incusos reboot.
+// RebootArgs are the arguments of the operation [Reboot], which is the command
+// virga incusos reboot. A [Rebooter] gets a RebootArgs for each member that an
+// operation reboots.
+//
+// When [Update] reboots a member, the RebootArgs for the hooks also knows the
+// place of the member in the update. So pass the value on as you got it, for
+// example to [PlannedEvacuation], and don't make a new one from Member.
 type RebootArgs struct {
+	// Member is the name of the member to reboot.
 	Member string `arg:"member" help:"The member to reboot"`
 
 	rolled bool     // whether an update reboots Member at its turn
 	later  []string // the members that the update reboots after Member
 }
 
-// Rebooter is a module that takes part in a member's reboot, the update's as well as virga incusos reboot's.
+// Rebooter is a module that takes part in the reboot of a member. Virga calls
+// the three methods when it builds the plan of [Reboot]. When it builds the
+// plan of [Update], it calls them once for each member that the update reboots,
+// in the order of the reboots.
+//
+// Each method adds entries to the plan p at one place of the reboot, with the
+// methods of [plan.Plan]. c is the model that the plan is built from, and
+// a.Member is the member. A method that has nothing to add leaves p as it is.
+//
+// The reboot of one member has these entries, in this order:
+//
+//   - What BeforeReboot adds.
+//   - A wait until every other member is Online and ready.
+//   - The step that evacuates the member through Incus.
+//   - A wait that every other member is still up.
+//   - The step that reboots the member through its IncusOS API.
+//   - A wait until the member is ready and back in the cluster.
+//   - A wait until the member and the other members reach each other.
+//   - What AfterReboot adds.
+//   - The step that restores the member through Incus.
+//   - What AfterRestore adds.
+//
+// Virga builds the plan again when the user resumes an operation, and it calls
+// the methods again. [EvacuationBegan], [RebootBegan], [RestoreBegan] and
+// [RebootOver] then say how far the earlier run got with the member.
 type Rebooter interface {
-	// BeforeReboot adds what the module does before the member is evacuated.
+	// BeforeReboot adds what the module does before Incus evacuates the
+	// member. A gate that it adds must hold before the first step of the
+	// whole operation, as every gate of a plan.
 	BeforeReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
-	// AfterReboot adds what the module does once the member is back, before it is restored.
+
+	// AfterReboot adds what the module does when the member booted again
+	// and is back in the cluster, before Incus restores it. At this place
+	// the instances that the evacuation moved or stopped aren't back yet.
 	AfterReboot(p *plan.Plan, c *model.Cluster, a RebootArgs)
-	// AfterRestore adds what the module does right after the member is restored, such as a wait that mustn't keep down what ran on it.
+
+	// AfterRestore adds what the module does after Incus restored the
+	// member. An example is a wait that must not hold back the instances
+	// that ran on the member.
 	AfterRestore(p *plan.Plan, c *model.Cluster, a RebootArgs)
 }
 
-// Evacuator is a module that can have every instance on a member stop where it is, for one when what runs there couldn't start on another member.
+// Evacuator is a module that can have every instance on a member stop where it
+// is when Incus evacuates the member. Without an Evacuator, each instance moves
+// to another member or stops, as its cluster.evacuate says. A module decides
+// otherwise when what runs on the member can't start on another member.
 type Evacuator interface {
-	// EvacuationMode is the mode member evacuates with on c in place of each instance's cluster.evacuate, "stop" to stop them all where they are, and why. "" leaves each instance to its cluster.evacuate.
+	// EvacuationMode returns the mode with which member must evacuate on
+	// the model c, and why. Return the mode "stop" to stop every instance
+	// on member where it is. Virga sends the mode to Incus with the
+	// evacuation, and it prints why after a colon, so write why as the end
+	// of a sentence, without a period. Return "" as the mode to leave each
+	// instance to its cluster.evacuate.
+	//
+	// Virga asks every Evacuator in the order of the modules and takes the
+	// first mode that isn't "". It asks when it builds the plan, and again
+	// right before the evacuation with the newest model of the run.
 	EvacuationMode(c *model.Cluster, member string) (mode, why string)
 }
 
-// EvacuationMode is how p's modules have member evacuate on c, the first answer of an Evacuator that isn't "".
+// EvacuationMode returns how the modules of the plan p have member evacuate on
+// the model c. It asks each [Evacuator] among the modules, in the order of the
+// modules, and returns the first answer whose mode isn't "". It returns two
+// empty strings when no module decides. Each instance then does what its
+// cluster.evacuate says.
 func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why string) {
 	for _, h := range plan.Hooks[Evacuator](p) {
 		mode, why = h.EvacuationMode(c, member)
@@ -62,14 +117,35 @@ func EvacuationMode(p *plan.Plan, c *model.Cluster, member string) (mode, why st
 	return "", ""
 }
 
-// RollEvacuator is an Evacuator that knows how a member is going to evacuate at its turn in an update, when the members before it have rebooted and c no longer holds.
+// RollEvacuator is an [Evacuator] that can tell ahead how a member evacuates at
+// its turn in an update. An update reboots one member after the other. When the
+// turn of a member comes, the members before it booted again, so the model that
+// the plan was built from no longer shows what EvacuationMode sees then.
+//
+// Virga asks RollEvacuationMode only when it builds the plan of an update, to
+// say there what each evacuation does. The evacuation itself asks
+// EvacuationMode.
 type RollEvacuator interface {
 	Evacuator
-	// RollEvacuationMode is what EvacuationMode is going to answer at the turn of member, with the members later still to reboot.
+
+	// RollEvacuationMode returns what EvacuationMode will answer at the
+	// turn of member. c is the model that the plan is built from, and later
+	// are the members that the update reboots after member.
 	RollEvacuationMode(c *model.Cluster, member string, later []string) (mode, why string)
 }
 
-// PlannedEvacuation is how p's modules expect the member of a to evacuate once p gets to it, by c. The evacuation asks EvacuationMode again.
+// PlannedEvacuation returns how the modules of the plan p expect the member of
+// a to evacuate when the plan gets to it. c is the model that the plan is built
+// from. A [Rebooter] calls it to say in the plan what the evacuation does to
+// the instances.
+//
+// For the reboot of one member alone, it returns what [EvacuationMode] returns.
+// For a member that an update reboots, it asks RollEvacuationMode of each
+// [RollEvacuator] and EvacuationMode of each other [Evacuator], in the order of
+// the modules, and returns the first answer whose mode isn't "".
+//
+// The result is a forecast. The evacuation asks the modules again, with the
+// newest model of the run.
 func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why string) {
 	if !a.rolled {
 		return EvacuationMode(p, c, a.Member)
@@ -91,7 +167,19 @@ func PlannedEvacuation(p *plan.Plan, c *model.Cluster, a RebootArgs) (mode, why 
 	return "", ""
 }
 
-// Reboot reboots one member and brings back what ran on it.
+// Reboot is the operation that reboots one member and brings back what ran on
+// it. It is the command virga incusos reboot.
+//
+// Incus evacuates the member, the member reboots through its IncusOS API, Virga
+// waits until it is ready and back in the cluster, and Incus restores it. The
+// operation refuses to start unless every other member is Online and its
+// IncusOS reports it as ready. A module takes part in it with [Rebooter] and
+// [Evacuator].
+//
+// A test in your virga/ directory runs the operation on an environment. It
+// gives an intent, which is the operation with its arguments:
+//
+//	c.Do(t, incusos.Reboot.With(incusos.RebootArgs{Member: "node-2"}))
 var Reboot = op.New(op.Spec[RebootArgs]{
 	Name:    "reboot",
 	Summary: "Reboot one member, and bring back what ran on it",
@@ -221,7 +309,18 @@ func reachedWait(p *plan.Plan, member string) plan.Wait {
 	}
 }
 
-// BeforeRestore is how a wait between member's boot and its restore goes on when it fails, with the condition that a restore by hand needs there, "" for none. It says nothing once an earlier run finished the restore. One that only began can have left member Online without all that ran on it, which a resume then passes over.
+// BeforeRestore returns the text that tells the user how to go on when a wait
+// between the boot of member and its restore fails. Use it as the result of
+// OnFailure of a [plan.Wait] that a [Rebooter] adds in AfterReboot. What ran on
+// the member can be down until the restore, so the text names two ways.
+//
+// The text says to see to what the report names and to resume the operation.
+// Then it says that incus cluster restore brings back by hand what can't wait.
+// condition is what such a restore by hand needs first, as the start of that
+// sentence, such as "Once its Incus answers". Give "" when it needs nothing.
+//
+// BeforeRestore returns "" when an earlier run of the operation carried out the
+// restore of member to its end.
 func BeforeRestore(p *plan.Plan, member, condition string) string {
 	if RebootOver(p, member) {
 		return ""
@@ -286,7 +385,16 @@ func restoreStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
-// ReadmitStep brings member back through the cluster's API with nothing started on it, done once it is Online and has booted again since c. The hooks add it after the reboot when an instance on member has to run before its restore.
+// ReadmitStep returns the step that brings member back into the cluster through
+// Incus with nothing started on it. The step asks Incus to restore the member
+// with the mode skip. Its name is "readmit <member>". It is done when member is
+// Online and booted again since c, which is the model that the plan is built
+// from.
+//
+// A [Rebooter] adds the step in AfterReboot when an instance on member has to
+// run before the restore of the member. The member is then Online before its
+// restore, so the restore step of the plan takes from the record of the
+// operation whether it ran.
 func ReadmitStep(c *model.Cluster, member string) plan.Step {
 	return plan.Step{
 		Name: readmitName(member),
@@ -351,27 +459,42 @@ func restoreName(member string) string {
 	return "restore " + member
 }
 
-// EvacuationBegan reports whether an earlier run of p's operation began the evacuation of member.
+// EvacuationBegan reports whether an earlier run of the operation of p began
+// the step that evacuates member. It reports false in the first run of an
+// operation, so it tells a hook on a resume how far the reboot of member got.
 func EvacuationBegan(p *plan.Plan, member string) bool {
 	return p.Began(evacuateName(member))
 }
 
-// RebootBegan reports whether an earlier run of p's operation began the reboot of member. For a member that was Evacuated before the operation it is the first of the steps to begin.
+// RebootBegan reports whether an earlier run of the operation of p began the
+// step that reboots member. When member was Evacuated before the operation
+// started, the plan passes over its evacuation, and the reboot is the first
+// step of the member to begin.
 func RebootBegan(p *plan.Plan, member string) bool {
 	return p.Began(rebootName(member))
 }
 
-// RestoreBegan reports whether an earlier run of p's operation began the restore of member.
+// RestoreBegan reports whether an earlier run of the operation of p began the
+// step that restores member.
 func RestoreBegan(p *plan.Plan, member string) bool {
 	return p.Began(restoreName(member))
 }
 
-// RebootOver reports whether an earlier run of p's operation carried out the reboot of member up to its restore.
+// RebootOver reports whether an earlier run of the operation of p carried out
+// the reboot of member to its end, which is the end of the step that restores
+// member.
 func RebootOver(p *plan.Plan, member string) bool {
 	return p.Finished(restoreName(member))
 }
 
-// LaterEvacuationBegan reports whether an earlier run of p's operation began the evacuation of a member of c beside member that p doesn't evacuate yet. It is for the hooks of a Rebooter, which p calls for one member after the other, so there it says that member's reboot is over.
+// LaterEvacuationBegan reports whether an earlier run of the operation of p
+// began the evacuation of another member of c than member, while p has no step
+// yet that evacuates that other member.
+//
+// It is for the methods of a [Rebooter]. Virga calls them for one member after
+// the other, so p has the steps of the members up to this one and of no later
+// member. When LaterEvacuationBegan reports true there, the earlier run got
+// past member, so the reboot of member is over, and a later member may be down.
 func LaterEvacuationBegan(p *plan.Plan, c *model.Cluster, member string) bool {
 	for later := range c.Members {
 		planned := slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return e.Step != nil && e.Name() == evacuateName(later) })
@@ -600,7 +723,18 @@ func hasStatus(member string, status model.MemberStatus) model.Check {
 	}
 }
 
-// Rebooted holds when member's node was read and is in another boot than in planned. Without the boot's id in both, the earliest it may have booted has to be after the latest it may have in planned.
+// Rebooted returns the check that passes when member booted again since the
+// model planned. Use it as the Done of a step or in a wait, with the model that
+// the plan is built from as planned.
+//
+// The check compares the boot id of the node in the two models. If one of the
+// models has no boot id for the node, it compares the boot times. It then
+// passes only when the earliest moment at which the node can have booted is
+// after the latest such moment in planned. It fails when the node of member
+// wasn't read.
+//
+// Rebooted reads planned when you call it, and it panics when planned has no
+// part of this module.
 func Rebooted(planned *model.Cluster, member string) model.Check {
 	before := From(planned).Nodes[member]
 
