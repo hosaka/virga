@@ -65,17 +65,20 @@ machine, together with what the modules keep. If the power-off is refused, nothi
 changes. In that case stop the environment with virga env stop --force, then run this
 command again.
 
-A named layer belongs to the layer that the environment ran from, and is current for as
-long as that one is. If that layer already has a snapshot of this name, the new one
-replaces it, also if a test took it. Virga prints a line for each snapshot that it
+A named layer belongs to the layer that the environment runs from. That is the layer
+that it was built to, or brought back to last. The named layer is current for as long as
+that one is.
+
+If that layer already has a snapshot of this name, the new one replaces it, also if a
+test took the old one with c.Snapshot. Virga prints a line for each snapshot that it
 deletes. A snapshot of this name on another layer stays.
 
 The command is refused if:
   - a node is lost, because a test destroyed it. Rebuild it first with virga env
     reinstall
   - the environment runs from empty, whose machines have no system
-  - the environment runs from a named layer, or from one that Virga no longer builds
-    here, because no test could start from the result
+  - the environment runs from a named layer, or from a layer that virga/main.go no longer
+    has. No test could start from the result
 
 After this command the environment runs from the named layer. To save another one, first
 go back to a layer that Virga builds, with virga env snapshot restore or virga env
@@ -124,12 +127,12 @@ func (a *app) snapshotRestoreCommand() *cobra.Command {
 		Use:   "restore <layer> [name]",
 		Short: "Bring an environment back to a layer",
 		Long: `Bring an environment back to a layer, which is a saved state of the environment.
-Whatever changed in the environment since then is undone. The environment is left
-stopped, and virga env start starts it.
+Whatever changed in the environment since then is lost. The environment is left stopped,
+and virga env start starts it. The command doesn't ask you to confirm.
 
 Virga stops every machine at once, as a power cut does. Then it brings back every
 machine and volume, what the modules kept, and the release that the environment had. If
-the environment has an unfinished operation, Virga gives it up and says so.
+the environment has an unfinished operation, Virga abandons it and says so.
 
 A layer is stale if something that it was built from changed. A stale layer is refused,
 and the error says what changed. With --reuse-stale Virga goes back to the newest
@@ -197,12 +200,12 @@ KEY is a hash of everything that the layer is built from, and BELOW is the layer
 is built on. RUNS marks the snapshot that the machines run from.
 
 STATE is current or stale. A layer that Virga builds is current while its key still
-matches. A layer that you saved is current while the one below it is. Every other layer
-is stale, and so is one that Virga no longer builds here.
+matches. A layer that you saved is current while the one below it is. Every other
+snapshot is stale, also each one of a layer that Virga no longer builds here.
 
 If Virga can't tell what code it was built from, it counts every snapshot as stale and
-says why. If it can't make a copy of your repository, that is so for the layers that
-need the copy.
+says why. A layer that uses code of your repository, as tofu.Apply does, is built from a
+copy of the repository. If Virga can't make the copy, such a layer counts as stale too.
 
 json and yaml print everything about every layer, with what changed since a stale one
 was taken, whatever -c says.
@@ -250,7 +253,7 @@ func (a *app) snapshotDeleteCommand() *cobra.Command {
 		Use:   "delete <layer> [name]",
 		Short: "Delete the snapshots of a layer",
 		Long: `Delete the snapshots of a layer from every machine of an environment. The machines stay
-as they are, also if they run from that layer.
+as they are, also if they run from that layer. The command doesn't ask you to confirm.
 
 Virga deletes every snapshot of the layer and prints a line for each. With --key it
 deletes only the ones whose key starts with the text that you give. virga env snapshot
@@ -291,7 +294,11 @@ func (a *app) snapshotPruneCommand() *cobra.Command {
 		Short: "Delete every snapshot of an environment that is stale",
 		Long: `Delete every snapshot of an environment that is stale, and the parts of snapshots that a
 failed build left behind. A snapshot is stale if something that its layer was built from
-changed. virga env snapshot list shows which ones are.
+changed. virga env snapshot list shows which ones are. The command doesn't ask you to
+confirm.
+
+This also deletes snapshots that you saved with virga env snapshot create, if the layer
+below them is stale.
 
 The layer empty always stays, because it is the environment itself. Virga prints a line
 for each snapshot that it deletes.

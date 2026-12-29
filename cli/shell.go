@@ -222,8 +222,8 @@ func (a *app) envContinueCommand() *cobra.Command {
 prints the steps to do, called the runbook, and waits. Do the steps, then run this
 command. The test goes on and checks the result.
 
-To reach the cluster while the test waits, use virga env shell. An agent does the steps
-and ends the wait in the same way as a person.
+To reach the cluster while the test waits, use virga env shell. An AI agent can do the
+steps and end the wait in the same way as a person.
 
 If no test waits, the command is refused. So if you run it too early or twice, a later
 wait isn't affected. The command works although the test has the environment locked.
@@ -270,7 +270,8 @@ func (a *app) envReinstallCommand() *cobra.Command {
 		Short: "Install IncusOS again on a node of an environment",
 		Long: `Install IncusOS again on one node of an environment. This deletes everything on the
 node's root disk, also if the node is a member of the cluster. Its data drives keep what
-they hold. The node is left running, outside any cluster.
+they hold. The node is left running, outside any cluster. The command doesn't ask you to
+confirm.
 
 Use it to rebuild a node that a test destroyed. Virga calls such a node lost, and virga
 env start leaves it off until it is reinstalled.

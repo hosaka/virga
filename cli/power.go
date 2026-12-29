@@ -15,21 +15,20 @@ func (a *app) envStartCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start [name]",
 		Short: "Start an environment and wait until every node is ready",
-		Long: `Start the machines of an environment, power its cluster on, and wait until every node is
-ready. You can run it on an environment that runs already. Then it only does the
-power-on again.
+		Long: `Start the machines of an environment, run virga cluster poweron on its cluster, and wait
+until every node is ready. You can run it on an environment that runs already. Then it
+only runs virga cluster poweron again.
 
-If the nodes form a cluster, Virga runs virga cluster poweron, which starts the apps
-that the last power-off stopped. To find out whether they do, Virga asks each node for
-15 minutes at most, because a node answers only once the cluster's database has a
-majority. Nodes that form no cluster need no power-on.
+virga cluster poweron starts the instances that the last power-off stopped. Only nodes
+that form a cluster need it. To find out whether they do, Virga asks each node for 15
+minutes at most, because a node answers only once the cluster's database has a majority.
 
-A node that a test destroyed is called lost. Virga leaves its machine off and doesn't
-wait for it. virga env reinstall rebuilds the node, and virga env snapshot restore
-brings every node back.
+A node that a test destroyed is called lost. Virga leaves its machine off. virga env
+reinstall rebuilds the node, and virga env snapshot restore brings every node back.
 
-If a lost node is still a member of the cluster, the power-on waits for it until the
-time runs out. Remove the member first, with virga cluster remove.
+If a lost node is still a member of the cluster, this command fails, because virga
+cluster poweron needs every member online. The operation is then unfinished. End it with
+virga operation abandon, and take the node out of the cluster with virga cluster remove.
 
 While the command runs, the environment is locked, and other commands can't change it.
 

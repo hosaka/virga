@@ -34,7 +34,7 @@ func (a *app) recordsCommand() *cobra.Command {
 		Short: "List, show, resume and delete the records of operations",
 		Long: `List, show, resume and delete the records of operations. An operation is a command that
 changes a cluster, such as virga cluster poweroff or virga incusos update. Virga keeps a
-record of each one on this machine.
+record of each one on this machine. Virga on another machine doesn't see it.
 
 A record has the state of the cluster at the start, the arguments of each run, and a
 log. The log says how each step ended, and each of these:
@@ -311,12 +311,12 @@ func (a *app) operationResumeCommand() *cobra.Command {
 		Use:   "resume <id> [flags]",
 		Short: "Go on with an unfinished operation",
 		Long: `Go on with an unfinished operation, for example one that failed or was interrupted.
-Virga skips the steps that are done and carries out the rest.
+Virga skips the steps that are done and carries out the rest. A real cluster needs your
+confirmation again, or --yes.
 
 Virga checks as much as in the first run. It reads the cluster, checks every gate again,
 and prints the plan with what is done and what is left. A gate is a condition that must
-be true before anything changes. A real cluster also needs your confirmation again, or
---yes.
+be true before anything changes.
 
 Virga makes the plan from the state of the cluster that it saved at the start, and from
 the arguments of the last run. If you give a flag here, it replaces the saved value. The
@@ -333,7 +333,8 @@ Exit codes:
   0  done, or started in the background with --detach
   1  failed, and still unfinished, so you can resume it again
   2  refused with nothing changed: a usage error, an unknown id, an operation that is
-     done, was given up or still runs, one of another cluster, one of a module or an
+     done, was abandoned or still runs, one whose environment or remote is another
+     cluster by now, one of a module or an
      operation that isn't loaded here, or one whose record lacks a module that is
      loaded here`,
 		Example: `  virga operation resume ` + exampleID + `

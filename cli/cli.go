@@ -227,6 +227,13 @@ A command works on a real cluster only if you name the Incus remote of that clus
 --cluster. Virga never uses the default remote of your Incus client. Before Virga
 changes a real cluster, it prints what it will do and asks you to confirm.
 
+The topology describes the cluster: its nodes, their drives and the settings of each
+module. It is the file virga/topology.yaml in your repository. Without a virga/
+directory, Virga uses a topology of its own, with three nodes.
+
+A module is the part of Virga for one kind of work, such as linstor for LINSTOR. The
+file virga/main.go says which ones Virga loads.
+
 Exit codes:
   0  done
   1  failed

@@ -104,8 +104,8 @@ func checkName(m module.Module, check model.NamedCheck) string {
 // planFirst says what every operation does before it changes anything.
 const planFirst = `Virga prints a plan before it changes anything. The plan has conditions that must be
 true first, called gates. If one of them isn't, the command is refused and nothing
-changes. A real cluster also needs your confirmation, or --yes. With --dry-run Virga
-prints the plan and stops there.`
+changes. Before Virga changes a real cluster, it asks you to confirm, unless you give
+--yes. With --dry-run Virga prints the plan and stops there.`
 
 // aboutClusterCommands says what an operation and a check do, in the help of a module that has either.
 const aboutClusterCommands = `An operation changes the cluster. Virga prints a plan before it changes anything. The
@@ -118,7 +118,10 @@ plan has three parts:
 With --dry-run Virga prints the plan and stops there. With --detach the operation goes
 on in the background.
 
-A check reads the cluster once, changes nothing, and says whether the cluster passes.`
+` + aboutChecks
+
+// aboutChecks says what a check does, in the help of a module that has one.
+const aboutChecks = `A check reads the cluster once, changes nothing, and says whether the cluster passes.`
 
 // aboutLocalCommands says what a local command does, in the help of a module that has one.
 const aboutLocalCommands = `A local command works on this machine only. It reaches no cluster and has no plan.`
@@ -126,6 +129,8 @@ const aboutLocalCommands = `A local command works on this machine only. It reach
 // contents names the kinds of command m's group holds, and says what each of them does.
 func contents(m module.Module) (kinds, about string) {
 	switch {
+	case len(operationsOf(m)) == 0 && len(localsOf(m)) == 0:
+		return "Checks", aboutChecks
 	case len(localsOf(m)) == 0:
 		return "Operations and checks", aboutClusterCommands
 	case len(operationsOf(m)) == 0 && len(m.Checks()) == 0:

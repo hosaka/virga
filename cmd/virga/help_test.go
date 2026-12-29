@@ -168,3 +168,42 @@ func TestHelpIsPlain(t *testing.T) {
 		}
 	}
 }
+
+// TestHelpWarnsFirst holds the first two paragraphs of a help text to what the command deletes, stops or can't do.
+func TestHelpWarnsFirst(t *testing.T) {
+	all := helps(t, everyModule())
+
+	for name, warning := range map[string]string{
+		"virga env rebuild":          "delete the whole environment with all of its snapshots",
+		"virga env delete":           "doesn't ask you to confirm",
+		"virga env reinstall":        "doesn't ask you to confirm",
+		"virga env snapshot restore": "doesn't ask you to confirm",
+		"virga env snapshot delete":  "doesn't ask you to confirm",
+		"virga env snapshot prune":   "deletes snapshots that you saved with virga env snapshot create",
+		"virga test":                 "The next test replaces it",
+		"virga cluster poweron":      "Power the machines on yourself first",
+		"virga incusos reboot":       "its instances run on another member or are stopped",
+		"virga incusos update":       "its instances run on another member or are stopped",
+		"virga operation resume":     "needs your confirmation again",
+	} {
+		help, ok := all[name]
+		if !ok {
+			t.Errorf("there is no command %s", name)
+			continue
+		}
+
+		text := paragraphs(help)
+		first := strings.Join(strings.Fields(strings.Join(text[:min(2, len(text))], " ")), " ")
+
+		if !strings.Contains(first, warning) {
+			t.Errorf("the first two paragraphs of %s --help don't say %q:\n%s", name, warning, first)
+		}
+	}
+}
+
+func TestHelpOfAModuleWithChecksAloneNamesNoOperation(t *testing.T) {
+	help := helps(t, everyModule())["virga linstor"]
+	if !strings.HasPrefix(help, "Checks of the linstor module.\n\nA check reads") || strings.Contains(help, "An operation") {
+		t.Errorf("virga linstor --help is\n%s\nwant what a check is, and no operation", help)
+	}
+}

@@ -84,9 +84,9 @@ working directory in lower case, with - in place of each character that isn't a 
 digit or a hyphen.
 
 virga/go.mod names the version of Virga that you run now, and the go tool downloads it.
-You don't have to install anything else. Only a virga that you built from changed source
-code has no version that can be downloaded. Then give the directory of that source code
-with --virga.
+You don't have to install anything else. Only a virga that you built from source code
+yourself may have no version that can be downloaded. Then give the directory of that
+source code with --virga.
 
 Exit codes:
   0  created
@@ -116,14 +116,18 @@ func (a *app) testCommand() *cobra.Command {
 		Use:   "test [--reuse-stale] [--replace] [-- <go test flags>]",
 		Short: "Run the tests in virga/ on a virtual cluster",
 		Long: `Run the tests in virga/ on a virtual cluster. You don't have to prepare anything. A test
-builds the cluster that it needs, and the cluster keeps running when the test ends.
+builds the cluster that it needs, and the cluster keeps running when the test ends. The
+next test replaces it.
 
-The first run creates a virtual machine for each node of the topology, installs IncusOS on
-them and forms the cluster. This virtual cluster is called an environment, and it has the
-topology's name. Virga saves it as a snapshot at each point of the build, called a layer.
-The next run goes back to the last layer that is still current and builds only what comes
-after it. A layer is no longer current once the release, the topology or the code that
-built it changes. virga env snapshot list shows the layers.
+The first run creates a virtual machine for each node of the topology, installs IncusOS
+on them and forms the cluster. A machine has 4 GiB of memory, unless the topology sets
+another size. This virtual cluster is called an environment, and it has the topology's
+name.
+
+Virga saves the environment as a snapshot at each point of the build, called a layer.
+The next run goes back to the last layer that is still current and builds only what
+comes after it. A layer is no longer current once the release, the topology or the code
+that built it changes. virga env snapshot list shows the layers.
 
 A test replaces the cluster in the environment, because it goes back to a layer first. If
 you were the last to change the cluster, the test is refused, so that your work isn't
@@ -139,8 +143,8 @@ These variables change what a test runs on:
 
   VIRGA_ENV         the environment to use, else the one with the topology's name
   VIRGA_RELEASE     the IncusOS release to build the cluster on
-  VIRGA_CHANNEL     without VIRGA_RELEASE, the channel whose newest release a new
-                    environment gets, else stable
+  VIRGA_CHANNEL     the channel whose newest release a new environment gets, else stable.
+                    It counts only without VIRGA_RELEASE and a release in the topology
   VIRGA_POOL        the storage pool for a new environment, else Virga's own
   VIRGA_SECUREBOOT  true or false, whether the machines of a new environment get Incus's
                     Secure Boot firmware. Without it Virga finds out which one works
@@ -223,7 +227,7 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 	if checkout == "" {
 		o.Version = version()
 		if o.Version == develVersion || strings.Contains(o.Version, "+dirty") {
-			return refusal{errors.New("this virga was built from changed source code, so virga/go.mod can't name its version. Give the directory of that source code with --virga")}
+			return refusal{errors.New("this virga was built from source code and has no released version, so virga/go.mod can't name one. Give the directory of that source code with --virga")}
 		}
 	}
 

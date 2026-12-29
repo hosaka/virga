@@ -83,8 +83,13 @@ func (a *app) envCreateCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create [name]",
 		Short: "Create an environment and start it",
-		Long: `Create an environment and start it. Virga creates a virtual machine for each node of the
-topology and a test network, and installs IncusOS on every node.
+		Long: `Create an environment, which is a virtual cluster for tests, and start it. On the Incus
+server that your client has as the remote virga, Virga creates a virtual machine for
+each node of the topology and a test network. Then it installs IncusOS on every node. It
+reaches no real cluster.
+
+A machine has 4 GiB of memory and a root disk of 50 GiB, unless the topology sets other
+sizes.
 
 Virga builds the environment up to the layer installed, or up to the one that you name
 with --layer. A layer is a saved state of the environment, and Virga saves each one on
@@ -100,10 +105,11 @@ The machines are on Virga's own storage pool, virga, which Virga creates when it
 needs it. With --pool they are on an existing pool that you name. Virga uses that pool
 and never changes it.
 
-IncusOS needs Secure Boot. Incus has more than one UEFI firmware for virtual machines,
-and Virga finds out which of them has Secure Boot on this host. To choose it yourself,
-give --secureboot for Incus's Secure Boot firmware, or --secureboot=false for the
-generic one. The environment keeps its pool and its firmware.
+IncusOS needs Secure Boot. Incus has two kinds of UEFI firmware for virtual machines,
+and it depends on the host which one gives IncusOS its Secure Boot. Virga finds that
+out. To choose it yourself, give --secureboot for Incus's Secure Boot firmware, or
+--secureboot=false for the generic one, which can have Secure Boot too. The environment
+keeps its pool and its firmware.
 
 While the command runs, the environment is locked, and other commands can't change it.
 If the command fails, the environment stays as the failure left it. Delete it with virga
@@ -207,18 +213,21 @@ func (a *app) envRebuildCommand() *cobra.Command {
 		Use:   "rebuild <layer> [name]",
 		Short: "Build a layer of an environment again",
 		Long: `Build a layer of an environment again, even if the saved one is still current. A layer
-is a saved state of the environment. The environment is left stopped at the new one.
+is a saved state of the environment. What you changed in the environment is lost, and
+the environment is left stopped at the new layer. The command doesn't ask you to
+confirm.
+
+This can delete the whole environment with all of its snapshots, also those from virga
+env snapshot create. That happens if you name the layer empty, or if empty is no longer
+current, because every other layer is built on it. Virga then creates the environment
+again under the same name, with a new id.
 
 Virga goes back to the highest layer below that is current, and builds each layer from
-there up to the one that you name. After each layer it stops the cluster and takes a
-snapshot. If the environment has an unfinished operation, Virga gives it up and says so.
+there up to the one that you name. A layer is current while nothing that it was built
+from changes. After each layer Virga stops the cluster and takes a snapshot. If the
+environment has an unfinished operation, Virga abandons it and says so.
 
 The layers here, from the first to the last, are ` + layerNames(a.knownLayers()) + `.
-
-If you rebuild empty, Virga deletes the environment with all of its snapshots, also
-those from virga env snapshot create. Then it creates the environment again under the
-same name, with a new id. The same happens for any other layer if empty is no longer
-current.
 
 --release changes the release of the environment and builds from installed up. The
 snapshots of the old release stay until you delete them with virga env snapshot prune.
@@ -281,12 +290,13 @@ func (a *app) envDeleteCommand() *cobra.Command {
 		Use:   "delete <name>",
 		Short: "Delete an environment and everything in it",
 		Long: `Delete an environment and everything in it: its machines with their volumes and
-snapshots, its test network and its project. The storage pool stays.
+snapshots, its test network and its project. The storage pool stays. The command doesn't
+ask you to confirm.
 
 If another process uses the environment, the command is refused. If the environment is
 locked by a process on this host that is gone, Virga takes the lock over and says so.
 
-If the environment has an unfinished operation, Virga gives it up and says so. Its
+If the environment has an unfinished operation, Virga abandons it and says so. Its
 record stays, and virga operation show still shows it.
 
 Exit codes:
@@ -580,8 +590,8 @@ func (a *app) envUnlockCommand() *cobra.Command {
 		Use:   "unlock <name>",
 		Short: "Remove the lock of an environment",
 		Long: `Remove the lock of an environment, and say whose it was. First make sure that the
-command that holds the lock no longer runs. Otherwise two commands can change the
-environment at the same time.
+command that holds the lock no longer runs. virga env list shows which process that is.
+If the command still runs, two commands can change the environment at the same time.
 
 A Virga command locks the environment that it works on, and other commands are refused
 for that time. If the process that holds the lock ran on this host and is gone, the next
