@@ -29,7 +29,7 @@ Everything else goes to the run's log: every request Virga sends, every command 
 
 ## Errors name the next step
 
-An error says what happened, why, and the command or flag that gets past it. A refusal says what would make the gate pass. Nothing ends with a bare "failed". Nothing Virga prints names a file of its documentation, such as this one, which a user of the binary doesn't have. `just check` fails on one.
+An error says what happened, why, and the command or flag that gets past it. A refusal says what would make the gate pass. Nothing ends with a bare "failed". Nothing Virga prints names a file of its documentation, such as this one, which a user of the binary doesn't have.
 
 ## A diagnosis on every timeout
 
