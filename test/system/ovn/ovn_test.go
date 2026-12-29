@@ -14,7 +14,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/fault"
+	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/ovn"
