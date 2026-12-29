@@ -22,22 +22,61 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// Input is one thing a layer's key is made of, with its own hash.
+// Input is one of the things that the key of a layer is made of: a name that
+// says what the thing is, and a hash of its content. Virga compares the inputs
+// of a saved layer with the inputs of now, and so it can say what changed.
 type Input struct {
-	Name string `json:"name"` // "the release", "package hosaka.cc/virga/cluster"
+	// Name says what the input is, in words that Virga prints, such as "the
+	// release", "package hosaka.cc/virga/cluster" or "file main.tf".
+	Name string `json:"name"`
+
+	// Hash is a string that changes when the content of the input changes.
+	// It is usually a SHA-256 hash in hexadecimal. The Go version and a
+	// released Go module have other forms, so compare a Hash and don't read
+	// it.
 	Hash string `json:"hash"`
 }
 
-// Manifest is a layer's key with every input that made it, and what the modules kept when its snapshot was taken.
+// Manifest is the key of one layer with every input that made the key. [Wanted]
+// computes the manifest that a layer has now. When Virga takes the snapshot of
+// a layer, it stores the manifest with the snapshot as JSON, together with what
+// the modules kept at that moment.
+//
+// A stored manifest whose Key is the Key of the manifest of now belongs to a
+// current layer.
 type Manifest struct {
-	Layer    string                     `json:"layer"`
-	Key      string                     `json:"key"`
-	Below    string                     `json:"below,omitempty"` // "" for empty
-	BelowKey string                     `json:"below_key,omitempty"`
-	Release  string                     `json:"release,omitempty"` // the release it was built on, "" for empty
-	Inputs   []Input                    `json:"inputs"`
-	Kept     map[string]json.RawMessage `json:"kept,omitempty"`
-	Taken    time.Time                  `json:"taken"`
+	// Layer is the name of the layer.
+	Layer string `json:"layer"`
+
+	// Key is the key of the layer, a SHA-256 hash in hexadecimal. It is the
+	// hash of Layer, of BelowKey and of the name and the hash of each of
+	// Inputs, in their order. It is "" in a manifest from Wanted when Virga
+	// can't compute the key.
+	Key string `json:"key"`
+
+	// Below is the name of the layer below. It is "" for the layer empty.
+	Below string `json:"below,omitempty"`
+
+	// BelowKey is the Key of the layer below. It is "" for the layer empty.
+	BelowKey string `json:"below_key,omitempty"`
+
+	// Release is the version of the IncusOS release that the layer was
+	// built on. It is "" for the layer empty.
+	Release string `json:"release,omitempty"`
+
+	// Inputs are the things that the key is made of, beside the layer's
+	// name and BelowKey.
+	Inputs []Input `json:"inputs"`
+
+	// Kept has the document that each module kept about the environment
+	// when Virga took the snapshot, by the name of the module. When Virga
+	// goes back to the layer, the modules get these documents back. Kept is
+	// nil in a manifest that has no snapshot yet.
+	Kept map[string]json.RawMessage `json:"kept,omitempty"`
+
+	// Taken is the time at which Virga took the snapshot, in UTC. It is the
+	// zero time in a manifest that has no snapshot yet.
+	Taken time.Time `json:"taken"`
 }
 
 // argumentsOf and an operation's name make the name of the input that is the operation's arguments.
@@ -46,39 +85,91 @@ const argumentsOf = "the arguments of "
 // boundTo and an operation's name make the name of the input that is the command bound to the operation.
 const boundTo = "the command bound to "
 
-// Built reports whether m is of a layer a setup declares and intents build, not the engine's or a named one.
+// Built reports whether m is the manifest of a layer that a setup declares with
+// [New]. It reports false for the manifest of [Empty], of [Installed] and of a
+// named layer.
 func (m Manifest) Built() bool {
 	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
 }
 
-// TakenByHand reports whether m is of a named layer that virga env snapshot create took, the only one with no input.
+// TakenByHand reports whether m is the manifest of a named layer that the
+// command virga env snapshot create saved. Only such a manifest has no input,
+// because the command has no test whose code it can hash.
 func (m Manifest) TakenByHand() bool {
 	return len(m.Inputs) == 0
 }
 
-// Data is what an environment's layers read.
+// Data is what the layers of one environment read, beside their code. Virga
+// fills it in and gives it to [Wanted], which makes the inputs of each layer
+// from it.
 type Data struct {
+	// Topology is the topology of the environment. Wanted returns an error
+	// when it is nil.
 	Topology *topology.Topology
-	Release  string
-	Host     any    // the host settings, hashed as their JSON
-	Dir      string // where a command's relative path is from, "" for the working directory
 
-	Bound map[op.Definition]string // the file of the command bound to an operation, which carries it out in place of its spec
+	// Release is the version of the IncusOS release that the environment
+	// has.
+	Release string
 
-	// Staged is the inputs of the staged copy and the roots of the code that builds it, nil for a setup without a seam.
+	// Host is the settings that the environment has on its Incus server,
+	// such as the storage pool of the machines. Wanted hashes the JSON of
+	// the value.
+	Host any
+
+	// Dir is the directory that the relative path of an operation's
+	// external command starts from. If it is "", the path starts from the
+	// working directory.
+	Dir string
+
+	// Bound has the path of the command that is bound to an operation, by
+	// the operation. A bound command carries out the operation in place of
+	// the operation's own plan or command.
+	Bound map[op.Definition]string
+
+	// Staged returns the inputs of the staged copy, which is the copy of
+	// the repository that Virga runs OpenTofu on in a test. It also returns
+	// the import paths of the packages whose code writes files into the
+	// copy. Staged is nil for a setup without a seam manifest.
+	//
+	// Wanted calls Staged once at most, and only when a module of one of
+	// the layers works on the staged copy.
 	Staged func() (inputs []Input, roots []string, err error)
 }
 
-// Coder hashes the code that builds a layer. *Hasher is the one a binary uses.
+// Coder hashes the Go code that builds a layer. Virga uses a [Hasher], and a
+// test can give [Wanted] a Coder of its own.
 type Coder interface {
-	// Code is, for each list of roots in order, one input per thing those packages and everything they import are made of. No two of the lists it gives share a backing array.
+	// Code returns the inputs of the Go code of several layers. Each
+	// element of roots has the import paths of the packages that build one
+	// layer. The result has one list of inputs for each element of roots,
+	// in the same order. A list has the inputs of those packages and of
+	// every package that they import.
+	//
+	// Wanted sorts each list and appends to it, so no two lists of the
+	// result can share an array.
+	//
+	// If the binary can't tell what code it was built from, Code returns an
+	// error that wraps ErrUnknownCode.
 	Code(roots [][]string) ([][]Input, error)
 }
 
-// ErrUnknownCode means the binary can't tell what code it was built from.
+// ErrUnknownCode is the error of a binary that can't tell what Go code it was
+// built from, so Virga can't compute the key of a layer. [Hasher.Code] and
+// [Hasher.Tests] return an error that wraps it and says why. An example is a
+// development build that runs outside the directory of its source code.
+//
+// [Wanted] returns it together with the manifests. No manifest has a Key then,
+// and the Inputs have no code.
 var ErrUnknownCode = errors.New("this virga can't tell what code it was built from")
 
-// ErrNoStagedCopy means the repository can't be staged: Wanted returns it with the manifests, Key "" from the first layer that takes the copy up, and their Inputs, lacking its files, aren't to be compared.
+// ErrNoStagedCopy is the error of [Wanted] when Virga can't make the staged
+// copy of the repository, for example because the repository is not a git
+// checkout. The staged copy is the copy that Virga runs OpenTofu on in a test.
+//
+// Wanted returns it together with the manifests. The first layer that needs the
+// staged copy has no Key then, and neither has any layer above it. The Inputs
+// of a layer that needs the copy lack the files of the copy, so don't compare
+// them with the Inputs of a stored manifest.
 var ErrNoStagedCopy = errors.New("Virga can't make a copy of the repository")
 
 // belowChanged is what Diff says of a layer whose own inputs are the same and whose key below isn't.
@@ -97,7 +188,22 @@ var packageOf = func(m module.Module) string {
 	return t.PkgPath()
 }
 
-// Wanted is the manifest of each layer of l's chain as this binary and d give it, Empty's first, with Kept and Taken unset and d's release on every layer above Empty. When code fails with ErrUnknownCode every Key is "" and the error is returned with the manifests. For a d.Staged that fails see ErrNoStagedCopy.
+// Wanted returns the manifest that l and every layer below it have now, in the
+// order of [Layer.Chain]: the manifest of [Empty] first and the manifest of l
+// last. Virga compares these manifests with the stored ones to find the saved
+// layers that are current.
+//
+// d is the data of the environment, modules are the modules of the setup, and
+// code hashes the Go code. Wanted reads files of the repository and can run go
+// and git, but it doesn't reach the environment and it changes nothing. The
+// manifests have no Kept and no Taken, and every layer above Empty has the
+// Release of d.
+//
+// In two cases Wanted returns the manifests together with an error, and some of
+// them have no Key. One is an error that wraps [ErrUnknownCode], and the other
+// is one that wraps [ErrNoStagedCopy]. With any other error Wanted returns no
+// manifest. Examples are a d without a topology, an operation that no module
+// owns, and a command whose file can't be read.
 func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
 	if d.Topology == nil {
 		return nil, errors.New("the layers' data has no topology")
@@ -277,7 +383,15 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 	return append(inputs, sorted...), roots, nil
 }
 
-// Command is the name of the operation o, "<module>.<operation>", and the input that is the command bound to it, else its spec's own, none when its plan carries it out.
+// Command returns the name of the operation o in the form
+// "<module>.<operation>", and the input of the command that carries o out. If
+// d.Bound has a command for o, the input is the hash of that file. Otherwise it
+// is the hash of the file of o's own external command, whose relative path
+// starts from d.Dir. If o has neither, its plan carries it out, and inputs is
+// empty.
+//
+// Command returns an error when no module of modules owns o, and when it can't
+// read the file of the command.
 func (d Data) Command(modules []module.Module, o op.Definition) (name string, inputs []Input, err error) {
 	_, name, ok := op.OwnerOf(modules, o)
 	if !ok {
@@ -338,7 +452,14 @@ func (l Layer) builders(modules []module.Module) []module.Module {
 	return slices.DeleteFunc(slices.Clone(modules), func(m module.Module) bool { return !builds[m.Name()] })
 }
 
-// NamedManifest is the manifest of a named layer on below: its key is of its name, below's key and code, and its release is below's. One the command line takes has no code.
+// NamedManifest returns the manifest of the named layer name, which a test or
+// the command virga env snapshot create saves on the layer of below. code has
+// the inputs of the test binary, from [Hasher.Tests]. It is nil for the
+// command, which has no test.
+//
+// The key is made of name, of the Key of below and of code. The manifest has
+// the Release of below, the inputs of code sorted by name, and no Kept and no
+// Taken. NamedManifest doesn't change code.
 func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	inputs := append([]Input{}, code...)
 	slices.SortFunc(inputs, func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
@@ -346,7 +467,16 @@ func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	return Manifest{Layer: name, Key: key(name, below.Key, inputs), Below: below.Layer, BelowKey: below.Key, Release: below.Release, Inputs: inputs}
 }
 
-// Diff is what differs between a stored manifest and the wanted one of the same layer, one phrase per input, or one alone when the stored has no input to compare.
+// Diff returns what differs between stored, which is the manifest of a saved
+// layer, and wanted, which is the manifest that the same layer has now. The
+// result has one phrase for each input that differs, in words that Virga
+// prints: "the release changed", "file main.tf is new" or "package
+// example.org/x is gone". It is empty when nothing differs.
+//
+// There are two results of one phrase. If the inputs are the same and only
+// BelowKey differs, the phrase is "the layer below changed". If stored is
+// [Manifest.TakenByHand] and wanted has inputs, the phrase says that the
+// command virga env snapshot create saved the layer without the code of a test.
 func Diff(stored, wanted Manifest) []string {
 	if stored.TakenByHand() && len(wanted.Inputs) > 0 {
 		return []string{takenWithoutCode}
@@ -389,7 +519,15 @@ func Diff(stored, wanted Manifest) []string {
 	return phrases
 }
 
-// Explain is what changed since the chain's snapshots were taken: Diff of each layer of wanted against the manifest stored gives for it, the lowest layer first, each phrase once.
+// Explain returns what changed since Virga took the snapshots of a layer and of
+// the layers below it. wanted has the manifests of now, the lowest layer first,
+// as [Wanted] returns them. stored returns the stored manifest of a layer by
+// the name of the layer, and false when Virga has none.
+//
+// The result has the phrases of [Diff] for each layer of wanted in turn, each
+// phrase once. For a layer without a stored manifest the phrase is "layer
+// <name> was never built". The phrase "the layer below changed" is in the
+// result only when no lower layer gave a phrase.
 func Explain(wanted []Manifest, stored func(layer string) (Manifest, bool)) []string {
 	var phrases []string
 

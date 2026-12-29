@@ -23,7 +23,16 @@ import (
 // listMainsDeadline bounds the go list that tells whether a binary is in its source, which reads no package.
 var listMainsDeadline = 10 * time.Second
 
-// Hasher hashes the code the running binary was built from.
+// Hasher hashes the Go code that the running binary was built from. It is the
+// [Coder] that Virga uses. Make one with [NewHasher], which chooses one of
+// three ways to work:
+//
+//   - In the source code of the binary, the Hasher runs go list and hashes the
+//     files of each package. So an edit changes the hash before you commit it.
+//   - A released binary takes the versions and the hashes of its modules from
+//     its own build information.
+//   - Any other binary can't tell what code it was built from. The methods of
+//     its Hasher return an error that wraps [ErrUnknownCode].
 type Hasher struct {
 	dir         string // where go list runs, the working directory when ""
 	goTool      string
@@ -34,7 +43,27 @@ type Hasher struct {
 	why         string         // why it can't tell its code, "" when it can
 }
 
-// NewHasher decides how this binary's code is hashed: with go list when dir, the working directory when "", is inside its main module's source and a go tool is on the path, from its build info when it is a released binary, or not at all. go list sees a go.work only when the build did.
+// NewHasher returns the Hasher of the running binary. dir is the directory
+// where the Hasher looks for the source code of the binary, and "" is the
+// working directory. NewHasher always returns a Hasher. If the Hasher can't
+// tell its code, its methods return the error.
+//
+// NewHasher runs go list -m in dir, for 10 seconds at most, and reads the build
+// information of the binary. Then it chooses:
+//
+//   - If a go tool is on the path and dir is in the main module of the binary,
+//     the Hasher hashes the source code with go list.
+//   - Otherwise, if the main module of the binary has a released version and
+//     the build information has a hash for every module that the binary depends
+//     on, the Hasher uses the build information.
+//   - Otherwise the Hasher can't tell its code. The cause can be a build from a
+//     tree with changes that are not committed, a development build that runs
+//     outside its source code, or a go list that fails.
+//
+// The Hasher treats a go.work file as the build did. If the binary was built
+// without the workspace, go list runs without it too. If the binary was built
+// in a workspace and one of the workspace's modules is not there now, the
+// Hasher can't tell its code.
 func NewHasher(dir string) *Hasher {
 	info, _ := debug.ReadBuildInfo()
 	goTool, _ := exec.LookPath("go")
@@ -113,7 +142,23 @@ func sourceFailure(err error) string {
 // listedFields are the fields of go list's JSON that a package's input is made of.
 const listedFields = "ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles"
 
-// Code is, for each list of roots, one input per package of local source, one per released module and one for the Go version, for those roots and everything they import. A binary that can't tell fails with ErrUnknownCode and the reason.
+// Code returns the inputs of the Go code of several layers, as [Coder] asks.
+// Each element of roots has the import paths of the packages that build one
+// layer, and the result has one list of inputs for each element, in the same
+// order.
+//
+// In the source code of the binary, a list has one input for the Go version and
+// one for each thing that the roots and everything that they import are made
+// of. A package whose source is local has an input of its own, with the hash of
+// its files. The packages of a released module share one input, with the hash
+// that go.sum has for the module. The standard library has no input. Code runs
+// go list once for all of roots.
+//
+// A released binary gives every list the same inputs, whatever the roots are:
+// its main module, the Go version and each module that it depends on.
+//
+// If the binary can't tell what code it was built from, Code returns an error
+// that wraps [ErrUnknownCode] and says why.
 func (h *Hasher) Code(roots [][]string) ([][]Input, error) {
 	if h.inSource {
 		return h.listed(roots)
@@ -133,7 +178,19 @@ func (h *Hasher) Code(roots [][]string) ([][]Input, error) {
 	return codes, nil
 }
 
-// Tests is one input per package the running test binary is built from, its test package's test files included, built with its tags. A binary that isn't a test, or can't tell its code, fails.
+// Tests returns the inputs of the Go code of the running test binary. Virga
+// makes the key of a named layer from them, so that the layer is stale when the
+// code of the test changes.
+//
+// In the source code of the binary, the result has one input for the Go version
+// and one for each thing that the test is built from, as [Hasher.Code] gives
+// them for a layer. The package of the test, with its test files, has an input
+// whose name starts with "the tests of". Tests runs go list with the build tags
+// of the binary.
+//
+// Tests returns an error when the running binary isn't a test binary. If the
+// binary can't tell what code it was built from, the error wraps
+// [ErrUnknownCode] and says why.
 func (h *Hasher) Tests() ([]Input, error) {
 	pkg, ok := strings.CutSuffix(h.info.Path, ".test")
 	if !ok {
