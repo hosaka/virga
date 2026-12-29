@@ -126,7 +126,7 @@ func (u *updateTest) staged(t *testing.T) {
 
 func (u *updateTest) pinned(t *testing.T, c *harness.Cluster) {
 	err := c.Refused(t, incusos.Update.With(incusos.UpdateArgs{}))
-	if !strings.Contains(err.Error(), "offers it a release") {
+	if !strings.Contains(err.Error(), "c.Offer") {
 		t.Fatalf("the update of a pinned cluster is refused with %v, want a refusal that says how a test offers it a release", err)
 	}
 }

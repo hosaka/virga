@@ -92,7 +92,7 @@ func (a *adapterTest) build(t *testing.T) {
 // initRepo creates the repository's virga/ and adds the module note to it.
 func (a *adapterTest) initRepo(t *testing.T) {
 	code, stdout, stderr := a.virga(t, "init", "--virga", a.checkout, "--name", a.name)
-	if code != 0 || stdout != "created virga/ with the topology "+a.name+" and one scenario. virga test runs it\n" {
+	if code != 0 || stdout != "created virga/ with the topology "+a.name+" and one test. Use virga test to run it\n" {
 		t.Fatalf("virga init = %d, %q, %q, want 0 with what it created", code, stdout, stderr)
 	}
 
