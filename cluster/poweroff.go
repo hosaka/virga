@@ -50,7 +50,8 @@ var PowerOff = op.New(op.Spec[PowerOffArgs]{
 	Name:    "poweroff",
 	Summary: "Stop the apps and power off every member",
 	Description: `Stop the apps and power off every member, for maintenance. To start again, power the
-machines on and run virga cluster poweron.
+machines on and run virga cluster poweron. For an environment, virga env start does
+both.
 
 An app is an instance that the cluster itself doesn't need. Other instances are part of
 the cluster, such as the controller of LINSTOR or the databases of OVN. Virga calls

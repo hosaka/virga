@@ -59,27 +59,29 @@ type PowerOner interface {
 var PowerOn = op.New(op.Spec[PowerOnArgs]{
 	Name:    "poweron",
 	Summary: "Start the apps again after a power-off",
-	Description: `Start the apps again after a power-off. First power the machines on. Virga then waits
-for the members, and starts the apps once the cluster is ready for them.
+	Description: `Start the apps again after a power-off. Power the machines on yourself first, because
+this command doesn't. For an environment, virga env start does both. Virga waits for the
+members, and starts the apps once the cluster is ready for them.
 
 Virga waits until:
   - every member is online, and every storage pool can be read on every member
   - every member can reach every other member
   - every infrastructure instance runs. These are the instances that the cluster itself
-    needs, such as the controller of LINSTOR. All others are apps
+    needs, such as the controller of LINSTOR. Every other instance is an app
 
 If a member isn't online or its pools can't be read, Virga reads the member's journal.
 If it shows that Incus there lost the leader of the cluster, Virga restarts Incus on
 that member. It restarts Incus on no other member.
 
-Then Virga starts the apps that the last virga cluster poweroff stopped, those with the
-highest boot.autostart.priority first, and removes the list of them. An app stays on the
-list for the next power-on if it has the status Error, or if it is still stopped as the
-power-off or a failed start left it.
+Then Virga starts the apps on the list that the last virga cluster poweroff saved, those
+with the highest boot.autostart.priority first. An app that starts comes off the list.
+One that has the status Error, or that is still stopped as the power-off or a failed
+start left it, stays on it for the next power-on.
 
 Virga names the other stopped apps, and those that were started since the power-off, and
 leaves them alone. With --all-stopped it starts every stopped app. If such a start fails
-after Incus set the app's last_used_at, the app is added to the list.`,
+after Incus set the app's last_used_at, the app is added to the list, so that the next
+power-on tries it again.`,
 	Examples: []string{"virga cluster poweron", "virga cluster poweron --all-stopped"},
 	Plan:     planPowerOn,
 	TakesPart: func(m module.Module) bool {

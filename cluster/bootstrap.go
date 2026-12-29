@@ -51,8 +51,9 @@ creates the storage pools on it. Then the other nodes join in the order of the t
 as with virga cluster join. Each member has its name in the topology. The bootstrap ends
 when every member can reach every other member.
 
-For a real cluster, give the name of the new cluster with --cluster. Your Incus client
-must not have a remote of that name yet. The last step adds it.`,
+For a real cluster, give the name of the new cluster with --cluster. Other commands need
+an Incus remote of that name. Here your Incus client must not have one yet, because the
+last step adds it.`,
 	Examples: []string{
 		"virga cluster bootstrap",
 		"virga cluster bootstrap --founder node-2 --dry-run",

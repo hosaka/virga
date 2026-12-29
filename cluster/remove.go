@@ -40,7 +40,8 @@ The plan lists all of them before anything changes.
 
 A member that still answers isn't lost, so its removal is refused. Virga tries its
 Incus, and its IncusOS API in every way that it can. The member's status must be
-Offline, or a maintenance status, which a member keeps if it dies during maintenance.
+Offline, Evacuated, Evacuating or Restoring. A member keeps one of the last three if it
+dies during maintenance.
 
 The removal is also refused if the cluster's database would lose its majority. The
 member can't take part any more, so Incus removes it by force.

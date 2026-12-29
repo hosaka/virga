@@ -74,9 +74,9 @@ The node joins under its name in the topology. If the cluster still has the lost
 of that name, remove it first with virga cluster remove. If an earlier join left a
 server certificate under the name, Virga deletes it.
 
-The node gets its storage, then it joins with its own source for each storage pool. The
-join ends when every member can reach every other member. It doesn't wait for a member
-that was down already when Virga made the plan.`,
+The node gets its storage, then it joins. For each storage pool it brings its own
+source, such as one of its drives. The join ends when every member can reach every other
+member. It doesn't wait for a member that was down already when Virga made the plan.`,
 	Examples:  []string{"virga cluster join node-3", "virga cluster join node-3 --wipe node-3:data"},
 	Plan:      planJoin,
 	TakesPart: takesPartInJoin,
