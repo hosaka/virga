@@ -9,10 +9,13 @@
 
 # Specs and plans
 
- - `docs/SPEC.md` is the single specification for what Virga does and `docs/DESIGN.md` is the design it grew from, background only.
- - Design work that changes what SPEC.md says updates SPEC.md, it doesn't start a separate design doc.
- - Design docs for a single feature go in `docs/superpowers/specs/` and plans in `docs/superpowers/plans/`, the superpowers defaults.
- - A plan's `Spec:` names the SPEC.md section it implements.
+ - `docs/SPEC.md` is the overview of what Virga is. It changes only when Virga gains a large feature or its architecture changes.
+ - A design for a change is a dated file in `docs/superpowers/specs/`, and its plan goes in `docs/superpowers/plans/`, the superpowers defaults.
+ - A new design names the earlier designs it changes.
+ - A plan's `Spec:` names the design it implements.
+ - `docs/ROADMAP.md` changes when a phase starts or is done.
+ - `docs/UPSTREAM.md` gets a row when work finds a fact about upstream.
+ - `docs/*.md` is written with the `/simple-english` skill. What goes under `docs/superpowers/` is written as usual.
 
 # Formatting
 
