@@ -1,11 +1,11 @@
-### Phase 11: OVN
+# Phase 11: OVN
 
-**Delivers:** the ovn module as section 6.5 has it: its observer, its checks, its centrals named as infrastructure, and its parts in a power-off, a power-on, a reboot, an update and a join.
+**Delivers:** the ovn module as [ovn](2026-12-29-module-ovn-design.md) has it: its observer, its checks, its centrals named as infrastructure, and its parts in a power-off, a power-on, a reboot, an update and a join.
 
 - **`examples/cluster-ovn`,** an example of its own. `cluster-basic` stays the smallest repository a user can copy, and `cluster-linstor` keeps to storage. No example carries both, so Virga's own tests cover what linstor's and ovn's infrastructure do to each other.
   - IncusOS runs only the chassis. Three centrals run in instances, one on each member, which the example's own module sets up as `cluster-linstor`'s does the controller.
   - The scenario is a bootstrap, an app on an OVN network that reaches another member's app and the uplink, a member's reboot, and a power-off and power-on. It has no update.
-- **An area `ovn` of the system tests,** section 10.2, for what the example doesn't have: centrals in a project of their own, a network without an uplink beside one with it, and a node that is lost, reinstalled and joined again.
+- **An area `ovn` of the system tests,** [Virga's own tests](2026-12-29-own-tests-design.md), for what the example doesn't have: centrals in a project of their own, a network without an uplink beside one with it, and a node that is lost, reinstalled and joined again.
 
 Each example is another copy that can fall behind, and this comes before a further one:
 
@@ -26,7 +26,7 @@ Each example is another copy that can fall behind, and this comes before a furth
 - **How long OVN takes to come up:** 27 seconds for three instances, 13 for the packages in all three at once, 1 for the three services and 10 for the networks and the apps.
 - **What a reboot of the member with both databases' leaders costs:** the reboot took 47 seconds. Of 95 packets between two apps on other members none was lost, and 4 of 95 to the uplink.
 - **What a power-off does without a majority:** the first member was off after 2 seconds, and each of the other two after 2 to 43. Virga needs nothing for it.
-- **What a power-on has to wait for:** the networks and not the databases. Both were complete at the first look, seconds after the last central ran. The uplink came 41 to 55 seconds later, while Incus showed every network as `Created` and had no warning. Only the port on the uplink's bridge tells, section 6.5.
+- **What a power-on has to wait for:** the networks and not the databases. Both were complete at the first look, seconds after the last central ran. The uplink came 41 to 55 seconds later, while Incus showed every network as `Created` and had no warning. Only the port on the uplink's bridge tells, [ovn](2026-12-29-module-ovn-design.md).
 - **A reinstalled node joins once its old chassis is gone.** Before that the join ended as done, and an app on the node got no address. `ovn-sbctl chassis-del` works in the central that leads alone, so the refusal names it with `--no-leader-only`.
 - **Which OVN a member runs** is in its release's manifest, and no API of the member gives it. `pkgs.zabbly.com` has the newest of two series, so the example's centrals take the series of the members, and the members are updated first.
 - **A request's error could show the OVN service's key.** Go's HTTP client quotes an answer that isn't HTTP in its error, which went into the record and the log. No error of a request quotes an answer any more.

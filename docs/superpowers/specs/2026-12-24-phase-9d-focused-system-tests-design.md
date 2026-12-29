@@ -1,4 +1,4 @@
-### Phase 9d: focused system tests
+# Phase 9d: focused system tests
 
 A stage between two phases that changes how Virga's own tests are run, so that a branch proves itself with the tests of what it touched, in minutes, and the full run moves to the runner after a merge with every check still made.
 
@@ -54,6 +54,6 @@ The new names:
 
 `install`'s time has the first download of the raw image in it.
 
-The full run's 35 tests passed in 4421 seconds, 188 more than the 4233 of the run at `64764bf`. The likely cause, which wasn't measured: the run restores `clustered` 18 times, and a test on the kept environment that goes on through `harness.Start` restores it twice, once in `keptAt` and once in `harness.Start`, section 13. None was skipped. `TestInstallDetectsSecureBoot` skips where `VIRGA_SECUREBOOT` isn't true, and on the workstation it is. The run began by deleting the kept environment and said so before its first test. `installed` was built 8 times and `clustered` 5, one of each for `sys-kept`, in `TestClusterPowerOffAndOn`, the first test that starts from it. `remedy ` is in the log once, in the line of that test which says none ran.
+The full run's 35 tests passed in 4421 seconds, 188 more than the 4233 of the run at `64764bf`. The likely cause, which wasn't measured: the run restores `clustered` 18 times, and a test on the kept environment that goes on through `harness.Start` restores it twice, once in `keptAt` and once in `harness.Start`, [Further work](../../ROADMAP.md#further-work). None was skipped. `TestInstallDetectsSecureBoot` skips where `VIRGA_SECUREBOOT` isn't true, and on the workstation it is. The run began by deleting the kept environment and said so before its first test. `installed` was built 8 times and `clustered` 5, one of each for `sys-kept`, in `TestClusterPowerOffAndOn`, the first test that starts from it. `remedy ` is in the log once, in the line of that test which says none ran.
 
-One run between the areas and the full run failed. It was `TestLayerOutsideItsSource` alone, to build `sys-kept` again after `ci` had deleted it. It built both layers, and then upstream's server reset the connection on which `virga env create` reads the index, ahead of the refusal the test checks, section 13. The same test passed when it was run again.
+One run between the areas and the full run failed. It was `TestLayerOutsideItsSource` alone, to build `sys-kept` again after `ci` had deleted it. It built both layers, and then upstream's server reset the connection on which `virga env create` reads the index, ahead of the refusal the test checks, [Further work](../../ROADMAP.md#further-work). The same test passed when it was run again.

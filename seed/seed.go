@@ -14,7 +14,7 @@ import (
 const (
 	seedVersion = "1"
 
-	// The id a virtio-scsi disk named root gets, section 5.2 of the spec.
+	// The id a virtio-scsi disk named root gets.
 	rootDiskID = "scsi-0QEMU_QEMU_HARDDISK_incus_root"
 
 	// No release carries this channel, so a node is only offered its own release.

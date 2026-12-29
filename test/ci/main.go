@@ -57,7 +57,7 @@ func root() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ci",
 		Short: "The chores of a CI run around the system tests",
-		Long: `The chores of a CI run around the system tests, docs/SPEC.md section 10.2.
+		Long: `The chores of a CI run around the system tests, docs/TESTING.md.
 
 The commands read VIRGA_CHANNEL and VIRGA_RELEASE as the system tests do: the release
 under test is the one VIRGA_RELEASE names, else the newest on VIRGA_CHANNEL, else the
@@ -205,7 +205,7 @@ func check() error {
 	}
 
 	if len(errs) != 0 {
-		errs = append(errs, errors.New("this runner isn't set up for the system tests, see docs/SPEC.md section 3.3"))
+		errs = append(errs, errors.New("this runner isn't set up for the system tests, see docs/SPEC.md"))
 	}
 
 	return errors.Join(errs...)

@@ -1,4 +1,4 @@
-### Phase 5: lose a node
+# Phase 5: lose a node
 
 **Delivers:** the `Kill`, `Start` and `Reinstall` faults. `virga cluster remove`. The probe. The rest of the harness, bindings, and the external command contract. `virga env reinstall`, `continue` and `shell`. The core observer reaches a cluster without first waiting out a dial to each member that is down.
 
@@ -23,5 +23,5 @@
 - Incus deletes a removed member's server certificate with its forced removal. In every run the trust store, read through node-2, had a certificate named node-1 before the removal, and the postcondition that none is named node-1 held after it. The removal needs no step that clears it.
 - A reinstall of one node takes 1 minute 44 seconds, up to 1 minute 54 over four runs.
 - The probe's image is 10,104,936 bytes, packed from a static test binary of about 36 MB, and its upload took 46 ms: the `POST /1.0/images` round trip, transfer only. Over three runs it was 10.08 to 10.10 MB and 29 to 57 ms.
-- `last_used_at` holds across a power-off and a power-on, section 15.2. In `TestLayers` on release 202612151427 the power-on started the probe from the kept list with its marker intact, and on 202612192303 the power-on of `TestLoseANode`'s `named` step started node-2's probe from it.
-- Incus 7.8 lists an instance on a member it can't reach without its devices, as `TestLoseANode`'s removal found, so the removal's notes read its pools from the volume lists, section 6.3.
+- `last_used_at` holds across a power-off and a power-on, [Assumptions about upstream](../../UPSTREAM.md). In `TestLayers` on release 202612151427 the power-on started the probe from the kept list with its marker intact, and on 202612192303 the power-on of `TestLoseANode`'s `named` step started node-2's probe from it.
+- Incus 7.8 lists an instance on a member it can't reach without its devices, as `TestLoseANode`'s removal found, so the removal's notes read its pools from the volume lists, [cluster](2026-12-29-module-cluster-design.md).

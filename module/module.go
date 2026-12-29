@@ -30,7 +30,7 @@ type Module interface {
 	Checks() []model.NamedCheck
 }
 
-// Keeper stores what modules keep about one cluster, SPEC 5.5.
+// Keeper stores what modules keep about one cluster.
 type Keeper interface {
 	// Load is every module's document, by module name.
 	Load(ctx context.Context, cluster string) (map[string]json.RawMessage, error)

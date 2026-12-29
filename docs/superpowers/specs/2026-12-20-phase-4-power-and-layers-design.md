@@ -1,4 +1,4 @@
-### Phase 4: power and layers
+# Phase 4: power and layers
 
 **Delivers:** `virga cluster poweroff` and `poweron` with the infrastructure hook, and `virga env stop` and `start` through them. Layer keys with the code hashed, manifests, restoring by key, `--reuse-stale`, `virga env rebuild` and `virga env snapshot`. `harness.Start`, `c.Check` and `c.Eventually`. The record's line when a step begins, which a gate can read, and a real cluster that went down observed from the earlier model.
 
@@ -16,7 +16,7 @@
 `TestLayers` ran on 2026-12-21 at `831cbbd`, its `create` on release 202612151427, with Incus 7.7, and its `release` step on 202612192303, with Incus 7.8.
 
 **Settles:**
-- The last member's Incus serves its IncusOS API without the database's quorum, section 6.2. In each of `TestLayers`' four power-offs the last member, the other two off, answered `POST /1.0/system/:poweroff` on its own address.
+- The last member's Incus serves its IncusOS API without the database's quorum, [incusos](2026-12-29-module-incusos-design.md). In each of `TestLayers`' four power-offs the last member, the other two off, answered `POST /1.0/system/:poweroff` on its own address.
 - A virtual member with no app goes off within about a minute. In the `stop` step node-1 was off 34 seconds after it was asked, node-2 51 and node-3, the database leader, 46. The 15 minutes per member are the real cluster's margin. With phase 9c's probe a power-off of three virtual members takes 82 to 89 seconds, from its first request to its last check.
 - The leader remedy didn't run in any of the run's power-ons: every member came back `Online` without it. Twice every member was `Online` before node-2's pool could be read, and the member wait held only once it was.
 - Restoring `clustered` on three nodes takes 1.45 seconds on a btrfs pool.

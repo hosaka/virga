@@ -26,7 +26,7 @@ type byHand struct{}
 
 func (byHand) binding() {}
 
-// Command binds an operation to an external command, SPEC 7.1.
+// Command binds an operation to an external command.
 func Command(path string) Binding {
 	return command{path: path}
 }

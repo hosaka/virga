@@ -1,8 +1,8 @@
-### Phase 9c: faster system tests
+# Phase 9c: faster system tests
 
 A stage between two phases that changes how long Virga's own tests take, proven by `just system` on the reference topology.
 
-**Delivers:** a probe on a step and on a wait, section 5.6. The power-off asks a member it has turned off at its own address alone and observes the cluster once, section 6.3. A power-on takes an app that Incus lists in `Error` as not read yet whatever its member's status, section 6.3, since after any stop of the whole cluster Incus lists members `Online` that don't answer yet, and the quicker power-off made the system tests meet it. The remedy of the power-on's first wait restarts Incus on a member that is `Online` and whose pools weren't all read too, when its journal shows it lost the leader, section 6.3. What the stage found and didn't build is in section 13.
+**Delivers:** a probe on a step and on a wait, [Operations](2026-12-29-operations-design.md). The power-off asks a member it has turned off at its own address alone and observes the cluster once, [cluster](2026-12-29-module-cluster-design.md). A power-on takes an app that Incus lists in `Error` as not read yet whatever its member's status, [cluster](2026-12-29-module-cluster-design.md), since after any stop of the whole cluster Incus lists members `Online` that don't answer yet, and the quicker power-off made the system tests meet it. The remedy of the power-on's first wait restarts Incus on a member that is `Online` and whose pools weren't all read too, when its journal shows it lost the leader, [cluster](2026-12-29-module-cluster-design.md). What the stage found and didn't build is in [Further work](../../ROADMAP.md#further-work).
 
 The reason is in the logs of two complete runs on the workstation, 88 minutes each, on 2026-12-23 and 2026-12-24:
 

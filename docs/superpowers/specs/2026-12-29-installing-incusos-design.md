@@ -1,8 +1,8 @@
-### 5.4 Installing IncusOS
+# Installing IncusOS
 
 This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
 
-#### The medium
+## The medium
 
 A node installs from two volumes, both attached as ISO images:
 
@@ -13,13 +13,13 @@ A node installs from two volumes, both attached as ISO images:
 
 IncusOS reads its seed from a device with that label when one is present, and upstream tests this path. The engine detaches both volumes after the install, as upstream requires for a seed device it didn't write itself.
 
-The other medium, the raw image with the seeds in its seed partition, is what a USB stick gets. `virga incusos media` builds it, section 6.2. The seed partition is the second entry of the image's GPT, labelled `seed-data`, 100 MiB from byte 2148532224 in upstream's layout. Virga reads the entry from the image and writes the seeds there as a tar, from the partition's first sector on. It fails on an image whose second partition has another label, and on seeds larger than the partition.
+The other medium, the raw image with the seeds in its seed partition, is what a USB stick gets. `virga incusos media` builds it, [incusos](2026-12-29-module-incusos-design.md). The seed partition is the second entry of the image's GPT, labelled `seed-data`, 100 MiB from byte 2148532224 in upstream's layout. Virga reads the entry from the image and writes the seeds there as a tar, from the partition's first sector on. It fails on an image whose second partition has another label, and on seeds larger than the partition.
 
-One system test installs a node from such an image, so that path stays proven. Virga reaches the host through the Incus API alone, so the test imports the image as an ISO volume and attaches it with `io.bus=nvme`, which makes it a disk and not a CD-ROM. The host refuses every write to that disk, though the node takes it for writable, section 15.2.
+One system test installs a node from such an image, so that path stays proven. Virga reaches the host through the Incus API alone, so the test imports the image as an ISO volume and attaches it with `io.bus=nvme`, which makes it a disk and not a CD-ROM. The host refuses every write to that disk, though the node takes it for writable, [Assumptions about upstream](../../UPSTREAM.md).
 
-#### The seeds
+## The seeds
 
-Every seed is built from IncusOS's own Go types in `incus-osd/api/seed` and validated before anything boots. A seed file is `<name>.yaml` or `<name>.json`. IncusOS silently ignores a `.yml` file on a seed device. These are a virtual node's, and `<...>` comes from the topology and the environment. Section 6.2 has a real node's.
+Every seed is built from IncusOS's own Go types in `incus-osd/api/seed` and validated before anything boots. A seed file is `<name>.yaml` or `<name>.json`. IncusOS silently ignores a `.yml` file on a seed device. These are a virtual node's, and `<...>` comes from the topology and the environment. [incusos](2026-12-29-module-incusos-design.md) has a real node's.
 
 `install.yaml`:
 
@@ -60,7 +60,7 @@ preseed:
       certificate: <the environment's client certificate>
 ```
 
-`update.yaml` and `provider.yaml` are in section 5.3.
+`update.yaml` and `provider.yaml` are in [Releases](2026-12-29-incusos-releases-design.md).
 
 `applications.yaml` lists `incus` and then what the modules add, each application once and in the order of the module list. A module adds to a node's seeds by implementing `module.Seeder`:
 
@@ -75,19 +75,19 @@ type Seeds struct {
 }
 ```
 
-linstor adds `incus-linstor` to every node, the diskless ones as well, when the topology has its section, section 6.4. Every install takes the modules' part: a build of `installed`, `virga env reinstall`, a harness's `c.Reinstall` and the media of a real node, section 6.2. A module can be asked for a node the topology doesn't list. What the modules add is in the key of `installed`, section 5.7.
+linstor adds `incus-linstor` to every node, the diskless ones as well, when the topology has its section, [linstor](2026-12-29-module-linstor-design.md). Every install takes the modules' part: a build of `installed`, `virga env reinstall`, a harness's `c.Reinstall` and the media of a real node, [incusos](2026-12-29-module-incusos-design.md). A module can be asked for a node the topology doesn't list. What the modules add is in the key of `installed`, [Layers and the cache](2026-12-29-layers-design.md).
 
-#### Installing a node
+## Installing a node
 
-1. Stop the machine if it runs and restore its system from its `empty` snapshot: its root disk, TPM state and firmware variables. IncusOS refuses to install over an earlier install. Its data drives stay as they are: an install from `empty` had them brought back by the layer's restore already, and a reinstall keeps them, section 5.9.
+1. Stop the machine if it runs and restore its system from its `empty` snapshot: its root disk, TPM state and firmware variables. IncusOS refuses to install over an earlier install. Its data drives stay as they are: an install from `empty` had them brought back by the layer's restore already, and a reinstall keeps them, [Faults](2026-12-29-faults-design.md).
 2. Attach the install image with `boot.priority=10` and the seed image, and start the machine.
-3. Wait for the agent, which comes up within a minute of a boot. Fail as soon as the console log shows `Unable to determine SecureBoot state`, with an error that names the host's Secure Boot setting, section 5.2. After 5 minutes, fail with the console log.
+3. Wait for the agent, which comes up within a minute of a boot. Fail as soon as the console log shows `Unable to determine SecureBoot state`, with an error that names the host's Secure Boot setting, [The substrate](2026-12-29-substrate-design.md). After 5 minutes, fail with the console log.
 4. Wait for `IncusOS was successfully installed` in the incus-osd journal of the current boot. Fail at once if the machine stops. After 20 minutes, fail with the journal's last 20 lines.
 5. Stop the machine, 120 seconds gracefully then by force. Detach both images and start it.
-6. Wait until the node answers on its IncusOS API and reports `system_is_ready`. Incus serves that API under `/os` on port 8443 of the node's address, section 6.2.
-7. Check every application's version against the pinned release, section 5.3.
-8. Give the node's fallback listener a fixed port, 8445, section 6.2. The `PUT` replaces the whole configuration and is refused without trusted certificates, so the engine reads the configuration, changes `listen_address` and sends it back.
+6. Wait until the node answers on its IncusOS API and reports `system_is_ready`. Incus serves that API under `/os` on port 8443 of the node's address, [incusos](2026-12-29-module-incusos-design.md).
+7. Check every application's version against the pinned release, [Releases](2026-12-29-incusos-releases-design.md).
+8. Give the node's fallback listener a fixed port, 8445, [incusos](2026-12-29-module-incusos-design.md). The `PUT` replaces the whole configuration and is refused without trusted certificates, so the engine reads the configuration, changes `listen_address` and sends it back.
 
 The install itself is watched through the agent, because a node that is installing has no API yet. From step 6 on the engine uses the IncusOS API as it would on hardware.
 
-An install takes about three minutes, so the nodes install in parallel and one failure cancels the others. The `installed` layer is taken after every node has passed step 8 and the cluster's machines have been stopped. A reinstall, section 5.9, installs one node the same way.
+An install takes about three minutes, so the nodes install in parallel and one failure cancels the others. The `installed` layer is taken after every node has passed step 8 and the cluster's machines have been stopped. A reinstall, [Faults](2026-12-29-faults-design.md), installs one node the same way.

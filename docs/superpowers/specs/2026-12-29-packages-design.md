@@ -1,4 +1,4 @@
-### 5.1 Packages
+# Packages
 
 This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
 
@@ -19,13 +19,13 @@ The engine is a library, and the binary is a thin layer on it. Knowledge flows o
 | `env` | environments: the project's keys, the lock, their life cycle, a layer's snapshots and manifests |
 | `layer` | declaring layers, keys, manifests and hashing the code |
 | `fault` | faults: killing, starting and reinstalling a node |
-| `seam` | what git would commit of your repository, the seam manifest, the facts, the staged copy and placement edits, section 7.3 |
+| `seam` | what git would commit of your repository, the seam manifest, the facts, the staged copy and placement edits, [Working with your HCL](2026-12-29-seam-design.md) |
 | `harness` | scenarios and their bindings |
 | `harness/probe` | the probe: its image, its container and its process |
 | `adapter` | a repository's `virga/` directory: creating it, finding it, building it and running its scenarios |
 | `cli` | the command tree, formats and help |
 | `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
-| `tofu` | Virga's module that runs tofu on the staged copy, which a repository adds, section 6.6 |
+| `tofu` | Virga's module that runs tofu on the staged copy, which a repository adds, [tofu](2026-12-29-module-tofu-design.md) |
 | `internal/process` | running an external process in a group of its own until it exits: its output line by line, its interrupt and what it leaves running. `runtime` runs a command through it, and `tofu` runs tofu. |
 | the root package | `virga.Setup` and `virga.Run` |
 | `cmd/virga` | the launcher |

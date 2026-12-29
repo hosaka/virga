@@ -1,5 +1,5 @@
 name: System tests
-description: Run just test system on a runner set up as docs/SPEC.md section 3.3 says
+description: Run just test system on a runner set up as docs/SPEC.md says
 inputs:
   channel:
     description: The channel whose newest release is tested when none is named

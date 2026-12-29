@@ -1,15 +1,15 @@
-### Phase 10b: LINSTOR through a power-off
+# Phase 10b: LINSTOR through a power-off
 
-**Delivers:** linstor's parts in poweroff and poweron, its controller named as infrastructure among them, section 6.4, and what they rest on in linstor's checks and in what it observes.
+**Delivers:** linstor's parts in poweroff and poweron, its controller named as infrastructure among them, [linstor](2026-12-29-module-linstor-design.md), and what they rest on in linstor's checks and in what it observes.
 
 - **A power-off clears the exact size of a volume that grew before it stops an app,** and stops nothing when that fails. `TestPowerOffPlan`, `TestClearTheExactSize`, `TestPowerOffResume` and the scenario `TestPowerOffKeepsAGrownVolume` of `examples/cluster-linstor`.
 - **The controller stays up until its member goes off,** and a list from before this phase that has it as an app says how to go on. `TestNoteTheInfrastructure`, `TestPowerOnKnowsTheInfrastructure` and `TestPowerOnOfAControllerKeptAsAnApp`.
 - **A power-off that LINSTOR would hold up refuses while every app runs:** a satellite that gives no state of its replicas, a controller that isn't known, infrastructure on LINSTOR. `TestPowerOffGates`, `TestPowerOffRefusesWhatItCouldNotFinish`, `TestPowerOffOfInfrastructureOnLINSTOR` and `TestUseKnown`.
 - **`NoDrift` and the size of each volume's DRBD device.** Virga reads `/sys/block/drbd<minor>/size` over SFTP through a container that runs on the member, and only for volumes with an exact size. `TestObserveSizes`, `TestObserveSizesPassesOverASilentContainer`, `TestObserveSizesOverAConnectionThatEndsInTheHandshake`, `TestSizesRead` and `TestNoDrift`.
-- **Each state that a failure or an interrupt can leave has a way on,** in the refusal or in the wait's error, and a wait says it however it ends, section 5.6. `TestEachStateAFailureLeavesHasAWayOn`, `TestAFailedWaitSaysHowToGoOn` and `TestPowerOnWaitsSayHowToGoOn`.
+- **Each state that a failure or an interrupt can leave has a way on,** in the refusal or in the wait's error, and a wait says it however it ends, [Operations](2026-12-29-operations-design.md). `TestEachStateAFailureLeavesHasAWayOn`, `TestAFailedWaitSaysHowToGoOn` and `TestPowerOnWaitsSayHowToGoOn`.
 - **Infrastructure that Incus won't start again with its member is noted before the power-off.** `TestAPowerOffNotesTheInfrastructureThatStaysDown` and `TestTheWaitForTheInfrastructureSaysHowToGoOn`.
 - **A volume whose size can't be read refuses the power-off,** with the volume, its members and the way out. `TestPowerOffGates` and the step `unread size` of `just example cluster-linstor`.
-- **A gate can observe again for a time before it refuses,** section 5.6, and all gates hold on one model. The gate on `Synced` rides out a satellite that reconnects so. `TestGateWithin`, `TestAGateObservesAgain` and `TestPowerOffRidesOutASatellite`.
+- **A gate can observe again for a time before it refuses,** [Operations](2026-12-29-operations-design.md), and all gates hold on one model. The gate on `Synced` rides out a satellite that reconnects so. `TestGateWithin`, `TestAGateObservesAgain` and `TestPowerOffRidesOutASatellite`.
 - **`Synced` tells a replica that lost its disk from a diskless one,** and fails on a deletion that waits. `TestSyncedOfALostDisk` and `TestSyncedOfADeletionThatWaits`.
 - **`Idle` names a satellite that gives no state,** and a failed check's report has one line of parts for a member that is down. `TestIdleOfASatelliteWithoutState`, `TestSyncedOfAMemberThatIsDown` and `TestReportsHaveNoCommaOfTheirOwn`.
 - **A controller on `https` is read on a real cluster,** with the CA, the certificate and the key from the cluster's config. The key reaches no model. `TestControllerOnHTTPS` and `TestControllerOnHTTPSWithoutItsKeys`.
@@ -17,7 +17,7 @@
 - **The volumes of a large pool are read in time.** `TestReadVolumesOfALargePool`.
 - **A connection that names several controllers keeps to the observation's limit.** `TestAConnectionOfSeveralControllers`.
 
-The power-off, the power-on, the removal and the reboot, sections 6.2 and 6.3:
+The power-off, the power-on, the removal and the reboot, [incusos](2026-12-29-module-incusos-design.md) and [cluster](2026-12-29-module-cluster-design.md):
 
 - **A power-off doesn't take its apps for stopped when their list wasn't read,** nor does a reboot go on without the list of an environment's members. `TestPowerOffStopsNoAppUnseen` and `TestARebootNeedsTheListRightBefore`.
 - **A connection that breaks under an app's clean stop isn't followed by the forced stop at once.** `TestStopAppAfterACutConnection`.
@@ -29,7 +29,7 @@ The power-off, the power-on, the removal and the reboot, sections 6.2 and 6.3:
 - **A person reads one word for the power-on.**
 - **A removal right after a loss counts no voter that is down.** `TestRemoveCountsAVoterThatJustWentDown`.
 
-**Lifts:** the refusal of every `virga cluster join` on a real cluster that has the linstor section in its topology and its controller on `https`, by the gate `<node>'s satellite is the controller's version`, section 6.4.
+**Lifts:** the refusal of every `virga cluster join` on a real cluster that has the linstor section in its topology and its controller on `https`, by the gate `<node>'s satellite is the controller's version`, [linstor](2026-12-29-module-linstor-design.md).
 
 **Proven by:** two runs on the workstation, on release 202612240411.
 

@@ -25,7 +25,7 @@ type Spec[A any] struct {
 	Description string
 	Examples    []string // command lines, without indent
 	Plan        func(p *plan.Plan, c *model.Cluster, a A)
-	Command     string                       // the path of the external command that carries it out, in place of Plan, SPEC 7.1
+	Command     string                       // the path of the external command that carries it out, in place of Plan
 	Posts       func(a A) []model.NamedCheck // a command's postconditions, with Command only
 	TakesPart   func(m module.Module) bool   // whether m implements one of the operation's hooks. nil: none does.
 	Forms       bool                         // it forms its cluster, so --cluster may name a remote the Incus client doesn't have yet

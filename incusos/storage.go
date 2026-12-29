@@ -104,7 +104,7 @@ func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec,
 	}
 }
 
-// driveRule is the drive rule of SPEC 6.3 for node's drive d in pool.
+// driveRule refuses node's drive d for pool when the node lacks it, boots from it or has it in another pool.
 func driveRule(node, pool string, d DriveSpec) model.Check {
 	return func(c *model.Cluster) error {
 		n, err := readOf(c, node)

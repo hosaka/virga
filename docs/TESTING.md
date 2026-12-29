@@ -1,6 +1,6 @@
 # How Virga is tested
 
-This is how Virga's tests are run and written. It isn't part of the specification. `docs/SPEC.md` is, and its section 10.2 has what these tests promise.
+This is how Virga's tests are run and written. It isn't part of the specification. `docs/SPEC.md` is, and [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has what these tests promise.
 
 ## What a branch runs
 
@@ -13,7 +13,7 @@ just test system <area>...
 - **`just test unit`** runs the unit tests. `just test` alone does the same.
 - **`just test system <area>...`** runs the areas the branch touches, on the development workstation.
 - **A change to a module** touches the areas that name it in the last column of the table below, and so does one to `adapter`, `cmd/virga`, `test/ci`, `test/pick` or `.forgejo/`.
-- **A change to any other package** of SPEC.md section 5.1 is a change to the engine and touches every area.
+- **A change to any other package** of [Packages](superpowers/specs/2026-12-29-packages-design.md) is a change to the engine and touches every area.
 - **A change under `test/system/`** touches the area of its directory, and one to `test/suite`, the helpers the areas share, touches every area.
 - **A change to `linstor` or `tofu`** touches no area. Its proof is an example, at the end of this file.
 - **A change to `ovn`** touches the area `ovn`, and the example `cluster-ovn` is part of its proof.
@@ -28,7 +28,7 @@ The whole suite runs in two more ways:
 - **System tests** can be started by hand too, for a branch, from the repository's Actions page, with an optional `release` and an optional `envs`, how many environments the run uses at once.
 - **System tests daily** starts by itself each night, on the newest build of the daily channel.
 
-A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. SPEC.md section 10.2 has the workflows and section 3.3 the runner.
+A full run takes the runner for 40 to 110 minutes, so nobody starts one per commit. Start System tests for the branch when a change should pass the whole suite before it is merged. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has the workflows and [A runner for the system tests](SPEC.md#a-runner-for-the-system-tests) the runner.
 
 ### How many environments to give the runner
 
@@ -71,7 +71,7 @@ What some of the tests do. The older release is the newest stable one before the
 
 - **`TestEnvCLI`** installs one node through the CLI, finds in the list that it runs, how old it is and where it was created from, opens a shell on it, which then counts as work by hand, reads it in every format, times out two waits and records three models.
 - **`TestInstallUpstreamIndexVerifies`** verifies upstream's live index against the embedded root.
-- **`TestInstallFromMedia`** builds an install image with `incusos.Media`, installs a machine from it, SPEC.md section 5.4, and reads the node at the address of its network seed with the client's certificate. The node follows its default provider. The image is made beside the release store, since it takes gigabytes, and goes with the test.
+- **`TestInstallFromMedia`** builds an install image with `incusos.Media`, installs a machine from it, [Installing IncusOS](superpowers/specs/2026-12-29-installing-incusos-design.md), and reads the node at the address of its network seed with the client's certificate. The node follows its default provider. The image is made beside the release store, since it takes gigabytes, and goes with the test.
 - **`TestLayerCreateAndRebuild`** creates its environment at `clustered` on the older release and starts it with `harness.Start` and `VIRGA_RELEASE` unset, which has to restore the layer on the environment's own release. Then it rebuilds it on the release under test, prunes the older layers and deletes it.
 - **`TestLayerRestore`** restores `clustered` over another topology, by `harness.Start` and with a node lost.
 - **`TestLayerStaleAndReused`** edits its copy of the repository, which makes `clustered` stale, and reuses the layer.
@@ -86,7 +86,7 @@ What some of the tests do. The older release is the newest stable one before the
   - Its `staged` step finds the pinned cluster's update refused, offers the newer release with `c.Offer`, stages it with `--stage-only` while a watcher notes how each member is read, and records `three-staged.json`.
   - It starts a probe on node-2, takes the reboot order and the probe's note from a dry run, detaches the update and waits for it in pieces. Then it checks a test module's hooks, the releases, the cluster's health and the probe's marker.
   - The detached update's process is the test binary started again. When `VIRGA_DETACHED` is set, `suite.Main` runs it as Virga with the setup that this package's `TestMain` passes.
-  - Its `reinstall` step kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, SPEC.md section 5.9.
+  - Its `reinstall` step kills node-3, removes it, reinstalls it with `virga env reinstall` and joins it again with its drive wiped. It finds the environment recorded at the older release before the reinstall and at the newer one after it, and the node installed on the newer one, [Faults](superpowers/specs/2026-12-29-faults-design.md).
   - Its last steps reboot node-2 alone and delete the environment.
 - **`TestOVNRebootAndPowerCycle`** runs OVN's three centrals in a project of their own, one on each member, where a volume on the member's own pool keeps each. A network without an uplink is beside one with an uplink. With a central stopped `virga ovn raft` fails and the reboot of a member is refused. Then it reboots the member whose central leads the southbound database, and powers the cluster off and on.
 - **`TestOVNNodeJoins`** runs the centrals on node-1 and node-2, loses node-3, removes it and installs it again. Its join is refused until the old chassis is deleted. After the join a container on node-3 reaches one on node-1 over OVN.
@@ -118,9 +118,9 @@ just test system                                                    # the whole 
 - **The recipe stops a package at 60 minutes,** with `-timeout`, and the wait for a place counts. A process that has waited for half of the time it had left gives up, and its test fails with who has the places. A `-timeout` of your own replaces the recipe's.
 - **The whole suite takes about 90 minutes in one environment and 50 in two** on the development workstation. The runner's times are above.
 - **Without `just`,** give `go test` what the recipe does: `CGO_ENABLED=0 go test -v -tags system -count=1 -p 1 -timeout 60m ./test/system/cluster/...`. `-p` is how many packages it starts at once, so it goes with `VIRGA_SYSTEM_ENVS`. With a higher `-p` the packages over the number only wait, and with `-p` over 1 `go test -v` prints a package's output when the package ends, so you don't see it wait. Without `-timeout` `go test` stops a package at 10 minutes, less than `update` takes. Run `./test/system/ci/` in a command of its own, since it waits for every other package.
-- **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, SPEC.md section 10.1.
+- **The tests are built with `CGO_ENABLED=0`,** statically linked, which the probe needs, [The harness](superpowers/specs/2026-12-29-harness-design.md).
 
-What a run needs, beside what SPEC.md section 3.1 asks of the host of a virtual cluster:
+What a run needs, beside what [Requirements](SPEC.md#requirements) asks of the host of a virtual cluster:
 
 - **KVM, swtpm, an Incus daemon with a btrfs pool under the remote `virga`, and the `incus` command on `PATH`.** So the tests run on the developer's machine and on the CI runner.
 - **12 GiB of memory for each environment at once,** for its three nodes. `host`, `env` and `install` run one node at a time, so there it is 4 GiB.
@@ -132,10 +132,10 @@ The variables a run reads:
 
 | Variable | What it sets |
 |---|---|
-| `VIRGA_RELEASE` | the release under test. Unset, it is the newest on the channel. A test that needs an older one takes the newest stable release before it, SPEC.md section 10.2. |
+| `VIRGA_RELEASE` | the release under test. Unset, it is the newest on the channel. A test that needs an older one takes the newest stable release before it, [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md). |
 | `VIRGA_CHANNEL` | the channel whose newest release is tested when none is named, `stable` when unset |
 | `VIRGA_POOL` | the btrfs pool of the host to use. Unset, it is the pool `virga`, which Virga creates. |
-| `VIRGA_SECUREBOOT` | the host's Secure Boot setting, `false` when unset, SPEC.md section 5.2 |
+| `VIRGA_SECUREBOOT` | the host's Secure Boot setting, `false` when unset, [The substrate](superpowers/specs/2026-12-29-substrate-design.md) |
 | `VIRGA_SYSTEM_ENVS` | how many environments the tests use at once, 1 when unset or empty |
 | `VIRGA_RECORD` | the directory for the models that `TestEnvCLI`, `TestClusterBootstrap`, `TestClusterRemoveAndRejoin` and `TestUpdateFromThePreviousStable` record. Unset, they go with the test. |
 
@@ -159,7 +159,7 @@ What a run leaves is under `$TMPDIR/virga-system`, `/tmp/virga-system` when `TMP
 A kept environment is on the reference topology and outlasts a run. Each place has one, `sys-kept` for place 1 and `sys-kept-<n>` for place n, in the project `virga-sys-kept` or `virga-sys-kept-<n>`. It holds the layers `installed` and `clustered` for the release under test. A test that starts from a layer takes the one of its process's place with `suite.KeptAt`, in `test/suite/kept.go`, which restores the layer by its key, or builds it when the environment has none with that key. `suite.KeptAt` then deletes the snapshots that aren't current and every named layer.
 
 - **The first test in a place that needs it builds it,** in about 4 minutes on the development workstation. A restore takes seconds.
-- **It holds one release and one state of the code.** An edit that changes a layer's key, SPEC.md section 5.7, or another release has the next test build the layer again, and the earlier one is deleted.
+- **It holds one release and one state of the code.** An edit that changes a layer's key, [Layers and the cache](superpowers/specs/2026-12-29-layers-design.md), or another release has the next test build the layer again, and the earlier one is deleted.
 - **A package that used it and passed stops its machines,** by force. One that failed leaves them as the failed test left them.
 - **A process that takes a place begins by stopping the machines of every kept environment whose place is free,** its own among them, so what a failed run left isn't one environment more than the number allows. If you are looking at a failed test's `sys-kept`, the next run that takes a place stops its machines. When it can't stop one, its test fails and says why.
 - **A failed run needs no cleaning up.** The next test on it restores over whatever is there: a lost node, an unfinished operation, a named layer or the lock of a dead process.
@@ -229,4 +229,4 @@ Excessive unit tests are discouraged.
 
 ## Examples
 
-`just test example <name>` runs an example under `examples/` on a virtual cluster, and `just test example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just test system` or of a workflow, so they run on the developer's machine alone. SPEC.md section 10.2 has the steps and the variables, and each example's logs are under `$TMPDIR/virga-example/<name>/state`, until its next run starts.
+`just test example <name>` runs an example under `examples/` on a virtual cluster, and `just test example all` runs each of them. It needs what the system tests need, and tofu. The examples are no part of `just test system` or of a workflow, so they run on the developer's machine alone. [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md) has the steps and the variables, and each example's logs are under `$TMPDIR/virga-example/<name>/state`, until its next run starts.

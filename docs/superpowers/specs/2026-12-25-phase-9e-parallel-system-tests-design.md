@@ -1,4 +1,4 @@
-### Phase 9e: system tests in more than one environment
+# Phase 9e: system tests in more than one environment
 
 A stage between two phases that changes how Virga's own tests are run, so that they run in several environments at once and the full run is as short as the hardware allows, with every check still made.
 
@@ -12,7 +12,7 @@ Three changes to the engine come with it. The first two are needed once another 
 
 - **A create claims its subnet.** Two `env.Create` in the same instant picked the same subnet, 3 times out of 3, and the second failed when `dnsmasq` couldn't listen on the address the first had. Now the second takes the next one. `FreeSubnet`, which looks at the host's interfaces one by one, passes over one that is gone by the time it is read, as when another environment stops a machine.
 - **`env.List` passes over an environment that is deleted meanwhile,** between the read of the projects and the read of its keys.
-- **The release store trusts a file only when it is whole,** section 5.3.
+- **The release store trusts a file only when it is whole,** [Releases](2026-12-29-incusos-releases-design.md).
 
 The Test release workflow gets an input `envs`, which overrides the runner's `VIRGA_SYSTEM_ENVS` for one run when it is given.
 

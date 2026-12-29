@@ -9,7 +9,7 @@ import (
 	"hosaka.cc/virga/release"
 )
 
-// Offer has a mirror serve version as the newest release on its channel, Store.OfferChannel, and moves each node that isn't lost to it, SPEC 5.3. The mirror serves until it is closed or ctx ends.
+// Offer has a mirror serve version as the newest release on its channel, Store.OfferChannel, and moves each node that isn't lost to it. The mirror serves until it is closed or ctx ends.
 func Offer(ctx context.Context, e *env.Env, o Options, version string) (*release.Mirror, error) {
 	_, err := o.Store.Ensure(ctx, version)
 	if err != nil {

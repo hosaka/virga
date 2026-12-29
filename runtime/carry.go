@@ -141,7 +141,7 @@ func endLeft(ctx context.Context, left process.Group) (stop func()) {
 	}
 }
 
-// Command is an external command that carries an operation out, SPEC 7.1.
+// Command is an external command that carries an operation out.
 type Command struct {
 	Path string
 	Dir  string // where a relative Path is from, "" for the run's Options.Dir
