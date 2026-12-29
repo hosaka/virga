@@ -5,20 +5,34 @@ import (
 	"strings"
 )
 
-// Section is a part of a plan that a person reads as one, such as one member's reboot.
+// Section is a part of a plan that a person reads as one, such as the reboot of
+// one member. Virga prints the title above the entries and the notes of the
+// section.
 type Section struct {
-	Title   string // "" for what was added before the first Section
+	// Title is the heading of the section. It is "" for what the plan got
+	// before its first call of Section.
+	Title string
+
+	// Entries are the steps and the waits of the section, in order.
 	Entries []Entry
-	Notes   []Note
+
+	// Notes are the notes of the section, in order.
+	Notes []Note
 }
 
-// Note is a line printed with the plan, with the items it is about.
+// Note is a line that Virga prints with the plan, for something that the person
+// must know and that is not a step.
 type Note struct {
-	Text  string
+	// Text is the line.
+	Text string
+
+	// Items are the things that the note is about, such as the names of
+	// instances. Virga prints them under the line.
 	Items []string
 }
 
-// String is the note in one line, "<text>: <item>, <item>".
+// String returns the note in one line: "<text>: <item>, <item>", or the text
+// alone when the note has no items.
 func (n Note) String() string {
 	if len(n.Items) == 0 {
 		return n.Text
@@ -27,44 +41,56 @@ func (n Note) String() string {
 	return n.Text + ": " + strings.Join(n.Items, ", ")
 }
 
-// Summary is a line on what the operation is about to do, which a person reads right before saying yes.
+// Summary is a line on what the operation is about to do. Virga prints the
+// summary at the top of the plan, and again right before the person confirms.
 type Summary struct {
-	Text    string
-	Caution bool // what a person mustn't miss, such as data that is deleted or a run that will stop
+	// Text is the line.
+	Text string
+
+	// Caution marks a line that the person must not miss, such as data that
+	// the operation deletes or instances that it stops.
+	Caution bool
 }
 
-// Section starts a section, which the entries and the notes added from here on are in.
+// Section starts a new section with the heading title. The steps, the waits and
+// the notes that are added from here on belong to it.
 func (p *Plan) Section(title string) {
 	p.sections = append(p.sections, Section{Title: title})
 }
 
-// Note adds a note to the plan's last section, and the items it is about.
+// Note adds a note to the last section of the plan, with the items that the
+// note is about.
 func (p *Plan) Note(text string, items ...string) {
 	s := p.last()
 	s.Notes = append(s.Notes, Note{Text: text, Items: items})
 }
 
-// Summary adds a line on what the operation does.
+// Summary adds a line on what the operation does, for the summary of the plan.
 func (p *Plan) Summary(text string) {
 	p.summaries = append(p.summaries, Summary{Text: text})
 }
 
-// Caution adds a line on what the operation does that a person mustn't miss.
+// Caution adds a line to the summary of the plan that the person must not miss,
+// such as data that the operation deletes.
 func (p *Plan) Caution(text string) {
 	p.summaries = append(p.summaries, Summary{Text: text, Caution: true})
 }
 
-// Sections are the plan's sections in order, without those that got neither an entry nor a note.
+// Sections returns the sections of the plan in order, without those that got no
+// entry and no note.
 func (p *Plan) Sections() []Section {
 	return slices.DeleteFunc(slices.Clone(p.sections), func(s Section) bool { return len(s.Entries) == 0 && len(s.Notes) == 0 })
 }
 
-// Summaries are the lines on what the operation does, in the order they were added.
+// Summaries returns the lines of the summary, in the order in which they were
+// added.
 func (p *Plan) Summaries() []Summary {
 	return p.summaries
 }
 
-// Entries are the plan's steps and waits, in the order they were added.
+// Entries returns the steps and the waits of the plan, in the order in which
+// they were added. A test of a plan function reads them to see what the plan
+// does.
 func (p *Plan) Entries() []Entry {
 	var entries []Entry
 	for _, s := range p.sections {
@@ -74,7 +100,8 @@ func (p *Plan) Entries() []Entry {
 	return entries
 }
 
-// Notes are the plan's notes in the order they were added, each in one line.
+// Notes returns the notes of the plan in the order in which they were added,
+// each as one line.
 func (p *Plan) Notes() []string {
 	var notes []string
 

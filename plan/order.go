@@ -6,18 +6,33 @@ import (
 	"strings"
 )
 
-// Before says that member First comes before member Then where an operation works through the members one by one.
+// Before is a constraint on the order of an operation that works through the
+// members one by one, such as an update. It says that the member First comes
+// before the member Then. A module returns such constraints from a hook, and
+// the owner of the operation sorts the members with [Order].
 type Before struct {
+	// First and Then are the names of two members. First comes before Then.
 	First, Then string
-	Why         string // "node-3 runs the controller"
+
+	// Why says why, as a phrase such as "node-3 runs the controller". Virga
+	// prints it when the constraints can't all hold.
+	Why string
 }
 
-// String is the constraint as a refusal names it.
+// String returns the constraint as an error names it: "<first> before <then>
+// (<why>)".
 func (b Before) String() string {
 	return fmt.Sprintf("%s before %s (%s)", b.First, b.Then, b.Why)
 }
 
-// Order is preferred sorted so every constraint holds, taking at each place the first of preferred whose predecessors are placed.
+// Order returns the members of preferred in an order in which every constraint
+// holds. Where the constraints leave a choice, the member that is earlier in
+// preferred comes first. A constraint that names a member outside preferred
+// counts for nothing.
+//
+// Order returns an error when preferred has a member twice, and when the
+// constraints contradict each other. The error names the constraints that can't
+// hold together.
 func Order(preferred []string, constraints []Before) ([]string, error) {
 	listed := map[string]bool{}
 

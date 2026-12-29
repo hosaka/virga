@@ -5,10 +5,17 @@ import (
 	"time"
 )
 
-// PeersDeadline bounds PeersWait, which takes Incus a heartbeat, 10 seconds.
+// PeersDeadline is the deadline of [PeersWait]. Incus needs one heartbeat,
+// which is 10 seconds, to see that a member is back.
 const PeersDeadline = 2 * time.Minute
 
-// PeersWait is the wait until every member the cluster lists passes a request to every other, with those of except left out on both sides.
+// PeersWait returns a wait that holds when every member of the cluster reaches
+// every other member. Add it after a step that restarts a member or changes the
+// network between the members.
+//
+// The wait asks with AskPeers of [hosaka.cc/virga/module.Target] every two
+// seconds, for up to [PeersDeadline]. It leaves out the members that except
+// names: it doesn't ask them, and it asks no other member for them.
 func PeersWait(except ...string) Wait {
 	return Wait{
 		Name:     "every member reaches the others",
