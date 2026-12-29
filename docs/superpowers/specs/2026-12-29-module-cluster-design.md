@@ -56,7 +56,7 @@ modules:
 | `drives` | the drives that the pool is on, by their names in the topology, on each node that `in_local` doesn't list. IncusOS makes a pool of them. |
 | `layout` | the type of that IncusOS pool: `zfs-raid0`, `zfs-raid1`, `zfs-raid10`, `zfs-raidz1`, `zfs-raidz2` or `zfs-raidz3`. A pool of one drive can leave it out and is then `zfs-raid0`. A pool of more drives needs it. |
 | `in_local` | the nodes that have the pool as a volume in `local`, the pool that IncusOS itself has on every node |
-| `local_quota` | the quota of that volume, a size such as `20GiB`. Without the key the volume has no quota. |
+| `local_quota` | the quota of that volume, a size above zero with a unit, such as `20GiB`. Without the key the volume has no quota. |
 | `created_by` | `code` says that the code of the repository creates the Incus pool. Without the key bootstrap creates it. |
 
 Virga prepares the storage under each pool on every node, whoever creates the Incus pool, [incusos](2026-12-29-module-incusos-design.md). The source of the Incus pool on a node follows from the section. It is `local/<pool>` on a node that `in_local` lists, and `<pool>/incus` on every other node. `Settings.Source` returns it, and bootstrap, the join and the check below use that method, so the rule is in one place. A topology without the section has no pools.
@@ -64,9 +64,9 @@ Virga prepares the storage under each pool on every node, whoever creates the In
 The gate `topology` of bootstrap and join refuses a section that Virga can't create, and says why:
 
 - **The pool itself:** it is listed twice or has no name, it has the name `local`, its driver isn't `zfs`, or it has a `created_by` other than `code`.
-- **`in_local`:** it lists a node that the topology lacks, it lists a node twice, or the name of the pool isn't one that ZFS takes for a volume. Such a name is a letter, then letters, digits, `_`, `.`, `:` or `-`. A pool without `in_local` can have another name.
-- **`local_quota`:** the pool has no `in_local`, or the value isn't a size above zero.
-- **`drives` and `layout`:** a node outside `in_local` lacks a drive of the pool, a pool has no drives and `in_local` doesn't list every node, more than one drive has no layout, the layout is unknown, or a drive is in two pools, named with both.
+- **`in_local`:** it lists a node that the topology lacks, it lists a node twice, or the pool has a name that Virga refuses here: `pool 1data has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`. The rule is Virga's own. A pool without `in_local` can have another name.
+- **`local_quota`:** the pool has no `in_local`, the key has no value, or the value isn't a size above zero with a unit. For a key without a value the gate says `pool data has an empty local_quota, and a quota is a size such as 20GiB`. For `local_quota: 20` it says `pool data has local_quota "20", and a quota needs a unit, as in 20GiB`. An empty key doesn't mean a volume without a quota. IncusOS sets a quota only when it creates the volume, [Assumptions about upstream](../../UPSTREAM.md), so a quota that is missing by mistake can't be added to the volume later.
+- **`drives` and `layout`:** a node outside `in_local` lacks a drive of the pool, a pool has no drives and `in_local` doesn't list every node, more than one drive has no layout, the layout is unknown, or a drive is in two pools, named with both. For a pool without drives the refusal names a node that `in_local` misses, `pool data has no drives, and node-3 isn't in in_local`. When the pool has no `in_local`, it says `pool data has no drives`.
 
 **Virga never makes an Incus pool named `local`.** IncusOS makes one on `local/incus` when a node's Incus seed asks for the defaults or the node has no such seed. Virga's seeds switch the defaults off, [Installing IncusOS](2026-12-29-installing-incusos-design.md) and [incusos](2026-12-29-module-incusos-design.md). So code that expects the pool from IncusOS's defaults fails on a virtual copy, which is a virtual cluster made from the same topology. Code that creates the pool itself runs there. A join of a cluster that has the pool answers for it, below.
 
@@ -76,13 +76,13 @@ The gate `topology` of bootstrap and join refuses a section that Virga can't cre
 
 - Every member is `Online`.
 - Every pool that Incus lists is `Created` on every member.
-- Every pool of the section that Incus lists has, on each member, the source that the topology gives it there.
+- Every pool of the section that Incus lists has, on each member that is a node of the topology, the source that the topology gives it there.
 
 It also fails when no cluster is formed, when the list of the members, the pools, or the instances and the certificates couldn't be read, and when the section isn't valid.
 
 The part on the sources is `cluster.PoolSources`, which the package also exports by itself. A source can differ when the code of a repository creates the pool. If the code names a missing dataset of an IncusOS pool that the node has, Incus creates the dataset, [Assumptions about upstream](../../UPSTREAM.md). The apply then passes, and only this check shows the difference: `pool data has the source local/dta on node-2, and the topology gives it local/data there`. A pool that was read and has no source in the model fails it too, `pool data on node-2 has no source in the model`, as in a model that an earlier version of Virga recorded.
 
-`PoolSources` goes by the pool and not by the member's status, so it also compares a pool on a member that is `Evacuated`. It passes over a pool that wasn't read on a member and over one that is `Pending` for the cluster, and `Healthy` fails on both by its other parts. It has nothing to compare for a pool outside the section, or for a model whose topology has no section.
+`PoolSources` goes by the pool and not by the member's status, so it also compares a pool on a member that is `Evacuated`. It passes over a pool that wasn't read on a member and over one that is `Pending` for the cluster, and `Healthy` fails on both by its other parts. It also passes over a member that the topology lacks, because the topology gives the pool no source there. It has nothing to compare for a pool outside the section, or for a model whose topology has no section.
 
 ## `virga cluster bootstrap`
 
@@ -141,12 +141,12 @@ Joins one installed node, a new one or one rebuilt after a loss.
 | `the cluster is formed` | there is no cluster to join |
 | `node <node> can join` | it isn't ready, its Incus doesn't answer, or one of the two refusals below |
 | `release of <node>` | its release wasn't read, or a member runs another, so it would join on another Incus version and the cluster would block. Or, while the node is still to join, the release of a member that is `Online` wasn't read: `node-2 is Online and its release wasn't read: <why>. Run this again once every member that is Online answers on its IncusOS API. One that is down is passed over once Incus has it Offline`. A member of any other status that wasn't read is passed over, so a cluster with a lost member can still take a node |
-| `sources of the pools` | a pool of the section has another source on a member that is `Online` than the topology gives it there, or it wasn't read on such a member. The texts are those of the check above, and `pool data on node-2 wasn't read: <why>`. Without the gate the join makes the cluster uneven without a word, because it answers with the topology's source. |
+| `sources of the pools` | a pool of the section has another source on a member that is `Online` than the topology gives it there, it wasn't read on such a member, or the cluster's pools weren't read. The texts are those of the check above, `pool data on node-2 wasn't read: <why>` and `the cluster's pools weren't read: <why>`. Without the gate the join makes the cluster uneven without a word, because it answers with the topology's source. |
 | `sources of the pools outside the topology` | the join can't give a source for a pool outside the section, for one of the reasons below. The gate is in the plan only when the join gives a source for such a pool or is refused. It judges the model that the plan is made from, on a resume the recorded one, since the join sends what that model has. |
 | `pool <node>:local`, when the `in_local` of a pool lists the node | as bootstrap's |
 | the drive rule below, for each of its drives | a drive boots the node or belongs to another pool |
 
-Both gates on the sources pass over a member that isn't `Online`, because Incus forwards the read of a pool to its member and one that is down gives no source. They also pass over a pool that is `Pending` for the cluster, since the cluster doesn't have it.
+Both gates on the sources pass over a member that isn't `Online`, because Incus forwards the read of a pool to its member and one that is down gives no source. They also pass over a pool that is `Pending` for the cluster, since the cluster doesn't have it. The gate `sources of the pools` passes over a member that the topology lacks, as the check does.
 
 Whether the node can join is decided by what its own Incus says and whether the cluster has a member of its name:
 
@@ -193,19 +193,20 @@ A pool whose creation failed is one that the cluster has, also while it is `Pend
 | What the model has | What the gate says |
 |---|---|
 | two sources | `pool fast has the source fast/incus on node-1 and local/fast on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node` |
+| two sources for the pool `local`, which the section can't list | `pool local has the source local/incus on node-1 and local/other on node-2, and the cluster section of the topology doesn't list it. The section can't list a pool named local, so a module has to answer the join for it` |
 | a member that is `Online` whose pool wasn't read | `pool local on node-2 wasn't read: <why>` |
 | no member that is `Online` | `pool local isn't in the cluster section of the topology, and no member that is Online gave its source` |
 | members without a source for the pool | `pool fast isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it` |
 | the source that the topology gives a pool of the section on the node | `pool local has the source local/incus, which is where the topology puts pool incus on node-3. Give one of them another name` |
 | no pools, since they couldn't be listed | `the cluster's pools weren't read: <why>` |
 
-The gate says the same for a pool named `local`. The gate `topology` refuses that name in the section, so for that pool a module has to answer instead.
+When the members have no source for the pool `local`, the refusal ends with the same last sentence as the one for its two sources. The gate `topology` refuses that name in the section, so only a module can answer for that pool.
 
 linstor answers for its Incus pool. No module of Virga answers for a network, and one kind of network needs it: on a cluster with a `physical` network Incus refuses the join with `Invalid value for network "uplink" option "parent": Required value`, unless a module of yours answers for its `parent`. Incus has created the pools on the node by then, so the node's own Incus keeps its local pool, and each later try fails with `Config key "source" is cluster member specific` until that pool is deleted on the node. Phase 13b has the join answer for it, [Phase 13b: a node of a plain cluster is replaced](2026-12-28-phase-13-a-node-is-replaced-design.md#phase-13b-a-node-of-a-plain-cluster-is-replaced).
 
 **A volume in `local` that still holds an earlier pool** makes Incus refuse the join with `Provided ZFS pool (or dataset) isn't empty`. For a pool of the section the storage step is done on such a node, since the volume is there, and Virga deletes no volume. The join fails, and the pools that Incus created on the node before the refused one stay there. A former member gets into this state when its Incus alone was reset, with `POST /1.0/applications/incus/:factory-reset` of its IncusOS API. The reset deletes Incus's database, and the membership with it, and leaves `local` with its volumes. A node that was removed and neither installed again nor reset is refused earlier, by the gate `node <node> can join`, because its Incus is still clustered.
 
-The way out is to install the node again and join it. IncusOS wipes the disk that it installs on, and `local` with it, so the data in the volume is lost. `TestClusterStorageNode` proves that a node in `in_local` that is installed again joins without `--wipe`.
+The way out is to install the node again and join it. IncusOS wipes the disk that it installs on, and `local` with it, so the data in the volume is lost. It refuses a disk that has a partition table, unless the install seed has `force_install`. Both are as read in IncusOS's code and not tried, [Assumptions about upstream](../../UPSTREAM.md). `TestClusterStorageNode` proves that a node in `in_local` that is installed again joins without `--wipe`.
 
 `POST /1.0/system/storage/:delete-volume` on the node deletes a single volume, as read in IncusOS's code and not tried, [Assumptions about upstream](../../UPSTREAM.md), and it destroys the volume's data.
 
