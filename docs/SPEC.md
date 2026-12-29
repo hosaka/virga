@@ -2,7 +2,7 @@
 
 Virga is one tool that runs the routine operations on a cluster of [Incus](https://github.com/lxc/incus) and [IncusOS](https://github.com/lxc/incus-os), and that tests them on a virtual copy of the cluster. The name is a word for rain that evaporates before it reaches the ground. In the same way, your changes fall on a virtual cluster before they reach production or real hardware.
 
-This document is an overview. [Where to read more](#where-to-read-more) lists the documents that have the details, the reasons for each decision and the records of the tests.
+This document is an overview. [Where to read more](#where-to-read-more) lists the documents that go further.
 
 Virga rests on three ideas:
 
@@ -36,7 +36,7 @@ Virga leaves these things out:
 
 ## Requirements
 
-To run operations on a real cluster, Virga needs little. The machine that it runs on must reach the cluster and have an Incus remote for it. Virga runs on Linux and macOS, on x86_64 and aarch64. A repository with a `virga/` directory also needs a Go toolchain, [The adapter](superpowers/specs/2026-12-29-adapter-design.md).
+To run operations on a real cluster, Virga needs little. The machine that it runs on must reach the cluster and have an Incus remote for it. Virga runs on Linux and macOS, on x86_64 and aarch64. A repository with a `virga/` directory also needs a Go toolchain.
 
 A virtual cluster needs more of its host:
 
@@ -44,14 +44,14 @@ A virtual cluster needs more of its host:
 |---|---|
 | Linux on x86_64 | Nobody tested a virtual cluster on aarch64 yet. |
 | `/dev/kvm`, readable and writable | The nodes are KVM virtual machines. |
-| An Incus daemon with the QEMU driver and UEFI firmware, under an Incus remote with the name `virga` | The daemon runs the machines, and Virga builds on no other remote, [The substrate](superpowers/specs/2026-12-29-substrate-design.md). |
+| An Incus daemon with the QEMU driver and UEFI firmware, under an Incus remote with the name `virga` | The daemon runs the machines, and Virga builds on no other remote. |
 | Firmware that reports a Secure Boot state | IncusOS does not boot without one. |
 | swtpm | Incus starts it for the TPM of each machine, and IncusOS requires a TPM. |
 | A btrfs storage pool on that server, which you give to Virga or which Virga creates on a loop file | A layer is a snapshot of every machine at the same moment. |
 | Memory for the topology, 4 GiB for each node by default | The reference topology has three nodes and takes about 12 GiB. |
-| A connection from each node to the host, on the address of the bridge and on a port that Virga picks | The mirror, which is the part of Virga that serves a release to the nodes, listens there, [Releases](superpowers/specs/2026-12-29-incusos-releases-design.md). |
-| For a repository whose tofu code Virga applies: `git` and `tofu` | Virga builds its copy of the repository from the list that git gives, [Working with your HCL](superpowers/specs/2026-12-29-seam-design.md), and tofu runs on the copy, [tofu](superpowers/specs/2026-12-29-module-tofu-design.md). |
-| Disk for the release store, about 4.3 GB for each release | The store holds the files of the release and its install ISO, decompressed, [What Virga reads and writes](superpowers/specs/2026-12-29-files-design.md). |
+| A connection from each node to the host, on the address of the bridge and on a port that Virga picks | The mirror, which is the part of Virga that serves a release to the nodes, listens there. |
+| For a repository whose tofu code Virga applies: `git` and `tofu` | Virga builds its copy of the repository from the list that git gives, and tofu runs on the copy. |
+| Disk for the release store, about 4.3 GB for each release | The store holds the files of the release and its install ISO, decompressed. |
 
 ### Incus and IncusOS
 
@@ -68,7 +68,7 @@ Virga does not support a cluster that runs Incus on another operating system, be
 
 ## How the parts work together
 
-Virga has an engine and modules. The engine knows Incus, IncusOS and clusters, and the modules hold the operations. A thin adapter in your repository lists the modules and says what is specific to your setup. [Packages](superpowers/specs/2026-12-29-packages-design.md) lists the packages of the engine.
+Virga has an engine and modules. The engine knows Incus, IncusOS and clusters, and the modules hold the operations. A thin adapter in your repository lists the modules and says what is specific to your setup.
 
 ### Operations
 
@@ -85,8 +85,6 @@ A plan has four kinds of entry:
 
 Virga evaluates every gate of every module before anything changes, and it reports all the failures together. If a gate fails, Virga refuses the operation and changes nothing. If all gates pass, the operation writes a record before its first entry. A cluster has at most one unfinished operation, and `virga operation resume` continues an operation that stopped. Every gate runs again on the live cluster at a resume.
 
-Read more in [The model and checks](superpowers/specs/2026-12-29-model-and-checks-design.md) and [Operations](superpowers/specs/2026-12-29-operations-design.md). [Logging and error reporting](superpowers/specs/2026-12-29-logging-and-errors-design.md) says what a run prints.
-
 ### Modules
 
 A module is a Go package. It holds the part of the model that it observes, its checks, the operations that it owns, and its part in the operations of other modules. The module that owns an operation exports one hook interface for that operation. When another module implements the interface, it takes part, and the plan of the owner calls every loaded module that does.
@@ -101,7 +99,7 @@ Virga has five modules of its own, and they use this interface and nothing else:
 | `ovn` | It reads and judges the OVN networks of the cluster. It takes OVN through a join, a reboot, an update, a power-off and a power-on. |
 | `tofu` | It applies your infrastructure code to a virtual cluster, and it refuses a real cluster. |
 
-Virga without a repository carries `incusos` and `cluster`. A repository adds the other modules that it needs, and its own. [The module interface](superpowers/specs/2026-12-29-module-interface-design.md) has the interface, and each module has a design: [incusos](superpowers/specs/2026-12-29-module-incusos-design.md), [cluster](superpowers/specs/2026-12-29-module-cluster-design.md), [linstor](superpowers/specs/2026-12-29-module-linstor-design.md), [ovn](superpowers/specs/2026-12-29-module-ovn-design.md) and [tofu](superpowers/specs/2026-12-29-module-tofu-design.md).
+Virga without a repository carries `incusos` and `cluster`. A repository adds the other modules that it needs, and its own.
 
 ### The virtual cluster
 
@@ -112,8 +110,6 @@ The substrate is the part of the engine that makes the machines of a virtual clu
 A release is one version of IncusOS, with the image of the operating system and every application that upstream publishes under that version. A virtual cluster runs exactly one release until a test updates it. Virga pins each virtual node to its release, so the node finds no update. The release store keeps the releases in the cache directory, and the mirror serves them to the nodes.
 
 Virga installs each node from two ISO images: the install image of the release, and a seed image with the files that IncusOS reads the configuration of the node from.
-
-Read more in [The topology](superpowers/specs/2026-12-29-topology-design.md), [The substrate](superpowers/specs/2026-12-29-substrate-design.md), [Releases](superpowers/specs/2026-12-29-incusos-releases-design.md) and [Installing IncusOS](superpowers/specs/2026-12-29-installing-incusos-design.md).
 
 ### Environments and layers
 
@@ -131,8 +127,6 @@ A layer is the state of a whole virtual cluster at one point of its build. Virga
 
 The key of a layer is a hash of the key of the layer below, the data of the layer and the code that builds it. If the key of a layer does not match, Virga does not restore the layer, and it uses no layer again silently. An edit to the code that builds a layer makes that layer and every layer above it stale.
 
-Read more in [Environments](superpowers/specs/2026-12-29-environments-design.md) and [Layers and the cache](superpowers/specs/2026-12-29-layers-design.md).
-
 ### Your repository
 
 The adapter is a Go module in a `virga/` directory next to your infrastructure code. It is the only code that knows that your repository exists. It lists the modules, and it holds the topology, your own modules and your scenarios.
@@ -147,8 +141,6 @@ Virga does not instrument your infrastructure code. It feeds it. Every input to 
 
 This is the seam. The copy is the staged copy of your repository. Virga builds it from the files that git tracks and the files that git does not ignore, with the changes that you did not commit yet. The `tofu` module runs `tofu` on the staged copy and keeps the state of tofu with the environment.
 
-Read more in [The adapter](superpowers/specs/2026-12-29-adapter-design.md) and [Working with your HCL](superpowers/specs/2026-12-29-seam-design.md).
-
 ### Tests
 
 A scenario is a Go test in the `virga/` directory, and `virga test` runs the scenarios. The steps of a scenario are subtests. A step that fails leaves the environment as it was, so that you can look at it. A scenario asks for an operation by its intent, and a binding says who carries the operation out: the operation as its module declares it, an external command of yours, or you by hand.
@@ -157,7 +149,7 @@ The package `harness` gives a scenario its tools. A fault is something that the 
 
 Virga tests itself in three ways. Unit tests run the checks and the decisions of an operation on recorded models. System tests run the engine and the modules on a virtual cluster. The examples under `examples/` are complete small repositories with scenarios of their own.
 
-Read more in [The harness](superpowers/specs/2026-12-29-harness-design.md), [Faults](superpowers/specs/2026-12-29-faults-design.md) and [Virga's own tests](superpowers/specs/2026-12-29-own-tests-design.md). [How Virga is tested](TESTING.md) says how to run the tests.
+[How Virga is tested](TESTING.md) says how to run the tests.
 
 ### Real clusters
 
@@ -165,31 +157,18 @@ Nothing touches a real cluster unless `--cluster <remote>` names it. The remote 
 
 An operation that changes a real cluster shows its plan first. The header of the plan names the cluster, and the operation then needs `--yes` or the word `yes` typed at a terminal. Commands that only read need neither. Virga uses the client certificate of the remote, so it gets the access that the operator has already and no more.
 
-Read more in [Real clusters](superpowers/specs/2026-12-29-real-clusters-design.md).
-
 ### The command line
 
 People and agents use the same command line. It follows the conventions of the Incus command line, and every command explains itself in its help.
 
 `virga status` prints the state of the cluster. `virga <module> <operation>` runs an operation, for example `virga cluster remove node-1`. `virga <module> <check>` observes one time and prints whether the check holds. `virga env` and `virga operation` work on virtual clusters and on operation records. `virga init` creates the `virga/` directory, and `virga test` runs its scenarios.
 
-Read more in [Command line interface](superpowers/specs/2026-12-29-cli-design.md).
-
 ## Where to read more
+
+Three more documents go further than this overview:
 
 | Document | What it holds |
 |---|---|
-| [`README.md`](../README.md) | How to install Virga and take the first steps |
 | [`docs/TESTING.md`](TESTING.md) | How to run and write the tests of Virga, and how to set up a runner |
 | [`docs/ROADMAP.md`](ROADMAP.md) | Each phase with its state, the further work, the limitations, and what was tested on real hardware |
 | [`docs/UPSTREAM.md`](UPSTREAM.md) | What Virga relies on in Incus, IncusOS and other upstream projects without a promise in their documentation |
-| [`docs/superpowers/specs/`](superpowers/specs/) | The designs, each a dated file |
-| [`docs/superpowers/plans/`](superpowers/plans/) | The plans, each of which implements a design |
-
-The designs have three kinds:
-
-- A design by subject holds the state of one part of Virga on 2026-12-29. On that day this specification was split into designs. [Toolchain](superpowers/specs/2026-12-29-toolchain-design.md) is one that no section above names.
-- A design of a phase says what the phase delivers and how its proof went. `docs/ROADMAP.md` links to each one.
-- A later design describes one change, and it names the earlier designs that it changes.
-
-[Virga design](superpowers/specs/2026-12-18-virga-design.md) is the first design, which Virga grew from. It is background only. Where it differs from a later design, the later design is right, and [Where the later designs depart from this one](superpowers/specs/2026-12-18-virga-design.md#where-the-later-designs-depart-from-this-one) lists the differences up to 2026-12-29.
