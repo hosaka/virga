@@ -31,7 +31,7 @@ Please note that macOS binaries are built but are not actively tested on real ha
 If you use [mise](https://mise.jdx.dev) to pin the tools of each repository, add Virga there. This needs Go too:
 
 ```bash
-mise use go:hosaka.cc/virga/cmd/virga
+mise use --pin go:hosaka.cc/virga/cmd/virga
 ```
 
 ## Getting Started
