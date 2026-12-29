@@ -23,7 +23,7 @@ var ErrLocked = errors.New("the environment is in use")
 var ErrExists = errors.New("the environment already exists")
 
 // ErrSchema means the environment's keys are of a schema this Virga can't read.
-var ErrSchema = errors.New("the environment's schema isn't the one this Virga reads")
+var ErrSchema = errors.New("this version of Virga can't read the environment")
 
 // ErrNotFound means the host has no environment of that name.
 var ErrNotFound = errors.New("the environment doesn't exist")
