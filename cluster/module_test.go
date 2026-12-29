@@ -157,6 +157,21 @@ func shorten(t *testing.T, dial, request time.Duration) {
 
 func TestObserveCluster(t *testing.T) {
 	nodes := threeMembers(t)
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/storage-pools/data", func(r *http.Request) (int, any) {
+			pool := api.StoragePool{Name: "data", Driver: "zfs", Status: "Created"}
+
+			switch r.URL.Query().Get("target") {
+			case "node-2":
+				pool.Config = map[string]string{"source": "local/data"}
+			case "node-3":
+				return http.StatusInternalServerError, "boom"
+			}
+
+			return http.StatusOK, pool
+		})
+	}
+
 	s := cluster.From(observe(t, envTarget(t, nodes)))
 
 	for _, name := range []string{"node-1", "node-2", "node-3"} {
@@ -170,8 +185,13 @@ func TestObserveCluster(t *testing.T) {
 		t.Fatalf("the instances are %+v, unread %q, want %+v", s.Instances, s.Unread, want)
 	}
 
-	if len(s.Pools["data"]) != 3 || s.Pools["data"]["node-2"] != (cluster.Pool{Status: "Created"}) {
-		t.Fatalf("the pools are %+v, want data Created on each of the three members", s.Pools)
+	if len(s.Pools["data"]) != 3 || s.Pools["data"]["node-2"] != (cluster.Pool{Status: "Created", Source: "local/data"}) {
+		t.Fatalf("the pools are %+v, want data Created on node-2 with the source local/data", s.Pools)
+	}
+
+	lost := s.Pools["data"]["node-3"]
+	if lost.Unread == "" || lost.Source != "" {
+		t.Fatalf("the pool on node-3 is %+v, want it unread with no source", lost)
 	}
 
 	if !slices.Contains(requests(nodes), "GET /1.0/storage-pools/data?target=node-2") {

@@ -235,6 +235,10 @@ type Pool struct {
 	// "Created", "Pending" or "Errored".
 	Status string `json:"status"`
 
+	// Source is the source that the pool's config has on the member, such as
+	// "local/data". It is "" when the pool wasn't read.
+	Source string `json:"source,omitempty"`
+
 	// Unread says why the pool couldn't be read on the member. It is ""
 	// when the pool was read.
 	Unread string `json:"unread,omitempty"`

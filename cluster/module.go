@@ -756,5 +756,5 @@ func readPool(ctx context.Context, srv incus.InstanceServer, name string) Pool {
 		return Pool{Unread: module.WhyUnread(ctx, "the pool's read", err)}
 	}
 
-	return Pool{Status: pool.Status}
+	return Pool{Status: pool.Status, Source: pool.Config["source"]}
 }
