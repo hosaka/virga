@@ -1,4 +1,33 @@
-// Package model is the typed state of one cluster at one moment, and the checks that judge it.
+// Package model has the model, which is the state of one cluster as Virga read
+// it at one moment, and the checks that judge a model.
+//
+// A [Cluster] is one model. It has a core, which Virga reads itself: the nodes,
+// the server and the members. A node is a machine, and a member is a node that
+// Incus counts in the cluster. Beside the core, the model has one part for each
+// loaded module, which that module reads and owns.
+//
+// A module author meets the model in three places:
+//
+//   - The Observe of a module gets the model so far and returns the module's
+//     part.
+//   - A [Check] judges a model. A module lists its checks as [NamedCheck]
+//     values, and virga status runs them.
+//   - The plan function of an operation gets the model and decides from it what
+//     the operation does.
+//
+// # Saved models
+//
+// A model encodes to JSON, and [Decode] and [Load] read it back. The command
+// virga model record saves the model of a cluster to a file. A test loads such
+// a file and judges checks and plans on it without a cluster.
+//
+// # Failures of a check
+//
+// A check returns a plain error for a state that can still change.
+// [WontRecover] marks a failure that waiting can't fix, and [Unjudged] marks
+// the failure of a gate that waits on another gate.
+//
+// Start with [Cluster] and [Check].
 package model
 
 import (
@@ -11,81 +40,154 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// CoreName is the document's key for the core, so no module may take it.
+// CoreName is the key of the core in a saved model. A module can't have this
+// name.
 const CoreName = "core"
 
+// The reasons that a model has no list of the members. [Cluster.MemberNames]
+// returns an error that wraps one of them.
 var (
-	// ErrNoCluster means that no cluster is formed.
+	// ErrNoCluster means that no cluster is formed: no server answered as a
+	// member of one.
 	ErrNoCluster = errors.New("no cluster is formed")
 
-	// ErrMembersUnread means that a formed cluster's member list wasn't read, so nothing is known of its members.
+	// ErrMembersUnread means that a cluster is formed, but its list of the
+	// members wasn't read. Nothing is known about its members then.
 	ErrMembersUnread = errors.New("the cluster didn't list its members")
 )
 
-// MemberStatus is a member's status as Incus reports it, kept as it is when it's none of those below.
+// MemberStatus is the status of a member as Incus reports it. A status that
+// Incus adds later is kept as Incus writes it.
 type MemberStatus string
 
-// The statuses Incus reports for a member.
+// The statuses that Incus reports for a member.
 const (
-	Online     MemberStatus = "Online"
-	Offline    MemberStatus = "Offline"
+	// Online is the status of a member that is in service.
+	Online MemberStatus = "Online"
+
+	// Offline is the status of a member that Incus got no heartbeat from in
+	// time.
+	Offline MemberStatus = "Offline"
+
+	// Evacuating is the status of a member while incus cluster evacuate
+	// moves or stops its instances.
 	Evacuating MemberStatus = "Evacuating"
-	Evacuated  MemberStatus = "Evacuated"
-	Restoring  MemberStatus = "Restoring"
-	Blocked    MemberStatus = "Blocked"
+
+	// Evacuated is the status of a member after its evacuation, until
+	// someone restores it.
+	Evacuated MemberStatus = "Evacuated"
+
+	// Restoring is the status of a member while incus cluster restore
+	// brings its instances back.
+	Restoring MemberStatus = "Restoring"
+
+	// Blocked is the status of a member that runs an older version of Incus
+	// than the others, so the cluster waits for its update.
+	Blocked MemberStatus = "Blocked"
 )
 
-// Cluster is the model: the core the engine owns and one part per loaded module.
+// Cluster is the model: the state of one cluster as Virga read it at one
+// moment. The exported fields are the core, which Virga reads itself. The part
+// of each loaded module is behind [Cluster.Part].
+//
+// A model is for reading. The Observe of a module returns its part, and Virga
+// puts it into the model.
 type Cluster struct {
-	// Topology is the cluster's description as it was given, nil when a real cluster is read without one.
+	// Topology is the description of the cluster as the setup gave it. It
+	// is nil when Virga reads a real cluster without a topology.
 	Topology *topology.Topology `json:"topology,omitempty"`
 
-	// Nodes holds every node of the topology and every member, by name.
+	// Nodes has every node of the topology and every member of the cluster,
+	// by name.
 	Nodes map[string]Node `json:"nodes"`
 
-	// Server is what GET /1.0 says, nil until the cluster is formed and while its member list can't be read.
+	// Server is what the cluster answers on GET /1.0. It is nil while no
+	// cluster is formed, and while a formed cluster doesn't list its
+	// members.
 	Server *Server `json:"server,omitempty"`
 
-	// MembersUnread is why a cluster that answered gave no list of its members, as without a quorum. Server is nil then. It is "" when the list was read or no cluster answered.
+	// MembersUnread says why a cluster that answered gave no list of its
+	// members, for example because it has no quorum. Server is nil then. It
+	// is "" when the list was read, and when no cluster answered.
 	MembersUnread string `json:"members_unread,omitempty"`
 
-	// Members holds what GET /1.0/cluster/members says, by name. A check goes through them by MemberNames, since a list that wasn't read is empty here too.
+	// Members has what the cluster answers on GET /1.0/cluster/members, by
+	// the name of the member. It is empty too when the list wasn't read, so
+	// a check gets the names from MemberNames, which tells the two cases
+	// apart.
 	Members map[string]Member `json:"members"`
 
 	parts map[string]any
 }
 
-// Node is a machine of the cluster.
+// Node is one machine of the cluster, whether Incus counts it as a member or
+// not.
 type Node struct {
-	Address        string `json:"address"`                   // host:port of its Incus API
-	OwnCertificate string `json:"own_certificate,omitempty"` // PEM that a node which is no member of a formed real cluster is held to in place of the cluster's. Nothing has verified it.
+	// Address is the host and port of the node's Incus API.
+	Address string `json:"address"`
+
+	// OwnCertificate is the certificate, as PEM, that the node must present
+	// in place of the cluster's certificate. Only a node that is not a
+	// member of a formed real cluster has one. Nothing verified it: it is
+	// the certificate that the node presented when Virga first read it.
+	OwnCertificate string `json:"own_certificate,omitempty"`
 }
 
-// Server is the server's version, its cluster-wide config keys and where it answered.
+// Server is what the cluster says about itself on GET /1.0.
 type Server struct {
-	Version     string            `json:"version"`
-	Config      map[string]string `json:"config"`
-	Address     string            `json:"address"`     // host:port of the server that answered
-	Fingerprint string            `json:"fingerprint"` // of the cluster's certificate
+	// Version is the version of Incus on the server that answered.
+	Version string `json:"version"`
+
+	// Config has the configuration keys of the server that hold for the
+	// whole cluster, without the keys that hold a secret.
+	Config map[string]string `json:"config"`
+
+	// Address is the host and port of the server that answered.
+	Address string `json:"address"`
+
+	// Fingerprint is the fingerprint of the cluster's certificate.
+	Fingerprint string `json:"fingerprint"`
 }
 
-// Member is a node that Incus counts in the cluster.
+// Member is a node that Incus counts in the cluster, with what Incus lists for
+// it.
 type Member struct {
-	Address       string       `json:"address"`
-	Roles         []string     `json:"roles"`
-	Status        MemberStatus `json:"status"`
-	Message       string       `json:"message"`
-	Architecture  string       `json:"architecture"`
-	FailureDomain string       `json:"failure_domain"`
-	Groups        []string     `json:"groups"`
+	// Address is the host and port that the cluster lists for the member.
+	Address string `json:"address"`
+
+	// Roles are the roles of the member in the cluster, such as
+	// "database-leader".
+	Roles []string `json:"roles"`
+
+	// Status is the status of the member, such as Online.
+	Status MemberStatus `json:"status"`
+
+	// Message is what Incus says beside the status.
+	Message string `json:"message"`
+
+	// Architecture is the architecture of the member, such as "x86_64".
+	Architecture string `json:"architecture"`
+
+	// FailureDomain is the failure domain that the member is in.
+	FailureDomain string `json:"failure_domain"`
+
+	// Groups are the cluster groups that the member is in.
+	Groups []string `json:"groups"`
 }
 
-// New returns a model with no nodes, no members, no server and no parts.
+// New returns an empty model: no nodes, no members, no server and no parts. A
+// test fills one to judge a check on it.
 func New() *Cluster {
 	return &Cluster{Nodes: map[string]Node{}, Members: map[string]Member{}}
 }
 
-// MemberNames are the names of c's members in order. It fails when their list wasn't read, as ErrMembersUnread or ErrNoCluster. A formed cluster has a member, so an empty list counts as unread.
+// MemberNames returns the names of the members, sorted. A check uses it to go
+// through the members, because it tells a cluster without members apart from a
+// list that wasn't read.
+//
+// It returns an error that wraps [ErrNoCluster] when no cluster is formed, and
+// one that wraps [ErrMembersUnread] when the list wasn't read. A formed cluster
+// has at least one member, so an empty list counts as not read.
 func (c *Cluster) MemberNames() ([]string, error) {
 	switch {
 	case c.MembersUnread != "":
@@ -99,7 +201,10 @@ func (c *Cluster) MemberNames() ([]string, error) {
 	return slices.Sorted(maps.Keys(c.Members)), nil
 }
 
-// SetPart sets the part of a module, replacing the one it had.
+// SetPart puts part into the model as the part of module, in place of the part
+// that the module had. Virga calls it with what the Observe of a module
+// returns, and a test calls it to build a model. It panics when module is
+// "core".
 func (c *Cluster) SetPart(module string, part any) {
 	if module == CoreName {
 		panic("model: a module can't be named " + CoreName)
@@ -112,7 +217,13 @@ func (c *Cluster) SetPart(module string, part any) {
 	c.parts[module] = part
 }
 
-// Part returns a module's part, and panics naming the module when the model has none.
+// Part returns the part of module, as the value that the module's Observe or
+// DecodePart returned. The caller asserts its type. Virga's own modules have a
+// function From that does both, such as From of [hosaka.cc/virga/cluster].
+//
+// Part panics when the model has no part of that module. A module that names
+// the other module in its Reads can rely on the part. Other code asks
+// [Cluster.HasPart] first.
 func (c *Cluster) Part(module string) any {
 	part, ok := c.parts[module]
 	if !ok {
@@ -122,14 +233,17 @@ func (c *Cluster) Part(module string) any {
 	return part
 }
 
-// HasPart reports whether the model has a part of module.
+// HasPart reports whether the model has a part of module. A model has none when
+// the module isn't loaded, and when the model was made before any module
+// observed.
 func (c *Cluster) HasPart(module string) bool {
 	_, ok := c.parts[module]
 
 	return ok
 }
 
-// Modules names the modules the model has parts of, sorted.
+// Modules returns the names of the modules that the model has a part of,
+// sorted.
 func (c *Cluster) Modules() []string {
 	return slices.Sorted(maps.Keys(c.parts))
 }
@@ -150,7 +264,11 @@ var hiddenKeys = map[string]bool{
 // The words that mark a key as a secret when they end its last dotted segment.
 var secretWords = []string{"key", "password", "secret", "token"}
 
-// Secret reports whether a config key holds a secret: one Incus hides, or one whose last dotted segment's last _ or - word is key, password, secret or token.
+// Secret reports whether the Incus configuration key holds a secret, so that
+// its value must stay out of a model and out of what Virga prints. It is true
+// for the server keys that Incus itself hides, and for a key whose last word is
+// key, password, secret or token. A period, an underscore or a hyphen ends a
+// word.
 func Secret(key string) bool {
 	if hiddenKeys[key] || (strings.HasPrefix(key, "logging.") && strings.HasSuffix(key, ".target.password")) {
 		return true
