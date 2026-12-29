@@ -656,7 +656,7 @@ Virga's own repository carries a reference topology from the start, deliberately
 5. **Remove and update, then bindings:** a module's part in another's operation, external commands, and by hand.
 6. **Then the first real user config:** the linstor and ovn modules, its adapter with the seam and its own modules, and a node-loss scenario as the first Go test against it. Where the config has its own tooling for an operation, bind it as an external command first and the module second, and compare until they agree.
 
-## Where this departs from DESIGN.md
+## Where the later designs depart from this one
 
 This table was a section of `docs/SPEC.md` until 2026-12-29. It lists where the specification of that day departs from this design.
 

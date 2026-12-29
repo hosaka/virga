@@ -192,4 +192,4 @@ The designs have three kinds:
 - A design of a phase says what the phase delivers and how its proof went. `docs/ROADMAP.md` links to each one.
 - A later design describes one change, and it names the earlier designs that it changes.
 
-[Virga design](superpowers/specs/2026-12-18-virga-design.md) is the first design, which Virga grew from. It is background only. Where it differs from a later design, the later design is right, and [Where this departs from DESIGN.md](superpowers/specs/2026-12-18-virga-design.md#where-this-departs-from-design-md) lists the differences.
+[Virga design](superpowers/specs/2026-12-18-virga-design.md) is the first design, which Virga grew from. It is background only. Where it differs from a later design, the later design is right, and [Where the later designs depart from this one](superpowers/specs/2026-12-18-virga-design.md#where-the-later-designs-depart-from-this-one) lists the differences up to 2026-12-29.
