@@ -39,6 +39,10 @@ shell. Without one, shell runs $SHELL, /bin/sh when it's unset, and needs a term
 stdin. The configuration holds the environment's client key, in a directory only you
 can read, and is removed when the shell or the command ends.
 
+A shell on an environment no test has used counts as work by hand, which virga test
+doesn't replace unasked. One on what a test left doesn't count, so the next virga test
+replaces what you change there.
+
 shell takes no lock, so it opens on an environment a test holds, such as one whose test
 waits on a person for virga env continue. Run virga env continue outside this shell. A
 virga started inside finds no virga remote, since the configuration has only the
@@ -89,7 +93,7 @@ func (a *app) envShell(cmd *cobra.Command, name string, command []string) error 
 		return refusal{fmt.Errorf("stdin isn't a terminal, and a shell would wait on it. Give the command to run after --, as virga env shell %s -- <command>", name)}
 	}
 
-	_, target, _, err := a.startEnv(name)
+	_, target, e, err := a.startEnv(name)
 	if err != nil {
 		return err
 	}
@@ -104,7 +108,26 @@ func (a *app) envShell(cmd *cobra.Command, name string, command []string) error 
 		return err
 	}
 
+	err = usedInShell(e)
+	if err != nil {
+		return err
+	}
+
 	return a.shellOn(cmd, name, target, c, command)
+}
+
+// usedInShell records on the environment e that a shell opens on it. It leaves a use there is, since a shell on what a test left is for looking, and an environment another process works on, since a shell takes no lock.
+func usedInShell(e *env.Env) error {
+	if e.Holder != nil {
+		return nil
+	}
+
+	use, err := e.Use()
+	if err != nil || use != nil {
+		return err
+	}
+
+	return usedByHand(e, "virga env shell")
 }
 
 // shellOn runs command, or a shell when there's none, with an Incus client configuration that reaches t, the environment name's cluster, and removes the configuration once it ends. It holds the signals for the configuration's whole life.

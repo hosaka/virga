@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -437,9 +438,10 @@ func (a *app) envShowCommand() *cobra.Command {
 		Short: "Show an environment as a document",
 		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
 release, the directory it was created from, the layer its machines run from, subnet, host
-settings and lock, the nodes a fault destroyed, which virga env start leaves down, each
-node's address and MAC, and the topology it was created from. The environment's client
-key is never shown, and its certificate is left out.
+settings and lock, who last used its cluster since that layer was put there, the nodes a
+fault destroyed, which virga env start leaves down, each node's address and MAC, and the
+topology it was created from. The environment's client key is never shown, and its
+certificate is left out.
 
 Exit codes:
   0  shown
@@ -491,6 +493,7 @@ type envDocument struct {
 	Pool       string             `json:"pool"`
 	SecureBoot bool               `json:"secureboot"`
 	Lock       *env.Holder        `json:"lock"`
+	Use        *env.Use           `json:"use"`  // nil when none is recorded since the layer was put there
 	Lost       []string           `json:"lost"` // empty, not null, when no node is lost
 	Nodes      []nodeDocument     `json:"nodes"`
 	Topology   *topology.Topology `json:"topology"`
@@ -515,6 +518,11 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 		return envDocument{}, err
 	}
 
+	use, err := e.Use()
+	if err != nil {
+		return envDocument{}, err
+	}
+
 	nodes := make([]nodeDocument, 0, len(e.Topology.Nodes))
 	for _, n := range e.Topology.Nodes {
 		nodes = append(nodes, nodeDocument{Name: n.Name, Address: e.NodeAddress(n.Name).Addr(), MAC: e.MAC(n.Name)})
@@ -530,6 +538,7 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 		Pool:       e.Settings.Pool,
 		SecureBoot: e.Settings.SecureBoot,
 		Lock:       e.Holder,
+		Use:        use,
 		Lost:       lost,
 		Nodes:      nodes,
 		Topology:   e.Topology,
@@ -631,6 +640,11 @@ func (a *app) locked(cmd *cobra.Command, e *env.Env, do func() error) error {
 	}
 
 	return errors.Join(do(), e.Unlock())
+}
+
+// usedByHand records on the environment e that command used its cluster, so no test replaces it unasked.
+func usedByHand(e *env.Env, command string) error {
+	return e.SetUse(&env.Use{Command: command, Time: time.Now().UTC().Truncate(time.Second)})
 }
 
 // layersAt are what the environment's layers are judged and built with at the release version, "" for the environment's own, with r's request log on the release store unless r is nil.

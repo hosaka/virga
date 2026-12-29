@@ -59,6 +59,19 @@ func ShellOn(ctx context.Context, stdout io.Writer, name string, t *module.Targe
 	}
 }
 
+// OperateOn carries q out through r on the environment e, as an operation's command does.
+func OperateOn(ctx context.Context, r *runtime.Run, e *env.Env, q runtime.Request) error {
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+
+	return (&app{stdout: io.Discard}).operate(cmd, r, e, q, false)
+}
+
+// UsedInShell records on e that env shell opens on it.
+func UsedInShell(e *env.Env) error {
+	return usedInShell(e)
+}
+
 // SetRemoveConfig has env shell remove its configuration with remove.
 func SetRemoveConfig(remove func(dir string) error) {
 	removeConfig = remove
