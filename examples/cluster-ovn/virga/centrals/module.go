@@ -30,13 +30,17 @@ type SetupArgs struct{}
 // Setup brings OVN up on an environment and applies the repository's root.
 var Setup = op.New(op.Spec[SetupArgs]{
 	Name:    "setup",
-	Summary: "Bring OVN up on an environment and apply the repository's tofu root",
-	Description: `Bring OVN up on an environment and apply the repository's tofu root. It makes the
-instances of OVN's centrals, installs OVN in them at the series the members run, switches on
-each member's OVN service and applies the whole root, which has the networks and the apps.
-Run again it changes nothing on a cluster whose OVN works, and installs the members' series
-once an update has brought another, one central after the other. A real cluster is refused,
-since Virga applies tofu code to an environment alone.`,
+	Summary: "Set up OVN on an environment and apply the repository's OpenTofu code",
+	Description: `Set up OVN on an environment and apply the repository's OpenTofu code. A real cluster is
+refused, because Virga applies OpenTofu code only to an environment.
+
+Virga creates the instances that run OVN's databases, called the centrals, and installs
+OVN in them. They get the same OVN series as the members. Then Virga switches on the OVN
+service of each member and applies all of the code, which has the networks and the apps.
+
+You can run the command again. If OVN works, nothing changes. If an update brought
+another OVN series to the members, Virga installs that series in one central after the
+other.`,
 	Examples: []string{"virga centrals setup"},
 	Plan:     planSetup,
 })
