@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -350,10 +351,35 @@ func unfinishedOn(h *substrate.Host, records *runtime.Records, name string) (*ru
 // envColumns are env list's columns.
 var envColumns = []column[env.Summary]{
 	{'n', "NAME", func(s env.Summary) string { return s.Name }},
+	{'S', "STATE", machinesText},
 	{'r', "RELEASE", func(s env.Summary) string { return s.Release }},
 	{'N', "NODES", func(s env.Summary) string { return strconv.Itoa(s.Nodes) }},
 	{'s', "SUBNET", func(s env.Summary) string { return s.Subnet }},
+	{'c', "CREATED", func(s env.Summary) string {
+		if s.Created == nil {
+			return "-"
+		}
+
+		return timeText(*s.Created)
+	}},
+	{'f', "FROM", func(s env.Summary) string { return cmp.Or(s.From, "-") }},
 	{'l', "LOCK", func(s env.Summary) string { return lockText(s.Holder) }},
+}
+
+// machinesText is whether the environment's machines run, with how many when only some do.
+func machinesText(s env.Summary) string {
+	switch s.Running {
+	case 0:
+		if s.Machines == 0 {
+			return "no machines"
+		}
+
+		return "stopped"
+	case s.Machines:
+		return "running"
+	default:
+		return fmt.Sprintf("%d of %d running", s.Running, s.Machines)
+	}
 }
 
 func (a *app) envListCommand() *cobra.Command {
@@ -362,9 +388,13 @@ func (a *app) envListCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the environments on the virga remote",
-		Long: `List the environments on the virga remote by name: the release each is pinned to,
-its count of nodes, its test LAN and the process that holds its lock, - when it's free.
-It lists an environment of another schema too, for virga env delete to remove.
+		Long: `List the environments on the virga remote by name: whether its machines run, the
+release each is pinned to, its count of nodes, its test LAN, when it was created and
+from which directory, and the process that holds its lock, - when it's free. It lists an
+environment of another schema too, for virga env delete to remove.
+
+A test leaves its cluster running, and one that runs takes the memory of all its nodes.
+virga env stop powers it off. An environment that says no directory is of an older Virga.
 
 ` + columns.help() + `
 json and yaml print every environment's whole record, whatever -c says.
@@ -374,7 +404,7 @@ Exit codes:
   1  the list failed
   2  refused: a usage error or no virga remote`,
 		Example: `  virga env list
-  virga env list -c nl
+  virga env list -c nScf
   virga env list --format csv`,
 		Args: cobra.NoArgs,
 		RunE: a.runs(func(*cobra.Command, []string) error {
@@ -406,10 +436,10 @@ func (a *app) envShowCommand() *cobra.Command {
 		Use:   "show [name]",
 		Short: "Show an environment as a document",
 		Long: `Show an environment as a YAML document, or JSON with --format json: its id, schema,
-release, the layer its machines run from, subnet, host settings and lock, the nodes a
-fault destroyed, which virga env start leaves down, each node's address and MAC, and the
-topology it was created from. The environment's client key is never shown, and its
-certificate is left out.
+release, the directory it was created from, the layer its machines run from, subnet, host
+settings and lock, the nodes a fault destroyed, which virga env start leaves down, each
+node's address and MAC, and the topology it was created from. The environment's client
+key is never shown, and its certificate is left out.
 
 Exit codes:
   0  shown
@@ -455,6 +485,7 @@ type envDocument struct {
 	ID         string             `json:"id"`
 	Schema     string             `json:"schema"`
 	Release    string             `json:"release"`
+	From       string             `json:"from"`  // "" when it isn't recorded
 	Layer      *env.LayerRef      `json:"layer"` // nil when none is set
 	Subnet     netip.Prefix       `json:"subnet"`
 	Pool       string             `json:"pool"`
@@ -494,6 +525,7 @@ func envDocumentOf(e *env.Env) (envDocument, error) {
 		ID:         e.ID,
 		Schema:     env.Schema,
 		Release:    e.Release,
+		From:       e.From,
 		Subnet:     e.Subnet,
 		Pool:       e.Settings.Pool,
 		SecureBoot: e.Settings.SecureBoot,

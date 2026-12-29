@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
@@ -27,6 +28,11 @@ func SnapshotTable(states []runtime.LayerState, letters string) ([]string, [][]s
 	header, rows := columns.table(states)
 
 	return header, rows, nil
+}
+
+// EnvTable is env list's header and rows of list, in every column.
+func EnvTable(list []env.Summary) ([]string, [][]string) {
+	return newColumns(envColumns...).table(list)
 }
 
 // WaitForChildren waits until every process --detach started has ended.
