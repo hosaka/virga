@@ -15,6 +15,7 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -22,7 +23,6 @@ import (
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/seam"
-	"hosaka.cc/virga/topology"
 )
 
 // chainNames are the layers chain builds, in order.
@@ -462,7 +462,7 @@ func (unknownCoder) Code(roots [][]string) ([][]layerkey.Input, error) {
 func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
 	const release = "202612151427"
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 	f := former{worldModule{w: newWorld()}, oneStep("form", nil, nil)}
 	modules := []module.Module{f}
 	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
@@ -494,7 +494,7 @@ func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
 func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 	const release = "202612151427"
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 	f, s := former{worldModule{w: newWorld()}, oneStep("form", nil, nil)}, newStager(nil)
 	modules := []module.Module{f, s}
 
@@ -630,7 +630,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 	const release = "202612151427"
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 
 	for name, tc := range map[string]struct {
 		build func(t *testing.T, root string, stage func() error) error // the layer's one step
@@ -774,7 +774,7 @@ func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
 		since   = " changed since the layer's key was taken, so it wasn't run. Run virga test again"
 	)
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 
 	for name, tc := range map[string]struct {
 		bound  string // the operation a command is bound to, "" for none
@@ -894,7 +894,7 @@ func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
 	modules := []module.Module{former{worldModule{w: newWorld()}, form}}
 	clustered := layer.New("clustered", layer.Installed, form.With(struct{}{}))
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 	known := engine.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: coder{}}
 
 	wantedWith := func(bound map[op.Definition]string) []layerkey.Manifest {

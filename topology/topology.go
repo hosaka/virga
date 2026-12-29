@@ -35,8 +35,8 @@
 //
 // Virga itself calls [Parse], [Topology.Validate], [Topology.CheckModules] and
 // [Topology.WithoutHardware], and a module calls none of them on the topology
-// that it gets. A test can make a topology of its own with [Parse], [MustParse]
-// or [Reference].
+// that it gets. A test can make a topology of its own with [Parse] or
+// [Reference].
 package topology
 
 import (
@@ -47,7 +47,6 @@ import (
 	"maps"
 	"net"
 	"net/netip"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -275,34 +274,6 @@ func misread(err error) string {
 	}
 
 	return "not a YAML document"
-}
-
-// MustParse reads a topology as [Parse] does, and panics when Parse returns an
-// error. It is for a topology that the program carries in its own code, such as
-// the one of a test.
-func MustParse(data []byte) *Topology {
-	t, err := Parse(data)
-	if err != nil {
-		panic(err)
-	}
-
-	return t
-}
-
-// Load reads a topology from the YAML file at path, as [Parse] does. An error
-// of Parse starts with path.
-func Load(path string) (*Topology, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	t, err := Parse(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	return t, nil
 }
 
 // YAML returns the topology as a YAML document that [Parse] reads back. The

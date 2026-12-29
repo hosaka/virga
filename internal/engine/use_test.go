@@ -11,13 +11,13 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/topology"
 )
 
 // usedHost is the environment lab on a fake host, at the layer installed, with the named layer mine that was taken by the command line or by a test.
@@ -34,7 +34,7 @@ func newUsedHost(t *testing.T, byHand bool) *usedHost {
 
 	const release = "202612151427"
 
-	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
+	top := fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")
 
 	stored, err := layerkey.Wanted(layer.Installed, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}}, nil, coder{})
 	if err != nil {
@@ -201,7 +201,7 @@ func TestATestDoesNotDeleteALayerTakenByHand(t *testing.T) {
 		h := newUsedHost(t, tc.byHand)
 
 		// Another topology makes empty stale, so the environment has to be created again.
-		h.layers.Topology = topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}, {name: node-2}]\n"))
+		h.layers.Topology = fake.Topology(t, "name: lab\nnodes: [{name: node-1}, {name: node-2}]\n")
 
 		deletes := func() bool {
 			return slices.ContainsFunc(h.Requests(), func(r string) bool {
@@ -284,7 +284,7 @@ func TestTheRefusalNamesAllThatWouldGoAndOnlyWaysThatWork(t *testing.T) {
 		}
 
 		if tc.recreate {
-			h.layers.Topology = topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}, {name: node-2}]\n"))
+			h.layers.Topology = fake.Topology(t, "name: lab\nnodes: [{name: node-1}, {name: node-2}]\n")
 		}
 
 		err := h.ensure(t, engine.Want{Layer: "installed", Test: true})

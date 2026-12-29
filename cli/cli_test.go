@@ -652,7 +652,7 @@ func TestEnvCreateFindsOnlyASettingNotGiven(t *testing.T) {
 			args = append(args, flag)
 		}
 
-		code, _, stderr := runWith(t, cli.Config{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))}, args...)
+		code, _, stderr := runWith(t, cli.Config{Topology: fake.Topology(t, "name: lab\nnodes: [{name: node-1}]\n")}, args...)
 
 		bodies := host.Bodies("/1.0/projects")
 		if code != 1 || len(bodies) != 1 {

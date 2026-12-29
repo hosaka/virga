@@ -90,14 +90,14 @@ func TestInit(t *testing.T) {
 		t.Fatalf(".gitignore = %q, %v, want install images ignored", ignored, err)
 	}
 
-	top, err := topology.Load(filepath.Join(dir, "topology.yaml"))
-	if err != nil || top.Name != "lab-2" {
-		t.Fatalf("Load(topology.yaml) = %+v, %v, want the name lab-2", top, err)
-	}
-
 	written, err := os.ReadFile(filepath.Join(dir, "topology.yaml"))
 	if err != nil || bytes.Contains(written, []byte("release:")) {
 		t.Fatalf("topology.yaml = %q, %v, want no release", written, err)
+	}
+
+	top, err := topology.Parse(written)
+	if err != nil || top.Name != "lab-2" {
+		t.Fatalf("Parse(topology.yaml) = %+v, %v, want the name lab-2", top, err)
 	}
 
 	// The test that the update's help shows, with the starter's imports.
