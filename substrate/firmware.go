@@ -52,7 +52,7 @@ func (h *Host) SecureBoot(ctx context.Context, pool string) (bool, error) {
 		err = fmt.Errorf("it took longer than %s: %w", firmwareLimit, err)
 	}
 
-	return false, fmt.Errorf("finding out whether this host's UEFI firmware has Secure Boot: %w. Say it with VIRGA_SECUREBOOT=true or false for virga test, or with --secureboot or --secureboot=false for virga env create", err)
+	return false, fmt.Errorf("Virga couldn't find out whether this host's UEFI firmware has Secure Boot: %w. Set it yourself, with VIRGA_SECUREBOOT=true or false for virga test, or with --secureboot or --secureboot=false for virga env create", err)
 }
 
 // tryFirmware starts an empty machine on the generic firmware in a project of its own, reads the setting and deletes the project.
