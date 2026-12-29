@@ -1,4 +1,96 @@
-// Package cluster is the module that owns the cluster as Incus sees it: its members, its instances and its storage pools.
+// Package cluster is the module of Virga that owns the cluster as Incus sees
+// it: its members, its instances, its storage pools and the certificates that
+// it trusts.
+//
+// The module has the operations that form a cluster, add a member, remove a
+// member, and power the whole cluster off and on. An operation is a command
+// that changes a cluster, such as virga cluster join. It reads the cluster,
+// decides a plan, and only then acts.
+//
+// To use the module, add a [Module] to the Modules of your
+// [hosaka.cc/virga.Setup] and [Clustered] to its Layers. Add an
+// [incusos.Module] to the Modules too, because this module reads its part.
+//
+// A module of your own uses this package to read what this module observed, to
+// judge it with the checks, and to take part in the operations.
+//
+// # The part
+//
+// The model is the state of one cluster as Virga read it at one moment, and a
+// part is what one module reads and owns in the model. The part of this module
+// is a [State], and [From] returns it from a model. It has the answer of each
+// node, the instances, the status of each storage pool on each member, and
+// more. If your module calls From, name "cluster" in its Reads.
+//
+// # The checks
+//
+// A check is a function that judges a model. [Healthy] is the check behind
+// virga cluster healthy. [MemberIs], [PoolsCreatedOn] and [PoolCreated] make a
+// check for one member or one pool. Give a check to a gate, a wait or a
+// postcondition of a plan, or to a test.
+//
+// # The operations
+//
+// The operations are [Bootstrap], [Join], [Remove], [PowerOff] and [PowerOn].
+// Each has a type for its arguments, such as [JoinArgs]. A call such as
+// Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
+// which a layer and a test take.
+//
+// A module of your own takes part in an operation when it implements a hook
+// interface of that operation. Virga calls the hook while it makes the plan,
+// and the hook adds gates, steps and waits of its own to the plan. Each hook
+// gets the model that the plan is made from. When an operation is resumed,
+// Virga makes the plan again from the model that it recorded when the operation
+// started, so the model shows the cluster as it was before the earlier run
+// changed it. The hook interfaces are:
+//
+//   - [Bootstrapper] takes part in a bootstrap, at the point where the cluster
+//     is formed.
+//   - [Joiner] takes part in a join, before and after the node joins.
+//     [MemberConfigurer] and [DriveOwner] answer what a join asks.
+//   - [Remover] takes part in the removal of a member.
+//   - [PowerOffer] takes part in a power-off, and [PowerOner] in a power-on.
+//   - [Infrastructure] names the instances that the cluster itself needs.
+//
+// A power-off and a power-on sort the instances into two kinds. Infrastructure
+// is each instance that a module names with [Infrastructure], such as the
+// instance that the controller of LINSTOR runs in. Every other instance is an
+// app. A power-off stops the apps, and the infrastructure runs until its member
+// goes off. A power-on waits for the infrastructure and then starts the apps.
+//
+// [Bootstraps], [PowerOffBegan] and [AppStartsBegan] tell a hook more about the
+// plan that it adds to.
+//
+// # The layer
+//
+// An environment is a virtual cluster that Virga builds for tests, and a layer
+// is the saved state of a whole environment at one point of its build.
+// [Clustered] is the layer in which the cluster is formed. Build the layers of
+// your own on it.
+//
+// # Functions for the code of a module
+//
+//   - [Exec] runs a command in an instance.
+//   - [StartInstance] starts an instance, and [IsRunning] says whether a status
+//     is that of an instance that runs.
+//   - [HoldersOf] finds the instance that has an address.
+//   - [EvacuationOf] says what the evacuation of a member does to the instances
+//     on it.
+//   - [CreatePool] creates a storage pool of Incus on a new cluster.
+//
+// # The topology
+//
+// A topology is the description of a cluster. The module reads its section
+// cluster, which lists the storage pools that every member gets. [Settings] is
+// that section.
+//
+// # What Virga's own modules call
+//
+// Some names are exported because the linstor and ovn modules of Virga call
+// them: [SettingsOf], [CheckLayout], [Settings.PoolSpecs], [Resolve],
+// [ReadInError], [InfrastructureOf], [WithLocalPools], [Enumerated] and
+// [NoState]. A module of your own can call them, but it usually has no reason
+// to.
 package cluster
 
 import (
@@ -28,7 +120,12 @@ const (
 	vmVolume        = "virtual-machine"
 )
 
-// Module is the cluster module.
+// Module is the cluster module. Add a Module{} to the Modules of your
+// [hosaka.cc/virga.Setup], together with an [incusos.Module].
+//
+// Module implements [module.Module], [module.Diagnoser],
+// [module.StatusColumns], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga
+// calls its methods. A module of your own doesn't call them.
 type Module struct{}
 
 var (
@@ -39,17 +136,38 @@ var (
 	_ op.Power             = Module{}
 )
 
-// Name is the key of its part in the model.
+// Name returns "cluster". It is the key of the module's part in the model, the
+// word after virga in the module's commands, and the key of the module's
+// section in a topology.
 func (Module) Name() string {
 	return moduleName
 }
 
-// Reads names incusos, whose part the module's gates read.
+// Reads returns the one name "incusos", because the gates of the module's
+// operations read the part of the incusos module.
 func (Module) Reads() []string {
 	return []string{"incusos"}
 }
 
-// Observe reads every node in parallel with the cluster's pools and then its lists, once it's formed, each within RequestTimeout, and what the module kept.
+// Observe reads the module's part from the cluster and returns it as a
+// *[State]. Virga calls it in each observation, and [State] says what each
+// field has.
+//
+// Observe asks every node of c at the node's own address, all at the same time:
+// whether something accepts a connection there, and whether the Incus there
+// says that it is clustered. If c has a cluster, Observe also reads through the
+// cluster. It reads the storage pools with their status on each member and the
+// managed networks, and then the instances of every project, the certificates
+// that the cluster trusts and the volumes of each pool. The read of one node,
+// the read of the pools and networks, and the read of the other lists have
+// [module.RequestTimeout] each.
+//
+// kept is the document that the module kept about the cluster, which becomes
+// the Kept of the part.
+//
+// A read that fails is no error. Observe puts the reason into the part, in a
+// field such as Unread, and a check reports it. Observe returns an error when
+// kept isn't a document of this module, and when ctx ends.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	list, err := decodeKept(kept)
 	if err != nil {
@@ -121,7 +239,9 @@ func decodeKept(doc json.RawMessage) (*Kept, error) {
 	return &kept, nil
 }
 
-// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
+// DecodePart reads the module's part from data, which is the JSON that a saved
+// model has under "cluster". It returns the part as a *[State]. It returns an
+// error when data has a field that State doesn't have.
 func (Module) DecodePart(data []byte) (any, error) {
 	var s State
 
@@ -133,7 +253,9 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks are what virga status evaluates.
+// Checks returns the one named check of the module, cluster.healthy, which is
+// [Healthy]. virga status runs it, and it is also the command virga cluster
+// healthy.
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{
 		Name:    "cluster.healthy",
@@ -148,22 +270,29 @@ runs. The linstor and ovn modules have checks for the first two.`,
 	}}
 }
 
-// Operations are bootstrap, join, remove, poweroff and poweron.
+// Operations returns the operations of the module: [Bootstrap], [Join],
+// [Remove], [PowerOff] and [PowerOn]. Each is a command such as virga cluster
+// bootstrap.
 func (Module) Operations() []op.Definition {
 	return []op.Definition{Bootstrap, Join, Remove, PowerOff, PowerOn}
 }
 
-// PowerOff is the intent of a poweroff, which virga env stop runs.
+// PowerOff returns the intent to run the operation [PowerOff]. virga env stop
+// runs it on an environment.
 func (Module) PowerOff() op.Intent {
 	return PowerOff.With(PowerOffArgs{})
 }
 
-// PowerOn is the intent of a power-on, which virga env start runs.
+// PowerOn returns the intent to run the operation [PowerOn] without
+// --all-stopped. virga env start runs it on an environment.
 func (Module) PowerOn() op.Intent {
 	return PowerOn.With(PowerOnArgs{})
 }
 
-// StatusColumns are whether something answers at each node's address and whether its Incus says it's clustered.
+// StatusColumns returns the two columns that the module adds to the table of
+// virga status. ANSWERS says whether anything answers at the address of the
+// node. CLUSTERED says whether the Incus of the node says that it is part of a
+// cluster, and it has "-" when that Incus wasn't read.
 func (Module) StatusColumns() []module.Column {
 	return []module.Column{
 		{Header: "ANSWERS", Help: "whether anything answers at the node's address", Value: answers},
@@ -193,7 +322,16 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// Diagnose asks the node's own Incus API whether it's clustered, its member name, the members it sees, its roles and the status of each pool on it, then gives from the model why a pool's read on it through the cluster failed.
+// Diagnose asks the Incus of node at the node's own address and returns what it
+// found, within [module.RequestTimeout]. Virga calls it when a wait of an
+// operation runs out of time.
+//
+// If the Incus doesn't answer, the one line says why. If it answers and isn't
+// clustered, the one line says so. Otherwise the lines have the status of each
+// member as this node sees it, the roles of the node, and the status of each
+// storage pool on it. They also have its name as a member when that isn't node.
+// The last lines come from c: for each pool, why its read on this member
+// through the cluster failed.
 func (Module) Diagnose(ctx context.Context, t *module.Target, c *model.Cluster, node string) module.Diagnosis {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()

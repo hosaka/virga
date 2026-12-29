@@ -24,7 +24,29 @@ const globalDir = "global"
 // imagesRemote is the remote of the public image server in every client configuration, as in the Incus client's own first one.
 const imagesRemote = "images"
 
-// ClientConfig writes an Incus client configuration whose default remote is t's cluster under t's name, beside the public image server images, in a new directory only this user can read. The remote of a target without entries lists every member online. The caller removes dir.
+// ClientConfig writes an Incus client configuration for the cluster of the
+// target t, so that another program, such as incus or tofu, can reach the
+// cluster. It returns the directory of the configuration and the name of the
+// cluster's remote in it, which is the Name of t. c is a model of the cluster.
+// Give the directory to [ClientEnv].
+//
+// The directory is new, and only this user can read it. The configuration has
+// the cluster as its default remote and the public image server as the remote
+// images. It has the client certificate of t. The client key is a link to the
+// ClientKeyFile of t when t has one, and a copy of the key otherwise. So the
+// caller must remove dir when the program ended.
+//
+// If t has Entries, they are the URLs of the remote, and ClientConfig sends no
+// request. Otherwise ClientConfig asks the nodes. For a formed cluster, the
+// remote gets the server of c and every other member that is online, when one
+// of them answers. Before a cluster is formed, the remote gets the first node
+// that answers. In both cases the configuration verifies the servers with the
+// ServerCertificate of t. If t has none and ClientConfig asked the nodes, it
+// uses the certificate that the answering server gave.
+//
+// ClientConfig returns an error that wraps [ErrRefused] when the Name of t is
+// local or images, which the Incus client has as remotes of its own. It returns
+// another error when no node answers.
 func ClientConfig(ctx context.Context, t *module.Target, c *model.Cluster) (dir, remote string, err error) {
 	dir, _, err = clientConfig(ctx, t, c)
 	if err != nil {
@@ -86,7 +108,16 @@ func reservedRemote(name string) string {
 	}
 }
 
-// ClientEnv is this process's environment for a process that reaches the cluster through the configuration in dir: no INCUS_REMOTE or INCUS_PROJECT, INCUS_CONF dir and INCUS_GLOBAL_CONF an empty directory in it.
+// ClientEnv returns the environment variables for a process that reaches the
+// cluster through the configuration in dir, which [ClientConfig] wrote:
+//
+//	cmd.Env = runtime.ClientEnv(dir)
+//
+// The result is the environment of this process with four changes. INCUS_CONF
+// is dir. INCUS_GLOBAL_CONF is an empty directory in dir, so the Incus client
+// merges no system-wide remote in. The result has no INCUS_REMOTE and no
+// INCUS_PROJECT, so the process uses the default remote and the default project
+// of the configuration.
 func ClientEnv(dir string) []string {
 	environ := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")

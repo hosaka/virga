@@ -24,7 +24,29 @@ var takenFields = []string{databaseField, "tunnel_protocol", "tls_client_certifi
 
 var _ cluster.Joiner = Module{}
 
-// BeforeJoin adds the gates that say the node can become a chassis, and switches its OVN service on, since Incus connects to it as the node joins. One that is on already is sent the settings too, since it may not run.
+// BeforeJoin adds to the plan p what OVN needs before the node a.Node joins the
+// cluster. Virga calls it for virga cluster join, as a method of
+// [cluster.Joiner]. It adds nothing in the plan of virga cluster bootstrap.
+//
+// It adds these gates:
+//
+//   - "OVN has a leader": [HasLeader] passes. The gate refuses only when the
+//     check failed for 10 seconds, so that a central can restart.
+//   - "a member has OVN's database": another member is online and has its OVN
+//     service on.
+//   - "OVN lists no old chassis of <node>": OVN lists no chassis with the host
+//     name or the tunnel address of the node. A node that was installed again
+//     can have such a chassis from before. The gate passes when the OVN service
+//     of the node is on already.
+//
+// Then it adds the step "enable <node>'s OVN service". The step switches the
+// service on with a PUT request on the IncusOS API of the node. The node takes
+// the southbound database, the tunnel protocol and the TLS certificates and key
+// from the first member, by name, that is online and has its own service on.
+// The step sends this configuration to a node whose service is on already too.
+//
+// If the centrals run in no instance of the cluster, BeforeJoin adds a note
+// about that in place of the first and the third gate.
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := From(c)
 	if s.Connection == "" || cluster.Bootstraps(p) {
@@ -46,7 +68,16 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	p.Step(enableStep(p, c, a.Node, "the southbound database, the tunnel protocol and the TLS certificates and key of the first member by name that is online and has its own on", settingsFor(c, a.Node)))
 }
 
-// AfterJoin waits until the node is a chassis with its OVN networks started, and of centrals outside the cluster for the networks alone.
+// AfterJoin adds two waits to the plan p, for the time after the node a.Node
+// became a member. Virga calls it for virga cluster join, as a method of
+// [cluster.Joiner]. It adds nothing in the plan of virga cluster bootstrap.
+//
+//   - "<node> is a chassis": [ChassisOn] passes for the node, within 2 minutes.
+//   - "<node>'s OVN networks have started": [NetworksStartedOn] passes for the
+//     node, within 5 minutes.
+//
+// If the centrals run in no instance of the cluster, it adds the second wait
+// alone.
 func (Module) AfterJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := From(c)
 	if s.Connection == "" || cluster.Bootstraps(p) {

@@ -21,7 +21,23 @@ import (
 // incusPort is the port of a node's Incus API.
 const incusPort = 8443
 
-// ForEnv is the target of an environment's nodes, each at its own address. It is named by the environment's name and id, and keeps on its project.
+// ForEnv returns the target of the environment e. The target reaches each node
+// of the environment at the node's own address, on port 8443, and it presents
+// the client certificate of the environment.
+//
+// In a test, get the environment from the harness and send requests through the
+// target:
+//
+//	target := runtime.ForEnv(c.Env())
+//	srv, err := target.Incus(ctx, "https://"+target.Addresses["node-1"])
+//
+// The target is virtual, it has the topology of the environment, which
+// describes its nodes, and it doesn't verify the certificates of the nodes. Its
+// ID is "env:<name>:<id>" with the name and the id of the environment. Its
+// Keeper stores the documents that the modules keep on the Incus project of the
+// environment.
+//
+// ForEnv sends no request. Each call returns a new target.
 func ForEnv(e *env.Env) *module.Target {
 	addresses := map[string]string{}
 	for _, n := range e.Topology.Nodes {
@@ -41,7 +57,13 @@ func ForEnv(e *env.Env) *module.Target {
 	}
 }
 
-// FactsOf are what the machines of an environment have, without the cluster's address, which each staging finds.
+// FactsOf returns the facts of the environment e: its name, domain, subnet,
+// gateway and release, and for each node the name, the address, the MAC address
+// and the id of each drive. Virga writes the inputs of your OpenTofu code from
+// these facts when it makes the staged copy.
+//
+// The Address of the result is empty. It is the address of the cluster's API,
+// and Virga finds it anew for each staged copy.
 func FactsOf(e *env.Env) seam.Facts {
 	facts := seam.Facts{Name: e.Name, Domain: e.Topology.Domain, Subnet: e.Subnet, Gateway: e.Gateway(), Release: e.Release}
 
@@ -57,7 +79,26 @@ func FactsOf(e *env.Env) seam.Facts {
 	return facts
 }
 
-// ForTopology is the target of the real cluster name before the Incus client has a remote for it, its nodes at t's addresses with their servers unverified. It has the client's own certificate, connects to nothing and keeps in FileKeeper's files under module.RemoteID.
+// ForTopology returns the target of the real cluster name for the time in which
+// the Incus client has no remote for it, as before the cluster is formed. The
+// topology t is the description of the cluster and its nodes. The target
+// reaches each node at its address in t, and it doesn't verify the certificates
+// of the nodes.
+//
+// conf is the configuration of the Incus client. The target presents the
+// certificate that the client presents to name, which is the client's own
+// certificate unless a remote name has one. If the key of the certificate has a
+// password, ForTopology asks the PromptPassword of conf for it. The ID of the
+// target is [module.RemoteID] of name, and its Keeper is [FileKeeper].
+// ForTopology sends no request.
+//
+// It returns an error that wraps [ErrRefused] in these cases:
+//
+//   - A node of t has no address.
+//   - name can't be the name of a remote, because it is empty, has ":", "=" or
+//     "/" in it, or is local or images, which the Incus client has as remotes
+//     of its own.
+//   - The client has no certificate, or the certificate can't be read.
 func ForTopology(conf *cliconfig.Config, name string, t *topology.Topology) (*module.Target, error) {
 	if !t.Real() {
 		return nil, refused(fmt.Sprintf("Virga reaches the nodes of the new cluster %s at their addresses in the topology, but the nodes of the topology %s have no address. Give each node its address there", name, t.Name))
@@ -110,7 +151,25 @@ func checkRemoteName(name string) error {
 	return nil
 }
 
-// ForRemote is the target of a real cluster behind an Incus remote, read from the client's configuration and connecting to nothing. It has t when t's nodes have addresses. It names the configuration's file, and the key's when that holds the key as it is, and keeps in FileKeeper's files.
+// ForRemote returns the target of the real cluster behind remote, which is a
+// remote of the Incus client. conf is the configuration of the client.
+// ForRemote reads the configuration and its files, and it sends no request.
+//
+// The Entries of the target are the URLs of the remote, with the address that
+// worked last in front. The target presents the certificate that the client
+// presents to the remote. If the key of the certificate has a password,
+// ForRemote asks the PromptPassword of conf for it. The target verifies the
+// servers with the certificate that the client saved for the remote, or with
+// the certificate authorities of the system when the client saved none. Its
+// Keeper is [FileKeeper].
+//
+// t is the topology of the cluster, which is the description of the cluster and
+// its nodes. The target has it only when every node of t has an address.
+// Otherwise the Topology of the target is nil.
+//
+// ForRemote returns an error when the client has no such remote, when the
+// remote is not of the Incus protocol, when it logs in with OIDC, when one of
+// its URLs doesn't start with https://, and when a certificate can't be read.
 func ForRemote(conf *cliconfig.Config, remote string, t *topology.Topology) (*module.Target, error) {
 	r, ok := conf.Remotes[remote]
 	if !ok {
@@ -159,7 +218,15 @@ func ForRemote(conf *cliconfig.Config, remote string, t *topology.Topology) (*mo
 	}, nil
 }
 
-// ClientCertificate is the PEM certificate the client presents to the remote, its own one for "". It reads no key, and is "" when the certificate or its key is missing.
+// ClientCertificate returns the certificate that the Incus client presents to
+// remote, as PEM. conf is the configuration of the client. If remote is "", the
+// result is the client's own certificate, which the client presents to each
+// remote that has no certificate of its own.
+//
+// It returns "" and no error when the file of the certificate or the file of
+// its key doesn't exist. It doesn't read the key, so it never asks for the
+// password of a key. If remote is not "" and the client has no such remote, the
+// error wraps [ErrRefused].
 func ClientCertificate(conf *cliconfig.Config, remote string) (string, error) {
 	_, known := conf.Remotes[remote]
 	if remote != "" && !known {

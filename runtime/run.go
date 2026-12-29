@@ -1,4 +1,73 @@
-// Package runtime carries out Virga's work on a target: a run with its directory, log and printed events, waits on a check and the diagnosis of a timeout.
+// Package runtime carries out a run of Virga. A run is the work of one command
+// or of one test: it makes the target of a cluster, reads the cluster, carries
+// out the plan of an operation, and saves a record of the operation.
+//
+// Most of this package is what Virga itself calls, from its command line and
+// from its test harness. A module author meets only a few of its names, and
+// only in a test.
+//
+// # What a module author uses
+//
+// A scenario is a Go test in the virga/ directory of your repository. It runs
+// on an environment, which is a virtual cluster that Virga builds for tests. A
+// scenario uses this package for two things:
+//
+//   - [ForEnv] returns the target of an environment. A target is one cluster as
+//     a module reaches it. A test sends requests to the nodes through it, for
+//     example with Incus of [module.Target].
+//   - [OpenRecords] opens the records of the operations that ran on this
+//     machine. An operation is a command that changes a cluster, such as virga
+//     cluster join, and a record is what Virga saves of it. [Records.List] and
+//     [Records.Get] return a [Record]. [Records.Model] returns the state of the
+//     cluster at the start of an operation, and [Records.Log] returns an
+//     [Outcome] for each part of an operation that ended.
+//
+// A Record has a [Status] and a [Holder]. Read [ForEnv] first, and then
+// [Records].
+//
+// # What Virga calls
+//
+// Every other name is for Virga's own packages. The names are in these groups:
+//
+//   - A run. [Start] makes a [Run] from [Options]. The run has a directory with
+//     a log, it prints an [Event] for each thing that it does, and it works on
+//     one target. [ForRemote] and [ForTopology] make the target of a real
+//     cluster, which is a cluster behind a remote of the Incus client.
+//   - An operation. [Run.Operate] carries out a [Request]. It observes first,
+//     which means that it reads the cluster and builds the model. The model is
+//     the state of the cluster at one moment, and a check is a function that
+//     judges a model. Then Operate makes the plan, which is what the operation
+//     will do, and carries the plan out. A plan has gates, steps, waits and
+//     postconditions. A gate is a check that must hold before the first step,
+//     and a step is one change. A wait is a check that must hold within a
+//     deadline, and a postcondition is a check that says that the operation
+//     worked. A [Carrier] is a [Command] or a person ([ByHand]) that carries
+//     out an operation in place of the plan. [Run.Wait] and [Run.Diagnose] are
+//     the parts of Operate that other code calls too.
+//   - An environment. [Run.Ensure] brings an environment to a layer, which is
+//     the saved state of the whole environment at one point of its build. A
+//     layer has a key, which is a hash of everything that the layer is built
+//     from. A snapshot of a layer is current while its key is the key that this
+//     binary gives the layer, and it is stale after that. [Run.StartEnv] and
+//     [Run.StopEnv] start and stop the machines. [LayerStates],
+//     [Run.RestoreLayer], [Run.SnapshotLayer], [Run.DeleteLayer] and
+//     [Run.PruneLayers] list, restore, take and delete layers.
+//   - The Incus client. [ClientConfig] and [ClientEnv] give another program,
+//     such as incus or tofu, a way to the cluster of a target.
+//   - The repository. [Repository], [Staged] and [CheckSeam] are about the
+//     staged copy, which is the copy of your repository that Virga builds and
+//     runs tofu on. The seam manifest describes that copy. It is a part of the
+//     setup, which is the [hosaka.cc/virga.Setup] value in the main.go of the
+//     virga/ directory.
+//   - Signals. [Interruptible] and [Interrupts] end a piece of work when the
+//     process gets a signal such as SIGINT.
+//
+// # Errors
+//
+// Test for these errors with errors.Is. An error that wraps [ErrRefused] says
+// that Virga refused to do something before it changed anything. [ErrTimeout]
+// and [ErrStalled] are the errors of a wait that failed. [ErrNoRecord] and
+// [ErrRunning] come from [Records].
 package runtime
 
 import (
@@ -31,7 +100,11 @@ import (
 	"hosaka.cc/virga/seam"
 )
 
-// StateDir is Virga's state, $XDG_STATE_HOME or ~/.local/state, then /virga.
+// StateDir returns the directory in which Virga keeps its state on this
+// machine: the directories of the runs, the records of the operations, and the
+// documents that the modules keep about real clusters. It is
+// $XDG_STATE_HOME/virga, or ~/.local/state/virga when XDG_STATE_HOME is not
+// set.
 func StateDir() string {
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
@@ -42,33 +115,102 @@ func StateDir() string {
 	return filepath.Join(state, "virga")
 }
 
-// Machine is what the diagnosis reads of a virtual node no API route reaches. *substrate.Machine satisfies it.
+// Machine is the virtual machine of one node of an environment, as far as a
+// diagnosis reads it. When a wait runs out of time and a node answers no
+// module, Virga reads what the machine of the node says. [substrate.Machine]
+// implements this interface.
 type Machine interface {
+	// AgentReady reports whether the Incus agent in the machine answers.
 	AgentReady() (bool, error)
+
+	// ConsoleLog returns the text of the console log of the machine.
 	ConsoleLog() (string, error)
+
+	// Exec runs the command argv in the machine through the Incus agent and
+	// returns what the command printed.
 	Exec(ctx context.Context, argv ...string) (string, error)
 }
 
-// Options are what a run works with.
+// Options are what [Start] makes a run from. The zero Options make a run that
+// prints nothing, has no target and no module, and keeps its directory under
+// [StateDir].
 type Options struct {
-	StateDir string // "" is StateDir()
-	Out      io.Writer
-	JSON     bool           // events as JSON lines
-	Color    bool           // events as text in color, for a terminal
-	Target   *module.Target // nil until SetTarget gives the run one
-	Modules  []module.Module
-	Machine  func(node string) Machine // nil for a real cluster
-	Dir      string                    // the adapter's directory, where a command's relative path is from, "" for the working directory
-	Seam     *seam.Manifest            // the setup's, nil without one
-	Facts    *seam.Facts               // the environment's, without Address, nil for a real cluster
+	// StateDir is the directory of Virga's state. The run makes its own
+	// directory under it, and it reads and writes the records of operations
+	// there. If it is "", the run uses the result of StateDir.
+	StateDir string
 
-	Bound map[op.Definition]Command // carries out these operations wherever the run starts them itself, a layer's build included
+	// Out is where the run prints its events. If it is nil, the run prints
+	// nothing. The log of the run has every event in both cases.
+	Out io.Writer
+
+	// JSON makes the run print each event as one line of JSON, which is an
+	// Event. Without it the run prints text for a person.
+	JSON bool
+
+	// Color makes the run print its text in color, for a terminal. It does
+	// nothing when JSON is true.
+	Color bool
+
+	// Target is the cluster that the run works on. If it is nil, the run
+	// has no target until Run.SetTarget or Run.Ensure gives it one.
+	Target *module.Target
+
+	// Modules are the modules of the run. The run observes with them, and
+	// it carries out their operations. Start returns an error when
+	// module.Order refuses them.
+	Modules []module.Module
+
+	// Machine returns the virtual machine of a node of an environment, for
+	// the diagnosis. It is nil for a real cluster. Start uses it only when
+	// Target is set.
+	Machine func(node string) Machine
+
+	// Dir is the virga/ directory of the repository. The relative path of
+	// an external command that carries out an operation starts there, and
+	// Virga finds the repository from it when it makes the staged copy. If
+	// it is "", the working directory takes its place.
+	Dir string
+
+	// Seam is the seam manifest of the setup, which describes the staged
+	// copy of the repository. It is nil for a setup without one, and then
+	// no step can ask for a staged copy.
+	Seam *seam.Manifest
+
+	// Facts are the facts of the environment, such as the addresses of its
+	// nodes, as FactsOf returns them. Virga writes the inputs of your
+	// OpenTofu code from them. Leave Address empty, because the run finds
+	// it for each staged copy. Facts is nil for a real cluster.
+	Facts *seam.Facts
+
+	// Bound names the external command that carries out an operation in
+	// place of the plan of the operation, for each operation that has such
+	// a command. The run uses it wherever it starts an operation itself: in
+	// the build of a layer, and when it powers the cluster of an
+	// environment off and on. Run.Operate doesn't read it, because the
+	// Request names its own carrier with By. The file of each command is
+	// also a part of the key of the layer that its operation builds.
+	Bound map[op.Definition]Command
 }
 
-// Run is one invocation's work, its events printed and everything it did in its log.
+// Run is the work of one invocation of a command, or of one test. It has an id
+// and a directory of its own, and it works on one target.
+//
+// A run prints its events to the Out of its [Options]. It also writes the file
+// log in its directory, which has each event, each line of [Run.Log], and each
+// HTTP request that went through [Run.Transport], all with their times.
+//
+// [Start] makes a run. Call [Run.Close] when the work is over.
 type Run struct {
-	ID  string // 20261219-101530-1a2b3c4d
-	Dir string // <state>/virga/runs/<ID>
+	// ID is the id of the run. It is the time of the start in UTC and 8
+	// random hexadecimal digits, as in "20261219-101530-1a2b3c4d". The
+	// first record of an operation that the run creates gets the same id.
+	ID string
+
+	// Dir is the directory of the run, which is runs/<ID> under the
+	// directory of Virga's state. It has the log of the run, and the staged
+	// copy when a step asks for one.
+	Dir string
 
 	out     io.Writer
 	json    bool
@@ -96,16 +238,51 @@ type Run struct {
 	left    bool   // the last line shown was in a section that has ended
 }
 
-// Event is one line a run prints.
+// Event is one line that a run prints. When JSON is set in the [Options], the
+// run prints each event as one line of JSON with these fields. Otherwise it
+// prints text for a person. Most events have the form "<kind> <name>: <status>,
+// <message>", without the parts that are empty. If a step or a wait took 10
+// seconds or more, the line also says how long.
 type Event struct {
-	Time    time.Time `json:"time"`
-	Section string    `json:"section,omitempty"` // the title of the plan's section it is in
-	Kind    string    `json:"kind"`              // "plan", "summary", "caution", "gate", "note", "step", "wait", "post", "command", "by hand", "runbook", "operation", "diagnosis", "log", "env", "layer", "fault", "probe", or what Lines was given
-	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status,omitempty"` // "ok", "refused", "not judged", "to do", "done already", "to check", "waiting", "running", "done", "failed", "stopped", "already stopped", "no poweroff", "left down", "started", "restored", "stale", "building", "built", "taken", "deleted"
-	Message string    `json:"message,omitempty"`
-	Items   []string  `json:"items,omitempty"`   // what a note is about, such as instances
-	Seconds float64   `json:"seconds,omitempty"` // how long an entry that ended took
+	// Time is when the run printed the event, in UTC.
+	Time time.Time `json:"time"`
+
+	// Section is the title of the section of the plan that the event
+	// belongs to. It is "" for an event outside a section.
+	Section string `json:"section,omitempty"`
+
+	// Kind says what the event is about. The kinds of this package are
+	// "plan", "summary", "caution", "gate", "note", "step", "wait", "post",
+	// "command", "by hand", "runbook", "operation", "diagnosis", "log",
+	// "env" and "layer". A caller of Run.Lines or Run.Say gives a kind of
+	// its own, such as "install", "fault" or "probe".
+	Kind string `json:"kind"`
+
+	// Name is the name of the thing that the event is about, such as a
+	// step, a wait, a gate, a layer or an environment. It is "" when the
+	// kind needs no name.
+	Name string `json:"name,omitempty"`
+
+	// Status says how that thing stands. The statuses of this package are
+	// "ok", "refused", "not judged", "to do", "done already", "to check",
+	// "waiting", "running", "done", "failed", "stopped", "already stopped",
+	// "no poweroff", "left down", "started", "restored", "stale",
+	// "building", "built", "taken" and "deleted". It is "" for an event
+	// that is only a message.
+	Status string `json:"status,omitempty"`
+
+	// Message is free text on one line. The run puts ", " in the place of
+	// each line break.
+	Message string `json:"message,omitempty"`
+
+	// Items are the things that a note is about, such as the names of
+	// instances. Only an event of the kind "note" has them.
+	Items []string `json:"items,omitempty"`
+
+	// Seconds is how long a step or a wait took, in seconds, rounded to the
+	// millisecond. Only an event that says how a step or a wait ended has
+	// it.
+	Seconds float64 `json:"seconds,omitempty"`
 
 	took time.Duration
 }
@@ -126,12 +303,21 @@ func nonEmpty(parts ...string) []string {
 	return slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 }
 
-// RunDir is the directory of run id under stateDir, "" is StateDir().
+// RunDir returns the directory of the run id under stateDir, which is the
+// directory of Virga's state. If stateDir is "", RunDir uses [StateDir]. The
+// log of the run is the file log in that directory.
+//
+// RunDir only builds the path. It doesn't make sure that such a run exists.
 func RunDir(stateDir, id string) string {
 	return filepath.Join(cmp.Or(stateDir, StateDir()), "runs", id)
 }
 
-// Start makes the run's directory, opens its log and sets the run's target through SetTarget when Options has one.
+// Start makes a run from o. It makes the directory of the run and opens the log
+// in it. If o has a Target, Start gives it to the run as [Run.SetTarget] does.
+// Call [Run.Close] when the work is over.
+//
+// Start returns an error when [module.Order] refuses the modules of o, and when
+// it can't make the directory or the log.
 func Start(o Options) (*Run, error) {
 	modules, err := module.Order(o.Modules)
 	if err != nil {
@@ -205,7 +391,15 @@ func (r *Run) recordID() (string, error) {
 	return r.ID, nil
 }
 
-// SetTarget gives a run that started without a target the cluster it works on, once, before its first observation. It sets the target's Wrap to the run's Transport.
+// SetTarget gives the run the target t to work on. Call it once, for a run that
+// started without a Target in its [Options], and before the first observation.
+// It panics when the run has a target already.
+//
+// machine returns the virtual machine of a node of an environment, for the
+// diagnosis. Give nil for a real cluster.
+//
+// SetTarget sets the Wrap of t to [Run.Transport], so the log of the run has
+// each request that goes through t.
 func (r *Run) SetTarget(t *module.Target, machine func(node string) Machine) {
 	if r.target != nil {
 		panic("runtime: SetTarget on a run that has a target already")
@@ -221,22 +415,34 @@ func (r *Run) setEnv(e *env.Env) {
 	r.SetTarget(ForEnv(e), func(node string) Machine { return e.Machine(node) })
 }
 
-// Target is the run's target, nil before SetTarget.
+// Target returns the target of the run. It is nil until the run has one, from
+// its [Options], from [Run.SetTarget] or from [Run.Ensure].
 func (r *Run) Target() *module.Target {
 	return r.target
 }
 
-// Records are the operation records of the run's machine.
+// Records returns the records of the operations of this machine, as
+// [OpenRecords] does for the StateDir of the run's [Options]. [Run.Operate]
+// writes its records there.
 func (r *Run) Records() *Records {
 	return r.records
 }
 
-// Close closes the run's log.
+// Close closes the log of the run. Call it once, when the work of the run is
+// over.
 func (r *Run) Close() error {
 	return r.log.Close()
 }
 
-// Observe builds the model of the run's target with its modules. A whole one that isn't FromEarlier becomes the target's Earlier, and the first names the cluster Keep saves under.
+// Observe reads the cluster of the run's target and returns its model, as
+// [module.Observe] does with the modules of the run. It changes nothing on the
+// cluster. The run must have a target.
+//
+// If the observation worked, Observe keeps the model as the Earlier of the
+// target, for a later observation that can't read the list of the members. It
+// doesn't keep a model that took its own nodes from Earlier. The first
+// observation that worked also sets the identity of the cluster for the run.
+// The steps of the run keep the documents of the modules under that identity.
 func (r *Run) Observe(ctx context.Context) (*model.Cluster, error) {
 	c, err := module.Observe(ctx, r.target, r.modules)
 	if err != nil || ctx.Err() != nil {
@@ -332,12 +538,18 @@ func isNil(v reflect.Value) bool {
 	}
 }
 
-// Lines is a writer each of whose lines becomes an event of kind once its newline is written.
+// Lines returns a writer that makes an event of each line that it gets. The
+// event has the kind kind and the line as its message. The run prints and logs
+// a line when the writer gets the newline at its end, so the run never prints
+// text without a last newline.
 func (r *Run) Lines(kind string) io.Writer {
 	return &lineWriter{line: func(text string) { r.event(Event{Kind: kind, Message: text}) }}
 }
 
-// Say prints text as it is, or in JSON an event of kind with text as its message.
+// Say prints text and writes it to the log of the run. As text for a person,
+// the line is text alone, without the kind. As JSON, it is an event of the kind
+// kind with text as its message. Say puts ", " in the place of each line break
+// in text.
 func (r *Run) Say(kind, text string) {
 	text = oneLine(text)
 	r.print(Event{Kind: kind, Message: text}, text, text)
@@ -472,7 +684,9 @@ func (r *Run) leave() {
 	r.section = ""
 }
 
-// Say prints text to w as Run.Say does, for a command that starts no run.
+// Say prints text to w as [Run.Say] does, for a command that starts no run. If
+// asJSON is true, it prints an [Event] as one line of JSON. It writes to no
+// log.
 func Say(w io.Writer, asJSON bool, kind, text string) {
 	text = oneLine(text)
 	write(w, asJSON, Event{Time: time.Now().UTC(), Kind: kind, Message: text}, text)
@@ -489,7 +703,9 @@ func write(w io.Writer, asJSON bool, e Event, text string) {
 	_, _ = fmt.Fprintln(w, text)
 }
 
-// Log writes lines to the run's log with one time, each line of them on its own.
+// Log writes lines to the log of the run and prints nothing. Every line gets
+// the same time in front of it. A line break inside one of lines starts a new
+// line of the log.
 func (r *Run) Log(lines ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -506,7 +722,20 @@ func (r *Run) writeLog(t time.Time, text string) {
 	}
 }
 
-// Transport is next with each request in the run's log: its method, URL, status or error, and duration, never a body. Neither the log nor an error it returns quotes an answer.
+// Transport returns a transport that sends each request through next and writes
+// one line about it to the log of the run. The line has the method, the URL,
+// the status or the error, and how long the request took. It never has a body.
+//
+// An error of a request can quote a part of the answer, and an answer can have
+// a secret in it. So Transport gives such an error a fixed text, also when the
+// error comes from a read of the answer's body. errors.Is and errors.As still
+// find the first error behind the text. Transport leaves an error of the
+// network, of TLS or of a context as it is, because those quote no answer. It
+// also removes a Location header that is not a URL from an answer, because an
+// http.Client quotes that header in its error.
+//
+// [Run.SetTarget] puts Transport into the Wrap of the target, so the log has
+// each request to the cluster.
 func (r *Run) Transport(next http.RoundTripper) http.RoundTripper {
 	return logged{next: next, r: r}
 }

@@ -14,7 +14,36 @@ import (
 
 var _ incusos.Rebooter = Module{}
 
-// BeforeReboot adds the gates on the centrals until p's operation is under way, notes centrals outside the cluster, and waits right before the evacuation until the databases can do without what runs on the member.
+// BeforeReboot adds to the plan p what OVN needs before the member a.Member
+// goes down for a reboot. Virga calls it as a method of [incusos.Rebooter]: for
+// virga incusos reboot, and for each member that virga incusos update reboots,
+// before it evacuates the member.
+//
+// It adds these gates, the first three once for a plan and the last one for
+// each member:
+//
+//   - "OVN's centrals are known": Virga knows which instance each central runs
+//     in, or that no running instance has the address of the central.
+//   - "no central is on an OVN network": no instance of a central has a network
+//     device on an OVN network.
+//   - "OVN is complete": [RaftComplete] passes.
+//   - "OVN keeps its majority without <member>": more than half of the centrals
+//     run on other members, so the databases still take changes while the
+//     member is down.
+//
+// Then it adds the wait "OVN is ready for <member>'s reboot", with a deadline
+// of 5 minutes. The wait asks for the same majority, and that [RaftComplete]
+// and [NetworksStarted] pass and every member that is online is a chassis.
+//
+// When virga operation resume goes on with an operation that began its work on
+// a member, BeforeReboot adds no gate, and the wait can ask for less, have a
+// deadline of 15 minutes or be left out. The gates also ask for less while a
+// member has the status Evacuated or Blocked, so that the operation can finish
+// a reboot that an earlier operation abandoned.
+//
+// If the centrals run in no instance of the cluster, BeforeReboot adds a note
+// about that, it leaves out the last two gates, and the wait asks for
+// [NetworksStarted] alone.
 func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	s, member := From(c), a.Member
 	if s.Connection == "" {
@@ -54,7 +83,14 @@ func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs)
 	p.Wait(wait)
 }
 
-// AfterReboot waits until the databases have a leader, since the member's restore starts its networks in one try.
+// AfterReboot adds the wait "OVN has a leader before <member>'s restore" to the
+// plan p: [HasLeader] passes, within 5 minutes. Virga calls it as a method of
+// [incusos.Rebooter], for the time after the member a.Member is back and before
+// Virga restores it.
+//
+// It adds nothing when the centrals run in no instance of the cluster. It also
+// adds nothing when virga operation resume goes on with an update that began to
+// evacuate a later member.
 func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	s, member := From(c), a.Member
 	if s.Connection == "" || s.Outside || incusos.LaterEvacuationBegan(p, c, member) {
@@ -69,7 +105,16 @@ func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) 
 	})
 }
 
-// AfterRestore waits until OVN is complete with the member back. A roll that went on to a later member has that behind it, and the later one's central may be down.
+// AfterRestore adds the wait "OVN is ready with <member> back" to the plan p,
+// with a deadline of 5 minutes. Virga calls it as a method of
+// [incusos.Rebooter], for the time right after it restored the member a.Member.
+// The wait asks that [RaftComplete] and [NetworksStarted] pass and that every
+// member that is online is a chassis. So an update takes the next member down
+// only when OVN is whole again.
+//
+// If the centrals run in no instance of the cluster, the wait asks for
+// [NetworksStarted] alone. AfterRestore adds nothing when virga operation
+// resume goes on with an update that began to evacuate a later member.
 func (Module) AfterRestore(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	s, member := From(c), a.Member
 	if s.Connection == "" || incusos.LaterEvacuationBegan(p, c, member) {

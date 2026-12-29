@@ -15,14 +15,23 @@ var _ incusos.Rebooter = Module{}
 // stoppingModes are the values of cluster.evacuate that stop an instance in place of moving it.
 var stoppingModes = []string{"stop", "stateful-stop", "force-stop"}
 
-// Stays reports whether an evacuation as configured stops i on its member.
+// Stays reports whether the evacuation of its member stops the instance there
+// and doesn't move it. That is the case when the cluster.evacuate of the
+// instance is "stop", "stateful-stop" or "force-stop". It is also the case when
+// cluster.evacuate is "auto" or not set and FixedBy names a device.
 func (i Instance) Stays() bool {
 	byDevice := len(i.FixedBy) > 0 && (i.Evacuate == "" || i.Evacuate == "auto")
 
 	return byDevice || slices.Contains(stoppingModes, i.Evacuate)
 }
 
-// BeforeReboot adds the gate that the instances on the member were read, and notes and sums up what its evacuation does to them, in one note when a module has it stop them all. A member whose reboot is over isn't summed up again.
+// BeforeReboot adds what the cluster module does before a member is evacuated
+// for its reboot. Virga calls it for [incusos.Rebooter].
+//
+// It adds the gate that the instances on the member were read. It also adds
+// notes and a line of the summary that say what the evacuation does to the
+// instances on the member: which stop until the restore, which move, and which
+// may fail to move.
 func (Module) BeforeReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	member := a.Member
 	p.Gate("the instances on "+member+" were read", instancesRead)
@@ -97,12 +106,15 @@ func noteUnlisted(p *plan.Plan, s *State, member string) {
 	}
 }
 
-// AfterReboot adds the postcondition that what ran on the member runs again.
+// AfterReboot adds the postcondition that each instance that ran on the member
+// before the reboot runs again, on any member. Virga calls it for
+// [incusos.Rebooter].
 func (Module) AfterReboot(p *plan.Plan, c *model.Cluster, a incusos.RebootArgs) {
 	p.Post("what ran on "+a.Member+" runs again", runsAgain(c, a.Member))
 }
 
-// AfterRestore adds nothing, since the postcondition waits for what ran on the member.
+// AfterRestore adds nothing to the plan. It is there because [incusos.Rebooter]
+// has it.
 func (Module) AfterRestore(*plan.Plan, *model.Cluster, incusos.RebootArgs) {}
 
 // withDevices are the instances by project and name, each with the devices that keep it on its member.

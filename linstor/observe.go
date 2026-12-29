@@ -39,7 +39,29 @@ const (
 	established = "Established"
 )
 
-// Observe reads each node's satellite in parallel with the controller and what Incus has in the LINSTOR pool, each within RequestTimeout, and after the controller's lists the sizes of the DRBD devices, and what the module kept. What can't be read is recorded with the reason.
+// Observe reads the module's part from the cluster behind t and returns it as a
+// *[State]. Virga calls it in each observation, after the modules incusos and
+// cluster. It changes nothing on the cluster.
+//
+// Observe reads three things at the same time, and each read has
+// [module.RequestTimeout]:
+//
+//   - The satellite of every node of c, from the part of the incusos module and
+//     from the IncusOS API of the node. It also looks up the IP addresses of
+//     the node.
+//   - What Incus has in its pools on LINSTOR, from the Incus API of the
+//     cluster.
+//   - The controller that the Incus of the cluster uses, with its lists, from
+//     the REST API of the controller.
+//
+// After the lists of the controller, it looks for the instance that the
+// controller runs in. It also reads the sizes of the DRBD devices, through a
+// container that runs on each node. It takes the section of the topology from
+// c, and the document that the module kept from kept.
+//
+// When a read fails, Observe puts the reason into the part and returns no
+// error. It returns an error when kept isn't the JSON of a [Kept], and when ctx
+// ended.
 func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, kept json.RawMessage) (any, error) {
 	s := &State{}
 

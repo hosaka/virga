@@ -12,7 +12,27 @@ import (
 	"hosaka.cc/virga/seam"
 )
 
-// Placement makes the edits fn sets, and every one made before, in each copy staged from now on, a later edit of a name in place of an earlier. The placement file in the repository stays as it is. It fails the test when the setup has no placement file or the file has no string of that name.
+// Placement edits the placement of the repository for the rest of the scenario.
+// The placement is the file of your OpenTofu code that says which member of the
+// cluster runs what. The seam manifest of the setup names the file.
+//
+// fn gets an empty [seam.Placement] and calls its Set for each attribute to
+// change, with the name of the attribute and the name of a member:
+//
+//	c.Placement(t, func(p *seam.Placement) {
+//		p.Set("app_member", "node-3")
+//	})
+//
+// Placement changes nothing on the cluster, and the file in the repository
+// stays as it is. Virga makes the edits in each staged copy from now on. The
+// staged copy is the copy of the repository that Virga runs tofu on, so an edit
+// counts when a later operation runs tofu, such as virga tofu apply. The edits
+// of earlier calls stay, and a later edit of an attribute replaces an earlier
+// one.
+//
+// Placement fails the test when the setup has no seam manifest, when the
+// manifest names no placement file, and when the file doesn't have an attribute
+// that fn set as a string in quotes.
 func (c *Cluster) Placement(t testing.TB, fn func(p *seam.Placement)) {
 	t.Helper()
 

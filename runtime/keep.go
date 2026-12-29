@@ -17,7 +17,18 @@ import (
 // keptSuffix ends the name of a module's kept document, <module>.json.
 const keptSuffix = ".json"
 
-// FileKeeper stores what modules keep about real clusters, <state>/virga/clusters/<cluster>/<module>.json.
+// FileKeeper returns the keeper that stores the kept documents of real clusters
+// in files. A kept document is JSON that a module saves about a cluster in a
+// step of an operation and gets back in each later observation.
+//
+// The file of a document is clusters/<cluster>/<module>.json under stateDir,
+// where <cluster> is the identity of the cluster. If stateDir is "", FileKeeper
+// uses [StateDir]. FileKeeper itself reads and writes nothing.
+//
+// Save writes a document through a temporary file, so the file always has a
+// whole document. An empty document removes the file. Load returns an empty map
+// for a cluster without documents. Both return an error for an identity that is
+// "" or that can't be the name of a directory.
 func FileKeeper(stateDir string) module.Keeper { // "" is StateDir()
 	return fileKeeper{dir: filepath.Join(cmp.Or(stateDir, StateDir()), "clusters")}
 }

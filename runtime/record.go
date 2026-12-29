@@ -18,20 +18,37 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Status is where an operation's record stands.
+// Status says how the operation of a [Record] stands. It is [Unfinished],
+// [Done] or [Abandoned].
 type Status string
 
 // The statuses of a record.
 const (
+	// Unfinished is the status of an operation from the moment that Virga
+	// creates its record, before the first step, until the operation is
+	// done or abandoned. A process carries the operation out now, or the
+	// last run failed or was interrupted. A cluster has one unfinished
+	// operation at most.
 	Unfinished Status = "unfinished"
-	Done       Status = "done"
-	Abandoned  Status = "abandoned"
+
+	// Done is the status of an operation that a run carried out to the end,
+	// with every postcondition true.
+	Done Status = "done"
+
+	// Abandoned is the status of an unfinished operation that a person gave
+	// up with virga operation abandon. Virga itself gives up the unfinished
+	// operation of an environment before it restores a layer or creates the
+	// environment again. Nobody can resume an abandoned operation.
+	Abandoned Status = "abandoned"
 )
 
-// ErrNoRecord means no operation has that id.
+// ErrNoRecord is the error that the methods of [Records] wrap when this machine
+// has no record with the id. A text that doesn't have the form of an id gets
+// the same error.
 var ErrNoRecord = errors.New("no operation has that id")
 
-// ErrRunning means the operation hadn't ended when the wait's timeout passed.
+// ErrRunning is the error of [Records.Wait] when the operation still runs at
+// the end of the timeout.
 var ErrRunning = errors.New("the operation is still running")
 
 // waitInterval is how often Wait reads a record, which tests shorten.
@@ -40,33 +57,115 @@ var waitInterval = time.Second
 // errNoName means a cluster's identity is empty, which only a server that gave no certificate fingerprint leaves it.
 var errNoName = errors.New("the cluster has no name, its server gave no certificate fingerprint")
 
-// Record is one operation: what ran, on which cluster, with which arguments, and how it stands.
+// Record is what Virga saves of one operation, so that virga operation resume
+// can go on with it: which operation ran on which cluster, the arguments of
+// each run, and how the operation stands. Virga saves two more things beside a
+// record. [Records.Model] returns the model that the operation started from,
+// and [Records.Log] returns the log.
+//
+// virga operation show prints a Record, as YAML or as JSON.
 type Record struct {
-	ID        string            `json:"id"`        // as a run's id
-	Operation string            `json:"operation"` // "cluster.bootstrap"
-	Cluster   string            `json:"cluster"`   // Target.Identity
-	Target    string            `json:"target"`    // the environment's name or the remote's
-	Virtual   bool              `json:"virtual"`
-	Args      []json.RawMessage `json:"args"` // one per run, the last is the current
-	Runs      []string          `json:"runs"` // the id of each run
-	Status    Status            `json:"status"`
-	Failure   string            `json:"failure,omitempty"` // how the last run ended, "" when it's running or done
-	Started   time.Time         `json:"started"`
-	Ended     time.Time         `json:"ended"` // zero while unfinished
-	Holder                      // zero when no process runs it
+	// ID is the id of the record, in the form of the id of a run, such as
+	// "20261219-101530-1a2b3c4d". The first record that a run creates has
+	// the id of that run.
+	ID string `json:"id"`
+
+	// Operation is the name of the operation after the name of its module,
+	// such as "cluster.bootstrap".
+	Operation string `json:"operation"`
+
+	// Cluster is the identity of the cluster, as Identity of module.Target
+	// returns it. It is "env:<name>:<id>" for an environment. For a real
+	// cluster it is the fingerprint of the cluster's certificate, or
+	// "remote:<name>" while the cluster forms.
+	Cluster string `json:"cluster"`
+
+	// Target is the name of the environment, or the name of the Incus
+	// remote of the real cluster.
+	Target string `json:"target"`
+
+	// Virtual is true when the cluster is an environment.
+	Virtual bool `json:"virtual"`
+
+	// Args has the arguments of each run, in the order of Runs. Each
+	// element is a JSON object with every argument of the operation under
+	// its name. The last element has the arguments that count now.
+	Args []json.RawMessage `json:"args"`
+
+	// Runs has the id of each run that worked on the operation, the first
+	// run first.
+	Runs []string `json:"runs"`
+
+	// Status says how the operation stands.
+	Status Status `json:"status"`
+
+	// Failure is the text of the error that the last run ended with. It is
+	// "" when that run recorded no error, for example because it still
+	// works or because the operation is done.
+	Failure string `json:"failure,omitempty"`
+
+	// Started is when Virga created the record, in UTC.
+	Started time.Time `json:"started"`
+
+	// Ended is when the operation was done or abandoned, in UTC. It is the
+	// zero time while the operation is unfinished.
+	Ended time.Time `json:"ended"`
+
+	// Holder is the process that carries the operation out now. It is the
+	// zero Holder when no process does. Its fields are fields of the
+	// record's JSON.
+	Holder
 }
 
-// Outcome is one line of a record's log.
+// Outcome is one line of the log of a record. It says how one entry of the plan
+// ended in one run. An entry is one of these:
+//
+//   - A gate, which is a condition on the model that must hold before the first
+//     step.
+//   - A step, which is one change.
+//   - A wait, which is a check that must hold within a deadline.
+//   - A postcondition, which is a check that says that the operation worked.
+//
+// A step that Virga carried out has two lines: one when it started, and one
+// when it ended. If the line of the end is missing, the step still runs or its
+// process was killed.
 type Outcome struct {
-	Time    time.Time `json:"time"`
-	Run     string    `json:"run"`
-	Section string    `json:"section,omitempty"` // the title of the plan's section it is in
-	Kind    string    `json:"kind"`              // "gate", "step", "wait", "post"
-	Name    string    `json:"name"`
-	Outcome string    `json:"outcome"` // "ok", "skipped", "started", "done", "failed"
-	Message string    `json:"message,omitempty"`
-	Unsent  bool      `json:"unsent,omitempty"` // of a failed step whose Do marked its error with plan.Unsent or plan.Refused
-	Answer  string    `json:"answer,omitempty"` // the error answer plan.Refused kept, "" when the request never left
+	// Time is when Virga wrote the line, in UTC.
+	Time time.Time `json:"time"`
+
+	// Run is the id of the run that wrote the line.
+	Run string `json:"run"`
+
+	// Section is the title of the section of the plan that the entry is in.
+	// It is "" for an entry outside a section.
+	Section string `json:"section,omitempty"`
+
+	// Kind is "gate", "step", "wait" or "post", where "post" is a
+	// postcondition.
+	Kind string `json:"kind"`
+
+	// Name is the name of the entry in the plan. The wait for all
+	// postconditions together has the name "postconditions".
+	Name string `json:"name"`
+
+	// Outcome says how the entry ended. A gate and a postcondition have
+	// "ok". A step has "started", and then "done", "failed" or "skipped",
+	// where "skipped" says that the step was done already. A wait has
+	// "done" or "failed".
+	Outcome string `json:"outcome"`
+
+	// Message is the error of an entry that failed. It is "" for every
+	// other outcome.
+	Message string `json:"message,omitempty"`
+
+	// Unsent is true for a step that failed with an error that its Do
+	// marked with plan.Unsent or plan.Refused. Such a request changed
+	// nothing, so a resume takes the step for one that never started.
+	Unsent bool `json:"unsent,omitempty"`
+
+	// Answer is the error answer to the request of a failed step, as the
+	// step kept it with plan.Refused. It is "" for every other line.
+	Answer string `json:"answer,omitempty"`
 }
 
 // The files of a record's directory.
@@ -79,17 +178,30 @@ const (
 // runID is the form of a run's id, and so of a record's.
 var runID = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
 
-// Records are the operation records of this machine, <state>/virga/operations.
+// Records are the records of the operations that ran on this machine. Virga on
+// another machine doesn't see them. [OpenRecords] returns them.
+//
+// The methods read the files anew on each call, so they see what another
+// process wrote in the meantime. An id that no record has gives an error that
+// wraps [ErrNoRecord].
 type Records struct {
 	dir string
 }
 
-// OpenRecords is the records under stateDir, "" is StateDir().
+// OpenRecords returns the records under stateDir, which is the directory of
+// Virga's state. If stateDir is "", it uses [StateDir], as the commands of
+// Virga do. A test gives "":
+//
+//	list, err := runtime.OpenRecords("").List()
+//
+// OpenRecords reads nothing and never fails. The records are in the directory
+// operations under stateDir, which doesn't have to exist.
 func OpenRecords(stateDir string) *Records {
 	return &Records{dir: filepath.Join(cmp.Or(stateDir, StateDir()), "operations")}
 }
 
-// List is every record, newest first.
+// List returns every record, the newest first by its Started. It returns nil
+// when there is none. It returns an error when one record can't be read.
 func (s *Records) List() ([]Record, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -128,7 +240,8 @@ func (s *Records) List() ([]Record, error) {
 	return records, nil
 }
 
-// Get is the record of operation id.
+// Get returns the record of the operation id. The error wraps [ErrNoRecord]
+// when there is no such record.
 func (s *Records) Get(id string) (Record, error) {
 	data, err := s.read(id, recordFile)
 	if err != nil {
@@ -145,7 +258,15 @@ func (s *Records) Get(id string) (Record, error) {
 	return rec, nil
 }
 
-// Model is the model the plan of operation id was built from, each part decoded by codec.
+// Model returns the model that Virga saved when the operation id started, which
+// is the model that the plan was made from. codec decodes the part of each
+// module, so give the result of [module.Codec] for the modules that were loaded
+// then:
+//
+//	m, err := runtime.OpenRecords("").Model(id, module.Codec(setup.Modules))
+//
+// Model returns the errors of [model.Decode], for example when the model has a
+// part of a module that codec lacks.
 func (s *Records) Model(id string, codec model.Codec) (*model.Cluster, error) {
 	data, err := s.read(id, modelFile)
 	if err != nil {
@@ -155,7 +276,9 @@ func (s *Records) Model(id string, codec model.Codec) (*model.Cluster, error) {
 	return model.Decode(data, codec)
 }
 
-// Log is the outcomes of operation id in the order they were logged, without a last line a kill cut short.
+// Log returns the log of the operation id: one [Outcome] for each line, in the
+// order in which Virga wrote them, over all runs. It leaves out a last line
+// that is not whole, which a killed process can leave behind.
 func (s *Records) Log(id string) ([]Outcome, error) {
 	data, err := s.read(id, logFile)
 	if err != nil {
@@ -207,7 +330,10 @@ func (s *Records) mend(id string) error {
 	return os.Truncate(filepath.Join(s.dir, id, logFile), int64(length))
 }
 
-// Unfinished is the unfinished operation of cluster, nil when it has none.
+// Unfinished returns the record of the unfinished operation of cluster, or nil
+// when the cluster has none. cluster is the identity of the cluster, as the
+// Cluster of a [Record] has it. Unfinished returns an error for the identity
+// "".
 func (s *Records) Unfinished(cluster string) (*Record, error) {
 	if cluster == "" {
 		return nil, errNoName
@@ -227,7 +353,15 @@ func (s *Records) Unfinished(cluster string) (*Record, error) {
 	return nil, nil
 }
 
-// Wait is the record of operation id once it has ended: done, abandoned, or unfinished with no process that may run it.
+// Wait waits until the operation id ended, and returns its record. The
+// operation ended when it is done or abandoned, and when it is unfinished and
+// no process carries it out any more. Wait reads the record at once and then
+// every second.
+//
+// If the operation still runs after timeout, Wait returns the last record that
+// it read and [ErrRunning]. If ctx ends first, it returns that record and the
+// error of ctx. Virga can't tell whether a process on another host is gone, so
+// an operation that such a process holds counts as running.
 func (s *Records) Wait(ctx context.Context, id string, timeout time.Duration) (Record, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -267,7 +401,15 @@ func hasEnded(rec Record) (bool, error) {
 	return !elsewhere && !here, err
 }
 
-// Abandon gives up the unfinished operation id, and refuses one the live process of this host that took it runs, which would overwrite the status as it ends. A record that ended already stays as it is.
+// Abandon gives up the unfinished operation id: it sets the status of the
+// record to [Abandoned]. It changes nothing on the cluster, and the record
+// stays. If the operation is done or abandoned already, Abandon does nothing
+// and returns nil.
+//
+// Abandon returns an error that wraps [ErrRefused] when a process on this host
+// still carries the operation out, because that process writes the status again
+// when it ends. It doesn't refuse an operation that a process on another host
+// holds.
 func (s *Records) Abandon(id string) error {
 	rec, err := s.Get(id)
 	if err != nil || rec.Status != Unfinished {
@@ -288,7 +430,9 @@ func (s *Records) Abandon(id string) error {
 	return s.save(rec)
 }
 
-// Delete removes the record of operation id, and refuses an unfinished one.
+// Delete removes the record of the operation id, with its model and its log. It
+// returns an error that wraps [ErrRefused] when the operation is unfinished.
+// Abandon the operation first.
 func (s *Records) Delete(id string) error {
 	rec, err := s.Get(id)
 	if err != nil {

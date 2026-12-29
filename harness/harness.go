@@ -1,4 +1,97 @@
-// Package harness is what a scenario drives a virtual cluster with.
+// Package harness gives a scenario its tools. A scenario is a Go test in the
+// virga/ directory of a repository, and the command virga test runs the
+// scenarios. A scenario runs on an environment, which is a virtual cluster that
+// Virga builds from IncusOS in virtual machines.
+//
+// A module author writes a scenario to prove that the operations and the checks
+// of a module work on a cluster, also after a node fails. The package works on
+// an environment and never on a real cluster, so a scenario can't harm a
+// cluster that is in use.
+//
+// Read [Start] first, and then the methods of [Cluster].
+//
+// # The shape of a scenario
+//
+// A scenario first calls [Start] with the setup of the virga/ directory and a
+// layer:
+//
+//	c := harness.Start(t, setup, cluster.Clustered, nil)
+//
+// A layer is the saved state of a whole environment at one point of its build,
+// such as the point where the cluster is formed. Start brings the environment
+// to that layer, starts the cluster and returns a [Cluster]. Start creates the
+// environment when there is none, so a scenario prepares nothing.
+//
+// The scenario then works on the cluster through the methods of the Cluster:
+//
+//   - [Cluster.Check] and [Cluster.Eventually] observe the cluster and judge
+//     the result with a check, such as [hosaka.cc/virga/cluster.Healthy]. To
+//     observe is to read the state of the cluster, which changes nothing.
+//   - [Cluster.Do] runs an operation, which is a command that changes the
+//     cluster, such as virga cluster join. [Cluster.Refused] and
+//     [Cluster.Fails] run an operation that must not succeed.
+//   - [Cluster.Kill], [Cluster.Start] and [Cluster.Reinstall] do a fault to one
+//     node. A fault is something that an operator never does on purpose.
+//   - [Cluster.PowerCycle] powers the whole cluster off and on, and
+//     [Cluster.Offer] offers the nodes another release of IncusOS.
+//   - [Cluster.Probe] starts a probe, which is a small workload that proves
+//     that data survived.
+//   - [Cluster.Placement] changes which member of the cluster runs what in the
+//     OpenTofu code of the repository.
+//   - [Cluster.Snapshot] keeps the cluster as a layer of its own, which another
+//     scenario starts from.
+//
+// Each of these methods takes the test that calls it as its first argument. In
+// a subtest, give the t of the subtest, because the lines that the call prints
+// go to the output of that test.
+//
+// When the scenario ends, the cluster keeps running, so you can look at what
+// the scenario left. The next Start brings the environment back to a layer.
+//
+// # When a call fails
+//
+// [Start] and the methods of [Cluster] return no error for the scenario to
+// handle. A call that can't do its work, or that finds another result than the
+// scenario expects, fails the test as t.Fatal does. So make each call on the
+// goroutine that runs the test.
+//
+// Before the test ends, the call prints what helps to find the cause:
+//
+//   - A diagnosis, which is what every [module.Diagnoser] of the setup found
+//     about each node.
+//   - The command virga env shell with the name of the environment, which opens
+//     a shell on the cluster.
+//   - The error, and the path of the log of the run.
+//
+// # Who carries out an operation
+//
+// A scenario asks for an operation by its intent, which is the operation with
+// its arguments. Usually Virga carries the operation out as its module declares
+// it. With [Bindings], a scenario leaves an operation to an external command of
+// yours or to a person, and Virga then only makes sure that the operation
+// worked. [Command] and [ByHand] make the two kinds of binding.
+//
+// # Environment variables
+//
+// [Start] reads these variables, which change what a scenario runs on:
+//
+//   - VIRGA_ENV is the name of the environment to use. Without it, Start uses
+//     the environment that has the name of the topology.
+//   - VIRGA_RELEASE is the release of IncusOS to build the cluster on. Without
+//     it, an environment keeps the release that it has.
+//   - VIRGA_CHANNEL is the channel whose newest release a new environment gets,
+//     and stable without it. It counts only when neither VIRGA_RELEASE nor the
+//     topology names a release.
+//   - VIRGA_POOL is the storage pool for a new environment. Without it, Virga
+//     uses a pool of its own.
+//   - VIRGA_SECUREBOOT is true or false, and says whether the machines of a new
+//     environment get the Secure Boot firmware of Incus. Without it, Virga
+//     finds out which firmware works.
+//   - VIRGA_REUSE_STALE=1 lets Start restore a layer whose key no longer
+//     matches. The flag --reuse-stale of virga test sets it.
+//   - VIRGA_REPLACE=1 lets Start replace a cluster that you changed by hand,
+//     and delete layers that you took by hand. The flag --replace of virga test
+//     sets it.
 package harness
 
 import (
@@ -39,13 +132,40 @@ const (
 	startDeadline      = 15 * time.Minute
 )
 
-// Binding says who carries an operation out: Command, ByHand, or none for the operation as its spec declares it.
+// Binding says who carries out an operation in a scenario, in place of the
+// operation as its module declares it. There are two kinds: [Command] makes the
+// Binding for an external command, and [ByHand] is the Binding for a person.
+// Put a Binding into the [Bindings] that [Start] takes.
+//
+// Only this package can make a Binding, because the method of the interface
+// isn't exported.
 type Binding interface{ binding() }
 
-// Bindings are a scenario's bindings, by operation. Those that are a Command hold in a layer's build, PowerCycle and Snapshot too, where a ByHand is none.
+// Bindings has the [Binding] of each operation that a scenario binds. The key
+// is the operation itself, such as cluster.Remove, and not an intent of it:
+//
+//	harness.Bindings{cluster.Remove: harness.Command("remove.sh")}
+//
+// Give the Bindings to [Start]. An operation without an entry runs as its
+// module declares it, and nil binds no operation.
+//
+// A Binding from [Command] counts wherever the scenario runs the operation.
+// That is in [Cluster.Do] and [Cluster.Refused], in the build of a layer by
+// Start, and in the power-off and the power-on that Start, [Cluster.PowerCycle]
+// and [Cluster.Snapshot] run. When the operation builds a layer, the file of
+// the command is a part of the key of that layer. [ByHand] counts only in
+// Cluster.Do and Cluster.Refused, because nobody waits for a person at the
+// other places.
 type Bindings map[op.Definition]Binding
 
-// Cluster is a test's virtual cluster.
+// Cluster is the cluster of a scenario: an environment that [Start] brought to
+// a layer and started. The scenario runs its operations, checks, faults and
+// probes through the methods of the Cluster.
+//
+// Get a Cluster from Start, because the zero value doesn't work. Every method
+// but [Cluster.Env] takes the test that calls it. The lines that the call
+// prints go to the output of that test, and a call that doesn't work ends that
+// test as t.Fatal does.
 type Cluster struct {
 	env     *env.Env
 	run     *runtime.Run
@@ -61,7 +181,45 @@ type Cluster struct {
 	mirrors []*release.Mirror // what Offer started, closed when the test that called Start ends
 }
 
-// Start takes the environment's lock, restores the layer by its key or builds it, and starts the cluster. A named layer is restored by its whole key and never built. It fails the test when any of that fails. The lock is released when the test ends, and the environment stays as the test left it.
+// Start brings the environment to the layer l, starts its cluster and returns
+// the [Cluster] that the scenario works through. Call it first in a scenario.
+//
+// s is the setup of the virga/ directory, which is the value that its main.go
+// gives to [virga.Run]. l is the layer to start from. It must be one of the
+// Layers of s, or [layer.Installed], or a layer that [layer.Named] declares on
+// one of those. bind says who carries out the operations of the scenario, and
+// nil leaves each one to its module.
+//
+// Start does these things in order:
+//
+//   - It takes the lock of the environment. If another process holds the lock,
+//     Start fails the test.
+//   - If there is no environment, it creates one with a virtual machine for
+//     each node of the topology of s.
+//   - It brings the environment to l. If the environment has a snapshot of l
+//     whose key matches, Start restores that snapshot. Otherwise it restores
+//     the highest layer below l whose key matches, and builds the layers above
+//     it with their operations.
+//   - It starts the machines, powers the cluster on and waits until every node
+//     is ready.
+//
+// The key of a layer is a hash of what the layer is built from: the release,
+// the topology and the code. So Start builds a layer again after one of them
+// changed.
+//
+// Start never builds a layer from layer.Named. It restores the snapshot that
+// [Cluster.Snapshot] took, and fails the test when the environment has none
+// whose key matches.
+//
+// Start also fails the test when you were the last to change the cluster of the
+// environment, with an operation or in virga env shell, so that the scenario
+// doesn't replace your work. The same is true when Start has to create the
+// environment again and that deletes a layer that you took with virga env
+// snapshot create. VIRGA_REPLACE=1 lets Start go on in both cases.
+//
+// When the test t ends, Start releases the lock. The cluster keeps running, and
+// the environment stays as the scenario left it. Start fails the test when one
+// of its steps fails, and when s or l can't be used.
 func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 	t.Helper()
 
@@ -248,7 +406,17 @@ func reuseHint(err error) error {
 	return err
 }
 
-// Check asserts a check on one observation.
+// Check observes the cluster one time and fails the test if check doesn't hold.
+// To observe is to read the state of the cluster into a model, which changes
+// nothing on the cluster. check gets the model, and it holds when it returns
+// nil.
+//
+// Give a check of a module, such as [hosaka.cc/virga/cluster.Healthy], or a
+// function of your own. A function of your own can also copy values out of the
+// model for the rest of the scenario.
+//
+// Check doesn't wait. Use [Cluster.Eventually] when the cluster needs time to
+// get to the state that check asks for.
 func (c *Cluster) Check(t testing.TB, check model.Check) {
 	t.Helper()
 
@@ -266,7 +434,13 @@ func (c *Cluster) Check(t testing.TB, check model.Check) {
 	}
 }
 
-// Eventually waits for a check as a wait in a plan does, 5 minutes at most.
+// Eventually waits until check holds, as a wait in the plan of an operation
+// does. It observes the cluster again and again, and it returns when check
+// holds on one of the models.
+//
+// Eventually fails the test when check doesn't hold within 5 minutes. It fails
+// the test at once when check returns an error that wraps
+// [model.ErrWontRecover], because that error says that waiting doesn't help.
 func (c *Cluster) Eventually(t testing.TB, check model.Check) {
 	t.Helper()
 
@@ -279,13 +453,32 @@ func (c *Cluster) Eventually(t testing.TB, check model.Check) {
 	}
 }
 
-// Kill stops the node's machine by force, as a power cut does, and records it as lost.
+// Kill stops the virtual machine of node by force, as a power cut does, and
+// notes the node as lost. It returns when the machine stopped, and it doesn't
+// wait until the other members see that the node is gone.
+//
+// While a node is lost, Virga doesn't start its machine and doesn't wait for
+// it, [Cluster.Offer] leaves it out, and [Cluster.Snapshot] fails the test.
+// [Cluster.Start] and [Cluster.Reinstall] bring the node back.
+//
+// Kill fails the test when the topology has no node of that name.
 func (c *Cluster) Kill(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "kill", node, fault.Kill)
 }
 
-// Start powers a killed node on again with its disks as they were, and it is no longer lost, then waits until every member reaches the others, or until each node says it isn't clustered.
+// Start powers a node on again that [Cluster.Kill] stopped, with its disks as
+// they were. After that, the node is no longer lost. This method starts one
+// node. The function [Start] of the package starts a scenario.
+//
+// Start then waits for the cluster. First it waits until the nodes that aren't
+// lost say whether they are a cluster. If they are one, it waits until every
+// member that isn't lost reaches every other one. The two waits have 15 minutes
+// together. If half of the nodes or more are still lost, Start doesn't wait at
+// all, because such a cluster has no quorum.
+//
+// Start fails the test when node isn't lost, when the topology has no node of
+// that name, and when a wait runs out of time.
 func (c *Cluster) Start(t testing.TB, node string) {
 	t.Helper()
 	c.inflict(t, "start", node, fault.Start)
@@ -336,7 +529,17 @@ func (c *Cluster) waitForPeers(t testing.TB) {
 	}
 }
 
-// Reinstall installs the node again from its empty snapshot, its data drives as they were, and it is no longer lost.
+// Reinstall installs IncusOS on node again. It stops the machine of the node,
+// puts its root disk, its TPM and its firmware state back to what they were
+// before the first install, and installs the release that the other nodes run.
+// The data drives of the node stay as they were. After that, the node is no
+// longer lost.
+//
+// The new install isn't part of the cluster. A scenario usually goes on with an
+// operation that brings the node in again, such as virga cluster join.
+//
+// Reinstall fails the test when the other nodes run more than one release, when
+// the topology has no node of that name, and when the install fails.
 func (c *Cluster) Reinstall(t testing.TB, node string) {
 	t.Helper()
 
@@ -347,7 +550,25 @@ func (c *Cluster) Reinstall(t testing.TB, node string) {
 	})
 }
 
-// Offer has a mirror serve the release as the newest on its channel, stable before any other, and moves each node that isn't lost to it. The mirror serves until the test that called Start ends.
+// Offer offers the nodes the release version of IncusOS, so that an update
+// finds it. A virtual cluster stays on the release that it was installed with
+// until a scenario offers it another one.
+//
+// Offer installs nothing. It starts a mirror, which is a server of Virga that
+// serves version as the newest release on a channel, and it points each node
+// that isn't lost at that mirror and that channel. The operation that updates
+// the nodes comes after it:
+//
+//	c.Offer(t, to)
+//	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
+//
+// version must be the newest release on its channel, or a release that Virga
+// downloaded while it was the newest. The channel is stable when version can be
+// the newest there, and otherwise another channel that lists version.
+//
+// The mirror serves until the test that called [Start] ends, also when a
+// subtest called Offer. Offer fails the test when Virga can't offer version,
+// and when a node doesn't take the new mirror.
 func (c *Cluster) Offer(t testing.TB, version string) {
 	t.Helper()
 
@@ -396,7 +617,18 @@ func (c *Cluster) inflict(t testing.TB, name, node string, f func(ctx context.Co
 	c.run.Say("fault", fmt.Sprintf("fault %s %s: done", name, node))
 }
 
-// Probe starts a probe on node, with its marker written and synced. A check of it that doesn't hold fails the test as the cluster's own calls do.
+// Probe starts a probe on node and returns it. A probe is a small workload that
+// proves that data survived: a container on node with a storage volume, and a
+// marker that the probe wrote to the volume and synced to the disk. node must
+// be a member of the cluster.
+//
+// Later in the scenario, for example after a fault or an operation, call
+// [probe.Probe.Check] with [probe.MarkerIntact] or [probe.Gone]. A check of the
+// probe that doesn't hold fails the test as the methods of the Cluster do.
+//
+// Probe observes the cluster first. It fails the test when the observation
+// fails and when the probe can't start. The package [probe] says what a probe
+// needs from the test binary and from the cluster.
 func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
 	t.Helper()
 
@@ -418,7 +650,34 @@ func (c *Cluster) Probe(t testing.TB, node string) *probe.Probe {
 	return p
 }
 
-// Snapshot stops the cluster, keeps it as the named layer, keyed by this test binary's code, deletes the snapshots of the name on the same layer that have another key, and starts the cluster again. It fails the test before anything stops when the cluster runs from a layer the setup doesn't build, such as a named one.
+// Snapshot keeps the cluster as a layer with the name name, so that another
+// scenario can start from the state that this scenario made. Such a layer is a
+// named layer. Virga never builds it, and a scenario starts from it with a
+// layer that [layer.Named] declares:
+//
+//	c.Snapshot(t, "rejoined")
+//
+// The other scenario then starts in this way:
+//
+//	rejoined := layer.Named("rejoined", cluster.Clustered)
+//	c := harness.Start(t, setup, rejoined, nil)
+//
+// The second argument of layer.Named is the layer that the scenario started
+// from when it called Snapshot.
+//
+// Snapshot powers the cluster off, takes a snapshot of every machine, and
+// starts the cluster again. Then it deletes the older snapshots of the same
+// name on the same layer that have another key. The key of a named layer has
+// the code of the test binary in it. So when the tests change, the layer is
+// stale, and the scenario that calls Snapshot must run again.
+//
+// name can have lower-case letters, digits and hyphens, and it starts with a
+// letter. It can't be the name of a layer that Virga builds, which are empty,
+// installed and the Layers of the setup.
+//
+// Snapshot fails the test before it stops anything when a node is lost, when
+// the test binary can't tell which code it was built from, and when the cluster
+// runs from a layer that the setup doesn't build, such as another named layer.
 func (c *Cluster) Snapshot(t testing.TB, name string) {
 	t.Helper()
 
@@ -443,7 +702,17 @@ func (c *Cluster) Snapshot(t testing.TB, name string) {
 	}
 }
 
-// PowerCycle powers the cluster off and on again, as virga env stop and virga env start do.
+// PowerCycle powers the whole cluster off and on again, as the commands virga
+// env stop and virga env start do.
+//
+// If a cluster is formed, PowerCycle runs the power-off of the module that
+// implements [op.Power], such as virga cluster poweroff. Then it stops every
+// machine that still runs. After that it starts the machines, runs the power-on
+// of the same module, and returns when every node is ready. It leaves the
+// machine of a lost node off.
+//
+// PowerCycle fails the test when the power-off or the power-on is refused or
+// fails.
 func (c *Cluster) PowerCycle(t testing.TB) {
 	t.Helper()
 
@@ -463,7 +732,11 @@ func (c *Cluster) PowerCycle(t testing.TB) {
 	}
 }
 
-// Env is the cluster's environment.
+// Env returns the environment of the cluster, for what the methods of the
+// Cluster don't cover. For example, [env.Env.Machine] gives the virtual machine
+// of a node, which can run a command on the node. [runtime.ForEnv] makes the
+// [module.Target] of the environment, which reaches the Incus API of each node
+// for requests of your own.
 func (c *Cluster) Env() *env.Env {
 	return c.env
 }

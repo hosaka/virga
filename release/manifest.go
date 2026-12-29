@@ -18,7 +18,22 @@ import (
 // maxManifestSize bounds a component's manifest, compressed and not. The OS image's is 32 KB.
 const maxManifestSize = 1 << 20
 
-// ReadPackage is the version of the Debian package name in version's component for the architecture, by the component's manifest. It reads that from serverURL through client, http.DefaultClient when nil, and refuses one that isn't the index's.
+// ReadPackage returns the version of the Debian package name in one component
+// of the release version, such as "2:1.36.0-1". A component is the OS image or
+// one application of IncusOS, such as [images.UpdateFileComponentOS], and
+// architecture is "x86_64" or "aarch64".
+//
+// ReadPackage reads the version from the manifest of the component, which lists
+// the packages of the component. It downloads the manifest from the server at
+// serverURL, through client or through [http.DefaultClient] when client is nil,
+// and it stores nothing. serverURL must be the server that the index came from.
+//
+// ReadPackage returns an error when the index lists no manifest of the
+// component for the architecture, when the SHA-256 of the manifest is not the
+// one in the index, and when the manifest doesn't list the package.
+//
+// To read a package of the OS image of a release in a store, call
+// [Store.Package].
 func (i *Index) ReadPackage(ctx context.Context, client *http.Client, serverURL, version, architecture string, component images.UpdateFileComponent, name string) (string, error) {
 	f, err := i.manifest(version, images.UpdateFileArchitecture(architecture), component)
 	if err != nil {

@@ -1,4 +1,96 @@
-// Package linstor is the module that owns a cluster's LINSTOR storage.
+// Package linstor is the module of Virga for the LINSTOR storage of a cluster.
+// It reads and judges that storage. It brings LINSTOR up in a bootstrap and in
+// a join, and it takes LINSTOR through an update, a reboot and a power-off.
+//
+// LINSTOR keeps a volume as replicas on more than one node, and DRBD keeps the
+// replicas in sync. LINSTOR has one controller, which keeps the lists of the
+// nodes, the storage pools and the volumes. Each node runs a satellite, which
+// is the LINSTOR service of the node. On IncusOS the satellite comes with the
+// application incus-linstor. When IncusOS downloads another version of the
+// application, the node runs that satellite after its next start. The comments
+// of this package call it the staged satellite.
+//
+// To use the module, add a [Module] to the Modules of your
+// [hosaka.cc/virga.Setup], beside [incusos.Module] and [cluster.Module], whose
+// parts it reads. Give the topology a section for linstor, which [Settings]
+// describes. Read [Module] and [Settings] first.
+//
+// A module of your own then meets three things of this package: the part of the
+// model, the checks, and the two interfaces for the controller.
+//
+// # The part of the model
+//
+// The model is the state of one cluster as Virga read it at one moment, and
+// each module owns one part of it. The part of this module is a [State], and
+// [From] returns it from a model. It has the controller, the satellites, the
+// resources with their replicas, the volumes, and what Incus has in its pools
+// on LINSTOR. A module that reads the part names "linstor" in its Reads.
+//
+// When Virga can't read something, the part has the reason in a field, such as
+// the Unread of [State], and the checks report it.
+//
+// # The checks
+//
+// A check is a function that judges a model. It returns nil when the model
+// passes. Use the checks of this package in the plans and in the tests of your
+// repository:
+//
+//   - [Synced] and [Agrees] are the two checks that virga status runs.
+//   - [SatelliteOnline], [StagedMatchesController], [ControllerAnswers] and
+//     [ControllerUpgraded] judge the satellites and the controller.
+//   - [Idle] and [UseKnown] judge whether the replicas are in use.
+//   - [SizesRead] and [NoDrift] judge the sizes of the DRBD devices.
+//
+// Every check needs the part of this module in the model, and it fails when the
+// model has no list of the members. On a cluster whose Incus uses no
+// controller, [Synced], [Agrees], [Idle], [UseKnown], [SizesRead] and [NoDrift]
+// pass, unless the topology has a section for linstor. The other four checks
+// fail there.
+//
+// # The controller
+//
+// The module doesn't make the controller, because the repository decides where
+// the controller runs. A module of your repository makes it:
+//
+//   - Implement [ControllerHost] to bring the controller when virga cluster
+//     bootstrap forms the cluster.
+//   - Implement [ControllerUpgrader] to install a new version of the controller
+//     in virga incusos update.
+//   - Call [Version] for the version that the controller must run, which is the
+//     version of the satellites.
+//   - Use [ControllerUpgraded] as the check that an upgrade worked.
+//
+// Without such a module, the operation stops at its wait for the controller.
+// Its report says what to do by hand, and virga operation resume goes on from
+// there.
+//
+// # The operations
+//
+// An operation is a command that changes a cluster, such as virga cluster join.
+// It reads the cluster, decides a plan, and only then acts. A plan has gates,
+// steps, waits and postconditions. A gate is a condition that must hold before
+// the first step. A step is one change. A wait is a check that must hold within
+// a deadline. A postcondition is a check that says the operation worked.
+//
+// [Module] takes part in the operations of the modules cluster and incusos.
+// Virga calls the methods for that, and a module author doesn't. Their comments
+// say what the module adds to each plan:
+//
+//   - virga cluster bootstrap: [Module.ClusterFormed].
+//   - virga cluster join: [Module.BeforeJoin], [Module.MemberConfig] and
+//     [Module.OwnDrives].
+//   - virga cluster poweroff and virga cluster poweron:
+//     [Module.Infrastructure], [Module.AppsRunning], [Module.AppsStopped] and
+//     [Module.InfrastructureRunning].
+//   - virga incusos reboot: [Module.EvacuationMode], [Module.BeforeReboot],
+//     [Module.AfterReboot] and [Module.AfterRestore].
+//   - virga incusos update: [Module.BeforeStaging], [Module.BeforeFirstReboot],
+//     [Module.MemberOrder], [Module.NeedsReboot] and
+//     [Module.RollEvacuationMode], and the methods of the reboot for each
+//     member.
+//
+// On a cluster whose Incus uses no controller, the methods for the power-off,
+// the power-on, the reboot and the update add nothing.
 package linstor
 
 import (
@@ -13,7 +105,12 @@ const moduleName = "linstor"
 // application is the IncusOS application that brings the LINSTOR satellite.
 const application = "incus-linstor"
 
-// Module is Virga's linstor module.
+// Module is the linstor module. It has no fields, so add Module{} to the
+// Modules of your [hosaka.cc/virga.Setup].
+//
+// Module implements [module.Module] and [module.Seeder]. It also implements the
+// interfaces of the packages [cluster] and [incusos] through which a module
+// takes part in their operations.
 type Module struct{}
 
 var (
@@ -21,17 +118,23 @@ var (
 	_ module.Seeder = Module{}
 )
 
-// Name is the key of its part in the model.
+// Name returns "linstor". This is the key of the module's part in the model,
+// the word after virga in the module's commands, and the key of the module's
+// section in a topology.
 func (Module) Name() string {
 	return moduleName
 }
 
-// Reads names incusos and cluster, so it observes after them.
+// Reads returns "incusos" and "cluster", the modules whose parts this module
+// reads. Virga observes them before this module, and it refuses to start when
+// one of them isn't loaded.
 func (Module) Reads() []string {
 	return []string{"incusos", "cluster"}
 }
 
-// DecodePart reads the part from a recorded model, refusing a field it doesn't know.
+// DecodePart reads the module's part from data, which is the JSON that a saved
+// model has under "linstor". It returns the part as a *[State]. It returns an
+// error when data has a field that [State] doesn't have.
 func (Module) DecodePart(data []byte) (any, error) {
 	var s State
 
@@ -43,7 +146,9 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks are linstor.synced and linstor.agrees.
+// Checks returns the two checks that virga status runs and that are commands of
+// their own: linstor.synced, which is [Synced], and linstor.agrees, which is
+// [Agrees].
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{
 		{
@@ -76,7 +181,10 @@ linstor.`,
 	}
 }
 
-// Seeds is the satellite's application on every node, the diskless ones included, when the topology has the module's section.
+// Seeds returns the IncusOS application incus-linstor, which brings the
+// satellite, when the topology t has a section for linstor. Every node gets it,
+// also a node that the section lists as diskless. Without the section, Seeds
+// returns the zero [module.Seeds].
 func (Module) Seeds(t *topology.Topology, _ string) module.Seeds {
 	_, found := t.Modules[moduleName]
 	if !found {

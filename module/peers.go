@@ -15,7 +15,27 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// AskPeers has every member the cluster lists pass GET /1.0 to every other at once, each within RequestTimeout, and is every failure, named by its nodes. The members of except are neither asked nor asked for. A member whose own address can't be dialed is passed over when another reached it. When none can be dialed, the address the member list came from passes the request to each of them, but for the address of a member of except.
+// AskPeers finds out whether the members of the cluster reach each other. It
+// reads the list of the members, and then it has every member pass a GET /1.0
+// on to every other member, all at the same time. Each member has
+// [RequestTimeout] for its requests.
+//
+// AskPeers returns nil when every request worked, and when fewer than two
+// members are left to ask. Otherwise the error has a line for each request that
+// failed, with the names of its members, and [Unreached] returns the members
+// that the error points to. The error wraps [model.ErrNoCluster] when no server
+// answers as a member of a cluster, and [model.ErrMembersUnread] when the
+// cluster doesn't list its members.
+//
+// AskPeers leaves out the members that except names. It doesn't ask them, and
+// it asks no other member for them. Name the members there that are down on
+// purpose.
+//
+// AskPeers asks each member at the member's own address. A member that this
+// machine can't connect to is no failure when another member reached it. When
+// this machine can connect to no member at all, the server that gave the list
+// of the members passes the requests on in their place, unless except names
+// that server.
 func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	failed, _, err := t.askPeers(ctx, func(*model.Cluster) []string { return except }, except)
 	if err != nil {
@@ -25,7 +45,11 @@ func (t *Target) AskPeers(ctx context.Context, except ...string) error {
 	return failed.err()
 }
 
-// AskPeer is AskPeers among member and each other member that is Online, without the failures between two others. The address the member list came from is asked through whichever member's it is.
+// AskPeer finds out whether member and the other members of the cluster reach
+// each other. It works as [Target.AskPeers] does, with two differences. It
+// leaves out every other member that the cluster doesn't list as online. And
+// its error has only the requests from member and to member, without the
+// failures between two other members.
 func (t *Target) AskPeer(ctx context.Context, member string) error {
 	failed, answered, err := t.askPeers(ctx, func(c *model.Cluster) []string { return notOnlineBeside(c, member) }, nil)
 	if err != nil {
@@ -243,7 +267,13 @@ func (f peerFailures) named() []string {
 	return inEvery
 }
 
-// Unreached names, sorted, the members that don't reach the others by err, an error of AskPeers or AskPeer: those that couldn't be asked themselves, and of the failures that name none of these the members in every one, or all they name when none is in every one. It is empty for an error that names no member.
+// Unreached returns the names of the members that an error of [Target.AskPeers]
+// or [Target.AskPeer] points to, sorted. For any other error it returns
+// nothing.
+//
+// The result has each member that couldn't be asked itself. From the failures
+// that are left, it has the members that are in every one of them. If no member
+// is in every one, it has each member that those failures name.
 func Unreached(err error) []string {
 	failed, _ := errors.AsType[peerFailures](err)
 

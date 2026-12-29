@@ -17,7 +17,8 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// IncusVolume is the volume a pool gets for Incus.
+// IncusVolume is the name of the volume that a pool gets for Incus when its
+// [PoolSpec] names no other volume.
 const IncusVolume = "incus"
 
 // incusUse is the use of a volume for Incus.
@@ -32,19 +33,38 @@ const importPool = "Import it with its key, POST /1.0/system/storage/:import-poo
 // wipeTimeout bounds the request that wipes a drive, which IncusOS stops with the request.
 var wipeTimeout = 5 * time.Minute
 
-// PoolSpec is a local pool of one node: an IncusOS pool on drives, with a volume for one application.
+// PoolSpec describes a local storage pool to create on one node: an IncusOS
+// pool on drives of the node, with one volume in it for one application.
+// [StorageGates] and [StorageSteps] take a list of them.
 type PoolSpec struct {
-	Name   string
-	Type   string // an IncusOS pool type, "zfs-raid0"
+	// Name is the name of the IncusOS pool.
+	Name string
+
+	// Type is the type of the IncusOS pool, such as "zfs-raid0".
+	Type string
+
+	// Drives are the drives that the pool is made of.
 	Drives []DriveSpec
-	Volume string // the volume's name, IncusVolume when ""
-	Use    string // the application the volume is for, as IncusOS names it, "incus" when ""
+
+	// Volume is the name of the volume to create in the pool. If it is "",
+	// the name is IncusVolume.
+	Volume string
+
+	// Use is the application that the volume is for, as IncusOS names it.
+	// If it is "", the use is "incus".
+	Use string
 }
 
-// DriveSpec is a drive by the topology's name and by its id on the node.
+// DriveSpec names one drive of a node in two ways: as the topology names it and
+// as the node has it. The topology is the description of the cluster.
 type DriveSpec struct {
+	// Name is the name of the drive in the topology.
 	Name string
-	ID   string // "/dev/disk/by-id/..."
+
+	// ID is the path of the drive on the node, such as
+	// "/dev/disk/by-id/nvme-Samsung_SSD_990". DriveID returns it for a
+	// drive of the topology.
+	ID string
 }
 
 // ids are the ids of the pool's drives.
@@ -57,7 +77,10 @@ func (p PoolSpec) ids() []string {
 	return ids
 }
 
-// DriveID is where a drive of the topology is on a node: by the id hardware gives it, or on a virtual node by its device's name.
+// DriveID returns the path at which a node has the drive d of the topology. For
+// a real node, the path is "/dev/disk/by-id/" and the ID of d. Give true for
+// virtual when the node is a virtual machine of an environment. The path then
+// has the Name of d in it, and the ID of d doesn't count.
 func DriveID(virtual bool, d topology.Drive) string {
 	if virtual {
 		return topology.VirtualDriveID(d)
@@ -66,7 +89,20 @@ func DriveID(virtual bool, d topology.Drive) string {
 	return driveIDs + d.ID
 }
 
-// StorageGates adds the drive rule for every drive of pools on node, and a note for a kept drive that looks free.
+// StorageGates adds to the plan p the gates on the drives that pools need on
+// node. Call it with the same pools as [StorageSteps]. c is the model that the
+// plan is built from.
+//
+// It adds one gate for each drive, with the name "drive <node>:<drive>". The
+// gate refuses the plan when node wasn't read, when node has no such drive,
+// when node boots from the drive, and when the drive is in a pool of another
+// name.
+//
+// It also adds a note for each drive that is in no pool now although Virga
+// created a pool on it before. The document that this module keeps about the
+// cluster says so. This happens after a reinstall of the node, which can't open
+// the old pool. The note says how to import the pool or how to have Virga wipe
+// the drive.
 func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec) {
 	kept := From(c).Kept
 
@@ -83,7 +119,20 @@ func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec)
 	}
 }
 
-// StorageSteps adds, for each pool: a wipe of each of its drives that wipe names, which it cautions of, the pool and its volume.
+// StorageSteps adds to the plan p the steps that create pools on node. For each
+// pool it adds a step that creates the IncusOS pool and a step that creates the
+// volume in it. Each of the two is done when the model shows its result on
+// node, so Virga doesn't create a pool or a volume that is there already. c is
+// the model that the plan is built from.
+//
+// wipe has the names, in the topology, of the drives that Virga can wipe. For
+// each drive of a pool that wipe names and that c shows in no pool,
+// StorageSteps first adds a step that wipes the drive with everything on it,
+// and a caution in the plan that says so.
+//
+// The step that creates a pool also saves the drives of the pool in the
+// document that this module keeps about the cluster, and it tells the user to
+// save the recovery key of the pool.
 func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec, wipe []string) {
 	for _, pool := range pools {
 		for _, d := range pool.Drives {

@@ -258,7 +258,7 @@ Exit codes:
 	flags.StringVar(&a.env, "env", a.topology.Name, "work on this environment")
 	flags.Var(&a.format, "format", "the format of the output, one of "+strings.Join(formats, ", "))
 
-	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand())
+	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand(), a.manpageCommand())
 
 	for _, m := range a.modules {
 		if len(operationsOf(m)) == 0 && len(m.Checks()) == 0 && len(localsOf(m)) == 0 {

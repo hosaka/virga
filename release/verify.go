@@ -19,7 +19,10 @@ import (
 	"github.com/smallstep/pkcs7"
 )
 
-// ErrSignature marks an index whose signature is missing, malformed or not made under the root it has to be.
+// ErrSignature is the error that [ParseVerifiedIndex] and [ReadVerifiedIndex]
+// wrap when an index has no signature, when its signature is malformed, and
+// when the signature is not made under the root that it must be made under.
+// Test for it with [errors.Is].
 var ErrSignature = errors.New("no valid signature")
 
 // maxSignatureSize bounds how deep wellNested and pkcs7 can recurse. Upstream's signature is 2 KiB.
@@ -30,7 +33,9 @@ const maxSignatureSize = 64 << 10
 //go:embed root-E1.crt
 var rootE1 []byte
 
-// Root is the certificate upstream signs its releases under.
+// Root returns the root certificate under which the IncusOS project signs the
+// index of its releases. Virga carries a copy of the certificate. Give it to
+// [ReadVerifiedIndex] or to [ParseVerifiedIndex] as the root.
 func Root() *x509.Certificate {
 	block, _ := pem.Decode(rootE1)
 
@@ -42,7 +47,9 @@ func Root() *x509.Certificate {
 	return root
 }
 
-// ReadVerifiedIndex is ReadIndex for an index that has to be signed under root.
+// ReadVerifiedIndex reads the index of the server at serverURL as [ReadIndex]
+// does, and verifies its signature as [ParseVerifiedIndex] does. It returns an
+// error that wraps [ErrSignature] when the index is not signed under root.
 func ReadVerifiedIndex(ctx context.Context, client *http.Client, serverURL string, root *x509.Certificate) (*Index, error) {
 	data, err := fetchIndex(ctx, client, serverURL)
 	if err != nil {
@@ -52,7 +59,14 @@ func ReadVerifiedIndex(ctx context.Context, client *http.Client, serverURL strin
 	return ParseVerifiedIndex(data, root)
 }
 
-// ParseVerifiedIndex reads the index out of a signed index.sjson, from the bytes its signature under root covers.
+// ParseVerifiedIndex reads the index from sjson, the content of a file
+// index.sjson, as [ParseIndex] does. Before that, it makes sure that the
+// signature of the message is valid and that the certificate of the signer
+// leads to root. It reads the index from exactly the bytes that the signature
+// covers.
+//
+// The certificates must be valid at the time of the call, whatever time the
+// signature names. If the signature fails, the error wraps [ErrSignature].
 func ParseVerifiedIndex(sjson []byte, root *x509.Certificate) (*Index, error) {
 	content, err := verifiedPart(sjson, root)
 	if err != nil {

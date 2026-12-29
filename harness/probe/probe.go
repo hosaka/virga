@@ -1,4 +1,44 @@
-// Package probe is a small workload that proves data survived: a container with a marker on a volume.
+// Package probe is the probe of a scenario. A scenario is a Go test that runs
+// on an environment, which is a virtual cluster that Virga builds. A probe is a
+// small workload that proves that data survived: a container on one member of
+// the cluster, with a storage volume that holds a marker.
+//
+// A module author starts a probe in a scenario, does something to the cluster,
+// such as a fault or an update, and then asks whether the marker is still what
+// the probe wrote. The scenario gets the probe from
+// [hosaka.cc/virga/harness.Cluster.Probe], which calls this package:
+//
+//	p := c.Probe(t, "node-2")
+//	c.Kill(t, "node-1")
+//	p.Check(t, probe.MarkerIntact)
+//
+// Read [Probe] first. [MarkerIntact] and [Gone] are the checks that the package
+// has, and a function of your own can be a [Check] too.
+//
+// # What a probe needs
+//
+// The container of a probe runs the test binary itself, and no image from an
+// image server. [Start] packs the running executable into an image and uploads
+// the image to the cluster. That has these effects:
+//
+//   - The test binary must be statically linked, because the image has no
+//     dynamic loader and no shared library. The command virga test builds the
+//     tests with CGO_ENABLED=0 for this reason.
+//   - A program that imports this package is the probe, and nothing else, when
+//     it starts with the environment variable VIRGA_PROBE set. Virga sets the
+//     variable in the container. Don't set it anywhere else.
+//   - The cluster must have a storage pool. The probe uses the first pool by
+//     name, for the root disk of the container and for the volume.
+//   - A node has one probe at most. The container and the volume have the name
+//     virga-probe- and the name of the node, so a second probe on the same node
+//     can't start while the first one exists.
+//
+// To Incus, a probe is an ordinary container in the default project. It has no
+// profile and no network device. So an operation counts it as a workload of the
+// cluster, and a power-off of the cluster stops it.
+//
+// Virga doesn't remove a probe. It stays in the cluster until a scenario brings
+// the environment back to a layer.
 package probe
 
 import (
@@ -28,12 +68,29 @@ const marker = "/data/marker"
 // execDeadline bounds an exec, its connection, its operation's wait and its output. Tests shorten it.
 var execDeadline = 30 * time.Second
 
-// Probe is a container on a member with a volume that holds a marker.
+// Probe is one probe: a container on a member of the cluster, and a custom
+// storage volume that the container has at /data. The volume holds the marker,
+// which is a random text that the probe wrote to a file and synced to the disk
+// when it started.
+//
+// Get a Probe from [hosaka.cc/virga/harness.Cluster.Probe] or from [Start], and
+// don't change its fields. Ask about it with [Probe.Check].
 type Probe struct {
-	Node     string // the member it runs on
-	Instance string // its container's name, and its custom volume's
-	Pool     string // the pool of its root disk and its volume
-	Marker   string // what it wrote to its volume
+	// Node is the name of the member that the probe was started on.
+	Node string
+
+	// Instance is the name of the probe's container, which is virga-probe-
+	// and the name of the node. The custom volume of the probe has the same
+	// name.
+	Instance string
+
+	// Pool is the storage pool that has the root disk of the container and
+	// the volume.
+	Pool string
+
+	// Marker is the text that the probe wrote to its volume. It is 32
+	// hexadecimal digits.
+	Marker string
 
 	target  *module.Target
 	cluster *model.Cluster                // the model it was started on, which Gone reaches the cluster by
@@ -41,10 +98,22 @@ type Probe struct {
 	fail    func(t testing.TB, err error) // how a check that doesn't hold fails the test, nil for t.Fatal
 }
 
-// Check is what a scenario asks of a probe.
+// Check is a question that a scenario asks about a probe. It returns nil when
+// it holds, and otherwise an error that says what it found. [Probe.Check] runs
+// a Check and fails the test if it doesn't hold.
+//
+// [MarkerIntact] and [Gone] are the checks of this package. A function of your
+// own can be a Check too. It gets the context of the test as ctx, and it can
+// read the exported fields of p.
 type Check func(ctx context.Context, p *Probe) error
 
-// MarkerIntact holds when the probe's marker reads back as it was written.
+// MarkerIntact holds when the marker of the probe reads back as the probe wrote
+// it, which proves that the volume kept its data.
+//
+// MarkerIntact asks the Incus API at the address of the probe's node to run the
+// probe's executable in the container, and the executable prints the marker
+// file. So the node must answer and the container must run. The read fails when
+// it takes longer than 30 seconds.
 var MarkerIntact Check = func(ctx context.Context, p *Probe) error {
 	got, err := p.exec(ctx, "read", marker)
 	if err != nil {
@@ -58,7 +127,13 @@ var MarkerIntact Check = func(ctx context.Context, p *Probe) error {
 	return nil
 }
 
-// Gone holds when the cluster has neither the probe's container nor its volume.
+// Gone holds when the cluster has neither the container of the probe nor its
+// volume. Use it to prove that nothing of a probe is left, for example after
+// the scenario removed the probe's member from the cluster.
+//
+// Gone connects to the cluster with the model that the probe was started on. In
+// an environment it tries the members that were online then, in the order of
+// their names.
 var Gone Check = func(ctx context.Context, p *Probe) error {
 	srv, err := p.target.Cluster(ctx, p.cluster)
 	if err != nil {
@@ -87,7 +162,27 @@ var Gone Check = func(ctx context.Context, p *Probe) error {
 	return errors.Join(left...)
 }
 
-// Start uploads the probe's image when the cluster lacks it, starts the probe on node, writes its marker and syncs it. A check of the probe that doesn't hold fails the test with t.Fatal.
+// Start starts a probe on node and returns it. A scenario usually calls
+// [hosaka.cc/virga/harness.Cluster.Probe], which observes the cluster and gives
+// Start the target and the model.
+//
+// t is the target of the cluster, and c is a model of it in which node is a
+// member. Start does these things on the cluster:
+//
+//   - It packs the running executable into an image and uploads the image,
+//     unless the cluster has it already.
+//   - It creates a custom volume and a container on node, on the first storage
+//     pool by name. Both have the name virga-probe- and the name of the node.
+//   - It starts the container, writes the marker to the volume and syncs it to
+//     the disk.
+//
+// Start returns an error when node isn't a member in c, when the executable
+// isn't statically linked, when the cluster has no storage pool, and when a
+// request to the cluster fails. If it fails after it created the volume or the
+// container, it leaves them on the cluster.
+//
+// When a check of the returned probe doesn't hold, [Probe.Check] fails the test
+// with t.Fatal.
 func Start(ctx context.Context, t *module.Target, c *model.Cluster, node string) (*Probe, error) {
 	_, ok := c.Members[node]
 	if !ok {
@@ -147,7 +242,14 @@ func Start(ctx context.Context, t *module.Target, c *model.Cluster, node string)
 	return p, nil
 }
 
-// StartWithFail is Start whose probe fails a test through fail when a check doesn't hold, as the harness fails one.
+// StartWithFail does what [Start] does, and it also sets how the probe fails a
+// test. When a check of the returned probe doesn't hold, [Probe.Check] calls
+// fail with the test and the error, in place of t.Fatal. fail must end the
+// test.
+//
+// [hosaka.cc/virga/harness.Cluster.Probe] calls StartWithFail, so that a probe
+// fails a scenario as the other tools of the scenario do. A module author
+// doesn't call it.
 func StartWithFail(ctx context.Context, t *module.Target, c *model.Cluster, node string, fail func(t testing.TB, err error)) (*Probe, error) {
 	p, err := Start(ctx, t, c, node)
 	if err != nil {
@@ -159,7 +261,13 @@ func StartWithFail(ctx context.Context, t *module.Target, c *model.Cluster, node
 	return p, nil
 }
 
-// Check fails the test when check doesn't hold.
+// Check runs check on the probe and fails the test if it doesn't hold. check
+// gets the context of t, so it ends when the test ends. The error of the
+// failure names the container and the node of the probe.
+//
+// A probe from [hosaka.cc/virga/harness.Cluster.Probe] fails the test as the
+// methods of that Cluster do: it prints a diagnosis of the nodes first. A probe
+// from [Start] fails the test with t.Fatal.
 func (p *Probe) Check(t testing.TB, check Check) {
 	t.Helper()
 

@@ -29,7 +29,21 @@ const (
 	standAlone = "StandAlone" // DRBD has given the peer up, and doesn't try it again
 )
 
-// Synced holds when every satellite is ONLINE, or a member's VERSION_MISMATCH, no replica is being deleted, and every disk and connection that an ONLINE satellite reports is in sync.
+// Synced is the check linstor.synced, which virga linstor synced runs. It
+// passes when every satellite is ONLINE, every disk and every connection that
+// the satellites report is in sync, and no replica is being deleted.
+//
+// A satellite at VERSION_MISMATCH runs another version than the controller and
+// reports nothing about its replicas. If it is on a member of the cluster,
+// Synced accepts it, so the state of those replicas isn't known.
+//
+// Synced fails when the lists of the controller weren't read. Its error names
+// everything that isn't in sync, on one line. The error wraps
+// [model.ErrWontRecover] when DRBD gave a connection up as StandAlone, because
+// DRBD doesn't try that connection again.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -73,7 +87,12 @@ var Synced = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// SatelliteOnline holds when member's satellite is ONLINE.
+// SatelliteOnline returns a check that passes when the satellite of member is
+// ONLINE in the lists of the controller. member is the name of a node, which
+// can also be a node that isn't a member of the cluster yet.
+//
+// The check fails when LINSTOR doesn't list the node, when the lists of the
+// controller weren't read, and when Incus uses no controller.
 func SatelliteOnline(member string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
 		if s.Unread == "" && s.Controller.Connection == "" {
@@ -84,7 +103,13 @@ func SatelliteOnline(member string) model.Check {
 	})
 }
 
-// Idle holds when every replica is known not to be in use.
+// Idle is a check that passes when every replica is known to be out of use. It
+// fails for a replica that is in use, and for a replica whose satellite doesn't
+// say whether it is in use. It also fails when the lists of the controller
+// weren't read.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var Idle = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -109,7 +134,16 @@ var Idle = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// UseKnown holds when it is known of every replica whether it is in use.
+// UseKnown is a check that passes when the satellites say of every replica
+// whether it is in use. A replica that is in use doesn't fail it. It fails when
+// the lists of the controller weren't read.
+//
+// A satellite at VERSION_MISMATCH gives no state of its replicas until it runs
+// the version of the controller. For such a satellite the error wraps
+// [model.ErrWontRecover] and says how to bring the two to one version.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -140,7 +174,17 @@ var UseKnown = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// Agrees holds when Incus and LINSTOR know the same volumes and snapshots. A resource Incus didn't make is left out.
+// Agrees is the check linstor.agrees, which virga linstor agrees runs. It
+// passes when every volume and every snapshot that Incus has on LINSTOR exists
+// in LINSTOR, and the other way around. It ignores a resource that Incus didn't
+// make.
+//
+// Agrees compares the two lists only, and [Synced] judges the replicas. It
+// fails when the lists of the controller weren't read, and when Virga didn't
+// read what Incus has in its pools on LINSTOR.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 
@@ -170,7 +214,22 @@ var Agrees = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// SizesRead holds when a size that counts was read of every volume with an exact size.
+// SizesRead is a check that passes when Virga read the size of the DRBD device
+// of every volume with an exact size, on at least one node where the size
+// counts. A volume has an exact size when its [VolumeDefinition] has Exact set.
+// A volume without a replica needs no size. [NoDrift] needs these sizes.
+//
+// A size counts when it is larger than the exact size. Any other size can be
+// from before the device grew. So it counts only from a replica that is
+// connected to every peer with a disk, or when Virga read the device on every
+// node that has a replica.
+//
+// Virga reads a device through a container that runs on the node. The error
+// says which connection to bring back or on which node to start a container.
+// SizesRead fails when the lists of the controller weren't read.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -180,7 +239,15 @@ var SizesRead = onCluster(func(c *model.Cluster, s *State) error {
 	return report(sizesUnread(s, s.Volumes))
 })
 
-// NoDrift holds when SizesRead does and no device whose size counts is larger than the exact size of its volume.
+// NoDrift is a check that passes when [SizesRead] passes and no volume with an
+// exact size has a DRBD device that is larger than that size. Of the sizes that
+// Virga read, it looks only at those that count for [SizesRead].
+//
+// For each volume whose device grew, the error says by how many KiB the device
+// is larger.
+//
+// On a cluster whose Incus uses no controller it passes, unless the topology
+// has a section for linstor.
 var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -196,7 +263,12 @@ var NoDrift = onCluster(func(c *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// StagedMatchesController holds when the satellite member starts at its next boot is the controller's version.
+// StagedMatchesController returns a check that passes when the satellite that
+// member has staged is the version of the controller. The staged satellite is
+// the one that the member runs after its next start.
+//
+// The check fails when the controller wasn't read, when Incus uses no
+// controller, and when the staged satellite of member isn't known.
 func StagedMatchesController(member string) model.Check {
 	return onCluster(func(_ *model.Cluster, s *State) error {
 		err := controllerRead(s)
@@ -208,7 +280,13 @@ func StagedMatchesController(member string) model.Check {
 	})
 }
 
-// ControllerAnswers holds when the controller is read and every member has its version staged.
+// ControllerAnswers is a check that passes when the controller answered with
+// its version and every member of the cluster has that version of the satellite
+// staged.
+//
+// It fails when Incus uses no controller. When a member has another version
+// staged, the error wraps [model.ErrWontRecover], because the controller
+// refuses that satellite until one of the two versions changes.
 var ControllerAnswers = onCluster(func(c *model.Cluster, s *State) error {
 	err := controllerRead(s)
 	if err != nil {

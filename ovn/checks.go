@@ -21,12 +21,34 @@ var (
 	errNoCentral = errors.New("no central of OVN was read")
 )
 
-// RaftComplete holds when on every central both databases say they are a cluster member, name a leader and list a server for each address of the key.
+// RaftComplete is the check ovn.raft. It passes when OVN's databases have a
+// leader and all of their servers. On every central, the northbound and the
+// southbound database must be part of their cluster, name a leader, and list as
+// many servers as OVN has centrals.
+//
+// RaftComplete fails in these cases too, and so do [HasLeader],
+// [ChassisComplete] and [ChassisOn]:
+//
+//   - The model has no list of the members. The error then wraps
+//     [model.ErrNoCluster] or [model.ErrMembersUnread].
+//   - The cluster has no OVN, which means that the key
+//     network.ovn.northbound_connection of Incus is unset.
+//   - The key doesn't give the addresses of the centrals.
+//   - No central runs in an instance of this cluster, so Virga can't read the
+//     databases.
+//
+// The check reads the part of this module with [From], so it panics on a model
+// without that part. This is true for every check of this package.
 var RaftComplete = onDatabases(func(_ *model.Cluster, s *State) error {
 	return raftsComplete(s, s.Centrals)
 })
 
-// HasLeader holds when each database has a leader by the word of one central.
+// HasLeader is a check that passes when each of OVN's two databases has a
+// leader. For each database, one central is enough: that central must be part
+// of the cluster of the database and name a leader. So HasLeader can pass while
+// a central is down, when [RaftComplete] fails.
+//
+// It also fails in the cases that RaftComplete lists.
 var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
 	byDatabase := map[string][]error{}
 
@@ -49,7 +71,15 @@ var HasLeader = onDatabases(func(_ *model.Cluster, s *State) error {
 	return report(errs)
 })
 
-// ChassisComplete holds when every member is a chassis and no chassis is of a host that is no member.
+// ChassisComplete is the check ovn.chassis. It passes when every member takes
+// part in OVN and no other host does. A chassis is a host that OVN runs
+// networks on. Every member must have its OVN service on, and OVN must list a
+// chassis with the host name of the member. OVN must list no chassis whose host
+// name is not the host name of a member, such as the chassis of a node that was
+// removed.
+//
+// It also fails in the cases that [RaftComplete] lists, and when Virga couldn't
+// read the chassis.
 var ChassisComplete = onChassis(func(c *model.Cluster, s *State) error {
 	var (
 		errs  []error
@@ -92,21 +122,37 @@ func ofNoMember(s *State, chassis Chassis) error {
 	return fmt.Errorf("OVN lists the chassis %s of %s, which is no member. Remove it with %s", chassis.Name, chassis.Hostname, remove)
 }
 
-// ChassisOn holds when member has its OVN service on and a chassis of its host name.
+// ChassisOn returns a check that passes when member has its OVN service on and
+// OVN lists a chassis with the host name of member. It is the part of
+// [ChassisComplete] for one member, and it fails in the same other cases.
+// [Module.AfterJoin] waits on it for the node that joined.
 func ChassisOn(member string) model.Check {
 	return onChassis(func(_ *model.Cluster, s *State) error {
 		return isChassis(s, member)
 	})
 }
 
-// NetworksStarted holds when on every member that is online no OVN network is Unavailable and each has its port to the uplink.
+// NetworksStarted is the check ovn.networks. It passes when Incus started every
+// OVN network on every member that is online. On each such member, no OVN
+// network has the status Unavailable, and each network has its port to the
+// uplink.
+//
+// The check leaves out a network whose creation failed or isn't finished, and a
+// member that isn't online. It judges what Incus reports, and it sends no
+// traffic through a network.
+//
+// It fails when the model has no list of the members, with an error that wraps
+// [model.ErrNoCluster] or [model.ErrMembersUnread]. It fails on a cluster
+// without OVN, and when Virga couldn't read the networks. It doesn't need the
+// centrals in an instance of this cluster, as the checks on the databases do.
 var NetworksStarted = onOVN(func(c *model.Cluster, s *State) error {
 	members, _ := c.MemberNames() // onOVN has read them
 
 	return networksStarted(c, s, members)
 })
 
-// NetworksStartedOn is NetworksStarted for member alone, which has to be online.
+// NetworksStartedOn returns a check that is [NetworksStarted] for member alone.
+// The check also fails when member is not a member that is online.
 func NetworksStartedOn(member string) model.Check {
 	return onOVN(func(c *model.Cluster, s *State) error {
 		err := cluster.MemberIs(member, model.Online)(c)

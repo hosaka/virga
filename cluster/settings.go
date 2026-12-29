@@ -17,20 +17,46 @@ const singleDrive = "zfs-raid0"
 // layouts are the IncusOS pool types a pool's layout can name.
 var layouts = []string{singleDrive, "zfs-raid1", "zfs-raid10", "zfs-raidz1", "zfs-raidz2", "zfs-raidz3"}
 
-// Settings is the cluster module's section of a topology.
+// Settings is the section of the cluster module in a topology, which is under
+// the key cluster of its modules. [SettingsOf] reads it from a topology.
 type Settings struct {
+	// Pools are the storage pools that the bootstrap creates and that every
+	// member gets. A topology without the section has none.
 	Pools []PoolSettings `json:"pools" yaml:"pools"`
 }
 
-// PoolSettings is a pool every member has: an Incus pool on a local pool of the node's drives.
+// PoolSettings describes one storage pool that every member has. On each node,
+// IncusOS makes a pool of the same name from the node's drives, and the Incus
+// pool has its source there.
 type PoolSettings struct {
-	Name   string   `json:"name" yaml:"name"`
-	Driver string   `json:"driver" yaml:"driver"`
+	// Name is the name of the storage pool in Incus, and of the IncusOS
+	// pool on each node.
+	Name string `json:"name" yaml:"name"`
+
+	// Driver is the storage driver of the Incus pool. It must be "zfs",
+	// because Virga creates no other kind.
+	Driver string `json:"driver" yaml:"driver"`
+
+	// Drives are the drives that the pool is on, by their names in the
+	// topology. Every node of the topology must have each of them, and no
+	// drive can be in two pools.
 	Drives []string `json:"drives" yaml:"drives"`
-	Layout string   `json:"layout,omitempty" yaml:"layout,omitempty"`
+
+	// Layout is the IncusOS pool type: "zfs-raid0", "zfs-raid1",
+	// "zfs-raid10", "zfs-raidz1", "zfs-raidz2" or "zfs-raidz3". A pool of
+	// more than one drive must have a layout. A pool of one drive can leave
+	// it out, and is then "zfs-raid0".
+	Layout string `json:"layout,omitempty" yaml:"layout,omitempty"`
 }
 
-// SettingsOf reads and checks the topology's cluster section. A topology without one has no pools.
+// SettingsOf reads the section of the cluster module from the topology t and
+// returns it. If t has no such section, it returns the zero Settings, which has
+// no pools. t can't be nil.
+//
+// It returns an error when the section has a key that [Settings] doesn't have,
+// and when a pool breaks a rule that [PoolSettings] gives for its fields. It
+// also returns an error when a pool has no name, has no drives, or is listed
+// twice.
 func SettingsOf(t *topology.Topology) (Settings, error) {
 	var s Settings
 
@@ -99,7 +125,10 @@ func (p PoolSettings) check(t *topology.Topology) error {
 	return CheckLayout(p.Name, p.Drives, p.Layout)
 }
 
-// CheckLayout refuses a pool of more than one drive without a layout, and a layout that is no IncusOS pool type.
+// CheckLayout returns an error when layout can't be the Layout of a
+// [PoolSettings] with these drives. That is the case when drives has more than
+// one drive and layout is "", and when layout is neither "" nor an IncusOS pool
+// type. pool is the name of the pool, for the text of the error.
 func CheckLayout(pool string, drives []string, layout string) error {
 	switch {
 	case len(drives) > 1 && layout == "":
@@ -111,7 +140,13 @@ func CheckLayout(pool string, drives []string, layout string) error {
 	return nil
 }
 
-// PoolSpecs are the settings' pools as node has them.
+// PoolSpecs returns the IncusOS pools that node needs for the Pools of s, in
+// their order. Each has the name of its pool, the Layout as its type or
+// "zfs-raid0" without one, and its drives as node has them in the topology t.
+//
+// virtual says that the node is a virtual machine of an environment, where a
+// drive has another id than on hardware. Give the result to
+// [incusos.StorageGates] and [incusos.StorageSteps].
 func (s Settings) PoolSpecs(t *topology.Topology, virtual bool, node string) []incusos.PoolSpec {
 	drives := map[string]topology.Drive{}
 

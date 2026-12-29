@@ -66,19 +66,52 @@ const cliConfig = "provider_installation { direct {} }\n"
 // command is what runs as tofu. Tests set it.
 var command = "tofu"
 
-// ApplyArgs are what an apply takes.
+// ApplyArgs are the arguments of an apply, for [Apply] and for [Entries]. The
+// zero value applies all of the root.
 type ApplyArgs struct {
+	// Targets are the addresses of the resources to apply, such as
+	// "incus_instance.app". tofu gets each one as -target, so it applies
+	// only that resource and what the resource depends on. On the command
+	// line, each one is a --target flag.
 	Targets []string `flag:"target" help:"Apply only this resource and what it depends on, as -target of tofu does. Can be given more than once"`
 }
 
-// Kept is what the module keeps: tofu's state, in itself or in a file, and the file tofu is writing while an apply runs.
+// Kept is the document that the module keeps about an environment. It has the
+// state of tofu, so that the next apply starts from what the last one left. The
+// step of an apply saves the document before tofu runs and again after it. A
+// module of your own doesn't read it.
 type Kept struct {
-	State    string `json:"state,omitempty"`     // the state file's content, gzip then base64
-	File     string `json:"file,omitempty"`      // the file that holds the state when it is over the allowance
-	InFlight string `json:"in_flight,omitempty"` // the state file tofu is writing, set until the state it left is kept
+	// State is the content of tofu's state file, compressed with gzip and
+	// then encoded as base64. It is "" when File has the state, and when
+	// there is no state.
+	State string `json:"state,omitempty"`
+
+	// File is the path of a file that holds the state. The module sets it
+	// in place of State when State takes more than 64 KiB. The apply that
+	// left such a state fails, and its error names the file.
+	File string `json:"file,omitempty"`
+
+	// InFlight is the path of the state file that tofu writes while an
+	// apply runs. The module sets it before tofu starts and clears it when
+	// it saved the state that tofu left. If an apply finds it set, an
+	// earlier apply ended before that. The apply then starts from the state
+	// in this file, or from State or File when this file has no state.
+	InFlight string `json:"in_flight,omitempty"`
 }
 
-// Apply applies the repository's root to an environment.
+// Apply is the operation virga tofu apply. It applies the OpenTofu code of the
+// repository to an environment, with tofu init and tofu apply. tofu runs on the
+// staged copy, which is a copy of the repository that Virga makes for the run.
+// The operation refuses a real cluster.
+//
+// To run it from Go, make an intent with its method With. An intent is the
+// operation with its arguments:
+//
+//	tofu.Apply.With(tofu.ApplyArgs{})
+//
+// Give the intent to [hosaka.cc/virga/layer.New] to build a layer with it, or
+// to Do of [hosaka.cc/virga/harness.Cluster] to run it in a test. The plan of
+// the operation is what [Entries] adds.
 var Apply = op.New(op.Spec[ApplyArgs]{
 	Name:    "apply",
 	Summary: "Apply the repository's OpenTofu code to an environment",
@@ -93,7 +126,34 @@ with the environment.`,
 	Plan:     Entries,
 })
 
-// Entries adds an apply's gates and its step to p, for a module that applies part of the root in its part of another operation.
+// Entries adds the entries of an apply to the plan p: two gates and one step.
+// Call it in the plan of an operation of your own module, or in a method that
+// adds to the plan of another operation, to apply the root or a part of it
+// between your own steps:
+//
+//	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_instance.db"}})
+//
+// The gates fail before any step of the plan runs. A plan gets each gate once,
+// however often you call Entries:
+//
+//   - "tofu runs on an environment" fails on a real cluster. It reads the part
+//     of the incusos module, so the setup must load [incusos.Module].
+//   - "tofu is installed" fails when no tofu is on the PATH.
+//
+// The step is named "tofu apply", with a -target= for each of the Targets of a.
+// If p has an entry of that name already, the name gets a number, as in "tofu
+// apply (2)". The step makes the staged copy, which is a copy of the files that
+// git lists in the repository, and runs tofu init and tofu apply -auto-approve
+// in its root. tofu starts from the state that the module keeps about the
+// environment, and the step keeps the state that tofu left, also when tofu
+// failed. If tofu fails, the step fails at once, and its error has the last
+// lines that tofu wrote to stderr.
+//
+// The step asks Virga for the staged copy. Virga gives it only when the module
+// that owns the operation, or a module that takes part in it, has the method
+// StagedCopy of [seam.User]. So give your own module that method.
+//
+// Entries doesn't use the model c.
 func Entries(p *plan.Plan, _ *model.Cluster, a ApplyArgs) {
 	gate(p, "tofu runs on an environment", onEnvironment)
 	gate(p, "tofu is installed", installed)

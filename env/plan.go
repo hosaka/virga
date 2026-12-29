@@ -19,16 +19,22 @@ const (
 	maxNodes = 118
 )
 
-// Settings are the host settings an environment is created with.
+// Settings are the settings of an environment that depend on the Incus server:
+// the storage pool and Secure Boot.
 type Settings struct {
-	// Pool is the storage pool, "" until Create resolves it.
+	// Pool is the name of the storage pool for the disks of the machines.
+	// If it is "", Create uses Virga's own pool and puts its name here.
 	Pool string `json:"pool"`
 
-	// SecureBoot is the machines' security.secureboot.
+	// SecureBoot is the security.secureboot of every machine.
 	SecureBoot bool `json:"secureboot"`
 }
 
-// SettingsFromEnv reads VIRGA_POOL and VIRGA_SECUREBOOT, the settings of a test run.
+// SettingsFromEnv returns the [Settings] that the environment variables of a
+// test run ask for. Pool is the value of VIRGA_POOL. SecureBoot is the value of
+// VIRGA_SECUREBOOT, which is true or false in a form that [strconv.ParseBool]
+// reads, and false when the variable is unset or empty. Any other value is an
+// error.
 func SettingsFromEnv() (Settings, error) {
 	s := Settings{Pool: os.Getenv("VIRGA_POOL")}
 
@@ -47,12 +53,18 @@ func SettingsFromEnv() (Settings, error) {
 	return s, nil
 }
 
-// SecureBootGiven is whether VIRGA_SECUREBOOT says a test run's Secure Boot setting, which is found from the host's firmware otherwise.
+// SecureBootGiven reports whether VIRGA_SECUREBOOT is set and not empty. If it
+// isn't, a test run finds the Secure Boot setting of a new environment from the
+// firmware of the Incus server.
 func SecureBootGiven() bool {
 	return os.Getenv("VIRGA_SECUREBOOT") != ""
 }
 
-// CheckName refuses the names local and images, remotes that every client configuration Virga writes has beside the environment's.
+// CheckName returns an error when name is "local" or "images", and nil for
+// every other name. An environment can't have these two names, because its name
+// is also the name of its remote in each configuration of the Incus client that
+// Virga writes, and such a configuration has the remotes local and images
+// already.
 func CheckName(name string) error {
 	switch name {
 	case "local":
@@ -64,7 +76,9 @@ func CheckName(name string) error {
 	}
 }
 
-// CheckTopology validates a topology for a virtual cluster.
+// CheckTopology returns an error when t can't be the topology of an
+// environment. That is the case when [topology.Topology.Validate] fails, and
+// when t has more than 118 nodes.
 func CheckTopology(t *topology.Topology) error {
 	err := t.Validate()
 	if err != nil {
@@ -78,24 +92,31 @@ func CheckTopology(t *topology.Topology) error {
 	return nil
 }
 
-// ProjectName is the environment's Incus project.
+// ProjectName returns the name of the Incus project of the environment env,
+// which is "virga-" and the name of the environment.
 func ProjectName(env string) string {
 	return "virga-" + env
 }
 
-// BridgeName is the environment's bridge, short enough for an interface name.
+// BridgeName returns the name of the bridge of the environment env. It is "vg-"
+// and the first 8 hexadecimal digits of the SHA-256 hash of the environment's
+// name, so it is short enough for the name of a network interface.
 func BridgeName(env string) string {
 	sum := sha256.Sum256([]byte(env))
 
 	return "vg-" + hex.EncodeToString(sum[:])[:8]
 }
 
-// Gateway is the bridge's address.
+// Gateway returns the address of the bridge, which is the first address of
+// Subnet, such as 10.171.0.1. The nodes use it as their gateway.
 func (e *Env) Gateway() netip.Addr {
 	return e.host(1)
 }
 
-// NodeAddress is the node's address with its /24, from .11 in topology order.
+// NodeAddress returns the address of node with the prefix length of Subnet,
+// such as 10.171.0.11/24. The first node of the topology has the address .11,
+// the second .12, and so on. It returns the zero [netip.Prefix] when the
+// topology has no node of that name.
 func (e *Env) NodeAddress(node string) netip.Prefix {
 	for i, n := range e.Topology.Nodes {
 		if n.Name == node {
@@ -106,7 +127,11 @@ func (e *Env) NodeAddress(node string) netip.Prefix {
 	return netip.Prefix{}
 }
 
-// MAC is the node's pinned MAC address.
+// MAC returns the MAC address of the network interface of node, such as
+// "02:76:67:1a:2b:3c". Its last three bytes come from a hash of the ID of the
+// environment and the name of the node, so a node keeps its address for as long
+// as the environment exists. MAC doesn't make sure that the topology has the
+// node.
 func (e *Env) MAC(node string) string {
 	sum := sha256.Sum256([]byte(e.ID + "/" + node))
 

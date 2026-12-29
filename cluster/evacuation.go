@@ -13,20 +13,54 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// Evacuation is what evacuating a member, each instance by its cluster.evacuate, does to the instances on it.
+// Evacuation says what the evacuation of one member does to the instances on
+// it. Incus stops or moves each instance as the cluster.evacuate of the
+// instance says. [EvacuationOf] makes an Evacuation from a model.
+//
+// Each list is sorted by project and name. An instance that was stopped before
+// the evacuation is in Already or in Starting. If the evacuation moves it, it
+// is also in Copied, Moved or Failing.
 type Evacuation struct {
-	Unread string // what wasn't read of them and why, "" when all of it was
+	// Unread says what the model lacks and why, when the instances or the
+	// storage pools of the cluster weren't read. Every list is empty then.
+	// It is "" when both were read.
+	Unread string
 
-	Stopped  []Instance // by their cluster.evacuate
-	Fixed    []Instance // stopped, since a device keeps them on the member
-	Copied   []Instance // moved with a copy of their data on a local pool
-	Moved    []Instance // moved with nothing to copy
-	Failing  []Instance // asked to move, which a device can't
-	Already  []Instance // stopped before, and left so
-	Starting []Instance // stopped before, and started where they move to
+	// Stopped are the instances that the evacuation stops because their
+	// cluster.evacuate is "stop", "stateful-stop" or "force-stop".
+	Stopped []Instance
+
+	// Fixed are the instances that the evacuation stops because a device
+	// keeps them on the member, and their cluster.evacuate is "auto" or not
+	// set.
+	Fixed []Instance
+
+	// Copied are the instances that move to another member with a copy of
+	// their data, because they have data on a local pool.
+	Copied []Instance
+
+	// Moved are the instances that move to another member with nothing to
+	// copy.
+	Moved []Instance
+
+	// Failing are the instances whose cluster.evacuate asks for a move
+	// although one of their devices can't move. The evacuation may fail on
+	// them.
+	Failing []Instance
+
+	// Already are the instances that were stopped before the evacuation and
+	// stay stopped.
+	Already []Instance
+
+	// Starting are the instances that were stopped before the evacuation
+	// and that Incus starts on the member that it moves them to, because
+	// their boot.autostart is true.
+	Starting []Instance
 }
 
-// EvacuationOf is what evacuating member does to the instances c has on it.
+// EvacuationOf returns what the evacuation of member does to the instances that
+// the model c has on that member. It reads only the model and asks the cluster
+// nothing. c must have the part of the cluster module, as for [From].
 func EvacuationOf(c *model.Cluster, member string) Evacuation {
 	s := From(c)
 
@@ -85,7 +119,11 @@ func (s *State) localPools(i Instance) []string {
 	return slices.DeleteFunc(slices.Clone(i.Pools), s.remote)
 }
 
-// WithLocalPools are the instances by project and name, each with its pools on c that no other member has.
+// WithLocalPools returns one text for each of instances, in their order: the
+// instance as <project>/<name>, and in parentheses the local pools that it has
+// data on, such as "default/app (pool data)". A local pool is a storage pool
+// whose driver isn't remote, as the model c has the drivers. The texts are made
+// for the items of a note of a plan.
 func WithLocalPools(c *model.Cluster, instances []Instance) []string {
 	s := From(c)
 

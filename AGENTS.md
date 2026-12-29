@@ -19,6 +19,7 @@
  - `just check` enforces the formatting, linters and every style rule a tool can check. Run it before calling work done.
  - `just fmt` fixes the formatting `just check` reports, prefer it to manual editing when fixing check issues.
  - Code comments should be no longer than one line, unless they are required to cover complex unintuitive logic.
+ - The exception is a doc comment on an exported name of a package that module authors import. It is documentation: as long as its reader needs, wrapped at 80 columns, and written with the `/simple-english` skill.
  - A comment is **not** a fix for these cases - fix the code instead:
    - The definition name diverges from what the code actually does → rename it.
    - Simple logic is written in a needlessly complex way → simplify it.

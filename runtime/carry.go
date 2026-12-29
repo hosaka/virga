@@ -28,9 +28,18 @@ var (
 // stderrTail is how many of its last stderr lines a command's failure gives.
 const stderrTail = 20
 
-// Carrier carries an operation out in place of its plan's gates and steps, an external command or a person.
+// Carrier is who carries out an operation in place of the gates and the steps
+// of its plan. This package has two: [Command], which is an external command,
+// and [ByHand], which is a person. No other package can implement Carrier,
+// because it has unexported methods.
+//
+// [Run.Operate] takes the carrier from the By of a [Request]. Virga still makes
+// the plan, runs the steps of the plan that only keep a fact, and waits for the
+// postconditions after the carrier ended. An operation that a carrier carries
+// out has no record.
 type Carrier interface {
-	// Entry names who carries it out, "command <path>" or "by hand".
+	// Entry returns the words that name the carrier in a line of the run:
+	// "command <path>" for a Command, and "by hand" for ByHand.
 	Entry() string
 
 	// event is its line with status and message.
@@ -141,13 +150,52 @@ func endLeft(ctx context.Context, left process.Group) (stop func()) {
 	}
 }
 
-// Command is an external command that carries an operation out.
+// Command is an external command that carries out an operation in place of the
+// plan of the operation. [Run.Operate] runs it once, without arguments, and
+// gives it these things:
+//
+//   - On stdin, one line of JSON: an object with every argument of the
+//     operation under its name.
+//   - INCUS_CONF and INCUS_GLOBAL_CONF, as [ClientEnv] sets them. They name an
+//     Incus client configuration that Virga wrote for this call, whose default
+//     remote is the cluster. Virga removes it when the command ended.
+//   - VIRGA_OPERATION, which is the name of the operation, such as
+//     "cluster.join".
+//   - VIRGA_TARGET, which is "virtual" for an environment and "real" for a real
+//     cluster.
+//
+// A line of stdout that is a JSON object with a string under "message" becomes
+// a line of the run with that message. Every other line of stdout and every
+// line of stderr goes to the log of the run.
+//
+// The exit code says how the command ended:
+//
+//   - 0: the command did its work. Virga then waits for the postconditions.
+//   - 2: the command refused and changed nothing. Operate returns an error that
+//     wraps [ErrRefused], with the last line of stderr that isn't blank as the
+//     reason.
+//   - Any other code: the command failed. The error has the last 20 lines of
+//     stderr.
+//
+// If the context of the run ends, Virga sends SIGTERM to the command and to
+// every process that the command started in its process group. If the command
+// still runs 10 seconds later, Virga kills it.
+//
+// In the build of a layer, Virga runs the command only if its file is still the
+// one that the key of the layer was made from.
 type Command struct {
+	// Path is the path of the executable. A relative path starts at Dir.
+	// Virga never looks the name up in PATH.
 	Path string
-	Dir  string // where a relative Path is from, "" for the run's Options.Dir
+
+	// Dir is the directory at which a relative Path starts. If it is "",
+	// the Dir of the run's Options takes its place, and the working
+	// directory when that is "" too.
+	Dir string
 }
 
-// Entry is "command <path>".
+// Entry returns "command " and the Path of the command, which is how a line of
+// the run names the command.
 func (c Command) Entry() string {
 	return c.event("", "").line()
 }
@@ -308,19 +356,38 @@ func refusalReason(stderr []string) string {
 	return "it gave no reason on stderr"
 }
 
-// ByHand is a person, who carries an operation out on the environment and runs virga env continue.
+// ByHand is a person who carries out an operation on an environment, in place
+// of the plan of the operation.
+//
+// [Run.Operate] prints the plan as a runbook: the gates to check first, the
+// steps and the waits with numbers, in order, and the postconditions that Virga
+// checks afterwards. Then it waits until the person runs virga env continue
+// with the name of the environment. It reads every 2 seconds whether that
+// happened. The wait has no time limit of its own, and it ends with the context
+// of the run.
 type ByHand struct {
+	// Env is the environment that the person works on. A *env.Env
+	// implements Pauser.
 	Env Pauser
 }
 
-// Pauser is where a test waits on a person, an *env.Env.
+// Pauser is the environment as [ByHand] needs it: the place that records that a
+// test waits for a person. [env.Env] implements it.
 type Pauser interface {
+	// Pause records that a test waits for a person. After it, virga env
+	// continue works on the environment.
 	Pause() error
+
+	// Continued reports whether virga env continue ran since the last
+	// Pause.
 	Continued() (bool, error)
+
+	// Unpause removes the record of Pause, whether virga env continue ran
+	// or not.
 	Unpause() error
 }
 
-// Entry is "by hand".
+// Entry returns "by hand", which is how a line of the run names the person.
 func (b ByHand) Entry() string {
 	return b.event("", "").line()
 }

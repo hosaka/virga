@@ -10,104 +10,289 @@ import (
 // moduleName is the key of the module's part in the model.
 const moduleName = "cluster"
 
-// The statuses Incus reports for a member.
+// The statuses that Incus reports for a member. Each is the constant of the
+// same name in the package model, so a caller can use either.
 const (
-	Online    = model.Online
-	Offline   = model.Offline
+	// Online is the status of a member that is in service.
+	Online = model.Online
+
+	// Offline is the status of a member that Incus got no heartbeat from in
+	// time.
+	Offline = model.Offline
+
+	// Evacuated is the status of a member after its evacuation, until
+	// someone restores it.
 	Evacuated = model.Evacuated
-	Blocked   = model.Blocked
+
+	// Blocked is the status of a member that runs an older version of Incus
+	// than the others, so the cluster waits for its update.
+	Blocked = model.Blocked
 )
 
-// State is the module's part: each node's answer, the cluster's instances, each pool's status on each member and its driver, the custom volumes of the local pools, the trust store and what the module kept.
+// State is the part of the cluster module in the model. [From] returns it from
+// a model.
+//
+// [Module.Observe] fills it. Nodes has every node of the model. Observe reads
+// the other fields through the cluster, so they are empty when the model has no
+// cluster. When a read failed, the field for its reason says why, and the
+// fields that the read fills are empty. Make sure that the reason is "" before
+// you take an empty list for a fact.
 type State struct {
-	Unread         string                     `json:"unread,omitempty"`       // why the instances and certificates couldn't be read
-	PoolsUnread    string                     `json:"pools_unread,omitempty"` // why the pools and their drivers couldn't be read
-	Nodes          map[string]Node            `json:"nodes"`
-	Instances      []Instance                 `json:"instances"`
-	Pools          map[string]map[string]Pool `json:"pools"`                     // pool, then member
-	Drivers        map[string]Driver          `json:"drivers"`                   // pool, then its driver
-	Volumes        []Volume                   `json:"volumes"`                   // the custom volumes of the pools that aren't remote, by pool, project and name
-	VolumesUnread  string                     `json:"volumes_unread,omitempty"`  // why a pool's volumes or the projects couldn't be read
-	NetworksUnread string                     `json:"networks_unread,omitempty"` // why the networks couldn't be listed
-	Certificates   []Certificate              `json:"certificates"`              // by name, then fingerprint
-	Kept           *Kept                      `json:"kept,omitempty"`            // nil when no list is kept
+	// Unread says why the instances and the certificates couldn't be read.
+	// It is "" when they were read. Otherwise Instances, Certificates and
+	// Volumes are empty.
+	Unread string `json:"unread,omitempty"`
+
+	// PoolsUnread says why the storage pools and their drivers couldn't be
+	// read. It is "" when they were read. Otherwise Pools, Drivers and
+	// Volumes are empty.
+	PoolsUnread string `json:"pools_unread,omitempty"`
+
+	// Nodes has what each node answered at its own address, by the name of
+	// the node.
+	Nodes map[string]Node `json:"nodes"`
+
+	// Instances are the instances of every project, in the order in which
+	// Incus lists them.
+	Instances []Instance `json:"instances"`
+
+	// Pools has the status of each storage pool on each member, by the name
+	// of the pool and then by the name of the member.
+	Pools map[string]map[string]Pool `json:"pools"`
+
+	// Drivers has the driver of each storage pool, by the name of the pool.
+	Drivers map[string]Driver `json:"drivers"`
+
+	// Volumes are the custom volumes of the pools that aren't remote,
+	// sorted by pool, project and name. A volume on a remote pool, such as
+	// one on LINSTOR, isn't in the list.
+	Volumes []Volume `json:"volumes"`
+
+	// VolumesUnread says why the volumes of a pool, or the projects,
+	// couldn't be read. It is "" when all were read. Otherwise Volumes can
+	// lack a volume, the Pools of an instance can lack a pool, and the
+	// FixedBy of an instance can name a device that Incus can move.
+	VolumesUnread string `json:"volumes_unread,omitempty"`
+
+	// NetworksUnread says why the managed networks couldn't be listed. It
+	// is "" when they were. Otherwise the FixedBy of an instance can lack a
+	// network device on a bridge that Incus doesn't manage.
+	NetworksUnread string `json:"networks_unread,omitempty"`
+
+	// Certificates are the certificates that the cluster trusts, sorted by
+	// name and then by fingerprint.
+	Certificates []Certificate `json:"certificates"`
+
+	// Kept is the document that the module keeps about the cluster. It is
+	// nil when the module keeps none.
+	Kept *Kept `json:"kept,omitempty"`
 }
 
-// Kept is what the module keeps: the apps a power-off stopped or a power-on failed to start that none has started yet, and the infrastructure the power-off left running, for the power-on alone.
+// Kept is the document that the cluster module keeps about a cluster. A kept
+// document is JSON that a module saves in a step of an operation and gets back
+// in each later observation.
+//
+// A power-off saves the document before it stops the apps, and a power-on reads
+// it to know which apps to start. The power-on removes the document when no app
+// is left to start.
 type Kept struct {
-	Stopped        []StoppedApp   `json:"stopped"`
+	// Stopped lists the apps that a power-on starts. A power-off lists each
+	// app that runs, and it keeps the entries of an earlier list whose apps
+	// nobody started since. A power-on leaves the entry of each app that it
+	// didn't get to run.
+	Stopped []StoppedApp `json:"stopped"`
+
+	// Infrastructure lists the instances that the modules named as
+	// infrastructure when the power-off made the document. The power-on
+	// waits until each of them runs, and it starts none of them as an app.
 	Infrastructure []KeptInstance `json:"infrastructure,omitempty"`
-	ByPowerOff     bool           `json:"by_poweroff,omitempty"` // a power-off made the list, unset in what a power-on leaves of it
+
+	// ByPowerOff is true in a document that a power-off saved. It is false
+	// in the document in which the last step of a power-on leaves the apps
+	// that didn't start.
+	ByPowerOff bool `json:"by_poweroff,omitempty"`
 }
 
-// KeptInstance is an instance in what a module keeps.
+// KeptInstance names one instance in a document that a module keeps.
 type KeptInstance struct {
+	// Project is the project of the instance.
 	Project string `json:"project"`
-	Name    string `json:"name"`
+
+	// Name is the name of the instance.
+	Name string `json:"name"`
 }
 
-// StoppedApp is an app a power-off stopped, with its LastUsed and boot.autostart.priority when the power-off noted it, or one a power-on tried to start, with its LastUsed after that.
+// StoppedApp is one app on the list of [Kept] that a power-on starts.
+//
+// The entry stands for the app as long as the app is stopped and wasn't started
+// since the entry was made. Virga finds that out from LastUsed.
 type StoppedApp struct {
-	Project           string    `json:"project"`
-	Name              string    `json:"name"`
-	LastUsed          time.Time `json:"last_used"`
-	AutostartPriority string    `json:"autostart_priority,omitempty"`
+	// Project is the project of the app.
+	Project string `json:"project"`
+
+	// Name is the name of the app.
+	Name string `json:"name"`
+
+	// LastUsed is the last_used_at that the app had when the entry was
+	// made. Incus sets last_used_at when it starts an instance. If the app
+	// has another value now, someone started it since, and a power-on
+	// leaves it alone. If LastUsed is the zero time, the entry stands for
+	// the app whenever it is stopped.
+	//
+	// When a start of a power-on fails after Incus set last_used_at, the
+	// power-on saves the entry with the new value, so that the next
+	// power-on tries the app again.
+	LastUsed time.Time `json:"last_used"`
+
+	// AutostartPriority is the boot.autostart.priority that the app had
+	// when the entry was made. A power-on uses it to order the start of an
+	// app that it can't read yet.
+	AutostartPriority string `json:"autostart_priority,omitempty"`
 }
 
-// Node is whether a node answers at its address and says it's clustered.
+// Node is what one node answered at its own address.
 type Node struct {
-	Answers    bool   `json:"answers"`   // something accepts a connection at its address
-	Clustered  bool   `json:"clustered"` // its own GET /1.0 says so
-	Unread     string `json:"unread,omitempty"`
-	Unresolved string `json:"unresolved,omitempty"` // the name in its address when the lookup failed, so nothing was asked there
+	// Answers is true when something accepts a TCP connection at the
+	// address of the node.
+	Answers bool `json:"answers"`
+
+	// Clustered is true when the Incus of the node itself says that it is
+	// part of a cluster.
+	Clustered bool `json:"clustered"`
+
+	// Unread says why the node couldn't be read: why the connection failed,
+	// or why its Incus didn't answer. It is "" when the node was read, and
+	// then Clustered is a fact.
+	Unread string `json:"unread,omitempty"`
+
+	// Unresolved is the host name in the address of the node when the
+	// lookup of that name failed. Nothing was asked at the address then, so
+	// the node can be on or off. It is "" otherwise.
+	Unresolved string `json:"unresolved,omitempty"`
 }
 
-// Instance is an instance of any project, with the config keys and the devices that decide how it evacuates, stops and starts.
+// Instance is one instance of the cluster, of any project. It has the
+// configuration keys and the devices that decide how the instance evacuates,
+// stops and starts. Each key has the value that applies to the instance, from
+// its own configuration or from a profile, and "" when the key isn't set.
+//
+// While Incus can't reach the member that an instance is on, it lists the
+// instance with the status Error and without its configuration and its devices.
+// Status is "Error" then and the fields after it are empty, but Pools still has
+// the pools that the instance's own volumes are on.
 type Instance struct {
-	Project             string    `json:"project"`
-	Name                string    `json:"name"`
-	Type                string    `json:"type"`
-	Member              string    `json:"member"`
-	Status              string    `json:"status"`
-	Evacuate            string    `json:"evacuate"`              // cluster.evacuate
-	StopPriority        string    `json:"stop_priority"`         // boot.stop.priority
-	AutostartPriority   string    `json:"autostart_priority"`    // boot.autostart.priority
-	Autostart           string    `json:"autostart,omitempty"`   // boot.autostart
-	HostShutdownTimeout string    `json:"host_shutdown_timeout"` // boot.host_shutdown_timeout
-	LastUsed            time.Time `json:"last_used"`             // last_used_at, which Incus sets when it starts the instance
-	Pools               []string  `json:"pools"`                 // the pools of its disk devices and its own volumes, by name
-	FixedBy             []string  `json:"fixed_by"`              // the devices that keep it on its member when it evacuates by auto, by name
-	Networks            []string  `json:"networks,omitempty"`    // the managed networks its NICs name, in order
+	// Project is the project of the instance.
+	Project string `json:"project"`
+
+	// Name is the name of the instance.
+	Name string `json:"name"`
+
+	// Type is "container" or "virtual-machine".
+	Type string `json:"type"`
+
+	// Member is the name of the member that the instance is on.
+	Member string `json:"member"`
+
+	// Status is the status that Incus gives the instance, such as
+	// "Running", "Stopped" or "Error". IsRunning judges it.
+	Status string `json:"status"`
+
+	// Evacuate is the value of cluster.evacuate.
+	Evacuate string `json:"evacuate"`
+
+	// StopPriority is the value of boot.stop.priority.
+	StopPriority string `json:"stop_priority"`
+
+	// AutostartPriority is the value of boot.autostart.priority.
+	AutostartPriority string `json:"autostart_priority"`
+
+	// Autostart is the value of boot.autostart.
+	Autostart string `json:"autostart,omitempty"`
+
+	// HostShutdownTimeout is the value of boot.host_shutdown_timeout, in
+	// seconds.
+	HostShutdownTimeout string `json:"host_shutdown_timeout"`
+
+	// LastUsed is the last_used_at of the instance, which Incus sets when
+	// it starts the instance.
+	LastUsed time.Time `json:"last_used"`
+
+	// Pools are the names of the storage pools that the instance has data
+	// on, sorted: the pools of its disk devices and the pools that its own
+	// volumes are on.
+	Pools []string `json:"pools"`
+
+	// FixedBy are the names of the devices that Incus can't move to another
+	// member, sorted. With such a device, the instance stays on its member
+	// and stops when the member evacuates and cluster.evacuate is "auto" or
+	// not set.
+	FixedBy []string `json:"fixed_by"`
+
+	// Networks are the names of the managed networks that the network
+	// devices of the instance name, sorted.
+	Networks []string `json:"networks,omitempty"`
 }
 
-// Pool is a storage pool's status on one member.
+// Pool is the status of one storage pool on one member.
 type Pool struct {
+	// Status is the status that Incus gives the pool on the member, such as
+	// "Created", "Pending" or "Errored".
 	Status string `json:"status"`
+
+	// Unread says why the pool couldn't be read on the member. It is ""
+	// when the pool was read.
 	Unread string `json:"unread,omitempty"`
 }
 
-// Driver is a storage pool's driver.
+// Driver is the driver of one storage pool.
 type Driver struct {
-	Name   string `json:"name"`
-	Remote bool   `json:"remote"` // its volumes live off the members, as on linstor or as Incus's storage_supported_drivers says
+	// Name is the name of the driver, such as "zfs" or "linstor".
+	Name string `json:"name"`
+
+	// Remote is true when the volumes of the pool aren't kept on one
+	// member, so an instance can move without a copy of its data. It is
+	// true for linstor, and for each driver that Incus lists as remote in
+	// its storage_supported_drivers. A pool that isn't remote is a local
+	// pool.
+	Remote bool `json:"remote"`
 }
 
-// Volume is a custom volume on one member's local pool.
+// Volume is one custom volume on a local pool, which is a storage pool whose
+// driver isn't remote.
 type Volume struct {
-	Pool    string `json:"pool"`
+	// Pool is the name of the storage pool.
+	Pool string `json:"pool"`
+
+	// Project is the project of the volume.
 	Project string `json:"project"`
-	Name    string `json:"name"`
-	Member  string `json:"member"` // the volume's location
+
+	// Name is the name of the volume.
+	Name string `json:"name"`
+
+	// Member is the name of the member that the volume is on.
+	Member string `json:"member"`
 }
 
-// Certificate is a certificate of the cluster's trust store.
+// Certificate is one certificate that the cluster trusts. The part has no
+// certificate itself, only what names it.
 type Certificate struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"` // "client", "server" or "metrics"
+	// Name is the name that the certificate has in Incus. The server
+	// certificate of a member has the name of the member.
+	Name string `json:"name"`
+
+	// Type is "client", "server" or "metrics".
+	Type string `json:"type"`
+
+	// Fingerprint is the fingerprint that Incus lists for the certificate.
 	Fingerprint string `json:"fingerprint"`
 }
 
-// From is the module's part of c, and panics when c has none.
+// From returns the part of the cluster module in the model c.
+//
+// From panics when c has no such part. A model has the part when [Module] is
+// among the loaded modules, and in [module.Module.Observe] of your module when
+// its Reads names "cluster". Call HasPart of [model.Cluster] first where a
+// model can lack the part, as in [module.Diagnoser.Diagnose].
 func From(c *model.Cluster) *State {
 	part := c.Part(moduleName)
 

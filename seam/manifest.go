@@ -20,40 +20,132 @@ var valuePatterns = []string{"terraform.tfvars", "terraform.tfvars.json", "*.aut
 // providerSource is a provider's name, after its namespace and the registry's host where it has them.
 var providerSource = regexp.MustCompile(`^([^/\s]+/){0,2}[^/\s]+$`)
 
-// Facts are what an environment's machines have, which the environment files are written from.
+// Facts are what Virga knows about one environment and its machines. An
+// environment is a virtual cluster that Virga builds for tests. Virga gives the
+// facts to the Write of each [File], which writes an environment file from
+// them, and a [Workspace] has them too.
 type Facts struct {
-	Name    string // the environment's, and its cluster's remote in the client configuration
-	Address string // where the cluster's API answers, "https://10.71.3.11:8443"
-	Domain  string
-	Subnet  netip.Prefix
+	// Name is the name of the environment. The cluster of the environment
+	// has a remote of this name in the configuration of the Incus client
+	// that Virga writes for a Workspace.
+	Name string
+
+	// Address is the URL at which the Incus API of the cluster answers,
+	// such as "https://10.71.3.11:8443". Virga finds it anew for each
+	// staged copy.
+	Address string
+
+	// Domain is the DNS domain of the nodes, as the topology has it.
+	Domain string
+
+	// Subnet is the subnet of the environment's test network.
+	Subnet netip.Prefix
+
+	// Gateway is the address of the bridge of the test network, which the
+	// nodes use as their gateway.
 	Gateway netip.Addr
+
+	// Release is the version of the IncusOS release that the environment
+	// has.
 	Release string
-	Nodes   []Node // in topology order
+
+	// Nodes has the facts of each node, in the order of the topology.
+	Nodes []Node
 }
 
-// Node is one machine's facts.
+// Node is what Virga knows about one node of an environment. It is an element
+// of the Nodes of [Facts].
 type Node struct {
-	Name    string
+	// Name is the name of the node in the topology.
+	Name string
+
+	// Address is the address of the node on the test network.
 	Address netip.Addr
-	MAC     string
-	Drives  map[string]string // the topology's drive name to its /dev/disk/by-id path
+
+	// MAC is the MAC address of the node on the test network.
+	MAC string
+
+	// Drives has the path of each drive of the node under /dev/disk/by-id,
+	// by the name that the drive has in the topology.
+	Drives map[string]string
 }
 
-// File is an environment file: left out of the staged copy, and written there from the facts.
+// File is one environment file of a [Manifest]. An environment file has the
+// values that differ from one cluster to the next, such as addresses, drives
+// and secrets. Virga never copies it from your repository. In each staged copy,
+// which is the copy of the repository that Virga runs tofu on, Virga writes the
+// file anew.
 type File struct {
-	Path  string // relative to the root
+	// Path is the path of the file, relative to the Root of the manifest.
+	// The repository doesn't need a file there. If it has one, the file
+	// can't be a directory or a link.
+	Path string
+
+	// Write returns the content of the file for one environment, from the
+	// facts of that environment. Virga calls it for each staged copy and
+	// writes the result with the mode 0600. If Write returns an error, the
+	// step that asked for the staged copy gets that error and no workspace.
+	// Write can't be nil.
+	//
+	// Values writes a tfvars file from a Go map, so a Write usually ends
+	// with a call of it.
 	Write func(Facts) ([]byte, error)
 }
 
-// Manifest is a repository's seam.
+// Manifest describes the seam of one repository: where its OpenTofu root is,
+// and which files of the root hold the values that a test replaces. Write one
+// in the virga/ directory of the repository and give its address to the Seam of
+// your [hosaka.cc/virga.Setup]. A setup must have a manifest when one of its
+// modules is a [User].
+//
+// Every path in a manifest is relative and has slashes between its elements. It
+// has no "." or ".." element, and no slash at its start or end.
+//
+// tofu loads some files of its root as values without being told to:
+// terraform.tfvars, terraform.tfvars.json, and every file whose name ends in
+// .auto.tfvars or .auto.tfvars.json. The manifest must name each of these files
+// that git lists in the root, as the placement file or as an environment file.
+// Otherwise Virga refuses to make a staged copy, because a test must not run on
+// the values of your real cluster.
 type Manifest struct {
-	Root        string // where the tool runs, relative to the repository, "" for its top
-	Placement   string // the placement file, relative to the root, "" for none
+	// Root is the directory of the OpenTofu root, which is where tofu runs.
+	// It is relative to the top of the repository, and "" is the top
+	// itself. Git must list a file under it.
+	Root string
+
+	// Placement is the path of the placement file, relative to Root, or ""
+	// when the repository has none. The placement file says which member of
+	// the cluster runs what, with one attribute for each choice, such as
+	// app_member = "node-1". It must be a file that git lists, and not a
+	// link.
+	//
+	// Virga copies the placement file as it is. A test can then set
+	// attributes in the copy, with a Placement.
+	Placement string
+
+	// Environment has the environment files. Virga leaves them out of the
+	// staged copy and then writes each one there with its Write. A path can
+	// be in the manifest only once.
 	Environment []File
-	Providers   []string // the source of each provider the root and its modules may need, as required_providers writes it, "lxc/incus"
+
+	// Providers has the source of each OpenTofu provider that the root and
+	// its modules can need, in the form that required_providers has it:
+	// "lxc/incus", or with the host of the registry before it. The tofu
+	// module of Virga applies nothing when the code or its state needs a
+	// provider that Providers doesn't name. Name a provider once its
+	// settings come from an environment file.
+	Providers []string
 }
 
-// Validate refuses what is wrong with the manifest whatever the repository holds.
+// Validate returns an error when the manifest is wrong in a way that doesn't
+// depend on the files of the repository. Virga calls it before it runs a
+// command or a test. It reads no file. It refuses:
+//
+//   - a Root, a Placement or the Path of an environment file that is not a
+//     relative path inside its directory, written in its shortest form
+//   - an environment file without a Write
+//   - a path that the manifest names twice
+//   - a provider that is not a source in the form of required_providers
 func (m Manifest) Validate() error {
 	if m.Root != "" && !fs.ValidPath(m.Root) {
 		return refusePath("root", m.Root, "the repository")
@@ -98,7 +190,18 @@ func refusePath(what, p, of string) error {
 	return fmt.Errorf("the seam manifest's %s %q isn't a path inside %s, relative to it", what, p, of)
 }
 
-// Check refuses a list of the repository's files that the manifest doesn't fit.
+// Check returns an error when the manifest doesn't fit the files of the
+// repository. entries are the files that git lists, from [List]. Check reads no
+// file. It refuses:
+//
+//   - a Root under which git lists no file
+//   - a placement file that git doesn't list, or that is a link
+//   - an environment file that is a link or a directory
+//   - a Root, a placement file or an environment file whose path goes through a
+//     link
+//   - a file in the Root that tofu loads as values without being told to, and
+//     that the manifest names neither as the placement file nor as an
+//     environment file
 func (m Manifest) Check(entries []Entry) error {
 	root := path.Clean(m.Root)
 
@@ -196,7 +299,10 @@ func (m Manifest) isEnvironment(e Entry) bool {
 	return slices.ContainsFunc(m.Environment, func(f File) bool { return e.Path == path.Join(m.Root, f.Path) })
 }
 
-// Staged is the entries that are copied: all but the environment files and what is in the adapter's directory.
+// Staged returns the entries that Virga copies into the staged copy. They are
+// all of entries but the environment files and the files in the directory
+// adapter. adapter is the name of the virga/ directory in the repository, as
+// [Locate] returns it.
 func (m Manifest) Staged(entries []Entry, adapter string) []Entry {
 	var staged []Entry
 
@@ -209,7 +315,10 @@ func (m Manifest) Staged(entries []Entry, adapter string) []Entry {
 	return staged
 }
 
-// Packages is the import path of the package of each environment file's writer, each once, sorted.
+// Packages returns the import path of the package that declares the Write of
+// each environment file. The result is sorted and has each path once. Virga
+// puts the code of these packages into the key of a layer, which is a saved
+// state of an environment, so that a change to a Write makes the layer stale.
 func (m Manifest) Packages() []string {
 	packages := make([]string, 0, len(m.Environment))
 	for _, f := range m.Environment {

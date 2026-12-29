@@ -27,30 +27,69 @@ const (
 	onlineDeadline = 5 * time.Minute
 )
 
-// JoinArgs are the arguments of virga cluster join.
+// JoinArgs are the arguments of [Join], which is the command virga cluster
+// join. A hook of [Joiner] gets them for each join of a bootstrap too.
 type JoinArgs struct {
-	Node string   `arg:"node" help:"The node to add, by its name in the topology"`
+	// Node is the name of the node that joins, as the topology has it.
+	Node string `arg:"node" help:"The node to add, by its name in the topology"`
+
+	// Wipe names the drives that the join erases before it creates their
+	// pool, from --wipe. Each value is <node>:<drive>, with the names of
+	// the topology. For virga cluster join, the node of each value is Node.
+	// In a join of a bootstrap, Wipe has every value that the bootstrap
+	// got, so it can name drives of other nodes.
 	Wipe []string `flag:"wipe" help:"Erase this drive before its pool is created, given as <node>:<drive>. Can be given more than once"`
 }
 
-// Joiner is a module that takes part in a join, bootstrap's joins included.
+// Joiner is a module that takes part in a join. Virga calls its hooks for the
+// operation [Join] and for each join of [Bootstrap], and [Bootstraps] tells the
+// two apart.
+//
+// Virga calls both hooks while it makes the plan, and c is the model that the
+// plan is made from. When the operation is resumed, c is the model from the
+// start of the operation, so a node that joined in an earlier run is a member
+// of the cluster and not of c.
 type Joiner interface {
-	// BeforeJoin adds what the module does before the node gets its storage and joins.
+	// BeforeJoin adds to the plan p what the module does before the node
+	// a.Node gets its storage and joins the cluster.
 	BeforeJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 
-	// AfterJoin adds what the module does once the node is an online member with its pools.
+	// AfterJoin adds to the plan p what the module does when a.Node is a
+	// member with the status Online and has its storage pools. The plan has
+	// a wait for that before the entries of AfterJoin.
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
-// MemberConfigurer is a module that answers for a joining member's own config.
+// MemberConfigurer is a module that gives a joining node configuration of its
+// own. When a node joins, it gives Incus a value for each key that every member
+// sets for itself, such as the source of a storage pool.
 type MemberConfigurer interface {
-	// MemberConfig are the keys Incus takes from a.Node as it joins, beside its source of each of the topology's pools.
+	// MemberConfig returns the keys that the node a.Node gives Incus when
+	// it joins, each with its value. Virga itself adds the source of each
+	// storage pool in the cluster section of the topology. So return the
+	// keys of what your module made, such as the source of a pool that it
+	// created, or nil when there are none.
+	//
+	// Virga calls MemberConfig while it makes the plan, and c is the model
+	// that the plan is made from.
 	MemberConfig(c *model.Cluster, a JoinArgs) []api.ClusterMemberConfigKey
 }
 
-// DriveOwner is a module with IncusOS pools of its own on a node's drives. It wipes the ones --wipe names itself, before it creates their pool.
+// DriveOwner is a module that has IncusOS pools of its own on the drives of a
+// node. [Join] and [Bootstrap] accept a value of --wipe only when it names a
+// drive that a pool is on, so they ask each DriveOwner for its drives.
+//
+// The cluster module erases only the drives of its own pools. A DriveOwner
+// erases the drives of its pools itself, before it creates the pool. It finds
+// the values of --wipe in the Wipe of [JoinArgs] and of [BootstrapArgs].
 type DriveOwner interface {
-	// OwnDrives are the drives of node that the module's pools are on, by the topology's names, or why they can't be told.
+	// OwnDrives returns the drives of node that the pools of the module are
+	// on, by their names in the topology. Virga calls it while it makes the
+	// plan, and only when --wipe has a value. c is the model that the plan
+	// is made from.
+	//
+	// If OwnDrives returns an error, the first gate of the operation fails
+	// with that error, and the plan has no step.
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
 }
 
@@ -63,7 +102,23 @@ func takesPartInJoin(m module.Module) bool {
 	return joins || configures || owns
 }
 
-// Join joins an installed node to the cluster.
+// Join is the operation behind virga cluster join. It adds one installed node
+// of the topology to the cluster.
+//
+// Its plan has these parts, in this order:
+//
+//   - A step deletes each server certificate that an earlier join left in the
+//     cluster under the name of the node.
+//   - Virga calls [Joiner.BeforeJoin] of each module.
+//   - The node gets its storage and joins, with the keys that
+//     [MemberConfigurer.MemberConfig] of each module returns.
+//   - Virga waits until the node is a member with the status Online and has its
+//     storage pools, and then calls [Joiner.AfterJoin] of each module.
+//   - Virga waits until every member reaches every other member. It leaves out
+//     a member that was off when the plan was made.
+//
+// Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
+// for a test.
 var Join = op.New(op.Spec[JoinArgs]{
 	Name:    "join",
 	Summary: "Add an installed node to the cluster",
@@ -181,7 +236,9 @@ func joinedAlready(node string, unreached []string) string {
 	}
 }
 
-// Enumerated are names, one or more, as text: "node-1, node-2 and node-3".
+// Enumerated returns names as one text for a sentence, such as "node-1, node-2
+// and node-3". One name returns as it is. names must have at least one name,
+// and Enumerated panics when it has none.
 func Enumerated(names []string) string {
 	last := len(names) - 1
 	if last == 0 {

@@ -19,18 +19,39 @@ import (
 	"hosaka.cc/virga/plan"
 )
 
-// RemoveArgs are the arguments of virga cluster remove.
+// RemoveArgs are the arguments of [Remove], which is the command virga cluster
+// remove.
 type RemoveArgs struct {
+	// Member is the name of the member to remove.
 	Member string `arg:"member" help:"The member to remove"`
 }
 
-// Remover is a module that takes part in a removal.
+// Remover is a module that takes part in the removal of a member, which is the
+// operation [Remove].
 type Remover interface {
-	// RemoveMember adds what the module does once the member is out of the cluster.
+	// RemoveMember adds to the plan p what the module does when the member
+	// a.Member is out of the cluster. The steps before it remove the member
+	// from the cluster and, for a real cluster, take its address out of the
+	// remote of the Incus client.
+	//
+	// Virga calls RemoveMember while it makes the plan, and c is the model
+	// that the plan is made from. So c still has a.Member as a member, with
+	// what the cluster knew about it.
 	RemoveMember(p *plan.Plan, c *model.Cluster, a RemoveArgs)
 }
 
-// Remove removes a member that is lost for good.
+// Remove is the operation behind virga cluster remove. It removes a member that
+// is lost for good from the cluster, by force. Incus deletes the instances and
+// the custom volumes of the member with it.
+//
+// The gates of its plan refuse a member that still answers, and a removal that
+// leaves the database of the cluster without a majority. One step removes the
+// member. For a real cluster, a second step takes the address of the member out
+// of the remote of the Incus client. Then Virga calls [Remover.RemoveMember] of
+// each module.
+//
+// Remove.With(RemoveArgs{Member: "node-1"}) returns the intent to run the
+// operation, for a test.
 var Remove = op.New(op.Spec[RemoveArgs]{
 	Name:    "remove",
 	Summary: "Remove a member that is lost for good",

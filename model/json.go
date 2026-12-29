@@ -11,13 +11,18 @@ import (
 	"slices"
 )
 
-// Codec maps a module's name to the decoder of its part.
+// Codec has the decoder of each module's part, by the name of the module. A
+// decoder is the DecodePart of the module. [Decode] and [Load] read a saved
+// model with it, and the function Codec of [hosaka.cc/virga/module] makes one
+// from a list of modules.
 type Codec map[string]func(data []byte) (any, error)
 
 // core is the Cluster without its MarshalJSON, so its fields encode as a plain struct.
 type core Cluster
 
-// MarshalJSON writes the model as one document: the core under "core", then each part under its module's name.
+// MarshalJSON writes the model as one JSON object. The core is under the key
+// "core". The part of each module follows under the name of the module, in the
+// order of the names. This is the form of a saved model, which [Decode] reads.
 func (c *Cluster) MarshalJSON() ([]byte, error) {
 	data, err := json.Marshal((*core)(c))
 	if err != nil {
@@ -51,7 +56,13 @@ func (c *Cluster) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Decode reads a model document, each part by its module's decoder in codec.
+// Decode reads a saved model from data, which is JSON as [Cluster.MarshalJSON]
+// writes it. It decodes the part of each module with the decoder that codec has
+// for that module.
+//
+// Decode returns an error when data has a part of a module that codec lacks,
+// when the core has a field that this version of Virga doesn't know, and when a
+// decoder fails.
 func Decode(data []byte, codec Codec) (*Cluster, error) {
 	doc := map[string]json.RawMessage{}
 
@@ -91,7 +102,12 @@ func Decode(data []byte, codec Codec) (*Cluster, error) {
 	return c, nil
 }
 
-// UnmarshalStrict is json.Unmarshal refusing a key v has no field for, so a recording of fields the binary doesn't know is an error.
+// UnmarshalStrict decodes the JSON in data into v, as [json.Unmarshal] does.
+// But it returns an error for a key that v has no field for, and for anything
+// that follows the first JSON value.
+//
+// Use it in the DecodePart of a module. A model that another version of the
+// module saved is then an error, and not a part with fields missing.
 func UnmarshalStrict(data []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -109,7 +125,9 @@ func UnmarshalStrict(data []byte, v any) error {
 	return nil
 }
 
-// Load reads a recorded model from a file.
+// Load reads the saved model in the file at path, as [Decode] does. A test
+// loads a model that virga model record saved, and judges checks and plans on
+// it without a cluster.
 func Load(path string, codec Codec) (*Cluster, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

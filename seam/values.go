@@ -12,7 +12,21 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
-// Values is a tfvars file of v, its attributes sorted by name.
+// Values returns the content of a tfvars file that gives each key of v its
+// value. The attributes are sorted by name. Call it in the Write of a [File]:
+//
+//	return seam.Values(map[string]any{
+//		"remote":  f.Name,
+//		"address": f.Address,
+//		"lan":     map[string]any{"prefix": f.Subnet.Bits()},
+//	})
+//
+// Values encodes each value to JSON first, and then writes it as tofu reads
+// that JSON. So a value can be anything that [encoding/json] encodes, and a
+// struct gets the names of its JSON tags.
+//
+// Values returns an error when a key is not a valid HCL identifier, and when a
+// value doesn't encode to JSON.
 func Values(v map[string]any) ([]byte, error) {
 	file := hclwrite.NewEmptyFile()
 

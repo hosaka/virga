@@ -33,19 +33,61 @@ var (
 	letter          = regexp.MustCompile(`[A-Za-z]`)
 )
 
-// Settings is the linstor section of a topology.
+// Settings is the linstor section of a topology. It names the Incus pool that
+// Virga creates on LINSTOR and the drives that each node gives to LINSTOR:
+//
+//	modules:
+//	  linstor:
+//	    pool: remote
+//	    drives: [linstor]
+//
+// [SettingsOf] reads the section and makes sure that it is valid.
 type Settings struct {
-	Pool       string   `json:"pool" yaml:"pool"`                                   // the Incus pool
-	Drives     []string `json:"drives" yaml:"drives"`                               // each member's drives for LINSTOR
-	Layout     string   `json:"layout,omitempty" yaml:"layout,omitempty"`           // the IncusOS pool type of more than one drive
-	Diskless   []string `json:"diskless,omitempty" yaml:"diskless,omitempty"`       // the members without LINSTOR storage
-	PlaceCount int      `json:"place_count,omitempty" yaml:"place_count,omitempty"` // 2 when 0
+	// Pool is the name of the Incus pool on LINSTOR, which the bootstrap
+	// creates. It must be set, and no pool of the cluster section can have
+	// the same name.
+	Pool string `json:"pool" yaml:"pool"`
 
-	OSPool      string `json:"os_pool,omitempty" yaml:"os_pool,omitempty"`           // the IncusOS pool on a member's drives, linstor when ""
-	StoragePool string `json:"storage_pool,omitempty" yaml:"storage_pool,omitempty"` // LINSTOR's storage pool on it, linstor when ""
+	// Drives are the drives that each node gives to LINSTOR, by their names
+	// in the topology. Every node that Diskless doesn't list must have each
+	// of them, and no pool of the cluster section can be on one of them.
+	Drives []string `json:"drives" yaml:"drives"`
+
+	// Layout is the IncusOS pool type for the drives, such as "zfs-raid1".
+	// It must be set when Drives has more than one drive.
+	Layout string `json:"layout,omitempty" yaml:"layout,omitempty"`
+
+	// Diskless are the names of the nodes that give no drive to LINSTOR.
+	// Such a node runs a satellite, and it gets no storage pool of LINSTOR.
+	Diskless []string `json:"diskless,omitempty" yaml:"diskless,omitempty"`
+
+	// PlaceCount is how many replicas LINSTOR makes of a volume in the
+	// pool. If the section doesn't set it, SettingsOf sets 2. It can't be
+	// more than the number of nodes that Diskless doesn't list.
+	PlaceCount int `json:"place_count,omitempty" yaml:"place_count,omitempty"`
+
+	// OSPool is the name of the IncusOS pool that Virga creates on the
+	// Drives of a node. If the section doesn't set it, SettingsOf sets
+	// "linstor". It can't be "local", which is the pool that IncusOS keeps
+	// on the boot drive, and it can't be the name of a pool of the cluster
+	// section.
+	OSPool string `json:"os_pool,omitempty" yaml:"os_pool,omitempty"`
+
+	// StoragePool is the name of the storage pool that LINSTOR gets on that
+	// IncusOS pool. If the section doesn't set it, SettingsOf sets
+	// "linstor".
+	StoragePool string `json:"storage_pool,omitempty" yaml:"storage_pool,omitempty"`
 }
 
-// SettingsOf reads and checks the topology's linstor section, nil without one or without a topology.
+// SettingsOf reads the linstor section of the topology t and sets the defaults
+// of PlaceCount, OSPool and StoragePool. It returns nil and no error when t is
+// nil, and when t has no section for linstor.
+//
+// SettingsOf returns an error when the section can't be decoded, when the
+// cluster section of t isn't valid, and when the section breaks a rule. The
+// rules are those in the comments of the fields of [Settings]. In addition,
+// OSPool must be a name that ZFS takes for a pool, StoragePool must be a name
+// that LINSTOR takes for a storage pool, and Diskless can name only nodes of t.
 func SettingsOf(t *topology.Topology) (*Settings, error) {
 	if t == nil {
 		return nil, nil
