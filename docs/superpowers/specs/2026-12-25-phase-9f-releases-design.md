@@ -21,7 +21,7 @@ A stage between two phases that changes no operation. It is built beside phase 1
 - The fetch of `virga init` works from an empty module cache with Go's default proxy, in 24 seconds, and with `GOPROXY=direct`, in 75. Both ask Go's checksum database and write the same `go.sum`.
 - A repository moves its pin from the candidate to `v0.1.0` with `go get`, and `virga --version` prints `v0.1.0` there while the installed candidate prints its own version elsewhere. Right after the tag Go's proxy still answered `@latest` with the candidate, and `go get` of the version by name worked at once.
 - A released binary's layer keys, [Layers and the cache](2026-12-29-layers-design.md), on their first real run. The candidate built `installed` in 195 seconds and restored it in 1. `v0.1.0` refused that snapshot as stale, `module hosaka.cc/virga@v0.1.0 is new, module hosaka.cc/virga@v0.1.0-rc.1 is gone`, built its own in 133 seconds and restored it.
-- The macOS binaries are built and not run, [Still not checked on real hardware](../../ROADMAP.md#still-not-checked-on-real-hardware).
+- The macOS binaries are built and not run, [Not tested on real hardware yet](../../ROADMAP.md#not-tested-on-real-hardware-yet).
 
 It runs no area of `just system`. The change to `cli` prints a version and changes no operation, no test reads the Release workflow, and the Full run after the merge runs the whole suite.
 

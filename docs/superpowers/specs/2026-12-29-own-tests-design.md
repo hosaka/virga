@@ -8,7 +8,7 @@ This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, wit
 | system tests | the engine and the modules against a virtual cluster of the reference topology | KVM, swtpm, an Incus daemon with a btrfs pool, about 12 GiB of memory for each environment at once, and the `incus` command on `PATH` | `just test system`, by area for a branch on the developer's machine, and in full on a CI runner, below |
 | examples | a repository's own code staged and applied, by the scenarios of the complete small repositories under `examples/` | what the system tests need, and tofu | `just test example <name>`, on the developer's machine only. They aren't part of `just test system` or of a workflow. |
 
-`docs/TESTING.md` says how these tests are run and written: what a branch runs, what each area covers and needs, the variables a run reads and where its logs are. It isn't part of this specification.
+`docs/TESTING.md` says how these tests are run and written: what a branch runs, what each area covers and needs, the variables a run reads and where its logs are. It isn't one of the designs.
 
 Which releases a run takes is decided in one place, the package `test/pick`, for the tests and for the CI's commands, below.
 

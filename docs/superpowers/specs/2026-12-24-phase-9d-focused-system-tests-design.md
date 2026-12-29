@@ -2,7 +2,7 @@
 
 A stage between two phases that changes how Virga's own tests are run, so that a branch proves itself with the tests of what it touched, in minutes, and the full run moves to the runner after a merge with every check still made.
 
-**Delivers:** system test names that carry their area, `Test<Area><What>`, the areas being `host`, `env`, `install`, `layer`, `cluster`, `update`, `adapter` and `ci`. `just system <area>`, which runs one area's tests. Tests that stand alone. The kept environment `sys-kept`, from which a test that starts from a layer takes it. The Full run workflow, which runs the whole suite on the runner after a merge. `docs/TESTING.md`, which says how Virga is tested and isn't part of this specification.
+**Delivers:** system test names that carry their area, `Test<Area><What>`, the areas being `host`, `env`, `install`, `layer`, `cluster`, `update`, `adapter` and `ci`. `just system <area>`, which runs one area's tests. Tests that stand alone. The kept environment `sys-kept`, from which a test that starts from a layer takes it. The Full run workflow, which runs the whole suite on the runner after a merge. `docs/TESTING.md`, which says how Virga is tested and isn't part of the specification.
 
 A full run, one without `-run`, `-skip` or `-list`, deletes `sys-kept` before its first test and says so. `test/ci clean` deletes it on the runner before every run, `TestCIClean` deletes it before it runs `clean`, the engine deletes it when `empty` is stale, and a developer deletes it with `go run ./cmd/virga env delete sys-kept`. One run at a time uses it. The first to claim it holds it until that run ends, and meanwhile any other fails when it comes to use it.
 
