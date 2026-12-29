@@ -79,11 +79,11 @@ func checkHealthy(c *model.Cluster) error {
 // the section isn't valid, the check fails with the error of [SettingsOf].
 //
 // PoolSources passes over what Virga couldn't read, such as a pool on one
-// member or all pools of the cluster. It also passes over a pool that is
-// Pending on every member that was read, because the cluster doesn't have that
-// pool yet. [Healthy] fails in both cases. When the model has no topology, or
-// the topology has no cluster section, there is nothing to compare and the
-// check passes.
+// member or all pools of the cluster. It also passes over a pool that is Pending
+// in the PoolStatuses of the [State], because the cluster doesn't have that pool
+// yet. [Healthy] fails in both cases. When the model has no topology, or the
+// topology has no cluster section, there is nothing to compare and the check
+// passes.
 //
 // The model must have the part of the cluster module, as for [From].
 var PoolSources model.Check = func(c *model.Cluster) error {

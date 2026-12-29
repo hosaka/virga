@@ -40,8 +40,8 @@ type State struct {
 	Unread string `json:"unread,omitempty"`
 
 	// PoolsUnread says why the storage pools and their drivers couldn't be
-	// read. It is "" when they were read. Otherwise Pools, Drivers and
-	// Volumes are empty.
+	// read. It is "" when they were read. Otherwise Pools, PoolStatuses,
+	// Drivers and Volumes are empty.
 	PoolsUnread string `json:"pools_unread,omitempty"`
 
 	// Nodes has what each node answered at its own address, by the name of
@@ -55,6 +55,23 @@ type State struct {
 	// Pools has the status and the source of each storage pool on each
 	// member, by the name of the pool and then by the name of the member.
 	Pools map[string]map[string]Pool `json:"pools"`
+
+	// PoolStatuses has the status of each storage pool for the cluster, by
+	// the name of the pool. Virga takes it from the list of pools that Incus
+	// gives for the whole cluster. The status is "Pending" until somebody
+	// creates the pool for the cluster, and then "Created". If the creation
+	// fails, it is "Errored". When a node joins, Incus gives it no pool that
+	// is Pending here, so for [Join] the cluster doesn't have that pool yet.
+	//
+	// The status of a pool on one member is in Pools, and it can be a
+	// different one. For example, the creation of a pool can fail on the
+	// first member. The pool is then Errored for the cluster and still
+	// Pending on each member.
+	//
+	// An earlier version of Virga didn't record this status. In a model from
+	// that version, PoolStatuses is empty and Pools still has the pools.
+	// Virga then takes it that the cluster has each of them.
+	PoolStatuses map[string]string `json:"pool_statuses,omitempty"`
 
 	// Drivers has the driver of each storage pool, by the name of the pool.
 	Drivers map[string]Driver `json:"drivers"`

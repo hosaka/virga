@@ -58,8 +58,8 @@ type Joiner interface {
 	// AfterJoin adds to the plan p what the module does when a.Node is a
 	// member with the status Online and has the storage pools of the
 	// cluster. The plan has a wait for that before the entries of AfterJoin.
-	// The wait passes over a storage pool that is Pending on every member,
-	// so a.Node doesn't have that pool yet.
+	// If a storage pool is Pending in the PoolStatuses of the [State], the
+	// wait passes over it, so a.Node doesn't have that pool yet.
 	AfterJoin(p *plan.Plan, c *model.Cluster, a JoinArgs)
 }
 
@@ -134,9 +134,9 @@ func takesPartInJoin(m module.Module) bool {
 //   - For each other storage pool that the cluster has, the source that the
 //     members with the status Online have in common.
 //
-// If a storage pool is Pending on every member that Virga read, other than the
-// node itself, the cluster doesn't have the pool yet. Virga itself then adds no
-// source for the pool, and the join doesn't wait for it.
+// If a storage pool is Pending in the PoolStatuses of the [State], the cluster
+// doesn't have the pool yet. Virga itself then adds no source for the pool, and
+// the join doesn't wait for it.
 //
 // Join.With(JoinArgs{Node: "node-3"}) returns the intent to run the operation,
 // for a test.
@@ -154,9 +154,9 @@ of that name, remove it first with virga cluster remove. If an earlier join left
 server certificate under the name, Virga deletes it.
 
 The node gets its storage, then it joins. For each storage pool that the cluster has, the
-join gives the node a source, which says where the pool is on that node. If a pool is
-Pending on every member, the cluster doesn't have it yet. Virga then adds no source for
-the pool, and the join doesn't wait for it.
+join gives the node a source, which says where the pool is on that node. If Incus lists a
+pool as Pending, the cluster doesn't have it yet. Virga then adds no source for the pool,
+and the join doesn't wait for it.
 
 The join ends when every member can reach every other member. It doesn't wait for a member
 that was down already when Virga made the plan.`,
@@ -544,30 +544,15 @@ func unusedBySection(s Settings, pool, source, node string) error {
 	return nil
 }
 
-// clusterHas says whether c's cluster has the Incus pool named pool.
+// clusterHas says whether c's cluster has the Incus pool named pool, as Incus judges it at a join: its status for the cluster isn't Pending. A model without that status, from an earlier Virga, has it.
 func clusterHas(c *model.Cluster, pool string) bool {
-	return hadBy(From(c).Pools[pool])
+	s := From(c)
+	_, ok := s.Pools[pool]
+
+	return ok && s.PoolStatuses[pool] != api.StoragePoolStatusPending
 }
 
-// hadBy says whether members, with what each has of one pool, have it: one that was read has it in a status other than Pending, or there are members and none was read.
-func hadBy(members map[string]Pool) bool {
-	pending := false
-
-	for _, p := range members {
-		switch {
-		case p.Unread != "":
-			continue
-		case p.Status != api.StoragePoolStatusPending:
-			return true
-		}
-
-		pending = true
-	}
-
-	return len(members) > 0 && !pending
-}
-
-// poolsJoinedOn is PoolsCreatedOn(member) over the pools that the other members have in the model it judges.
+// poolsJoinedOn is PoolsCreatedOn(member) over the pools that the cluster has in the model it judges.
 func poolsJoinedOn(member string) model.Check {
 	return func(c *model.Cluster) error {
 		err := formed(c)
@@ -583,10 +568,7 @@ func poolsJoinedOn(member string) model.Check {
 		var errs []error
 
 		for _, pool := range slices.Sorted(maps.Keys(s.Pools)) {
-			others := maps.Clone(s.Pools[pool])
-			delete(others, member)
-
-			if hadBy(others) {
+			if clusterHas(c, pool) {
 				errs = append(errs, PoolCreated(pool, member)(c))
 			}
 		}

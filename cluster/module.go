@@ -196,17 +196,17 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	if c.Server != nil {
 		wg.Go(func() {
-			pools, drivers, nets, poolsUnread := observePoolsAndNetworks(ctx, t, c)
+			p, nets := observePoolsAndNetworks(ctx, t, c)
 
-			l := observeLists(ctx, t, c, drivers, nets)
-			if poolsUnread != "" {
-				l.VolumesUnread = "the pools weren't read: " + poolsUnread
+			l := observeLists(ctx, t, c, p.Drivers, nets)
+			if p.PoolsUnread != "" {
+				l.VolumesUnread = "the pools weren't read: " + p.PoolsUnread
 			}
 
 			mu.Lock()
 			defer mu.Unlock()
 
-			s.Pools, s.Drivers, s.PoolsUnread = pools, drivers, poolsUnread
+			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
 			s.NetworksUnread = nets.unread
@@ -466,21 +466,23 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePoolsAndNetworks reads each pool's status on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and unread says why.
-func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, nets networks, unread string) {
+// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
+func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (State, networks) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	srv, drivers, err := readDrivers(ctx, t, c)
+	srv, s, err := listPools(ctx, t, c)
 	if err != nil {
-		why := module.WhyUnread(ctx, "the pools' read", err)
+		s = emptyLists()
+		s.PoolsUnread = module.WhyUnread(ctx, "the pools' read", err)
 
-		return map[string]map[string]Pool{}, map[string]Driver{}, networks{unread: why}, why
+		return s, networks{unread: s.PoolsUnread}
 	}
 
-	nets = readNetworks(ctx, srv)
+	nets := readNetworks(ctx, srv)
+	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), slices.Sorted(maps.Keys(c.Members)))
 
-	return readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members))), drivers, nets, ""
+	return s, nets
 }
 
 // readNetworks lists the managed networks of the project default.
@@ -501,24 +503,29 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	return n
 }
 
-// readDrivers is each pool's driver through the cluster's API, with the connection it read them on.
-func readDrivers(ctx context.Context, t *module.Target, c *model.Cluster) (incus.InstanceServer, map[string]Driver, error) {
+// listPools is each pool's driver and its status for the cluster through the cluster's API, with the connection it read them on.
+func listPools(ctx context.Context, t *module.Target, c *model.Cluster) (incus.InstanceServer, State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
-		return nil, nil, err
+		return nil, State{}, err
 	}
 
 	server, _, err := srv.GetServer()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the storage drivers: %w", err)
+		return nil, State{}, fmt.Errorf("the storage drivers: %w", err)
 	}
 
 	listed, err := srv.GetStoragePools()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the storage pools: %w", err)
+		return nil, State{}, fmt.Errorf("the storage pools: %w", err)
 	}
 
-	return srv, driversOf(listed, server.Environment.StorageSupportedDrivers), nil
+	statuses := map[string]string{}
+	for _, pool := range listed {
+		statuses[pool.Name] = pool.Status
+	}
+
+	return srv, State{PoolStatuses: statuses, Drivers: driversOf(listed, server.Environment.StorageSupportedDrivers)}, nil
 }
 
 // observeLists reads the instances, the certificates and every volume of the pools of drivers within RequestTimeout. When a list other than the volumes' and the projects' fails, all are empty and Unread says why.

@@ -91,7 +91,8 @@ func TestPoolSources(t *testing.T) {
 		withBulk = `pools:
   - {name: data, driver: zfs, drives: [data]}
   - {name: bulk, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`
-		differs = "pool data has the source local/dta on node-2, and the topology gives it data/incus there"
+		differs     = "pool data has the source local/dta on node-2, and the topology gives it data/incus there"
+		bulkDiffers = "pool bulk has the source local/blk on node-2, and the topology gives it local/bulk there"
 	)
 
 	from := func(status, source string) cluster.Pool { return cluster.Pool{Status: status, Source: source} }
@@ -150,12 +151,20 @@ func TestPoolSources(t *testing.T) {
 				pools["local"] = map[string]cluster.Pool{"node-1": from("Created", "local/incus"), "node-2": from("Created", "")}
 			},
 		},
-		"a pool that is Pending on every member": {
+		"a pool that is Pending for the cluster": {
 			section: withBulk,
-			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {
-				pools["bulk"] = map[string]cluster.Pool{"node-1": from("Pending", ""), "node-2": from("Pending", "local/blk")}
+			change: func(c *model.Cluster, _ map[string]map[string]cluster.Pool) {
+				givePool(cluster.From(c), "bulk", "Pending", map[string]cluster.Pool{"node-1": from("Pending", ""), "node-2": from("Pending", "local/blk")})
 			},
 			healthy: "pool bulk is Pending on node-1, pool bulk is Pending on node-2",
+		},
+		"a pool that is Errored for the cluster and Pending on every member": {
+			section: withBulk,
+			change: func(c *model.Cluster, _ map[string]map[string]cluster.Pool) {
+				givePool(cluster.From(c), "bulk", "Errored", map[string]cluster.Pool{"node-1": from("Pending", "local/bulk"), "node-2": from("Pending", "local/blk")})
+			},
+			want:    bulkDiffers,
+			healthy: "pool bulk is Pending on node-1, pool bulk is Pending on node-2, " + bulkDiffers,
 		},
 		"a pool that is Pending on one member": {
 			change: func(_ *model.Cluster, pools map[string]map[string]cluster.Pool) {

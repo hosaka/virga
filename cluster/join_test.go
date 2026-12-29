@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"os/exec"
 	"reflect"
@@ -481,24 +480,40 @@ func sourceKey(pool, value string) api.ClusterMemberConfigKey {
 	return api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool, Key: "source", Value: value}
 }
 
+// givePool gives s the pool with its status for the cluster, "" for none, and what each member has of it.
+func givePool(s *cluster.State, pool, status string, on map[string]cluster.Pool) {
+	s.Pools[pool] = on
+
+	if status == "" {
+		return
+	}
+
+	if s.PoolStatuses == nil {
+		s.PoolStatuses = map[string]string{}
+	}
+
+	s.PoolStatuses[pool] = status
+}
+
 func TestJoinAnswersForThePoolsTheClusterHas(t *testing.T) {
 	data, bulk := sourceKey("data", "local/data"), sourceKey("bulk", "local/bulk")
-	created, pending, unread := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}, cluster.Pool{Unread: "no route"}
+	created, pending := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}
 
 	for name, tc := range map[string]struct {
-		bulk map[string]cluster.Pool // nil when the cluster lacks it
-		want []api.ClusterMemberConfigKey
+		status string                  // of bulk for the cluster, "" for none
+		bulk   map[string]cluster.Pool // nil when the model lacks it
+		want   []api.ClusterMemberConfigKey
 	}{
-		"not in the cluster":                {nil, []api.ClusterMemberConfigKey{data}},
-		"Created on every member":           {map[string]cluster.Pool{"node-1": created, "node-2": created}, []api.ClusterMemberConfigKey{data, bulk}},
-		"Created on one, Pending on others": {map[string]cluster.Pool{"node-1": pending, "node-2": created}, []api.ClusterMemberConfigKey{data, bulk}},
-		"unread on every member":            {map[string]cluster.Pool{"node-1": unread, "node-2": unread}, []api.ClusterMemberConfigKey{data, bulk}},
-		"Pending on every member":           {map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data}},
-		"Pending on one, unread on others":  {map[string]cluster.Pool{"node-1": pending, "node-2": unread}, []api.ClusterMemberConfigKey{data}},
+		"not in the model":                                 {"", nil, []api.ClusterMemberConfigKey{data}},
+		"Pending for the cluster":                          {api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data}},
+		"Created for the cluster":                          {api.StoragePoolStatusCreated, map[string]cluster.Pool{"node-1": created, "node-2": created}, []api.ClusterMemberConfigKey{data, bulk}},
+		"Errored for the cluster, Created on one member":   {api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": created, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
+		"Errored for the cluster, Pending on every member": {api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
+		"without a status for the cluster":                 {"", map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
 	} {
 		c := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
 		if tc.bulk != nil {
-			cluster.From(c).Pools["bulk"] = tc.bulk
+			givePool(cluster.From(c), "bulk", tc.status, tc.bulk)
 		}
 
 		got := sentMemberConfig(t, c, "node-3", func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) })
@@ -510,10 +525,11 @@ func TestJoinAnswersForThePoolsTheClusterHas(t *testing.T) {
 
 func TestJoinPassesOverAPoolThatIsPendingEverywhere(t *testing.T) {
 	created, pending, unread := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}, cluster.Pool{Unread: "no route"}
+	unknown := cluster.Pool{Status: api.StoragePoolStatusUnknown}
 	planOf := func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) }
 
 	c := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
-	cluster.From(c).Pools["bulk"] = map[string]cluster.Pool{"node-1": pending, "node-2": pending}
+	givePool(cluster.From(c), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending})
 
 	p := planOf(c)
 	requireHold(t, p.Gates(), c)
@@ -523,16 +539,20 @@ func TestJoinPassesOverAPoolThatIsPendingEverywhere(t *testing.T) {
 		t.Fatalf("node-3 joins with the member config\n%+v\nwant\n%+v", got, want)
 	}
 
-	// joined is c once node-3 is Online and has data, with bulk still Pending on every member.
+	// joined is c once node-3 is Online and has data, with bulk still Pending and defined by nobody on node-3.
 	joined := func() *model.Cluster {
 		c := recordedWithPoolsThatDiffer(t, "clustered.json")
-		cluster.From(c).Pools["bulk"] = map[string]cluster.Pool{"node-1": pending, "node-2": pending, "node-3": pending}
+		givePool(cluster.From(c), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending, "node-3": unknown})
 
 		return c
 	}
 
-	requireError(t, cluster.PoolsCreatedOn("node-3")(joined()), "pool bulk is Pending on node-3")
-	requireError(t, cluster.Healthy(joined()), "pool bulk is Pending on node-1, pool bulk is Pending on node-2, pool bulk is Pending on node-3")
+	requireCheck(t, cluster.PoolSources(joined()), "")
+	requireError(t, cluster.PoolsCreatedOn("node-3")(joined()), "pool bulk is Unknown on node-3")
+	requireError(t, cluster.Healthy(joined()), "pool bulk is Pending on node-1, pool bulk is Pending on node-2, pool bulk is Unknown on node-3")
+
+	further := toJoin(joined(), "node-2")
+	requireCheck(t, gateOf(t, joinPlan(further, cluster.JoinArgs{Node: "node-2"}), "sources of the pools")(further), "")
 
 	checks := map[string]model.Check{
 		"wait":          waitOf(t, p, "node-3 is online with its pools").Check,
@@ -543,22 +563,32 @@ func TestJoinPassesOverAPoolThatIsPendingEverywhere(t *testing.T) {
 		change func(s *cluster.State) // nil for nothing more
 		want   string                 // "" when the checks hold
 	}{
-		"bulk Pending on every member": {},
-		"bulk Created on the others": {
-			change: func(s *cluster.State) { s.Pools["bulk"]["node-1"], s.Pools["bulk"]["node-2"] = created, created },
-			want:   "pool bulk is Pending on node-3",
-		},
-		"bulk unread on the others": {
+		"bulk Pending for the cluster": {},
+		"bulk Pending for the cluster and unread on the others": {
 			change: func(s *cluster.State) { s.Pools["bulk"]["node-1"], s.Pools["bulk"]["node-2"] = unread, unread },
-			want:   "pool bulk is Pending on node-3",
+		},
+		"bulk Created for the cluster and Pending on node-3": {
+			change: func(s *cluster.State) {
+				givePool(s, "bulk", api.StoragePoolStatusCreated, map[string]cluster.Pool{"node-1": created, "node-2": created, "node-3": pending})
+			},
+			want: "pool bulk is Pending on node-3",
+		},
+		"bulk Errored for the cluster and Created on node-3 alone": {
+			change: func(s *cluster.State) {
+				givePool(s, "bulk", api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": pending, "node-2": pending, "node-3": created})
+			},
 		},
 		"data Pending on node-3": {
 			change: func(s *cluster.State) { s.Pools["data"]["node-3"] = pending },
 			want:   "pool data is Pending on node-3",
 		},
+		"data unread on node-3": {
+			change: func(s *cluster.State) { s.Pools["data"]["node-3"] = unread },
+			want:   "pool data on node-3 wasn't read: no route",
+		},
 		"the pools unread": {
 			change: func(s *cluster.State) {
-				s.Pools, s.PoolsUnread = map[string]map[string]cluster.Pool{}, "no route"
+				s.Pools, s.PoolStatuses, s.PoolsUnread = map[string]map[string]cluster.Pool{}, nil, "no route"
 			},
 			want: "the cluster's pools weren't read: no route",
 		},
@@ -598,6 +628,7 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		pools   map[string]map[string]cluster.Pool // the pools beside data
+		status  string                             // of each of pools for the cluster, "" for none
 		change  func(c *model.Cluster)             // nil for nothing more
 		others  []module.Module
 		modules []api.ClusterMemberConfigKey // what others answer
@@ -633,12 +664,19 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 			others:  []module.Module{configurer{description: described.Description}},
 			modules: []api.ClusterMemberConfigKey{described},
 		},
-		"Pending on every member": {
-			pools: local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: "local/other"}),
+		"Pending for the cluster": {
+			pools:  local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: "local/other"}),
+			status: api.StoragePoolStatusPending,
 		},
-		"Pending on the Online member, unread on an Offline one": {
+		"Pending for the cluster, unread on an Offline member": {
 			pools:  local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, unread),
+			status: api.StoragePoolStatusPending,
 			change: func(c *model.Cluster) { memberAs(c, "node-2", cluster.Offline, false) },
+		},
+		"Errored for the cluster, Pending on every member": {
+			pools:   local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}),
+			status:  api.StoragePoolStatusErrored,
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
 		},
 		"unread on an Offline member": {
 			pools:   local(createdFrom(own), unread),
@@ -717,7 +755,10 @@ func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := toJoin(recorded(t, "clustered.json"), "node-3")
-			maps.Copy(cluster.From(c).Pools, tc.pools)
+
+			for pool, on := range tc.pools {
+				givePool(cluster.From(c), pool, tc.status, on)
+			}
 
 			if tc.change != nil {
 				tc.change(c)
