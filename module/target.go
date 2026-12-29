@@ -23,60 +23,155 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// The bounds on reaching a server, which tests shorten.
+// The time limits for reaching a server. They are variables so that a test can
+// set shorter ones.
 var (
-	// DialTimeout bounds HTTPClient's dial and its TLS handshake, each.
+	// DialTimeout is how long a client of Target.HTTPClient waits for a
+	// connection, and then again for the TLS handshake.
 	DialTimeout = 5 * time.Second
 
-	// RequestTimeout bounds an HTTPClient request, and a connection's GET /1.0.
+	// RequestTimeout is how long one request of a client of
+	// Target.HTTPClient can take, from the dial to the end of the answer's
+	// body. A server also has this long to answer the first GET /1.0 of
+	// Target.Incus. Virga's own modules give each of their reads the same
+	// limit.
 	RequestTimeout = 30 * time.Second
 )
 
 // nodeProxy picks the proxy an HTTPClient's request goes through, which tests replace.
 var nodeProxy = proxy.FromEnvironment
 
-// ErrNoCluster is model.ErrNoCluster, for a model that has no cluster to connect to.
+// ErrNoCluster is [model.ErrNoCluster] under a second name. [Target.Cluster],
+// [Target.AskPeers] and [Target.AskPeer] return an error that wraps it when no
+// cluster is formed.
 var ErrNoCluster = model.ErrNoCluster
 
 // remoteID starts the identity of a real cluster known by its remote's name alone.
 const remoteID = "remote:"
 
-// RemoteID is the identity of the real cluster remote while it is known by that name alone, not by its certificate.
+// RemoteID returns the identity of a real cluster that is known only by the
+// name of its remote, which is "remote:" and that name. A cluster has this
+// identity while it forms, because it has no certificate yet whose fingerprint
+// can name it. The ID of its [Target] has this value then.
 func RemoteID(remote string) string {
 	return remoteID + remote
 }
 
-// Target is the cluster a module reaches: an environment's nodes, a real cluster behind an Incus remote, or the nodes of one that has no remote yet.
+// Target is one cluster as a module reaches it. It knows where the nodes are,
+// which certificates the connections use, and where the modules keep their
+// documents.
+//
+// Virga makes the target and gives it to the module. A module usually calls its
+// methods and leaves its fields alone: [Target.Cluster], [Target.Incus],
+// [Target.HTTPClient] and [Target.To].
+//
+// A target is for one of three kinds of cluster, and the fields say which:
+//
+//   - An environment, which is a virtual cluster. Virtual and Insecure are
+//     true, and Addresses has every node.
+//   - A real cluster behind a remote of the Incus client. Entries has the URLs
+//     of the remote.
+//   - A real cluster that forms and has no remote yet. Insecure is true, and
+//     Addresses has every node at its address in the topology.
 type Target struct {
-	Name              string             // the environment's name or the remote's
-	Virtual           bool               // the nodes are virtual machines
-	Topology          *topology.Topology // nil for a real cluster whose nodes no topology addresses
-	Addresses         map[string]string  // node to host:port. An environment's nodes and a real cluster's before its remote exists, empty for a remote.
-	Entries           []string           // a remote's URLs, tried in order. Empty without one.
-	Config            string             // the Incus client configuration a real cluster's remote is in, "" for an environment
-	ClientCertificate string             // PEM
-	ClientKey         string             // PEM
-	ClientKeyFile     string             // the file that holds ClientKey as it is, "" when none does
-	ServerCertificate string             // PEM every server is pinned to. "" verifies with the system's roots.
-	Pins              map[string]string  // node to the PEM it is held to while it is no member of a real cluster. nil reads what such a node presents.
-	Insecure          bool               // skips verification: an environment, and a real cluster before its remote exists
-	ID                string             // an environment's "env:<name>:<id>", RemoteID for a real cluster before its remote exists, "" for a remote
-	Keeper            Keeper             // nil keeps nothing
-	Earlier           *model.Cluster     // the run's last whole observation that isn't FromEarlier, or an operation's recorded model. nil before any.
+	// Name is the name of the environment, or the name of the real
+	// cluster's remote.
+	Name string
 
-	// Wrap is the run's request log. nil leaves transports alone.
+	// Virtual is true when the nodes are virtual machines, which is the
+	// case for an environment.
+	Virtual bool
+
+	// Topology is the description of the cluster. It is nil for a real
+	// cluster when no topology has the addresses of its nodes.
+	Topology *topology.Topology
+
+	// Addresses has the host and port of the Incus API of each node, by the
+	// name of the node. It has every node of an environment, and every node
+	// of a real cluster that has no remote yet. It is empty for a cluster
+	// behind a remote.
+	Addresses map[string]string
+
+	// Entries are the URLs of the remote of a real cluster, in the order to
+	// try them. It is empty for a target without a remote.
+	Entries []string
+
+	// Config is the path of the Incus client's configuration file that has
+	// the remote of a real cluster. It is "" for an environment.
+	Config string
+
+	// ClientCertificate is the certificate that Virga presents to every
+	// server, as PEM.
+	ClientCertificate string
+
+	// ClientKey is the private key of ClientCertificate, as PEM.
+	ClientKey string
+
+	// ClientKeyFile is the path of the file whose content is exactly
+	// ClientKey. It is "" when there is no such file.
+	ClientKeyFile string
+
+	// ServerCertificate is the certificate that every server must present,
+	// as PEM. If it is "", the certificate authorities of the system verify
+	// the servers.
+	ServerCertificate string
+
+	// Pins has the certificate, as PEM, that a node must present while it
+	// is not a member of a real cluster, by the name of the node. If Pins
+	// is nil, an observation reads the certificate that such a node
+	// presents and doesn't verify it. Target.Pin sets Pins.
+	Pins map[string]string
+
+	// Insecure turns off the verification of the servers' certificates. It
+	// is true for an environment, and for a real cluster that has no remote
+	// yet.
+	Insecure bool
+
+	// ID is the identity of the cluster where the target sets one:
+	// "env:<name>:<id>" for an environment, and the result of RemoteID for
+	// a real cluster that has no remote yet. It is "" for a cluster behind
+	// a remote, which is known by the fingerprint of its certificate.
+	// Target.Identity returns the identity in each case.
+	ID string
+
+	// Keeper stores the documents that the modules keep. If it is nil, the
+	// target keeps nothing.
+	Keeper Keeper
+
+	// Earlier is an earlier model of the same cluster, or nil before there
+	// is one. It is the last complete observation of this run, or the model
+	// that an operation recorded when it started. Observe takes the nodes
+	// from it when a real cluster doesn't list its members.
+	Earlier *model.Cluster
+
+	// Wrap wraps the transport of every connection of the target. Virga
+	// sets it to write each request into the log of the run. If it is nil,
+	// the transports stay as they are.
 	Wrap func(http.RoundTripper) http.RoundTripper
 
 	fromEarlier *model.Cluster // the last core that took its nodes from Earlier
 	silent      *silence       // what one observation learns, shared by every copy of its target. nil outside one.
 }
 
-// FromEarlier reports whether c is the core of a real cluster that took its nodes from Earlier, as no entry answered or none gave the list of the members.
+// FromEarlier reports whether c is a model that [Observe] built with the nodes
+// of Earlier, because the real cluster didn't list its members: none of Entries
+// answered, or none gave the list. Such a model has the nodes as they were and
+// no member.
+//
+// c must be the pointer that Observe returned or gave to a module. FromEarlier
+// reports false for a copy of that model, and after a later observation that
+// took its nodes from Earlier again.
 func (t *Target) FromEarlier(c *model.Cluster) bool {
 	return c != nil && c == t.fromEarlier
 }
 
-// Identity names the cluster in records and kept state. One FromEarlier keeps the name of the earlier model.
+// Identity returns the name that Virga stores the records and the kept
+// documents of the cluster under. c is a model of the cluster.
+//
+// The identity is ID when the target has one. Otherwise it is the fingerprint
+// of the cluster's certificate, from c, or from Earlier when c is
+// [Target.FromEarlier]. If no fingerprint is known, it is the [RemoteID] of
+// Name.
 func (t *Target) Identity(c *model.Cluster) string {
 	switch {
 	case t.ID != "":
@@ -90,7 +185,15 @@ func (t *Target) Identity(c *model.Cluster) string {
 	}
 }
 
-// Rehome moves what the modules kept under a RemoteID to the fingerprint of the cluster's PEM certificate, the identity it has through its remote. A target with another ID or none has nothing to move.
+// Rehome moves the documents that the modules kept from the target's [RemoteID]
+// to the fingerprint of certificate, which is the certificate of the cluster as
+// PEM. A new cluster has the first identity while it forms and the second one
+// behind its remote, so the bootstrap calls Rehome when the cluster has its
+// certificate.
+//
+// Rehome does nothing when the target has no Keeper, and when its ID is not a
+// RemoteID. If it returns an error, some documents can be under the new
+// identity already.
 func (t *Target) Rehome(ctx context.Context, certificate string) error {
 	if t.Keeper == nil || !strings.HasPrefix(t.ID, remoteID) {
 		return nil
@@ -122,7 +225,13 @@ func (t *Target) Rehome(ctx context.Context, certificate string) error {
 	return nil
 }
 
-// Pin holds each node of c with an own certificate to that one from now on. No other node's is read unverified after it.
+// Pin sets Pins from the model c: each node that c has a certificate of its own
+// for must present that certificate from now on. After Pin, an observation
+// through t reads no certificate without verification. A node that c has no own
+// certificate for must present the certificate of the cluster.
+//
+// Virga calls Pin when an operation starts, so that a node can't present
+// another certificate in the middle of the operation.
 func (t *Target) Pin(c *model.Cluster) {
 	t.Pins = map[string]string{}
 
@@ -133,7 +242,16 @@ func (t *Target) Pin(c *model.Cluster) {
 	}
 }
 
-// To is t for the requests to node's own address: held to the certificate c has as node's own, else t itself.
+// To returns the target for requests to the address of one node. Call it before
+// [Target.Incus] or [Target.HTTPClient] whenever a request goes to the address
+// of a node and not to the cluster:
+//
+//	srv, err := t.To(c, node).Incus(ctx, "https://"+c.Nodes[node].Address)
+//
+// A node that is not a member of a real cluster presents a certificate of its
+// own, and the model c has it as the OwnCertificate of the node. For such a
+// node, To returns a copy of t that accepts only that certificate. For every
+// other node it returns t itself.
 func (t *Target) To(c *model.Cluster, node string) *Target {
 	own := c.Nodes[node].OwnCertificate
 	if own == "" {
@@ -146,14 +264,35 @@ func (t *Target) To(c *model.Cluster, node string) *Target {
 	return &to
 }
 
-// Incus connects to one server's own Incus API once it answers GET /1.0 within RequestTimeout, or within answerTime in an observation. ctx bounds every request after.
+// Incus connects to the Incus API of the server at url, such as
+// "https://10.0.0.11:8443", and returns a client for that server. The
+// connection uses the certificates of the target.
+//
+// Before Incus returns, the server must answer GET /1.0 within [RequestTimeout]
+// and must trust the client certificate. In an observation, a server has only
+// [DialTimeout] while its IncusOS API took a request without an answer and its
+// Incus didn't answer yet.
+//
+// ctx bounds the connection and every later request through the client, so
+// don't give a context that ends when Incus returns. The client doesn't listen
+// to the events of the server. It waits for an Incus operation with a request
+// of its own, and that request fails when the server restarts.
 func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, error) {
 	srv, _, err := t.connect(ctx, url)
 
 	return srv, err
 }
 
-// Cluster connects to the cluster's API: the first of Entries that answers, or without any the first member online by name.
+// Cluster connects to the Incus API of the cluster and returns a client for it,
+// as [Target.Incus] does for one server. c is a model of the cluster.
+//
+// Cluster tries each of Entries in order and returns the first that answers.
+// Without Entries, as in an environment, it tries the members that c has as
+// online, in the order of their names.
+//
+// It returns an error that wraps [model.ErrNoCluster] or
+// [model.ErrMembersUnread] when c has no list of the members. When no server
+// answers, the error has the reason of each one.
 func (t *Target) Cluster(ctx context.Context, c *model.Cluster) (incus.InstanceServer, error) {
 	_, err := c.MemberNames()
 	if err != nil {
@@ -281,7 +420,14 @@ func (w wrapped) CloseIdleConnections() {
 	w.transport.CloseIdleConnections()
 }
 
-// HTTPClient is a client for raw requests to the target's servers, pinned as Incus pins them.
+// HTTPClient returns a client for HTTP requests to the servers of the target,
+// for an API that the Incus client doesn't cover. It presents and verifies the
+// same certificates as [Target.Incus]. It returns an error when the
+// certificates of the target can't be read.
+//
+// The dial and the TLS handshake have [DialTimeout] each, and a whole request
+// has [RequestTimeout]. The client keeps no connection open after a request,
+// and it uses the proxy that the environment variables name.
 func (t *Target) HTTPClient() (*http.Client, error) {
 	config, err := incustls.GetTLSConfigMem(t.ClientCertificate, t.ClientKey, "", t.ServerCertificate, t.Insecure)
 	if err != nil {
@@ -291,7 +437,11 @@ func (t *Target) HTTPClient() (*http.Client, error) {
 	return t.HTTPClientOver(config), nil
 }
 
-// HTTPClientOver is HTTPClient with config for its TLS in place of the target's own, for a server that isn't one of the cluster's.
+// HTTPClientOver returns the client of [Target.HTTPClient] with config as its
+// TLS configuration, in place of the certificates of the target. Use it for a
+// server that isn't one of the cluster's own, such as a service that runs on
+// the cluster with certificates of its own. The time limits, the proxy and the
+// log of the requests are the same.
 func (t *Target) HTTPClientOver(config *tls.Config) *http.Client {
 	base := &http.Transport{
 		TLSClientConfig:     config,
@@ -309,7 +459,14 @@ func (t *Target) HTTPClientOver(config *tls.Config) *http.Client {
 	return &http.Client{Transport: transport, Timeout: RequestTimeout}
 }
 
-// Written is how many bytes conn, a connection of an HTTPClient, has taken, what TLS writes on its own included. It is 0 for any other connection, which nothing counts.
+// Written returns how many bytes were written to conn so far, with the bytes
+// that TLS writes for itself. conn must be a connection of a client of
+// [Target.HTTPClient] or [Target.HTTPClientOver], which [net/http/httptrace]
+// gives to a caller. For any other connection Written returns 0, because
+// nothing counts its bytes.
+//
+// A caller compares two results to find out whether a request left this
+// machine.
 func Written(conn net.Conn) int64 {
 	for {
 		switch c := conn.(type) {
@@ -360,7 +517,10 @@ func (c *counted) ReadFrom(r io.Reader) (int64, error) {
 	return n, err
 }
 
-// Fingerprint is the hex SHA-256 of the client certificate's DER.
+// Fingerprint returns the SHA-256 fingerprint of the target's client
+// certificate, in hexadecimal. This is the fingerprint that Incus lists for the
+// certificate among the certificates that it trusts. It returns an error when
+// ClientCertificate is not a certificate in PEM.
 func (t *Target) Fingerprint() (string, error) {
 	fingerprint, err := incustls.CertFingerprintStr(t.ClientCertificate)
 	if err != nil {

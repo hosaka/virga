@@ -22,7 +22,24 @@ import (
 	"hosaka.cc/virga/model"
 )
 
-// Observe builds the model: the core first, then each module's part after the parts it reads, given what it kept. All of it reads over a copy of t, by which a host that takes a request and never answers is asked once.
+// Observe reads the cluster behind t and returns its model. It reads the core
+// first, which is the nodes, the server and the members. Then it calls
+// [Module.Observe] of each module, in the order of [Order], with the document
+// that the module kept, and it puts each part into the model.
+//
+// Observe reads through a copy of t. In the copy it notes each server that took
+// a request and didn't answer in time, and a later request of this observation
+// to that server fails at once.
+//
+// When a real cluster behind a remote doesn't list its members, Observe takes
+// the nodes from the Earlier of t, and [Target.FromEarlier] reports true for
+// the model. Without an Earlier it returns an error. It also returns an error
+// when the modules can't be ordered, when the kept documents can't be loaded,
+// and when the Observe of a module fails. That last error starts with the name
+// of the module.
+//
+// Virga calls Observe for each command that reads a cluster. A module gets the
+// model from Virga and doesn't call it.
 func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, error) {
 	ordered, err := Order(modules)
 	if err != nil {
@@ -65,7 +82,13 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 	return c, nil
 }
 
-// Known is the core the target knows before anything is read: what it was given, and a real cluster's entries as nodes named by their address.
+// Known returns a model with only what the target knows before it reads
+// anything. It has the topology, and each node whose address is in Addresses or
+// in the topology. For a cluster behind a remote, it also has each of Entries
+// as a node whose name is its host and port. It has no server, no member and no
+// part of any module.
+//
+// Virga diagnoses the nodes of this model when no observation worked.
 func (t *Target) Known() *model.Cluster {
 	c := t.given()
 
@@ -249,7 +272,15 @@ func answered(err error) bool {
 	return !ok
 }
 
-// WhyUnread is why a read within RequestTimeout failed, on one line, naming the read and that limit when ctx's deadline passed.
+// WhyUnread returns why a read failed, as one line of text to put into a part
+// of the model. err is the error of the read, and its line breaks become
+// commas.
+//
+// ctx is the context that the read ran under, and read is a few words that name
+// the read, such as "the pools' read". If the deadline of ctx passed, the text
+// is read, then "took over" with [RequestTimeout], then the error, as in "the
+// pools' read took over 30s: context deadline exceeded". It names
+// RequestTimeout whatever the deadline of ctx was, so give the read that limit.
 func WhyUnread(ctx context.Context, read string, err error) string {
 	text := oneLine(err)
 
@@ -265,7 +296,9 @@ func oneLine(err error) string {
 	return strings.ReplaceAll(err.Error(), "\n", ", ")
 }
 
-// Unresolved is the name whose failed lookup err is from. ok is false for any other error.
+// Unresolved reports whether err is from a host name that didn't resolve. If
+// err wraps a [net.DNSError], it returns the name that was looked up and true.
+// For any other error it returns "" and false.
 func Unresolved(err error) (name string, ok bool) {
 	lookup, ok := errors.AsType[*net.DNSError](err)
 	if !ok {
