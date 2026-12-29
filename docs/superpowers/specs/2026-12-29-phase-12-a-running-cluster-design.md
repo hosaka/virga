@@ -168,6 +168,7 @@ The module that brings the controller is also longer than its work. One that ans
 - **A module with one job is its hook, its step and little else,** and `examples/cluster-linstor` shows it that way, with `cluster.Exec`.
 - **The linstor section takes `created_by: code`,** beside its `pool`, with the meaning that 12a gives the key on a pool of the cluster section. Bootstrap then leaves the Incus pool on LINSTOR to the repository's code. 12a doesn't deliver it, because leaving that pool to the code changes the moment of its creation, and that order is what this stage's plan settles.
 - **The recorded models are recorded again as a whole.** The unit tests of `incusos`, `linstor` and `ovn` hold on models that are recorded again as `docs/TESTING.md` describes, and the models under `test/models/` are then recorded that way. 12a gave them only the source of each pool, because 13 of these tests hold only on what one earlier run happened to have, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node).
+- **Two small things in `cluster` that the review of 12a found and left.** The doc comment of `Pool.Status` names `Errored` as a status of a pool on a member. By Incus's code at v7.8.0, Incus sets `Errored` for the cluster alone, so the comment names only the statuses that a member can have. The cluster section also drops an empty entry in `pools` without a word, and the gate `topology` refuses such an entry, as it refuses a pool without a name.
 
 **Its plan settles:**
 
