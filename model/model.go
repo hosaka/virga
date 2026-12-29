@@ -19,7 +19,7 @@ var (
 	ErrNoCluster = errors.New("no cluster is formed")
 
 	// ErrMembersUnread means that a formed cluster's member list wasn't read, so nothing is known of its members.
-	ErrMembersUnread = errors.New("the cluster gives no list of its members")
+	ErrMembersUnread = errors.New("the cluster didn't list its members")
 )
 
 // MemberStatus is a member's status as Incus reports it, kept as it is when it's none of those below.

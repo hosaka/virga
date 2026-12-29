@@ -123,7 +123,7 @@ Exit codes:
 		Args: cobra.MaximumNArgs(1),
 		RunE: a.runs(func(cmd *cobra.Command, args []string) error {
 			if top == layer.Empty.Name() {
-				return usage{errors.New("env create builds installed or a layer above it, since the machines of empty have no system to start")}
+				return usage{errors.New("--layer can't be empty, because the machines of that layer have no system to start. Name installed or a layer above it")}
 			}
 
 			name := argOr(args, a.topology.Name)

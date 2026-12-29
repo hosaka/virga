@@ -276,11 +276,11 @@ func clusterToPowerOff(began bool) model.Check {
 
 		for _, n := range From(c).Nodes {
 			if n.Answers {
-				return fmt.Errorf("%w. virga env stop stops nodes that aren't clustered", err)
+				return fmt.Errorf("%w. If the nodes form no cluster, stop them with virga env stop", err)
 			}
 		}
 
-		return errors.New("nothing answers at any node's address, so whether a cluster runs can't be told")
+		return errors.New("nothing answers at any node's address, so Virga can't tell whether a cluster runs")
 	}
 }
 
@@ -558,7 +558,7 @@ func stopStep(c *model.Cluster, priority int, group []Instance) plan.Step {
 func appsStopped(group []Instance, broken *sync.Map) model.Check {
 	return func(c *model.Cluster) error {
 		if c.Server == nil {
-			return errors.New("the cluster wasn't read, so whether the apps are stopped can't be told")
+			return errors.New("the cluster wasn't read, so Virga can't tell whether the apps are stopped")
 		}
 
 		err := instancesRead(c)

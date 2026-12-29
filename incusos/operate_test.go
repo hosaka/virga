@@ -339,7 +339,7 @@ func TestARebootIsNotSentWhenTheListIsUnread(t *testing.T) {
 			}
 
 			r, err := l.reboot(t, "")
-			if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), stopped) || !strings.Contains(err.Error(), "the cluster gives no list of its members") {
+			if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), stopped) || !strings.Contains(err.Error(), "the cluster didn't list its members") {
 				t.Fatalf("a reboot whose list is lost once node-2 is Evacuated = %v, want the wait after the evacuation run out for the list", err)
 			}
 
@@ -450,7 +450,7 @@ func TestARebootNeedsTheListRightBefore(t *testing.T) {
 			}
 
 			_, err := l.reboot(t, "")
-			if err == nil || !strings.Contains(err.Error(), "step reboot node-2: the cluster gives no list of its members") || len(l.rebootsAsked()) > 0 {
+			if err == nil || !strings.Contains(err.Error(), "step reboot node-2: the cluster didn't list its members") || len(l.rebootsAsked()) > 0 {
 				t.Fatalf("a reboot whose list is lost right before it = %v after %q, want its step failed for the list and no reboot", err, l.rebootsAsked())
 			}
 		})
@@ -650,7 +650,7 @@ func TestAResumedRebootWaitsForTheList(t *testing.T) {
 	}
 
 	_, err = l.reboot(t, r.ID)
-	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster gives no list of its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
+	if !errors.Is(err, runtime.ErrTimeout) || !strings.Contains(err.Error(), "the cluster didn't list its members. node-2 may still be Evacuated. Once") || len(l.rebootsAsked()) != 1 {
 		t.Fatalf("its resume before node-2 has rebooted = %v after %q, want its first wait run out with the ways on and no other reboot", err, l.rebootsAsked())
 	}
 

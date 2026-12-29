@@ -157,7 +157,7 @@ func TestTarget(t *testing.T) {
 			}
 
 			incusos.From(c).Offers = []incusos.Offer{{ServerURL: mirror, Channel: "virga-pinned"}}
-		}, has: []string{"no release carries", "virga-pinned", mirror}, suffix: pinned},
+		}, has: []string{"has no release on the members' channel", "virga-pinned", mirror}, suffix: pinned},
 		{name: "node-2 and node-3 run C, offer B", change: func(c *model.Cluster) {
 			running(c, "C", "node-2", "node-3")
 		}, has: []string{"the provider offers B on channel stable, older than what runs on node-2 (C), node-3 (C), and IncusOS installs no older release"}},
@@ -1320,7 +1320,7 @@ func TestAnUpdateWithoutTheMemberListIsNotUpToDate(t *testing.T) {
 	c := listless(running(updatable(t), "B"))
 	p := updatePlan(c, incusos.UpdateArgs{}, nil)
 
-	requireFails(t, gateOf(t, p, "the provider offers a release")(c), "no member's IncusOS API was read")
+	requireFails(t, gateOf(t, p, "the provider offers a release")(c), "Virga couldn't read the IncusOS API of any member")
 
 	if len(p.Notes()) > 0 || len(p.Entries()) > 0 || len(p.Posts()) > 0 {
 		t.Errorf("the plan has the notes %q, the entries %q and the postconditions %q, want none", p.Notes(), entryKinds(p), checkNames(p.Posts()))

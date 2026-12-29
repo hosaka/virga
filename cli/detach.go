@@ -147,7 +147,7 @@ func (a *app) relay(cmd *cobra.Command, id string) error {
 		copyFile(cmd.ErrOrStderr(), filepath.Join(a.run.Dir, detachedStderr)),
 	)
 
-	return errors.Join(fmt.Errorf("the detached process ended before it took operation %s, which is unfinished. %s", id, runtime.GoOn(id)), err)
+	return errors.Join(fmt.Errorf("the background process ended before it began with operation %s, which is unfinished. %s", id, runtime.GoOn(id)), err)
 }
 
 // detachedOutput is the detached.stderr in the directory of rec's last run or the one before it, which started that one, "" when neither has one.

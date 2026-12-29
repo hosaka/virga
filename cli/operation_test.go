@@ -372,8 +372,8 @@ func TestFormsRefusesARemoteOfNoCluster(t *testing.T) {
 	setRemote(t, node, node.Certificate())
 
 	code, stdout, stderr := runWith(t, opsAt(newOps(), node), "ops", "forms", "--cluster", "home", "--dry-run")
-	if code != 2 || !strings.Contains(stderr, "the server behind the remote home isn't clustered") || !strings.Contains(stderr, "incus remote remove home") {
-		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't clustered and naming incus remote remove home", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "the server of the remote home isn't in a cluster") || !strings.Contains(stderr, "incus remote remove home") {
+		t.Fatalf("ops forms --cluster home --dry-run through a remote = %d, %q, %q, want 2 saying its server isn't in a cluster and naming incus remote remove home", code, stdout, stderr)
 	}
 }
 
@@ -791,8 +791,8 @@ func TestDetachWhoseChildIsRefused(t *testing.T) {
 	id := list[0].ID
 
 	if code != 1 || strings.Contains(stdout, "detached") || !strings.Contains(stderr, "the key is blocked in the background") ||
-		!strings.Contains(stderr, "ended before it took operation "+id) || !strings.Contains(stderr, "virga operation resume "+id) {
-		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it took %s and how to go on", code, stdout, stderr, id)
+		!strings.Contains(stderr, "ended before it began with operation "+id) || !strings.Contains(stderr, "virga operation resume "+id) {
+		t.Fatalf("ops mark foreground --detach = %d, %q, %q, want 1, no detached line, the gate's reason, that the process ended before it began with %s and how to go on", code, stdout, stderr, id)
 	}
 
 	if list[0].Status != runtime.Unfinished || list[0].Holder != (runtime.Holder{}) {

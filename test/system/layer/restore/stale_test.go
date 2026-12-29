@@ -118,13 +118,13 @@ func TestLayerOutsideItsSource(t *testing.T) {
 	}
 
 	code, stdout, stderr := c.Virga(t, "env", "snapshot", "restore", "clustered")
-	if code != 2 || !strings.Contains(stderr, "--reuse-stale") || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "virga env rebuild") {
-		t.Fatalf("env snapshot restore clustered outside the source = %d, %q, %q, want 2 naming --reuse-stale and the source tree, not virga env rebuild", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "--reuse-stale") || !strings.Contains(stderr, "source code") || strings.Contains(stderr, "virga env rebuild") {
+		t.Fatalf("env snapshot restore clustered outside the source = %d, %q, %q, want 2 naming --reuse-stale and the source code, not virga env rebuild", code, stdout, stderr)
 	}
 
 	code, stdout, stderr = c.Virga(t, "env", "rebuild", "clustered")
-	if code != 2 || !strings.Contains(stderr, "source tree") || strings.Contains(stderr, "--reuse-stale") {
-		t.Fatalf("env rebuild clustered outside the source = %d, %q, %q, want 2 naming the source tree and no flag", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "source code") || strings.Contains(stderr, "--reuse-stale") {
+		t.Fatalf("env rebuild clustered outside the source = %d, %q, %q, want 2 naming the source code and no flag", code, stdout, stderr)
 	}
 
 	// A pool that isn't there fails a create that gets as far as checking it.
@@ -132,8 +132,8 @@ func TestLayerOutsideItsSource(t *testing.T) {
 	missing := other + "-missing"
 
 	code, stdout, stderr = c.Virga(t, "env", "create", other, "--layer", "installed", "--pool", missing)
-	if code != 2 || !strings.Contains(stderr, "source tree") {
-		t.Fatalf("env create outside the source = %d, %q, %q, want 2 naming the source tree before the pool is checked", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "source code") {
+		t.Fatalf("env create outside the source = %d, %q, %q, want 2 naming the source code before the pool is checked", code, stdout, stderr)
 	}
 
 	_, _, err := suite.Raw(t).GetProject(env.ProjectName(other))

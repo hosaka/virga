@@ -292,7 +292,7 @@ func TestPowerOffRefusesACentralItWouldStop(t *testing.T) {
 
 func TestPowerOffRefuses(t *testing.T) {
 	const (
-		notKnown = "which instances OVN's centrals run in isn't known: "
+		notKnown = "Virga can't tell which instances OVN's centrals run in: "
 		twins    = "several instances have the address 10.0.0.103: default/ovn-central-3 and team/twin"
 		noState  = cluster.NoState + "default/broken, which may have a central's address"
 		onApps   = " is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's"
@@ -346,20 +346,20 @@ func TestPowerOffRefuses(t *testing.T) {
 		}, map[string]string{networkGate: "default/ovn-central-1" + onApps + ", default/ovn-central-1" + onWeb + ", default/ovn-central-3" + onWeb}},
 		{
 			"the networks unread", func(_ *model.Cluster, s *ovn.State) { s.Networks, s.NetworksUnread = nil, "boom" },
-			map[string]string{networkGate: "which networks are OVN's isn't known: boom"},
+			map[string]string{networkGate: "Virga can't tell which networks are OVN's: boom"},
 		},
 		{
 			"a central that isn't listed", func(c *model.Cluster, _ *ovn.State) {
 				cluster.From(c).Instances = cluster.From(c).Instances[:3]
 			},
-			map[string]string{networkGate: "which networks default/ovn-central-3 is on isn't known: it isn't among the cluster's instances"},
+			map[string]string{networkGate: "Virga can't tell which networks default/ovn-central-3 is on: it isn't among the cluster's instances"},
 		},
 
 		{"a database short of a server", func(_ *model.Cluster, s *ovn.State) { shorten(s) }, map[string]string{completeName: short}},
 		{"a central that stopped", func(_ *model.Cluster, s *ovn.State) { down(s, 2) }, map[string]string{completeName: down3}},
 		{
 			"a stopped one that no run saw", func(_ *model.Cluster, s *ovn.State) { hide(s, 2, "no running instance has the address 10.0.0.103") },
-			map[string]string{completeName: "OVN's central at 10.0.0.103 isn't read: no running instance has the address 10.0.0.103"},
+			map[string]string{completeName: "OVN's central at 10.0.0.103 wasn't read: no running instance has the address 10.0.0.103"},
 		},
 		{"all of them outside now", moveOut, map[string]string{}},
 	} {
@@ -391,7 +391,7 @@ func TestPowerOffOfACentralInAProject(t *testing.T) {
 
 // Without the cluster's word on its instances or its members the first gate alone says so for the three.
 func TestPowerOffRefusesAClusterThatIsntRead(t *testing.T) {
-	const instances = "which instances OVN's centrals run in isn't known: the instances weren't read: boom"
+	const instances = "Virga can't tell which instances OVN's centrals run in: the instances weren't read: boom"
 
 	p := powerOff(t, powered(), nil)
 
@@ -413,7 +413,7 @@ func TestPowerOffRefusesAClusterThatIsntRead(t *testing.T) {
 	unread = changedTo(func(c *model.Cluster, _ *ovn.State) { cluster.From(c).Unread = "boom" })
 	requireRefusals(t, p, unread, map[string]string{
 		"the cluster's instances were read": "the cluster's instances weren't read: boom",
-		networkGate:                         "which networks OVN's centrals are on isn't known: boom",
+		networkGate:                         "Virga can't tell which networks OVN's centrals are on: boom",
 	})
 
 	listless := changedTo(func(c *model.Cluster, s *ovn.State) {
@@ -520,12 +520,12 @@ func TestPowerOffResume(t *testing.T) {
 		{func(_ *model.Cluster, s *ovn.State) { down(s, 2) }, map[string]string{completeName: down3 + seeTo}},
 		{func(c *model.Cluster, _ *ovn.State) { putOn(c, 1, "apps") }, map[string]string{networkGate: onApps + seeTo}},
 		{func(_ *model.Cluster, s *ovn.State) { hide(s, 2, twins) }, map[string]string{
-			knownGate:    "which instances OVN's centrals run in isn't known: " + twins + seeTo,
+			knownGate:    "Virga can't tell which instances OVN's centrals run in: " + twins + seeTo,
 			networkGate:  waitsOn(knownGate),
 			completeName: waitsOn(knownGate),
 		}},
 		{func(_ *model.Cluster, s *ovn.State) { hide(s, 2, noState) }, map[string]string{
-			knownGate:    "which instances OVN's centrals run in isn't known: " + noState + brokenForGood + seeTo,
+			knownGate:    "Virga can't tell which instances OVN's centrals run in: " + noState + brokenForGood + seeTo,
 			networkGate:  waitsOn(knownGate),
 			completeName: waitsOn(knownGate),
 		}},
@@ -668,7 +668,7 @@ func asleep(kept *cluster.Kept, change func(c *model.Cluster, s *ovn.State)) *mo
 // A power-on can be planned while nothing runs that would tell that the centrals are outside, and its waits find out.
 func TestPowerOnFindsTheCentralsOutside(t *testing.T) {
 	const (
-		notRead = "OVN's central at 10.0.0.101 isn't read: no running instance has the address 10.0.0.101, OVN's central at 10.0.0.102 isn't read: no running instance has the address 10.0.0.102, OVN's central at 10.0.0.103 isn't read: no running instance has the address 10.0.0.103"
+		notRead = "OVN's central at 10.0.0.101 wasn't read: no running instance has the address 10.0.0.101, OVN's central at 10.0.0.102 wasn't read: no running instance has the address 10.0.0.102, OVN's central at 10.0.0.103 wasn't read: no running instance has the address 10.0.0.103"
 		chassis = "OVN's chassis weren't read: no central that was read has a leader of its southbound database"
 		noPort  = "default/apps hasn't started on node-2: its port to the uplink isn't there. Incus tries again every minute"
 	)

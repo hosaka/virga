@@ -231,7 +231,7 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 
 	switch {
 	case errors.Is(err, adapter.ErrName):
-		return refusal{fmt.Errorf("%w. Give --name", err)}
+		return refusal{fmt.Errorf("%w. Give one with --name", err)}
 	case errors.Is(err, adapter.ErrExists), errors.Is(err, adapter.ErrNotCheckout), errors.Is(err, adapter.ErrNoGo):
 		return refusal{err}
 	case err != nil:

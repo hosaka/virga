@@ -137,9 +137,9 @@ func (r *Run) whyNoPowerOff(ctx context.Context, nodes []string) string {
 
 	switch {
 	case a.clustered:
-		return "the nodes are in a cluster that gives no list of its members" + ending
+		return "the nodes are in a cluster that didn't list its members" + ending
 	case a.failed:
-		return fmt.Sprintf("whether the nodes are a cluster isn't known: %v%s", a.report, ending)
+		return fmt.Sprintf("Virga can't tell whether the nodes are a cluster: %v%s", a.report, ending)
 	default:
 		return ""
 	}

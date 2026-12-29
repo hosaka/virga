@@ -614,7 +614,7 @@ func Target(c *model.Cluster) (release string, unknown bool, err error) {
 
 	read := membersRead(c)
 	if len(read) == 0 {
-		return "", false, errors.New("no member's IncusOS API was read")
+		return "", false, errors.New("Virga couldn't read the IncusOS API of any member")
 	}
 
 	err = agree(c)
@@ -636,11 +636,11 @@ func Target(c *model.Cluster) (release string, unknown bool, err error) {
 	switch {
 	case why != "":
 	case !found:
-		why = fmt.Sprintf("what %s offers on channel %s wasn't read", url, channel)
+		why = fmt.Sprintf("Virga didn't read what %s offers on channel %s", url, channel)
 	case offer.Unread != "":
 		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, offer.Unread)
 	case offer.Release == "":
-		return "", false, errors.New(virtualHint(s, fmt.Sprintf("no release carries the members' channel %s at %s, so the provider offers no update", channel, url)))
+		return "", false, errors.New(virtualHint(s, fmt.Sprintf("%s has no release on the members' channel %s, so there is no update", url, channel)))
 	default:
 		err = noneNewer(c, read, offer)
 		if err != nil {
@@ -659,7 +659,7 @@ func neverSaid(n Node) string {
 	case n.Provider.Name != imagesProvider:
 		return fmt.Sprintf("provider %s doesn't say what it offers", n.Provider.Name)
 	case n.Update.Channel == "":
-		return "the members name no channel, and IncusOS takes a release of any, so what the provider offers isn't known"
+		return "the members name no channel, and IncusOS takes a release of any, so Virga can't tell what the provider offers"
 	default:
 		return ""
 	}
@@ -945,7 +945,7 @@ func noneEvacuated(p *plan.Plan) model.Check {
 			return nil
 		}
 
-		return fmt.Errorf("%s is Evacuated, as a reboot that didn't finish leaves it, and virga incusos reboot %s finishes that reboot", name, name)
+		return fmt.Errorf("%s is Evacuated, as after a reboot that didn't finish. Finish it with virga incusos reboot %s", name, name)
 	})
 }
 

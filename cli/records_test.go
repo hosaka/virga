@@ -181,7 +181,7 @@ func TestResumeRefusesOnTheCommandLine(t *testing.T) {
 	write(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "virga", "operations", gone, "record.json"), string(data))
 
 	code, _, stderr = withOps(t, o, nil, "operation", "resume", gone, "--yes")
-	if code != 2 || !strings.Contains(stderr, "this binary has no operation gone.mark") {
+	if code != 2 || !strings.Contains(stderr, "this virga has no operation gone.mark") {
 		t.Fatalf("operation resume of a gone.mark = %d, %q, want 2 naming gone.mark", code, stderr)
 	}
 }

@@ -84,13 +84,13 @@ func TestInitInsideAnAdapter(t *testing.T) {
 
 func TestInitRefusesWhatIsntACheckout(t *testing.T) {
 	for _, path := range []string{".", "/dev/null"} {
-		refusesInit(t, cli.Config{}, "isn't a checkout of hosaka.cc/virga", "--virga", path)
+		refusesInit(t, cli.Config{}, "isn't the source code of hosaka.cc/virga", "--virga", path)
 	}
 }
 
 func TestInitRefusesABadName(t *testing.T) {
 	cli.SetVersion(t, "v0.3.1")
-	refusesInit(t, cli.Config{}, `"Not A Name" can't name a topology, which has lower-case letters, digits and hyphens and starts with a letter or a digit. Give --name`, "--name", "Not A Name")
+	refusesInit(t, cli.Config{}, `"Not A Name" isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first. Give one with --name`, "--name", "Not A Name")
 }
 
 func TestTestNeedsAnAdapter(t *testing.T) {

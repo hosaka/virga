@@ -26,10 +26,10 @@ var (
 	ErrExists = errors.New("exists already")
 
 	// ErrName means a topology can't have the name given.
-	ErrName = errors.New("can't name a topology, which has lower-case letters, digits and hyphens and starts with a letter or a digit")
+	ErrName = errors.New("isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first")
 
 	// ErrNotCheckout means a directory isn't a checkout of Virga.
-	ErrNotCheckout = errors.New("isn't a checkout of " + Own)
+	ErrNotCheckout = errors.New("isn't the source code of " + Own)
 )
 
 var topologyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

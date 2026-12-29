@@ -195,7 +195,7 @@ func TestACarriedJoinOfAnUnknownNodeIsNotDone(t *testing.T) {
 	})
 
 	err = r.Operate(t.Context(), runtime.Request{Name: "cluster.join", Observed: recorded(t, "clustered.json"), By: runtime.Command{Path: script}, Intent: cluster.Join.With(cluster.JoinArgs{Node: "node-9"})})
-	if err == nil || !strings.Contains(err.Error(), "cluster.join: nothing was checked") || strings.Contains(out.String(), "operation ") {
+	if err == nil || !strings.Contains(err.Error(), "Virga checked nothing") || strings.Contains(out.String(), "operation ") {
 		t.Fatalf("Operate() = %v with the output %q, want nothing checked and no line of the operation", err, out.String())
 	}
 }

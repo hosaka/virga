@@ -200,7 +200,7 @@ func (o *operation) loadRecord() (*model.Cluster, error) {
 
 	for _, m := range o.r.modules {
 		if !recorded.HasPart(m.Name()) {
-			return nil, refused(fmt.Sprintf("operation %s: its recorded model has no part of module %s, which this binary has. Resume it with the virga that made the record, or give it up with virga operation abandon %s", id, m.Name(), id))
+			return nil, refused(fmt.Sprintf("operation %s began in a virga without module %s, which is loaded now. Resume it with the virga that began it, or give it up with virga operation abandon %s", id, m.Name(), id))
 		}
 	}
 
@@ -222,7 +222,7 @@ func checkHolder(rec Record) error {
 	case err != nil:
 		return err
 	case elsewhere:
-		return refused(fmt.Sprintf("operation %s is held by process %d on %s, which this host can't tell is gone. Resume it there, or give it up with virga operation abandon %s", rec.ID, rec.PID, rec.Host, rec.ID))
+		return refused(fmt.Sprintf("operation %s belongs to process %d on %s, and this host can't tell whether that process still runs. Resume the operation there, or give it up with virga operation abandon %s", rec.ID, rec.PID, rec.Host, rec.ID))
 	case here:
 		return refused(fmt.Sprintf("operation %s is still running, in process %d", rec.ID, rec.PID))
 	}
@@ -335,7 +335,7 @@ func (o *operation) checkForming(identity string) error {
 		return nil
 	}
 
-	return refused(fmt.Sprintf("the server behind the remote %s isn't clustered, and %s reaches nodes that aren't a cluster yet at the topology's addresses. Remove the remote with incus remote remove %s, then run it again. Until it is over the nodes' certificates aren't checked", t.Name, o.q.Name, t.Name))
+	return refused(fmt.Sprintf("the server of the remote %s isn't in a cluster. %s doesn't use a remote for such nodes, but their addresses in the topology. Remove the remote with incus remote remove %s, then run the command again. The certificates of the nodes aren't checked until it is done", t.Name, o.q.Name, t.Name))
 }
 
 // unfinished is the unfinished operation of the cluster identity, or for a real one of the RemoteID it had before its remote, nil when neither has one.

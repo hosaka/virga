@@ -54,8 +54,8 @@ func named(t *testing.T, c suite.OnEnv) {
 
 	// The harness left the cluster running from mine.
 	code, stdout, stderr := c.Virga(t, "env", "snapshot", "create", "two")
-	if code != 2 || !strings.Contains(stderr, "taken on layer mine") {
-		t.Fatalf("env snapshot create two on mine = %d, %q, %q, want 2 naming the layer it would be taken on", code, stdout, stderr)
+	if code != 2 || !strings.Contains(stderr, "runs from the layer mine") {
+		t.Fatalf("env snapshot create two on mine = %d, %q, %q, want 2 naming the layer the environment runs from", code, stdout, stderr)
 	}
 
 	c.RequireMachines(t, api.Running)

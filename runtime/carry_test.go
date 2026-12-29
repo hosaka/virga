@@ -251,7 +251,7 @@ func TestARefusalWhoseConfigurationStaysIsAFailure(t *testing.T) {
 	}
 
 	refusal := "the command " + script + " refused: member answers"
-	left := string(conf) + " holds the client key of lab and is left behind: it is busy"
+	left := string(conf) + ", which holds the client key of lab, couldn't be deleted. Delete it yourself: it is busy"
 
 	if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != refusal+"\n"+left {
 		t.Fatalf("Operate() = %v, want a failure that is no refusal and says %q and %q", err, refusal, left)
@@ -962,7 +962,7 @@ func TestCarriedWithoutAPostconditionIsNotDone(t *testing.T) {
 
 			err := r.Operate(t.Context(), runtime.Request{Name: "member.set-role", By: by, Intent: intent(func(*plan.Plan, *model.Cluster) {})})
 
-			want := "member.set-role: nothing was checked, since its plan has no postcondition. Whether it is done isn't known"
+			want := "member.set-role: its plan has no postcondition, so Virga checked nothing and can't tell whether it is done"
 			if err == nil || errors.Is(err, runtime.ErrRefused) || err.Error() != want {
 				t.Fatalf("Operate() = %v, want a failure that says %q", err, want)
 			}

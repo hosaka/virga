@@ -114,7 +114,7 @@ func TestPowerOffWithBoth(t *testing.T) {
 		silent := withBoth(t)
 		hideAll(vm)(silent, ovn.From(silent))
 		requireRefusals(t, p, silent, map[string]string{
-			knownGate:    "which instances OVN's centrals run in isn't known: " + vm,
+			knownGate:    "Virga can't tell which instances OVN's centrals run in: " + vm,
 			networkGate:  waitsOn(knownGate),
 			completeName: waitsOn(knownGate),
 		})

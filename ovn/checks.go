@@ -204,9 +204,9 @@ func (central Central) called() string {
 func (central Central) vouches(db database) error {
 	switch {
 	case db.raft.Unread != "" && central.Northbound.Unread == central.Southbound.Unread:
-		return fmt.Errorf("%s isn't read: %s", central.called(), db.raft.Unread)
+		return fmt.Errorf("%s wasn't read: %s", central.called(), db.raft.Unread)
 	case db.raft.Unread != "":
-		return fmt.Errorf("%s's %s database isn't read: %s", central.called(), db.name, db.raft.Unread)
+		return fmt.Errorf("%s's %s database wasn't read: %s", central.called(), db.name, db.raft.Unread)
 	case db.raft.Status != clusterMember:
 		return fmt.Errorf("%s's %s database has no leader, %s", central.called(), db.name, db.raft.Status)
 	case !db.raft.led():
@@ -240,9 +240,9 @@ func isChassis(s *State, member string) error {
 
 	switch {
 	case node.Unread != "":
-		return fmt.Errorf("%s isn't read: %s", member, node.Unread)
+		return fmt.Errorf("%s wasn't read: %s", member, node.Unread)
 	case node.Hostname == "":
-		return fmt.Errorf("%s gives no host name, so its chassis can't be told", member)
+		return fmt.Errorf("%s reports no host name, so Virga can't tell whether it has a chassis", member)
 	case !node.Service.Enabled:
 		return fmt.Errorf("%s's OVN service is off", member)
 	case !slices.ContainsFunc(s.Chassis, func(chassis Chassis) bool { return chassis.Hostname == node.Hostname }):
@@ -284,9 +284,9 @@ func startedOn(n Network, member string) error {
 
 	switch {
 	case !read:
-		return fmt.Errorf("%s/%s on %s isn't read", n.Project, n.Name, member)
+		return fmt.Errorf("%s/%s on %s wasn't read", n.Project, n.Name, member)
 	case on.Unread != "":
-		return fmt.Errorf("%s/%s on %s isn't read: %s", n.Project, n.Name, member, on.Unread)
+		return fmt.Errorf("%s/%s on %s wasn't read: %s", n.Project, n.Name, member, on.Unread)
 	case on.Status == api.NetworkStatusUnavailable:
 		return notStarted("Incus has it as " + on.Status)
 	case on.PortMissing:

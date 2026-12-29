@@ -85,7 +85,7 @@ func (o *operation) carried(ctx context.Context, c *model.Cluster) error {
 	}
 
 	if len(o.p.Posts()) == 0 {
-		return fmt.Errorf("%s: nothing was checked, since its plan has no postcondition. Whether it is done isn't known", q.Name)
+		return fmt.Errorf("%s: its plan has no postcondition, so Virga checked nothing and can't tell whether it is done", q.Name)
 	}
 
 	err = o.posts(ctx)

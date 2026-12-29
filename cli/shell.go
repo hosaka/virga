@@ -95,7 +95,7 @@ var removeConfig = os.RemoveAll
 func (a *app) envShell(cmd *cobra.Command, name string, command []string) error {
 	// Confirm is nil when stdin isn't a terminal.
 	if len(command) == 0 && a.confirm == nil {
-		return refusal{fmt.Errorf("stdin isn't a terminal, and a shell would wait on it. Give the command to run after --, as virga env shell %s -- <command>", name)}
+		return refusal{fmt.Errorf("a shell needs a terminal, and stdin isn't one. Give a command to run after --, as in virga env shell %s -- <command>", name)}
 	}
 
 	_, target, e, err := a.startEnv(name)
@@ -145,7 +145,7 @@ func (a *app) shellOn(cmd *cobra.Command, name string, t *module.Target, c *mode
 		defer func() {
 			removed := removeConfig(dir)
 			if removed != nil {
-				err = fmt.Errorf("%s holds the client key of environment %s and is left behind: %w", dir, name, removed)
+				err = fmt.Errorf("%s, which holds the client key of environment %s, couldn't be deleted. Delete it yourself: %w", dir, name, removed)
 			}
 		}()
 	}

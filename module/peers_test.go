@@ -456,7 +456,7 @@ func TestAskPeersOfAClusterThatGivesNoList(t *testing.T) {
 		}
 
 		lines := strings.Split(err.Error(), "\n")
-		if len(lines) != 4 || lines[0] != "the cluster gives no list of its members" || strings.Count(err.Error(), "no quorum") != 2 || !strings.Contains(lines[3], nodes[2].Addr()) {
+		if len(lines) != 4 || lines[0] != "the cluster didn't list its members" || strings.Count(err.Error(), "no quorum") != 2 || !strings.Contains(lines[3], nodes[2].Addr()) {
 			t.Errorf("%s: AskPeers() without a member list = %v, want that no list is given, then what each address answered", name, err)
 		}
 	}

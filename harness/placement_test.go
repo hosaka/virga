@@ -162,7 +162,7 @@ func TestStartRefusesASetupWhoseModuleNeedsASeam(t *testing.T) {
 	s := virga.Setup{Modules: []module.Module{incusos.Module{}, cluster.Module{}, stager{}}, Layers: []layer.Layer{cluster.Clustered}, Topology: topology.Reference()}
 
 	got := refusal(t, s, cluster.Clustered)
-	if !strings.Contains(got, "module stager works on the staged copy and the setup has no seam manifest") {
+	if !strings.Contains(got, "module stager works on a copy of the repository, and the setup doesn't describe that copy") {
 		t.Errorf("Start failed with %q, want it to name stager before connecting", got)
 	}
 }

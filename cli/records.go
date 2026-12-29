@@ -368,7 +368,7 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 
 	d, ok := op.Find(a.modules, rec.Operation)
 	if !ok {
-		return fmt.Errorf("%w: this binary has no operation %s, the record was made with another set of modules", runtime.ErrRefused, rec.Operation)
+		return fmt.Errorf("%w: this virga has no operation %s. The record is from a virga with other modules", runtime.ErrRefused, rec.Operation)
 	}
 
 	var run runFlags

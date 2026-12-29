@@ -163,9 +163,9 @@ func TestJoinAddsNothing(t *testing.T) {
 
 func TestJoinRefuses(t *testing.T) {
 	const (
-		noLeader = " database has no leader: default/ovn-central-1 isn't read: boom, default/ovn-central-2 isn't read: boom, default/ovn-central-3 isn't read: boom"
+		noLeader = " database has no leader: default/ovn-central-1 wasn't read: boom, default/ovn-central-2 wasn't read: boom, default/ovn-central-3 wasn't read: boom"
 		noGiver  = "no member that is Online has its OVN service on, so there is none to take node-4's settings from"
-		isOld    = "whether OVN lists an old chassis of node-4 isn't known, "
+		isOld    = "Virga can't tell whether OVN lists an old chassis of node-4: "
 	)
 
 	unreadRafts := func(_ *model.Cluster, s *ovn.State) {
@@ -196,7 +196,7 @@ func TestJoinRefuses(t *testing.T) {
 		{"one that isn't Online, one that isn't read and one that is off", after(func(c *model.Cluster, _ *ovn.State) {
 			c.Members["node-1"] = model.Member{Status: model.Offline}
 		}, setNode("node-2", ovn.Node{Unread: "no route"}), setNode("node-3", off)), map[string]string{
-			giverGate: noGiver + ": node-2 isn't read: no route, node-3's OVN service is off",
+			giverGate: noGiver + ": node-2 wasn't read: no route, node-3's OVN service is off",
 		}},
 		{"a service on the node alone", after(joined, setNode("node-1", off), setNode("node-2", off), setNode("node-3", off)), map[string]string{
 			giverGate: noGiver + ": node-1's OVN service is off, node-2's OVN service is off, node-3's OVN service is off",
@@ -219,8 +219,8 @@ func TestJoinRefuses(t *testing.T) {
 		}), map[string]string{oldGate: oldChassis4 + ", " + strings.ReplaceAll(oldChassis4, "old-4", "older-4")}},
 		{"the node's own chassis once its service is on", enabled, map[string]string{}},
 		{"an old one once its service is on", after(enabled, list("node-4.virga.test", "10.0.0.14")), map[string]string{}},
-		{"a node that isn't read", setNode("node-4", ovn.Node{Hostname: "node-4.virga.test", Unread: "no route"}), map[string]string{oldGate: isOld + "node-4 isn't read: no route"}},
-		{"a node without a host name", setNode("node-4", ovn.Node{}), map[string]string{oldGate: isOld + "node-4 gives no host name"}},
+		{"a node that isn't read", setNode("node-4", ovn.Node{Hostname: "node-4.virga.test", Unread: "no route"}), map[string]string{oldGate: isOld + "node-4 wasn't read: no route"}},
+		{"a node without a host name", setNode("node-4", ovn.Node{}), map[string]string{oldGate: isOld + "node-4 reports no host name"}},
 		{"a key that was unset since", func(_ *model.Cluster, s *ovn.State) { *s = ovn.State{Nodes: s.Nodes} }, map[string]string{leaderGate: unset, oldGate: waitsOn(leaderGate)}},
 		{"a key that doesn't parse any more", func(_ *model.Cluster, s *ovn.State) {
 			*s = ovn.State{Connection: "x", Unread: badKey, ChassisUnread: badKey, Nodes: s.Nodes}

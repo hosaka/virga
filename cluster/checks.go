@@ -118,7 +118,7 @@ func offNode(node, address string, n Node, asked bool) error {
 
 // untold is the error that name, of node's address, didn't resolve.
 func untold(node, name string) error {
-	return fmt.Errorf("the name %s doesn't resolve, so whether %s is off can't be told", name, node)
+	return fmt.Errorf("the name %s doesn't resolve, so Virga can't tell whether %s is off", name, node)
 }
 
 // answersAtAddress holds when something answers at node's address.

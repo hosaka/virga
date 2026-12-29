@@ -38,8 +38,8 @@ func oneUp(member string, reasons ...string) string {
 
 // What the reports say of node-1's central once it is down, with its instance known and without.
 const (
-	down1     = "default/ovn-central-1 isn't read: no running instance has the address 10.0.0.101"
-	unknown1  = "OVN's central at 10.0.0.101 isn't read: no running instance has the address 10.0.0.101"
+	down1     = "default/ovn-central-1 wasn't read: no running instance has the address 10.0.0.101"
+	unknown1  = "OVN's central at 10.0.0.101 wasn't read: no running instance has the address 10.0.0.101"
 	noAddress = "no running instance has the address 10.0.0.101"
 )
 
@@ -283,7 +283,7 @@ func TestRebootKeepsTheMajority(t *testing.T) {
 
 func TestRebootRefuses(t *testing.T) {
 	const (
-		notKnown = "which instances OVN's centrals run in isn't known: "
+		notKnown = "Virga can't tell which instances OVN's centrals run in: "
 		twins    = "several instances have the address 10.0.0.103: default/ovn-central-3 and team/twin"
 		onApps   = "default/ovn-central-1 is on the OVN network apps, which only starts once the centrals answer. Move it to a network that isn't OVN's"
 		two      = "node-1 runs 2 of OVN's 3 centrals, and the databases take no change while it reboots. Move one to another member"
@@ -310,7 +310,7 @@ func TestRebootRefuses(t *testing.T) {
 		}, map[string]string{completeName: down3, majority: two}},
 		{
 			"a stopped one that no run saw", func(_ *model.Cluster, s *ovn.State) { hide(s, 2, "no running instance has the address 10.0.0.103") },
-			map[string]string{completeName: "OVN's central at 10.0.0.103 isn't read: no running instance has the address 10.0.0.103"},
+			map[string]string{completeName: "OVN's central at 10.0.0.103 wasn't read: no running instance has the address 10.0.0.103"},
 		},
 		{"a central on an OVN network", func(c *model.Cluster, _ *ovn.State) { putOn(c, 1, "apps") }, map[string]string{networkGate: onApps}},
 		{"a key that doesn't parse any more", func(_ *model.Cluster, s *ovn.State) {
@@ -450,7 +450,7 @@ func TestTheReadyWaitPassesOverADownMember(t *testing.T) {
 
 	for _, name := range []string{readyWait("node-1"), backWait("node-1")} {
 		requireReport(t, p, name, without(model.Offline), "")
-		requireReport(t, p, name, without(model.Online), "node-3 isn't read: no route, default/apps on node-3 isn't read")
+		requireReport(t, p, name, without(model.Online), "node-3 wasn't read: no route, default/apps on node-3 wasn't read")
 	}
 }
 
@@ -625,10 +625,10 @@ func TestARebootOfAMemberLeftEvacuated(t *testing.T) {
 				abandoned(c, s)
 				hide(s, 2, twins)
 			}, map[string]string{
-				knownGate:    "which instances OVN's centrals run in isn't known: " + twins,
+				knownGate:    "Virga can't tell which instances OVN's centrals run in: " + twins,
 				networkGate:  waitsOn(knownGate),
 				completeName: waitsOn(knownGate), majorityGate("node-1"): waitsOn(knownGate),
-			}, oneUp("node-1", unknown1, "OVN's central at 10.0.0.103 isn't read: "+twins)},
+			}, oneUp("node-1", unknown1, "OVN's central at 10.0.0.103 wasn't read: "+twins)},
 			{"the centrals are outside", func(c *model.Cluster, s *ovn.State) {
 				moveOut(c, s)
 				c.Members["node-1"] = model.Member{Status: model.Evacuated}
@@ -646,7 +646,7 @@ func TestARebootOfAMemberLeftEvacuated(t *testing.T) {
 	// The update sends to the reboot that finishes it, and has no reason of OVN's beside that.
 	c := rebootable(abandoned)
 	requireRefusals(t, planOf(t, c, update(), nil), c, map[string]string{
-		"no member is evacuated": "node-1 is Evacuated, as a reboot that didn't finish leaves it, and virga incusos reboot node-1 finishes that reboot",
+		"no member is evacuated": "node-1 is Evacuated, as after a reboot that didn't finish. Finish it with virga incusos reboot node-1",
 	})
 }
 
@@ -673,7 +673,7 @@ func TestAResumedRebootOfAMemberLeftEvacuated(t *testing.T) {
 		{"it is off", func(c *model.Cluster, s *ovn.State) {
 			abandoned(c, s)
 			hide(s, 0, cluster.NoState+"default/ovn-central-1, which may have a central's address")
-		}, "", "", "OVN's central at 10.0.0.101 isn't read: " + cluster.NoState + "default/ovn-central-1, which may have a central's address"},
+		}, "", "", "OVN's central at 10.0.0.101 wasn't read: " + cluster.NoState + "default/ovn-central-1, which may have a central's address"},
 		{"it is Restoring", func(c *model.Cluster, s *ovn.State) {
 			abandoned(c, s)
 
@@ -885,8 +885,8 @@ func TestAnUpdateAfterAStageThatWasCutShort(t *testing.T) {
 		{"a central on it", inside, map[string]string{completeName: down1}, down1},
 		{
 			"the centrals outside", outside,
-			map[string]string{knownGate: "which instances OVN's centrals run in isn't known: " + noState + brokenForGood, networkGate: waitsOn(knownGate), completeName: waitsOn(knownGate), majorityGate("node-1"): waitsOn(knownGate), majorityGate("node-2"): waitsOn(knownGate), majorityGate("node-3"): waitsOn(knownGate)},
-			"OVN's central at 10.0.0.101 isn't read: " + noState + ", OVN's central at 10.0.0.102 isn't read: " + noState + ", OVN's central at 10.0.0.103 isn't read: " + noState + ", OVN's chassis weren't read: no central that was read has a leader of its southbound database",
+			map[string]string{knownGate: "Virga can't tell which instances OVN's centrals run in: " + noState + brokenForGood, networkGate: waitsOn(knownGate), completeName: waitsOn(knownGate), majorityGate("node-1"): waitsOn(knownGate), majorityGate("node-2"): waitsOn(knownGate), majorityGate("node-3"): waitsOn(knownGate)},
+			"OVN's central at 10.0.0.101 wasn't read: " + noState + ", OVN's central at 10.0.0.102 wasn't read: " + noState + ", OVN's central at 10.0.0.103 wasn't read: " + noState + ", OVN's chassis weren't read: no central that was read has a leader of its southbound database",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -977,7 +977,7 @@ func TestRebootWithTheCentralsOutside(t *testing.T) {
 // A power-off's list tells of centrals outside only while nothing runs.
 func TestRebootPassesOverTheListOfAPowerOff(t *testing.T) {
 	const (
-		notRead = "OVN's central at 10.0.0.101 isn't read: no running instance has the address 10.0.0.101, OVN's central at 10.0.0.102 isn't read: no running instance has the address 10.0.0.102, OVN's central at 10.0.0.103 isn't read: no running instance has the address 10.0.0.103"
+		notRead = "OVN's central at 10.0.0.101 wasn't read: no running instance has the address 10.0.0.101, OVN's central at 10.0.0.102 wasn't read: no running instance has the address 10.0.0.102, OVN's central at 10.0.0.103 wasn't read: no running instance has the address 10.0.0.103"
 		chassis = "OVN's chassis weren't read: no central that was read has a leader of its southbound database"
 	)
 

@@ -1170,7 +1170,7 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 	}
 
 	_, r, err := operateIn(t, state, remote(), w, runtime.Request{Intent: intent(build), Yes: true})
-	if err == nil || !strings.Contains(err.Error(), "step b: the cluster gives no list of its members. ") || w.has("b") {
+	if err == nil || !strings.Contains(err.Error(), "step b: the cluster didn't list its members. ") || w.has("b") {
 		t.Fatalf("Operate() with the list lost before b = %v with b's Do run %t, want b failed for the list and not run", err, w.has("b"))
 	}
 
@@ -1179,7 +1179,7 @@ func TestResumeAClusterThatGivesNoList(t *testing.T) {
 		t.Fatalf("the resume's Operate() = %v, its gates on the nodes %v with the members unread for %q, want nil on the record's nodes and why the list wasn't read", err, judged.Nodes, judged.MembersUnread)
 	}
 
-	header := fmt.Sprintf("plan test.op on home: cluster %s, 3 nodes, the cluster gives no list of its members: %s: no quorum", fingerprint, nodes[0].URL())
+	header := fmt.Sprintf("plan test.op on home: cluster %s, 3 nodes, the cluster didn't list its members: %s: no quorum", fingerprint, nodes[0].URL())
 	if !slices.Contains(lines(out), header) {
 		t.Errorf("the resume printed %q, want the header %q", lines(out), header)
 	}
@@ -1225,7 +1225,7 @@ func TestAWaitNeedsTheListOfTheMembers(t *testing.T) {
 
 			// It stalls only on a report that stays the same.
 			err = r.Wait(t.Context(), plan.Wait{Name: "w", Check: holds, Deadline: time.Minute, Remedy: unstick, Stall: 50 * time.Millisecond})
-			if !errors.Is(err, runtime.ErrStalled) || !strings.HasSuffix(err.Error(), "the last report: the cluster gives no list of its members") {
+			if !errors.Is(err, runtime.ErrStalled) || !strings.HasSuffix(err.Error(), "the last report: the cluster didn't list its members") {
 				t.Errorf("Wait() for a check that holds on every model = %v, want ErrStalled for the list alone", err)
 			}
 
@@ -1234,7 +1234,7 @@ func TestAWaitNeedsTheListOfTheMembers(t *testing.T) {
 			}
 
 			log, err := os.ReadFile(filepath.Join(r.Dir, "log"))
-			if err != nil || !strings.Contains(string(log), "the cluster gives no list of its members: "+nodes[0].URL()+": no quorum, answer ") {
+			if err != nil || !strings.Contains(string(log), "the cluster didn't list its members: "+nodes[0].URL()+": no quorum, answer ") {
 				t.Errorf("the run's log is %v\n%s\nwant why the list wasn't read", err, log)
 			}
 		})
@@ -1439,7 +1439,7 @@ func TestFormingThroughARemoteOfNoClusterIsRefused(t *testing.T) {
 		switch {
 		case !tc.refused && (err != nil || !w.has("a")):
 			t.Fatalf("%s: Operate() = %v with a's Do run %t, want nil and a", tc.name, err, w.has("a"))
-		case tc.refused && (!errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "incus remote remove home") || !strings.Contains(err.Error(), "Until it is over the nodes' certificates aren't checked") || w.has("a") || len(records) != 0):
+		case tc.refused && (!errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "incus remote remove home") || !strings.Contains(err.Error(), "The certificates of the nodes aren't checked until it is done") || w.has("a") || len(records) != 0):
 			t.Fatalf("%s: Operate() = %v with a's Do run %t and the records %+v, want ErrRefused naming incus remote remove home and that no certificate is checked then, no Do and no record", tc.name, err, w.has("a"), records)
 		}
 	}
@@ -2083,7 +2083,7 @@ func TestResumeRefuses(t *testing.T) {
 		{
 			name:  "a model without one of the binary's modules",
 			model: `{"core":{"nodes":{},"members":{}}}`,
-			want:  []string{"world", "Resume it with the virga that made the record", "virga operation abandon"},
+			want:  []string{"world", "Resume it with the virga that began it", "virga operation abandon"},
 		},
 	}
 

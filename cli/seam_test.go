@@ -99,7 +99,7 @@ func repositories(t *testing.T) map[string]string {
 
 func TestASetupWhoseModuleNeedsASeamIsRefused(t *testing.T) {
 	code, _, stderr := runWith(t, staging("", nil), "--help")
-	if code != 2 || !strings.Contains(stderr, "module stager works on the staged copy and the setup has no seam manifest") {
+	if code != 2 || !strings.Contains(stderr, "module stager works on a copy of the repository, and the setup doesn't describe that copy") {
 		t.Fatalf("a setup with no seam manifest = %d, %q, want 2 naming stager", code, stderr)
 	}
 }

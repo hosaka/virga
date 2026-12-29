@@ -267,8 +267,8 @@ func TestCheckTakenOn(t *testing.T) {
 	}
 
 	refused := map[string]layer.Manifest{
-		"layer two would be taken on layer mine, which this binary doesn't build, and a named layer starts only from one it does: installed, clustered":    layer.NamedManifest("mine", clustered, nil),
-		"layer two would be taken on layer empty, whose machines have no system, and a named layer starts only from one that has it: installed, clustered": storedAt("empty", "e1", noon),
+		"the environment runs from the layer mine, which Virga doesn't build here, so no test could start from two. First go back to one of the layers installed, clustered": layer.NamedManifest("mine", clustered, nil),
+		"the environment runs from the layer empty, whose machines have no system, so no test could start from two. First go back to one of the layers installed, clustered": storedAt("empty", "e1", noon),
 	}
 
 	for want, on := range refused {
@@ -411,8 +411,8 @@ func TestCheckNoneLost(t *testing.T) {
 	}
 
 	err = runtime.CheckNoneLost("lab", []string{"node-1", "node-3"})
-	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "env lab: node-1, node-3 lost") ||
-		!strings.Contains(err.Error(), "virga env reinstall <node> lab rebuilds one") {
+	if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), "environment lab has nodes that are lost: node-1, node-3. ") ||
+		!strings.Contains(err.Error(), "with virga env reinstall <node> lab") {
 		t.Fatalf("checkNoneLost(node-1 and node-3 lost) = %v, want a refusal that names them and virga env reinstall", err)
 	}
 }
@@ -548,7 +548,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 		r, _ := run()
 
 		err := do(r)
-		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), "source tree") || strings.Contains(err.Error(), "env rebuild") {
+		if !errors.Is(err, runtime.ErrRefused) || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), "source code") || strings.Contains(err.Error(), "env rebuild") {
 			t.Errorf("%s = %v, want a refusal with the repository's alone", name, err)
 		}
 
