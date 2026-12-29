@@ -15,6 +15,7 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -28,11 +29,11 @@ import (
 var chainNames = []string{"empty", "installed", "clustered"}
 
 // chain is the wanted manifests of empty, installed and clustered with those keys, each with one input of its key.
-func chain(keys ...string) []layer.Manifest {
-	var wanted []layer.Manifest
+func chain(keys ...string) []layerkey.Manifest {
+	var wanted []layerkey.Manifest
 
 	for i, key := range keys {
-		m := layer.Manifest{Layer: chainNames[i], Key: key, Inputs: []layer.Input{{Name: "the input of " + chainNames[i], Hash: key}}}
+		m := layerkey.Manifest{Layer: chainNames[i], Key: key, Inputs: []layerkey.Input{{Name: "the input of " + chainNames[i], Hash: key}}}
 		if i > 0 {
 			m.Below, m.BelowKey = chainNames[i-1], keys[i-1]
 		}
@@ -44,8 +45,8 @@ func chain(keys ...string) []layer.Manifest {
 }
 
 // storedAt is a stored manifest of the layer with that key, taken then.
-func storedAt(name, key string, taken time.Time) layer.Manifest {
-	m := layer.Manifest{Layer: name, Key: key, Inputs: []layer.Input{{Name: "the input of " + name, Hash: key}}, Taken: taken}
+func storedAt(name, key string, taken time.Time) layerkey.Manifest {
+	m := layerkey.Manifest{Layer: name, Key: key, Inputs: []layerkey.Input{{Name: "the input of " + name, Hash: key}}, Taken: taken}
 
 	i := slices.Index(chainNames, name)
 	if i > 0 {
@@ -56,10 +57,10 @@ func storedAt(name, key string, taken time.Time) layer.Manifest {
 }
 
 // stored are the stored manifests of empty, installed and clustered with those keys, taken at noon.
-func stored(keys ...string) []layer.Manifest {
+func stored(keys ...string) []layerkey.Manifest {
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
-	var ms []layer.Manifest
+	var ms []layerkey.Manifest
 	for i, key := range keys {
 		ms = append(ms, storedAt(chainNames[i], key, noon))
 	}
@@ -68,12 +69,12 @@ func stored(keys ...string) []layer.Manifest {
 }
 
 // undeclaredOn is the stored manifest of layer gone, built on below by a setup that declared it.
-func undeclaredOn(below layer.Manifest) layer.Manifest {
-	return layer.Manifest{Layer: "gone", Key: "g1", Below: below.Layer, BelowKey: below.Key, Inputs: []layer.Input{{Name: "the arguments of x.y", Hash: "a1"}}}
+func undeclaredOn(below layerkey.Manifest) layerkey.Manifest {
+	return layerkey.Manifest{Layer: "gone", Key: "g1", Below: below.Layer, BelowKey: below.Key, Inputs: []layerkey.Input{{Name: "the arguments of x.y", Hash: "a1"}}}
 }
 
 // layers are the names of the manifests.
-func layers(ms []layer.Manifest) []string {
+func layers(ms []layerkey.Manifest) []string {
 	names := []string{}
 	for _, m := range ms {
 		names = append(names, m.Layer)
@@ -118,7 +119,7 @@ func TestRouteTo(t *testing.T) {
 
 	for _, tc := range []struct {
 		name                string
-		wanted, stored      []layer.Manifest
+		wanted, stored      []layerkey.Manifest
 		rebuild, reuseStale bool
 		recreate            bool
 		restore             string // the layer and key restored, "" for none
@@ -190,19 +191,19 @@ func TestCurrent(t *testing.T) {
 	wanted := map[string]string{"empty": "e1", "installed": "i1", "clustered": "c1"}
 
 	c1, c0 := storedAt("clustered", "c1", noon), storedAt("clustered", "c0", noon)
-	mine := layer.NamedManifest("mine", c1, nil)
-	more := layer.NamedManifest("more", mine, nil)
-	old := layer.NamedManifest("old", c0, nil)
-	older := layer.NamedManifest("older", old, nil)
-	orphan := layer.NamedManifest("orphan", storedAt("clustered", "c7", noon), nil)
+	mine := layerkey.NamedManifest("mine", c1, nil)
+	more := layerkey.NamedManifest("more", mine, nil)
+	old := layerkey.NamedManifest("old", c0, nil)
+	older := layerkey.NamedManifest("older", old, nil)
+	orphan := layerkey.NamedManifest("orphan", storedAt("clustered", "c7", noon), nil)
 	gone := undeclaredOn(c1)
-	onGone := layer.NamedManifest("on-gone", gone, nil)
+	onGone := layerkey.NamedManifest("on-gone", gone, nil)
 
-	all := []layer.Manifest{c1, c0, mine, more, old, older, orphan, gone, onGone}
+	all := []layerkey.Manifest{c1, c0, mine, more, old, older, orphan, gone, onGone}
 
 	for _, tc := range []struct {
 		name string
-		m    layer.Manifest
+		m    layerkey.Manifest
 		want bool
 	}{
 		{"clustered c1", c1, true},
@@ -225,12 +226,12 @@ func TestCurrent(t *testing.T) {
 func TestChangedNamesAnUndeclaredLayer(t *testing.T) {
 	c1 := storedAt("clustered", "c1", time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
 	gone := undeclaredOn(c1)
-	onGone := layer.NamedManifest("on-gone", gone, nil)
+	onGone := layerkey.NamedManifest("on-gone", gone, nil)
 
 	want := []string{"layer gone is no longer one the setup declares"}
 
-	for _, m := range []layer.Manifest{gone, onGone} {
-		got := engine.Changed(m, []layer.Manifest{c1, gone, onGone}, map[string][]layer.Manifest{"clustered": chain("e1", "i1", "c1")})
+	for _, m := range []layerkey.Manifest{gone, onGone} {
+		got := engine.Changed(m, []layerkey.Manifest{c1, gone, onGone}, map[string][]layerkey.Manifest{"clustered": chain("e1", "i1", "c1")})
 		if !slices.Equal(got, want) {
 			t.Errorf("changed(%s) = %q, want %q", m.Layer, got, want)
 		}
@@ -241,12 +242,12 @@ func TestOlderKeys(t *testing.T) {
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	c1 := storedAt("clustered", "c1", noon)
 
-	old := layer.NamedManifest("mine", storedAt("clustered", "c0", noon), nil)
-	newMine := layer.NamedManifest("mine", c1, []layer.Input{{Name: "the tests of example.test/p", Hash: "t1"}})
-	other := layer.NamedManifest("other", c1, nil)
-	onInstalled := layer.NamedManifest("mine", storedAt("installed", "i1", noon), nil)
+	old := layerkey.NamedManifest("mine", storedAt("clustered", "c0", noon), nil)
+	newMine := layerkey.NamedManifest("mine", c1, []layerkey.Input{{Name: "the tests of example.test/p", Hash: "t1"}})
+	other := layerkey.NamedManifest("other", c1, nil)
+	onInstalled := layerkey.NamedManifest("mine", storedAt("installed", "i1", noon), nil)
 
-	got := engine.OlderKeys([]layer.Manifest{c1, old, newMine, other, onInstalled}, newMine)
+	got := engine.OlderKeys([]layerkey.Manifest{c1, old, newMine, other, onInstalled}, newMine)
 	want := []env.LayerRef{{Name: "mine", Key: old.Key}}
 
 	if !slices.Equal(got, want) {
@@ -259,15 +260,15 @@ func TestCheckTakenOn(t *testing.T) {
 	known := []layer.Layer{layer.New("clustered", layer.Installed)}
 	clustered := storedAt("clustered", "c1", noon)
 
-	for _, on := range []layer.Manifest{storedAt("installed", "i1", noon), clustered} {
+	for _, on := range []layerkey.Manifest{storedAt("installed", "i1", noon), clustered} {
 		err := engine.CheckTakenOn(known, "two", on)
 		if err != nil {
 			t.Errorf("checkTakenOn(%s) = %v, want nil", on.Layer, err)
 		}
 	}
 
-	refused := map[string]layer.Manifest{
-		"the environment runs from the layer mine, which Virga doesn't build here, so no test could start from two. First go back to one of the layers installed, clustered": layer.NamedManifest("mine", clustered, nil),
+	refused := map[string]layerkey.Manifest{
+		"the environment runs from the layer mine, which Virga doesn't build here, so no test could start from two. First go back to one of the layers installed, clustered": layerkey.NamedManifest("mine", clustered, nil),
 		"the environment runs from the layer empty, whose machines have no system, so no test could start from two. First go back to one of the layers installed, clustered": storedAt("empty", "e1", noon),
 	}
 
@@ -284,15 +285,15 @@ func TestRouteToANamedLayer(t *testing.T) {
 	clustered := storedAt("clustered", "c1", noon)
 
 	// mine is the named layer on clustered taken by tests whose hash is code, then.
-	mine := func(code string, taken time.Time) layer.Manifest {
-		m := layer.NamedManifest("mine", clustered, []layer.Input{{Name: "the tests of example.test/p", Hash: code}})
+	mine := func(code string, taken time.Time) layerkey.Manifest {
+		m := layerkey.NamedManifest("mine", clustered, []layerkey.Input{{Name: "the tests of example.test/p", Hash: code}})
 		m.Taken = taken
 
 		return m
 	}
 
 	k1, k2 := mine("t1", noon), mine("t2", noon.Add(time.Hour))
-	others := []layer.Manifest{clustered, layer.NamedManifest("other", clustered, nil)}
+	others := []layerkey.Manifest{clustered, layerkey.NamedManifest("other", clustered, nil)}
 
 	m, stale, err := engine.RouteToNamed(k1, append(others, k1), false, "lab")
 	if err != nil || m == nil || m.Key != k1.Key || stale != nil {
@@ -323,12 +324,12 @@ func TestRouteToANamedLayer(t *testing.T) {
 	}
 
 	// The command line takes a named layer of no code, which only a stale reuse restores for a test that couldn't tell its own.
-	byHand := layer.NamedManifest("mine", clustered, nil)
+	byHand := layerkey.NamedManifest("mine", clustered, nil)
 
 	want, codeErr = engine.NamedWant("mine", clustered, nil, nil)
 	_, _, err = engine.RouteToNamed(want, append(others, byHand), false, "lab")
 
-	if want.Key != "" || !errors.Is(codeErr, layer.ErrUnknownCode) || !errors.Is(err, engine.ErrRefused) {
+	if want.Key != "" || !errors.Is(codeErr, layerkey.ErrUnknownCode) || !errors.Is(err, engine.ErrRefused) {
 		t.Errorf("namedWant(mine, no code) = key %q, %v, then routeToNamed with a snapshot of no code = %v, want no key, ErrUnknownCode and a refusal", want.Key, codeErr, err)
 	}
 
@@ -337,7 +338,7 @@ func TestRouteToANamedLayer(t *testing.T) {
 		t.Errorf("routeToNamed(mine at a test's key) with a snapshot of no code = %v, want a refusal that says virga env snapshot create took it", err)
 	}
 
-	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)
+	unknown := fmt.Errorf("%w: it is a development build run outside its source", layerkey.ErrUnknownCode)
 
 	want, codeErr = engine.NamedWant("mine", clustered, k1.Inputs, unknown)
 	if want.Key != "" || !errors.Is(codeErr, unknown) {
@@ -432,30 +433,30 @@ func (f former) Operations() []op.Definition {
 	return []op.Definition{f.form}
 }
 
-// coder is a layer.Coder whose every package has one hash.
+// coder is a layerkey.Coder whose every package has one hash.
 type coder struct{}
 
-func (coder) Code(roots [][]string) ([][]layer.Input, error) {
-	code := make([][]layer.Input, len(roots))
+func (coder) Code(roots [][]string) ([][]layerkey.Input, error) {
+	code := make([][]layerkey.Input, len(roots))
 	for i, of := range roots {
 		for _, root := range of {
-			code[i] = append(code[i], layer.Input{Name: "package " + root, Hash: "h"})
+			code[i] = append(code[i], layerkey.Input{Name: "package " + root, Hash: "h"})
 		}
 	}
 
 	return code, nil
 }
 
-// boundTo is staged as layer.Data takes it, with the test's context.
-func boundTo(t *testing.T, staged func(context.Context) ([]layer.Input, []string, error)) func() ([]layer.Input, []string, error) {
-	return func() ([]layer.Input, []string, error) { return staged(t.Context()) }
+// boundTo is staged as layerkey.Data takes it, with the test's context.
+func boundTo(t *testing.T, staged func(context.Context) ([]layerkey.Input, []string, error)) func() ([]layerkey.Input, []string, error) {
+	return func() ([]layerkey.Input, []string, error) { return staged(t.Context()) }
 }
 
 // unknownCoder is a binary that can't tell its code.
 type unknownCoder struct{}
 
-func (unknownCoder) Code(roots [][]string) ([][]layer.Input, error) {
-	return nil, layer.ErrUnknownCode
+func (unknownCoder) Code(roots [][]string) ([][]layerkey.Input, error) {
+	return nil, layerkey.ErrUnknownCode
 }
 
 func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
@@ -466,7 +467,7 @@ func TestABinaryOfUnknownCodeSaysWhereToRunIt(t *testing.T) {
 	modules := []module.Module{f}
 	clustered := layer.New("clustered", layer.Installed, f.form.With(struct{}{}))
 
-	taken, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
+	taken, err := layerkey.Wanted(clustered, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}}, modules, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}
@@ -507,12 +508,12 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 
 	checkedOut := checkout(t, infraFiles())
 
-	taken, err := layer.Wanted(above, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, engine.Staged(infra(), checkedOut))}, modules, coder{})
+	taken, err := layerkey.Wanted(above, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}, Staged: boundTo(t, engine.Staged(infra(), checkedOut))}, modules, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}
 
-	mine := layer.NamedManifest("mine", taken[3], []layer.Input{{Name: "the tests", Hash: "t"}})
+	mine := layerkey.NamedManifest("mine", taken[3], []layerkey.Input{{Name: "the tests", Hash: "t"}})
 	h, connected := hostOf(t, top, release, append(taken, mine))
 
 	e, err := env.Open(connected, "lab")
@@ -557,7 +558,7 @@ func TestALayerWhoseRepositoryCannotBeStagedHasNoKey(t *testing.T) {
 		return w
 	}
 
-	named := &engine.Named{Below: "platform", Code: []layer.Input{{Name: "the tests", Hash: "t"}}}
+	named := &engine.Named{Below: "platform", Code: []layerkey.Input{{Name: "the tests", Hash: "t"}}}
 
 	for name, do := range map[string]func(r *engine.Run) error{
 		"a restore": func(r *engine.Run) error {
@@ -724,7 +725,7 @@ func TestALayersBuildHoldsWhatItStagesToItsKey(t *testing.T) {
 			platform := layer.New("platform", layer.Installed, s.apply.With(struct{}{}))
 			staged := engine.Staged(infra(), dir)
 
-			wanted, err := layer.Wanted(platform, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: files, Staged: boundTo(t, staged)}, modules, coder{})
+			wanted, err := layerkey.Wanted(platform, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: files, Staged: boundTo(t, staged)}, modules, coder{})
 			if err != nil {
 				t.Fatalf("Wanted: %v", err)
 			}
@@ -814,7 +815,7 @@ func TestALayersBuildHoldsItsCommandsToItsKey(t *testing.T) {
 			clustered := layer.New("clustered", layer.Installed, bootstrap.With(struct{}{}))
 			platform := layer.New("platform", clustered, form.With(struct{}{}))
 
-			wanted, err := layer.Wanted(platform, layer.Data{
+			wanted, err := layerkey.Wanted(platform, layerkey.Data{
 				Topology: top, Release: release, Host: env.Settings{}, Dir: formDir, Bound: files,
 			}, modules, coder{})
 			if err != nil {
@@ -896,8 +897,8 @@ func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
 	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
 	known := engine.Layers{Known: []layer.Layer{clustered}, Topology: top, Code: coder{}}
 
-	wantedWith := func(bound map[op.Definition]string) []layer.Manifest {
-		wanted, err := layer.Wanted(clustered, layer.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: bound}, modules, coder{})
+	wantedWith := func(bound map[op.Definition]string) []layerkey.Manifest {
+		wanted, err := layerkey.Wanted(clustered, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}, Bound: bound}, modules, coder{})
 		if err != nil {
 			t.Fatalf("Wanted: %v", err)
 		}
@@ -907,8 +908,8 @@ func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
 
 	// The environment has the layer as the CLI builds it, and one a test took on the layer that the binding builds.
 	built := wantedWith(map[op.Definition]string{form: script})[2]
-	code := []layer.Input{{Name: "the tests", Hash: "t"}}
-	mine := layer.NamedManifest("mine", built, code)
+	code := []layerkey.Input{{Name: "the tests", Hash: "t"}}
+	mine := layerkey.NamedManifest("mine", built, code)
 	_, connected := hostOf(t, top, release, append(wantedWith(nil), mine))
 
 	e, err := env.Open(connected, "lab")
@@ -957,7 +958,7 @@ func TestALayerIsBuiltAndFoundThroughTheBindings(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		do   func(r *engine.Run) error
-		want layer.Manifest
+		want layerkey.Manifest
 	}{
 		"a restore of clustered": {func(r *engine.Run) error { return r.RestoreLayer(t.Context(), e, known, "clustered", false) }, built},
 		"a test at clustered":    {ensure(engine.Want{Layer: "clustered"}), built},

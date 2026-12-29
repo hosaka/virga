@@ -14,6 +14,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/engine"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/seam"
@@ -168,9 +169,9 @@ func TestStartRefusesASetupWhoseModuleNeedsASeam(t *testing.T) {
 }
 
 func TestReuseHint(t *testing.T) {
-	refused := fmt.Errorf("%w: %w", engine.ErrRefused, layer.ErrNoStagedCopy)
+	refused := fmt.Errorf("%w: %w", engine.ErrRefused, layerkey.ErrNoStagedCopy)
 
-	for _, err := range []error{refused, layer.ErrUnknownCode} {
+	for _, err := range []error{refused, layerkey.ErrUnknownCode} {
 		got := reuseHint(err)
 		if !errors.Is(got, err) || !strings.Contains(got.Error(), "VIRGA_REUSE_STALE=1") {
 			t.Errorf("reuseHint(%v) = %v, want it to name VIRGA_REUSE_STALE=1", err, got)

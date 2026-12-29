@@ -13,8 +13,8 @@ import (
 
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
-	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/topology"
 )
 
@@ -30,7 +30,7 @@ type host struct {
 }
 
 // hostOf is a host whose lab is of top at release and has the snapshot of each manifest, which it makes the virga remote of the test.
-func hostOf(t *testing.T, top *topology.Topology, release string, manifests []layer.Manifest) (*host, *substrate.Host) {
+func hostOf(t *testing.T, top *topology.Topology, release string, manifests []layerkey.Manifest) (*host, *substrate.Host) {
 	t.Helper()
 
 	data, err := top.YAML()

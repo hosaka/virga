@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/topology"
@@ -101,7 +102,7 @@ func KeptAt(t *testing.T, l layer.Layer) *env.Env {
 	releases.Client = &http.Client{Transport: r.Transport(http.DefaultTransport)}
 
 	s := keptSetup(name)
-	layers := engine.Layers{Known: s.Layers, Topology: s.Topology.WithoutHardware(), Release: version, Store: releases, Code: layer.NewHasher("")}
+	layers := engine.Layers{Known: s.Layers, Topology: s.Topology.WithoutHardware(), Release: version, Store: releases, Code: layerkey.NewHasher("")}
 
 	e, err := r.Ensure(t.Context(), h, engine.Want{
 		Name:     name,

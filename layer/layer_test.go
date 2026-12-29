@@ -44,20 +44,6 @@ func (m mod) Operations() []op.Definition {
 	return m.ops
 }
 
-// power is a mod that powers a cluster off and on.
-type power struct {
-	mod
-	off, on op.Intent
-}
-
-func (p power) PowerOff() op.Intent {
-	return p.off
-}
-
-func (p power) PowerOn() op.Intent {
-	return p.on
-}
-
 type args struct {
 	Pool string `flag:"pool"`
 }

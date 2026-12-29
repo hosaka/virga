@@ -14,6 +14,7 @@ import (
 
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -53,21 +54,21 @@ type Layers struct {
 	Store *release.Store
 
 	// Code hashes the code that builds each layer, for the keys.
-	Code layer.Coder
+	Code layerkey.Coder
 
 	// Staged returns what the staged copy of the repository adds to the
 	// keys. Set it to the result of the function Staged. It is nil for a
 	// setup without a seam manifest.
-	Staged func(ctx context.Context) ([]layer.Input, []string, error)
+	Staged func(ctx context.Context) ([]layerkey.Input, []string, error)
 
 	bound map[op.Definition]string // the file of each command bound in the run that works on them
 }
 
 // data is what the layers of an environment at the release version with the settings read, a command's relative path being from dir. Its Staged is bound to ctx, and nil where l's is.
-func (l Layers) data(ctx context.Context, version string, settings env.Settings, dir string) layer.Data {
-	d := layer.Data{Topology: l.Topology, Release: version, Host: settings, Dir: dir, Bound: l.bound}
+func (l Layers) data(ctx context.Context, version string, settings env.Settings, dir string) layerkey.Data {
+	d := layerkey.Data{Topology: l.Topology, Release: version, Host: settings, Dir: dir, Bound: l.bound}
 	if l.Staged != nil {
-		d.Staged = func() ([]layer.Input, []string, error) { return l.Staged(ctx) }
+		d.Staged = func() ([]layerkey.Input, []string, error) { return l.Staged(ctx) }
 	}
 
 	return d
@@ -188,19 +189,19 @@ type Named struct {
 	// must be a layer that this binary knows.
 	Below string
 
-	// Code has the inputs of the test binary, as Tests of layer.Hasher
+	// Code has the inputs of the test binary, as Tests of layerkey.Hasher
 	// returns them. The key of the named layer is made of them. Without any
 	// input the named layer has no key, and Ensure restores it only with
 	// ReuseStale.
-	Code []layer.Input
+	Code []layerkey.Input
 }
 
 // route is how an environment gets to a layer.
 type route struct {
-	recreate bool             // no snapshot of the chain matches, empty's included
-	restore  *layer.Manifest  // the stored manifest to restore, nil with recreate
-	stale    []string         // what changed, when restore is a stale snapshot that is reused
-	build    []layer.Manifest // the wanted manifests to build above it, lowest first
+	recreate bool                // no snapshot of the chain matches, empty's included
+	restore  *layerkey.Manifest  // the stored manifest to restore, nil with recreate
+	stale    []string            // what changed, when restore is a stale snapshot that is reused
+	build    []layerkey.Manifest // the wanted manifests to build above it, lowest first
 }
 
 // LayerStates returns one [LayerState] for each snapshot of the layers of the
@@ -331,7 +332,7 @@ func (r *Run) RestoreLayer(ctx context.Context, e *env.Env, l Layers, name strin
 //
 // If Virga refuses the power-off of the cluster, the error wraps
 // [ErrPowerOffRefused], and nothing changed.
-func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layer.Input) error {
+func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name string, code []layerkey.Input) error {
 	err := checkNamed(l.Known, name)
 	if err != nil {
 		return err
@@ -352,7 +353,7 @@ func (r *Run) SnapshotLayer(ctx context.Context, e *env.Env, l Layers, name stri
 		return err
 	}
 
-	m := layer.NamedManifest(name, below, code)
+	m := layerkey.NamedManifest(name, below, code)
 
 	err = take(ctx, e, m)
 	if err != nil {
@@ -404,32 +405,32 @@ func checkNamed(known []layer.Layer, name string) error {
 }
 
 // takenOn is the one of e's stored layers that the named layer name would be taken on now, the one its machines run from. It refuses while a node is lost and what checkTakenOn does.
-func takenOn(e *env.Env, known []layer.Layer, name string, stored []layer.Manifest) (layer.Manifest, error) {
+func takenOn(e *env.Env, known []layer.Layer, name string, stored []layerkey.Manifest) (layerkey.Manifest, error) {
 	lost, err := e.Lost()
 	if err != nil {
-		return layer.Manifest{}, err
+		return layerkey.Manifest{}, err
 	}
 
 	err = checkNoneLost(e.Name, lost)
 	if err != nil {
-		return layer.Manifest{}, err
+		return layerkey.Manifest{}, err
 	}
 
 	running, err := e.Layer()
 	if err != nil {
-		return layer.Manifest{}, err
+		return layerkey.Manifest{}, err
 	}
 
-	i := slices.IndexFunc(stored, func(m layer.Manifest) bool { return refOf(m) == running })
+	i := slices.IndexFunc(stored, func(m layerkey.Manifest) bool { return refOf(m) == running })
 	if i < 0 {
-		return layer.Manifest{}, refused(fmt.Sprintf("environment %s doesn't run from a layer that it has a snapshot of. Go back to one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
+		return layerkey.Manifest{}, refused(fmt.Sprintf("environment %s doesn't run from a layer that it has a snapshot of. Go back to one with virga env snapshot restore, or build one with virga env rebuild", e.Name))
 	}
 
 	return stored[i], checkTakenOn(known, name, stored[i])
 }
 
 // checkTakenOn refuses the named layer name on empty and on a layer the binary doesn't build, since harness.Start starts from none taken there.
-func checkTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
+func checkTakenOn(known []layer.Layer, name string, on layerkey.Manifest) error {
 	// The first is empty.
 	startable := knownNames(known)[1:]
 	if slices.Contains(startable, on.Layer) {
@@ -445,7 +446,7 @@ func checkTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
 }
 
 // olderKeys are the stored layers of m's name and layer below that have another key.
-func olderKeys(stored []layer.Manifest, m layer.Manifest) []env.LayerRef {
+func olderKeys(stored []layerkey.Manifest, m layerkey.Manifest) []env.LayerRef {
 	var older []env.LayerRef
 
 	for _, s := range stored {
@@ -547,7 +548,7 @@ func (r *Run) PruneLayers(ctx context.Context, e *env.Env, l Layers) ([]env.Laye
 	for _, ref := range sortedRefs(manifests) {
 		named[env.SnapshotName(ref)] = true
 
-		i := slices.IndexFunc(j.stored, func(m layer.Manifest) bool { return refOf(m) == ref })
+		i := slices.IndexFunc(j.stored, func(m layerkey.Manifest) bool { return refOf(m) == ref })
 		if i >= 0 && (ref.Name == layer.Empty.Name() || j.current(j.stored[i])) {
 			continue
 		}
@@ -633,8 +634,8 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, err
 	}
 
-	want := func() ([]layer.Manifest, error) {
-		return layer.Wanted(top, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
+	want := func() ([]layerkey.Manifest, error) {
+		return layerkey.Wanted(top, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
 	}
 
 	wanted, keyErr := want()
@@ -642,7 +643,7 @@ func (r *Run) Ensure(ctx context.Context, h *substrate.Host, w Want) (*env.Env, 
 		return e, keyErr
 	}
 
-	var stored []layer.Manifest
+	var stored []layerkey.Manifest
 
 	if e != nil {
 		stored, err = storedOf(e)
@@ -763,7 +764,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 		return e, err
 	}
 
-	wanted, keyErr := layer.Wanted(below, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
+	wanted, keyErr := layerkey.Wanted(below, w.data(ctx, version, settings, r.commandDir), r.modules, w.Code)
 	if keyErr != nil && !lacksKeys(keyErr) {
 		return e, keyErr
 	}
@@ -803,7 +804,7 @@ func (r *Run) ensureNamed(ctx context.Context, h *substrate.Host, w Want) (*env.
 }
 
 // checkReplace refuses a test the environment e when that would lose work done by hand, unless the test may replace it: the cluster when it was last used by hand, and with recreate, for which empty is wanted, the stored layers taken by hand.
-func checkReplace(e *env.Env, w Want, stored []layer.Manifest, recreate bool, empty layer.Manifest) error {
+func checkReplace(e *env.Env, w Want, stored []layerkey.Manifest, recreate bool, empty layerkey.Manifest) error {
 	if !w.Test || w.Replace {
 		return nil
 	}
@@ -849,7 +850,7 @@ func checkReplace(e *env.Env, w Want, stored []layer.Manifest, recreate bool, em
 }
 
 // layersByHand names the stored layers that were taken by hand, in one text, none when there are none.
-func layersByHand(stored []layer.Manifest) []string {
+func layersByHand(stored []layerkey.Manifest) []string {
 	var taken []string
 
 	for _, m := range stored {
@@ -874,12 +875,12 @@ func recordTest(e *env.Env, w Want) error {
 	return e.SetUse(&env.Use{Command: w.Command, Test: true, Time: time.Now().UTC().Truncate(time.Second)})
 }
 
-// lacksKeys reports whether err of layer.Wanted came with manifests, some without a key.
+// lacksKeys reports whether err of layerkey.Wanted came with manifests, some without a key.
 func lacksKeys(err error) bool {
-	return errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy)
+	return errors.Is(err, layerkey.ErrUnknownCode) || errors.Is(err, layerkey.ErrNoStagedCopy)
 }
 
-// whyUnkeyed is what changed for a snapshot of a layer that err of layer.Wanted left without a key, that reason alone.
+// whyUnkeyed is what changed for a snapshot of a layer that err of layerkey.Wanted left without a key, that reason alone.
 func whyUnkeyed(err error) []string {
 	refusal, ok := errors.AsType[unstageable](err)
 	if ok {
@@ -889,9 +890,9 @@ func whyUnkeyed(err error) []string {
 	return []string{err.Error()}
 }
 
-// cantKey refuses a layer that err of layer.Wanted left without a key.
+// cantKey refuses a layer that err of layerkey.Wanted left without a key.
 func cantKey(err error) error {
-	if errors.Is(err, layer.ErrNoStagedCopy) {
+	if errors.Is(err, layerkey.ErrNoStagedCopy) {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 
@@ -979,7 +980,7 @@ func origin(dir string) (string, error) {
 }
 
 // recreate deletes old, when there is one, after saying why and giving up its unfinished operation, then creates the environment of s with empty's manifest.
-func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layer.Manifest, stored []layer.Manifest) (*env.Env, error) {
+func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layerkey.Manifest, stored []layerkey.Manifest) (*env.Env, error) {
 	if old != nil {
 		r.event(Event{Kind: envKind, Name: old.Name, Message: recreating(empty, stored)})
 
@@ -1009,13 +1010,13 @@ func (r *Run) recreate(h *substrate.Host, old *env.Env, s env.Spec, empty layer.
 }
 
 // recreating is the line that says why the environment is deleted and created again, and that every snapshot goes with it.
-func recreating(empty layer.Manifest, stored []layer.Manifest) string {
+func recreating(empty layerkey.Manifest, stored []layerkey.Manifest) string {
 	return whyRecreate(empty, stored) + ". Deleting it with every snapshot it has, the named layers among them, and creating it again"
 }
 
 // whyRecreate is why the environment can't be kept: its empty layer is asked for again, or what changed since it was made.
-func whyRecreate(empty layer.Manifest, stored []layer.Manifest) string {
-	changed := layer.Explain([]layer.Manifest{empty}, func(name string) (layer.Manifest, bool) { return newest(stored, name) })
+func whyRecreate(empty layerkey.Manifest, stored []layerkey.Manifest) string {
+	changed := layerkey.Explain([]layerkey.Manifest{empty}, func(name string) (layerkey.Manifest, bool) { return newest(stored, name) })
 	if len(changed) == 0 {
 		return "rebuilding its empty layer"
 	}
@@ -1024,7 +1025,7 @@ func whyRecreate(empty layer.Manifest, stored []layer.Manifest) string {
 }
 
 // restore gives up e's unfinished operation and brings e back to the snapshot of m with what the modules kept then, the release it was built on and, restored by its key, the topology top it was judged by. stale is what changed, for a stale snapshot that is reused.
-func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *topology.Topology, stale []string) error {
+func (r *Run) restore(ctx context.Context, e *env.Env, m layerkey.Manifest, top *topology.Topology, stale []string) error {
 	err := r.abandonUnfinished(ForEnv(e).ID)
 	if err != nil {
 		return err
@@ -1065,7 +1066,7 @@ func (r *Run) restore(ctx context.Context, e *env.Env, m layer.Manifest, top *to
 }
 
 // build builds the layer of m on what e is now, at the release version, then takes its snapshot. Each staging and each command on the way is held to m's key.
-func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest, version string) error {
+func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manifest, version string) error {
 	r.event(Event{Kind: layerKind, Name: m.Layer, Status: "building"})
 
 	r.building = &m
@@ -1129,7 +1130,7 @@ func (r *Run) runIntents(ctx context.Context, e *env.Env, l layer.Layer) error {
 }
 
 // take snapshots e as the layer of m, with what the modules keep, and makes it the layer e runs from.
-func take(ctx context.Context, e *env.Env, m layer.Manifest) error {
+func take(ctx context.Context, e *env.Env, m layerkey.Manifest) error {
 	err := e.Snapshot(env.SnapshotName(refOf(m)))
 	if err != nil {
 		return err
@@ -1146,7 +1147,7 @@ func take(ctx context.Context, e *env.Env, m layer.Manifest) error {
 }
 
 // writeLayer writes m's manifest and makes it the layer e runs from, in one project update.
-func writeLayer(e *env.Env, m layer.Manifest) error {
+func writeLayer(e *env.Env, m layerkey.Manifest) error {
 	doc, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -1211,7 +1212,7 @@ func (r *Run) abandonUnfinished(cluster string) error {
 }
 
 // routeTo decides how to get to the last of wanted, a chain from empty up, given the stored manifests whose snapshots are whole.
-func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
+func routeTo(wanted, stored []layerkey.Manifest, rebuild, reuseStale bool) route {
 	last := wanted[len(wanted)-1]
 
 	if reuseStale && !rebuild && !slices.ContainsFunc(stored, matches(last)) {
@@ -1239,15 +1240,15 @@ func routeTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) route {
 }
 
 // errNoTestCode is why a named layer a test of no code wants has no key.
-var errNoTestCode = fmt.Errorf("%w: the test gave none of its own", layer.ErrUnknownCode)
+var errNoTestCode = fmt.Errorf("%w: the test gave none of its own", layerkey.ErrUnknownCode)
 
 // namedWant is the manifest of the named layer name a test of code wants on below, and why it has no key: keyErr, below having none, or a test of no code. A successful Tests has the Go version at least, so a test of none couldn't tell its code, and the command line takes a named layer of none.
-func namedWant(name string, below layer.Manifest, code []layer.Input, keyErr error) (layer.Manifest, error) {
+func namedWant(name string, below layerkey.Manifest, code []layerkey.Input, keyErr error) (layerkey.Manifest, error) {
 	if keyErr == nil && len(code) == 0 {
 		keyErr = errNoTestCode
 	}
 
-	want := layer.NamedManifest(name, below, code)
+	want := layerkey.NamedManifest(name, below, code)
 	if keyErr != nil {
 		want.Key = ""
 	}
@@ -1259,7 +1260,7 @@ func namedWant(name string, below layer.Manifest, code []layer.Input, keyErr err
 const noneTaken = "none was taken"
 
 // routeToNamed is the stored manifest to restore of want's named layer, the one of its key, else with reuseStale its newest and what changed since it was taken. Otherwise it refuses, naming environment envName.
-func routeToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
+func routeToNamed(want layerkey.Manifest, stored []layerkey.Manifest, reuseStale bool, envName string) (*layerkey.Manifest, []string, error) {
 	i := slices.IndexFunc(stored, matches(want))
 	if i >= 0 {
 		m := stored[i]
@@ -1272,7 +1273,7 @@ func routeToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool,
 		return nil, nil, noNamedSnapshot(want.Layer, envName, noneTaken)
 	}
 
-	changed := layer.Diff(m, want)
+	changed := layerkey.Diff(m, want)
 	if !reuseStale {
 		return nil, nil, noNamedSnapshot(want.Layer, envName, strings.Join(changed, ", "))
 	}
@@ -1286,13 +1287,13 @@ func noNamedSnapshot(name, envName, why string) error {
 }
 
 // matches reports whether a stored manifest is of w's layer and key. A key of "" matches nothing.
-func matches(w layer.Manifest) func(layer.Manifest) bool {
-	return func(s layer.Manifest) bool { return w.Key != "" && s.Layer == w.Layer && s.Key == w.Key }
+func matches(w layerkey.Manifest) func(layerkey.Manifest) bool {
+	return func(s layerkey.Manifest) bool { return w.Key != "" && s.Layer == w.Layer && s.Key == w.Key }
 }
 
 // newest is the stored manifest of the layer name taken last.
-func newest(stored []layer.Manifest, name string) (layer.Manifest, bool) {
-	var found layer.Manifest
+func newest(stored []layerkey.Manifest, name string) (layerkey.Manifest, bool) {
+	var found layerkey.Manifest
 
 	ok := false
 
@@ -1306,13 +1307,13 @@ func newest(stored []layer.Manifest, name string) (layer.Manifest, bool) {
 }
 
 // explain is what changed since the snapshot of m was taken: each layer of wanted against m and the stored manifests below it.
-func explain(wanted []layer.Manifest, m layer.Manifest, stored []layer.Manifest) []string {
+func explain(wanted []layerkey.Manifest, m layerkey.Manifest, stored []layerkey.Manifest) []string {
 	chain := down(m, stored)
 
-	return layer.Explain(wanted, func(name string) (layer.Manifest, bool) {
-		i := slices.IndexFunc(chain, func(c layer.Manifest) bool { return c.Layer == name })
+	return layerkey.Explain(wanted, func(name string) (layerkey.Manifest, bool) {
+		i := slices.IndexFunc(chain, func(c layerkey.Manifest) bool { return c.Layer == name })
 		if i < 0 {
-			return layer.Manifest{}, false
+			return layerkey.Manifest{}, false
 		}
 
 		return chain[i], true
@@ -1320,12 +1321,12 @@ func explain(wanted []layer.Manifest, m layer.Manifest, stored []layer.Manifest)
 }
 
 // down is m and the stored manifests below it, m first, as far as stored has them.
-func down(m layer.Manifest, stored []layer.Manifest) []layer.Manifest {
-	chain := []layer.Manifest{m}
+func down(m layerkey.Manifest, stored []layerkey.Manifest) []layerkey.Manifest {
+	chain := []layerkey.Manifest{m}
 
 	// No chain is longer than stored, and one of manifests edited by hand can loop.
 	for len(chain) <= len(stored) {
-		i := slices.IndexFunc(stored, func(s layer.Manifest) bool { return s.Layer == m.Below && s.Key == m.BelowKey })
+		i := slices.IndexFunc(stored, func(s layerkey.Manifest) bool { return s.Layer == m.Below && s.Key == m.BelowKey })
 		if i < 0 {
 			break
 		}
@@ -1338,15 +1339,15 @@ func down(m layer.Manifest, stored []layer.Manifest) []layer.Manifest {
 }
 
 // whole are the manifests whose snapshot every machine has, by layer and the newest first.
-func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
-	var stored []layer.Manifest
+func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layerkey.Manifest, error) {
+	var stored []layerkey.Manifest
 
 	for _, ref := range sortedRefs(manifests) {
 		if !slices.Contains(snapshots, env.SnapshotName(ref)) {
 			continue
 		}
 
-		var m layer.Manifest
+		var m layerkey.Manifest
 
 		err := json.Unmarshal(manifests[ref], &m)
 		if err != nil {
@@ -1356,7 +1357,7 @@ func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]la
 		stored = append(stored, m)
 	}
 
-	slices.SortStableFunc(stored, func(a, b layer.Manifest) int {
+	slices.SortStableFunc(stored, func(a, b layerkey.Manifest) int {
 		return cmp.Or(strings.Compare(a.Layer, b.Layer), b.Taken.Compare(a.Taken))
 	})
 
@@ -1364,7 +1365,7 @@ func whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]la
 }
 
 // current reports whether a stored manifest is the one this binary gives its layer: a known layer's by its wanted key, a named one's when the manifest below it is current, and never one of a layer the setup no longer declares.
-func current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string) bool {
+func current(m layerkey.Manifest, stored []layerkey.Manifest, wanted map[string]string) bool {
 	for _, c := range down(m, stored) {
 		key, known := wanted[c.Layer]
 
@@ -1381,12 +1382,12 @@ func current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string
 
 // judgement is what an environment's layers are judged by.
 type judgement struct {
-	known    []layer.Layer               // every layer the binary knows, in chain order
-	wanted   map[string][]layer.Manifest // each known layer's wanted chain, empty's first
-	keys     map[string]string           // each known layer's wanted key, "" for one without
-	stored   []layer.Manifest            // the manifests whose snapshots are whole, as whole orders them
-	unknown  error                       // why the binary can't tell its code, nil when it can
-	unstaged error                       // why the repository can't be staged, nil when it can or no layer takes the copy
+	known    []layer.Layer                  // every layer the binary knows, in chain order
+	wanted   map[string][]layerkey.Manifest // each known layer's wanted chain, empty's first
+	keys     map[string]string              // each known layer's wanted key, "" for one without
+	stored   []layerkey.Manifest            // the manifests whose snapshots are whole, as whole orders them
+	unknown  error                          // why the binary can't tell its code, nil when it can
+	unstaged error                          // why the repository can't be staged, nil when it can or no layer takes the copy
 }
 
 // judge reads e's layers and the wanted keys of the layers the binary knows, made with the modules and the commands of dir.
@@ -1396,7 +1397,7 @@ func judge(ctx context.Context, e *env.Env, modules []module.Module, dir string,
 		return nil, err
 	}
 
-	j := &judgement{wanted: map[string][]layer.Manifest{}, keys: map[string]string{}, stored: stored}
+	j := &judgement{wanted: map[string][]layerkey.Manifest{}, keys: map[string]string{}, stored: stored}
 
 	for _, k := range append([]layer.Layer{layer.Installed}, l.Known...) {
 		for _, c := range k.Chain() {
@@ -1415,12 +1416,12 @@ func judge(ctx context.Context, e *env.Env, modules []module.Module, dir string,
 			continue
 		}
 
-		chain, err := layer.Wanted(k, data, modules, l.Code)
+		chain, err := layerkey.Wanted(k, data, modules, l.Code)
 
 		switch {
-		case errors.Is(err, layer.ErrUnknownCode):
+		case errors.Is(err, layerkey.ErrUnknownCode):
 			j.unknown = err
-		case errors.Is(err, layer.ErrNoStagedCopy):
+		case errors.Is(err, layerkey.ErrNoStagedCopy):
 			j.unstaged = err
 		case err != nil:
 			return nil, err
@@ -1442,17 +1443,17 @@ func (j *judgement) knows(name string) bool {
 }
 
 // of are the stored manifests of the layer name, the newest first.
-func (j *judgement) of(name string) []layer.Manifest {
-	return slices.DeleteFunc(slices.Clone(j.stored), func(m layer.Manifest) bool { return m.Layer != name })
+func (j *judgement) of(name string) []layerkey.Manifest {
+	return slices.DeleteFunc(slices.Clone(j.stored), func(m layerkey.Manifest) bool { return m.Layer != name })
 }
 
 // current reports whether m is the manifest the binary gives its layer.
-func (j *judgement) current(m layer.Manifest) bool {
+func (j *judgement) current(m layerkey.Manifest) bool {
 	return current(m, j.stored, j.keys)
 }
 
 // changed is what changed since the snapshot of m was taken, for one that isn't current.
-func (j *judgement) changed(m layer.Manifest) []string {
+func (j *judgement) changed(m layerkey.Manifest) []string {
 	if j.unknown != nil {
 		return whyUnkeyed(j.unknown)
 	}
@@ -1476,7 +1477,7 @@ func (j *judgement) changed(m layer.Manifest) []string {
 }
 
 // state is the state of the stored manifest m, given the layer the machines run from.
-func (j *judgement) state(m layer.Manifest, running env.LayerRef) LayerState {
+func (j *judgement) state(m layerkey.Manifest, running env.LayerRef) LayerState {
 	s := LayerState{Layer: m.Layer, Key: m.Key, Below: m.Below, Taken: m.Taken, Current: j.current(m), Running: refOf(m) == running}
 	if !s.Current {
 		s.Changed = j.changed(m)
@@ -1486,7 +1487,7 @@ func (j *judgement) state(m layer.Manifest, running env.LayerRef) LayerState {
 }
 
 // storedOf are e's manifests whose snapshots are whole.
-func storedOf(e *env.Env) ([]layer.Manifest, error) {
+func storedOf(e *env.Env) ([]layerkey.Manifest, error) {
 	manifests, err := e.Manifests()
 	if err != nil {
 		return nil, err
@@ -1547,7 +1548,7 @@ func sortedRefs(manifests map[env.LayerRef]json.RawMessage) []env.LayerRef {
 }
 
 // refOf names m's snapshot and manifest.
-func refOf(m layer.Manifest) env.LayerRef {
+func refOf(m layerkey.Manifest) env.LayerRef {
 	return env.LayerRef{Name: m.Layer, Key: m.Key}
 }
 

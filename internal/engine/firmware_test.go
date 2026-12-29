@@ -17,6 +17,7 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -30,7 +31,7 @@ func TestEnsureKeepsAnEnvironmentsSecureBoot(t *testing.T) {
 	stored := env.Settings{Pool: "fast", SecureBoot: true}
 	modules := []module.Module{worldModule{w: newWorld()}}
 
-	taken, err := layer.Wanted(layer.Installed, layer.Data{Topology: top, Release: release, Host: stored}, modules, coder{})
+	taken, err := layerkey.Wanted(layer.Installed, layerkey.Data{Topology: top, Release: release, Host: stored}, modules, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}

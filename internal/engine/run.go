@@ -79,7 +79,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/internal/env"
-	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -213,10 +213,10 @@ type Run struct {
 	bound      map[op.Definition]Command // Options.Bound
 
 	manifest  *seam.Manifest
-	facts     func() seam.Facts // the environment's as they are now, nil for a real cluster
-	placement []seam.Edit       // what each staging edits in the placement file
-	building  *layer.Manifest   // the layer that is being built, nil outside a build
-	running   op.Definition     // the operation Operate is carrying out, nil outside it
+	facts     func() seam.Facts  // the environment's as they are now, nil for a real cluster
+	placement []seam.Edit        // what each staging edits in the placement file
+	building  *layerkey.Manifest // the layer that is being built, nil outside a build
+	running   op.Definition      // the operation Operate is carrying out, nil outside it
 
 	mu      sync.Mutex
 	log     *os.File

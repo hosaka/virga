@@ -11,6 +11,7 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -35,17 +36,17 @@ func newUsedHost(t *testing.T, byHand bool) *usedHost {
 
 	top := topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n"))
 
-	stored, err := layer.Wanted(layer.Installed, layer.Data{Topology: top, Release: release, Host: env.Settings{}}, nil, coder{})
+	stored, err := layerkey.Wanted(layer.Installed, layerkey.Data{Topology: top, Release: release, Host: env.Settings{}}, nil, coder{})
 	if err != nil {
 		t.Fatalf("Wanted: %v", err)
 	}
 
-	var code []layer.Input
+	var code []layerkey.Input
 	if !byHand {
-		code = []layer.Input{{Name: "the tests", Hash: "t"}}
+		code = []layerkey.Input{{Name: "the tests", Hash: "t"}}
 	}
 
-	h, connected := hostOf(t, top, release, append(stored, layer.NamedManifest("mine", stored[1], code)))
+	h, connected := hostOf(t, top, release, append(stored, layerkey.NamedManifest("mine", stored[1], code)))
 
 	used := &usedHost{host: h, connected: connected, layers: engine.Layers{Topology: top, Code: coder{}}}
 	used.runFrom(t, "installed")
@@ -140,7 +141,7 @@ func TestATestDoesNotReplaceWorkByHand(t *testing.T) {
 	at := time.Date(2026, 12, 29, 14, 2, 11, 0, time.UTC)
 	byHand := &env.Use{Command: "virga cluster bootstrap", Time: at}
 	aTests := &env.Use{Command: "go test TestBefore", Test: true, Time: at}
-	installed, mine := engine.Want{Layer: "installed"}, engine.Want{Layer: "mine", Named: &engine.Named{Below: "installed", Code: []layer.Input{{Name: "the tests", Hash: "t"}}}}
+	installed, mine := engine.Want{Layer: "installed"}, engine.Want{Layer: "mine", Named: &engine.Named{Below: "installed", Code: []layerkey.Input{{Name: "the tests", Hash: "t"}}}}
 
 	for name, tc := range map[string]struct {
 		use           *env.Use

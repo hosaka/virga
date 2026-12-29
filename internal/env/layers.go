@@ -154,7 +154,7 @@ func (e *Env) each(do func(*substrate.Machine) error) error {
 
 // Manifests returns the manifest of every saved layer of the environment. The
 // manifest of a layer is the JSON document that Virga stores when it takes the
-// layer, a [hosaka.cc/virga/layer.Manifest]. It says what the layer was built
+// layer, a [hosaka.cc/virga/internal/layerkey.Manifest]. It says what the layer was built
 // from.
 //
 // A manifest in the result doesn't prove that the snapshots of the layer are

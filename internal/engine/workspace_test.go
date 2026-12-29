@@ -16,6 +16,7 @@ import (
 
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -206,7 +207,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 		t.Fatalf("List: %v", err)
 	}
 
-	var want []layer.Input
+	var want []layerkey.Input
 
 	for _, e := range entries {
 		sum, err := seam.Sum(repo, e)
@@ -215,7 +216,7 @@ func TestStagedGivesOneInputPerFile(t *testing.T) {
 		}
 
 		if e.Path != "infra/environment.auto.tfvars" && e.Path != "virga/go.mod" {
-			want = append(want, layer.Input{Name: "file " + e.Path, Hash: sum})
+			want = append(want, layerkey.Input{Name: "file " + e.Path, Hash: sum})
 		}
 	}
 
@@ -378,10 +379,10 @@ func TestStagedEndsWithItsContext(t *testing.T) {
 		t.Fatalf("Staged() with a context that ended = %v, want context.Canceled and no refusal of the repository", err)
 	}
 
-	data := layer.Data{Topology: topology.Reference(), Staged: func() ([]layer.Input, []string, error) { return staged(ctx) }}
+	data := layerkey.Data{Topology: topology.Reference(), Staged: func() ([]layerkey.Input, []string, error) { return staged(ctx) }}
 
-	_, err = layer.Wanted(platform, data, []module.Module{s}, coder{})
-	if !errors.Is(err, context.Canceled) || errors.Is(err, layer.ErrNoStagedCopy) {
+	_, err = layerkey.Wanted(platform, data, []module.Module{s}, coder{})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, layerkey.ErrNoStagedCopy) {
 		t.Fatalf("Wanted() with a context that ended = %v, want context.Canceled and not ErrNoStagedCopy", err)
 	}
 }

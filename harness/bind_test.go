@@ -14,6 +14,7 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -82,11 +83,11 @@ func (b booter) Operations() []op.Definition {
 	return []op.Definition{b.boot}
 }
 
-// uncoded is a layer.Coder of no code.
+// uncoded is a layerkey.Coder of no code.
 type uncoded struct{}
 
-func (uncoded) Code(roots [][]string) ([][]layer.Input, error) {
-	return make([][]layer.Input, len(roots)), nil
+func (uncoded) Code(roots [][]string) ([][]layerkey.Input, error) {
+	return make([][]layerkey.Input, len(roots)), nil
 }
 
 func TestAScenarioInASubpackageHasTheBinarysKey(t *testing.T) {
@@ -104,7 +105,7 @@ func TestAScenarioInASubpackageHasTheBinarysKey(t *testing.T) {
 	keyFrom := func(dir string) string {
 		t.Helper()
 
-		manifests, err := layer.Wanted(booted, layer.Data{Topology: topology.Reference(), Dir: dir}, []module.Module{m}, uncoded{})
+		manifests, err := layerkey.Wanted(booted, layerkey.Data{Topology: topology.Reference(), Dir: dir}, []module.Module{m}, uncoded{})
 		if err != nil {
 			t.Fatalf("Wanted: %v", err)
 		}

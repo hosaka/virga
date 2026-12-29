@@ -15,6 +15,7 @@ import (
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/topology"
@@ -687,7 +688,7 @@ func usedByHand(e *env.Env, command string) error {
 func (a *app) layersAt(r *engine.Run, version string) engine.Layers {
 	// Built here and not in Run, since it runs go list.
 	if a.code == nil {
-		a.code = layer.NewHasher(a.dir)
+		a.code = layerkey.NewHasher(a.dir)
 	}
 
 	return engine.Layers{Known: a.layers, Topology: a.topology, Release: version, Store: runStore(r), Code: a.code, Staged: engine.Staged(a.seam, a.dir)}

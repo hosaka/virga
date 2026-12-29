@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -83,57 +84,57 @@ func SetPostDeadline(t *testing.T, d time.Duration) {
 // Route is how routeTo says an environment gets to a layer.
 type Route struct {
 	Recreate bool
-	Restore  *layer.Manifest
+	Restore  *layerkey.Manifest
 	Stale    []string
-	Build    []layer.Manifest
+	Build    []layerkey.Manifest
 }
 
 // RouteTo decides how to get to the last of wanted.
-func RouteTo(wanted, stored []layer.Manifest, rebuild, reuseStale bool) Route {
+func RouteTo(wanted, stored []layerkey.Manifest, rebuild, reuseStale bool) Route {
 	r := routeTo(wanted, stored, rebuild, reuseStale)
 
 	return Route{Recreate: r.recreate, Restore: r.restore, Stale: r.stale, Build: r.build}
 }
 
 // RouteToNamed is the stored manifest of want's named layer to restore, and what changed when it is stale.
-func RouteToNamed(want layer.Manifest, stored []layer.Manifest, reuseStale bool, envName string) (*layer.Manifest, []string, error) {
+func RouteToNamed(want layerkey.Manifest, stored []layerkey.Manifest, reuseStale bool, envName string) (*layerkey.Manifest, []string, error) {
 	return routeToNamed(want, stored, reuseStale, envName)
 }
 
 // NamedWant is the manifest of the named layer a test of code wants on below, and why it has no key.
-func NamedWant(name string, below layer.Manifest, code []layer.Input, keyErr error) (layer.Manifest, error) {
+func NamedWant(name string, below layerkey.Manifest, code []layerkey.Input, keyErr error) (layerkey.Manifest, error) {
 	return namedWant(name, below, code, keyErr)
 }
 
 // Build builds the layer of m on what e is, at its own release, then takes its snapshot.
-func (r *Run) Build(ctx context.Context, e *env.Env, l Layers, m layer.Manifest) error {
+func (r *Run) Build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manifest) error {
 	return r.build(ctx, e, l, m, e.Release)
 }
 
 // Whole are the manifests whose snapshot every machine has.
-func Whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layer.Manifest, error) {
+func Whole(manifests map[env.LayerRef]json.RawMessage, snapshots []string) ([]layerkey.Manifest, error) {
 	return whole(manifests, snapshots)
 }
 
 // Current reports whether a stored manifest is the one this binary gives its layer.
-func Current(m layer.Manifest, stored []layer.Manifest, wanted map[string]string) bool {
+func Current(m layerkey.Manifest, stored []layerkey.Manifest, wanted map[string]string) bool {
 	return current(m, stored, wanted)
 }
 
 // Changed is what changed since the snapshot of m was taken, given each known layer's wanted chain.
-func Changed(m layer.Manifest, stored []layer.Manifest, wanted map[string][]layer.Manifest) []string {
+func Changed(m layerkey.Manifest, stored []layerkey.Manifest, wanted map[string][]layerkey.Manifest) []string {
 	j := judgement{stored: stored, wanted: wanted}
 
 	return j.changed(m)
 }
 
 // OlderKeys are the stored layers of m's name and layer below that have another key.
-func OlderKeys(stored []layer.Manifest, m layer.Manifest) []env.LayerRef {
+func OlderKeys(stored []layerkey.Manifest, m layerkey.Manifest) []env.LayerRef {
 	return olderKeys(stored, m)
 }
 
 // CheckTakenOn refuses the named layer name on empty and on a layer the binary doesn't build.
-func CheckTakenOn(known []layer.Layer, name string, on layer.Manifest) error {
+func CheckTakenOn(known []layer.Layer, name string, on layerkey.Manifest) error {
 	return checkTakenOn(known, name, on)
 }
 
@@ -143,7 +144,7 @@ func (r *Run) AbandonUnfinished(cluster string) error {
 }
 
 // Recreating is the line that says why the environment is deleted and created again.
-func Recreating(empty layer.Manifest, stored []layer.Manifest) string {
+func Recreating(empty layerkey.Manifest, stored []layerkey.Manifest) string {
 	return recreating(empty, stored)
 }
 

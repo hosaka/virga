@@ -17,6 +17,7 @@ import (
 	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
@@ -41,8 +42,8 @@ type Config struct {
 	// Dir is the adapter's directory, where a command spec's relative path is from, "" for the working directory.
 	Dir string
 
-	// Code hashes the code that builds a layer, nil for layer.NewHasher(Dir).
-	Code layer.Coder
+	// Code hashes the code that builds a layer, nil for layerkey.NewHasher(Dir).
+	Code layerkey.Coder
 
 	// Confirm asks a yes-or-no question at the terminal. nil when stdin isn't one.
 	Confirm func(prompt string) (bool, error)
@@ -58,8 +59,8 @@ type app struct {
 	given    *topology.Topology // as Config gave it, hardware and all
 	layers   []layer.Layer
 	seam     *seam.Manifest
-	dir      string      // Config.Dir
-	code     layer.Coder // nil until a command keys a layer, unless Config gave one
+	dir      string         // Config.Dir
+	code     layerkey.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
 	password func(file string) (string, error)
 	stdout   io.Writer

@@ -1,4 +1,4 @@
-package layer_test
+package layerkey_test
 
 import (
 	"cmp"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
@@ -25,7 +26,7 @@ type fakeCoder struct {
 	calls  *int
 }
 
-func (c fakeCoder) Code(roots [][]string) ([][]layer.Input, error) {
+func (c fakeCoder) Code(roots [][]string) ([][]layerkey.Input, error) {
 	if c.calls != nil {
 		*c.calls++
 	}
@@ -34,10 +35,10 @@ func (c fakeCoder) Code(roots [][]string) ([][]layer.Input, error) {
 		return nil, c.err
 	}
 
-	codes := make([][]layer.Input, len(roots))
+	codes := make([][]layerkey.Input, len(roots))
 	for i := range roots {
 		for _, root := range roots[i] {
-			codes[i] = append(codes[i], layer.Input{Name: "package " + root, Hash: cmp.Or(c.hashes[root], "h0")})
+			codes[i] = append(codes[i], layerkey.Input{Name: "package " + root, Hash: cmp.Or(c.hashes[root], "h0")})
 		}
 	}
 
@@ -58,12 +59,12 @@ func clustered(pool string) (layer.Layer, []module.Module) {
 }
 
 // data is the reference topology with a section for m and one for x, on release 202612010000.
-func data() layer.Data {
+func data() layerkey.Data {
 	t := topology.Reference()
 	t.Release = "202612010000"
 	t.Modules = map[string]any{"m": map[string]any{"pool": "local"}, "x": map[string]any{"pool": "remote"}}
 
-	return layer.Data{Topology: t, Release: "202612010000", Host: map[string]any{"pool": "default", "secureboot": true}}
+	return layerkey.Data{Topology: t, Release: "202612010000", Host: map[string]any{"pool": "default", "secureboot": true}}
 }
 
 // user is a mod that works on the staged copy.
@@ -83,18 +84,18 @@ func staged() (top, platform layer.Layer, modules []module.Module) {
 }
 
 // stagedFile is data whose staged copy is main.tf with hash, built by the package example.test/x/virga. It counts its calls in calls.
-func stagedFile(hash string, calls *int) layer.Data {
+func stagedFile(hash string, calls *int) layerkey.Data {
 	d := data()
-	d.Staged = func() ([]layer.Input, []string, error) {
+	d.Staged = func() ([]layerkey.Input, []string, error) {
 		*calls++
 
-		return []layer.Input{{Name: "file main.tf", Hash: hash}}, []string{"example.test/x/virga"}, nil
+		return []layerkey.Input{{Name: "file main.tf", Hash: hash}}, []string{"example.test/x/virga"}, nil
 	}
 
 	return d
 }
 
-func names(m layer.Manifest) []string {
+func names(m layerkey.Manifest) []string {
 	var names []string
 	for _, in := range m.Inputs {
 		names = append(names, in.Name)
@@ -103,10 +104,10 @@ func names(m layer.Manifest) []string {
 	return names
 }
 
-func wanted(t *testing.T, l layer.Layer, d layer.Data, modules []module.Module, code layer.Coder) []layer.Manifest {
+func wanted(t *testing.T, l layer.Layer, d layerkey.Data, modules []module.Module, code layerkey.Coder) []layerkey.Manifest {
 	t.Helper()
 
-	manifests, err := layer.Wanted(l, d, modules, code)
+	manifests, err := layerkey.Wanted(l, d, modules, code)
 	if err != nil {
 		t.Fatalf("Wanted(%s) = %v", l.Name(), err)
 	}
@@ -115,7 +116,7 @@ func wanted(t *testing.T, l layer.Layer, d layer.Data, modules []module.Module, 
 }
 
 func TestWantedChain(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	l, modules := clustered("local")
 	manifests := wanted(t, l, data(), modules, fakeCoder{})
@@ -148,7 +149,7 @@ func TestWantedChain(t *testing.T) {
 }
 
 func TestWantedAsksForItsCodeOnce(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	calls := 0
 	l, modules := clustered("local")
@@ -174,7 +175,7 @@ func TestWantedAsksForItsCodeOnce(t *testing.T) {
 func TestWantedRefusesDataWithoutATopology(t *testing.T) {
 	l, modules := clustered("local")
 
-	_, err := layer.Wanted(l, layer.Data{Release: "x"}, modules, fakeCoder{})
+	_, err := layerkey.Wanted(l, layerkey.Data{Release: "x"}, modules, fakeCoder{})
 	if err == nil || !strings.Contains(err.Error(), "topology") {
 		t.Errorf("Wanted with no topology = %v, want an error about the topology", err)
 	}
@@ -186,7 +187,7 @@ func TestWantedTakesAModulesPackageFromItsType(t *testing.T) {
 	manifests := wanted(t, layer.New("clustered", layer.Installed, bootstrap.With(args{})), data(), modules, fakeCoder{})
 
 	got := names(manifests[2])
-	want := []string{"the arguments of m.bootstrap", "the section of module m", "package hosaka.cc/virga/layer_test"}
+	want := []string{"the arguments of m.bootstrap", "the section of module m", "package hosaka.cc/virga/internal/layerkey_test"}
 
 	if !slices.Equal(got, want) {
 		t.Errorf("clustered's inputs with a module and a pointer to one = %q, want %q", got, want)
@@ -194,12 +195,12 @@ func TestWantedTakesAModulesPackageFromItsType(t *testing.T) {
 }
 
 func TestKeyChangesWithEachInput(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	// setup is what Wanted takes for clustered.
 	type setup struct {
 		pool string
-		data layer.Data
+		data layerkey.Data
 		code fakeCoder
 	}
 
@@ -258,14 +259,14 @@ func TestInstalledIsKeyedByTheModulesApplications(t *testing.T) {
 		t.Errorf("empty's key is %s with a module that seeds an application and %s without, want the same", with[0].Key, without[0].Key)
 	}
 
-	changed := layer.Diff(without[1], with[1])
+	changed := layerkey.Diff(without[1], with[1])
 	if with[1].Key == without[1].Key || !slices.Equal(changed, []string{"the modules' applications changed"}) {
 		t.Errorf("installed's key is %s with a module that seeds an application and %s without, what changed %q, want another key for the applications alone", with[1].Key, without[1].Key, changed)
 	}
 }
 
 func TestWantedIncludesThePowerModule(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	bootstrap := operation("bootstrap")
 	poweroff := operation("poweroff", "q")
@@ -287,10 +288,10 @@ func TestWantedIncludesThePowerModule(t *testing.T) {
 
 func TestWantedWithUnknownCode(t *testing.T) {
 	l, modules := clustered("local")
-	unknown := fmt.Errorf("%w: it is a development build run outside its source", layer.ErrUnknownCode)
+	unknown := fmt.Errorf("%w: it is a development build run outside its source", layerkey.ErrUnknownCode)
 
-	manifests, err := layer.Wanted(l, data(), modules, fakeCoder{err: unknown})
-	if !errors.Is(err, layer.ErrUnknownCode) {
+	manifests, err := layerkey.Wanted(l, data(), modules, fakeCoder{err: unknown})
+	if !errors.Is(err, layerkey.ErrUnknownCode) {
 		t.Errorf("Wanted = %v, want ErrUnknownCode", err)
 	}
 
@@ -306,7 +307,7 @@ func TestWantedWithUnknownCode(t *testing.T) {
 }
 
 func TestWantedTakesTheStagedCopy(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	calls := 0
 	_, platform, modules := staged()
@@ -329,10 +330,10 @@ func TestWantedTakesTheStagedCopy(t *testing.T) {
 
 	inOrder := func(names ...string) string {
 		d := data()
-		d.Staged = func() ([]layer.Input, []string, error) {
-			var files []layer.Input
+		d.Staged = func() ([]layerkey.Input, []string, error) {
+			var files []layerkey.Input
 			for _, name := range names {
-				files = append(files, layer.Input{Name: name, Hash: "f0"})
+				files = append(files, layerkey.Input{Name: name, Hash: "f0"})
 			}
 
 			return files, nil, nil
@@ -365,7 +366,7 @@ func (o opener) TakesPartThrough(_ op.Definition, m module.Module) bool {
 }
 
 func TestWantedTakesAModuleThatTakesPartThroughAnother(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	l, modules := clustered("local")
 	modules[1] = opener{mod: modules[1].(mod), answerer: "u"}
@@ -403,10 +404,10 @@ func TestWantedAsksForTheStagedCopyOnce(t *testing.T) {
 func TestWantedWithoutASeam(t *testing.T) {
 	_, platform, modules := staged()
 
-	_, err := layer.Wanted(platform, data(), modules, fakeCoder{})
+	_, err := layerkey.Wanted(platform, data(), modules, fakeCoder{})
 
 	want := "layer platform: module u works on a copy of the repository, and the setup doesn't describe that copy. Set Seam in virga/main.go"
-	if err == nil || err.Error() != want || errors.Is(err, layer.ErrNoStagedCopy) {
+	if err == nil || err.Error() != want || errors.Is(err, layerkey.ErrNoStagedCopy) {
 		t.Errorf("Wanted without a seam = %v, want %s", err, want)
 	}
 }
@@ -417,12 +418,12 @@ func TestWantedPassesOnAStagingRefusal(t *testing.T) {
 	before := wanted(t, top, stagedFile("f0", &calls), modules, fakeCoder{})
 
 	d := data()
-	d.Staged = func() ([]layer.Input, []string, error) {
+	d.Staged = func() ([]layerkey.Input, []string, error) {
 		return nil, nil, fmt.Errorf("%w: /tmp/x", seam.ErrNotACheckout)
 	}
 
-	manifests, err := layer.Wanted(top, d, modules, fakeCoder{})
-	if !errors.Is(err, layer.ErrNoStagedCopy) || !errors.Is(err, seam.ErrNotACheckout) || !strings.HasPrefix(err.Error(), "layer platform: ") {
+	manifests, err := layerkey.Wanted(top, d, modules, fakeCoder{})
+	if !errors.Is(err, layerkey.ErrNoStagedCopy) || !errors.Is(err, seam.ErrNotACheckout) || !strings.HasPrefix(err.Error(), "layer platform: ") {
 		t.Errorf("Wanted = %v, want ErrNoStagedCopy and ErrNotACheckout of layer platform", err)
 	}
 
@@ -434,8 +435,8 @@ func TestWantedPassesOnAStagingRefusal(t *testing.T) {
 		t.Errorf("keys of clustered, platform and top = %q, %q, %q, want %q and none above", manifests[2].Key, manifests[3].Key, manifests[4].Key, before[2].Key)
 	}
 
-	manifests, err = layer.Wanted(top, d, modules, fakeCoder{err: layer.ErrUnknownCode})
-	if !errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+	manifests, err = layerkey.Wanted(top, d, modules, fakeCoder{err: layerkey.ErrUnknownCode})
+	if !errors.Is(err, layerkey.ErrUnknownCode) || errors.Is(err, layerkey.ErrNoStagedCopy) {
 		t.Errorf("Wanted with unknown code and a refusal = %v, want ErrUnknownCode", err)
 	}
 
@@ -447,7 +448,7 @@ func TestWantedPassesOnAStagingRefusal(t *testing.T) {
 }
 
 func TestKeyTakesACommand(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	script := filepath.Join(t.TempDir(), "remove.sh")
 	write := func(text string) {
@@ -485,7 +486,7 @@ func TestKeyTakesACommand(t *testing.T) {
 		t.Errorf("removed's key after an edit to its command = %s, want another", after.Key)
 	}
 
-	diff := layer.Diff(before, after)
+	diff := layerkey.Diff(before, after)
 	if !slices.Equal(diff, []string{"command " + script + " changed"}) {
 		t.Errorf("Diff after an edit to the command = %q, want command %s changed", diff, script)
 	}
@@ -493,14 +494,14 @@ func TestKeyTakesACommand(t *testing.T) {
 	missing := filepath.Join(filepath.Dir(script), "nope.sh")
 	l, modules = removed(missing)
 
-	_, err := layer.Wanted(l, data(), modules, fakeCoder{})
+	_, err := layerkey.Wanted(l, data(), modules, fakeCoder{})
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("Wanted with a command that doesn't exist = %v, want an error naming %s", err, missing)
 	}
 }
 
 func TestWantedReadsACommandFromItsDirectory(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	const command = "scripts/do.sh"
 
@@ -528,7 +529,7 @@ func TestWantedReadsACommandFromItsDirectory(t *testing.T) {
 		t.Errorf("did's inputs = %q, want command %s in them", got, command)
 	}
 
-	_, err = layer.Wanted(l, data(), modules, fakeCoder{})
+	_, err = layerkey.Wanted(l, data(), modules, fakeCoder{})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Wanted without the command's directory = %v, want ErrNotExist", err)
 	}
@@ -572,12 +573,12 @@ func booted(commands map[string]string) (l layer.Layer, modules []module.Module,
 }
 
 func TestKeyWithoutABindingIsPinned(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	const command = "scripts/boot.sh"
 
 	l, modules, _ := booted(map[string]string{"bootstrap": command})
-	d := layer.Data{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n")), Release: "202612010000", Dir: script(t, command, "#!/bin/sh\n")}
+	d := layerkey.Data{Topology: topology.MustParse([]byte("name: lab\nnodes: [{name: node-1}]\n")), Release: "202612010000", Dir: script(t, command, "#!/bin/sh\n")}
 	got := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	// Another key than this one builds every environment's layers again.
@@ -588,7 +589,7 @@ func TestKeyWithoutABindingIsPinned(t *testing.T) {
 }
 
 func TestKeyTakesABoundCommand(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	const path = "scripts/x.sh"
 
@@ -596,7 +597,7 @@ func TestKeyTakesABoundCommand(t *testing.T) {
 	unbound := wanted(t, l, data(), modules, fakeCoder{})[2]
 
 	// boundTo is clustered with a command of that text bound to the operation, from a directory of its own.
-	boundTo := func(operation, text string) layer.Manifest {
+	boundTo := func(operation, text string) layerkey.Manifest {
 		d := data()
 		d.Bound = map[op.Definition]string{ops[operation]: filepath.Join(script(t, path, text), path)}
 
@@ -617,7 +618,7 @@ func TestKeyTakesABoundCommand(t *testing.T) {
 				unbound.Key, name, first.Key, again.Key, edited.Key)
 		}
 
-		diff := layer.Diff(first, unbound)
+		diff := layerkey.Diff(first, unbound)
 		if !slices.Equal(diff, []string{input + " is gone"}) {
 			t.Errorf("Diff of a layer built with a command bound to %s and one built with none = %q, want the command named", name, diff)
 		}
@@ -630,7 +631,7 @@ func TestKeyTakesABoundCommand(t *testing.T) {
 }
 
 func TestKeyTakesAPowerOperationsOwnCommand(t *testing.T) {
-	layer.SetPackageOf(t, byName)
+	layerkey.SetPackageOf(t, byName)
 
 	const path = "scripts/on.sh"
 
@@ -687,7 +688,7 @@ func TestKeyOfAMissingBoundCommand(t *testing.T) {
 	d := data()
 	d.Bound = map[op.Definition]string{ops["poweroff"]: missing}
 
-	_, err := layer.Wanted(l, d, modules, fakeCoder{})
+	_, err := layerkey.Wanted(l, d, modules, fakeCoder{})
 
 	want := "layer clustered: the command bound to cluster.poweroff: open " + missing + ": no such file or directory"
 	if err == nil || err.Error() != want {
@@ -696,71 +697,71 @@ func TestKeyOfAMissingBoundCommand(t *testing.T) {
 }
 
 func TestNamedManifest(t *testing.T) {
-	m := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"}, nil)
+	m := layerkey.NamedManifest("broken", layerkey.Manifest{Layer: "clustered", Key: "c1", Release: "202612010000"}, nil)
 	if m.Layer != "broken" || m.Below != "clustered" || m.BelowKey != "c1" || m.Key == "" || m.Release != "202612010000" {
 		t.Errorf("NamedManifest(broken, clustered c1) = %s on %s %s, key %q, release %q, want broken on clustered c1 with a key and its release", m.Layer, m.Below, m.BelowKey, m.Key, m.Release)
 	}
 
-	other := layer.NamedManifest("broken", layer.Manifest{Layer: "clustered", Key: "c2"}, nil)
+	other := layerkey.NamedManifest("broken", layerkey.Manifest{Layer: "clustered", Key: "c2"}, nil)
 	if other.Key == m.Key {
 		t.Errorf("NamedManifest(broken) on c1 and on c2 have the same key %s", m.Key)
 	}
 }
 
 func TestNamedManifestTakesItsCode(t *testing.T) {
-	below := layer.Manifest{Layer: "clustered", Key: "k"}
-	a := []layer.Input{{Name: "a", Hash: "a1"}}
+	below := layerkey.Manifest{Layer: "clustered", Key: "k"}
+	a := []layerkey.Input{{Name: "a", Hash: "a1"}}
 
-	none := layer.NamedManifest("mine", below, nil)
-	coded := layer.NamedManifest("mine", below, a)
-	again := layer.NamedManifest("mine", below, a)
+	none := layerkey.NamedManifest("mine", below, nil)
+	coded := layerkey.NamedManifest("mine", below, a)
+	again := layerkey.NamedManifest("mine", below, a)
 
 	if none.Key == coded.Key || coded.Key != again.Key {
 		t.Errorf("NamedManifest(mine) keys: no code %s, code a %s, code a again %s, want no code apart and code a the same twice", none.Key, coded.Key, again.Key)
 	}
 
-	diff := layer.Diff(none, coded)
+	diff := layerkey.Diff(none, coded)
 	if !slices.Equal(diff, []string{"it was taken with virga env snapshot create, which keys no test's code"}) {
 		t.Errorf("Diff(no code, code a) = %q, want that virga env snapshot create took it", diff)
 	}
 }
 
 func TestDiff(t *testing.T) {
-	args := layer.Input{Name: "the arguments of cluster.bootstrap", Hash: "a0"}
-	code := layer.Input{Name: "package hosaka.cc/virga/cluster", Hash: "c0"}
-	stored := layer.Manifest{Layer: "clustered", Key: "k0", Below: "installed", BelowKey: "i0", Inputs: []layer.Input{args, code}}
+	args := layerkey.Input{Name: "the arguments of cluster.bootstrap", Hash: "a0"}
+	code := layerkey.Input{Name: "package hosaka.cc/virga/cluster", Hash: "c0"}
+	stored := layerkey.Manifest{Layer: "clustered", Key: "k0", Below: "installed", BelowKey: "i0", Inputs: []layerkey.Input{args, code}}
 
-	with := func(belowKey string, inputs ...layer.Input) layer.Manifest {
-		return layer.Manifest{Layer: "clustered", Key: "k1", Below: "installed", BelowKey: belowKey, Inputs: inputs}
+	with := func(belowKey string, inputs ...layerkey.Input) layerkey.Manifest {
+		return layerkey.Manifest{Layer: "clustered", Key: "k1", Below: "installed", BelowKey: belowKey, Inputs: inputs}
 	}
 
 	for _, tc := range []struct {
 		name   string
-		wanted layer.Manifest
+		wanted layerkey.Manifest
 		want   []string
 	}{
-		{"a hash differs", with("i0", args, layer.Input{Name: code.Name, Hash: "c1"}), []string{"package hosaka.cc/virga/cluster changed"}},
-		{"a new input", with("i0", args, code, layer.Input{Name: "package hosaka.cc/virga/linstor", Hash: "l0"}), []string{"package hosaka.cc/virga/linstor is new"}},
+		{"a hash differs", with("i0", args, layerkey.Input{Name: code.Name, Hash: "c1"}), []string{"package hosaka.cc/virga/cluster changed"}},
+		{"a new input", with("i0", args, code, layerkey.Input{Name: "package hosaka.cc/virga/linstor", Hash: "l0"}), []string{"package hosaka.cc/virga/linstor is new"}},
 		{"an input gone", with("i0", args), []string{"package hosaka.cc/virga/cluster is gone"}},
 		{"another key below", with("i1", args, code), []string{"the layer below changed"}},
 		{"the same", stored, nil},
 	} {
-		got := layer.Diff(stored, tc.wanted)
+		got := layerkey.Diff(stored, tc.wanted)
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: Diff = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
-	file := layer.Input{Name: "file main.tf", Hash: "f0"}
+	file := layerkey.Input{Name: "file main.tf", Hash: "f0"}
 
-	edited := layer.Diff(with("i0", file), with("i0", layer.Input{Name: file.Name, Hash: "f1"}))
+	edited := layerkey.Diff(with("i0", file), with("i0", layerkey.Input{Name: file.Name, Hash: "f1"}))
 	if !slices.Equal(edited, []string{"file main.tf changed"}) {
 		t.Errorf("Diff of an edited file = %q, want file main.tf changed", edited)
 	}
 
-	twice := with("i0", args, layer.Input{Name: args.Name, Hash: "a1"})
+	twice := with("i0", args, layerkey.Input{Name: args.Name, Hash: "a1"})
 
-	got := layer.Diff(twice, twice)
+	got := layerkey.Diff(twice, twice)
 	if got != nil {
 		t.Errorf("Diff of two intents of one operation with itself = %q, want nothing", got)
 	}
@@ -774,25 +775,25 @@ func TestExplain(t *testing.T) {
 	d.Release = "202612020000"
 	old := wanted(t, l, d, modules, fakeCoder{})
 
-	storedOf := func(manifests []layer.Manifest) func(string) (layer.Manifest, bool) {
-		return func(name string) (layer.Manifest, bool) {
-			i := slices.IndexFunc(manifests, func(m layer.Manifest) bool { return m.Layer == name })
+	storedOf := func(manifests []layerkey.Manifest) func(string) (layerkey.Manifest, bool) {
+		return func(name string) (layerkey.Manifest, bool) {
+			i := slices.IndexFunc(manifests, func(m layerkey.Manifest) bool { return m.Layer == name })
 			if i < 0 {
-				return layer.Manifest{}, false
+				return layerkey.Manifest{}, false
 			}
 
 			return manifests[i], true
 		}
 	}
 
-	got := layer.Explain(current, storedOf(old))
+	got := layerkey.Explain(current, storedOf(old))
 	want := []string{"the release changed"}
 
 	if !slices.Equal(got, want) {
 		t.Errorf("Explain(another release) = %q, want %q", got, want)
 	}
 
-	got = layer.Explain(current, storedOf(old[:2]))
+	got = layerkey.Explain(current, storedOf(old[:2]))
 	want = []string{"the release changed", "layer clustered was never built"}
 
 	if !slices.Equal(got, want) {

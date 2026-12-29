@@ -1,4 +1,4 @@
-package layer
+package layerkey
 
 import (
 	"crypto/sha256"
@@ -283,7 +283,7 @@ func TestTestsOfAPackage(t *testing.T) {
 func syncSum(t *testing.T) (version, sum, lines string) {
 	t.Helper()
 
-	data, err := os.ReadFile("../go.sum")
+	data, err := os.ReadFile("../../go.sum")
 	if err != nil {
 		t.Fatal(err)
 	}

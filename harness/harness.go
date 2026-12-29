@@ -123,6 +123,7 @@ import (
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
@@ -184,8 +185,8 @@ type Cluster struct {
 	out     *output
 	modules []module.Module
 	bind    Bindings
-	layers  engine.Layers // the setup's, with the release store a reinstall installs from
-	code    *layer.Hasher // which keys a named layer on the test's code
+	layers  engine.Layers    // the setup's, with the release store a reinstall installs from
+	code    *layerkey.Hasher // which keys a named layer on the test's code
 
 	seam *seam.Manifest
 
@@ -291,7 +292,7 @@ func Start(t testing.TB, s virga.Setup, l layer.Layer, bind Bindings) *Cluster {
 		t.Fatal(err)
 	}
 
-	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layer.NewHasher(""), seam: s.Seam}
+	c := &Cluster{run: r, out: out, modules: s.Modules, bind: bind, code: layerkey.NewHasher(""), seam: s.Seam}
 
 	t.Cleanup(func() {
 		err := r.Close()
@@ -411,7 +412,7 @@ func adapterDir(modules []module.Module) (string, error) {
 
 // reuseHint is err of Ensure, with what gets past it when the layer has no key.
 func reuseHint(err error) error {
-	if errors.Is(err, layer.ErrUnknownCode) || errors.Is(err, layer.ErrNoStagedCopy) {
+	if errors.Is(err, layerkey.ErrUnknownCode) || errors.Is(err, layerkey.ErrNoStagedCopy) {
 		return fmt.Errorf("%w. VIRGA_REUSE_STALE=1 restores a stale snapshot whatever its key", err)
 	}
 
@@ -834,7 +835,7 @@ func (c *Cluster) named(l layer.Layer) (*engine.Named, error) {
 	below, _ := l.Below()
 
 	code, err := c.code.Tests()
-	if err != nil && !errors.Is(err, layer.ErrUnknownCode) {
+	if err != nil && !errors.Is(err, layerkey.ErrUnknownCode) {
 		return nil, fmt.Errorf("layer %s: %w", l.Name(), err)
 	}
 

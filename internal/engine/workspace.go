@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/internal/layerkey"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
@@ -105,8 +105,8 @@ func list(ctx context.Context, repo string) ([]seam.Entry, error) {
 }
 
 // fileInput is the input of a layer's key that is the staged file e with the hash sum.
-func fileInput(e seam.Entry, sum string) layer.Input {
-	return layer.Input{Name: filePrefix + e.Path, Hash: sum}
+func fileInput(e seam.Entry, sum string) layerkey.Input {
+	return layerkey.Input{Name: filePrefix + e.Path, Hash: sum}
 }
 
 // Staged returns the function for the Staged of [Layers]. m is the seam
@@ -118,12 +118,12 @@ func fileInput(e seam.Entry, sum string) layer.Input {
 // also returns the import paths of the packages that write the environment
 // files into the staged copy. The key of each layer that needs the staged copy
 // is made of both.
-func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layer.Input, []string, error) {
+func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layerkey.Input, []string, error) {
 	if m == nil {
 		return nil
 	}
 
-	return func(ctx context.Context) ([]layer.Input, []string, error) {
+	return func(ctx context.Context) ([]layerkey.Input, []string, error) {
 		inputs, err := stagedInputs(ctx, m, dir)
 
 		switch {
@@ -138,13 +138,13 @@ func Staged(m *seam.Manifest, dir string) func(ctx context.Context) ([]layer.Inp
 }
 
 // stagedInputs is an input for each file that m stages from the repository of dir, until ctx ends.
-func stagedInputs(ctx context.Context, m *seam.Manifest, dir string) ([]layer.Input, error) {
+func stagedInputs(ctx context.Context, m *seam.Manifest, dir string) ([]layerkey.Input, error) {
 	repo, staged, err := Repository(ctx, m, dir)
 	if err != nil {
 		return nil, err
 	}
 
-	inputs := make([]layer.Input, 0, len(staged))
+	inputs := make([]layerkey.Input, 0, len(staged))
 
 	for _, e := range staged {
 		if ctx.Err() != nil {
@@ -323,13 +323,13 @@ func (r *Run) holdToKey(staged []seam.Entry, sums []string) error {
 	}
 
 	copied := *r.building
-	copied.Inputs = slices.DeleteFunc(slices.Clone(copied.Inputs), func(in layer.Input) bool { return strings.HasPrefix(in.Name, filePrefix) })
+	copied.Inputs = slices.DeleteFunc(slices.Clone(copied.Inputs), func(in layerkey.Input) bool { return strings.HasPrefix(in.Name, filePrefix) })
 
 	for i, e := range staged {
 		copied.Inputs = append(copied.Inputs, fileInput(e, sums[i]))
 	}
 
-	changed := layer.Diff(*r.building, copied)
+	changed := layerkey.Diff(*r.building, copied)
 	if len(changed) == 0 {
 		return nil
 	}
@@ -348,7 +348,7 @@ func (r *Run) holdCommand(o op.Definition) error {
 		return nil
 	}
 
-	_, commands, err := layer.Data{Dir: r.commandDir, Bound: r.boundFiles()}.Command(r.modules, o)
+	_, commands, err := layerkey.Data{Dir: r.commandDir, Bound: r.boundFiles()}.Command(r.modules, o)
 	if err != nil {
 		return err
 	}

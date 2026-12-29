@@ -1,4 +1,16 @@
-package layer
+// Package layerkey computes and compares the keys of layers. A layer is the
+// saved state of an environment at one point of its build, and package layer
+// declares it.
+//
+// Each layer has a key. The key is a hash of everything that the layer is built
+// from: the key of the layer below it, the data that the layer reads and the
+// code that builds it. A saved layer is current while Virga computes the same
+// key for it, and stale after that.
+//
+// [Wanted] returns a [Manifest] for each layer, which has the key and every
+// [Input] that made it. [Diff] and [Explain] say what changed since Virga took
+// a snapshot. [Hasher] hashes the Go code.
+package layerkey
 
 import (
 	"cmp"
@@ -16,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/seam"
@@ -86,8 +99,8 @@ const argumentsOf = "the arguments of "
 const boundTo = "the command bound to "
 
 // Built reports whether m is the manifest of a layer that a setup declares with
-// [New]. It reports false for the manifest of [Empty], of [Installed] and of a
-// named layer.
+// [layer.New]. It reports false for the manifest of [layer.Empty], of
+// [layer.Installed] and of a named layer.
 func (m Manifest) Built() bool {
 	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return strings.HasPrefix(in.Name, argumentsOf) })
 }
@@ -189,9 +202,9 @@ var packageOf = func(m module.Module) string {
 }
 
 // Wanted returns the manifest that l and every layer below it have now, in the
-// order of [Layer.Chain]: the manifest of [Empty] first and the manifest of l
-// last. Virga compares these manifests with the stored ones to find the saved
-// layers that are current.
+// order of [layer.Layer.Chain]: the manifest of [layer.Empty] first and the
+// manifest of l last. Virga compares these manifests with the stored ones to
+// find the saved layers that are current.
 //
 // d is the data of the environment, modules are the modules of the setup, and
 // code hashes the Go code. Wanted reads files of the repository and can run go
@@ -204,7 +217,7 @@ var packageOf = func(m module.Module) string {
 // is one that wraps [ErrNoStagedCopy]. With any other error Wanted returns no
 // manifest. Examples are a d without a topology, an operation that no module
 // owns, and a command whose file can't be read.
-func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
+func Wanted(l layer.Layer, d Data, modules []module.Module, code Coder) ([]Manifest, error) {
 	if d.Topology == nil {
 		return nil, errors.New("the layers' data has no topology")
 	}
@@ -221,7 +234,7 @@ func Wanted(l Layer, d Data, modules []module.Module, code Coder) ([]Manifest, e
 	var unstaged error
 
 	for i, c := range chain {
-		inputs, of, err := c.data(d, modules)
+		inputs, of, err := data(c, d, modules)
 		switch {
 		case err != nil && !errors.Is(err, ErrNoStagedCopy):
 			return nil, fmt.Errorf("layer %s: %w", c.Name(), err)
@@ -280,9 +293,9 @@ func once(staged func() ([]Input, []string, error)) func() ([]Input, []string, e
 }
 
 // data is the inputs of what l reads and the roots of the code that builds it. With ErrNoStagedCopy they are those without the staged copy's.
-func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) {
+func data(l layer.Layer, d Data, modules []module.Module) ([]Input, []string, error) {
 	switch l {
-	case Empty:
+	case layer.Empty:
 		t := *d.Topology
 		t.Release, t.Modules = "", nil
 
@@ -297,7 +310,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		}
 
 		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/internal/env"}, nil
-	case Installed:
+	case layer.Installed:
 		seeded := map[string][]string{}
 		for _, n := range d.Topology.Nodes {
 			seeded[n.Name] = module.SeedsOf(modules, d.Topology, n.Name).Applications
@@ -313,7 +326,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 
 	var inputs []Input
 
-	for _, i := range l.d.intents {
+	for _, i := range l.Intents() {
 		name, command, err := d.Command(modules, i.Definition())
 		if err != nil {
 			return nil, nil, err
@@ -323,7 +336,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 		inputs = append(inputs, command...)
 	}
 
-	for _, o := range l.powerOperations(modules) {
+	for _, o := range powerOperations(l, modules) {
 		_, command, err := d.Command(modules, o)
 		if err != nil {
 			return nil, nil, err
@@ -334,7 +347,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 
 	var roots []string
 
-	builders := l.builders(modules)
+	builders := builders(l, modules)
 
 	for _, m := range builders {
 		section, ok := d.Topology.Modules[m.Name()]
@@ -421,7 +434,7 @@ func (d Data) Command(modules []module.Module, o op.Definition) (name string, in
 }
 
 // powerOperations are the power operations a build of l runs that none of its intents is of.
-func (l Layer) powerOperations(modules []module.Module) []op.Definition {
+func powerOperations(l layer.Layer, modules []module.Module) []op.Definition {
 	p, ok := op.PowerOf(modules)
 	if !ok {
 		return nil
@@ -430,14 +443,14 @@ func (l Layer) powerOperations(modules []module.Module) []op.Definition {
 	defs := []op.Definition{p.PowerOff().Definition(), p.PowerOn().Definition()}
 
 	return slices.DeleteFunc(defs, func(d op.Definition) bool {
-		return slices.ContainsFunc(l.d.intents, func(i op.Intent) bool { return i.Definition() == d })
+		return slices.ContainsFunc(l.Intents(), func(i op.Intent) bool { return i.Definition() == d })
 	})
 }
 
 // builders are the modules, in module order, that own or take part in one of l's intents or the power operations a build runs.
-func (l Layer) builders(modules []module.Module) []module.Module {
-	defs := l.powerOperations(modules)
-	for _, i := range l.d.intents {
+func builders(l layer.Layer, modules []module.Module) []module.Module {
+	defs := powerOperations(l, modules)
+	for _, i := range l.Intents() {
 		defs = append(defs, i.Definition())
 	}
 
@@ -528,7 +541,7 @@ func Diff(stored, wanted Manifest) []string {
 // phrase once. For a layer without a stored manifest the phrase is "layer
 // <name> was never built". The phrase "the layer below changed" is in the
 // result only when no lower layer gave a phrase.
-func Explain(wanted []Manifest, stored func(layer string) (Manifest, bool)) []string {
+func Explain(wanted []Manifest, stored func(name string) (Manifest, bool)) []string {
 	var phrases []string
 
 	add := func(phrase string) {
