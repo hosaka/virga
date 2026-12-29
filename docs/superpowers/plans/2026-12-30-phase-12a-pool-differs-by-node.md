@@ -30,7 +30,8 @@ The design leaves these to the plan.
 - **The check is `cluster.PoolSources`,** a `model.Check`. `cluster.Healthy` runs it. It is no named check of its own in `Checks()`, so `virga status` has one line for the cluster as before.
 - **What the check says.** A source that differs: `pool data has the source local/dta on node-2, and the topology gives it local/data there`. A pool that was read without a source: `pool data on node-2 has no source in the model`. A topology whose section isn't valid fails the check with the section's error. A topology without the section, and a model without a topology, pass.
 - **A member whose pool wasn't read.** `PoolSources` passes over it, since `Healthy` reports it already with `pool data on node-2 wasn't read: <why>`. For a member that is `Online`, the join's gate refuses it with the same text. The gate passes over a member that isn't `Online`.
-- **The cluster has a pool** if the model has the pool and at least one member's entry isn't `Pending`. Incus asks a joining member for nothing of a pending pool, `clusterPutJoin` in `cmd/incusd/api_cluster.go` at 7.8.0.
+- **A join goes by the pools that the cluster has,** in its answer, in its wait `<node> is online with its pools` and in its postcondition `every pool is created on <node>`. So a join while a pool is `Pending` on every member goes through, and the repository's code defines the pool on the new member with its next apply. `PoolsCreatedOn` as an exported check and `Healthy` keep their meaning, and such a pool can still fail them.
+- **The cluster has a pool** if the model has the pool and, among its entries that were read, at least one isn't `Pending`. It also has the pool when no entry was read. Incus asks a joining member for nothing of a pending pool, `clusterPutJoin` in `cmd/incusd/api_cluster.go` at 7.8.0.
 - **Two pools with one source on a node.** If the source that the join sends for a pool outside the section is the source of a pool of the section on the joining node, the join's gate refuses: `pool local has the source local/incus, which is where the topology puts pool incus on node-3. Give one of them another name`. The gate `topology` can't know a pool outside the section, so it says nothing.
 - **A volume in `local` that still holds an earlier pool.** Nothing new. The volume step is done, since the volume is there, and Incus refuses the join with `Provided ZFS pool (or dataset) isn't empty`. A node that was removed and not reinstalled is refused before that by the gate `node <node> can join`, because its Incus is still clustered. The cluster design says how to delete the volume.
 - **The name of a pool with `in_local`** must be one that ZFS takes for a volume: a letter, then letters, digits, `_`, `.`, `:` or `-`. A pool without `in_local` keeps today's rule.
@@ -147,11 +148,35 @@ The rule, over the members that are `Online`, the joining node left out:
 - [ ] **Step 2:** Run it, expect a failure. Implement. `go test ./cluster ./linstor`, expect ok. linstor answers for its own pool, so its join has one key for it as before.
 - [ ] **Step 3:** `just check && just test`, commit `cluster: Answer a join for a pool that the topology doesn't list`.
 
+### Task 5b: The join waits for the pools it answered for
+
+**Files:** Modify `cluster/join.go`, `cluster/join_test.go`.
+
+**Consumes:** `clusterHas`, from Task 3.
+
+**Produces:** `func poolsJoinedOn(member string) model.Check`, unexported, in `cluster/join.go`. It is `PoolsCreatedOn(member)` over the pools for which `clusterHas` holds on the model that it judges, and it passes over every other pool. The wait `<node> is online with its pools` of `joinEntries` and the postcondition `every pool is created on <node>` of `planJoin` use it in place of `PoolsCreatedOn`. The exported `PoolsCreatedOn` and `Healthy` keep their meaning and their code: a pool that is `Pending` on every member still fails both.
+
+Why: a join sends nothing for a pool that is `Pending` on every member, since Incus asks a joining member for nothing of a pending pool. The wait must agree with the join, so it waits only for the pools that the join answered for. Such a join goes through, and the repository's code defines the pool on the new member with its next apply.
+
+- [ ] **Step 1:** `TestJoinPassesOverAPoolThatIsPendingEverywhere`, on `clustered.json` with `node-3` taken out of the members, as `TestJoinAnswersForThePoolsTheClusterHas` builds its model, and a pool `bulk` of the section with `created_by: code` that is `Pending` on `node-1` and `node-2`:
+  - The join's member config has no key for `bulk`.
+  - On a model where `node-3` is `Online`, `data` is `Created` on `node-3`, and `bulk` is `Pending` on all three members, the check of the wait `node-3 is online with its pools` holds, and the postcondition `every pool is created on node-3` holds.
+  - On the same model `PoolsCreatedOn("node-3")` fails with `pool bulk is Pending on node-3`, and `Healthy` fails.
+  - With `bulk` as `Created` on `node-1` and `node-2` and `Pending` on `node-3`, the wait's check fails with `pool bulk is Pending on node-3`.
+  - With `data` as `Pending` on `node-3` and `Created` on the others, the wait's check fails with `pool data is Pending on node-3`.
+  - With the cluster's pools unread (`PoolsUnread` set), the wait's check fails with `the cluster's pools weren't read: <why>`, as `PoolsCreatedOn` does.
+- [ ] **Step 2:** `clusterHas` goes by the entries that were read: it holds when at least one of them isn't `Pending`, and when none was read. Its cases in `cluster/join_test.go` get one more: `Pending` on the members that were read and unread on another doesn't hold. In `TestJoinAnswersForAPoolOutsideTheSection`, a pool outside the section that is `Pending` on the `Online` members and unread on an `Offline` one gets no key and no refusal.
+- [ ] **Step 3:** The refusal for sources that differ says `no source` and `none` for an empty one. Subtests with the whole texts: `pool local has no source on node-1 and local/incus on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node`, and `pool local has the source local/incus on node-1 and none on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node`.
+- [ ] **Step 4:** Run them, expect failures.
+- [ ] **Step 5:** Implement. A join of bootstrap goes through `joinEntries` too, so its wait changes the same way. The doc comment of `Join` says what the join sends for the pools: the topology's source for a pool of the section that the cluster has, each module's keys, and the members' source for a pool that the section lacks.
+- [ ] **Step 6:** `go test ./cluster ./linstor ./ovn`, expect ok.
+- [ ] **Step 7:** `just check && just test`, commit `cluster: Wait at a join for the pools it answered for`.
+
 ### Task 6: The recorded models, again
 
 **Files:** Modify `test/models/*.json`.
 
-Task 7 makes `cluster.Healthy` fail on a model without sources, so the committed models are recorded again first. This run is also the proof that Tasks 1 to 5 changed nothing for the reference topology.
+Task 7 makes `cluster.Healthy` fail on a model without sources, so the committed models are recorded again first. This run is also the proof that Tasks 1 to 5b changed nothing for the reference topology.
 
 - [ ] **Step 1:** Ask the user before this step. `just test system ci` deletes the kept environments of the host. Then record as `docs/TESTING.md` says under `VIRGA_RECORD`: `just test system ci`, then the two `VIRGA_RECORD=$PWD/test/models` runs. Make sure of free memory first, and change no Go file during the runs.
 - [ ] **Step 2:** Record `linstor.json` and `ovn.json` with `VIRGA_RECORD=$PWD/test/models just test example cluster-linstor` and the same for `cluster-ovn`.
@@ -212,7 +237,7 @@ The expected sources are a table of plain text in the test, and nothing in the t
 
 **Files:** Modify `docs/superpowers/specs/2026-12-29-module-cluster-design.md`, `2026-12-29-module-incusos-design.md`, `2026-12-29-topology-design.md`, `2026-12-29-phase-12-a-running-cluster-design.md`, `docs/UPSTREAM.md`, `docs/ROADMAP.md`.
 
-- [ ] **Step 1:** In the cluster design, bring these to the state that is built: the section with its three keys and its refusals, the model's `source`, bootstrap's pools, the member's own config with the three kinds of answer, the two new gates of a join, `Healthy` with `PoolSources`, and the drive rule's line on a node in `in_local`. Add how a volume in `local` with an earlier pool is deleted, `POST /1.0/system/storage/:delete-volume` on the node. Say that Virga never makes Incus's pool `local`, and that code which expects it from IncusOS's defaults fails on a virtual copy. Take out the sentence that sends the reader to phase 12a for what the section can't say.
+- [ ] **Step 1:** In the cluster design, bring these to the state that is built: the section with its three keys and its refusals, the model's `source`, bootstrap's pools, the member's own config with the three kinds of answer, that the join's answer, its wait and its postcondition all go by the pools that the cluster has, the two new gates of a join, `Healthy` with `PoolSources`, and the drive rule's line on a node in `in_local`. Add how a volume in `local` with an earlier pool is deleted, `POST /1.0/system/storage/:delete-volume` on the node. Say that Virga never makes Incus's pool `local`, and that code which expects it from IncusOS's defaults fails on a virtual copy. Take out the sentence that sends the reader to phase 12a for what the section can't say.
 - [ ] **Step 2:** In the incusos design, the storage step for a volume in a pool that the node has, with its gate and its quota. In the topology design, one sentence that a pool can differ from node to node, with the link.
 - [ ] **Step 3:** In the phase's design, put the decisions of this plan in the place of the list under "Its plan settles" of 12a.
 - [ ] **Step 4:** `docs/UPSTREAM.md`: a row for the pending pool that a join isn't asked for, with `clusterPutJoin` and the way Virga notices, and the count in the introduction. In the row on a dataset source, the check exists now.
