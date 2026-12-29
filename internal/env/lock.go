@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/internal/substrate"
 )
 
 const (

@@ -9,25 +9,18 @@
 // the test network, the layers and the documents that the modules keep. [Open]
 // reads an [Env] from those keys.
 //
-// # What a module author does with it
+// # Who uses it
 //
-// A module doesn't import this package. You meet [Env] in a scenario, which is
-// a Go test in your virga/ directory. There, the Env method of
-// [hosaka.cc/virga/harness.Cluster] returns the environment of the test's
-// cluster. With it, a scenario can do three things:
-//
-//   - Make the target of the cluster with [hosaka.cc/virga/runtime.ForEnv], and
-//     connect to the Incus API through the target as a module does.
-//   - Read where the cluster is, from the fields Name, Topology and Subnet and
-//     from the methods [Env.Gateway], [Env.NodeAddress] and [Env.MAC].
-//   - Get the virtual machine of a node with [Env.Machine], for example to run
-//     a command on the node.
+// Only Virga's own packages can import this package. A scenario, which is a Go
+// test in a virga/ directory, reaches its environment through
+// [hosaka.cc/virga/harness.Cluster]. That type has a method for each thing that
+// a scenario does with its cluster, such as Target, Exec and Gateway.
 //
 // Start reading at [Env].
 //
 // # What Virga calls
 //
-// Every other name is for Virga's own commands and for the harness that runs a
+// The names are for Virga's own commands and for the harness that runs a
 // scenario:
 //
 //   - [Create], [Open], [List] and [Delete] make, read and delete environments.
@@ -59,7 +52,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/tls"
 
-	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/topology"
 )
 
@@ -608,10 +601,8 @@ func (s *Summary) addMachines(machines []substrate.MachineSummary) {
 // machine. If the project has no machine of that name, the requests of the
 // result fail.
 //
-// A scenario can run a command on a node through the result. Here c is the
-// [hosaka.cc/virga/harness.Cluster] of the test:
-//
-//	out, err := c.Env().Machine(node).Exec(ctx, "cat", "/etc/os-release")
+// Exec of [hosaka.cc/virga/harness.Cluster] runs a command on a node through
+// the result.
 func (e *Env) Machine(node string) *substrate.Machine {
 	return e.Project.Machine(node)
 }

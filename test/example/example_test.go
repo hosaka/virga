@@ -29,8 +29,8 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/test/pick"

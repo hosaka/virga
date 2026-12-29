@@ -296,7 +296,7 @@ func (l Layer) data(d Data, modules []module.Module) ([]Input, []string, error) 
 			return nil, nil, fmt.Errorf("the host settings: %w", err)
 		}
 
-		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/env"}, nil
+		return []Input{hashed("the topology", topo), hashed("the host settings", host)}, []string{"hosaka.cc/virga/internal/env"}, nil
 	case Installed:
 		seeded := map[string][]string{}
 		for _, n := range d.Topology.Nodes {

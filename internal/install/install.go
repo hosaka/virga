@@ -14,11 +14,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/seed"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/substrate"
 )
 
 const (

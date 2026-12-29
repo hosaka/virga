@@ -13,11 +13,11 @@ import (
 
 	"github.com/lxc/incus/v7/shared/api"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 

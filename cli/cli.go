@@ -14,14 +14,14 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 

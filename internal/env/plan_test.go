@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/topology"
 )
 

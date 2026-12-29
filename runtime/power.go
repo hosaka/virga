@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"

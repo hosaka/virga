@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/runtime"
 )

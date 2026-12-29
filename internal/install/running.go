@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 )
 
 // ErrReleasesDiffer means the nodes of an environment that answer run more than one release.

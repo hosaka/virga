@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/substrate"
 )
 
 // interval is how often a wait observes, and probeInterval how often a wait or a step asks its probe, which tests shorten.

@@ -19,8 +19,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"

@@ -9,7 +9,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/internal/fake"
-	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/internal/substrate"
 )
 
 // listingHost is a host that lists the environments a and b, and answers a read of a's project with the status and text.

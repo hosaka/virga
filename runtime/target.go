@@ -12,7 +12,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/cliconfig"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"

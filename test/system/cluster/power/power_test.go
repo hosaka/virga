@@ -15,9 +15,9 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"

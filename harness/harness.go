@@ -117,11 +117,12 @@ import (
 	"time"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fault"
 	"hosaka.cc/virga/internal/harnessenv"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -130,7 +131,6 @@ import (
 	"hosaka.cc/virga/release"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/seam"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 

@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/test/suite"
 	"hosaka.cc/virga/topology"
 )

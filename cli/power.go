@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/runtime"
 )
 

@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 

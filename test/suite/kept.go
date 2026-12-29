@@ -18,10 +18,10 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/topology"
 )
 

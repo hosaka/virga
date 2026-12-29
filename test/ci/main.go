@@ -18,9 +18,9 @@ import (
 	"github.com/lxc/incus/v7/shared/cliconfig"
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/release"
-	"hosaka.cc/virga/substrate"
 	"hosaka.cc/virga/test/pick"
 )
 

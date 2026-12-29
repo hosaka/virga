@@ -124,7 +124,7 @@ func TestWantedChain(t *testing.T) {
 		layer, below, release string
 		inputs                []string
 	}{
-		{"empty", "", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/env"}},
+		{"empty", "", "", []string{"the topology", "the host settings", "package hosaka.cc/virga/internal/env"}},
 		{"installed", "empty", "202612010000", []string{"the release", "the modules' applications", "package hosaka.cc/virga/internal/install"}},
 		{"clustered", "installed", "202612010000", []string{
 			"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m",
@@ -159,7 +159,7 @@ func TestWantedAsksForItsCodeOnce(t *testing.T) {
 	}
 
 	want := [][]string{
-		{"the topology", "the host settings", "package hosaka.cc/virga/env"},
+		{"the topology", "the host settings", "package hosaka.cc/virga/internal/env"},
 		{"the release", "the modules' applications", "package hosaka.cc/virga/internal/install"},
 		{"the arguments of m.bootstrap", "the section of module m", "package example.test/h", "package example.test/m"},
 	}
@@ -581,7 +581,7 @@ func TestKeyWithoutABindingIsPinned(t *testing.T) {
 	got := wanted(t, l, d, modules, fakeCoder{})[2]
 
 	// Another key than this one builds every environment's layers again.
-	const want = "19f365e331a719c3f1cca6623e4d951a023aac4bd23d0747154bf6b5e501f102"
+	const want = "33928559f5d8877dfa089fd6f7d9a90b29a433f7464f5c4862edac28198a74fe"
 	if got.Key != want {
 		t.Errorf("clustered's key = %s of the inputs %q, want %s", got.Key, names(got), want)
 	}

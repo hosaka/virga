@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/internal/install"
 	"hosaka.cc/virga/topology"
 )

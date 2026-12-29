@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/substrate"
 )
 
 // keyKept is the prefix of what a module keeps, user.virga.kept.<module>.

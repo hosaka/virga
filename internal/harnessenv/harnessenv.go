@@ -2,7 +2,7 @@
 package harnessenv
 
 import (
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 )
 
 // Of returns the environment of c, a *harness.Cluster. The harness sets it, so the test must import the harness.

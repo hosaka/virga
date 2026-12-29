@@ -65,7 +65,7 @@ type DriveSpec struct{ Name, Size string }
 
 // Machine is one virtual machine in a [Project]. In an environment, it is the
 // machine of one node and has the name of the node. [Project.Machine] and the
-// Machine method of [hosaka.cc/virga/env.Env] return one.
+// Machine method of [hosaka.cc/virga/internal/env.Env] return one.
 //
 // A Machine holds only the name of the machine. So a value doesn't prove that
 // the machine exists, and each method asks the Incus server.

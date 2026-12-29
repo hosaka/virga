@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/release"
 )
 

@@ -11,8 +11,8 @@ import (
 
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"

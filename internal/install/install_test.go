@@ -14,7 +14,7 @@ import (
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
 	"go.yaml.in/yaml/v4"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )

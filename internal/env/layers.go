@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"hosaka.cc/virga/substrate"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/topology"
 )
 

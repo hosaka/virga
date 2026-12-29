@@ -32,7 +32,7 @@ var ErrProjectExists = errors.New("the project exists already")
 //
 // [Host.CreateProject], [Host.OpenProject] and [Host.Projects] return a
 // Project. A module author gets one as the Project field of
-// [hosaka.cc/virga/env.Env].
+// [hosaka.cc/virga/internal/env.Env].
 type Project struct {
 	host   *Host
 	name   string

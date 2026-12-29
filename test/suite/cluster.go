@@ -13,9 +13,9 @@ import (
 	incus "github.com/lxc/incus/v7/client"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness"
 	"hosaka.cc/virga/harness/probe"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/runtime"
 )

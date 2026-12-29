@@ -4,31 +4,25 @@
 // makes the Incus project of an environment, the virtual machine of each node
 // with its volumes and snapshots, and the bridge of the test network.
 //
-// # What a module author does with it
+// # Who uses it
 //
-// A module doesn't import this package, and most of it is for Virga itself. A
-// module author meets three of its types, because other packages hand them on:
+// Only Virga's own packages can import this package. These are its main types:
 //
-//   - [Machine] is the virtual machine of one node. The Machine method of
-//     [hosaka.cc/virga/env.Env] returns it. In a scenario, which is a Go test
-//     in your virga/ directory, [Machine.Exec] runs a command on the node,
-//     [Machine.Running] says whether the machine runs, and [Machine.ConsoleLog]
-//     returns what the node wrote to its console.
-//   - [Project] is the Incus project of an environment, and the Project field
-//     of hosaka.cc/virga/env.Env has it. [Project.Keys] returns what Virga
-//     stores about the environment.
-//   - [Host] is the Incus server. [Connect] returns it, and the functions of
-//     hosaka.cc/virga/env that create, open, list and delete environments take
-//     it.
+//   - [Host] is the Incus server. [Connect] returns it.
+//   - [Project] is the Incus project of an environment. [Project.Keys] returns
+//     what Virga stores about the environment.
+//   - [Machine] is the virtual machine of one node. [Machine.Exec] runs a
+//     command on the node, [Machine.Running] says whether the machine runs, and
+//     [Machine.ConsoleLog] returns what the node wrote to its console.
 //
 // Start reading at [Machine].
 //
 // # What Virga calls
 //
-// Virga calls every other name when it creates, saves, restores and deletes an
-// environment. These functions change the server and record nothing about the
-// environment. Virga's own code records, for example, which nodes a test
-// stopped and which saved state the machines run from.
+// Virga calls the names of this package when it creates, saves, restores and
+// deletes an environment. These functions change the server and record nothing
+// about the environment. Virga's own code records, for example, which nodes a
+// test stopped and which saved state the machines run from.
 //
 // So a scenario doesn't stop, start, snapshot or restore a machine with this
 // package. It calls the methods of [hosaka.cc/virga/harness.Cluster] for that,

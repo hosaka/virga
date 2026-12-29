@@ -11,8 +11,8 @@ import (
 
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/env"
 	"hosaka.cc/virga/harness"
+	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/runtime"
 	"hosaka.cc/virga/test/suite"

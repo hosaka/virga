@@ -7,9 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"hosaka.cc/virga/env"
+	"hosaka.cc/virga/internal/env"
+	"hosaka.cc/virga/internal/substrate"
 	"hosaka.cc/virga/runtime"
-	"hosaka.cc/virga/substrate"
 )
 
 // layerKind is the kind of the events the snapshot commands print of their own.
