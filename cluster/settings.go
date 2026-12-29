@@ -137,11 +137,11 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 		}
 	}
 
-	return checkQuotaKeys(t, pools)
+	return checkQuotaKeys(t)
 }
 
-// checkQuotaKeys refuses a local_quota that t's section has without a value, which decodes as an absent one. pools are the pools of the section, decoded.
-func checkQuotaKeys(t *topology.Topology, pools []PoolSettings) error {
+// checkQuotaKeys refuses a local_quota that t's section has without a value, which decodes as an absent one.
+func checkQuotaKeys(t *topology.Topology) error {
 	var section struct {
 		Pools []map[string]any `yaml:"pools"`
 	}
@@ -151,10 +151,10 @@ func checkQuotaKeys(t *topology.Topology, pools []PoolSettings) error {
 		return err
 	}
 
-	for i, keys := range section.Pools {
+	for _, keys := range section.Pools {
 		quota, there := keys["local_quota"]
 		if there && (quota == nil || quota == "") {
-			return fmt.Errorf("pool %s has an empty local_quota, and a quota is a size such as 20GiB", pools[i].Name)
+			return fmt.Errorf("pool %v has an empty local_quota, and a quota is a size such as 20GiB", keys["name"])
 		}
 	}
 
