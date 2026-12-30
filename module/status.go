@@ -54,10 +54,12 @@ type Status struct {
 	Lines func(c *model.Cluster, loaded []Module) []Line
 
 	// Observe reads what the status needs beyond the observation, and puts
-	// it into the module's part of c. It changes nothing on the cluster.
-	// Virga calls it once, on the model that it observed, before it asks
-	// the columns and the lines. If Observe is nil, the status reads
-	// nothing more.
+	// it into the model. It changes nothing on the cluster. Virga calls it
+	// once, on the model that it observed, before it asks the columns and
+	// the lines. If Observe is nil, the status reads nothing more.
+	//
+	// Observe is often the read of the module itself. It can also be the
+	// read of another module, when the status shows what that module reads.
 	//
 	// t is the target to reach the cluster through. When a read fails, put
 	// the reason into the model and let a line show it. Return an error

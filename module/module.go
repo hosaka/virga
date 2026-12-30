@@ -221,9 +221,9 @@ type StatusColumns interface {
 	StatusColumns() []Column
 }
 
-// Column is one column of a table with a row for each node. That is the table of
-// virga status, for the columns of [StatusColumns], or the table of a module's
-// status, for the columns of [Status].
+// Column is one column of a table with a row for each node. That is the table
+// of virga status, for the columns of [StatusColumns], or the table of a
+// module's status, for the columns of [Status].
 type Column struct {
 	// Header is the heading of the column. Virga's own headings are in
 	// upper case, such as ANSWERS.
