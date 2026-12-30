@@ -15,7 +15,7 @@ import (
 	"hosaka.cc/virga/tofu"
 )
 
-// withBoth is the model that just test example cluster-linstor recorded of its cluster, with the OVN of complete on it: the centrals run on the local pool data and the bridge infra.
+// withBoth is the model that just test example cluster-linstor recorded of its cluster, with node-3 as the database leader and the OVN of complete on it: the centrals run on the local pool data and the bridge infra.
 func withBoth(t *testing.T) *model.Cluster {
 	t.Helper()
 
@@ -27,6 +27,15 @@ func withBoth(t *testing.T) *model.Cluster {
 		t.Fatal(err)
 	}
 
+	for name, m := range c.Members {
+		m.Roles = []string{"database"}
+		if name == "node-3" {
+			m.Roles = []string{"database-leader", "database"}
+		}
+
+		c.Members[name] = m
+	}
+
 	centrals := powered()
 	c.SetPart("ovn", ovn.From(centrals))
 
@@ -36,6 +45,20 @@ func withBoth(t *testing.T) *model.Cluster {
 	}
 
 	return c
+}
+
+// instanceOf is c's instance name.
+func instanceOf(t *testing.T, c *model.Cluster, name string) *cluster.Instance {
+	t.Helper()
+
+	instances := cluster.From(c).Instances
+
+	at := slices.IndexFunc(instances, func(i cluster.Instance) bool { return i.Name == name })
+	if at < 0 {
+		t.Fatalf("the model has no instance %s, it has %+v", name, instances)
+	}
+
+	return &instances[at]
 }
 
 // inEitherOrder runs test with the plan of intent built from c by linstor before ovn, then by ovn before linstor.
@@ -75,10 +98,9 @@ func TestPowerOffWithBoth(t *testing.T) {
 		"ovn": {knownGate, networkGate, completeName},
 	}
 
-	// The fourth of the instances is ovn-central-2, after the app and the controller.
 	change := func(change func(controller, central *cluster.Instance)) *model.Cluster {
 		c := withBoth(t)
-		change(&cluster.From(c).Instances[1], &cluster.From(c).Instances[3])
+		change(instanceOf(t, c, "linstor-controller"), instanceOf(t, c, "ovn-central-2"))
 
 		return c
 	}
@@ -106,7 +128,7 @@ func TestPowerOffWithBoth(t *testing.T) {
 		}), map[string]string{onLinstor: remote, networkGate: onApps})
 
 		stopped := withBoth(t)
-		cluster.From(stopped).Instances[3].Pools = []string{"remote"}
+		instanceOf(t, stopped, "ovn-central-2").Pools = []string{"remote"}
 		down(ovn.From(stopped), 2)
 		requireRefusals(t, p, stopped, map[string]string{onLinstor: remote, completeName: down3})
 
@@ -130,7 +152,7 @@ func TestPowerOffResumeWithBoth(t *testing.T) {
 	c := withBoth(t)
 	p := planBy(t, []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, ovn.Module{}}, c, cluster.PowerOff.With(cluster.PowerOffArgs{}), []string{"note the running apps"})
 
-	central := &cluster.From(c).Instances[3]
+	central := instanceOf(t, c, "ovn-central-2")
 	central.Pools, central.Networks = []string{"remote"}, []string{"apps"}
 
 	requireRefusals(t, p, c, map[string]string{
@@ -146,9 +168,9 @@ func TestPowerOnWithBoth(t *testing.T) {
 	}
 
 	c := withBoth(t)
-	s := cluster.From(c)
-	s.Instances[0].Status = "Stopped"
-	s.Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: s.Instances[0].LastUsed}}, ByPowerOff: true}
+	app := instanceOf(t, c, "app")
+	app.Status = "Stopped"
+	cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: app.LastUsed}}, ByPowerOff: true}
 
 	inEitherOrder(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}), func(t *testing.T, p *plan.Plan, first, second string) {
 		requireNames(t, "entries", entryNames(p), onEntries(ofModules(waits, first, second)...))
