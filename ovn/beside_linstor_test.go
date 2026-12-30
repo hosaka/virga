@@ -264,8 +264,10 @@ func TestJoinWithBoth(t *testing.T) {
 		"ovn": {"enable node-3's OVN service"},
 	}
 
-	// node-3 is a member already, as in a second run.
+	// node-3 is no member yet. What its join does before that is done, as when an earlier run failed at the join itself.
 	c := withBoth(t)
+	delete(c.Members, "node-3")
+	cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true}
 
 	inEitherOrder(t, c, join("node-3"), func(t *testing.T, p *plan.Plan, first, second string) {
 		requireNames(t, "gates", gateNames(p), slices.Concat(
