@@ -122,7 +122,7 @@ func TestAnUpdateIsPlannedByMember(t *testing.T) {
 }
 
 func TestTheSummaryOfAnUpdate(t *testing.T) {
-	mixed := offered(running(running(recorded(t, "clustered.json"), "A"), "A2", "node-2"), "B")
+	mixed := running(updatable(t), "A2", "node-2")
 
 	unknown := updatable(t)
 	incusos.From(unknown).Virtual, incusos.From(unknown).Offers = false, nil

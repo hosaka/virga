@@ -63,11 +63,25 @@ func running(c *model.Cluster, release string, nodes ...string) *model.Cluster {
 	return c
 }
 
-// updatable is the recorded model of three nodes that run A, with B offered.
+// ledBy is c with leader as the database leader, every other member with the database.
+func ledBy(c *model.Cluster, leader string) *model.Cluster {
+	for name, m := range c.Members {
+		m.Roles = []string{"database"}
+		if name == leader {
+			m.Roles = []string{"database-leader", "database"}
+		}
+
+		c.Members[name] = m
+	}
+
+	return c
+}
+
+// updatable is the recorded model of three nodes that run A, with B offered and node-1 as the database leader.
 func updatable(t *testing.T) *model.Cluster {
 	t.Helper()
 
-	return offered(running(recorded(t, "clustered.json"), "A"), "B")
+	return offered(running(ledBy(recorded(t, "clustered.json"), "node-1"), "A"), "B")
 }
 
 // updatePlan is the plan of an update built from c, with the modules incusos, cluster and extra, after an earlier run began the steps began.
@@ -537,10 +551,13 @@ func stagedOnAll(c *model.Cluster, release string) *model.Cluster {
 	return c
 }
 
-// rebootedOnto is c with nodes booted onto release an hour after c has them boot.
+// rebootedOnto is c with nodes booted onto release an hour after c has them boot, each in a boot of a new id.
 func rebootedOnto(c *model.Cluster, release string, nodes ...string) *model.Cluster {
 	for _, name := range nodes {
-		withNode(c, name, func(n *incusos.Node) { n.Release, n.NextRelease, n.Booted = release, "", n.Booted.Add(time.Hour) })
+		withNode(c, name, func(n *incusos.Node) {
+			n.Release, n.NextRelease = release, ""
+			n.Booted, n.BootID = n.Booted.Add(time.Hour), "after "+n.BootID
+		})
 	}
 
 	return c
@@ -775,6 +792,11 @@ func TestTheWayToTheNextUpdate(t *testing.T) {
 		return c
 	}
 
+	// planned has node-2's last check at checked, so that one an hour later is a new one.
+	planned := func() *model.Cluster {
+		return lastChecked(updatable(t), "node-2", checked, "OS update check completed")
+	}
+
 	// A resume finds that node-2, which was rolled, has checked for updates by itself, and node-3 as change leaves it.
 	left := func(change func(c *model.Cluster)) *model.Cluster {
 		c := rebootedOnto(stagedOnAll(offered(updatable(t), "C"), "B"), "B", "node-2")
@@ -794,7 +816,7 @@ func TestTheWayToTheNextUpdate(t *testing.T) {
 		run           func(live *model.Cluster)
 	}{
 		"with a member Evacuated that hasn't rebooted": {
-			planned: updatable(t),
+			planned: planned(),
 			live:    left(func(*model.Cluster) {}),
 			began:   began,
 			wait:    "node-2 staged B",
@@ -803,7 +825,7 @@ func TestTheWayToTheNextUpdate(t *testing.T) {
 			run:     func(live *model.Cluster) { act(t, live, "reboot node-3"); act(t, live, "restore node-3") },
 		},
 		"with a member Evacuated that has": {
-			planned: updatable(t),
+			planned: planned(),
 			live:    left(func(c *model.Cluster) { rebootedOnto(c, "B", "node-3") }),
 			began:   append(began, "reboot node-3"),
 			wait:    "node-2 staged B",
@@ -873,13 +895,7 @@ func TestRollOrder(t *testing.T) {
 
 	requireNames(t, "reboots", stepsNamed(updatePlan(c, incusos.UpdateArgs{}, nil), "reboot "), []string{"reboot node-3", "reboot node-2", "reboot node-1"})
 
-	c = updatable(t)
-	for name, r := range map[string][]string{"node-1": {"database"}, "node-2": {"database-leader", "database"}, "node-3": {"database"}} {
-		m := c.Members[name]
-		m.Roles = r
-		c.Members[name] = m
-	}
-
+	c = ledBy(updatable(t), "node-2")
 	requireNames(t, "reboots", stepsNamed(updatePlan(c, incusos.UpdateArgs{}, nil), "reboot "), []string{"reboot node-1", "reboot node-3", "reboot node-2"})
 
 	c = updatable(t)
@@ -1414,9 +1430,11 @@ func TestStageWithTheTargetUnknown(t *testing.T) {
 	requireFails(t, staged(unread), "node-3 doesn't answer: connection refused")
 }
 
-// lastChecked is c with node's last check begun at when, its status status.
+// lastChecked is c with node's last check begun at when, its status status and no in_progress, so that the status says whether it ended.
 func lastChecked(c *model.Cluster, node string, when time.Time, status string) *model.Cluster {
-	return withNode(c, node, func(n *incusos.Node) { n.Update.LastCheck, n.Update.Status = when, status })
+	return withNode(c, node, func(n *incusos.Node) {
+		n.Update.LastCheck, n.Update.Status, n.Update.InProgress = when, status, nil
+	})
 }
 
 func TestResumeOfAnUpdateWithTheTargetUnknown(t *testing.T) {
