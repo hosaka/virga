@@ -527,7 +527,7 @@ The lines, in this order:
 
 - **The line says whether a loaded module upgrades the controller,** when the update brings a newer version than the controller's. The status looks among `loaded` for the modules that are a `linstor.ControllerUpgrader`, as the plan of an update does with `plan.Hooks`.
   - With such a module the text ends with `, and the module controller upgrades it`, with the module's name. For more than one it is `, and the modules a and b upgrade it`.
-  - Without one it ends with `, and no loaded module upgrades it. The update then stops at its wait for the controller, before the first reboot`.
+  - Without one it ends with `, and no loaded module upgrades it. The update then stops before the first reboot, at its wait "LINSTOR's controller runs the staged version"`. The name is that of the wait in the plan.
   - The status names the module and doesn't ask it. Whether the module adds a step for this update shows only in the plan, so `virga incusos update --dry-run` still has the last word.
 - **If the version is known, the line names it.** The test of the example leans on that.
 - **The version comes from `comingVersion`,** which the plan of an update uses, so the status and the plan can't name different versions for one model. The release in the text is the one whose satellite that version is.
