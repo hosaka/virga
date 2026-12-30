@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func TestAppsReachEachOtherOverOVN(t *testing.T) {
 
 	c.Check(t, cluster.Healthy)
 	requireOVN(t, c)
+	requireChassisStatus(t, c)
 	requireReach(t, c)
 
 	c.Do(t, incusos.Reboot.With(incusos.RebootArgs{Member: "node-1"}))
@@ -44,6 +46,20 @@ func requireOVN(t *testing.T, c *harness.Cluster) {
 	c.Check(t, func(m *model.Cluster) error {
 		return errors.Join(ovn.RaftComplete(m), ovn.ChassisComplete(m), ovn.NetworksStarted(m))
 	})
+}
+
+// requireChassisStatus fails the test unless ovn's status says that every node is a chassis.
+func requireChassisStatus(t *testing.T, c *harness.Cluster) {
+	t.Helper()
+
+	status := c.Status(t, ovn.Module{})
+	column := slices.Index(status.Header, "CHASSIS")
+
+	for _, row := range status.Rows {
+		if column < 0 || row[column] != "yes" {
+			t.Fatalf("ovn's status has %q with the row %q, want the CHASSIS yes", status.Header, row)
+		}
+	}
 }
 
 // requireReach fails the test unless web, on one member, reaches db on another, and the LAN's gateway. It doesn't try again, since an operation ends only once the networks are up.
