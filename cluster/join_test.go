@@ -534,6 +534,17 @@ func TestJoinPassesOverAPoolThatIsPendingForTheCluster(t *testing.T) {
 	p := planOf(c)
 	requireHold(t, p.Gates(), c)
 
+	bulkNote := "pool bulk is Pending for the cluster, so node-3 doesn't get it. Somebody must define bulk on node-3 before the pool is created"
+	requireNames(t, "notes with bulk Pending", p.Notes(), []string{bulkNote})
+
+	two := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
+	givePool(cluster.From(two), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending})
+	givePool(cluster.From(two), "archive", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending})
+	requireNames(t, "notes with two pools Pending", planOf(two).Notes(), []string{
+		"pool archive is Pending for the cluster, so node-3 doesn't get it. Somebody must define archive on node-3 before the pool is created",
+		bulkNote,
+	})
+
 	got, want := sentMemberConfig(t, c, "node-3", planOf), []api.ClusterMemberConfigKey{sourceKey("data", "local/data")}
 	if !slices.Equal(got, want) {
 		t.Fatalf("node-3 joins with the member config\n%+v\nwant\n%+v", got, want)

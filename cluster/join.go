@@ -188,6 +188,12 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 
 	p.Summary(fmt.Sprintf("joins %s to the cluster of %s", a.Node, strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(c.Members)), func(name string) bool { return name == a.Node }), ", ")))
 
+	for _, pool := range slices.Sorted(maps.Keys(From(c).Pools)) {
+		if !clusterHas(c, pool) {
+			p.Note(pendingPool(pool, a.Node))
+		}
+	}
+
 	pools := slices.DeleteFunc(slices.Clone(s.settings.Pools), func(pool PoolSettings) bool { return !clusterHas(c, pool.Name) })
 	joinEntries(p, c, s, a, onlineMembers(c), pools, outside)
 
@@ -241,6 +247,11 @@ func offBeside(c *model.Cluster, node string) []string {
 	}
 
 	return off
+}
+
+// pendingPool says that node's join passes over pool, which is Pending for the cluster.
+func pendingPool(pool, node string) string {
+	return fmt.Sprintf("pool %s is Pending for the cluster, so %s doesn't get it. Somebody must define %s on %s before the pool is created", pool, node, pool, node)
 }
 
 // leftOut says that a join's last wait leaves out member, which is off with status.
