@@ -1955,6 +1955,60 @@ func TestResumeBuildsFromTheRecordedModel(t *testing.T) {
 	}
 }
 
+// plain is a module of that name with Name and Reads alone.
+type plain string
+
+func (p plain) Name() string {
+	return string(p)
+}
+
+func (plain) Reads() []string {
+	return nil
+}
+
+func TestResumeWithAModuleThatObservesNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		model string // the recorded model
+		want  string // the start of the refusal, with %s for the operation, "" when the resume runs
+	}{
+		{name: "a record with a part of it", model: `{"core":{"nodes":{},"members":{}},"plain":{},"world":{}}`},
+		{name: "a record without a part of it", model: `{"core":{"nodes":{},"members":{}},"world":{}}`},
+		{
+			name:  "a record that lacks the part of a module that observes",
+			model: `{"core":{"nodes":{},"members":{}},"plain":{}}`,
+			want:  "operation %s began in a virga without module world, which is loaded now",
+		},
+	}
+
+	for _, tc := range cases {
+		state := t.TempDir()
+		f := &flaky{w: newWorld()}
+		id := unfinished(t, state, f.w, f.build)
+		f.fixed = true
+
+		err := os.WriteFile(filepath.Join(state, "operations", id, "model.json"), []byte(tc.model), 0o600)
+		if err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		r, _ := start(t, engine.Options{StateDir: state, Target: lab(), Modules: []module.Module{worldModule{w: f.w}, plain("plain")}})
+		err = r.Operate(t.Context(), engine.Request{Name: "test.op", Intent: intent(f.build), Resume: id})
+
+		if tc.want == "" {
+			if err != nil || !f.w.has("b") {
+				t.Fatalf("%s: the resume's Operate() = %v with b set %t, want nil and b", tc.name, err, f.w.has("b"))
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), fmt.Sprintf(tc.want, id)) || f.w.has("b") {
+			t.Fatalf("%s: the resume's Operate() = %v with b set %t, want ErrRefused naming world, and no b", tc.name, err, f.w.has("b"))
+		}
+	}
+}
+
 func TestResumeEvaluatesGatesLive(t *testing.T) {
 	state := t.TempDir()
 	f := &flaky{w: newWorld()}
