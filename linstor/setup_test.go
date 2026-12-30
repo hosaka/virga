@@ -195,18 +195,8 @@ func TestSetupPlan(t *testing.T) {
 	requireNames(t, "operations of the module", []string{linstor.Module{}.Operations()[0].Name()}, []string{"setup"})
 }
 
-// setUp is the recorded cluster with LINSTOR, whose pools are Created for the cluster.
-func setUp(t *testing.T) *model.Cluster {
-	t.Helper()
-
-	c := bootstrapped(t)
-	cluster.From(c).PoolStatuses = map[string]string{"data": api.StoragePoolStatusCreated, "remote": api.StoragePoolStatusCreated}
-
-	return c
-}
-
 func TestSetupOnAClusterWithLINSTOR(t *testing.T) {
-	c := setUp(t)
+	c := bootstrapped(t)
 	p := setupPlan(t, c)
 
 	requireHold(t, p.Gates(), c)
@@ -582,7 +572,7 @@ func TestCreateTheIncusPoolForTheCluster(t *testing.T) {
 }
 
 func TestSetupEndsWithThePoolOnEveryMember(t *testing.T) {
-	c := setUp(t)
+	c := bootstrapped(t)
 	check := checkOf(t, setupPlan(t, c).Posts(), poolName)
 	requireNoError(t, "with the pool Created on every member", check(c))
 
