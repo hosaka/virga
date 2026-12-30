@@ -71,7 +71,7 @@ var shapes = map[string]shape{
 	},
 	"cluster-linstor": {
 		layers:     []string{"empty", "installed", "clustered", "platform"},
-		fromCopy:   []string{"clustered", "platform"},
+		fromCopy:   []string{"platform"},
 		tests:      []string{"TestUpdateMovesLINSTOR", "TestPowerOffKeepsAGrownVolume", "TestAppRunsOnLINSTOR"},
 		applied:    "storage.linstor.controller_connection",
 		module:     "virga/controller/module.go",
