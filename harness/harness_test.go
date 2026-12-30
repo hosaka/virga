@@ -2,8 +2,12 @@ package harness
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -11,8 +15,10 @@ import (
 	"hosaka.cc/virga"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/layer"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
@@ -156,5 +162,106 @@ func TestVariablesRefuseLocal(t *testing.T) {
 	_, err := variablesFor(topology.Reference())
 	if err == nil || !strings.Contains(err.Error(), "can't be named local") {
 		t.Fatalf("VIRGA_ENV=local: %v, want an error naming local", err)
+	}
+}
+
+// statused is a module with a status, which counts its observations and fails them or the status's Observe.
+type statused struct {
+	observed         int
+	observing, reads error
+	target           *module.Target
+}
+
+func (*statused) Name() string { return "statused" }
+
+func (*statused) Reads() []string { return nil }
+
+func (s *statused) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
+	s.observed++
+
+	return "", s.observing
+}
+
+func (*statused) DecodePart([]byte) (any, error) { return "", nil }
+
+func (s *statused) Status() module.Status {
+	return module.Status{
+		Columns: []module.Column{{Header: "PART", Value: func(c *model.Cluster, _ string) string {
+			return fmt.Sprint(c.Part("statused"))
+		}}},
+		Lines: func(_ *model.Cluster, loaded []module.Module) []module.Line {
+			return []module.Line{{Label: "loaded", Text: strings.Join(names(loaded), " ")}}
+		},
+		Observe: func(_ context.Context, t *module.Target, c *model.Cluster) error {
+			s.target = t
+			c.SetPart("statused", "read")
+
+			return s.reads
+		},
+	}
+}
+
+// dependent is a module that is observed after statused.
+type dependent struct{ module.Module }
+
+func (dependent) Name() string { return "dependent" }
+
+func (dependent) Reads() []string { return []string{"statused"} }
+
+func TestStatusObservesAndRunsTheStatusesObserve(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		m    statused
+		want string // what the test fails with, and "" for a report
+	}{
+		{name: "read"},
+		{name: "unobserved", m: statused{observing: errors.New("no part")}, want: "observing the cluster: module statused: no part"},
+		{name: "unread", m: statused{reads: errors.New("no offers")}, want: "reading what the status needs: no offers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &tc.m
+			c, _ := losing(t, true, nil)
+			c.modules = []module.Module{dependent{}, m}
+
+			r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: c.out, Target: c.run.Target(), Modules: c.modules})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			t.Cleanup(func() { _ = r.Close() })
+			c.run = r
+
+			var report module.Report
+
+			f := &fakeTB{TB: t}
+			done := make(chan struct{})
+
+			// Fatal ends the goroutine it is called on.
+			go func() {
+				defer close(done)
+				report = c.Status(f, m)
+			}()
+
+			<-done
+
+			failure := strings.Join(f.failed, "\n")
+
+			if tc.want != "" {
+				if !strings.HasPrefix(failure, tc.want+"\nlog: ") {
+					t.Errorf("Status failed with %q, want %q and the run's log", failure, tc.want)
+				}
+
+				return
+			}
+
+			if failure != "" || m.observed != 1 || m.target != r.Target() {
+				t.Fatalf("Status failed with %q after %d observations, its Observe got %p, want no failure, 1 and %p", failure, m.observed, m.target, r.Target())
+			}
+
+			// The rows have what the status's Observe read, and the lines the modules as they are observed.
+			if len(report.Rows) == 0 || report.Rows[0][1] != "read" || !reflect.DeepEqual(report.Text("loaded"), []string{"statused dependent"}) {
+				t.Errorf("Status returned %+v", report)
+			}
+		})
 	}
 }
