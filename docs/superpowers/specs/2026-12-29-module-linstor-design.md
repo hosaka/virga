@@ -144,7 +144,7 @@ Virga works `RUNS` out from the model and doesn't read it from the node. LINSTOR
 The lines under the table, in this order:
 
 - **`controller`** has the controller's version and where it is: `1.35.3, the instance linstor-controller of the project default on node-1`. Without a known instance it has the value of the key in the instance's place, `1.35.3, at 10.0.0.50`. While `storage.linstor.controller_connection` is unset it is `none, storage.linstor.controller_connection is unset`. When the controller wasn't read it is `not read: <reason>`.
-- **`reboot`** is there once for each node whose `RUNS` differs from its `SATELLITE` and isn't `-`: `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts`. For a node whose `RUNS` is `not <version>` the text is `node-2 runs another satellite than the 1.36.1 on its disk, which its next reboot starts`.
+- **`reboot`** is there once for each node whose `RUNS` differs from its `SATELLITE`, where neither of the two is `-`: `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts`. For a node whose `RUNS` is `not <version>` the text is `node-2 runs another satellite than the 1.36.1 on its disk, which its next reboot starts`.
 - **`next update`** is always there, with one of the texts below.
 
 | Case | Text of `next update` |
@@ -152,7 +152,7 @@ The lines under the table, in this order:
 | The update brings a newer version than the controller's | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3`, and then one of the endings below |
 | The update brings the controller's version | `leaves LINSTOR at 1.35.3, which IncusOS 202612300210 has too` |
 | The update brings an older version than the controller's | `brings LINSTOR 1.35.3 with IncusOS 202612300210, older than the controller's 1.36.1. An update refuses that` |
-| [incusos's status](2026-12-29-module-incusos-design.md#the-status) has `none` or `not known` for the release | the same text as incusos's line |
+| [incusos's status](2026-12-29-module-incusos-design.md#the-status) has `none` or `not known` for the release | the same text as incusos's line. For an images server that wasn't read, `virga incusos status` has the reason on its last line. |
 | The release is known and its satellite's version isn't | `not known, the LINSTOR version of IncusOS 202612300210 wasn't read: <reason>`, or without the reason when there is none. When no member staged that release's satellite and the provider doesn't offer the release, it is `not known, no member staged the satellite of IncusOS 202612300210, and the members' provider doesn't offer that release`. |
 | The controller's version isn't known, and the coming one is | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller wasn't read` |
 | `storage.linstor.controller_connection` is unset, and the coming version is known | `brings LINSTOR 1.36.1 with IncusOS 202612300210. Incus uses no LINSTOR controller` |

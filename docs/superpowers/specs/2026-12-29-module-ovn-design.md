@@ -97,7 +97,7 @@ The lines under the table:
 
 - **`connection`** has the value of `network.ovn.northbound_connection`, or `none, network.ovn.northbound_connection is unset`. When the model says that OVN is outside the cluster, the text ends with `, outside the cluster`.
 - **`central`** is there once for each central, in the model's order: `10.0.0.101, the instance ovn-central-1 of the project default on node-1: northbound leader, southbound follower`. A database whose server names itself as the leader is `leader`, one that names another is `follower`, one that knows none is `no leader`, and one that wasn't read is `not read`. A central that Virga read no database of has its reason in the place of both: `10.0.0.101: <reason>`.
-- **`chassis`** is for a chassis whose host name no node has. If OVN lists one or more, the line is such as `OVN lists 2 that belong to no node: host-a, host-b`, and if the chassis weren't read, it is `not read: <reason>`. Otherwise the status has no such line. It has none either while a node's host name isn't known, since Virga can't tell then which chassis belongs to no node.
+- **`chassis`** is for a chassis whose host name no node has. If OVN lists one or more, the line is such as `OVN lists 2 that belong to no node: host-a, host-b`, and if the chassis weren't read, it is `not read: <reason>`. Otherwise the status has no such line. While a node's host name isn't known, the line names no chassis, since Virga can't tell then which chassis belongs to no node.
 - **`networks`** names each OVN network with its status, `default/ovn0 Created, default/ovn1 Created`, or `none`, or `not read: <reason>`.
 
 Without a list of the cluster's members, `connection` and `networks` say `not read: <reason>`.
