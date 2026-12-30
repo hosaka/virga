@@ -54,9 +54,12 @@ func requireChassisStatus(t *testing.T, c *harness.Cluster) {
 
 	status := c.Status(t, ovn.Module{})
 	column := slices.Index(status.Header, "CHASSIS")
+	if column < 0 || len(status.Rows) == 0 {
+		t.Fatalf("ovn's status has %q and %d rows, want a row for each node with CHASSIS", status.Header, len(status.Rows))
+	}
 
 	for _, row := range status.Rows {
-		if column < 0 || row[column] != "yes" {
+		if row[column] != "yes" {
 			t.Fatalf("ovn's status has %q with the row %q, want the CHASSIS yes", status.Header, row)
 		}
 	}

@@ -230,9 +230,12 @@ func requireSatellites(t *testing.T, c *harness.Cluster, version string) {
 
 	status := c.Status(t, linstor.Module{})
 	column := slices.Index(status.Header, "SATELLITE")
+	if column < 0 || len(status.Rows) == 0 {
+		t.Fatalf("linstor's status has %q and %d rows, want a row for each node with SATELLITE", status.Header, len(status.Rows))
+	}
 
 	for _, row := range status.Rows {
-		if column < 0 || row[column] != version {
+		if row[column] != version {
 			t.Fatalf("linstor's status has %q with the row %q, want the SATELLITE %s", status.Header, row, version)
 		}
 	}
