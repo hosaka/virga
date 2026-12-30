@@ -3,15 +3,13 @@ package statustest
 
 import (
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"unicode/utf8"
 
 	incuscli "github.com/lxc/incus/v7/shared/cmd"
 
+	"hosaka.cc/virga/internal/reporttext"
 	"hosaka.cc/virga/module"
 )
 
@@ -20,40 +18,12 @@ var update = flag.Bool("update", false, "write the files that a drawn status is 
 
 // Draw is r as virga <module> status prints it in the table format, without the checks.
 func Draw(r module.Report) string {
-	var parts []string
-
-	if r.Header != nil {
-		var table strings.Builder
-
-		err := incuscli.RenderTable(&table, incuscli.TableFormatTable, r.Header, r.Rows, nil)
-		if err != nil {
-			panic(err) // a strings.Builder takes every write, and the format is one of Incus's
-		}
-
-		parts = append(parts, table.String())
+	text, err := reporttext.Draw(r, incuscli.TableFormatTable)
+	if err != nil {
+		panic(err) // the format is one of Incus's
 	}
 
-	if len(r.Lines) > 0 {
-		parts = append(parts, labelled(r.Lines))
-	}
-
-	return strings.Join(parts, "\n")
-}
-
-// labelled are lines with their labels padded to the widest label and two spaces.
-func labelled(lines []module.Line) string {
-	width := 0
-	for _, line := range lines {
-		width = max(width, utf8.RuneCountInString(line.Label))
-	}
-
-	var text strings.Builder
-
-	for _, line := range lines {
-		fmt.Fprintf(&text, "%-*s%s\n", width+2, line.Label, line.Text)
-	}
-
-	return text.String()
+	return text
 }
 
 // Golden fails the test unless got is what the file at path has. With -update it writes got there instead.
