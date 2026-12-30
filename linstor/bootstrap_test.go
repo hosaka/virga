@@ -453,8 +453,38 @@ func TestEverySatelliteOnline(t *testing.T) {
 	delete(linstor.From(c).Satellites, "node-3")
 
 	err = check(c)
-	requireError(t, err, offline+", LINSTOR doesn't list node-3. Run virga linstor setup")
+	requireError(t, err, "LINSTOR doesn't list node-3. Run virga linstor setup, "+offline)
 	requireWontRecover(t, err, true)
+
+	delete(linstor.From(c).Satellites, "node-1")
+
+	err = check(c)
+	requireError(t, err, "LINSTOR doesn't list node-1 and node-3. Run virga linstor setup, "+offline)
+	requireWontRecover(t, err, true)
+
+	linstor.From(c).Satellites = map[string]linstor.Satellite{}
+
+	err = check(c)
+	requireError(t, err, "LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup")
+	requireWontRecover(t, err, true)
+
+	delete(c.Topology.Modules, "linstor")
+
+	err = check(c)
+	requireError(t, err, "LINSTOR has no node node-1, LINSTOR has no node node-2, LINSTOR has no node node-3")
+	requireWontRecover(t, err, false)
+}
+
+// Both waits of a power-on say the same of the members that LINSTOR doesn't list.
+func TestAPowerOnNamesTheSetupOnce(t *testing.T) {
+	c := changed(t, func(s *linstor.State) { s.Satellites = map[string]linstor.Satellite{} })
+	p := planOf(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}))
+
+	for _, name := range []string{satellitesName, syncName} {
+		err := entryOf(t, p, name).Wait.Check(c)
+		requireError(t, err, "LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup")
+		requireWontRecover(t, err, true)
+	}
 }
 
 // toDo is the step name of a setup's plan on c with node-1 as the one member, with an action whose newest model has c's cluster use the controller at connection, "" for none.

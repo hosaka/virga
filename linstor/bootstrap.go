@@ -160,7 +160,7 @@ func unset(version, next string) error {
 	return fmt.Errorf("%w. Set it to the address of a controller of %s, incus config set <remote>: %s=http://<address>:%s, and %s", errUnset, of, connectionKey, controllerPort, next)
 }
 
-// everySatelliteOnline holds when every member's satellite is ONLINE.
+// everySatelliteOnline holds when every member's satellite is ONLINE. It says of the members that LINSTOR doesn't list what Synced says.
 var everySatelliteOnline = onCluster(func(c *model.Cluster, s *State) error {
 	err := listsRead(c, s)
 	if err != nil {
@@ -172,9 +172,12 @@ var everySatelliteOnline = onCluster(func(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	var errs []error
+	errs := []error{membersListed(c, s, members)}
+
 	for _, member := range members {
-		errs = append(errs, satelliteOnline(c, s, member))
+		if membersListed(c, s, []string{member}) == nil {
+			errs = append(errs, satelliteOnline(c, s, member))
+		}
 	}
 
 	return report(errs)
