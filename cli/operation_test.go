@@ -210,7 +210,7 @@ func (helper) TakesPartThrough(_ op.Definition, m module.Module) bool {
 	return m == bare("guest")
 }
 
-// bare is a module of that name with no part, check or operation.
+// bare is a module of that name with Name and Reads alone, so it has no part, check or operation.
 type bare string
 
 func (b bare) Name() string {
@@ -218,18 +218,6 @@ func (b bare) Name() string {
 }
 
 func (bare) Reads() []string {
-	return nil
-}
-
-func (bare) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
-	return nil, nil
-}
-
-func (bare) DecodePart([]byte) (any, error) {
-	return nil, nil
-}
-
-func (bare) Checks() []model.NamedCheck {
 	return nil
 }
 
