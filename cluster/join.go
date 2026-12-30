@@ -96,12 +96,16 @@ type MemberConfigurer interface {
 // A module can also refuse a value of --wipe through [WipeRefuser].
 type DriveOwner interface {
 	// OwnDrives returns the drives of node that the pools of the module are
-	// on, by their names in the topology. Virga calls it while it makes the
-	// plan, and only when --wipe has a value. c is the model that the plan
-	// is made from.
+	// on, by their names in the topology.
+	//
+	// Virga calls OwnDrives only when --wipe has a value, once for each
+	// value. It does so while it makes the plan, and again when it judges
+	// the first gate of the operation. c is the model that the plan is made
+	// from, and then the model that the gate judges.
 	//
 	// If OwnDrives returns an error, the first gate of the operation fails
-	// with that error, and the plan has no step.
+	// with that error. If it does so while Virga makes the plan, the plan
+	// has no step, and the gate fails with that error on every model.
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
 }
 
@@ -119,9 +123,9 @@ type WipeRefuser interface {
 	// value. It does so while it makes the plan, and again when it judges
 	// the first gate of the operation. c is the model that the plan is made
 	// from, and then the model that the gate judges. When the operation is
-	// resumed, these are two different models. Virga makes the plan from the
-	// model that it recorded when the operation started, and the gate judges
-	// a new one.
+	// resumed, these are two different models. Virga makes the plan from
+	// the model that it recorded when the operation started, and the gate
+	// judges a new one.
 	//
 	// If RefuseWipe returns an error, the first gate of the operation fails
 	// with that error. If it does so while Virga makes the plan, the plan
