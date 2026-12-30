@@ -27,14 +27,7 @@ func withBoth(t *testing.T) *model.Cluster {
 		t.Fatal(err)
 	}
 
-	for name, m := range c.Members {
-		m.Roles = []string{"database"}
-		if name == "node-3" {
-			m.Roles = []string{"database-leader", "database"}
-		}
-
-		c.Members[name] = m
-	}
+	ledBy(c, "node-3")
 
 	centrals := powered()
 	c.SetPart("ovn", ovn.From(centrals))
@@ -45,6 +38,18 @@ func withBoth(t *testing.T) *model.Cluster {
 	}
 
 	return c
+}
+
+// ledBy makes leader the database leader of c, and gives every other member the database.
+func ledBy(c *model.Cluster, leader string) {
+	for name, m := range c.Members {
+		m.Roles = []string{"database"}
+		if name == leader {
+			m.Roles = []string{"database-leader", "database"}
+		}
+
+		c.Members[name] = m
+	}
 }
 
 // instanceOf is c's instance name.
