@@ -106,6 +106,26 @@ func TestSeeds(t *testing.T) {
 	}
 }
 
+func TestCreatedByInTheSection(t *testing.T) {
+	s, err := linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor], created_by: code}"))
+	if err != nil || s.CreatedBy != linstor.CreatedByCode {
+		t.Fatalf("SettingsOf() with created_by: code = %+v, %v, want it read", s, err)
+	}
+
+	const want = `the section of module linstor: the linstor section has created_by "tofu", and the only value is code`
+
+	_, err = linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor], created_by: tofu}"))
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("SettingsOf() with created_by: tofu = %v, want it to end with %q", err, want)
+	}
+
+	// Another JSON would give the section's layers another key.
+	data, err := json.Marshal(linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
+	if err != nil || strings.Contains(string(data), "created_by") {
+		t.Errorf("the JSON of a section without created_by is %s, %v, want no created_by", data, err)
+	}
+}
+
 func TestSettingsNameThePools(t *testing.T) {
 	for section, want := range map[string][2]string{
 		"{pool: remote, drives: [linstor]}":                                          {"linstor", "linstor"},

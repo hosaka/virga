@@ -473,7 +473,7 @@ func TestEverySatelliteOnline(t *testing.T) {
 
 	setConnection(linstor.From(c), "node-2", "OFFLINE")
 	delete(linstor.From(c).Satellites, "node-3")
-	requireError(t, check(c), offline+", LINSTOR has no node node-3")
+	requireError(t, check(c), offline+", LINSTOR doesn't list node-3. Run virga linstor setup")
 }
 
 // toDo is the step name of a bootstrap's plan on c, with an action whose newest model has c's cluster use the controller at connection, "" for none.

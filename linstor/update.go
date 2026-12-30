@@ -147,7 +147,7 @@ func notBehind(c *model.Cluster, s *State, member, release string) error {
 	case other:
 		return otherStaged(s, member)
 	case s.Satellites[member].Connection == versionMismatch:
-		return satelliteOnline(s, member)
+		return satelliteOnline(c, s, member)
 	}
 
 	return nil

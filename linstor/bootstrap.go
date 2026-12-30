@@ -247,7 +247,7 @@ var everySatelliteOnline = onCluster(func(c *model.Cluster, s *State) error {
 
 	var errs []error
 	for _, member := range members {
-		errs = append(errs, satelliteOnline(s, member))
+		errs = append(errs, satelliteOnline(c, s, member))
 	}
 
 	return report(errs)

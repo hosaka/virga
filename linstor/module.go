@@ -47,6 +47,16 @@
 // pass, unless the topology has a section for linstor. The other four checks
 // fail there.
 //
+// A section for linstor in the topology means that the cluster must have
+// LINSTOR on every member. Bring the controller first, and then run virga
+// linstor setup, which brings LINSTOR to the members. Until then these checks
+// fail, and their errors name that command:
+//
+//   - While Incus uses no controller, [Synced], [Agrees], [Idle], [UseKnown],
+//     [SizesRead] and [NoDrift] fail.
+//   - While Incus uses a controller and LINSTOR doesn't list a member as a
+//     node, [Synced] fails, and so does [SatelliteOnline] for that member.
+//
 // # The controller
 //
 // The module doesn't make the controller, because the repository decides where
@@ -166,7 +176,9 @@ replicas. If it is on a member, the check accepts it, so the state of those repl
 known.
 
 On a cluster without LINSTOR the check passes, unless the topology has a section for
-linstor.`,
+linstor. With the section it fails while Incus uses no controller, and while LINSTOR
+doesn't list every member as a node. Bring the controller, then run virga linstor setup,
+which brings LINSTOR to every member.`,
 		},
 		{
 			Name:    "linstor.agrees",
@@ -178,7 +190,8 @@ LINSTOR, and the other way around. It ignores a resource that Incus didn't creat
 It only compares the two lists. virga linstor synced checks the replicas.
 
 On a cluster without LINSTOR the check passes, unless the topology has a section for
-linstor.`,
+linstor. With the section it fails while Incus uses no controller. Bring the controller,
+then run virga linstor setup, which brings LINSTOR to every member.`,
 		},
 	}
 }
