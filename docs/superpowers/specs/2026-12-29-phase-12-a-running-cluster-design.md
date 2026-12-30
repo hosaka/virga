@@ -512,7 +512,7 @@ ok    linstor.agrees
 The lines, in this order:
 
 - **`controller`** has the controller's version and where it is: `1.35.3, the instance linstor-controller of the project default on node-1`. Without a known instance it has the value of the key in the instance's place, `1.35.3, at 10.0.0.50`. While `storage.linstor.controller_connection` is unset it is `none, storage.linstor.controller_connection is unset`. When the controller wasn't read it is `not read: <reason>`.
-- **`reboot`** is there once for each node whose `RUNS` is a version or `not <version>` and differs from its `SATELLITE`: `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts`.
+- **`reboot`** is there once for each node whose `RUNS` is a version or `not <version>` and differs from its `SATELLITE`: `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts`. For a node whose `RUNS` is `not <version>` the text is `node-2 runs another satellite than the 1.36.1 on its disk, which its next reboot starts`.
 - **`next update`** is always there, and it has one of these texts:
 
 | Case | Text |
@@ -520,12 +520,13 @@ The lines, in this order:
 | The update brings another version than the controller's | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3, so the update needs a module that upgrades it` |
 | The update brings the controller's version | `leaves LINSTOR at 1.35.3, which IncusOS 202612300210 has too` |
 | The update brings an older version than the controller's | `brings LINSTOR 1.35.3 with IncusOS 202612300210, older than the controller's 1.36.1. An update refuses that` |
-| No update is due | `none, every member runs IncusOS 202612300210, the newest that its provider offers` |
-| The coming version isn't known | `not known, <reason>`, with the reason that `comingVersion` or `incusos.Target` gives, such as `what the members' provider offers wasn't read: <reason>` |
+| incusos's status has `none` or `not known` for the release | the same text as incusos's line, below |
+| The release is known and its satellite's version isn't | `not known, the LINSTOR version of IncusOS 202612300210 wasn't read: <reason>`, or without the reason when there is none. When no member staged that release's satellite and the provider doesn't offer the release, it is `not known, no member staged the satellite of IncusOS 202612300210, and the members' provider doesn't offer that release`. |
 | The controller's version isn't known, and the coming one is | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller wasn't read` |
 
 - **If the version is known, the line names it.** The test of the example leans on that.
-- **The version and its reasons come from `comingVersion`,** which the plan of an update uses, so the status and the plan can't say different things of one model. The release in the text is the one whose satellite that version is.
+- **The version comes from `comingVersion`,** which the plan of an update uses, so the status and the plan can't name different versions for one model. The release in the text is the one whose satellite that version is.
+- **The words of a reason are the status's own.** The reasons of `comingVersion` and `incusos.Target` are written for a plan: one is the end of the plan's sentence, and `Target` ends some with advice on `--stage-only` and says `when the update began`. The plan keeps its texts, and the tests that hold them stay as they are. How the two functions give the status a reason without those words is the builder's to pick, and the signature of `Target` stays.
 - **The text says nothing of the pins.** `PINNED` shows them, and the help of that column says that an update lifts the pin to stage the new satellite and sets it again.
 - **On a topology without the linstor section** the status is the same. The columns have `-` where a node has no satellite, and `next update` says `not known` with the reason, or the version when a member has the application.
 
@@ -536,7 +537,17 @@ The columns are the five that the module has in `virga status`, with the same va
 The lines:
 
 - **`offer`** is there once for each offer in the model, in its order: `202612300210 on the channel stable of https://images.example.org`. An index that wasn't read gives `not read on the channel stable of https://images.example.org: <reason>`, and a channel without a release gives `no release on the channel ...`.
-- **`next update`** is always there. It has `brings IncusOS 202612300210`, or `none, every member runs IncusOS 202612300210, the newest that its provider offers`, or `not known, <reason>` with the reason that `incusos.Target` gives. When every member staged the release already it is `brings IncusOS 202612300210, which every member staged`.
+- **`next update`** is always there, with one of these texts:
+
+| Case | Text |
+|---|---|
+| The provider offers a newer release than the members run | `brings IncusOS 202612300210` |
+| Every member staged the release already | `brings IncusOS 202612300210, which every member staged` |
+| Every member runs the offered release | `none, every member runs IncusOS 202612300210, the newest that its provider offers` |
+| The server has no release on the channel | `none, https://images.example.org has no release on the channel stable` |
+| A member runs a newer release than the offered one | `none, node-2 runs 202612300210, newer than the offered 202612240411` |
+| The index wasn't read | `not known, the index at https://images.example.org wasn't read: <reason>` |
+| Any other case where `incusos.Target` names no release: no member was read, the members don't follow one provider and channel, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on `--stage-only` and on a pinned release |
 
 ### The status of ovn
 
