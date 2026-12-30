@@ -56,7 +56,7 @@ func TestJoinPlan(t *testing.T) {
 	c := formed(nodes(3), "node-1", "node-2")
 	p := joinPlan(c, cluster.JoinArgs{Node: "node-3"})
 
-	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "drive node-3:data"})
+	requireNames(t, "gates", namesOf(p.Gates()), []string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", "sources of the pools", "drive node-3:data"})
 	requireNames(t, "entries", entryNames(p), append(joining("node-3"), "every member reaches the others"))
 	requireNames(t, "notes", p.Notes(), nil)
 	requireNames(t, "postconditions", namesOf(p.Posts()), []string{"node-3 is an online member", "every pool is created on node-3"})
@@ -327,20 +327,46 @@ func TestClearCertificate(t *testing.T) {
 func joinFakes(t *testing.T, answer func(n *fake.Node), others ...module.Module) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
 	t.Helper()
 
-	node1, node3 := fake.NewNode(t), fake.NewNode(t)
+	return joinFakesOf(t, formed(nodes(3), "node-1"), "node-3", answer, func(c *model.Cluster) *plan.Plan {
+		return joinPlan(c, cluster.JoinArgs{Node: "node-3"}, others...)
+	})
+}
+
+// joinFakesOf are the fakes of node-1, a member, and joining, whose PUT /1.0/cluster answer sets, with the step that joins it in the plan planOf builds from c at the fakes.
+func joinFakesOf(t *testing.T, c *model.Cluster, joining string, answer func(n *fake.Node), planOf func(c *model.Cluster) *plan.Plan) (*fake.Node, *fake.Node, *plan.Step, *plan.Action) {
+	t.Helper()
+
+	member, node := fake.NewNode(t), fake.NewNode(t)
 
 	s := server("node-1", true)
-	s.Environment.Certificate = node1.Certificate()
-	node1.Handle("/1.0", s)
-	node1.Operation("/1.0/cluster/members", token("node-3"))
+	s.Environment.Certificate = member.Certificate()
+	member.Handle("/1.0", s)
+	member.Operation("/1.0/cluster/members", token(joining))
 
-	node3.Handle("/1.0", server("node-3", false))
-	answer(node3)
+	node.Handle("/1.0", server(joining, false))
+	answer(node)
 
-	c := at(at(formed(nodes(3), "node-1"), "node-1", node1), "node-3", node3)
-	a, _ := action(envTarget(t, []*fake.Node{node1, node3}))
+	a, _ := action(envTarget(t, []*fake.Node{member, node}))
 
-	return node1, node3, stepOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}, others...), "join node-3"), a
+	return member, node, stepOf(t, planOf(at(at(c, "node-1", member), joining, node)), "join "+joining), a
+}
+
+// sentMemberConfig is the member config that joining sends when it joins node-1 by the plan planOf builds from c.
+func sentMemberConfig(t *testing.T, c *model.Cluster, joining string, planOf func(c *model.Cluster) *plan.Plan) []api.ClusterMemberConfigKey {
+	t.Helper()
+
+	_, node, step, a := joinFakesOf(t, c, joining, func(n *fake.Node) { n.Operation("/1.0/cluster", nil) }, planOf)
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	var put api.ClusterPut
+
+	decodeOne(t, node.Bodies("/1.0/cluster"), &put)
+
+	return put.MemberConfig
 }
 
 func TestJoin(t *testing.T) {
@@ -432,6 +458,454 @@ func TestJoinSendsAModulesMemberConfig(t *testing.T) {
 
 	if !slices.Equal(put.MemberConfig, want) {
 		t.Fatalf("node-3's PUT /1.0/cluster has the member config\n%+v\nwant\n%+v", put.MemberConfig, want)
+	}
+}
+
+// toJoin is c, whose members had node among them, with node installed and still to join.
+func toJoin(c *model.Cluster, node string) *model.Cluster {
+	delete(c.Members, node)
+
+	s := cluster.From(c)
+	s.Nodes[node] = cluster.Node{Answers: true}
+
+	for _, members := range s.Pools {
+		delete(members, node)
+	}
+
+	return c
+}
+
+// sourceKey is the member config that gives pool the source value.
+func sourceKey(pool, value string) api.ClusterMemberConfigKey {
+	return api.ClusterMemberConfigKey{Entity: "storage-pool", Name: pool, Key: "source", Value: value}
+}
+
+// givePool gives s the pool with its status for the cluster, "" for none, and what each member has of it.
+func givePool(s *cluster.State, pool, status string, on map[string]cluster.Pool) {
+	s.Pools[pool] = on
+
+	if status == "" {
+		return
+	}
+
+	if s.PoolStatuses == nil {
+		s.PoolStatuses = map[string]string{}
+	}
+
+	s.PoolStatuses[pool] = status
+}
+
+func TestJoinAnswersForThePoolsTheClusterHas(t *testing.T) {
+	data, bulk := sourceKey("data", "local/data"), sourceKey("bulk", "local/bulk")
+	created, pending := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}
+
+	for name, tc := range map[string]struct {
+		status string                  // of bulk for the cluster, "" for none
+		bulk   map[string]cluster.Pool // nil when the model lacks it
+		want   []api.ClusterMemberConfigKey
+	}{
+		"not in the model":                                 {"", nil, []api.ClusterMemberConfigKey{data}},
+		"Pending for the cluster":                          {api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data}},
+		"Created for the cluster":                          {api.StoragePoolStatusCreated, map[string]cluster.Pool{"node-1": created, "node-2": created}, []api.ClusterMemberConfigKey{data, bulk}},
+		"Errored for the cluster, Created on one member":   {api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": created, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
+		"Errored for the cluster, Pending on every member": {api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
+		"without a status for the cluster":                 {"", map[string]cluster.Pool{"node-1": pending, "node-2": pending}, []api.ClusterMemberConfigKey{data, bulk}},
+	} {
+		c := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
+		if tc.bulk != nil {
+			givePool(cluster.From(c), "bulk", tc.status, tc.bulk)
+		}
+
+		got := sentMemberConfig(t, c, "node-3", func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) })
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("with bulk %s, node-3 joins with the member config\n%+v\nwant\n%+v", name, got, tc.want)
+		}
+	}
+}
+
+func TestJoinPassesOverAPoolThatIsPendingForTheCluster(t *testing.T) {
+	created, pending, unread := cluster.Pool{Status: api.StoragePoolStatusCreated}, cluster.Pool{Status: api.StoragePoolStatusPending}, cluster.Pool{Unread: "no route"}
+	unknown := cluster.Pool{Status: api.StoragePoolStatusUnknown}
+	planOf := func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}) }
+
+	c := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
+	givePool(cluster.From(c), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending})
+
+	p := planOf(c)
+	requireHold(t, p.Gates(), c)
+
+	bulkNote := "pool bulk is Pending for the cluster, so node-3 doesn't get it. Somebody must define bulk on node-3 before the pool is created"
+	requireNames(t, "notes with bulk Pending", p.Notes(), []string{bulkNote})
+
+	two := toJoin(recordedWithPoolsThatDiffer(t, "clustered.json"), "node-3")
+	givePool(cluster.From(two), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending})
+	givePool(cluster.From(two), "archive", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending})
+	requireNames(t, "notes with two pools Pending", planOf(two).Notes(), []string{
+		"pool archive is Pending for the cluster, so node-3 doesn't get it. Somebody must define archive on node-3 before the pool is created",
+		bulkNote,
+	})
+
+	got, want := sentMemberConfig(t, c, "node-3", planOf), []api.ClusterMemberConfigKey{sourceKey("data", "local/data")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("node-3 joins with the member config\n%+v\nwant\n%+v", got, want)
+	}
+
+	// joined is c once node-3 is Online and has data, with bulk still Pending and defined by nobody on node-3.
+	joined := func() *model.Cluster {
+		c := recordedWithPoolsThatDiffer(t, "clustered.json")
+		givePool(cluster.From(c), "bulk", api.StoragePoolStatusPending, map[string]cluster.Pool{"node-1": pending, "node-2": pending, "node-3": unknown})
+
+		return c
+	}
+
+	requireCheck(t, cluster.PoolSources(joined()), "")
+	requireError(t, cluster.PoolsCreatedOn("node-3")(joined()), "pool bulk is Unknown on node-3")
+	requireError(t, cluster.Healthy(joined()), "pool bulk is Pending on node-1, pool bulk is Pending on node-2, pool bulk is Unknown on node-3")
+
+	further := toJoin(joined(), "node-2")
+	requireCheck(t, gateOf(t, joinPlan(further, cluster.JoinArgs{Node: "node-2"}), "sources of the pools")(further), "")
+
+	checks := map[string]model.Check{
+		"wait":          waitOf(t, p, "node-3 is online with its pools").Check,
+		"postcondition": postOf(t, p, "every pool is created on node-3"),
+	}
+
+	for name, tc := range map[string]struct {
+		change func(s *cluster.State) // nil for nothing more
+		want   string                 // "" when the checks hold
+	}{
+		"bulk Pending for the cluster": {},
+		"bulk Pending for the cluster and unread on the others": {
+			change: func(s *cluster.State) { s.Pools["bulk"]["node-1"], s.Pools["bulk"]["node-2"] = unread, unread },
+		},
+		"bulk Created for the cluster and Pending on node-3": {
+			change: func(s *cluster.State) {
+				givePool(s, "bulk", api.StoragePoolStatusCreated, map[string]cluster.Pool{"node-1": created, "node-2": created, "node-3": pending})
+			},
+			want: "pool bulk is Pending on node-3",
+		},
+		"bulk Errored for the cluster and Created on node-3 alone": {
+			change: func(s *cluster.State) {
+				givePool(s, "bulk", api.StoragePoolStatusErrored, map[string]cluster.Pool{"node-1": pending, "node-2": pending, "node-3": created})
+			},
+		},
+		"data Pending on node-3": {
+			change: func(s *cluster.State) { s.Pools["data"]["node-3"] = pending },
+			want:   "pool data is Pending on node-3",
+		},
+		"data unread on node-3": {
+			change: func(s *cluster.State) { s.Pools["data"]["node-3"] = unread },
+			want:   "pool data on node-3 wasn't read: no route",
+		},
+		"the pools unread": {
+			change: func(s *cluster.State) {
+				s.Pools, s.PoolStatuses, s.PoolsUnread = map[string]map[string]cluster.Pool{}, nil, "no route"
+			},
+			want: "the cluster's pools weren't read: no route",
+		},
+	} {
+		c := joined()
+		if tc.change != nil {
+			tc.change(cluster.From(c))
+		}
+
+		for which, check := range checks {
+			err := check(c)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+				t.Errorf("with %s, the %s's check: %v, want %q", name, which, err, tc.want)
+			}
+		}
+	}
+}
+
+// outsideGate is the gate of a join on the pools that the cluster section lacks.
+const outsideGate = "sources of the pools outside the topology"
+
+// createdFrom is a pool that is Created on a member with source.
+func createdFrom(source string) cluster.Pool {
+	return cluster.Pool{Status: api.StoragePoolStatusCreated, Source: source}
+}
+
+func TestJoinAnswersForAPoolOutsideTheSection(t *testing.T) {
+	const (
+		own      = "local/incus"
+		byModule = "The section can't list a pool named local, so a module has to answer the join for it"
+	)
+
+	described := sourceKey("remote", "remote/node-3")
+	described.Description = "the source of remote"
+
+	unread := cluster.Pool{Unread: "no route"}
+	local := func(node1, node2 cluster.Pool) map[string]map[string]cluster.Pool {
+		return map[string]map[string]cluster.Pool{"local": {"node-1": node1, "node-2": node2}}
+	}
+
+	for name, tc := range map[string]struct {
+		pools   map[string]map[string]cluster.Pool // the pools beside data
+		status  string                             // of each of pools for the cluster, "" for none
+		change  func(c *model.Cluster)             // nil for nothing more
+		others  []module.Module
+		modules []api.ClusterMemberConfigKey // what others answer
+		outside []api.ClusterMemberConfigKey // what the join answers for the pools that nothing else does
+		refused string                       // "" when the join goes on
+	}{
+		"one source": {
+			pools:   local(createdFrom(own), createdFrom(own)),
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
+		},
+		"two pools and a module's": {
+			pools: map[string]map[string]cluster.Pool{
+				"local":  {"node-1": createdFrom(own), "node-2": createdFrom(own)},
+				"images": {"node-1": createdFrom("local/images"), "node-2": createdFrom("local/images")},
+				"remote": {"node-1": createdFrom("remote/node-1"), "node-2": createdFrom("remote/node-2")},
+			},
+			others:  []module.Module{configurer{}},
+			modules: []api.ClusterMemberConfigKey{sourceKey("remote", "remote/node-3")},
+			outside: []api.ClusterMemberConfigKey{sourceKey("images", "local/images"), sourceKey("local", own)},
+		},
+		"a module answers": {
+			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/node-1"), "node-2": createdFrom("remote/node-2")}},
+			others:  []module.Module{configurer{}},
+			modules: []api.ClusterMemberConfigKey{sourceKey("remote", "remote/node-3")},
+		},
+		"a module answers with a description, one source": {
+			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/x"), "node-2": createdFrom("remote/x")}},
+			others:  []module.Module{configurer{description: described.Description}},
+			modules: []api.ClusterMemberConfigKey{described},
+		},
+		"a module answers with a description, two sources": {
+			pools:   map[string]map[string]cluster.Pool{"remote": {"node-1": createdFrom("remote/x"), "node-2": createdFrom("remote/y")}},
+			others:  []module.Module{configurer{description: described.Description}},
+			modules: []api.ClusterMemberConfigKey{described},
+		},
+		"Pending for the cluster": {
+			pools:  local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: "local/other"}),
+			status: api.StoragePoolStatusPending,
+		},
+		"Pending for the cluster, unread on an Offline member": {
+			pools:  local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, unread),
+			status: api.StoragePoolStatusPending,
+			change: func(c *model.Cluster) { memberAs(c, "node-2", cluster.Offline, false) },
+		},
+		"Errored for the cluster, Pending on every member": {
+			pools:   local(cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}, cluster.Pool{Status: api.StoragePoolStatusPending, Source: own}),
+			status:  api.StoragePoolStatusErrored,
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
+		},
+		"unread on an Offline member": {
+			pools:   local(createdFrom(own), unread),
+			change:  func(c *model.Cluster) { memberAs(c, "node-2", cluster.Offline, false) },
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
+		},
+		"another source on an Evacuated member": {
+			pools:   local(createdFrom(own), createdFrom("local/other")),
+			change:  func(c *model.Cluster) { memberAs(c, "node-2", cluster.Evacuated, true) },
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
+		},
+		"the node a member already": {
+			pools: map[string]map[string]cluster.Pool{"local": {"node-1": createdFrom(own), "node-2": createdFrom(own), "node-3": unread}},
+			change: func(c *model.Cluster) {
+				clustered(c, "node-3").Members["node-3"] = model.Member{Status: cluster.Online}
+			},
+			outside: []api.ClusterMemberConfigKey{sourceKey("local", own)},
+		},
+		"two sources": {
+			pools:   local(createdFrom(own), createdFrom("local/other")),
+			refused: "pool local has the source local/incus on node-1 and local/other on node-2, and the cluster section of the topology doesn't list it. " + byModule,
+		},
+		"an empty source on the first member alone": {
+			pools:   local(createdFrom(""), createdFrom(own)),
+			refused: "pool local has no source on node-1 and local/incus on node-2, and the cluster section of the topology doesn't list it. " + byModule,
+		},
+		"an empty source on another member alone": {
+			pools:   local(createdFrom(own), createdFrom("")),
+			refused: "pool local has the source local/incus on node-1 and none on node-2, and the cluster section of the topology doesn't list it. " + byModule,
+		},
+		"another source on the last member": {
+			pools: map[string]map[string]cluster.Pool{"local": {"node-1": createdFrom(own), "node-2": createdFrom(own), "node-4": createdFrom("local/other")}},
+			change: func(c *model.Cluster) {
+				c.Members["node-4"] = model.Member{Status: cluster.Online}
+			},
+			refused: "pool local has the source local/incus on node-1 and local/other on node-4, and the cluster section of the topology doesn't list it. " + byModule,
+		},
+		"unread on an Online member": {
+			pools:   local(createdFrom(own), unread),
+			refused: "pool local on node-2 wasn't read: no route",
+		},
+		"read on no Online member": {
+			pools: local(unread, createdFrom(own)),
+			change: func(c *model.Cluster) {
+				memberAs(c, "node-1", cluster.Offline, false)
+				memberAs(c, "node-2", cluster.Evacuated, true)
+			},
+			refused: "pool local isn't in the cluster section of the topology, and no member that is Online gave its source",
+		},
+		"an empty source on every member": {
+			pools:   local(createdFrom(""), createdFrom("")),
+			refused: "pool local isn't in the cluster section of the topology, and the members that are Online have no source for it. " + byModule,
+		},
+		"two sources of a pool that the section can list": {
+			pools:   map[string]map[string]cluster.Pool{"fast": {"node-1": createdFrom("fast/incus"), "node-2": createdFrom("local/fast")}},
+			refused: "pool fast has the source fast/incus on node-1 and local/fast on node-2, and the cluster section of the topology doesn't list it. Add the pool to the section, with the storage it has on each node",
+		},
+		"an empty source on every member of a pool that the section can list": {
+			pools:   map[string]map[string]cluster.Pool{"fast": {"node-1": createdFrom(""), "node-2": createdFrom("")}},
+			refused: "pool fast isn't in the cluster section of the topology, and the members that are Online have no source for it. Add the pool to the section, or let a module answer the join for it",
+		},
+		"the source of a pool of the section": {
+			pools: local(createdFrom(own), createdFrom(own)),
+			change: func(c *model.Cluster) {
+				c.Topology.Modules["cluster"] = withSection(t, `pools:
+  - {name: data, driver: zfs, drives: [data]}
+  - {name: incus, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`).Modules["cluster"]
+			},
+			refused: "pool local has the source local/incus, which is where the topology puts pool incus on node-3. Give one of them another name",
+		},
+		"two pools refused": {
+			pools: map[string]map[string]cluster.Pool{
+				"local":  {"node-1": createdFrom(own), "node-2": unread},
+				"images": {"node-1": unread, "node-2": unread},
+			},
+			refused: "pool images on node-1 wasn't read: no route, pool local on node-2 wasn't read: no route",
+		},
+		"the pools unread": {
+			change: func(c *model.Cluster) {
+				cluster.From(c).Pools, cluster.From(c).PoolsUnread = map[string]map[string]cluster.Pool{}, "no route"
+			},
+			refused: "the cluster's pools weren't read: no route",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := toJoin(recorded(t, "clustered.json"), "node-3")
+
+			for pool, on := range tc.pools {
+				givePool(cluster.From(c), pool, tc.status, on)
+			}
+
+			if tc.change != nil {
+				tc.change(c)
+			}
+
+			planOf := func(c *model.Cluster) *plan.Plan { return joinPlan(c, cluster.JoinArgs{Node: "node-3"}, tc.others...) }
+			p := planOf(c)
+
+			if tc.refused != "" {
+				err := gateOf(t, p, outsideGate)(c)
+				if err == nil || err.Error() != tc.refused {
+					t.Fatalf("the gate %s: %v, want %q", outsideGate, err, tc.refused)
+				}
+
+				return
+			}
+
+			asked := slices.Contains(namesOf(p.Gates()), outsideGate)
+			if asked != (len(tc.outside) > 0) {
+				t.Fatalf("the plan has the gate %s: %t, want it exactly when the join answers for such a pool", outsideGate, asked)
+			}
+
+			requireHold(t, p.Gates(), c)
+
+			got, want := sentMemberConfig(t, c, "node-3", planOf), slices.Concat([]api.ClusterMemberConfigKey{sourceKey("data", "data/incus")}, tc.modules, tc.outside)
+			if !slices.Equal(got, want) {
+				t.Fatalf("node-3 joins with the member config\n%+v\nwant\n%+v", got, want)
+			}
+		})
+	}
+}
+
+func TestJoinGateOnTheSources(t *testing.T) {
+	const (
+		sourcesGate = "sources of the pools"
+		differs     = "pool data has the source local/dta on node-2, and the topology gives it data/incus there"
+	)
+
+	// withNode2 is a cluster of node-1 and node-2 that node-3 is to join, with data on node-2 as pool has it.
+	withNode2 := func(status model.MemberStatus, pool cluster.Pool) *model.Cluster {
+		c := memberAs(toJoin(recorded(t, "clustered.json"), "node-3"), "node-2", status, true)
+		cluster.From(c).Pools["data"]["node-2"] = pool
+
+		return c
+	}
+
+	beside := withNode2(cluster.Online, createdFrom("data/incus"))
+	beside.Members["node-9"], incusos.From(beside).Nodes["node-9"] = beside.Members["node-2"], incusos.From(beside).Nodes["node-2"]
+	cluster.From(beside).Pools["data"]["node-9"] = createdFrom("local/data")
+
+	unread := withNode2(cluster.Online, createdFrom("data/incus"))
+	cluster.From(unread).Pools, cluster.From(unread).PoolsUnread = map[string]map[string]cluster.Pool{}, "no route"
+
+	asRecorded := withNode2(cluster.Online, createdFrom("data/incus"))
+	planned := gateOf(t, joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}), sourcesGate)
+
+	for name, tc := range map[string]struct {
+		c    *model.Cluster
+		want string // "" when the join goes on
+	}{
+		"the topology's source":                 {asRecorded, ""},
+		"another source":                        {withNode2(cluster.Online, createdFrom("local/dta")), differs},
+		"no source":                             {withNode2(cluster.Online, createdFrom("")), "pool data on node-2 has no source in the model"},
+		"unread":                                {withNode2(cluster.Online, cluster.Pool{Unread: "no route"}), "pool data on node-2 wasn't read: no route"},
+		"another source on an Offline member":   {withNode2(cluster.Offline, createdFrom("local/dta")), ""},
+		"unread on an Offline member":           {withNode2(cluster.Offline, cluster.Pool{Unread: "no route"}), ""},
+		"another source on an Evacuated member": {withNode2(cluster.Evacuated, createdFrom("local/dta")), ""},
+		"a member that the topology lacks":      {beside, ""},
+		"the pools unread":                      {unread, "the cluster's pools weren't read: no route"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gates := joinPlan(tc.c, cluster.JoinArgs{Node: "node-3"}).Gates()
+
+			for _, gate := range gates {
+				want := ""
+				// The gate on the pools outside the section is in a plan here only when the pools are unread, and says the same.
+				if gate.Name == sourcesGate || gate.Name == outsideGate {
+					want = tc.want
+				}
+
+				requireCheck(t, gate.Check(tc.c), want)
+			}
+
+			// A resume judges a newer model than the one that the plan is made from.
+			requireCheck(t, planned(tc.c), tc.want)
+		})
+	}
+
+	cluster.From(asRecorded).Pools["local"] = map[string]cluster.Pool{"node-1": createdFrom("local/incus"), "node-2": createdFrom("local/incus")}
+	requireNames(t, "gates with a pool outside the section", namesOf(joinPlan(asRecorded, cluster.JoinArgs{Node: "node-3"}).Gates()),
+		[]string{"topology", "the cluster is formed", "node node-3 can join", "release of node-3", sourcesGate, outsideGate, "drive node-3:data"})
+
+	bootstrap := namesOf(bootstrapPlan(asRecorded, cluster.BootstrapArgs{}).Gates())
+	if slices.Contains(bootstrap, sourcesGate) {
+		t.Fatalf("the gates of a bootstrap are %q, want no %s", bootstrap, sourcesGate)
+	}
+}
+
+func TestAResumedJoinAnswersFromTheModelItWasPlannedOn(t *testing.T) {
+	withLocal := func(source string) *model.Cluster {
+		c := toJoin(recorded(t, "clustered.json"), "node-3")
+		cluster.From(c).Pools["local"] = map[string]cluster.Pool{"node-1": createdFrom(source), "node-2": createdFrom(source)}
+
+		return c
+	}
+
+	// An earlier Virga recorded no sources, so the join has none to send, whatever is read now.
+	gate := gateOf(t, joinPlan(withLocal(""), cluster.JoinArgs{Node: "node-3"}), outsideGate)
+	requireFails(t, gate(withLocal("local/incus")), "the members that are Online have no source for it")
+}
+
+func TestBootstrapLeavesAPoolOutsideTheSection(t *testing.T) {
+	c := toJoin(toJoin(recorded(t, "clustered.json"), "node-3"), "node-2")
+	cluster.From(c).Pools["local"] = map[string]cluster.Pool{"node-1": createdFrom("local/incus")}
+
+	planOf := func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) }
+
+	gates := namesOf(planOf(c).Gates())
+	if slices.Contains(gates, outsideGate) {
+		t.Fatalf("the gates of a bootstrap are %q, want no %s", gates, outsideGate)
+	}
+
+	got, want := sentMemberConfig(t, c, "node-2", planOf), []api.ClusterMemberConfigKey{sourceKey("data", "data/incus")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("node-2 joins in a bootstrap with the member config\n%+v\nwant\n%+v", got, want)
 	}
 }
 
@@ -604,7 +1078,7 @@ func answerJoining(t *testing.T, joining *fake.Node, status model.MemberStatus, 
 		n.Handle("/os/1.0/system/storage", osapi.SystemStorage{})
 		n.Handle("/1.0/certificates", []api.Certificate{})
 		n.Handle("/1.0/instances", []api.Instance{})
-		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated})
+		listPools(n, api.StoragePool{Name: "data", Driver: "zfs", Status: api.StoragePoolStatusCreated, StoragePoolPut: api.StoragePoolPut{Config: map[string]string{"source": "data/incus"}}})
 
 		// A POST asks for a join token.
 		n.HandleFunc("/1.0/cluster/members", func(r *http.Request) (int, any) {

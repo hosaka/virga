@@ -174,10 +174,12 @@
           "unread": "Cluster member \"node-1\" is offline"
         },
         "node-2": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         },
         "node-3": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         }
       }
     },

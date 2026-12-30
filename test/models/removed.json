@@ -140,10 +140,12 @@
     "pools": {
       "data": {
         "node-2": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         },
         "node-3": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         }
       }
     },

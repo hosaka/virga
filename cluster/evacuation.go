@@ -64,11 +64,13 @@ type Evacuation struct {
 func EvacuationOf(c *model.Cluster, member string) Evacuation {
 	s := From(c)
 
-	switch {
-	case s.Unread != "":
+	if s.Unread != "" {
 		return Evacuation{Unread: "the cluster's instances weren't read: " + s.Unread}
-	case s.PoolsUnread != "":
-		return Evacuation{Unread: "the cluster's pools weren't read: " + s.PoolsUnread}
+	}
+
+	err := poolsRead(s)
+	if err != nil {
+		return Evacuation{Unread: err.Error()}
 	}
 
 	var e Evacuation

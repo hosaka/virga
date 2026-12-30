@@ -5,7 +5,7 @@ set working-directory := '..'
 system_areas := "host env install layer cluster update ovn adapter ci"
 
 # The packages by the time they take, longest first. ci runs before them, any other that isn't here after them.
-system_order := "update ovn layer/rebuild cluster/remove cluster/rejoin layer/restore cluster/power install/node cluster/bootstrap adapter env/cli install/media env/create"
+system_order := "update ovn layer/rebuild cluster/remove cluster/rejoin cluster/storage layer/restore cluster/power install/node cluster/bootstrap adapter env/cli install/media env/create"
 
 [arg('args', help='Passed to go test, e.g. -run TestName')]
 [default]

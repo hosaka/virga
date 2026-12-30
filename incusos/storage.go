@@ -33,17 +33,20 @@ const importPool = "Import it with its key, POST /1.0/system/storage/:import-poo
 // wipeTimeout bounds the request that wipes a drive, which IncusOS stops with the request.
 var wipeTimeout = 5 * time.Minute
 
-// PoolSpec describes a local storage pool to create on one node: an IncusOS
-// pool on drives of the node, with one volume in it for one application.
-// [StorageGates] and [StorageSteps] take a list of them.
+// PoolSpec describes one volume for one application to create on one node, in
+// an IncusOS pool. With Drives, the pool is a local storage pool that Virga
+// creates on drives of the node. Without Drives, the pool is one that the node
+// has already. [StorageGates] and [StorageSteps] take a list of them.
 type PoolSpec struct {
 	// Name is the name of the IncusOS pool.
 	Name string
 
-	// Type is the type of the IncusOS pool, such as "zfs-raid0".
+	// Type is the type of the IncusOS pool, such as "zfs-raid0". It doesn't
+	// count without Drives.
 	Type string
 
-	// Drives are the drives that the pool is made of.
+	// Drives are the drives that the pool is made of. If there are none,
+	// the node has the pool already.
 	Drives []DriveSpec
 
 	// Volume is the name of the volume to create in the pool. If it is "",
@@ -53,6 +56,10 @@ type PoolSpec struct {
 	// Use is the application that the volume is for, as IncusOS names it.
 	// If it is "", the use is "incus".
 	Use string
+
+	// Quota is the quota of the volume in bytes. If it is 0, the volume has
+	// no quota.
+	Quota int64
 }
 
 // DriveSpec names one drive of a node in two ways: as the topology names it and
@@ -89,9 +96,14 @@ func DriveID(virtual bool, d topology.Drive) string {
 	return driveIDs + d.ID
 }
 
-// StorageGates adds to the plan p the gates on the drives that pools need on
-// node. Call it with the same pools as [StorageSteps]. c is the model that the
-// plan is built from.
+// StorageGates adds to the plan p the gates that pools need on node. Call it
+// with the same pools as [StorageSteps]. c is the model that the plan is built
+// from.
+//
+// For a pool without drives, it adds a gate with the name "pool <node>:<pool>".
+// The gate refuses the plan when node wasn't read and when node has no such
+// pool. It adds this gate one time for each name, also when more than one of
+// pools has the name.
 //
 // It adds one gate for each drive, with the name "drive <node>:<drive>". The
 // gate refuses the plan when node wasn't read, when node has no such drive,
@@ -105,8 +117,15 @@ func DriveID(virtual bool, d topology.Drive) string {
 // the drive.
 func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec) {
 	kept := From(c).Kept
+	present := map[string]bool{}
 
 	for _, pool := range pools {
+		if len(pool.Drives) == 0 && !present[pool.Name] {
+			present[pool.Name] = true
+
+			p.Gate(fmt.Sprintf("pool %s:%s", node, pool.Name), hasPool(node, pool.Name))
+		}
+
 		for _, d := range pool.Drives {
 			p.Gate(fmt.Sprintf("drive %s:%s", node, d.Name), driveRule(node, pool.Name, d))
 
@@ -120,10 +139,14 @@ func StorageGates(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec)
 }
 
 // StorageSteps adds to the plan p the steps that create pools on node. For each
-// pool it adds a step that creates the IncusOS pool and a step that creates the
-// volume in it. Each of the two is done when the model shows its result on
+// pool with drives it adds a step that creates the IncusOS pool and a step that
+// creates the volume in it. For a pool without drives it adds only the step
+// that creates the volume. Each step is done when the model shows its result on
 // node, so Virga doesn't create a pool or a volume that is there already. c is
 // the model that the plan is built from.
+//
+// The step that creates a volume gives it the quota of its [PoolSpec]. It
+// doesn't change the quota of a volume that is there already.
 //
 // wipe has the names, in the topology, of the drives that Virga can wipe. For
 // each drive of a pool that wipe names and that c shows in no pool,
@@ -148,7 +171,10 @@ func StorageSteps(p *plan.Plan, c *model.Cluster, node string, pools []PoolSpec,
 			}
 		}
 
-		p.Step(poolStep(c, node, pool))
+		if len(pool.Drives) > 0 {
+			p.Step(poolStep(c, node, pool))
+		}
+
 		p.Step(volumeStep(c, node, pool))
 	}
 }
@@ -173,6 +199,15 @@ func driveRule(node, pool string, d DriveSpec) model.Check {
 		}
 
 		return nil
+	}
+}
+
+// hasPool refuses node when it lacks the IncusOS pool named pool.
+func hasPool(node, pool string) model.Check {
+	return func(c *model.Cluster) error {
+		_, err := poolOf(c, node, pool)
+
+		return err
 	}
 }
 
@@ -230,11 +265,7 @@ func poolStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 
 			return a.Keep(moduleName, keptNow(a, c).with(node, pool))
 		},
-		Done: func(c *model.Cluster) error {
-			_, err := poolOf(c, node, pool.Name)
-
-			return err
-		},
+		Done: hasPool(node, pool.Name),
 	}
 }
 
@@ -242,16 +273,21 @@ func poolStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 func volumeStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 	name, use := cmp.Or(pool.Volume, IncusVolume), cmp.Or(pool.Use, incusUse)
 
+	quota := ""
+	if pool.Quota != 0 {
+		quota = "with a quota of " + byteSize(pool.Quota) + ", "
+	}
+
 	return plan.Step{
 		Name: fmt.Sprintf("create volume %s/%s on %s", pool.Name, name, node),
-		Say:  fmt.Sprintf("create the volume %s for the use %s in %s's pool %s, with POST /1.0/system/storage/:create-volume", name, use, node, pool.Name),
+		Say:  fmt.Sprintf("create the volume %s for the use %s in %s's pool %s, %swith POST /1.0/system/storage/:create-volume", name, use, node, pool.Name, quota),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			client, err := clientOf(a, c, node)
 			if err != nil {
 				return err
 			}
 
-			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", volume{Pool: pool.Name, Name: name, Use: use}, nil)
+			return client.Do(ctx, http.MethodPost, "/1.0/system/storage/:create-volume", volume{Pool: pool.Name, Name: name, Use: use, Quota: pool.Quota}, nil)
 		},
 		Done: func(c *model.Cluster) error {
 			p, err := poolOf(c, node, pool.Name)
@@ -268,11 +304,25 @@ func volumeStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 	}
 }
 
+// byteSize is n bytes in the largest binary unit that divides it with nothing left over.
+func byteSize(n int64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+
+	i := 0
+	for n != 0 && n%1024 == 0 && i < len(units)-1 {
+		n /= 1024
+		i++
+	}
+
+	return fmt.Sprintf("%d%s", n, units[i])
+}
+
 // volume is the body of POST /1.0/system/storage/:create-volume.
 type volume struct {
-	Pool string `json:"pool"`
-	Name string `json:"name"`
-	Use  string `json:"use"` // the application the volume is for
+	Pool  string `json:"pool"`
+	Name  string `json:"name"`
+	Use   string `json:"use"`             // the application the volume is for
+	Quota int64  `json:"quota,omitempty"` // in bytes
 }
 
 // storageRead is what GET /1.0/system/storage says, with the config as the node gave it.

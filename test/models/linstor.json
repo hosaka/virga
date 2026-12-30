@@ -185,24 +185,30 @@
     "pools": {
       "data": {
         "node-1": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         },
         "node-2": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         },
         "node-3": {
-          "status": "Created"
+          "status": "Created",
+          "source": "data/incus"
         }
       },
       "remote": {
         "node-1": {
-          "status": "Created"
+          "status": "Created",
+          "source": "remote"
         },
         "node-2": {
-          "status": "Created"
+          "status": "Created",
+          "source": "remote"
         },
         "node-3": {
-          "status": "Created"
+          "status": "Created",
+          "source": "remote"
         }
       }
     },

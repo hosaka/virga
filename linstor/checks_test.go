@@ -141,6 +141,22 @@ func stateless(t *testing.T, node, connection string) *model.Cluster {
 	})
 }
 
+// TestHealthyOnTheRecordedModel has the cluster's health check hold on a cluster with LINSTOR's own storage pool, which the cluster section lacks.
+func TestHealthyOnTheRecordedModel(t *testing.T) {
+	c := bootstrapped(t)
+
+	err := cluster.Healthy(c)
+	if err != nil {
+		t.Fatalf("Healthy: %v, want it to hold", err)
+	}
+
+	// Without a source to compare, the check would hold for nothing.
+	data := cluster.From(c).Pools["data"]["node-1"]
+	if c.Topology == nil || data.Source != "data/incus" {
+		t.Fatalf("the model has the topology %v and data on node-1 as %+v, want both read", c.Topology, data)
+	}
+}
+
 func TestChecksWithoutACluster(t *testing.T) {
 	c := model.New()
 	c.SetPart("linstor", &linstor.State{})

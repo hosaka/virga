@@ -186,13 +186,17 @@ type namer struct{ incusos.Module }
 
 func (namer) Infrastructure(*model.Cluster) []cluster.Instance { return nil }
 
-// configurer only answers for a joining member's config, with its source of the pool remote.
-type configurer struct{ incusos.Module }
+// configurer only answers for a joining member's config, with its source of the pool remote and the key's description.
+type configurer struct {
+	incusos.Module
+
+	description string
+}
 
 func (configurer) Name() string { return "configurer" }
 
-func (configurer) MemberConfig(_ *model.Cluster, a cluster.JoinArgs) []api.ClusterMemberConfigKey {
-	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/" + a.Node}}
+func (m configurer) MemberConfig(_ *model.Cluster, a cluster.JoinArgs) []api.ClusterMemberConfigKey {
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "remote", Key: "source", Value: "remote/" + a.Node, Description: m.description}}
 }
 
 // owner only names its drives, spare on every node but node-2, whose it can't tell.

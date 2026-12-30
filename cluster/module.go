@@ -25,9 +25,10 @@
 // # The checks
 //
 // A check is a function that judges a model. [Healthy] is the check behind
-// virga cluster healthy. [MemberIs], [PoolsCreatedOn] and [PoolCreated] make a
-// check for one member or one pool. Give a check to a gate, a wait or a
-// postcondition of a plan, or to a test.
+// virga cluster healthy. [PoolSources] is the part of it that compares the
+// source of each storage pool with the topology. [MemberIs], [PoolsCreatedOn]
+// and [PoolCreated] make a check for one member or one pool. Give a check to a
+// gate, a wait or a postcondition of a plan, or to a test.
 //
 // # The operations
 //
@@ -195,17 +196,17 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 
 	if c.Server != nil {
 		wg.Go(func() {
-			pools, drivers, nets, poolsUnread := observePoolsAndNetworks(ctx, t, c)
+			p, nets := observePoolsAndNetworks(ctx, t, c)
 
-			l := observeLists(ctx, t, c, drivers, nets)
-			if poolsUnread != "" {
-				l.VolumesUnread = "the pools weren't read: " + poolsUnread
+			l := observeLists(ctx, t, c, p.Drivers, nets)
+			if p.PoolsUnread != "" {
+				l.VolumesUnread = "the pools weren't read: " + p.PoolsUnread
 			}
 
 			mu.Lock()
 			defer mu.Unlock()
 
-			s.Pools, s.Drivers, s.PoolsUnread = pools, drivers, poolsUnread
+			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
 			s.NetworksUnread = nets.unread
@@ -260,10 +261,12 @@ func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{{
 		Name:    "cluster.healthy",
 		Check:   Healthy,
-		Summary: "Check that every member is online and every storage pool is created",
+		Summary: "Check that every member is online and every storage pool is created with the right source",
 		Covers: `The check passes when every member of the Incus cluster has the status Online and every
-storage pool has the status Created on every member. It fails when Virga can't read the
-cluster's pools, instances or certificates.
+storage pool has the status Created on every member. Each storage pool of the topology
+must also have, on each member, the source that the topology gives it. The source says
+where Incus keeps the pool on that member, such as local/data. The check fails when Virga
+can't read the cluster's pools, instances or certificates.
 
 It doesn't look at replicated storage, at the overlay network or at whether an instance
 runs. The linstor and ovn modules have checks for the first two.`,
@@ -463,21 +466,23 @@ func probeNode(ctx context.Context, address string) Node {
 	return Node{Answers: true}
 }
 
-// observePoolsAndNetworks reads each pool's status on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and unread says why.
-func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (pools map[string]map[string]Pool, drivers map[string]Driver, nets networks, unread string) {
+// observePoolsAndNetworks reads each pool's status for the cluster and on each member, its driver and the managed networks within RequestTimeout. When the pools can't be listed all are empty, and PoolsUnread says why.
+func observePoolsAndNetworks(ctx context.Context, t *module.Target, c *model.Cluster) (State, networks) {
 	ctx, cancel := context.WithTimeout(ctx, module.RequestTimeout)
 	defer cancel()
 
-	srv, drivers, err := readDrivers(ctx, t, c)
+	srv, s, err := listPools(ctx, t, c)
 	if err != nil {
-		why := module.WhyUnread(ctx, "the pools' read", err)
+		s = emptyLists()
+		s.PoolsUnread = module.WhyUnread(ctx, "the pools' read", err)
 
-		return map[string]map[string]Pool{}, map[string]Driver{}, networks{unread: why}, why
+		return s, networks{unread: s.PoolsUnread}
 	}
 
-	nets = readNetworks(ctx, srv)
+	nets := readNetworks(ctx, srv)
+	s.Pools = readPools(ctx, srv, slices.Sorted(maps.Keys(s.Drivers)), slices.Sorted(maps.Keys(c.Members)))
 
-	return readPools(ctx, srv, slices.Sorted(maps.Keys(drivers)), slices.Sorted(maps.Keys(c.Members))), drivers, nets, ""
+	return s, nets
 }
 
 // readNetworks lists the managed networks of the project default.
@@ -498,24 +503,29 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	return n
 }
 
-// readDrivers is each pool's driver through the cluster's API, with the connection it read them on.
-func readDrivers(ctx context.Context, t *module.Target, c *model.Cluster) (incus.InstanceServer, map[string]Driver, error) {
+// listPools is each pool's driver and its status for the cluster through the cluster's API, with the connection it read them on.
+func listPools(ctx context.Context, t *module.Target, c *model.Cluster) (incus.InstanceServer, State, error) {
 	srv, err := t.Cluster(ctx, c)
 	if err != nil {
-		return nil, nil, err
+		return nil, State{}, err
 	}
 
 	server, _, err := srv.GetServer()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the storage drivers: %w", err)
+		return nil, State{}, fmt.Errorf("the storage drivers: %w", err)
 	}
 
 	listed, err := srv.GetStoragePools()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the storage pools: %w", err)
+		return nil, State{}, fmt.Errorf("the storage pools: %w", err)
 	}
 
-	return srv, driversOf(listed, server.Environment.StorageSupportedDrivers), nil
+	statuses := map[string]string{}
+	for _, pool := range listed {
+		statuses[pool.Name] = pool.Status
+	}
+
+	return srv, State{PoolStatuses: statuses, Drivers: driversOf(listed, server.Environment.StorageSupportedDrivers)}, nil
 }
 
 // observeLists reads the instances, the certificates and every volume of the pools of drivers within RequestTimeout. When a list other than the volumes' and the projects' fails, all are empty and Unread says why.
@@ -756,5 +766,5 @@ func readPool(ctx context.Context, srv incus.InstanceServer, name string) Pool {
 		return Pool{Unread: module.WhyUnread(ctx, "the pool's read", err)}
 	}
 
-	return Pool{Status: pool.Status}
+	return Pool{Status: pool.Status, Source: pool.Config["source"]}
 }

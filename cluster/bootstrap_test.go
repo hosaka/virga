@@ -85,7 +85,7 @@ func realNodes(n int) *model.Cluster {
 	return c
 }
 
-// formed is c with members Online, each with its drive data in pool data, the volume incus in it and the Incus pool data created.
+// formed is c with members Online, each with its drive data in pool data, the volume incus in it and the Incus pool data created on that.
 func formed(c *model.Cluster, members ...string) *model.Cluster {
 	c.Server = &model.Server{Version: "7.8", Config: map[string]string{}}
 
@@ -95,7 +95,7 @@ func formed(c *model.Cluster, members ...string) *model.Cluster {
 	for _, name := range members {
 		c.Members[name] = model.Member{Address: c.Nodes[name].Address, Status: cluster.Online, Message: "Fully operational"}
 		s.Nodes[name] = cluster.Node{Answers: true, Clustered: true}
-		s.Pools["data"][name] = cluster.Pool{Status: api.StoragePoolStatusCreated}
+		s.Pools["data"][name] = createdFrom("data/incus")
 
 		changeNode(c, name, func(n *incusos.Node) {
 			n.Drives = []incusos.Drive{{ID: dataID, MemberPool: "data"}}
@@ -111,6 +111,29 @@ func changeNode(c *model.Cluster, node string, change func(n *incusos.Node)) {
 	n := incusos.From(c).Nodes[node]
 	change(&n)
 	incusos.From(c).Nodes[node] = n
+}
+
+// poolsThatDiffer is a cluster section with the pool data, in local on node-2 and node-3, and the pool bulk, in local on every node and left to the code.
+const poolsThatDiffer = `pools:
+  - {name: data, driver: zfs, drives: [data], in_local: [node-2, node-3], local_quota: 2GiB}
+  - {name: bulk, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`
+
+// recordedWithPoolsThatDiffer is the recorded model of file with poolsThatDiffer as its cluster section and data where that puts it.
+func recordedWithPoolsThatDiffer(t *testing.T, file string) *model.Cluster {
+	t.Helper()
+
+	c := recorded(t, file)
+	c.Topology.Modules["cluster"] = withSection(t, poolsThatDiffer).Modules["cluster"]
+
+	data := cluster.From(c).Pools["data"]
+	for _, node := range []string{"node-2", "node-3"} {
+		_, ok := data[node]
+		if ok {
+			data[node] = createdFrom("local/data")
+		}
+	}
+
+	return c
 }
 
 // at is c with node at the fake's address.
@@ -351,6 +374,111 @@ func (h founderHook) ClusterFormed(_ *plan.Plan, _ *model.Cluster, a cluster.Boo
 	*h.told = a.Founder
 }
 
+func TestBootstrapPlanOfPoolsThatDiffer(t *testing.T) {
+	c := recordedWithPoolsThatDiffer(t, "three-installed.json")
+	p := bootstrapPlan(c, cluster.BootstrapArgs{})
+
+	requireNames(t, "gates", namesOf(p.Gates()), []string{
+		"topology",
+		"node-1 founds the cluster",
+		"node node-1 can cluster", "node node-2 can cluster", "node node-3 can cluster",
+		"one release",
+		"drive node-1:data", "pool node-1:local", "pool node-2:local", "pool node-3:local",
+	})
+	requireHold(t, p.Gates(), c)
+
+	inLocal := func(node string) []string {
+		return []string{
+			"clear " + node + "'s certificate",
+			"create volume local/data on " + node,
+			"create volume local/bulk on " + node,
+			"join " + node,
+			node + " is online with its pools",
+		}
+	}
+
+	founder := []string{"create pool data on node-1", "create volume data/incus on node-1", "create volume local/bulk on node-1", "form the cluster on node-1", "create pool data"}
+	requireNames(t, "entries", entryNames(p), slices.Concat(founder, inLocal("node-2"), inLocal("node-3"), []string{"every member reaches the others"}))
+
+	err := p.Validate()
+	if err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	say := stepOf(t, p, "create pool data").Say
+
+	want := "create the Incus pool data, zfs on node-1's data/incus, with POST /1.0/storage-pools"
+	if say != want {
+		t.Fatalf("the step create pool data says %q, want %q", say, want)
+	}
+
+	sent := sentMemberConfig(t, c, "node-2", func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) })
+
+	source := []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: "data", Key: "source", Value: "local/data"}}
+	if !slices.Equal(sent, source) {
+		t.Fatalf("node-2 joins with the member config\n%+v\nwant\n%+v", sent, source)
+	}
+}
+
+// requireCreatedInLocal fails the test unless a bootstrap of c on founder creates the Incus pool data with the source local/data.
+func requireCreatedInLocal(t *testing.T, c *model.Cluster, founder string) {
+	t.Helper()
+
+	node := fake.NewNode(t)
+	node.Handle("/1.0", server(founder, true))
+	node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
+
+	step := stepOf(t, bootstrapPlan(at(c, founder, node), cluster.BootstrapArgs{Founder: founder}), "create pool data")
+
+	want := "create the Incus pool data, zfs on " + founder + "'s local/data, with POST /1.0/storage-pools"
+	if step.Say != want {
+		t.Fatalf("the step create pool data says %q, want %q", step.Say, want)
+	}
+
+	a, _ := action(envTarget(t, []*fake.Node{node}))
+
+	err := step.Do(t.Context(), a)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+
+	requireNames(t, "POSTs", posts(node), []string{"POST /1.0/storage-pools?target=" + founder, "POST /1.0/storage-pools"})
+
+	var defined api.StoragePoolsPost
+
+	decodeOne(t, node.Bodies("/1.0/storage-pools")[:1], &defined)
+
+	if defined.Name != "data" || !reflect.DeepEqual(defined.Config, api.ConfigMap{"source": "local/data"}) {
+		t.Fatalf("the pool is defined on %s with %+v, want data with the source local/data alone", founder, defined)
+	}
+}
+
+func TestBootstrapOnAFounderInLocal(t *testing.T) {
+	requireCreatedInLocal(t, recordedWithPoolsThatDiffer(t, "three-installed.json"), "node-2")
+}
+
+func TestBootstrapOfAPoolInLocalOnEveryNode(t *testing.T) {
+	installed := func() *model.Cluster {
+		c := recorded(t, "three-installed.json")
+		c.Topology.Modules["cluster"] = withSection(t, "pools: [{name: data, driver: zfs, in_local: [node-1, node-2, node-3]}]").Modules["cluster"]
+
+		return c
+	}
+
+	planOf := func(c *model.Cluster) *plan.Plan { return bootstrapPlan(c, cluster.BootstrapArgs{}) }
+
+	c := installed()
+	requireHold(t, planOf(c).Gates(), c)
+	requireCreatedInLocal(t, c, "node-1")
+
+	for _, node := range []string{"node-2", "node-3"} {
+		got, want := sentMemberConfig(t, installed(), node, planOf), []api.ClusterMemberConfigKey{sourceKey("data", "local/data")}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s joins with the member config\n%+v\nwant\n%+v", node, got, want)
+		}
+	}
+}
+
 func TestBootstrapGates(t *testing.T) {
 	cases := []struct {
 		change func(c *model.Cluster)
@@ -393,6 +521,26 @@ func TestBootstrapWipe(t *testing.T) {
 		requireFails(t, gateOf(t, p, "topology")(c), value)
 		requireOnlyTopology(t, p)
 	}
+}
+
+func TestWipeOfADriveOnANodeInLocal(t *testing.T) {
+	c := recordedWithPoolsThatDiffer(t, "three-installed.json")
+	p := bootstrapPlan(c, cluster.BootstrapArgs{Wipe: []string{"node-2:data"}})
+
+	err := gateOf(t, p, "topology")(c)
+
+	want := "--wipe node-2:data names drive data, which no pool of topology " + c.Topology.Name + " has on node-2"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the gate topology with --wipe node-2:data: %v, want %q", err, want)
+	}
+
+	requireOnlyTopology(t, p)
+
+	p = bootstrapPlan(c, cluster.BootstrapArgs{Wipe: []string{"node-1:data"}})
+	requireHold(t, p.Gates(), c)
+
+	wipes := slices.DeleteFunc(entryNames(p), func(name string) bool { return !strings.HasPrefix(name, "wipe ") })
+	requireNames(t, "wipes", wipes, []string{"wipe node-1:data"})
 }
 
 func TestBootstrapPassesItsGatesHalfway(t *testing.T) {

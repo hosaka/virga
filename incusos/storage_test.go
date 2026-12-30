@@ -559,3 +559,110 @@ func TestKeptDriveGetsANote(t *testing.T) {
 		t.Fatalf("the notes with nothing kept are %q, want none", notes)
 	}
 }
+
+func TestStorageStepsOfAVolumeInAPoolTheNodeHas(t *testing.T) {
+	const (
+		create = "create volume local/data on node-2"
+		say    = "create the volume data for the use incus in node-2's pool local, "
+		with   = "with POST /1.0/system/storage/:create-volume"
+	)
+
+	installed := recorded(t, "three-installed.json")
+	data := incusos.PoolSpec{Name: "local", Volume: "data", Quota: 2147483648}
+
+	planOf := func(c *model.Cluster, pools ...incusos.PoolSpec) *plan.Plan {
+		p := plan.New(nil)
+		incusos.StorageGates(p, c, "node-2", pools)
+		incusos.StorageSteps(p, c, "node-2", pools, []string{"data"})
+
+		return p
+	}
+
+	p := planOf(installed, data)
+	requireNames(t, "steps", stepNames(p), []string{create})
+
+	gate := onlyGate(t, p)
+	if p.Gates()[0].Name != "pool node-2:local" {
+		t.Fatalf("the gate is %q, want pool node-2:local", p.Gates()[0].Name)
+	}
+
+	requireGatesHold(t, p, installed)
+
+	other := data
+	other.Volume = "other"
+	onlyGate(t, planOf(installed, data, other))
+
+	for _, tc := range []struct {
+		quota int64
+		want  string // the quota as the step says it, "" for no clause
+	}{
+		{0, ""},
+		{2147483648, "2GiB"},
+		{1610612736, "1536MiB"},
+		{20000000000, "19531250KiB"},
+		{2147483649, "2147483649B"},
+	} {
+		pool := data
+		pool.Quota = tc.quota
+
+		want := say + with
+		if tc.want != "" {
+			want = say + "with a quota of " + tc.want + ", " + with
+		}
+
+		got := stepOf(t, planOf(installed, pool), create).Say
+		if got != want {
+			t.Fatalf("with the quota %d the step says %q, want %q", tc.quota, got, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		quota int64
+		want  map[string]any
+	}{
+		{2147483648, map[string]any{"pool": "local", "name": "data", "use": "incus", "quota": float64(2147483648)}},
+		{0, map[string]any{"pool": "local", "name": "data", "use": "incus"}},
+	} {
+		node := fake.NewNode(t)
+		answerRoot(node)
+
+		var body map[string]any
+
+		node.HandleFunc("/os/1.0/system/storage/:create-volume", func(r *http.Request) (int, any) {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+
+			return http.StatusOK, nil
+		})
+
+		c := recorded(t, "three-installed.json")
+		c.Nodes["node-2"] = model.Node{Address: node.Addr()}
+
+		pool := data
+		pool.Quota = tc.quota
+
+		a, _ := action(newTarget(t, true))
+
+		err := stepOf(t, planOf(c, pool), create).Do(t.Context(), a)
+		if err != nil || !reflect.DeepEqual(body, tc.want) {
+			t.Fatalf("Do = %v with the body %v, want %v", err, body, tc.want)
+		}
+	}
+
+	without := recorded(t, "three-installed.json")
+	n := incusos.From(without).Nodes["node-2"]
+	n.Pools = nil
+	incusos.From(without).Nodes["node-2"] = n
+
+	requireFails(t, gate(without), "node-2 has no pool local")
+
+	done := stepOf(t, p, create).Done
+	requireFails(t, done(installed), "node-2's pool local has no volume data")
+
+	there := recorded(t, "three-installed.json")
+	incusos.From(there).Nodes["node-2"].Pools[0].Volumes = []string{"data"}
+
+	err := done(there)
+	if err != nil {
+		t.Fatalf("the volume step's Done on a pool local with a volume data: %v", err)
+	}
+}
