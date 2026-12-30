@@ -1,7 +1,9 @@
 package incusos
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -31,10 +33,14 @@ server is where a node with the provider images gets its updates.
 
 The cluster doesn't know what that server offers, so Virga asks the server. It sends one
 GET request for the index to each server that the nodes name. If a member has LINSTOR's
-satellite, one more GET request for each channel reads the LINSTOR version of the offered
-release. These requests go from the machine that runs Virga to the images server. On a
-real cluster they go through the proxy that the machine's environment variables name, such
-as HTTPS_PROXY. If the server doesn't answer, the status says why.`,
+satellite, one more GET request for each channel reads the LINSTOR version of the
+offered release.
+
+These requests go from the machine that runs Virga to the images server. On a real
+cluster they go through the proxy that the machine's environment variables name, such as
+HTTPS_PROXY. On a virtual cluster they go to the mirror on the host, which Virga runs
+only while it installs nodes and while a test offers a release. If the server doesn't
+answer, the status says why.`,
 		Columns: Module{}.StatusColumns(),
 		Lines:   statusLines,
 		Observe: ObserveOffers,
@@ -60,8 +66,9 @@ as HTTPS_PROXY. If the server doesn't answer, the status says why.`,
 // NextUpdate and [Target] name the same release, because they judge the model
 // in the same way. NextUpdate adds a text in the words of a status. The reasons
 // of Target are for the plan of an update, so they keep the advice on how to go
-// on. The two differ in one case. When every member runs the release already,
-// Target returns it, and NextUpdate returns "" because no update is left.
+// on. The two differ in one case. When the images server offers the release that
+// every member runs, Target returns that release. NextUpdate returns "", because
+// every member runs it.
 //
 // Call [ObserveOffers] on c first. Without the offers, NextUpdate knows a
 // release only when the members staged one.
@@ -86,6 +93,57 @@ func NextUpdate(c *model.Cluster) (release, text string) {
 // everyMember reports whether every member was read and holds of release.
 func everyMember(c *model.Cluster, release string, holds func(c *model.Cluster, member, release string) error) bool {
 	return eachMember(func(c *model.Cluster, name string) error { return holds(c, name, release) })(c) == nil
+}
+
+// apart says how the members of read differ in where they get their updates. It has no URL, since the last lines of the status have those.
+func apart(c *model.Cluster, read []string) string {
+	providers := differ(c, read, func(n Node) string { return n.Provider.Name }, "has", "have", "provider")
+	channels := differ(c, read, func(n Node) string { return n.Update.Channel }, "follows", "follow", "channel")
+
+	return cmp.Or(providers, channels, "the members get their updates from different servers")
+}
+
+// differ names the members of read whose value isn't the most common one, and then the others, such as "node-3 follows the channel testing and the other members follow stable". It is "" when all have one value.
+func differ(c *model.Cluster, read []string, value func(n Node) string, has, have, noun string) string {
+	of := func(name string) string { return value(From(c).Nodes[name]) }
+	count := map[string]int{}
+	common := of(read[0])
+
+	for _, name := range read {
+		count[of(name)]++
+	}
+
+	for _, name := range read {
+		if count[of(name)] > count[common] {
+			common = of(name)
+		}
+	}
+
+	var texts, others []string
+
+	for _, name := range read {
+		switch of(name) {
+		case common:
+			others = append(others, name)
+		case "":
+			texts = append(texts, name+" "+has+" no "+noun)
+		default:
+			texts = append(texts, name+" "+has+" the "+noun+" "+of(name))
+		}
+	}
+
+	if len(texts) == 0 {
+		return ""
+	}
+
+	rest := strings.Join(others, " and ") + " " + have
+	if len(others) == 1 {
+		rest = others[0] + " " + has
+	} else if len(read) == len(c.Members) {
+		rest = "the other members " + have
+	}
+
+	return strings.Join(append(texts, rest+" "+cmp.Or(common, "none")), " and ")
 }
 
 // statusLines are what the images servers of the nodes offer, what the coming update brings, and the servers.
@@ -118,7 +176,8 @@ func statusLines(c *model.Cluster, _ []module.Module) []module.Line {
 	for _, o := range servers {
 		text := o.ServerURL
 		if o.Unread != "" {
-			text += ", not read: " + o.Unread
+			// The reason names the file at the server's URL, which the line has already.
+			text += ", not read: " + strings.ReplaceAll(o.Unread, o.ServerURL, "")
 		}
 
 		lines = append(lines, module.Line{Label: "images server", Text: text})

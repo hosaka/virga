@@ -126,10 +126,29 @@ func TestNextUpdate(t *testing.T) {
 			offering(c, "")
 			incusos.From(c).Offers[0].Unread = "connection refused"
 		}, text: "not known, the images server wasn't read"},
-		{name: "no offers", change: func(*model.Cluster) {}, text: "not known, Virga didn't read what " + recordedServer + " offers on channel " + recordedChannel},
+		{name: "no offers", change: func(*model.Cluster) {}, text: "not known, Virga didn't read what the images server offers on the channel " + recordedChannel},
 		{name: "two channels", change: func(c *model.Cluster) {
 			offering(withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" }), newerRelease)
-		}, text: "not known, node-1 follows channel " + recordedChannel + " of provider images at " + recordedServer + " and node-2 follows channel daily of provider images at " + recordedServer},
+		}, text: "not known, node-2 follows the channel daily and the other members follow " + recordedChannel},
+		{name: "two channels, the first member's is the rarer one", change: func(c *model.Cluster) {
+			offering(withNode(c, "node-1", func(n *incusos.Node) { n.Update.Channel = "daily" }), newerRelease)
+		}, text: "not known, node-1 follows the channel daily and the other members follow " + recordedChannel},
+		{name: "a channel for each member", change: func(c *model.Cluster) {
+			withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" })
+			offering(withNode(c, "node-3", func(n *incusos.Node) { n.Update.Channel = "" }), newerRelease)
+		}, text: "not known, node-2 follows the channel daily and node-3 follows no channel and node-1 follows " + recordedChannel},
+		{name: "two channels, and a member that wasn't read", change: func(c *model.Cluster) {
+			withNode(c, "node-3", func(n *incusos.Node) { *n = incusos.Node{Unread: "no route"} })
+			offering(withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" }), newerRelease)
+		}, text: "not known, node-2 follows the channel daily and node-1 follows " + recordedChannel},
+		{name: "two providers", change: func(c *model.Cluster) {
+			offering(withNode(c, "node-3", func(n *incusos.Node) { n.Provider.Name = "operations-center" }), newerRelease)
+		}, text: "not known, node-3 has the provider operations-center and the other members have images"},
+		{name: "two servers", change: func(c *model.Cluster) {
+			offering(withNode(c, "node-3", func(n *incusos.Node) {
+				n.Provider.Config = map[string]string{"server_url": "https://images.example.org/os"}
+			}), newerRelease)
+		}, text: "not known, the members get their updates from different servers"},
 		{name: "another provider", change: func(c *model.Cluster) {
 			withNodes(c, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
 		}, text: "not known, provider operations-center doesn't say what it offers"},
@@ -150,9 +169,10 @@ func TestNextUpdate(t *testing.T) {
 			t.Errorf("%s: the next update is %q, %q, want %q, %q", tc.name, release, text, tc.release, tc.text)
 		}
 
-		for _, advice := range []string{"--stage-only", "when the update began", "VIRGA_RELEASE", "c.Offer", "virga incusos update"} {
-			if strings.Contains(text, advice) {
-				t.Errorf("%s: the text is %q, want it without %q", tc.name, text, advice)
+		// Neither a plan's advice nor the server's URL, which has a line of its own.
+		for _, not := range []string{"--stage-only", "when the update began", "VIRGA_RELEASE", "c.Offer", "virga incusos update", recordedServer} {
+			if strings.Contains(text, not) {
+				t.Errorf("%s: the text is %q, want it without %q", tc.name, text, not)
 			}
 		}
 
@@ -185,12 +205,12 @@ func TestStatusLines(t *testing.T) {
 		}},
 		{name: "a server that wasn't read", change: func(c *model.Cluster) {
 			incusos.From(c).Offers = []incusos.Offer{
-				{ServerURL: recordedServer, Channel: "daily", Unread: "connection refused"},
-				{ServerURL: recordedServer, Channel: recordedChannel, Unread: "connection refused"},
+				{ServerURL: recordedServer, Channel: "daily", Unread: recordedServer + "/index.sjson: 404 Not Found"},
+				{ServerURL: recordedServer, Channel: recordedChannel, Unread: recordedServer + "/index.sjson: 404 Not Found"},
 			}
 		}, want: []module.Line{
 			{Label: "next update", Text: "not known, the images server wasn't read"},
-			{Label: "images server", Text: recordedServer + ", not read: connection refused"},
+			{Label: "images server", Text: recordedServer + ", not read: /index.sjson: 404 Not Found"},
 		}},
 		{name: "two channels of one server", change: func(c *model.Cluster) {
 			s := incusos.From(c)
@@ -213,12 +233,12 @@ func TestStatusLines(t *testing.T) {
 		}},
 		{name: "two servers, one that wasn't read", change: func(c *model.Cluster) {
 			s := incusos.From(c)
-			s.Offers = append(s.Offers, incusos.Offer{ServerURL: second, Channel: "stable", Unread: "connection refused"})
+			s.Offers = append(s.Offers, incusos.Offer{ServerURL: second, Channel: "stable", Unread: `Get "` + second + `/index.sjson": connection refused`})
 		}, want: []module.Line{
 			{Label: "offer", Text: newerRelease + " on the channel " + recordedChannel + " of " + recordedServer},
 			next,
 			{Label: "images server", Text: recordedServer},
-			{Label: "images server", Text: second + ", not read: connection refused"},
+			{Label: "images server", Text: second + `, not read: Get "/index.sjson": connection refused`},
 		}},
 		{name: "nodes that name no channel", change: func(c *model.Cluster) {
 			offering(withNodes(c, func(n *incusos.Node) { n.Update.Channel = "" }), "")

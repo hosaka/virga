@@ -752,7 +752,7 @@ func targetOf(c *model.Cluster) updateTarget {
 
 	err := agree(c)
 	if err != nil {
-		return updateTarget{why: err.Error()}
+		return updateTarget{why: err.Error(), status: "not known, " + apart(c, read)}
 	}
 
 	staged, ok := stagedByAll(c, read)
@@ -770,6 +770,7 @@ func targetOf(c *model.Cluster) updateTarget {
 	case t.why != "":
 	case !found:
 		t.why = fmt.Sprintf("Virga didn't read what %s offers on channel %s", url, channel)
+		t.status = "not known, Virga didn't read what the images server offers on the channel " + channel
 	case offer.Unread != "":
 		t.why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, offer.Unread)
 		t.status = "not known, the images server wasn't read"
