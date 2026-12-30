@@ -107,9 +107,9 @@ func evacuated(c *model.Cluster, member string) *model.Cluster {
 	return c
 }
 
-// rebooted is c with member in another boot.
+// rebooted is c with member in another boot, an hour after the one that c has it in.
 func rebooted(c *model.Cluster, member string) *model.Cluster {
-	changeNode(c, member, func(n *incusos.Node) { n.BootID = "another" })
+	changeNode(c, member, func(n *incusos.Node) { n.Booted, n.BootID = n.Booted.Add(time.Hour), "another" })
 
 	return c
 }
@@ -604,6 +604,7 @@ func TestRebootGateOnTheStagedSatellite(t *testing.T) {
 
 	// What node-2 has staged is no matter of node-3's reboot.
 	live := staged("1.35.3", "1.36.0")
+	linstor.From(live).Nodes["node-3"] = linstor.Node{Staged: "1.36.0"}
 	requireHolds(t, "node-3's gate", checkOf(t, rebooting(t, live, "node-3").Gates(), "node-3 starts the controller's satellite"), live, true)
 }
 

@@ -29,7 +29,7 @@ func bootstrapped(t *testing.T) *model.Cluster {
 	return c
 }
 
-// inSync is bootstrapped with node-1 as the database leader, no resource in use, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's.
+// inSync is bootstrapped with node-1 as the database leader, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's, each with its disks on node-1 and node-2, its tie breaker on node-3 and no replica in use.
 func inSync(t *testing.T) *model.Cluster {
 	t.Helper()
 
@@ -48,10 +48,6 @@ func inSync(t *testing.T) *model.Cluster {
 	byType := map[string]linstor.Resource{}
 
 	for _, r := range s.Resources {
-		for i := range r.Replicas {
-			r.Replicas[i].InUse = new(bool)
-		}
-
 		byType[r.IncusType] = r
 	}
 
@@ -59,8 +55,11 @@ func inSync(t *testing.T) *model.Cluster {
 	app.Name, image.Name = "app", "image"
 	app.Snapshots = []string{"s1"}
 
-	other := linstor.Resource{Name: "linstor-db", Replicas: []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}}
-	s.Resources = []linstor.Resource{app, image, other}
+	s.Resources = []linstor.Resource{app, image, {Name: "linstor-db"}}
+	for i := range s.Resources {
+		s.Resources[i].Replicas = []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}
+	}
+
 	s.Incus = append(s.Incus, "containers/incus-volume-app/s1")
 	slices.Sort(s.Incus)
 
