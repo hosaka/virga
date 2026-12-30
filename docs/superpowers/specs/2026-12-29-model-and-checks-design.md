@@ -137,4 +137,4 @@ A check is a Go function of the model that returns an error: `cluster.Healthy`, 
 - an operation's postcondition
 - `virga status` on a real cluster
 
-A check that a module lists for `virga status` is a `model.NamedCheck`. Its `Summary` and `Covers` are the summary and the description of its command, `virga cluster healthy` for one. A column that a module adds to `virga status` has a `Help`, a few words on what its values say. A module whose observation runs commands in instances, as ovn's does, implements `module.Executor`. Its `Executes` names them, for the help of each command that reads a cluster.
+A check that a module lists for `virga status` is a `model.NamedCheck`. Its `Summary` and `Covers` are the summary and the description of its command, `virga cluster healthy` for one. A column that a module adds to `virga status` has a `Help`, a few words on what its values say. A module whose observation runs commands in instances, as ovn's does, implements `module.ExecDescriber`. Its `Executes` names them, for the help of each command that reads a cluster.

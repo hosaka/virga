@@ -27,6 +27,9 @@ type Module interface {
 | `module.ExecDescriber` | which commands `Observe` runs in instances, for the help |
 | `module.Seeder` | what the module adds to a node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) |
 | `op.Owner`, `op.LocalOwner` | the module's operations and its local commands, below |
+| `op.Through` | which modules answer a hook that the module's own part in an operation has, below |
+| `op.Power` | the power-off and the power-on that `virga env stop` and `virga env start` run, [cluster](2026-12-29-module-cluster-design.md) |
+| `seam.User` | that the module's steps work on the staged copy, [Working with your HCL](2026-12-29-seam-design.md) |
 | the hooks of an operation | the module's part in it, below |
 
 - **`Observe` and `DecodePart` are one interface,** so a module can't have one without the other.

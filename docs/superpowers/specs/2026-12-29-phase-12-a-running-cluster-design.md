@@ -374,7 +374,7 @@ The models under `test/models/` are recorded once, after the code of this stage 
 - [Layers and the cache](2026-12-29-layers-design.md): what `clustered` holds.
 - [The module interface](2026-12-29-module-interface-design.md): the optional interfaces.
 - `docs/UPSTREAM.md`: a row for each fact above that is tried or read. The pool defined on each member and created. The source of a member without one in its definition. The key set on a formed cluster. A member's key for a pool that the cluster lacks. An instance on a `physical` network whose parent is a bridge, which every member's host reaches. And one more that the try found: `incus config unset storage.linstor.controller_connection` fails at the other members with `Failed to connect to Linstor`, at `localhost:3370`. Nothing in this design unsets the key.
-- `docs/ROADMAP.md`: the stage starts, and under Further work the example with `created_by: code` in the linstor section stands beside 12a's.
+- `docs/ROADMAP.md`: the stage is built, and under Further work the example with `created_by: code` in the linstor section stands beside 12a's.
 
 ### What was considered
 

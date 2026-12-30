@@ -85,7 +85,7 @@ The help is for someone who knows how operating systems and Incus work and hasn'
 - **A word of Virga's own is explained in the text that uses it:** environment, layer, gate, postcondition, infrastructure. Words from inside Virga, such as seam or observation, stay out.
 - **Sentences are plain and short,** 32 words at most, and a paragraph has 6 lines at most. `TestHelpIsPlain` in `cmd/virga` holds every command of every module of Virga to this. It isn't in `cli`, since the `go.sum` of each `virga/` lists what the tests of `cli` import.
 - **A check's help says what it covers and what it leaves to other checks,** from its `Summary` and `Covers`, [The model and checks](2026-12-29-model-and-checks-design.md).
-- **A command that reads a cluster says how.** It sends GET requests, and a module that runs commands for its part names them, `module.Executor`, [The model and checks](2026-12-29-model-and-checks-design.md).
+- **A command that reads a cluster says how.** It sends GET requests, and a module that runs commands for its part names them, `module.ExecDescriber`, [The model and checks](2026-12-29-model-and-checks-design.md).
 - **`virga status --help` explains each column,** by the column's `Help`, [The model and checks](2026-12-29-model-and-checks-design.md).
 - **`virga incusos media --help` lists what `hardware` can have,** with an example that a test builds seeds from.
 

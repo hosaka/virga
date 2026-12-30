@@ -8,7 +8,7 @@ A layer is the state of a whole virtual cluster at one point of its build, kept 
 |---|---|---|
 | `empty` | the machines, their disks, TPM and firmware state, the test LAN | the engine |
 | `installed` | IncusOS installed from seeds, every node ready, the release pinned | the engine |
-| `clustered` | the cluster formed and every node joined with its local pools, without LINSTOR for every topology | `virga cluster bootstrap`, with the parts other modules have in it |
+| `clustered` | the cluster formed and every node joined with its local pools. It has no LINSTOR, whatever the topology. | `virga cluster bootstrap`, with the parts other modules have in it |
 | `platform` | LINSTOR and OVN where used, and your infrastructure code. The reference topology has none. | the modules' operations and your code |
 | a named layer | whatever a test left, under the name it gave | that test, or `virga env snapshot create` |
 
@@ -47,7 +47,7 @@ A layer's key is a hash of the key of the layer below, the layer's data and the 
 The code is what the layer actually depends on, package by package:
 
 - **The packages** are those that build the layer and everything they import, listed with `go list -deps`.
-- **`clustered` has the code of each loaded module that owns or takes part in an operation of its build.** These are the bootstrap with its joins, the power-off and the power-on. linstor takes part in them through its hooks. A module of the repository counts only when it takes part in one of them itself.
+- **`clustered` has the code of each loaded module that owns or takes part in an operation of its build.** These are the bootstrap with its joins, the power-off and the power-on. linstor takes part in them through its hooks. A module of the repository counts when it takes part in one of them, itself or through another module's hook. None of Virga's modules has such a hook in these operations. linstor's is for `virga incusos update` alone.
 - **A package built from local source** is hashed by the content of the source and embedded files its build takes, test files left out. That covers your own modules, a replaced checkout, and Virga itself while it's being developed. [Working with your HCL](2026-12-29-seam-design.md) has what this means for a file git ignores.
 - **A released module** counts once, whichever of its packages are reachable, with the hash `go.sum` records for it, which pins its contents and not only its version string. So does a vendored module. In a `go.work` workspace the hash comes from the `go.sum` of any of its main modules, and `go.work.sum` isn't read.
 - **As the binary was built.** `go list` runs with the build's own `CGO_ENABLED`, and outside a workspace when the binary was built outside it, which Virga tells by a workspace module the build has at a released version. A binary built outside a workspace that none of its dependencies is part of, and run inside one, isn't told apart. Where another module of that workspace asks for a newer version of a shared dependency, the key has the newer version.
