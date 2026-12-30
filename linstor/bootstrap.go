@@ -8,119 +8,34 @@ import (
 	"strings"
 
 	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
-	"hosaka.cc/virga/module"
-	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 )
 
-// ControllerHost is a module that brings the LINSTOR controller in virga
-// cluster bootstrap. The linstor module doesn't bring the controller, because
-// the repository decides where the controller runs.
-//
-// Implement ControllerHost on a module of your own. The linstor module then
-// calls Controller when it adds its own part to the plan of the bootstrap. The
-// module needs nothing else to take part in the bootstrap.
-type ControllerHost interface {
-	// Controller adds to p the steps and the waits that bring the
-	// controller. When they are done, the key
-	// storage.linstor.controller_connection of Incus must name a controller
-	// that answers and that runs the version of the satellites. After these
-	// entries, the linstor module waits up to 5 minutes for such a
-	// controller.
-	//
-	// c is the model that the plan is made from, and StagedVersion returns
-	// the version of the satellites for it. A gate of the linstor module
-	// refuses the plan when the nodes don't have one version staged, so
-	// Controller can ignore the error of StagedVersion.
-	//
-	// a has the arguments of the command. a.Founder is always set, also
-	// when --founder didn't name the founder.
-	//
-	// The entries run when the founder is the only member of the cluster
-	// and Incus has no pool on LINSTOR yet.
-	Controller(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs)
-}
+var _ cluster.Bootstrapper = Module{}
 
-var (
-	_ cluster.Bootstrapper = Module{}
-	_ op.Through           = Module{}
-)
-
-// TakesPartThrough reports whether the module m takes part in the operation d
-// through the linstor module. It reports true when d is [cluster.Bootstrap] and
-// m is a [ControllerHost], and when d is [incusos.Update] and m is a
-// [ControllerUpgrader]. Virga calls it to find the modules that work in an
-// operation.
-func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
-	_, hosts := m.(ControllerHost)
-	_, upgrades := m.(ControllerUpgrader)
-
-	return hosts && d == cluster.Bootstrap || upgrades && d == incusos.Update
-}
-
-// ClusterFormed adds what brings LINSTOR up on the founder to the plan of virga
-// cluster bootstrap. Virga calls it when it makes that plan. a.Founder is the
-// founder. ClusterFormed adds nothing when the topology has no section for
-// linstor.
+// ClusterFormed adds the gate "the linstor section" to the plan of virga
+// cluster bootstrap. The gate refuses the plan when the section isn't valid, so
+// the user learns that before the cluster is formed. ClusterFormed adds nothing
+// when the topology has no section for linstor.
 //
-// The gates make sure that the section is valid, that every node has the
-// application incus-linstor with one version of the satellite staged, and that
-// LINSTOR lists no old storage pool on the founder. Then the steps and the
-// waits come in this order:
+// A bootstrap brings no LINSTOR to the founder. It forms the cluster, and
+// [Setup] brings LINSTOR to the members afterwards. While Incus uses no
+// controller in the model c, as before every first bootstrap, the plan has a
+// note that says so.
 //
-//   - Create the IncusOS pool for LINSTOR on the drives of the founder. A drive
-//     that --wipe names is erased first.
-//   - Switch on the LINSTOR service of the founder, and pin the application
-//     incus-linstor so that the satellite stays at its version.
-//   - Run the entries of each [ControllerHost], and wait up to 5 minutes until
-//     [ControllerAnswers] passes.
-//   - Register the founder in LINSTOR as a satellite, wait up to 2 minutes
-//     until the satellite is ONLINE, and create the storage pool of LINSTOR on
-//     the founder.
-//   - Create the Incus pool on LINSTOR.
-//
-// A diskless founder gets no IncusOS pool and no storage pool. The
-// postcondition is that the satellite of every member is ONLINE.
-func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, a cluster.BootstrapArgs) {
+// Virga calls ClusterFormed when it makes the plan. The part of the other nodes
+// is [Module.BeforeJoin].
+func (Module) ClusterFormed(p *plan.Plan, c *model.Cluster, _ cluster.BootstrapArgs) {
 	s := sectionGate(p, c, "the linstor section")
-	if s == nil {
-		return
+	if s != nil && From(c).Controller.Connection == "" {
+		p.Note(waitsForSetup("the cluster forms", "Its satellites wait"))
 	}
-
-	p.Gate("every node runs "+application, func(c *model.Cluster) error { return withApplication(unstaged(c, everyNode(c))...) })
-	p.Gate("one satellite version", func(c *model.Cluster) error {
-		_, err := versionOn(c, everyNode(c))
-
-		return err
-	})
-	p.Gate("LINSTOR lists no old storage pool on "+a.Founder, unjudgedWithout(firstJoining(c, a.Founder)+onControllersVersion, noOldStoragePool(s, a.Founder)))
-
-	storageEntries(p, c, s, a.Founder, a.Wipe)
-	p.Step(enableStep(c, a.Founder))
-	p.Step(pinStep(c, a.Founder))
-
-	for _, h := range plan.Hooks[ControllerHost](p) {
-		h.Controller(p, c, a)
-	}
-
-	p.Wait(controllerWait(c))
-	satelliteEntries(p, c, s, a.Founder)
-	p.Step(incusPoolStep(c, a.Founder, s))
-
-	p.Post("every member's satellite is online", everySatelliteOnline)
 }
 
-// firstJoining is the node a bootstrap on founder joins first, "" when there is no other.
-func firstJoining(c *model.Cluster, founder string) string {
-	for _, n := range c.Topology.Nodes {
-		if n.Name != founder {
-			return n.Name
-		}
-	}
-
-	return ""
+// waitsForSetup says that an operation leaves LINSTOR to the setup, since the key is unset: what happens without LINSTOR, then which satellites wait.
+func waitsForSetup(happens, wait string) string {
+	return fmt.Sprintf("%s is unset, so %s without LINSTOR. %s for virga linstor setup, which needs LINSTOR's controller", connectionKey, happens, wait)
 }
 
 // sectionGate adds the gate name over the topology's linstor section, none without a section. The settings are nil then, and when the gate fails on c.

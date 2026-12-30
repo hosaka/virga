@@ -357,18 +357,6 @@ func incusPool(s *Settings) api.StoragePoolsPost {
 	return api.StoragePoolsPost{Name: s.Pool, Driver: driver, StoragePoolPut: api.StoragePoolPut{Config: config}}
 }
 
-// incusPoolStep creates the Incus pool on LINSTOR on founder.
-func incusPoolStep(c *model.Cluster, founder string, s *Settings) plan.Step {
-	return plan.Step{
-		Name: "create the Incus pool " + s.Pool,
-		Say:  fmt.Sprintf("create the Incus pool %s on LINSTOR's storage pool %s with %d replicas of a volume, first on %s, with POST /1.0/storage-pools", s.Pool, s.StoragePool, s.PlaceCount, founder),
-		Do: func(ctx context.Context, a *plan.Action) error {
-			return cluster.CreatePool(ctx, a.Target, c, founder, incusPool(s), nil)
-		},
-		Done: cluster.PoolCreated(s.Pool, founder),
-	}
-}
-
 // definePoolStep defines the Incus pool on LINSTOR on member with its source, which a member that is defined without one never gets.
 func definePoolStep(c *model.Cluster, member string, s *Settings) plan.Step {
 	return plan.Step{

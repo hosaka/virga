@@ -11,6 +11,8 @@ import (
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 )
 
@@ -69,7 +71,18 @@ var (
 	_ incusos.Updater        = Module{}
 	_ incusos.Orderer        = Module{}
 	_ incusos.RebootRequirer = Module{}
+	_ op.Through             = Module{}
 )
+
+// TakesPartThrough reports whether the module m takes part in the operation d
+// through the linstor module. It reports true when d is [incusos.Update] and m
+// is a [ControllerUpgrader]. Virga calls it to find the modules that work in an
+// operation.
+func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
+	_, upgrades := m.(ControllerUpgrader)
+
+	return upgrades && d == incusos.Update
+}
 
 // MemberOrder returns the order that the module needs for the reboots of an
 // update, as pairs of members. Each member with LINSTOR storage comes before

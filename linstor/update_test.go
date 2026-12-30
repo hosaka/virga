@@ -17,7 +17,9 @@ import (
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/tofu"
 )
 
 // The releases of the update's tests: the one the nodes run with satellite 1.35.3, the one they are brought to with 1.36.0, and one that ships meanwhile with 1.37.0.
@@ -37,11 +39,36 @@ const (
 	online       = "every member's satellite is online"
 )
 
-// upgrader is a repository's module that brings the controller and upgrades it.
-type upgrader struct{ host }
+// upgrader is a repository's module that upgrades the controller.
+type upgrader struct{ incusos.Module }
+
+func (upgrader) Name() string { return "controller" }
 
 func (upgrader) UpgradeController(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
 	p.Step(plan.Step{Name: upgrade, Do: func(context.Context, *plan.Action) error { return nil }, Done: linstor.ControllerUpgraded})
+}
+
+func TestTakesPartThrough(t *testing.T) {
+	for _, tc := range []struct {
+		d    op.Definition
+		want []string
+	}{
+		{incusos.Update, []string{"cluster", "linstor", "controller"}},
+		{incusos.Reboot, []string{"cluster", "linstor"}},
+		{cluster.Bootstrap, []string{"linstor"}},
+		{cluster.Join, []string{"linstor"}},
+	} {
+		var names []string
+		for _, m := range op.TakingPart([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, upgrader{}}, tc.d) {
+			names = append(names, m.Name())
+		}
+
+		requireNames(t, "modules in "+tc.d.Name(), names, tc.want)
+	}
+
+	if (linstor.Module{}).TakesPartThrough(incusos.Update, tofu.Module{}) {
+		t.Fatal("a module that upgrades no controller takes part in an update through linstor")
+	}
 }
 
 // setSatellite makes the satellite of release the one that node has staged and pins, of version.

@@ -313,6 +313,12 @@ func TestSetupGates(t *testing.T) {
 		{onlineName, func(c *model.Cluster) { c.Members["node-2"] = model.Member{Status: model.Evacuated} }, "node-2 is Evacuated, not Online"},
 		{onlineName, func(c *model.Cluster) { c.MembersUnread = "no route" }, "the cluster didn't list its members: no route"},
 		{runsName, setNode("node-2", linstor.Node{}), "node-2 has no satellite staged" + getsApplication},
+		{runsName, setNode("node-3", linstor.Node{Unread: "no route"}), "node-3's satellite wasn't read: no route"},
+		{runsName, func(c *model.Cluster) { delete(linstor.From(c).Nodes, "node-3") }, "node-3 isn't in the model"},
+		{runsName, func(c *model.Cluster) {
+			linstor.From(c).Nodes["node-2"], linstor.From(c).Nodes["node-3"] = linstor.Node{}, linstor.Node{Unread: "no route"}
+		}, "node-2 has no satellite staged, node-3's satellite wasn't read: no route" + getsApplication},
+		{versionName, setNode("node-2", linstor.Node{Unread: "no route"}), "node-2's satellite wasn't read: no route"},
 		{versionName, setNode("node-2", linstor.Node{Staged: "1.36.0"}), "the nodes have different satellites staged: node-1 1.35.3, node-2 1.36.0, node-3 1.35.3"},
 		{"drive node-2:linstor", inPool("node-2", "old"), "node-2's drive linstor belongs to pool old. Delete that pool on the node, or take the drive out of pool linstor"},
 		{"LINSTOR lists no old storage pool on node-2", func(c *model.Cluster) {

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lxc/incus/v7/shared/api"
-
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
@@ -171,62 +169,94 @@ func requireContains(t *testing.T, err error, parts ...string) {
 	}
 }
 
+// The notes of a plan that leaves LINSTOR to the setup.
+const (
+	bootstrapWaits = "storage.linstor.controller_connection is unset, so the cluster forms without LINSTOR. Its satellites wait for virga linstor setup, which needs LINSTOR's controller"
+	joinWaits      = "storage.linstor.controller_connection is unset, so node-3 joins without LINSTOR. Its satellite waits for virga linstor setup, which needs LINSTOR's controller"
+)
+
+// waitingGates are the gates of the module's part in the join of node while the cluster's Incus uses no controller.
+func waitingGates(node string) []string {
+	return []string{"the linstor section, for " + node, "LINSTOR has no controller yet, for " + node}
+}
+
 func TestBootstrapPlan(t *testing.T) {
 	for _, tc := range []struct {
 		section linstor.Settings
 		founder string // --founder
 		joiners []string
-		gates   []string
-		entries []string
 	}{
-		{remote, "", []string{"node-2", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "LINSTOR lists no old storage pool on node-1", "drive node-1:linstor"}, []string{
-			"create pool linstor on node-1",
-			"create volume linstor/linstor on node-1",
-			"enable node-1's satellite",
-			"pin node-1's incus-linstor",
-			"the controller answers",
-			"register node-1 in LINSTOR",
-			"node-1's satellite is online",
-			"create LINSTOR's storage pool on node-1",
-			"create the Incus pool remote",
-		}},
-		{withoutStorage("node-2"), "node-2", []string{"node-1", "node-3"}, []string{"the linstor section", "every node runs incus-linstor", "one satellite version", "LINSTOR lists no old storage pool on node-2"}, []string{
-			"enable node-2's satellite",
-			"pin node-2's incus-linstor",
-			"the controller answers",
-			"register node-2 in LINSTOR",
-			"node-2's satellite is online",
-			"create the Incus pool remote",
-		}},
+		{remote, "", []string{"node-2", "node-3"}},
+		{remote, "node-2", []string{"node-1", "node-3"}},
+		{withoutStorage("node-2"), "", []string{"node-2", "node-3"}},
+		{byCode(), "", []string{"node-2", "node-3"}},
 	} {
-		args := cluster.BootstrapArgs{Founder: tc.founder}
-		bare := bootstrapPlan(t, installed(t, nil), args)
-		p := bootstrapPlan(t, installed(t, tc.section), args)
+		c, args := installed(t, tc.section), cluster.BootstrapArgs{Founder: tc.founder}
+		bare, p := bootstrapPlan(t, installed(t, nil), args), bootstrapPlan(t, c, args)
 
-		gates := append(checkNames(bare.Gates()), tc.gates...)
-
-		// The cluster module's pool is the last of its own entries before the first join's.
-		entries := insertAfter(entryNames(bare), "create pool data", tc.entries...)
-
+		gates := append(checkNames(bare.Gates()), sectionName)
 		for _, node := range tc.joiners {
-			gates = append(gates, joinGates(node)...)
-			entries = insertAfter(entries, fmt.Sprintf("clear %s's certificate", node), joinEntries(node)...)
+			gates = append(gates, waitingGates(node)...)
 		}
 
 		requireNames(t, "gates", checkNames(p.Gates()), gates)
-		requireNames(t, "entries", entryNames(p), entries)
-		requireNames(t, "postconditions", added(checkNames(p.Posts()), checkNames(bare.Posts())), []string{"every member's satellite is online"})
+		requireNames(t, "entries", entryNames(p), entryNames(bare))
+		requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
+		requireNames(t, "notes", added(p.Notes(), bare.Notes()), []string{bootstrapWaits})
+		requireHold(t, p.Gates(), c)
+	}
+}
+
+func TestABootstrapRunAgainOnAClusterWithLINSTOR(t *testing.T) {
+	withLINSTOR := func() *model.Cluster {
+		c := rebuilt(t)
+		delete(linstor.From(c).Satellites, "node-3")
+
+		return c
+	}
+
+	bare := func() *model.Cluster {
+		c := withLINSTOR()
+		delete(c.Topology.Modules, "linstor")
+
+		return c
+	}
+
+	c := withLINSTOR()
+	alone, join := joinPlan(t, bare()), joinPlan(t, c)
+	without, p := bootstrapPlan(t, bare(), cluster.BootstrapArgs{}), bootstrapPlan(t, c, cluster.BootstrapArgs{})
+
+	ofNode := func(names []string) []string {
+		return slices.DeleteFunc(names, func(name string) bool { return !strings.Contains(name, "node-3") })
+	}
+
+	entries := added(entryNames(p), entryNames(without))
+	requireNames(t, "gates for node-3", ofNode(added(checkNames(p.Gates()), checkNames(without.Gates()))), added(checkNames(join.Gates()), checkNames(alone.Gates())))
+	requireNames(t, "entries for node-3", ofNode(slices.Clone(entries)), added(entryNames(join), entryNames(alone)))
+
+	// The founder is a member, which the setup brings LINSTOR to.
+	requireNames(t, "entries", entries, slices.Concat(joinEntries("node-2"), joinEntries("node-3")))
+	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(without.Posts()))
+	requireHold(t, p.Gates(), c)
+
+	for _, note := range p.Notes() {
+		if strings.Contains(note, "virga linstor setup") {
+			t.Errorf("the plan has the note %q, want none that LINSTOR waits for the setup", note)
+		}
 	}
 }
 
 func TestWipesADriveOfTheNode(t *testing.T) {
-	founding := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{Wipe: []string{"node-1:linstor", "node-2:linstor"}})
-	joining := planOf(t, founded(installed(t, remote), atVersion("1.35.3")), cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:linstor"}}))
+	c := founded(installed(t, remote), atVersion("1.35.3"))
+	cluster.From(c).Nodes["node-1"] = cluster.Node{Answers: true, Clustered: true}
+
+	founding := bootstrapPlan(t, c, cluster.BootstrapArgs{Wipe: []string{"node-2:linstor", "node-3:linstor"}})
+	joining := planOf(t, c, cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:linstor"}}))
 
 	for _, tc := range []struct {
 		p     *plan.Plan
 		nodes []string
-	}{{founding, []string{"node-1", "node-2"}}, {joining, []string{"node-3"}}} {
+	}{{founding, []string{"node-2", "node-3"}}, {joining, []string{"node-3"}}} {
 		names := entryNames(tc.p)
 
 		var wipes, want []string
@@ -242,7 +272,50 @@ func TestWipesADriveOfTheNode(t *testing.T) {
 		}
 
 		requireNames(t, "wipes, each with the entry after it,", wipes, want)
+		requireHold(t, tc.p.Gates(), c)
 	}
+}
+
+// leftToSetup is the refusal of --wipe for node's drive linstor, whose pool the setup creates.
+func leftToSetup(node string) string {
+	return node + ":linstor is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe " + node + ":linstor to that command"
+}
+
+// wiping are the intents of a bootstrap and of node's join with --wipe for node's drive linstor.
+func wiping(node string) []op.Intent {
+	wipe := []string{node + ":linstor"}
+
+	return []op.Intent{cluster.Bootstrap.With(cluster.BootstrapArgs{Wipe: wipe}), cluster.Join.With(cluster.JoinArgs{Node: node, Wipe: wipe})}
+}
+
+func TestWipeOfALINSTORDriveWithoutAController(t *testing.T) {
+	for _, node := range []string{"node-1", "node-3"} {
+		for _, intent := range wiping(node) {
+			c := installed(t, remote)
+			p := planOf(t, c, intent)
+
+			requireNames(t, "gates", checkNames(p.Gates()), []string{"topology"})
+			requireNames(t, "entries", entryNames(p), nil)
+			requireError(t, p.Gates()[0].Check(c), leftToSetup(node))
+
+			// The plan has no step, so a resume is refused too once somebody set the key.
+			requireError(t, p.Gates()[0].Check(bootstrapped(t)), leftToSetup(node))
+		}
+	}
+
+	// A drive that no pool is on has the refusal it has with a controller.
+	for _, tc := range []struct {
+		section linstor.Settings
+		drive   string
+	}{{withoutStorage("node-3"), "linstor"}, {remote, "spare"}} {
+		c := installed(t, tc.section)
+		p := planOf(t, c, cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:" + tc.drive}}))
+		requireError(t, p.Gates()[0].Check(c), fmt.Sprintf("--wipe node-3:%s names drive %s, which no pool of topology %s has on node-3", tc.drive, tc.drive, c.Topology.Name))
+	}
+
+	c := installed(t, withoutStorage("node-9"))
+	p := planOf(t, c, wiping("node-3")[0])
+	requireError(t, p.Gates()[0].Check(c), fmt.Sprintf("topology %s: the section of module linstor: diskless names node-9, which is no node", c.Topology.Name))
 }
 
 func TestWipeOfADriveLINSTORIsNotOn(t *testing.T) {
@@ -281,75 +354,14 @@ func TestBootstrapWithoutTheSection(t *testing.T) {
 // getsApplication is what follows a gate's report of a node with no satellite staged.
 const getsApplication = ". A node without the application incus-linstor gets it with POST /1.0/applications on its IncusOS API, or from an image virga incusos media builds for this topology"
 
-func TestBootstrapGates(t *testing.T) {
-	for _, tc := range []struct {
-		gate   string
-		change func(s *linstor.State)
-		want   string
-	}{
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{} }, "node-2 has no satellite staged" + getsApplication},
-		{"every node runs incus-linstor", func(s *linstor.State) { s.Nodes["node-3"] = linstor.Node{Unread: "no route"} }, "node-3's satellite wasn't read: no route"},
-		{"every node runs incus-linstor", func(s *linstor.State) { delete(s.Nodes, "node-3") }, "node-3 isn't in the model"},
-		{"every node runs incus-linstor", func(s *linstor.State) {
-			s.Nodes["node-2"], s.Nodes["node-3"] = linstor.Node{}, linstor.Node{Unread: "no route"}
-		}, "node-2 has no satellite staged, node-3's satellite wasn't read: no route" + getsApplication},
-		{"one satellite version", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Staged: "1.36.0"} }, "the nodes have different satellites staged: node-1 1.35.3, node-2 1.36.0, node-3 1.35.3"},
-		{"one satellite version", func(s *linstor.State) { s.Nodes["node-2"] = linstor.Node{Unread: "no route"} }, "node-2's satellite wasn't read: no route"},
-	} {
-		c := installed(t, remote)
-		tc.change(linstor.From(c))
+func TestBootstrapGateRefusesAWrongSection(t *testing.T) {
+	c := installed(t, withoutStorage("node-9"))
+	bare, p := bootstrapPlan(t, installed(t, nil), cluster.BootstrapArgs{}), bootstrapPlan(t, c, cluster.BootstrapArgs{})
 
-		p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
-		requireError(t, checkOf(t, p.Gates(), tc.gate)(c), tc.want)
-	}
-
-	bare := bootstrapPlan(t, installed(t, nil), cluster.BootstrapArgs{})
-
-	wrong := installed(t, withoutStorage("node-9"))
-	p := bootstrapPlan(t, wrong, cluster.BootstrapArgs{})
-	requireNames(t, "gates of a wrong section", added(checkNames(p.Gates()), checkNames(bare.Gates())), []string{"the linstor section", "the linstor section, for node-2", "the linstor section, for node-3"})
-	requireNames(t, "entries of a wrong section", entryNames(p), entryNames(bare))
-	requireNames(t, "postconditions of a wrong section", checkNames(p.Posts()), checkNames(bare.Posts()))
-	requireContains(t, checkOf(t, p.Gates(), "the linstor section")(wrong), "module linstor", "node-9")
-}
-
-func TestBootstrapGatesHoldBeforeAController(t *testing.T) {
-	c := installed(t, remote)
-
-	for _, live := range []*model.Cluster{c, founded(installed(t, remote), linstor.Controller{})} {
-		// The cluster's own part knows a formed cluster's founder as clustered.
-		if live.Server != nil {
-			cluster.From(live).Nodes["node-1"] = cluster.Node{Answers: true, Clustered: true}
-		}
-
-		requireHold(t, bootstrapPlan(t, c, cluster.BootstrapArgs{}).Gates(), live)
-	}
-}
-
-func TestBootstrapGateOnAStoragePoolLINSTORStillLists(t *testing.T) {
-	c := withoutPools(bootstrapped(t), "node-1", "linstor")
-	gates := bootstrapPlan(t, c, cluster.BootstrapArgs{Wipe: []string{"node-1:linstor"}}).Gates()
-
-	var refusals []string
-
-	for _, gate := range gates {
-		err := gate.Check(c)
-		if err != nil {
-			refusals = append(refusals, gate.Name+": "+err.Error())
-		}
-	}
-
-	requireNames(t, "refusals", refusals, []string{"LINSTOR lists no old storage pool on node-1: " + stillLists("node-1") + offersWipe("node-1")})
-
-	// As before a first bootstrap has brought the controller.
-	linstor.From(c).Controller = linstor.Controller{}
-	requireHold(t, gates, c)
-
-	// As a bootstrap resumed after it created the pool finds the controller's lists unread. Only what the pool places on isn't known then.
-	resumed := bootstrapped(t)
-	linstor.From(resumed).Unread = "no route"
-
-	requireHold(t, slices.DeleteFunc(slices.Clone(gates), func(g model.NamedCheck) bool { return strings.HasPrefix(g.Name, "the pool remote can place on ") }), resumed)
+	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(bare.Gates())), []string{sectionName, "the linstor section, for node-2", "the linstor section, for node-3"})
+	requireNames(t, "entries", entryNames(p), entryNames(bare))
+	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
+	requireContains(t, checkOf(t, p.Gates(), sectionName)(c), "module linstor", "node-9")
 }
 
 func TestVersion(t *testing.T) {
@@ -367,74 +379,13 @@ func TestVersion(t *testing.T) {
 		t.Fatalf("Version() with node-2 no member = %q, %v, want 1.35.3", got, err)
 	}
 
-	requireError(t, checkOf(t, bootstrapPlan(t, c, cluster.BootstrapArgs{}).Gates(), "one satellite version")(c), "node-2's satellite wasn't read: no route")
-}
-
-// host is a repository's module that brings the controller.
-type host struct{ incusos.Module }
-
-func (host) Name() string { return "host" }
-
-func (host) Controller(p *plan.Plan, _ *model.Cluster, _ cluster.BootstrapArgs) {
-	p.Wait(plan.Wait{Name: "the repository's controller", Check: linstor.ControllerAnswers, Deadline: 1})
-}
-
-func TestBootstrapCallsTheControllerHook(t *testing.T) {
-	names := entryNames(bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}, host{}))
-	i := slices.Index(names, "pin node-1's incus-linstor")
-
-	requireNames(t, "entries after the satellite's", names[i+1:i+3], []string{"the repository's controller", "the controller answers"})
-}
-
-func TestBootstrapWithNoHook(t *testing.T) {
-	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
-
-	err := entryOf(t, p, "the controller answers").Wait.Check(founded(installed(t, remote), linstor.Controller{}))
-	requireContains(t, err, "storage.linstor.controller_connection is unset", "1.35.3", "incus config set", "resume")
-	requireWontRecover(t, err, false)
-}
-
-func TestControllerAtAnotherVersionFailsAtOnce(t *testing.T) {
-	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
-	check := entryOf(t, p, "the controller answers").Wait.Check
-
-	err := check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.36.0"}))
-	requireError(t, err, "node-1 has satellite 1.35.3 staged while the controller is 1.36.0")
-	requireWontRecover(t, err, true)
-
-	err = check(founded(installed(t, remote), linstor.Controller{Connection: "x", Version: "1.35.3"}))
-	if err != nil {
-		t.Fatalf("a controller at the satellites' version: %v", err)
-	}
-}
-
-func TestTakesPartThrough(t *testing.T) {
-	for _, tc := range []struct {
-		d    op.Definition
-		m    module.Module
-		want []string
-	}{
-		{cluster.Bootstrap, host{}, []string{"linstor", "host"}},
-		{cluster.Join, host{}, []string{"linstor"}},
-		{incusos.Update, host{}, []string{"cluster", "linstor"}},
-		{incusos.Update, upgrader{}, []string{"cluster", "linstor", "host"}},
-		{incusos.Reboot, upgrader{}, []string{"cluster", "linstor"}},
-	} {
-		var names []string
-		for _, m := range op.TakingPart([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, tc.m}, tc.d) {
-			names = append(names, m.Name())
-		}
-
-		requireNames(t, "modules in "+tc.d.Name(), names, tc.want)
-	}
-
-	if (linstor.Module{}).TakesPartThrough(cluster.Join, host{}) || (linstor.Module{}).TakesPartThrough(cluster.Bootstrap, incusos.Module{}) {
-		t.Fatal("a ControllerHost takes part in a join, or another module in a bootstrap, want neither")
-	}
+	c.Members = nil
+	_, err = linstor.StagedVersion(c)
+	requireError(t, err, "node-2's satellite wasn't read: no route")
 }
 
 func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
-	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
+	p := bootstrapPlan(t, founded(installed(t, remote), atVersion("1.35.3")), cluster.BootstrapArgs{})
 	c := pinned(bootstrapped(t))
 
 	for _, e := range p.Entries() {
@@ -462,7 +413,7 @@ func TestBootstrapIsDoneOnTheRecordedModel(t *testing.T) {
 }
 
 func TestEverySatelliteOnline(t *testing.T) {
-	check := checkOf(t, bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}).Posts(), "every member's satellite is online")
+	check := checkOf(t, setupPlan(t, toSetUp(t, remote)).Posts(), satellitesName)
 
 	c := inSync(t)
 
@@ -479,14 +430,14 @@ func TestEverySatelliteOnline(t *testing.T) {
 	requireWontRecover(t, err, true)
 }
 
-// toDo is the step name of a bootstrap's plan on c, with an action whose newest model has c's cluster use the controller at connection, "" for none.
+// toDo is the step name of a setup's plan on c with node-1 as the one member, with an action whose newest model has c's cluster use the controller at connection, "" for none.
 func toDo(t *testing.T, c *model.Cluster, name, connection string) (*plan.Step, *plan.Action) {
 	t.Helper()
 
 	target := newTarget(t)
 	target.Earlier = founded(installed(t, remote), linstor.Controller{Connection: connection})
 
-	return entryOf(t, bootstrapPlan(t, c, cluster.BootstrapArgs{}), name).Step, &plan.Action{Target: target, Say: func(string) {}}
+	return entryOf(t, entriesPlan(t, founded(c, linstor.From(c).Controller)), name).Step, &plan.Action{Target: target, Say: func(string) {}}
 }
 
 // requireNotDone fails the test unless Do of step returns an error that is final as want, with every one of parts.
@@ -818,65 +769,5 @@ func TestStoragePoolUnderOtherNames(t *testing.T) {
 	posted := node.Bodies("/1.0/storage-pools")
 	if len(posted) != 2 || !strings.Contains(posted[1], `"linstor.resource_group.storage_pool":"fast"`) {
 		t.Errorf("the pools posted are %q, want the second with storage_pool fast", posted)
-	}
-}
-
-func TestCreateTheIncusPool(t *testing.T) {
-	config := api.ConfigMap{"linstor.resource_group.storage_pool": "linstor", "linstor.resource_group.place_count": "2"}
-	define := api.StoragePoolsPost{Name: "remote", Driver: "linstor"}
-	create := api.StoragePoolsPost{Name: "remote", Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: config}}
-
-	for _, tc := range []struct {
-		status string // the pool's, "" for none
-		posts  []string
-		bodies []api.StoragePoolsPost
-	}{
-		{"", []string{"POST /1.0/storage-pools?target=node-1", "POST /1.0/storage-pools"}, []api.StoragePoolsPost{define, create}},
-		{api.StoragePoolStatusPending, []string{"POST /1.0/storage-pools"}, []api.StoragePoolsPost{create}},
-		{api.StoragePoolStatusCreated, nil, nil},
-	} {
-		node := threeNodes(t)[0]
-		node.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return http.StatusOK, nil })
-
-		if tc.status != "" {
-			node.Handle("/1.0/storage-pools/remote", api.StoragePool{Name: "remote", Driver: "linstor", Status: tc.status})
-		}
-
-		c := installed(t, remote)
-		c.Nodes["node-1"] = model.Node{Address: node.Addr()}
-		step, a := toDo(t, c, "create the Incus pool remote", "")
-
-		err := step.Do(t.Context(), a)
-		if err != nil {
-			t.Fatalf("Do with the pool %q: %v", tc.status, err)
-		}
-
-		requireNames(t, "POSTs", slices.DeleteFunc(node.Requests(), func(r string) bool { return !strings.HasPrefix(r, "POST ") }), tc.posts)
-
-		var bodies []api.StoragePoolsPost
-
-		for _, body := range node.Bodies("/1.0/storage-pools") {
-			var b api.StoragePoolsPost
-
-			err = json.Unmarshal([]byte(body), &b)
-			if err != nil {
-				t.Fatalf("the body %q: %v", body, err)
-			}
-
-			bodies = append(bodies, b)
-		}
-
-		if !reflect.DeepEqual(bodies, tc.bodies) {
-			t.Fatalf("with the pool %q the POSTs carry %+v, want %+v", tc.status, bodies, tc.bodies)
-		}
-
-		requireContains(t, step.Done(c), "remote", "node-1")
-
-		cluster.From(c).Pools = map[string]map[string]cluster.Pool{"remote": {"node-1": {Status: api.StoragePoolStatusCreated}}}
-
-		err = step.Done(c)
-		if err != nil {
-			t.Fatalf("Done with the pool Created on node-1: %v", err)
-		}
 	}
 }

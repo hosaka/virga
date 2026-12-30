@@ -457,7 +457,7 @@ func TestSatelliteOnline(t *testing.T) {
 // A controller that still starts gives its lists later, so waiting helps.
 func TestUnreadListsNameNoSetup(t *testing.T) {
 	onlyLists := changed(t, func(s *linstor.State) { *s = linstor.State{Controller: s.Controller, Unread: "no route"} })
-	everySatellite := checkOf(t, bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}).Posts(), "every member's satellite is online")
+	everySatellite := checkOf(t, setupPlan(t, toSetUp(t, remote)).Posts(), satellitesName)
 
 	for _, c := range []*model.Cluster{unreadLists(t), onlyLists} {
 		for _, check := range []model.Check{linstor.Synced, linstor.SatelliteOnline("node-2"), everySatellite} {
