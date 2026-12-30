@@ -278,21 +278,50 @@ func TestWipeRefusedByAModule(t *testing.T) {
 
 // A plan that the topology gate refused has no step, so the gate must not hold on a resume, whose newer model may be fine.
 func TestTopologyGateRefusesAPlanWithoutSteps(t *testing.T) {
-	for name, intent := range map[string]op.Intent{
-		"a bootstrap": cluster.Bootstrap.With(cluster.BootstrapArgs{}),
-		"a join":      cluster.Join.With(cluster.JoinArgs{Node: "node-1"}),
+	const wayOn = ". The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again"
+
+	withoutTopology := formed(nodes(3), "node-2")
+	withoutTopology.Topology = nil
+
+	for name, tc := range map[string]struct {
+		recorded *model.Cluster
+		intent   op.Intent
+		want     string
+	}{
+		"a bootstrap without a topology":             {withoutTopology, cluster.Bootstrap.With(cluster.BootstrapArgs{}), "bootstrap needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses"},
+		"a join without a topology":                  {withoutTopology, cluster.Join.With(cluster.JoinArgs{Node: "node-1"}), "join needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses"},
+		"a bootstrap with a wrong --founder":         {nodes(3), cluster.Bootstrap.With(cluster.BootstrapArgs{Founder: "node-9"}), "topology reference has no node node-9"},
+		"a join with a wrong --wipe":                 {formed(nodes(3), "node-2"), cluster.Join.With(cluster.JoinArgs{Node: "node-1", Wipe: []string{"node-1:nope"}}), "--wipe node-1:nope names drive nope, which no pool of topology reference has on node-1"},
+		"a join with a --wipe that a module refuses": {formed(nodes(3), "node-2"), cluster.Join.With(cluster.JoinArgs{Node: "node-1", Wipe: []string{"node-1:linstor"}}), refusedWipe},
 	} {
-		recorded := formed(nodes(3), "node-2")
-		recorded.Topology = nil
+		for resumed, want := range map[bool]string{false: tc.want, true: tc.want + wayOn} {
+			p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, refuser{}})
+			p.SetResumed(resumed)
+			tc.intent.Plan(p, tc.recorded)
+			requireOnlyTopology(t, p)
 
-		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
-		intent.Plan(p, recorded)
-		requireOnlyTopology(t, p)
-
-		err := p.Gates()[0].Check(formed(nodes(3), "node-2"))
-		if err == nil || !strings.Contains(err.Error(), "needs the cluster's topology") {
-			t.Errorf("%s: the gate on a newer model: %v, want the reason that the plan has no step", name, err)
+			err := p.Gates()[0].Check(formed(nodes(3), "node-2"))
+			if err == nil || err.Error() != want {
+				t.Errorf("%s, resumed %t: the gate on a newer model: %v, want %q", name, resumed, err, want)
+			}
 		}
+	}
+}
+
+// What the newer model alone refuses can change until the next resume, so the gate gives it as it is.
+func TestTopologyGateOnANewerModelThatItRefuses(t *testing.T) {
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+	p.SetResumed(true)
+	cluster.Join.With(cluster.JoinArgs{Node: "node-1"}).Plan(p, formed(nodes(3), "node-2"))
+
+	live := formed(nodes(3), "node-2")
+	live.Topology = nil
+
+	err := gateOf(t, p, "topology")(live)
+
+	want := "join needs the cluster's topology, which a real cluster gets from an adapter whose nodes have addresses"
+	if err == nil || err.Error() != want {
+		t.Errorf("the gate topology: %v, want %q", err, want)
 	}
 }
 

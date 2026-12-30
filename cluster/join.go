@@ -105,7 +105,9 @@ type DriveOwner interface {
 	//
 	// If OwnDrives returns an error, the first gate of the operation fails
 	// with that error. If it does so while Virga makes the plan, the plan
-	// has no step, and the gate fails with that error on every model.
+	// has no step, and the gate fails with that error on every model. When
+	// the operation is resumed, Virga then adds to the error how the user
+	// can go on.
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
 }
 
@@ -129,7 +131,9 @@ type WipeRefuser interface {
 	//
 	// If RefuseWipe returns an error, the first gate of the operation fails
 	// with that error. If it does so while Virga makes the plan, the plan
-	// has no step, and the gate fails with that error on every model.
+	// has no step, and the gate fails with that error on every model. When
+	// the operation is resumed, Virga then adds to the error how the user
+	// can go on.
 	RefuseWipe(c *model.Cluster, node, drive string) error
 }
 
@@ -734,6 +738,9 @@ type scope struct {
 	wipe     map[string][]string
 }
 
+// afterRefusedResume ends the refusal of a resume's plan. The recorded model stays as it is, so only the flags of a resume can make another plan.
+const afterRefusedResume = "The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again"
+
 // topologyGate adds the gate topology, and is what c's topology gives the operation, false when c's topology refuses it, and the gate then refuses the plan for good. only is the one node the operation changes, "" for all of them.
 func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
 	read := func(c *model.Cluster) (scope, error) {
@@ -753,6 +760,9 @@ func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe 
 	}
 
 	s, planned := read(c)
+	if planned != nil && p.Resumed() {
+		planned = fmt.Errorf("%w. %s", planned, afterRefusedResume)
+	}
 
 	p.Gate("topology", func(c *model.Cluster) error {
 		if planned != nil {
