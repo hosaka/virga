@@ -146,6 +146,35 @@ func TestAPlanFromBeforeTheKeyWasSet(t *testing.T) {
 	}
 }
 
+func TestAFirstBootstrapResumedAfterTheKeyWasSet(t *testing.T) {
+	// The record of a first bootstrap has no member, whatever the first run did since.
+	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
+
+	live := func(ctl linstor.Controller) *model.Cluster {
+		c := founded(installed(t, remote), ctl)
+		cluster.From(c).Nodes["node-1"] = cluster.Node{Answers: true, Clustered: true}
+
+		return c
+	}
+
+	requireHold(t, p.Gates(), live(linstor.Controller{}))
+
+	var refusals []string
+
+	for _, gate := range p.Gates() {
+		err := gate.Check(live(atVersion("1.35.3")))
+		if err != nil {
+			refusals = append(refusals, gate.Name+": "+err.Error())
+		}
+	}
+
+	refusal := func(node string) string {
+		return "LINSTOR has no controller yet, for " + node + ": the plan joins " + node + " without LINSTOR's steps, since storage.linstor.controller_connection was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes " + node + " a satellite first"
+	}
+
+	requireNames(t, "refusals", refusals, []string{refusal("node-2"), refusal("node-3")})
+}
+
 func TestJoinPlannedBeforeTheKeyWasUnset(t *testing.T) {
 	p := joinPlan(t, founded(installed(t, remote), atVersion("1.35.3")))
 	live := founded(installed(t, remote), linstor.Controller{})
@@ -158,7 +187,7 @@ func TestJoinPlannedBeforeTheKeyWasUnset(t *testing.T) {
 }
 
 func TestWipeOfADriveOfAMember(t *testing.T) {
-	// The controller is there and the setup didn't run, so node-1 has no pool for LINSTOR, which a bootstrap doesn't create on a member.
+	// The controller is there and the setup didn't run, so node-1 has no pool for LINSTOR, which a bootstrap doesn't create on the founder.
 	c := founded(installed(t, remote), atVersion("1.35.3"))
 	gate := planOf(t, c, wiping("node-1")[0]).Gates()[0].Check
 	requireError(t, gate(c), leftToSetup("node-1"))

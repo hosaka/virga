@@ -24,10 +24,10 @@ var (
 // onControllersVersion ends the name of the gate on a joining node's satellite.
 const onControllersVersion = "'s satellite is the controller's version"
 
-// BeforeJoin adds the part of the module that comes before the node a.Node joins
-// the cluster. Virga calls it for the plan of virga cluster join and for each
-// join of a bootstrap. BeforeJoin adds nothing when the topology has no section
-// for linstor.
+// BeforeJoin adds the part of the module that comes before the node a.Node
+// joins the cluster. Virga calls it for the plan of virga cluster join and for
+// each join of a bootstrap. BeforeJoin adds nothing when the topology has no
+// section for linstor.
 //
 // The part depends on the key storage.linstor.controller_connection of Incus in
 // c, which is the model that the plan is made from.
@@ -38,9 +38,9 @@ const onControllersVersion = "'s satellite is the controller's version"
 // setup. The gates make sure of these things:
 //
 //   - The section is valid.
-//   - The key is still unset when the gates are judged. If somebody set it after
-//     the plan was made, the join can fail, because Incus mounts its pool on
-//     LINSTOR only on a node with a satellite, and the plan has no step that
+//   - The key is still unset when the gates are judged. If somebody set it
+//     after the plan was made, the join can fail, because Incus mounts its pool
+//     on LINSTOR only on a node with a satellite, and the plan has no step that
 //     makes one. The error says to abandon the operation and to run it again.
 //
 // While the key is set, Incus uses a controller, and BeforeJoin adds what makes
@@ -150,9 +150,9 @@ func sourceOf(c *model.Cluster, pool string) string {
 //
 // OwnDrives returns nil while the key storage.linstor.controller_connection of
 // Incus is unset. A join and a bootstrap then create no pool for LINSTOR, so
-// they must not accept --wipe for its drives. [Setup] creates the pool and takes
-// --wipe itself. OwnDrives also returns nil for a diskless node, and when the
-// topology has no section for linstor.
+// they must not accept --wipe for its drives. [Setup] creates the pool and
+// takes --wipe itself. OwnDrives also returns nil for a diskless node, and when
+// the topology has no section for linstor.
 //
 // It returns an error when the section isn't valid, as [Settings] says.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
@@ -164,14 +164,17 @@ func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 	return s.Drives, nil
 }
 
-// RefuseWipe returns an error for a drive of the linstor section when a join
-// and a bootstrap create no pool on it, and [Setup] does. The error names the
-// command virga linstor setup, which takes --wipe for that drive. This is so in
-// two cases:
+// RefuseWipe returns an error for a drive of the linstor section when [Setup]
+// takes --wipe for that drive, and a join and a bootstrap don't. The error
+// names the command virga linstor setup. This is so in two cases:
 //
-//   - The key storage.linstor.controller_connection of Incus is unset.
+//   - The key storage.linstor.controller_connection of Incus is unset. A join
+//     and a bootstrap then create no pool for LINSTOR.
 //   - The key is set, and node is a member of the cluster already and has no
-//     IncusOS pool for LINSTOR, because the setup didn't run yet.
+//     IncusOS pool for LINSTOR, because the setup didn't run yet. A bootstrap
+//     that somebody runs again creates no such pool on the founder. It can
+//     create the pool on another member, but --wipe for that member goes to the
+//     setup too.
 //
 // RefuseWipe returns nil for every other drive, for a diskless node, and when
 // the topology has no valid section for linstor.
@@ -189,7 +192,7 @@ func (Module) RefuseWipe(c *model.Cluster, node, drive string) error {
 	return fmt.Errorf("%s:%s is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe %s:%s to that command", node, drive, node, drive)
 }
 
-// leftToSetup reports whether the setup is what creates node's IncusOS pool for LINSTOR, and no join. A node that joined with LINSTOR has the pool, which shows once the node is ready.
+// leftToSetup reports whether the setup is what takes --wipe for node's drives for LINSTOR, and no join. A node that joined with LINSTOR has the IncusOS pool, which shows once the node is ready.
 func leftToSetup(c *model.Cluster, s *Settings, node string) bool {
 	_, member := c.Members[node]
 
