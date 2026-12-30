@@ -22,7 +22,7 @@
 - The texts of an update's plan stay as they are. `linstor/planned_test.go` and the tests of `incusos.Target` pass unchanged.
 - No new dependency. Contributions stay compatible with Apache 2.0.
 - A status changes nothing on the cluster. Its extra read sends GET requests alone.
-- The names `module.StatusOwner`, `module.Status`, `module.Line`, `module.Report`, `module.ReportOf`, `incusos.ObserveOffers`, `incusos.Coming` and `harness.Status` are this plan's. A task may pick a better one and then says so in its report, so that the later tasks' briefs follow.
+- The names `module.StatusOwner`, `module.Status`, `module.Line`, `module.Report`, `module.ReportOf`, `incusos.ObserveOffers`, `incusos.NextUpdate` and `harness.Status` are this plan's. A task may pick a better one and then says so in its report, so that the later tasks' briefs follow.
 
 ## Review Focus
 
@@ -121,19 +121,19 @@ func (r Report) Text(label string) []string // the texts of the lines with label
 func ObserveOffers(ctx context.Context, t *module.Target, c *model.Cluster) error // observeOffers, exported
 func (Module) Status() module.Status
 
-// Coming returns the release that the coming update brings, and the text of
-// the line "next update" of the module's status. release is "" when the text
-// starts with "none" or "not known".
-func Coming(c *model.Cluster) (release, text string)
+// NextUpdate returns the release that the coming update brings, and the text
+// of the line "next update" of the module's status. release is "" when the
+// text starts with "none" or "not known".
+func NextUpdate(c *model.Cluster) (release, text string)
 ```
 
 - [ ] **Step 1: Write the failing tests** in `incusos/status_test.go`. A helper `offered(c, release)` sets one offer on the model for the server and channel of its first read member.
   - `TestStatusOnRecordedModels`: the table format of `module.ReportOf(incusos.Module{}.Status(), c, nil)` on `clustered.json` with a newer offer and on `three-staged.json` equals the file under `testdata`. A helper draws the report as Task 2 does without the checks: the table through `incuscli.RenderTable`, an empty line, the padded lines. `go test ./incusos -run TestStatusOnRecordedModels -update` writes the files.
   - `TestStatusColumnsAreThoseOfVirgaStatus`: the headers and the cells equal `StatusColumns()` for every node of `lost.json`.
-  - `TestComing`, a table of cases with the texts of the spec's table for incusos, each on `clustered.json` changed by the test: a newer offer gives `brings IncusOS <offered>`, every member staged it gives `brings IncusOS <release>, which every member staged`, the offer equal to what runs gives `none, every member runs IncusOS <release>, the newest that the images server offers`, an offer with `Release` empty gives `none, the images server has no release on the channel <channel>`, a member ahead gives `none, <member> runs <release>, newer than the offered <offered>`, an offer with `Unread` gives `not known, the images server wasn't read`, and no offers at all, two channels, another provider and no member read each give `not known, ` and a reason that has neither `--stage-only` nor `when the update began` nor `VIRGA_RELEASE` in it.
+  - `TestNextUpdate`, a table of cases with the texts of the spec's table for incusos, each on `clustered.json` changed by the test: a newer offer gives `brings IncusOS <offered>`, every member staged it gives `brings IncusOS <release>, which every member staged`, the offer equal to what runs gives `none, every member runs IncusOS <release>, the newest that the images server offers`, an offer with `Release` empty gives `none, the images server has no release on the channel <channel>`, a member ahead gives `none, <member> runs <release>, newer than the offered <offered>`, an offer with `Unread` gives `not known, the images server wasn't read`, and no offers at all, two channels, another provider and no member read each give `not known, ` and a reason that has neither `--stage-only` nor `when the update began` nor `VIRGA_RELEASE` in it.
   - `TestStatusLines`: with one server the labels are `offer`, `next update`, `images server` in that order, the offer is `<release> on the channel <channel>` and the last line is the URL alone. With `Unread` there is no `offer` line and the last line is `<url>, not read: <reason>`. With offers of two servers there are two last lines and each `offer` ends with ` of <url>`. On a model whose members have another provider than `images` there is no `images server` line.
-- [ ] **Step 2: Run** `go test ./incusos -run 'Status|Coming'`. Expected: it doesn't compile.
-- [ ] **Step 3: Implement.** Rename `observeOffers` to `ObserveOffers` with a doc comment, and keep `Update`'s spec on it. `Status()` has the five columns of `StatusColumns()`, `Observe: ObserveOffers`, and a `Description` that says: the status also asks the images server of the nodes' provider for its index, with one GET request for each server from the machine that runs Virga, through the proxy on a real cluster. `Coming` takes its cases from the same code as `Target`: split the reason of each case in `Target` from the hints that `Target` appends, so that `Target` returns the texts that it returns today and `Coming` has the reason alone. The signature of `Target` stays.
+- [ ] **Step 2: Run** `go test ./incusos -run 'Status|NextUpdate'`. Expected: it doesn't compile.
+- [ ] **Step 3: Implement.** Rename `observeOffers` to `ObserveOffers` with a doc comment, and keep `Update`'s spec on it. `Status()` has the five columns of `StatusColumns()`, `Observe: ObserveOffers`, and a `Description` that says: the status also asks the images server of the nodes' provider for its index, with one GET request for each server from the machine that runs Virga, through the proxy on a real cluster. The doc comment of `NextUpdate` says how it stands to `Target`: both name the same release, `NextUpdate` adds a text in the words of a status, and the reasons of `Target` keep the advice for a plan. `NextUpdate` takes its cases from the same code as `Target`: split the reason of each case in `Target` from the hints that `Target` appends, so that `Target` returns the texts that it returns today and `NextUpdate` has the reason alone. The signature of `Target` stays.
 - [ ] **Step 4: Change the doc comments** of `State.Offers`, `Offered` and `Target` so that they name the statuses of incusos and linstor beside the update as the readers of the offers.
 - [ ] **Step 5: Run** `go test ./incusos`. Expected: PASS, with the tests of `Target` unchanged.
 - [ ] **Step 6: Commit** `incusos: Add the module's status`.
@@ -145,7 +145,7 @@ func Coming(c *model.Cluster) (release, text string)
 - Create: `linstor/status.go`, `linstor/status_test.go`, `linstor/testdata/status-linstor.txt`
 
 **Interfaces:**
-- Consumes: Task 1, and `incusos.ObserveOffers` and `incusos.Coming` of Task 3.
+- Consumes: Task 1, and `incusos.ObserveOffers` and `incusos.NextUpdate` of Task 3.
 - Produces: `func (Module) Status() module.Status`.
 
 - [ ] **Step 1: Write the failing tests** in `linstor/status_test.go`, on `test/models/linstor.json` loaded with the modules `incusos`, `cluster` and `linstor`, and with an offer that the test sets, `Satellite` included:
@@ -155,7 +155,7 @@ func Coming(c *model.Cluster) (release, text string)
   - `TestTheHelpOfRuns`: the `Help` of the column `RUNS` ends with `Virga works it out from the controller's version and the controller's connection to the satellite, and doesn't read it from the node`. The `Help` of `PINNED` says that an update lifts the pin to stage the new satellite and sets it again.
   - `TestControllerLine`: `1.35.3, the instance <instance> of the project <project> on <member>` with the recorded values, `<version>, at <connection>` without an instance, `none, storage.linstor.controller_connection is unset`, and `not read: <reason>`.
   - `TestRebootLines`: one line for each node whose `RUNS` differs from its `SATELLITE`, `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts` and `node-2 runs another satellite than the 1.36.1 on its disk, which its next reboot starts`. No line for a node whose `RUNS` is `-`.
-  - `TestNextUpdate`, a table of cases with the texts of the spec's table for linstor. The two endings are cases of their own: with `loaded` holding a module `controller` that is a `linstor.ControllerUpgrader` the text is `brings LINSTOR 1.36.1 with IncusOS <release>. The controller is 1.35.3, and the module controller upgrades it`. With two such modules it ends with `, and the modules a and b upgrade it`. With none it ends with `, and no loaded module upgrades it. The update then stops before the first reboot, at its wait "LINSTOR's controller runs the staged version"`. The other cases: `leaves LINSTOR at 1.35.3, which IncusOS <release> has too`, the older version with `An update refuses that`, the controller not read with `The controller wasn't read`, the text of `incusos.Coming` when it names no release, `not known, the LINSTOR version of IncusOS <release> wasn't read: <reason>` and the same without a reason, and `not known, no member staged the satellite of IncusOS <release>, and the members' provider doesn't offer that release`.
+  - `TestNextUpdate`, a table of cases with the texts of the spec's table for linstor. The two endings are cases of their own: with `loaded` holding a module `controller` that is a `linstor.ControllerUpgrader` the text is `brings LINSTOR 1.36.1 with IncusOS <release>. The controller is 1.35.3, and the module controller upgrades it`. With two such modules it ends with `, and the modules a and b upgrade it`. With none it ends with `, and no loaded module upgrades it. The update then stops before the first reboot, at its wait "LINSTOR's controller runs the staged version"`. The other cases: `leaves LINSTOR at 1.35.3, which IncusOS <release> has too`, the older version with `An update refuses that`, the controller not read with `The controller wasn't read`, the text of `incusos.NextUpdate` when it names no release, `not known, the LINSTOR version of IncusOS <release> wasn't read: <reason>` and the same without a reason, and `not known, no member staged the satellite of IncusOS <release>, and the members' provider doesn't offer that release`.
   - `TestTheWaitInTheStatusIsThePlans`: the name in the ending equals the constant `afterUpgrade`.
   - `TestStatusWithoutTheSection`: on `clustered.json`, which has no linstor section, `ReportOf` doesn't panic, every column but `NODE` is `-`, and `controller` is `none, storage.linstor.controller_connection is unset`.
 - [ ] **Step 2: Run** `go test ./linstor -run 'Status|Runs|Line|NextUpdate|Columns|TheHelp|TheWait'`. Expected: it doesn't compile.
