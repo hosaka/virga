@@ -221,20 +221,25 @@ type StatusColumns interface {
 	StatusColumns() []Column
 }
 
-// Column is one column of the table that virga status prints.
+// Column is one column of a table with a row for each node. That is the table of
+// virga status, for the columns of [StatusColumns], or the table of a module's
+// status, for the columns of [Status].
 type Column struct {
 	// Header is the heading of the column. Virga's own headings are in
 	// upper case, such as ANSWERS.
 	Header string
 
 	// Help is a phrase that says what the values of the column mean, such
-	// as "whether anything answers at the node's address". virga status
-	// --help prints it beside the heading. If Help is "", the help lists
-	// the heading alone.
+	// as "whether anything answers at the node's address". The help of the
+	// command that prints the table, virga status or virga <module> status,
+	// prints it beside the heading. If Help is "", the help lists the
+	// heading alone.
 	Help string
 
 	// Value returns the cell of one node. c is a model with the part of
-	// every loaded [Observer], and node is a name in its Nodes.
+	// every loaded [Observer], and node is a name in its Nodes. In the
+	// table of a module's status, c also has what the Observe of the status
+	// read.
 	Value func(c *model.Cluster, node string) string
 }
 

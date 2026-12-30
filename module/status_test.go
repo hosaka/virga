@@ -1,6 +1,7 @@
 package module_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -63,6 +64,16 @@ func TestLinesGetTheLoadedModules(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("Lines got the modules %q, want %q", got, want)
 	}
+}
+
+func TestReportOfDoesNotCallObserve(t *testing.T) {
+	status := module.Status{Observe: func(context.Context, *module.Target, *model.Cluster) error {
+		t.Error("ReportOf called Observe")
+
+		return nil
+	}}
+
+	module.ReportOf(status, twoNodes(), nil)
 }
 
 func TestReportText(t *testing.T) {
