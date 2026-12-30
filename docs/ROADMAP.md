@@ -153,7 +153,8 @@ The table shows where each operation or part was proven. A decide test runs the 
 | a reinstall after an update | | yes, 2026-12-23, releases 202612151427 and 202612192303 | |
 | the system tests on a CI runner, started by hand with no release named | | yes, 2026-12-23, releases 202612192303 and 202612151427 | |
 | tofu's apply of a staged repository, a placement edit | | yes, release 202612192303 | |
-| linstor's part in bootstrap and join, a controller that tofu makes | yes | yes, release 202612192303 | |
+| linstor's setup on a formed cluster, a bootstrap and its joins that leave LINSTOR to the setup, a controller that tofu makes | yes, 2026-12-30 | yes, 2026-12-30, release 202612240411 | |
+| linstor's part in a join after the setup | yes, 2026-12-30 | | |
 | linstor's part in poweroff and poweron, a volume that grew | yes | yes, release 202612240411 | |
 | linstor's part in update and reboot, the controller's upgrade | yes | yes, releases 202612192303 and 202612240411 | |
 | ovn's part in poweroff, poweron, a member's reboot and join, centrals that a module of the repository sets up | yes | yes, release 202612240411 | |
