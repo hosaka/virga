@@ -12,9 +12,9 @@ import (
 )
 
 // Codec has the decoder of each module's part, by the name of the module. A
-// decoder is the DecodePart of the module. [Decode] and [Load] read a saved
-// model with it, and the function Codec of [hosaka.cc/virga/module] makes one
-// from a list of modules.
+// decoder is the DecodePart of the module. The decoder is nil for a module that
+// has no part. [Decode] and [Load] read a saved model with it, and the function
+// Codec of [hosaka.cc/virga/module] makes one from a list of modules.
 type Codec map[string]func(data []byte) (any, error)
 
 // core is the Cluster without its MarshalJSON, so its fields encode as a plain struct.
@@ -58,7 +58,8 @@ func (c *Cluster) MarshalJSON() ([]byte, error) {
 
 // Decode reads a saved model from data, which is JSON as [Cluster.MarshalJSON]
 // writes it. It decodes the part of each module with the decoder that codec has
-// for that module.
+// for that module. If that decoder is nil, Decode passes over the part, and the
+// model has no part of that module.
 //
 // Decode returns an error when data has a part of a module that codec lacks,
 // when the core has a field that this version of Virga doesn't know, and when a
@@ -89,6 +90,10 @@ func Decode(data []byte, codec Codec) (*Cluster, error) {
 		decode, ok := codec[module]
 		if !ok {
 			return nil, fmt.Errorf("the saved state has a part of module %s, which isn't loaded here", module)
+		}
+
+		if decode == nil {
+			continue
 		}
 
 		part, err := decode(doc[module])

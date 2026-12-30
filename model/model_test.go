@@ -78,6 +78,20 @@ func TestDocumentRoundTrips(t *testing.T) {
 	}
 }
 
+func TestDecodePassesOverAPartWithoutADecoder(t *testing.T) {
+	saved := []byte(`{"core":{"nodes":{},"members":{}},"fake":{"N":3},"plain":{}}`)
+
+	c, err := model.Decode(saved, model.Codec{"fake": decodeFake, "plain": nil})
+	if err != nil || c.HasPart("plain") || !c.HasPart("fake") {
+		t.Fatalf("Decode() = %+v, %v, want fake's part and none of plain", c, err)
+	}
+
+	_, err = model.Decode(saved, model.Codec{"fake": decodeFake})
+	if err == nil || !strings.Contains(err.Error(), "a part of module plain, which isn't loaded here") {
+		t.Fatalf("Decode() with a codec that lacks plain = %v, want an error that plain isn't loaded", err)
+	}
+}
+
 func TestEmptyModel(t *testing.T) {
 	data, err := json.Marshal(model.New())
 	if err != nil {
