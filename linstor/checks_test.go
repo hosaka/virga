@@ -51,7 +51,13 @@ func inSync(t *testing.T) *model.Cluster {
 		byType[r.IncusType] = r
 	}
 
-	app, image := byType["containers"], byType["images"]
+	app, hasApp := byType["containers"]
+	image, hasImage := byType["images"]
+
+	if !hasApp || !hasImage {
+		t.Fatalf("the model has no resource of a container or none of an image, it has %+v", s.Resources)
+	}
+
 	app.Name, image.Name = "app", "image"
 	app.Snapshots = []string{"s1"}
 

@@ -245,7 +245,7 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 
 	// What the module names itself is infrastructure too.
 	both := on("remote")
-	cluster.From(both).Instances[1].Pools = []string{"remote"}
+	setInstance(both, "linstor-controller", func(i *cluster.Instance) { i.Pools = []string{"remote"} })
 	requireError(t, gate(both), "default/linstor-controller"+onLinstor+", default/ovn-central"+onLinstor)
 
 	unread := on("data")
@@ -807,11 +807,21 @@ func TestClearTheExactSizeOfAVolumeThatIsGone(t *testing.T) {
 	}
 }
 
-func TestPowerOnPlan(t *testing.T) {
+// appStopped is the cluster with its volume at the exact size after a power-off, which stopped the app and kept it.
+func appStopped(t *testing.T) *model.Cluster {
+	t.Helper()
+
 	c := withVolume(t, exact)
-	s := cluster.From(c)
-	s.Instances[0].Status = "Stopped"
-	s.Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: s.Instances[0].LastUsed}}}
+	setInstance(c, "app", func(i *cluster.Instance) {
+		i.Status = "Stopped"
+		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed}}}
+	})
+
+	return c
+}
+
+func TestPowerOnPlan(t *testing.T) {
+	c := appStopped(t)
 
 	p := planOf(t, c, cluster.PowerOn.With(cluster.PowerOnArgs{}))
 	requireNames(t, "entries", entryNames(p), []string{
@@ -833,7 +843,7 @@ func TestPowerOnPlan(t *testing.T) {
 	requireError(t, synced.Check(down), offline+", 4 connections to node-2 are down")
 
 	stopped := withVolume(t, exact)
-	cluster.From(stopped).Instances[1].Status = "Stopped"
+	setInstance(stopped, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 	requireError(t, entryOf(t, p, "every infrastructure instance is running").Wait.Check(stopped), "default/linstor-controller is Stopped")
 
 	*linstor.From(c) = linstor.State{}
@@ -846,10 +856,7 @@ const startController = "If LINSTOR's controller runs in an instance that is sto
 func TestPowerOnWaitsSayHowToGoOn(t *testing.T) {
 	const inSyncFirst = "LINSTOR has to be in sync first. See to what the report names and resume the operation. incus start starts an app that can't wait"
 
-	c := withVolume(t, exact)
-	s := cluster.From(c)
-	s.Instances[0].Status = "Stopped"
-	s.Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: "default", Name: "app", LastUsed: s.Instances[0].LastUsed}}}
+	c := appStopped(t)
 
 	for _, tc := range []struct {
 		began []string // by an earlier run
