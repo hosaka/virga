@@ -175,6 +175,32 @@ func TestObserveRunsInOrder(t *testing.T) {
 	}
 }
 
+func TestObserveLeavesOutAModuleWithoutAPart(t *testing.T) {
+	a := testModule{name: "a", observe: func(*model.Cluster, json.RawMessage) (any, error) { return "A", nil }}
+
+	c, err := module.Observe(t.Context(), envTarget(t, newCluster(t)), []module.Module{plain("plain"), a})
+	if err != nil || c.HasPart("plain") || !c.HasPart("a") {
+		t.Fatalf("Observe() = %+v, %v, want a's part and none of plain", c, err)
+	}
+
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	doc := map[string]json.RawMessage{}
+
+	err = json.Unmarshal(data, &doc)
+	if err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+
+	keys := slices.Sorted(maps.Keys(doc))
+	if !slices.Equal(keys, []string{"a", "core"}) {
+		t.Fatalf("the model's keys are %v, want [a core] without plain", keys)
+	}
+}
+
 // keeper is a module.Keeper that holds docs, or fails with err, and notes the clusters it was asked for.
 type keeper struct {
 	docs  map[string]json.RawMessage
