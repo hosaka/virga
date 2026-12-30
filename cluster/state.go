@@ -314,7 +314,7 @@ type Certificate struct {
 // From returns the part of the cluster module in the model c.
 //
 // From panics when c has no such part. A model has the part when [Module] is
-// among the loaded modules, and in [module.Module.Observe] of your module when
+// among the loaded modules, and in [module.Observer.Observe] of your module when
 // its Reads names "cluster". Call HasPart of [model.Cluster] first where a
 // model can lack the part, as in [module.Diagnoser.Diagnose].
 func From(c *model.Cluster) *State {
