@@ -699,17 +699,29 @@ func TestCreatePoolAgainAfterAFailure(t *testing.T) {
 func TestDefinePool(t *testing.T) {
 	post := api.StoragePoolsPost{Name: "remote", Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"source": "remote"}}}
 
+	on := func(members ...string) api.StoragePool {
+		return api.StoragePool{Name: "remote", Driver: "linstor", Status: api.StoragePoolStatusPending, Locations: members}
+	}
+
 	for name, tc := range map[string]struct {
+		pool   any // what GET /1.0/storage-pools/remote answers, nil for a 404
 		status int
 		answer any
 		want   string // what the error contains, "" for none
+		posted bool
 	}{
-		"defined":                 {http.StatusOK, nil, ""},
-		"an answer with an error": {http.StatusBadRequest, "The storage pool already defined on member", "already defined"},
+		"no pool":                    {nil, http.StatusOK, nil, "", true},
+		"the pool on node-1 alone":   {on("node-1"), http.StatusOK, nil, "", true},
+		"the pool on node-2 as well": {on("node-1", "node-2"), http.StatusBadRequest, "The storage pool already defined on member", "", false},
+		"an answer with an error":    {nil, http.StatusBadRequest, "Storage pool already exists with a different driver", "different driver", true},
 	} {
 		first, second := fake.NewNode(t), fake.NewNode(t)
 		second.Handle("/1.0", server("node-2", true))
 		second.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return tc.status, tc.answer })
+
+		if tc.pool != nil {
+			second.Handle("/1.0/storage-pools/remote", tc.pool)
+		}
 
 		c := at(at(nodes(3), "node-1", first), "node-2", second)
 
@@ -722,15 +734,22 @@ func TestDefinePool(t *testing.T) {
 			t.Fatalf("DefinePool with %s: %v, final %t, want a final error containing %q", name, err, plan.IsFinal(err), tc.want)
 		}
 
-		requireNames(t, "POSTs", posts(second), []string{"POST /1.0/storage-pools?target=node-2"})
 		requireNames(t, "requests to node-1", first.Requests(), nil)
+
+		if !tc.posted {
+			requireNames(t, "POSTs with "+name, posts(second), nil)
+
+			continue
+		}
+
+		requireNames(t, "POSTs with "+name, posts(second), []string{"POST /1.0/storage-pools?target=node-2"})
 
 		var body api.StoragePoolsPost
 
 		decodeOne(t, second.Bodies("/1.0/storage-pools"), &body)
 
 		if !reflect.DeepEqual(body, post) {
-			t.Fatalf("the POST carries %+v, want %+v", body, post)
+			t.Fatalf("the POST with %s carries %+v, want %+v", name, body, post)
 		}
 	}
 }

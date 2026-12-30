@@ -317,18 +317,30 @@ func CreatePool(ctx context.Context, t *module.Target, c *model.Cluster, founder
 // pool defined, [CreatePool] creates it for the cluster. DefinePool is made for
 // the Do of a step.
 //
+// DefinePool reads the pool first. If the pool is defined on member already,
+// DefinePool changes nothing and returns nil. It does not compare the
+// configuration there with post.
+//
 // post has the name and the driver of the pool. Its configuration has only keys
 // that each member sets for itself, such as source, because Incus refuses every
 // other key and a description here. t is the target to reach the cluster
 // through, and c is a model that has the address of member.
 //
-// If Incus answers with an error, DefinePool marks the error with [plan.Final],
-// so that the step fails at once. Incus does so when member has the pool
-// already.
+// If Incus answers a request with an error, DefinePool marks the error with
+// [plan.Final], so that the step fails at once.
 func DefinePool(ctx context.Context, t *module.Target, c *model.Cluster, member string, post api.StoragePoolsPost) error {
 	srv, _, err := reach(ctx, t, []string{c.Nodes[member].Address})
 	if err != nil {
 		return err
+	}
+
+	existing, _, err := srv.GetStoragePool(post.Name)
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return answered(nil, err)
+	}
+
+	if err == nil && slices.Contains(existing.Locations, member) {
+		return nil
 	}
 
 	return answered(nil, srv.UseTarget(member).CreateStoragePool(post))
