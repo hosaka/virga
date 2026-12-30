@@ -124,13 +124,16 @@ const (
 // Module is the cluster module. Add a Module{} to the Modules of your
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
-// Module implements [module.Module], [module.Diagnoser],
-// [module.StatusColumns], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga
-// calls its methods. A module of your own doesn't call them.
+// Module implements [module.Module], [module.Observer], [module.Checker],
+// [module.Diagnoser], [module.StatusColumns], [op.Owner], [op.Power] and
+// [incusos.Rebooter]. Virga calls its methods. A module of your own doesn't
+// call them.
 type Module struct{}
 
 var (
 	_ module.Module        = Module{}
+	_ module.Observer      = Module{}
+	_ module.Checker       = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ op.Owner             = Module{}
