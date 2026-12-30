@@ -77,10 +77,11 @@ const moduleName = "ovn"
 // [hosaka.cc/virga.Setup]. Virga calls its methods, and a module of your own
 // doesn't.
 //
-// Module implements [module.Module]: it reads its part of the model, which is a
-// [State], and it has the checks. It also implements these interfaces, which
+// Module implements [module.Module]. It also implements these interfaces, which
 // Virga looks for on every module:
 //
+//   - [module.Observer], to read its part of the model, which is a [State].
+//   - [module.Checker], for its checks.
 //   - [module.ExecDescriber], because it runs commands in the instances of the
 //     centrals when it reads the cluster.
 //   - [cluster.Infrastructure], to name the instances of the centrals as
@@ -98,6 +99,8 @@ type Module struct{}
 
 var (
 	_ module.Module          = Module{}
+	_ module.Observer        = Module{}
+	_ module.Checker         = Module{}
 	_ module.ExecDescriber   = Module{}
 	_ cluster.Infrastructure = Module{}
 )
