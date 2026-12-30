@@ -244,6 +244,16 @@ func TestNextUpdate(t *testing.T) {
 		changeNode(otherProvider, name, func(n *incusos.Node) { n.Provider.Name = "operations-center" })
 	}
 
+	noChannel := allStaged(outdated(t), incusos.From(offering(outdated(t), "")).Offers...)
+	incusos.From(noChannel).Offers[0].Channel = ""
+
+	for name := range noChannel.Members {
+		changeNode(noChannel, name, func(n *incusos.Node) { n.Update.Channel = "" })
+	}
+
+	noController := at("")
+	linstor.From(noController).Controller = linstor.Controller{}
+
 	const (
 		brings  = "brings LINSTOR 1.36.1 with IncusOS " + target
 		changes = brings + ". The controller is 1.35.3, and "
@@ -276,12 +286,14 @@ func TestNextUpdate(t *testing.T) {
 		"a controller that wasn't read": {
 			silent(at("1.35.3")), []module.Module{upgrader{}}, brings + ". The controller wasn't read",
 		},
+		"no controller":              {noController, []module.Module{upgrader{}}, brings + ". Incus uses no LINSTOR controller"},
 		"no update":                  {runsOffer, nil, "none, every member runs IncusOS " + before + ", the newest that the images server offers"},
 		"a release that isn't known": {noOffer, nil, "not known, the images server wasn't read"},
 		"a version that wasn't read, with a reason":    {carrying(outdated(t), "", "404 Not Found"), nil, unread + ": 404 Not Found"},
 		"a version that wasn't read, without a reason": {outdated(t), nil, unread},
 		"an index that wasn't read":                    {unreadIndex, nil, unread + ": connection refused"},
 		"a provider that doesn't say":                  {otherProvider, nil, unread},
+		"members that follow no channel":               {noChannel, nil, unread},
 		"a release that isn't offered": {
 			olderOffer, nil, "not known, no member staged the satellite of IncusOS " + target + ", and the members' provider doesn't offer that release",
 		},

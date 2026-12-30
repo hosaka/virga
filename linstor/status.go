@@ -21,9 +21,9 @@ import (
 //   - PINNED is "yes" or "no", and it says whether the node pins the
 //     application incus-linstor.
 //   - RUNS is the version that the satellite runs now. Virga works it out from
-//     the version of the controller and the Connection of the [Satellite]. It is
-//     "not" and the version of the controller when the satellite runs another
-//     version and Virga can't tell which one.
+//     the version of the controller and the Connection of the [Satellite]. It
+//     is "not" and the version of the controller when the satellite runs
+//     another version and Virga can't tell which one.
 //   - CONNECTION is the Connection of the [Satellite].
 //   - STORAGE has the names of the storage pools that LINSTOR has on the node.
 //
@@ -31,7 +31,8 @@ import (
 //
 // The lines under the table are:
 //
-//   - controller is the version of the controller and where the controller runs.
+//   - controller is the version of the controller and where the controller
+//     runs.
 //   - reboot is there once for each node whose next reboot starts another
 //     satellite than the one that runs.
 //   - next update says which version of LINSTOR the coming update brings. If
@@ -172,12 +173,15 @@ func nextUpdate(c *model.Cluster, loaded []module.Module) string {
 		return text
 	}
 
-	coming, current := comingOf(c), From(c).Controller.Version
+	coming, ctl := comingOf(c), From(c).Controller
+	current := ctl.Version
 	brings := fmt.Sprintf("brings LINSTOR %s with IncusOS %s", coming.version, coming.release)
 
 	switch {
 	case coming.version == "":
 		return versionUnknown(coming)
+	case ctl.Connection == "":
+		return brings + ". Incus uses no LINSTOR controller"
 	case current == "":
 		return brings + ". The controller wasn't read"
 	case coming.version == current:

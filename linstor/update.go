@@ -351,7 +351,7 @@ func comingOf(c *model.Cluster) comingSatellite {
 	case offer.Unread != "":
 		return comingSatellite{release: release, why: "what the members' provider offers wasn't read: " + offer.Unread, unread: offer.Unread}
 	case offer.Release == "" || offer.Release < release:
-		return comingSatellite{release: release, why: noOffer, notOffered: true}
+		return comingSatellite{release: release, why: noOffer, notOffered: offer.Channel != ""}
 	case offer.SatelliteUnread != "":
 		return comingSatellite{release: offer.Release, why: fmt.Sprintf("the version %s carries wasn't read: %s", offer.Release, offer.SatelliteUnread), unread: offer.SatelliteUnread}
 	case offer.Satellite == "":
