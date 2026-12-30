@@ -202,8 +202,8 @@ func TestHelpWarnsFirst(t *testing.T) {
 }
 
 func TestHelpOfAModuleWithChecksAloneNamesNoOperation(t *testing.T) {
-	help := helps(t, everyModule())["virga linstor"]
-	if !strings.HasPrefix(help, "Checks of the linstor module.\n\nA check reads") || strings.Contains(help, "An operation") {
-		t.Errorf("virga linstor --help is\n%s\nwant what a check is, and no operation", help)
+	help := helps(t, everyModule())["virga ovn"]
+	if !strings.HasPrefix(help, "Checks of the ovn module.\n\nA check reads") || strings.Contains(help, "An operation") {
+		t.Errorf("virga ovn --help is\n%s\nwant what a check is, and no operation", help)
 	}
 }
