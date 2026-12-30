@@ -1,15 +1,13 @@
 package cli
 
 import (
-	"bytes"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/internal/reporttext"
 	"hosaka.cc/virga/module"
 )
 
@@ -77,35 +75,15 @@ func (a *app) moduleStatus(cmd *cobra.Command, m module.Module, s module.Status)
 		return render(a.stdout, a.format, report.Header, report.Rows, statusDocument{Model: c, Checks: evaluate(a.modules, c), Lines: report.Lines})
 	}
 
-	var table bytes.Buffer
-
-	if report.Header != nil {
-		err = render(&table, a.format, report.Header, report.Rows, nil)
-		if err != nil {
-			return err
-		}
+	drawn, err := reporttext.Draw(report, string(a.format))
+	if err != nil {
+		return err
 	}
 
-	parts := []string{table.String(), labelledLines(report.Lines), checkLines(evaluate([]module.Module{m}, c))}
+	parts := []string{drawn, checkLines(evaluate([]module.Module{m}, c))}
 	parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 
 	_, err = io.WriteString(a.stdout, strings.Join(parts, "\n"))
 
 	return err
-}
-
-// labelledLines are a line per line of a status, its label padded to the widest label and two spaces.
-func labelledLines(lines []module.Line) string {
-	width := 0
-	for _, line := range lines {
-		width = max(width, utf8.RuneCountInString(line.Label))
-	}
-
-	var text strings.Builder
-
-	for _, line := range lines {
-		fmt.Fprintf(&text, "%-*s%s\n", width+2, line.Label, line.Text)
-	}
-
-	return text.String()
 }
