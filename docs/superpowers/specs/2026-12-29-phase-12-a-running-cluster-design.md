@@ -434,7 +434,7 @@ type StatusOwner interface {
 type Status struct {
 	Description string
 	Columns     []Column
-	Lines       func(c *model.Cluster) []Line
+	Lines       func(c *model.Cluster, loaded []Module) []Line
 	Observe     func(ctx context.Context, t *Target, c *model.Cluster) error
 }
 
@@ -444,14 +444,14 @@ type Line struct {
 ```
 
 - **`Columns` are the columns of the table after `NODE`,** which Virga adds as the first column. The rows are the nodes of the model by name, as in `virga status`. A status without columns has no table.
-- **`Lines` gives the lines under the table,** in the order that the status shows them. A label can repeat, as `central` does in ovn. Each line is one line of text, and Virga doesn't wrap it. If `Lines` is nil, the status has none.
+- **`Lines` gives the lines under the table,** in the order that the status shows them. A label can repeat, as `central` does in ovn. `loaded` are the modules that Virga loaded, in the order in which it observes them, as `plan.Hooks` gives them to a plan. A line can so say what another module does, and linstor's line `next update` names the module that upgrades the controller, below. The columns get the model alone. Each line is one line of text, and Virga doesn't wrap it. If `Lines` is nil, the status has none.
 - **`Observe` reads what the status needs beyond the observation,** into the model, and changes nothing on the cluster. It has the meaning of the `Observe` of an operation's spec, [Operations](2026-12-29-operations-design.md): Virga calls it once, on the model that it observed, before it asks the columns and the lines. A read that fails puts its reason into the model, and a line shows it. If the status can't go on at all, `Observe` returns an error.
 - **`Description` is the text that the command's help starts with.** A status with an `Observe` says there which requests that read sends and to whom, because the help of the other reading commands promises requests to the cluster alone.
 - **`StatusColumns` stays as it is,** for `virga status`. A module can have it, a status, or both, and the two lists of columns are independent.
 - **The doc comment shows the assertion line,** `var _ module.StatusOwner = Module{}`, as the other optional interfaces do.
 - **`status` is then a name that the module can't give anything else.** If a module with a status has an operation, a check or a local command of that name, Virga refuses to start.
 
-One function of the package `module` turns a status and a model into the header, the rows and the lines. The command and the test harness both draw from it.
+One function of the package `module` turns a status, a model and the loaded modules into the header, the rows and the lines. The command and the test harness both draw from it.
 
 ### The command
 
@@ -464,7 +464,7 @@ node-2  1.35.3     yes     1.35.3  ONLINE      linstor
 node-3  1.35.3     yes     1.35.3  ONLINE      -
 
 controller   1.35.3, the instance linstor-controller of the project default on node-1
-next update  brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3, so the update needs a module that upgrades it
+next update  brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3, and the module controller upgrades it
 
 ok    linstor.synced
 ok    linstor.agrees
@@ -477,6 +477,7 @@ ok    linstor.agrees
 | `json`, `yaml` | the document of `virga status`, the model with the results of every module's checks, and beside them `lines`, a list of `label` and `text`. The model is the one that the status's `Observe` wrote to, so the offers are in it. |
 
 - **A part that is empty is left out with its empty line:** a status without columns, without lines, or of a module without checks.
+- **The help names the exit codes,** and says of 0 that it is the code when the cluster was read, also when a check under the lines fails.
 - **The exit codes are those of `virga status`.** If the cluster was read, the code is 0, whatever the lines and the checks say. If the cluster couldn't be read or `Observe` returned an error, it is 1.
 - **The help has the description, the columns with their help, and the paragraph on how Virga reads the cluster,** as the help of `virga status` has them. The help of the module's group names the status beside its operations and checks.
 - **The checks are judged on the model with the offers.** No check of the three modules reads the offers but through `incusos.Target`, which an update's gates read in the same way.
@@ -496,7 +497,7 @@ ok    linstor.agrees
 |---|---|
 | `SATELLITE` | the version on the node's disk, `Staged`. It is the one that the node runs after its next start. `-` when the node has no `incus-linstor` or wasn't read. |
 | `PINNED` | `yes` or `no`, and `-` where `SATELLITE` is `-` |
-| `RUNS` | the version that the satellite runs now, by the rule below |
+| `RUNS` | the version that the satellite runs now, by the rule below. Its help says in one sentence where the value comes from: `Virga works it out from the controller's version and the controller's connection to the satellite, and doesn't read it from the node`. |
 | `CONNECTION` | the status of the controller's connection to the satellite, such as `ONLINE`. `-` when the controller's lists weren't read or don't have the node. |
 | `STORAGE` | the storage pools that LINSTOR has on the node, comma-joined, and `-` for none |
 
@@ -517,13 +518,17 @@ The lines, in this order:
 
 | Case | Text |
 |---|---|
-| The update brings another version than the controller's | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3, so the update needs a module that upgrades it` |
+| The update brings another version than the controller's | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3`, and then one of the two endings below |
 | The update brings the controller's version | `leaves LINSTOR at 1.35.3, which IncusOS 202612300210 has too` |
 | The update brings an older version than the controller's | `brings LINSTOR 1.35.3 with IncusOS 202612300210, older than the controller's 1.36.1. An update refuses that` |
 | incusos's status has `none` or `not known` for the release | the same text as incusos's line, below |
 | The release is known and its satellite's version isn't | `not known, the LINSTOR version of IncusOS 202612300210 wasn't read: <reason>`, or without the reason when there is none. When no member staged that release's satellite and the provider doesn't offer the release, it is `not known, no member staged the satellite of IncusOS 202612300210, and the members' provider doesn't offer that release`. |
 | The controller's version isn't known, and the coming one is | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller wasn't read` |
 
+- **The line says whether a loaded module upgrades the controller,** when the update brings a newer version than the controller's. The status looks among `loaded` for the modules that are a `linstor.ControllerUpgrader`, as the plan of an update does with `plan.Hooks`.
+  - With such a module the text ends with `, and the module controller upgrades it`, with the module's name. For more than one it is `, and the modules a and b upgrade it`.
+  - Without one it ends with `, and no loaded module upgrades it. The update then stops at its wait for the controller, before the first reboot`.
+  - The status names the module and doesn't ask it. Whether the module adds a step for this update shows only in the plan, so `virga incusos update --dry-run` still has the last word.
 - **If the version is known, the line names it.** The test of the example leans on that.
 - **The version comes from `comingVersion`,** which the plan of an update uses, so the status and the plan can't name different versions for one model. The release in the text is the one whose satellite that version is.
 - **The words of a reason are the status's own.** The reasons of `comingVersion` and `incusos.Target` are written for a plan: one is the end of the plan's sentence, and `Target` ends some with advice on `--stage-only` and says `when the update began`. The plan keeps its texts, and the tests that hold them stay as they are. How the two functions give the status a reason without those words is the builder's to pick, and the signature of `Target` stays.
@@ -581,7 +586,7 @@ s := c.Status(t, linstor.Module{})
 ### The proof
 
 - **Unit tests of each status on the recorded models,** `test/models/linstor.json`, `ovn.json` and `three-staged.json`. Each test sets the offers on the model, since no recorded model has them, and holds the whole output of the table format against a file under the package's `testdata`.
-- **Decide tests of `RUNS` and of each text of `next update`,** on models that the test changes: a satellite at `VERSION_MISMATCH` with each of the two staged versions, a controller that wasn't read, an offer that wasn't read, a newer and an older coming version, and no update due.
+- **Decide tests of `RUNS` and of each text of `next update`,** on models that the test changes: a satellite at `VERSION_MISMATCH` with each of the two staged versions, a controller that wasn't read, an offer that wasn't read, a newer and an older coming version, and no update due. And the two endings of `next update`, with and without a loaded module that is a `linstor.ControllerUpgrader`.
 - **Tests of the command:** each format of a status, the help, a module without checks or without lines, and the refusal of a module that has a status and a check named `status`.
 - **`TestUpdateMovesLINSTOR` of `examples/cluster-linstor`.** After `c.Offer` and before the update, the line `next update` of linstor's status names a version. After the update that is the version of the controller and the `SATELLITE` of every node.
 - **A scenario of `examples/cluster-ovn` reads ovn's status once,** and every node is a chassis in it.
