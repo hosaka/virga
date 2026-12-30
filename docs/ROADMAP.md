@@ -39,7 +39,7 @@ The design of a phase that is not built yet says what the phase must deliver. Wh
 | [Phase 12: Virga on a cluster that runs already](superpowers/specs/2026-12-29-phase-12-a-running-cluster-design.md) | 12a and 12b are built, the other stages are not | A repository whose cluster was built without Virga starts to use Virga. The phase has four stages: 12a for a pool that differs from node to node, 12b for LINSTOR that comes after the cluster is formed, 12c for a status for each module, and 12d for `virga init --cluster <remote>`. |
 | [Phase 13: a node is replaced](superpowers/specs/2026-12-28-phase-13-a-node-is-replaced-design.md) | Not built | Virga removes a node that is lost for good, installs it again and joins it under its name. The phase has four stages: 13a for an exact removal, 13b for a plain cluster, 13c for a cluster with LINSTOR, and 13d for a cluster with OVN. |
 | [Phase 14: the LINSTOR controller comes back with its database](superpowers/specs/2026-12-28-phase-14-linstor-controller-comes-back-design.md) | Not built | Virga replaces the member that runs the controller of LINSTOR. The database of the controller is lost with that member. |
-| [Phase 15: operations that stop halfway](superpowers/specs/2026-12-28-phase-15-operations-that-stop-halfway-design.md) | Not built | The phase fixes updates, reboots, power-offs and power-ons on LINSTOR and OVN that stop halfway, or that begin on a cluster that is not whole. |
+| [Phase 15: operations that stop halfway](superpowers/specs/2026-12-28-phase-15-operations-that-stop-halfway-design.md) | Not built | The phase fixes updates, reboots, power-offs, power-ons and joins on LINSTOR and OVN that stop halfway, or that begin on a cluster that is not whole. |
 
 ## Further work
 
@@ -57,6 +57,8 @@ These items have no phase yet. The longer items have their detail in [Further wo
 - A first repeat of the question `Done` after 2 seconds. In the operation records of two complete runs of `just test system`, it saves 0 seconds in a run, [A first re-ask of `Done` after 2 seconds](superpowers/specs/2026-12-29-further-work-design.md#a-first-re-ask-of-done-after-2-seconds).
 - `virga env delete` for an environment whose stored topology this Virga cannot read. A topology with a field that this Virga does not know is an example. The command refuses although it only has to delete the environment, because `unfinishedOn` in `cli/env.go` passes over `env.ErrSchema` and nothing else. Until this is fixed, delete such an environment on the branch that created it, as `docs/TESTING.md` says.
 - A daemon with an API on top of the library. If environments ever need to live longer than the sessions of their users, the daemon holds them.
+- A refusal of `virga linstor setup` that says which version to change. When a member has another version of the satellite staged than the controller runs, the setup's first gate has both versions, `node-3 has satellite 1.35.3 staged while the controller is 1.36.0`. The refusal of a join goes on with what the join needs, [linstor](superpowers/specs/2026-12-29-module-linstor-design.md), and the setup's does not.
+- The failure text of the step `create pool <pool> on <node>`, read against `virga linstor setup`. The text ends with `or resume with --wipe <node>:<drive>` and is older than the setup. Nobody compared it with what the setup accepts for `--wipe`.
 
 ### The virtual cluster and its layers
 
@@ -86,6 +88,7 @@ These items have no phase yet. The longer items have their detail in [Further wo
 - The refusal of a root that reads another state, as the rule in [tofu](superpowers/specs/2026-12-29-module-tofu-design.md) says. The providers that a root needs do not show it, because `terraform_data` belongs to the built-in provider as `terraform_remote_state` does. So Virga must look at the code of the root and of its modules.
 - An example whose code creates its Incus pools, on a cluster with a storage node. Phase 12a proves `created_by: code` in the system tests, where the test creates the pool through the API, [Phase 12a](superpowers/specs/2026-12-29-phase-12-a-running-cluster-design.md#the-proof-of-a-pool-that-the-code-creates). The example waits for a release of the Incus provider that imports the entry of a pool for one member. The commit `storage_pool: Add target to the import ID` brings that import, and v1.2.1, the newest release, does not have it. A scenario with a node that was never a member waits for the same release.
 - An example whose code creates the Incus pool on LINSTOR, with `created_by: code` in the section of `linstor`. Such code defines the pool on each member too, so the example waits for the same release of the provider. Until then, unit tests of the plan prove the key, [Phase 12b](superpowers/specs/2026-12-29-phase-12-a-running-cluster-design.md#the-proof).
+- `tofu.Module` without the methods that do nothing in it. `Observe`, `DecodePart` and `Checks` are optional, [The module interface](superpowers/specs/2026-12-29-module-interface-design.md), and the modules of the examples leave them out. `tofu.Module` still has the three, so every model has an empty part `tofu`.
 
 ### OVN
 
@@ -135,6 +138,8 @@ These items have no phase yet. The longer items have their detail in [Further wo
 - A pinned release outlives upstream only in the release store. Upstream lists three stable releases at a time. You can install an older release for as long as you keep its directory.
 - A LINSTOR controller on `http` has no authentication. Anything that reaches its port can change the storage of the cluster. `examples/cluster-linstor` has its controller that way, which is right for a test and wrong for a real cluster.
 - Virga does not bring the controller of LINSTOR to a real cluster. `virga controller setup` of `examples/cluster-linstor` applies tofu code, and the gate of tofu refuses a real cluster, [tofu](superpowers/specs/2026-12-29-module-tofu-design.md). On a real cluster, you run `virga cluster bootstrap`, install the controller by your own means, run `virga linstor setup`, and then apply the whole code yourself, [linstor](superpowers/specs/2026-12-29-module-linstor-design.md#virga-linstor-setup).
+- A module of a repository that still has the method `Controller` of the earlier hook compiles, and Virga never calls the method. `linstor.ControllerHost` is gone, so no assertion line can name it. The note of a bootstrap names `virga linstor setup`, and that is the only sign.
+- `virga controller setup` of `examples/cluster-linstor` installs the version of the satellite that the members have staged. If the members have a newer version staged than some of them run, as after an update that was abandoned halfway, the command brings the controller to the newer version, and nothing refuses it. Nobody tried that. It can happen on an environment only, because the gate of tofu refuses a real cluster.
 
 ## What was tested
 

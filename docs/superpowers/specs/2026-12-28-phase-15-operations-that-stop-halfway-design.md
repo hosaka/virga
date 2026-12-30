@@ -1,6 +1,6 @@
 # Phase 15: operations that stop halfway
 
-**Delivers:** fixes to updates, reboots, power-offs and power-ons on LINSTOR and OVN that stop halfway or begin on a cluster that isn't whole. No node is lost for good in any of them.
+**Delivers:** fixes to updates, reboots, power-offs, power-ons and joins on LINSTOR and OVN that stop halfway or begin on a cluster that isn't whole. No node is lost for good in any of them.
 
 On LINSTOR through an update and a reboot:
 
@@ -11,6 +11,11 @@ On LINSTOR through an update and a reboot:
 On LINSTOR through a power-off:
 
 - **A power-off right after a volume was made isn't refused for a replica that LINSTOR is slow to report.** LINSTOR gives no `in_use` for a replica that it is still making, [Assumptions about upstream](../../UPSTREAM.md). For a replica of an app's volume that took under 2 seconds in seven creations. For a replica of the image's volume it took about 6 seconds in three of the seven. The gate `whether each replica is in use is known` waits 10. Once, in a build of the layer `platform` of `examples/cluster-linstor`, one replica on node-1 had none for over 11 seconds. The power-off began one second after the example's setup had created the app, and the gate refused with `Virga can't tell whether 1 replica on node-1 is in use while its satellite is ONLINE`. Nothing was changed, and the next build of the layer passed. The log has no answer of LINSTOR, so nobody knows which volume it was and what state it had. The refusal counts the replicas of a node and doesn't name them. The phase makes it name the resource and the state of its disk, and finds the cause before it changes the wait.
+
+On LINSTOR through a join:
+
+- **A resumed join doesn't pass over LINSTOR's steps for a node that left the cluster meanwhile.** While Incus uses a controller, the plan of a join has only the gate `the linstor section, for <node>` for a node that the plan's model has as a member, since `virga linstor setup` brings a member's LINSTOR, [linstor](2026-12-29-module-linstor-design.md). A resume makes its plan from the recorded model. So when somebody removes such a node by hand and installs it again while the operation is unfinished, the resume joins the node without its satellite steps, and no gate says so. The phase adds a gate that refuses once the node is no member of the live cluster. A decide test.
+- **A join's gate doesn't take a joined node for one outside while the members weren't read.** The gate `LINSTOR has no controller yet, for <node>` holds for a node that has joined, `noControllerYet` in `linstor/join.go`. When the live list of the members wasn't read, the gate finds no member. If the key `storage.linstor.controller_connection` is set by then, it refuses with the advice to abandon the operation, although the node may have joined. The phase makes the gate say that the members weren't read, with `model.ErrMembersUnread`. A decide test.
 
 On OVN:
 
