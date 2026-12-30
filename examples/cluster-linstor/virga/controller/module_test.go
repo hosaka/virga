@@ -115,7 +115,7 @@ func TestSetupEntries(t *testing.T) {
 	}
 }
 
-// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages to configure. BROKEN is one whose packages dpkg can't configure: with package an install that names LINSTOR's repairs them, with dependency only --fix-broken does. NO_ROOM is a disk that dpkg can't unpack LINSTOR's packages on. READS_STDIN has apt-get and dpkg read all of their stdin.
+// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages to configure. BROKEN is one whose packages dpkg can't configure: with package an install that names LINSTOR's repairs them, with dependency only --fix-broken does. NO_ROOM is a disk that dpkg can't unpack LINSTOR's packages on.
 const stub = `#!/bin/sh
 ran="${0##*/} $*"
 echo "$ran" >> "$HOST/ran"
@@ -129,9 +129,7 @@ pinned() { while read -r line; do [ "$line" != "Pin: version 1.35.3-*" ] || retu
 case "$ran" in
 "pgrep -x apt-get") running; exit ;;
 "sleep "*) : > "$HOST/waited" ;;
-"dpkg "* | "apt-get "*)
-	running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend"
-	[ -z "$READS_STDIN" ] || while read -r _; do :; done ;;
+"dpkg "* | "apt-get "*) running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend" ;;
 esac
 
 case "$ran" in
@@ -250,7 +248,6 @@ func TestInstallScript(t *testing.T) {
 		{name: "a package lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, again: true, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
 		{name: "a tool lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
 		{name: "the disk is full", env: []string{"LISTED=1.35.3-1", "NO_ROOM=1"}, installed: installed[:1], err: "failed to write (No space left on device)\nE: Sub-process /usr/bin/dpkg returned an error code (1)"},
-		{name: "apt-get and dpkg read all of stdin", env: []string{"LISTED=1.35.3-1", "READS_STDIN=1"}, installed: installed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []string

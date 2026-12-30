@@ -107,7 +107,6 @@ func install(ctx context.Context, a *plan.Action, c *model.Cluster, version stri
 
 	stdout, stderr := &lines{prefix: "install.sh stdout: ", log: a.Log}, &lines{prefix: "install.sh stderr: ", log: a.Log}
 
-	// An argument, since a command of the script that reads stdin would swallow what is left of a script there.
 	code, err := execute(ctx, a, c, []string{"sh", "-c", installScript, "install.sh", version}, stdout, stderr)
 
 	switch {

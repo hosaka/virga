@@ -90,7 +90,7 @@ The values in `environment.auto.tfvars` are made up. Put your own cluster's ther
 
 ## On a real cluster
 
-`virga controller setup` is refused on a real cluster, since Virga applies tofu code to an environment alone. There you take its steps by hand, once the nodes run IncusOS and `virga/topology.yaml` has their addresses and the ids of their drives. `<remote>` is the name of the cluster's Incus remote, which the first step adds.
+`virga controller setup` is refused on a real cluster, since Virga applies tofu code to an environment alone. There you take its steps by hand, once the nodes run IncusOS and `virga/topology.yaml` has their addresses and the ids of their drives. `<remote>` is the name of the cluster's Incus remote, which the first step adds. Read first which two things above are right for a test and wrong for a real cluster, because step 4 applies one of them, the controller's plain `http` address.
 
 1. Form the cluster with every node:
 
