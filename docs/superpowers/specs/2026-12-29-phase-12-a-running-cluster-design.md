@@ -179,7 +179,7 @@ The module that brings the controller is also longer than its work. It has `Name
 
 ### The order
 
-Bootstrap forms the cluster with every node of the topology. Its part of LINSTOR is one gate, `the linstor section`, so a section that the setup refuses is refused before the cluster forms. It has no step, no wait and no postcondition of LINSTOR, and `linstor.ControllerHost` is gone. The nodes still get the application `incus-linstor` with their seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md).
+Bootstrap forms the cluster with every node of the topology. While `storage.linstor.controller_connection` is unset in the model that its plan is made from, as in every first bootstrap, its part of LINSTOR is one gate, `the linstor section`, so a section that the setup refuses is refused before the cluster forms. It then has no step, no wait and no postcondition of LINSTOR. `linstor.ControllerHost` is gone. The nodes still get the application `incus-linstor` with their seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md).
 
 A real cluster takes these steps, in this order:
 
@@ -207,23 +207,27 @@ So the code has two moments. The controller's part comes before Virga's steps, b
 
 ### The setup
 
-`linstor.Entries(p, c, a)` adds the gates, steps, waits and postconditions below to a plan, and `linstor.Setup` is the operation that has these entries alone, `virga linstor setup`. `linstor.SetupArgs` has `Wipe`, from `--wipe <node>:<drive>`.
+`linstor.Entries(p, c, a)` adds the gates, steps, waits and postconditions below to a plan. `linstor.Setup` is the operation behind `virga linstor setup`: one gate of its own, `the controller answers`, and then these entries. `linstor.SetupArgs` has `Wipe`, from `--wipe <node>:<drive>`.
+
+**The gate `the controller answers` is the command's and not the entries',** because the engine judges every gate of a plan before its first step, [Operations](2026-12-29-operations-design.md). A plan of the repository's own brings the controller in its steps, so a gate on the controller refuses it before it starts. The gate refuses when `ControllerAnswers` fails. While `storage.linstor.controller_connection` is unset the refusal names the version and the command that sets the key, as the wait of that name in bootstrap does today, without the words on a resume. The gates below that need the controller's lists aren't judged without it.
+
+The entries have the wait `the controller answers` in its place, as their first entry, for `ControllerAnswers` within 5 minutes, as bootstrap has it today. In `virga linstor setup` it holds at once.
 
 The setup works on the members of the cluster. A node of the topology that is no member yet gets its part when it joins, below.
 
 | Gate | Refuses when |
 |---|---|
-| `the linstor section` | as today |
+| `the linstor section` | as today. It also refuses a topology without the section, where the gate of a join adds nothing. |
 | `every member is online` | a member isn't `Online`. The setup changes each member, so it waits for none. |
 | `every member runs incus-linstor` | as bootstrap's gate `every node runs incus-linstor` today, for the members |
 | `one satellite version` | as today, for the members |
-| `the controller answers` | `ControllerAnswers` fails. While `storage.linstor.controller_connection` is unset the refusal names the version and the command that sets the key, as the wait of that name in bootstrap does today, without the words on a resume. The gates below that need the controller's lists aren't judged without it, [Operations](2026-12-29-operations-design.md). |
 | the drive rule of [cluster](2026-12-29-module-cluster-design.md), for each drive of the section on each member that isn't diskless | a drive boots the node or belongs to another pool |
-| the gates of `incusos` on the pool `<os_pool>` of each such member | as a join's today |
-| `LINSTOR lists no old storage pool on <member>`, for each member | as a join's gate of that name today. The controller answers before the setup, so the gate is always judged here. |
-| `the pool <pool> can place on <member>`, or `the pool <pool> has a source for <member>` for a diskless one | as a join's gates of these names today. They hold while Incus has no pool on LINSTOR. |
+| `LINSTOR lists no old storage pool on <member>`, for each member | as a join's gate of that name today |
+| `the pool <pool> can place on <member>`, for each member that isn't diskless | LINSTOR's resource group of the Incus pool places on storage pools and `<storage_pool>` isn't one of them, as the join's gate of that name says today. It holds while Incus has no pool on LINSTOR. The join's judgement of the source isn't part of it, and the setup has no gate `the pool <pool> has a source for <member>`, because both hold for every node that is a member. |
 
-Then, for each member in the order of the names, in a section of the plan with the member's name:
+**The last two gates need the controller's lists.** In `virga linstor setup` the controller answers before they are judged. In a plan that brings its controller the key is unset at that moment, so both hold without a judgement, as the gates of a first bootstrap do today. Such a plan runs on an environment alone, and its controller is new. An environment that somebody points at a controller with a kept database gets that database's entries removed first, by hand, as [linstor](2026-12-29-module-linstor-design.md) says today.
+
+After the wait, for each member in the order of the names, in a section of the plan with the member's name:
 
 1. The member's storage, unless it is diskless: `create pool <os_pool> on <member>` and `create volume <os_pool>/linstor on <member>`, [incusos](2026-12-29-module-incusos-design.md). A drive that `--wipe` names is erased first.
 2. `enable <member>'s satellite`
@@ -273,22 +277,22 @@ linstor's `BeforeJoin` goes by the model that the plan is made from:
 
 ### The storage and `--wipe`
 
-Bootstrap makes none of LINSTOR's storage. The setup makes it on every member, and a join makes it on the node that joins while the key is set.
+The setup makes LINSTOR's storage on every member. A join makes it on the node that joins while the key is set in the plan's model, in `virga cluster join` and in a bootstrap alike. So a first bootstrap makes none.
 
 - **`virga linstor setup` takes `--wipe <node>:<drive>`** for a drive of the linstor section on a member that isn't diskless. It refuses any other value in its first gate.
-- **`virga cluster bootstrap` refuses a `--wipe` value that names a drive of the linstor section alone.** The refusal names the command that takes it: `node-1:linstor is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe node-1:linstor to that command`.
-- **`virga cluster join` takes such a value while the plan's model has the key set,** and refuses it with the same words while the key is unset.
+- **While the key is unset, `virga cluster bootstrap` and `virga cluster join` refuse a `--wipe` value that names a drive of the linstor section alone.** The refusal names the command that takes it: `node-1:linstor is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe node-1:linstor to that command`.
+- **While the key is set, both take such a value for a node that joins,** as today, since the join then creates the pool on that drive.
 
 ### Between bootstrap and the setup
 
 A cluster with a linstor section and no controller is a normal state. The module's parts in a power-off, a power-on, a reboot and an update add nothing while the key is unset, as today.
 
-- **`Synced`, `Idle`, `Agrees`, `SizesRead` and `NoDrift` fail there,** as their docs say for a topology with the section. Their text names the way on: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. So `virga status` shows `linstor.synced` and `linstor.agrees` as failed with that text.
+- **`Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` fail there,** as their docs say for a topology with the section. Their text names the way on: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. So `virga status` shows `linstor.synced` and `linstor.agrees` as failed with that text.
 - **The build of `clustered` asks none of these checks.** It is `virga cluster bootstrap`, and it asserts that operation's postconditions alone: every node is an online member, and every pool that Incus lists is created on every member. The postcondition `every member's satellite is online` is the setup's.
 
 ### The layers
 
-`clustered` is the cluster formed with every node and the pools of the cluster section, without LINSTOR, for every topology. Its key has the linstor module's code, as it has every loaded module's, and none of the repository's code, [Layers and the cache](2026-12-29-layers-design.md). So a change to the repository's code or its module builds `platform` again and not `clustered`.
+`clustered` is the cluster formed with every node and the pools of the cluster section, without LINSTOR, for every topology. Its key has the code of each module that owns or takes part in the operations of its build, [Layers and the cache](2026-12-29-layers-design.md). linstor is one of them, through its hooks in a bootstrap and a join. The repository's module is none without `linstor.ControllerHost`. So a change to the repository's code or its module builds `platform` again and not `clustered`.
 
 `examples/cluster-linstor` declares `platform` on `clustered` with its module's operation, as `examples/cluster-ovn` does:
 
@@ -308,7 +312,7 @@ var platform = layer.New("platform", cluster.Clustered, controller.Setup.With(co
 
 ### A module without the three methods
 
-`module.Module` keeps `Name` and `Reads`. Two interfaces are optional, as `Keeper`, `Diagnoser`, `StatusColumns`, `ExecDescriber` and `Seeder` are:
+`module.Module` keeps `Name` and `Reads`. Two interfaces are optional, as `Diagnoser`, `StatusColumns`, `ExecDescriber` and `Seeder` are:
 
 ```go
 // package module
@@ -324,8 +328,9 @@ type Checker interface {
 
 - **`Observe` and `DecodePart` are one interface,** so a module can't have one without the other.
 - **A module without `Observer` has no part in the model.** A saved model has no key for it.
-- **The read of a saved model passes over a part whose module is loaded and has no `Observer`,** without an error. A record of an earlier Virga has such a part, `"controller": {}` in `examples/cluster-linstor` for one, and its operation still resumes. A part of a module that isn't loaded is refused, as today.
-- **The doc comment of each optional interface shows the assertion line,** `var _ module.Observer = Module{}` for one. A method with a wrong signature compiles without it, and the module then counts as one without the ability. The comments of the five interfaces that are optional today get the line too.
+- **The read of a saved model passes over a part whose module is loaded and has no `Observer`,** without an error. A record of an earlier Virga has such a part, `"controller": {}` in `examples/cluster-linstor` for one. A part of a module that isn't loaded is refused, as today.
+- **A resume asks for a part only of a module with `Observer`.** Today the engine refuses a record whose model lacks the part of a loaded module, `loadRecord` in `internal/engine/operate.go`. So an operation resumes from a record with the empty part of an earlier Virga, and from one without it.
+- **The doc comment of each optional interface shows the assertion line,** `var _ module.Observer = Module{}` for one. A method with a wrong signature compiles without it, and the module then counts as one without the ability. The comments of the four interfaces that are optional today get the line too.
 - **Every module that exists still fits,** since it has the methods. `examples/cluster-ovn`'s module leaves the three out as the LINSTOR example's does.
 
 ### The recorded models
