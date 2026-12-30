@@ -66,7 +66,7 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	if s.isDiskless(a.Node) {
 		p.Gate(onPool+"has a source for "+a.Node, joins)
 	} else {
-		p.Gate(onPool+"can place on "+a.Node, unjudgedWithout(first, placesOnStoragePool(s, a.Node, joins)))
+		p.Gate(onPool+"can place on "+a.Node, unjudgedWithout(first, placesOnStoragePool(s, a.Node, "a join", joins)))
 	}
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
@@ -92,7 +92,7 @@ func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMe
 		return nil
 	}
 
-	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: sourceOf(c, s.Pool)}}
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: sourceKey, Value: sourceOf(c, s.Pool)}}
 }
 
 // sourceOf is a member's source of the Incus pool on LINSTOR, its resource group, named after the pool while the model has none.
@@ -213,8 +213,8 @@ func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first stri
 			return nil
 		case read && group != source:
 			err = fmt.Errorf("the plan joins %s with the source %s for the pool %s, but the pool's resource group is %s now, so Incus would refuse the join. Abandon the operation and run it again. The new plan has the right group", node, source, settings.Pool, group)
-		case !read && s.IncusUnread != "":
-			err = fmt.Errorf("the resource group of the pool %s isn't known, %w", settings.Pool, incusUnread(s))
+		default:
+			err = groupKnown(s, settings.Pool)
 		}
 
 		if first == "" {
@@ -225,10 +225,20 @@ func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first stri
 	}
 }
 
-// placesOnStoragePool holds when joins does and the resource group of the Incus pool places on the storage pool a join gives node, or the controller's lists have no word on the group.
-func placesOnStoragePool(settings *Settings, node string, joins model.Check) model.Check {
+// groupKnown holds when the resource group of the Incus pool named pool was read, and when Incus was read and has no such pool.
+func groupKnown(s *State, pool string) error {
+	_, read := s.ResourceGroups[pool]
+	if !read && s.IncusUnread != "" {
+		return fmt.Errorf("the resource group of the pool %s isn't known, %w", pool, incusUnread(s))
+	}
+
+	return nil
+}
+
+// placesOnStoragePool holds when known does and the resource group of the Incus pool places on the storage pool that giver, a join or the setup, gives node, or the controller's lists have no word on the group.
+func placesOnStoragePool(settings *Settings, node, giver string, known model.Check) model.Check {
 	return func(c *model.Cluster) error {
-		err := joins(c)
+		err := known(c)
 		if err != nil {
 			return err
 		}
@@ -248,7 +258,7 @@ func placesOnStoragePool(settings *Settings, node string, joins model.Check) mod
 			named, way = "pools "+strings.Join(places, " and "), "Name one of them"
 		}
 
-		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and a join gives %s one named %s, which %s would never place on. %s in the linstor section, storage_pool: %s, with os_pool for the IncusOS pool it is on",
-			settings.Pool, named, node, settings.StoragePool, settings.Pool, way, places[0])
+		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and %s gives %s one named %s, which %s would never place on. %s in the linstor section, storage_pool: %s, with os_pool for the IncusOS pool it is on",
+			settings.Pool, named, giver, node, settings.StoragePool, settings.Pool, way, places[0])
 	}
 }

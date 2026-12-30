@@ -210,27 +210,39 @@ func versionOn(c *model.Cluster, nodes []string) (string, error) {
 	return version, nil
 }
 
+// controllerAnswers names the wait for the controller, and the setup's gate on it.
+const controllerAnswers = "the controller answers"
+
 // controllerWait waits for the controller the cluster's Incus uses, and says how to go on while it uses none.
 func controllerWait(c *model.Cluster) plan.Wait {
 	version, _ := StagedVersion(c) // a gate refuses the plan without one
 
 	return plan.Wait{
-		Name: "the controller answers",
+		Name: controllerAnswers,
 		Check: func(c *model.Cluster) error {
-			err := ControllerAnswers(c)
-			if errors.Is(err, errUnset) {
-				return unset(version)
-			}
-
-			return err
+			return withWay(ControllerAnswers(c), version, onResume)
 		},
 		Deadline: controllerDeadline,
 	}
 }
 
-// unset is errUnset with what gets past it, a controller of version.
-func unset(version string) error {
-	return fmt.Errorf("%w. Set it to the address of a controller of version %s, incus config set <remote>: %s=http://<address>:%s, and resume the operation", errUnset, version, connectionKey, controllerPort)
+// withWay is err, and with unset's way past it when it is errUnset.
+func withWay(err error, version, next string) error {
+	if errors.Is(err, errUnset) {
+		return unset(version, next)
+	}
+
+	return err
+}
+
+// unset is errUnset with what gets past it, a controller of version, "" for one that isn't known, and then next.
+func unset(version, next string) error {
+	of := "version " + version
+	if version == "" {
+		of = "the satellites' version"
+	}
+
+	return fmt.Errorf("%w. Set it to the address of a controller of %s, incus config set <remote>: %s=http://<address>:%s, and %s", errUnset, of, connectionKey, controllerPort, next)
 }
 
 // everySatelliteOnline holds when every member's satellite is ONLINE.

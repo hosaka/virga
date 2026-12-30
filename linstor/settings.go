@@ -161,7 +161,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	for _, name := range s.Diskless {
-		if !slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name }) {
+		if !hasNode(t, name) {
 			return fmt.Errorf("diskless names %s, which is no node", name)
 		}
 	}
@@ -187,6 +187,11 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
+}
+
+// hasNode reports whether t has the node name.
+func hasNode(t *topology.Topology, name string) bool {
+	return slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name })
 }
 
 // checkPoolNames refuses a name that IncusOS or LINSTOR wouldn't create a pool of.

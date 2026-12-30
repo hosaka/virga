@@ -1,6 +1,7 @@
 // Package linstor is the module of Virga for the LINSTOR storage of a cluster.
-// It reads and judges that storage. It brings LINSTOR up in a bootstrap and in
-// a join, and it takes LINSTOR through an update, a reboot and a power-off.
+// It reads and judges that storage. It brings LINSTOR up in a bootstrap, in a
+// join and in an operation of its own, and it takes LINSTOR through an update,
+// a reboot and a power-off.
 //
 // LINSTOR keeps a volume as replicas on more than one node, and DRBD keeps the
 // replicas in sync. LINSTOR has one controller, which keeps the lists of the
@@ -82,9 +83,15 @@
 // the first step. A step is one change. A wait is a check that must hold within
 // a deadline. A postcondition is a check that says the operation worked.
 //
-// [Module] takes part in the operations of the modules cluster and incusos.
-// Virga calls the methods for that, and a module author doesn't. Their comments
-// say what the module adds to each plan:
+// The module has one operation of its own, [Setup], which is the command virga
+// linstor setup. It brings LINSTOR to every member of a cluster that is formed
+// and whose Incus uses a controller. When an operation of your own brings the
+// controller, call [Entries] in its plan function. It adds the same work to
+// that plan, after your steps.
+//
+// [Module] also takes part in the operations of the modules cluster and
+// incusos. Virga calls the methods for that, and a module author doesn't. Their
+// comments say what the module adds to each plan:
 //
 //   - virga cluster bootstrap: [Module.ClusterFormed].
 //   - virga cluster join: [Module.BeforeJoin], [Module.MemberConfig] and
@@ -106,6 +113,7 @@ package linstor
 import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/topology"
 )
 
@@ -118,9 +126,10 @@ const application = "incus-linstor"
 // Module is the linstor module. It has no fields, so add Module{} to the
 // Modules of your [hosaka.cc/virga.Setup].
 //
-// Module implements [module.Module], [module.Observer], [module.Checker] and
-// [module.Seeder]. It also implements the interfaces of the packages [cluster]
-// and [incusos] through which a module takes part in their operations.
+// Module implements [module.Module], [module.Observer], [module.Checker],
+// [module.Seeder] and [op.Owner]. It also implements the interfaces of the
+// packages [cluster] and [incusos] through which a module takes part in their
+// operations.
 type Module struct{}
 
 var (
@@ -128,6 +137,7 @@ var (
 	_ module.Observer = Module{}
 	_ module.Checker  = Module{}
 	_ module.Seeder   = Module{}
+	_ op.Owner        = Module{}
 )
 
 // Name returns "linstor". This is the key of the module's part in the model,
@@ -194,6 +204,12 @@ linstor. With the section it fails while Incus uses no controller. Bring the con
 then run virga linstor setup, which brings LINSTOR to every member.`,
 		},
 	}
+}
+
+// Operations returns the one operation of the module, [Setup]. It is the
+// command virga linstor setup.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Setup}
 }
 
 // Seeds returns the IncusOS application incus-linstor, which brings the
