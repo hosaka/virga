@@ -40,11 +40,16 @@ const localExitCodes = `Exit codes:
   1  failed
   2  refused with nothing changed`
 
-// checkNouns refuses a module named as one of Virga's own commands, and one with two of an operation, a check and a local command of one name.
+// checkNouns refuses a module named as one of Virga's own commands, and one with two of a status, an operation, a check and a local command of one name.
 func checkNouns(modules []module.Module) error {
 	for _, m := range modules {
 		if slices.Contains(ownNouns, m.Name()) {
 			return fmt.Errorf("module %s is named as Virga's own command virga %s. Give the module another name", m.Name(), m.Name())
+		}
+
+		err := checkStatusName(m)
+		if err != nil {
+			return err
 		}
 
 		for _, d := range operationsOf(m) {
@@ -65,6 +70,29 @@ func checkNouns(modules []module.Module) error {
 	}
 
 	return nil
+}
+
+// checkStatusName refuses m when it has a status and another command named status.
+func checkStatusName(m module.Module) error {
+	_, ok := statusOf(m)
+	if !ok {
+		return nil
+	}
+
+	var other string
+
+	switch {
+	case hasCheck(m, statusName):
+		other = "a check"
+	case slices.ContainsFunc(operationsOf(m), func(d op.Definition) bool { return d.Name() == statusName }):
+		other = "an operation"
+	case slices.ContainsFunc(localsOf(m), func(l op.Local) bool { return l.Name == statusName }):
+		other = "a local command"
+	default:
+		return nil
+	}
+
+	return fmt.Errorf("the %s module has a status and %s named status, and virga %s status can be only one of them", m.Name(), other, m.Name())
 }
 
 // hasCheck is whether m has a check whose command is name.
@@ -125,6 +153,10 @@ const aboutChecks = `A check reads the cluster once, changes nothing, and says w
 // aboutLocalCommands says what a local command does, in the help of a module that has one.
 const aboutLocalCommands = `A local command works on this machine only. It reaches no cluster and has no plan.`
 
+// aboutStatus says what a module's status does, in the help of a module that has one.
+const aboutStatus = `A status reads the cluster once, changes nothing, and shows more about the module's part
+of it than virga status does.`
+
 // contents names the kinds of command m's group holds, at least one, and says what each of them does.
 func contents(m module.Module) (kinds, about string) {
 	var names, says []string
@@ -139,6 +171,11 @@ func contents(m module.Module) (kinds, about string) {
 
 	if len(localsOf(m)) > 0 {
 		names, says = append(names, "local commands"), append(says, aboutLocalCommands)
+	}
+
+	_, ok := statusOf(m)
+	if ok {
+		names, says = append(names, "a status"), append(says, aboutStatus)
 	}
 
 	last := len(names) - 1
@@ -164,6 +201,11 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 
 	for _, l := range localsOf(m) {
 		examples = append(examples, l.Examples...)
+	}
+
+	status, hasStatus := statusOf(m)
+	if hasStatus {
+		examples = append(examples, "virga "+m.Name()+" status")
 	}
 
 	kinds, about := contents(m)
@@ -194,6 +236,10 @@ Exit codes:
 
 	for _, l := range localsOf(m) {
 		group.AddCommand(a.localCommand(l))
+	}
+
+	if hasStatus {
+		group.AddCommand(a.moduleStatusCommand(m, status))
 	}
 
 	return group

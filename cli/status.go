@@ -86,10 +86,11 @@ func checkLines(results []result) string {
 	return lines.String()
 }
 
-// statusDocument is what status prints in json and yaml.
+// statusDocument is what status and a module's status print in json and yaml.
 type statusDocument struct {
 	Model  *model.Cluster `json:"model"`
 	Checks []result       `json:"checks"`
+	Lines  []module.Line  `json:"lines,omitempty"` // a module's status alone has them
 }
 
 // result is what a check says of the model.
