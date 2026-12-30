@@ -88,7 +88,7 @@ const (
 
 // Cluster is the model: the state of one cluster as Virga read it at one
 // moment. The exported fields are the core, which Virga reads itself. The part
-// of each loaded module is behind [Cluster.Part].
+// of each loaded module that observes the cluster is behind [Cluster.Part].
 //
 // A model is for reading. The Observe of a module returns its part, and Virga
 // puts it into the model.
