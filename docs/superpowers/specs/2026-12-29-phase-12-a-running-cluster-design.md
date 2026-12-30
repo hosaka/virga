@@ -217,7 +217,7 @@ The setup works on the members of the cluster. A node of the topology that is no
 
 | Gate | Refuses when |
 |---|---|
-| `the linstor section` | as today. It also refuses a topology without the section, where the gate of a join adds nothing. |
+| `the linstor section` | as today. It also refuses a topology without the section, where the gate of a join adds nothing. And it refuses a member of the cluster that the topology lacks, since the section tells a diskless node by the topology's node: `node-9 is a member of the cluster and no node of the topology, so the linstor section doesn't say what storage it has. Add node-9 to the topology, or remove the member`. |
 | `every member is online` | a member isn't `Online`. The setup changes each member, so it waits for none. |
 | `every member runs incus-linstor` | as bootstrap's gate `every node runs incus-linstor` today, for the members |
 | `one satellite version` | as today, for the members |
@@ -301,6 +301,8 @@ Every real cluster is for a time in the state that the key is set and the setup 
 - **A power-off, a reboot and an update are refused at once,** by their gate `LINSTOR is in sync`, with the way on.
 - **A power-on says the same words.** Its wait `every member's satellite is online` fails for a member that LINSTOR doesn't list with `LINSTOR doesn't list node-2. Run virga linstor setup`, which is the text of `SatelliteOnline` for such a member on a topology with the section.
 - **A topology without the section has no such rule,** and its checks are as today.
+- **`virga env stop` is refused in this state,** since its power-off has the gate `LINSTOR is in sync`. An environment gets there when the repository's operation stops after the controller's part and before the setup's end. The way on is that operation again, which finds done what it did, or `virga env stop --force`, which stops every machine as a power cut does and runs no power-off.
+- **The end of a test meets no such refusal.** It unlocks the environment and leaves it as it is, and it stops nothing. The next test restores a layer, and a restore stops every machine by force and asks no check, [Layers and the cache](2026-12-29-layers-design.md).
 - **While a member leaves, the rule can fail for a time.** A member that is removed from LINSTOR before it is removed from the cluster fails `Synced` until the second step. The gates of a plan are judged before its first step, so this is harmless inside one operation. No operation has both steps today: linstor has no part in `virga cluster remove`, and by hand the removal from the cluster comes first, [linstor](2026-12-29-module-linstor-design.md). Phase 13c gives a removal both steps and takes this up, [Phase 13c](2026-12-28-phase-13-a-node-is-replaced-design.md#phase-13c-a-node-of-a-cluster-with-linstor-is-replaced).
 
 ### The layers
@@ -320,7 +322,7 @@ var platform = layer.New("platform", cluster.Clustered, controller.Setup.With(co
 - **Its module has an operation in the place of the hook,** `planSetup` above, with `Name`, `Reads`, `Operations`, `StagedCopy` and `UpgradeController`. It has no `Observe`, `DecodePart` and `Checks`. The file has an assertion line for each interface that the module implements.
 - **`cluster.Exec` runs `install.sh`,** and the module's own code for an exec is gone.
 - **The step `the controller's placement names the founder` is gone,** with its reading of the placement file, since every member is there when the instance is made.
-- **The controller's instance is on the network that the code creates on every member.** Today its profile has a `bridged` device on the parent, so that it needs no network of the cluster. The profile takes `network = incus_network.uplink.name`, as the app's profile has it. The example is then the scenario that the stage asked for: code that creates its networks on every member first and the controller after them.
+- **The controller's instance is on the network that the code creates on every member.** Today its profile has a `bridged` device on the parent, so that it needs no network of the cluster. The profile takes `network = incus_network.uplink.name`, as the app's profile has it. The example is then the scenario that the stage asked for: code that creates its networks on every member first and the controller after them. Every member's host reaches an instance on that network at its address, the host that runs the instance too, as the try below saw.
 - **The README has a section "On a real cluster",** as `examples/cluster-ovn` has. It gives six steps: `virga cluster bootstrap`, the apply of `incus_instance.linstor_controller`, `install.sh` by hand in the instance, the apply of `incus_server.linstor`, `virga linstor setup`, and the whole apply. It says to run `virga linstor setup --dry-run` before the install and to read the satellites' version from its refusal. The rest of the README changes only where the new order makes it false.
 
 ### A module without the three methods
@@ -356,6 +358,7 @@ The models under `test/models/` are recorded once, after the code of this stage 
 - **Decide tests with `created_by: code` in the linstor section:** the setup's plan has no step for the Incus pool and its postconditions don't ask for the pool. And the plan of a join in that state, with the key set and no Incus pool on LINSTOR, has the node's satellite steps and the source.
 - **Decide tests of the rest:** the setup's gates and steps on a model without LINSTOR and on one that has it, `BeforeJoin` with the key unset and set, the refusals of `--wipe`, the checks' text while the key is unset, `Synced` with a member that LINSTOR doesn't list and with a diskless member that it lists, and a saved model with a part that has no decoder.
 - **A try on a virtual cluster,** IncusOS 202612240411 with Incus 7.8, three members with their satellites registered and no Incus pool on LINSTOR. The pool defined on each member and then created was `Created` on all three, and a volume on it got two replicas and a diskless tiebreaker. Without a source on the definitions only one member had a source afterwards. The key was set on the formed cluster before the pool was created. The members of that cluster were satellites before they joined, so the example proves the other half.
+- **A second try on the same cluster,** for the controller on the network `uplink`. The network was created as `physical` on each member and then for the cluster, and the controller's instance was moved from its `bridged` device to a device with `network=uplink` and restarted. It kept its address, on a veth. The controller listed the satellite of every member as `Online`, the one of its own host too. `incus storage info <pool> --target <member>` answered with LINSTOR's sizes for each of the three members, and a new volume got its replicas.
 - **`examples/cluster-ovn`,** whose scenarios pass with the shorter module.
 - **The system tests of the areas whose code changes,** and the unit tests on the models as recorded again.
 
@@ -364,7 +367,7 @@ The models under `test/models/` are recorded once, after the code of this stage 
 - [linstor](2026-12-29-module-linstor-design.md): its part in bootstrap and join, the hook, the checks' text, the section's key.
 - [Layers and the cache](2026-12-29-layers-design.md): what `clustered` holds.
 - [The module interface](2026-12-29-module-interface-design.md): the optional interfaces.
-- `docs/UPSTREAM.md`: a row for each fact above that is tried or read. The pool defined on each member and created. The source of a member without one in its definition. The key set on a formed cluster. A member's key for a pool that the cluster lacks. And one more that the try found: `incus config unset storage.linstor.controller_connection` fails at the other members with `Failed to connect to Linstor`, at `localhost:3370`. Nothing in this design unsets the key.
+- `docs/UPSTREAM.md`: a row for each fact above that is tried or read. The pool defined on each member and created. The source of a member without one in its definition. The key set on a formed cluster. A member's key for a pool that the cluster lacks. An instance on a `physical` network whose parent is a bridge, which every member's host reaches. And one more that the try found: `incus config unset storage.linstor.controller_connection` fails at the other members with `Failed to connect to Linstor`, at `localhost:3370`. Nothing in this design unsets the key.
 - `docs/ROADMAP.md`: the stage starts, and under Further work the example with `created_by: code` in the linstor section stands beside 12a's.
 
 ### What was considered
