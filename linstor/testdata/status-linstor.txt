@@ -1,0 +1,12 @@
+┌────────┬───────────┬────────┬────────┬────────────┬─────────┐
+│  NODE  │ SATELLITE │ PINNED │  RUNS  │ CONNECTION │ STORAGE │
+├────────┼───────────┼────────┼────────┼────────────┼─────────┤
+│ node-1 │ 1.36.0    │ yes    │ 1.36.0 │ ONLINE     │ linstor │
+├────────┼───────────┼────────┼────────┼────────────┼─────────┤
+│ node-2 │ 1.36.0    │ yes    │ 1.36.0 │ ONLINE     │ linstor │
+├────────┼───────────┼────────┼────────┼────────────┼─────────┤
+│ node-3 │ 1.36.0    │ yes    │ 1.36.0 │ ONLINE     │ linstor │
+└────────┴───────────┴────────┴────────┴────────────┴─────────┘
+
+controller   1.36.0, the instance linstor-controller of the project default on node-1
+next update  brings LINSTOR 1.36.1 with IncusOS 202612270411. The controller is 1.36.0, and no loaded module upgrades it. The update then stops before the first reboot, at its wait "LINSTOR's controller runs the staged version"

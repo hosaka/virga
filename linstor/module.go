@@ -140,17 +140,18 @@ const application = "incus-linstor"
 // Modules of your [hosaka.cc/virga.Setup].
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
-// [module.Seeder] and [op.Owner]. It also implements the interfaces of the
-// packages [cluster] and [incusos] through which a module takes part in their
-// operations.
+// [module.Seeder], [module.StatusOwner] and [op.Owner]. It also implements the
+// interfaces of the packages [cluster] and [incusos] through which a module
+// takes part in their operations.
 type Module struct{}
 
 var (
-	_ module.Module   = Module{}
-	_ module.Observer = Module{}
-	_ module.Checker  = Module{}
-	_ module.Seeder   = Module{}
-	_ op.Owner        = Module{}
+	_ module.Module      = Module{}
+	_ module.Observer    = Module{}
+	_ module.Checker     = Module{}
+	_ module.Seeder      = Module{}
+	_ module.StatusOwner = Module{}
+	_ op.Owner           = Module{}
 )
 
 // Name returns "linstor". This is the key of the module's part in the model,
