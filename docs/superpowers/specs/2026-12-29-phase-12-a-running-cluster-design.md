@@ -524,6 +524,7 @@ The lines, in this order:
 | incusos's status has `none` or `not known` for the release | the same text as incusos's line, below |
 | The release is known and its satellite's version isn't | `not known, the LINSTOR version of IncusOS 202612300210 wasn't read: <reason>`, or without the reason when there is none. When no member staged that release's satellite and the provider doesn't offer the release, it is `not known, no member staged the satellite of IncusOS 202612300210, and the members' provider doesn't offer that release`. |
 | The controller's version isn't known, and the coming one is | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller wasn't read` |
+| `storage.linstor.controller_connection` is unset, and the coming version is known | `brings LINSTOR 1.36.1 with IncusOS 202612300210. Incus uses no LINSTOR controller` |
 
 - **The line says whether a loaded module upgrades the controller,** when the update brings a newer version than the controller's. The status looks among `loaded` for the modules that are a `linstor.ControllerUpgrader`, as the plan of an update does with `plan.Hooks`.
   - With such a module the text ends with `, and the module controller upgrades it`, with the module's name. For more than one it is `, and the modules a and b upgrade it`.
