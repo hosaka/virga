@@ -38,8 +38,8 @@
 //
 // # What Virga calls
 //
-// Virga itself calls [Observe], [Order], [Codec] and [SeedsOf] with the modules
-// that it loaded. A test calls [Codec] too, to read a saved model.
+// Virga itself calls [Observe], [Order], [Codec], [ChecksOf] and [SeedsOf] with
+// the modules that it loaded. A test calls [Codec] too, to read a saved model.
 package module
 
 import (
@@ -79,6 +79,13 @@ type Module interface {
 	// cycle.
 	Reads() []string
 
+	Observer
+	Checker
+}
+
+// Observer reads a module's part from the cluster, and reads it back from a
+// saved model.
+type Observer interface {
 	// Observe reads the module's part from the cluster and returns it.
 	// Virga puts the part into the model under the module's name.
 	//
@@ -118,7 +125,10 @@ type Module interface {
 	// doesn't have, so a model that another version of the module saved is
 	// an error and not a part with holes.
 	DecodePart(data []byte) (any, error)
+}
 
+// Checker names the checks that judge a module's part.
+type Checker interface {
 	// Checks returns the checks of the module, or nil when it has none.
 	// virga status runs every check, and each check is also a command of
 	// its own, such as virga cluster healthy for the check cluster.healthy.
@@ -246,6 +256,16 @@ func SeedsOf(modules []Module, t *topology.Topology, node string) Seeds {
 	}
 
 	return all
+}
+
+// ChecksOf returns the checks of m, and nil when m isn't a [Checker].
+func ChecksOf(m Module) []model.NamedCheck {
+	c, ok := m.(Checker)
+	if !ok {
+		return nil
+	}
+
+	return c.Checks()
 }
 
 // Order returns modules in the order that Virga observes them: each module

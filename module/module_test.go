@@ -41,6 +41,15 @@ func (m testModule) Checks() []model.NamedCheck {
 	return nil
 }
 
+// checker is a module with a check.
+type checker struct {
+	testModule
+}
+
+func (c checker) Checks() []model.NamedCheck {
+	return []model.NamedCheck{{Name: c.name + ".fine"}}
+}
+
 func mod(name string, reads ...string) module.Module {
 	return testModule{name: name, reads: reads}
 }
@@ -123,6 +132,13 @@ func TestCodec(t *testing.T) {
 		if err != nil || fmt.Sprint(part) != name+":1" {
 			t.Fatalf("codec[%s](1) = %v, %v, want %s:1", name, part, err, name)
 		}
+	}
+}
+
+func TestChecksOf(t *testing.T) {
+	checks := module.ChecksOf(checker{testModule{name: "a"}})
+	if len(checks) != 1 || checks[0].Name != "a.fine" {
+		t.Fatalf("ChecksOf() of a module with a check = %+v, want a.fine", checks)
 	}
 }
 
