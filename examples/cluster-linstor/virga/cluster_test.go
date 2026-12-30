@@ -105,6 +105,11 @@ func TestPowerOffKeepsAGrownVolume(t *testing.T) {
 func TestAppRunsOnLINSTOR(t *testing.T) {
 	c := harness.Start(t, setup, platform, nil)
 
+	// Incus tries a pool again that it couldn't mount at its start, so a pool can be Unavailable right after a power-on.
+	for _, member := range []string{"node-1", "node-2", "node-3"} {
+		c.Eventually(t, cluster.PoolsCreatedOn(member))
+	}
+
 	c.Check(t, cluster.Healthy)
 	c.Eventually(t, linstor.ControllerAnswers)
 	for _, member := range []string{"node-1", "node-2", "node-3"} {

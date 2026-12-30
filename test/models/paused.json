@@ -1,7 +1,7 @@
 {
   "core": {
     "topology": {
-      "name": "sys-a2e59e34",
+      "name": "sys-7617e7c1",
       "release": "",
       "domain": "virga.test",
       "timezone": "UTC",
@@ -12,8 +12,7 @@
             {
               "name": "data"
             }
-          ],
-          "hardware": {}
+          ]
         }
       ],
       "virtual": {
@@ -54,19 +53,25 @@
       }
     },
     "instances": [],
-    "pools": {}
+    "pools": {},
+    "drivers": {},
+    "volumes": [],
+    "certificates": []
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "fea46498a9d87e5662d48937edd5e0df34016da5ca323bc9e0edb335906a6238",
+    "client_fingerprint": "7062edccf607bd2544f4600c90e45bb44893d8c697220f1672bb9394764d1c5a",
     "nodes": {
       "node-1": {
-        "unread": "GET /1.0: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",
+        "unread": "GET /1.0/system/update: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",
         "release": "",
         "next_release": "",
         "ready": false,
         "uptime": 0,
+        "booted": "0001-01-01T00:00:00Z",
+        "boot_spread": 0,
         "update": {
+          "auto_reboot": false,
           "channel": "",
           "check_frequency": "",
           "status": "",
@@ -93,6 +98,10 @@
           "trusted": null
         }
       }
+    },
+    "offers": null,
+    "kept": {
+      "pools": null
     }
   }
 }

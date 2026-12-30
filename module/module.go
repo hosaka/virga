@@ -1,20 +1,22 @@
 // Package module has the interface that every module of Virga implements, and
 // the target that a module reaches its cluster through.
 //
-// A module is a Go type that owns one part of the model. The model is the state
-// of one cluster as Virga read it at one moment. A module reads its part from
-// the cluster, reads the same part back from a saved model, and names the
-// checks that judge the part.
+// A module is a Go type that adds one kind of work to Virga. Most modules own
+// one part of the model. The model is the state of one cluster as Virga read it
+// at one moment. Such a module reads its part from the cluster, reads the same
+// part back from a saved model, and names the checks that judge the part.
 //
 // To write a module, implement [Module] on a type of your own and add a value
 // of that type to the Modules of your [hosaka.cc/virga.Setup]. Read [Module]
-// first, and then [Target].
+// first, then [Observer], and then [Target].
 //
 // # What a module can add
 //
 // A module can implement more interfaces than [Module]. Virga looks for each of
 // them on every module that it loads:
 //
+//   - [Observer] reads the module's part of the model from the cluster.
+//   - [Checker] names the checks that judge a model.
 //   - [Diagnoser] says why a node fails, when a wait of an operation runs out
 //     of time.
 //   - [StatusColumns] adds columns to the table that virga status prints.
@@ -27,7 +29,7 @@
 // # The target
 //
 // A module gets a [Target] wherever it talks to the cluster: in
-// [Module.Observe], in [Diagnoser.Diagnose] and in each step of a plan. The
+// [Observer.Observe], in [Diagnoser.Diagnose] and in each step of a plan. The
 // target knows where the nodes are and which certificates the connections use,
 // so the same code works on a virtual cluster and on a real one.
 //
@@ -38,8 +40,8 @@
 //
 // # What Virga calls
 //
-// Virga itself calls [Observe], [Order], [Codec] and [SeedsOf] with the modules
-// that it loaded. A test calls [Codec] too, to read a saved model.
+// Virga itself calls [Observe], [Order], [Codec], [ChecksOf] and [SeedsOf] with
+// the modules that it loaded. A test calls [Codec] too, to read a saved model.
 package module
 
 import (
@@ -53,12 +55,14 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
-// Module is the interface that every module implements. A module owns one part
-// of the model: it reads the part from the cluster, reads it back from a saved
-// model, and names the checks that judge it.
+// Module is the interface that every module implements. It has only what Virga
+// needs to know about each module that it loads.
 //
-// Virga calls these methods on every module that it loaded, in the order that
-// [Order] gives.
+// What a module does is in optional interfaces. Implement the ones that your
+// module needs, and Virga finds them on the module. This package has
+// [Observer], [Checker], [Diagnoser], [StatusColumns], [ExecDescriber] and
+// [Seeder]. Other packages have more, such as [hosaka.cc/virga/op.Owner] for
+// operations.
 type Module interface {
 	// Name returns the name of the module. The name is the key of the
 	// module's part in the model, the word after virga in the module's
@@ -73,12 +77,24 @@ type Module interface {
 	// or nil when it reads none. Name every module whose part your code
 	// reads, in Observe, in a check or in a plan.
 	//
-	// Virga observes those modules before this one, so their parts are in
-	// the model when Observe runs. Virga refuses to start when one of the
-	// names isn't the name of a loaded module, and when the names form a
-	// cycle.
+	// Virga observes those modules before this one, so the parts that they
+	// have are in the model when Observe runs. Virga refuses to start when
+	// one of the names isn't the name of a loaded module, and when the
+	// names form a cycle.
 	Reads() []string
+}
 
+// Observer is a module that owns a part of the model. It reads the part from
+// the cluster, and it reads the part back from a saved model. A module that
+// isn't an Observer has no part, and a saved model has no key for it.
+//
+// Assert in your package that your type is an Observer:
+//
+//	var _ module.Observer = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one that isn't an Observer.
+type Observer interface {
 	// Observe reads the module's part from the cluster and returns it.
 	// Virga puts the part into the model under the module's name.
 	//
@@ -118,7 +134,17 @@ type Module interface {
 	// doesn't have, so a model that another version of the module saved is
 	// an error and not a part with holes.
 	DecodePart(data []byte) (any, error)
+}
 
+// Checker is a module that has checks, which judge a model.
+//
+// Assert in your package that your type is a Checker:
+//
+//	var _ module.Checker = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one that isn't a Checker.
+type Checker interface {
 	// Checks returns the checks of the module, or nil when it has none.
 	// virga status runs every check, and each check is also a command of
 	// its own, such as virga cluster healthy for the check cluster.healthy.
@@ -127,7 +153,7 @@ type Module interface {
 
 // Keeper stores the documents that modules keep about a cluster. A document is
 // JSON that a module saves in a step of an operation and gets back in each
-// later [Module.Observe]. An example is the list of the instances that a
+// later [Observer.Observe]. An example is the list of the instances that a
 // power-off stopped, which the power-on starts again.
 //
 // Virga implements Keeper, and a module doesn't call it. A step keeps a
@@ -146,6 +172,13 @@ type Keeper interface {
 // Diagnoser is a module that can say why a node fails. When a wait of an
 // operation runs out of time, Virga asks every Diagnoser about every node and
 // prints the answers under the name of the node.
+//
+// Assert in your package that your type is a Diagnoser:
+//
+//	var _ module.Diagnoser = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one that isn't a Diagnoser.
 type Diagnoser interface {
 	// Diagnose asks node at its own address and returns what the module
 	// found. Virga calls it for all nodes at the same time. The modules
@@ -174,6 +207,13 @@ type Diagnosis struct {
 // StatusColumns is a module that adds columns to the table that virga status
 // prints. The table has a row for each node. The columns of a module come after
 // Virga's own columns, in the order of the modules.
+//
+// Assert in your package that your type implements StatusColumns:
+//
+//	var _ module.StatusColumns = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one without columns.
 type StatusColumns interface {
 	// StatusColumns returns the columns of the module, in the order that
 	// the table shows them.
@@ -193,7 +233,7 @@ type Column struct {
 	Help string
 
 	// Value returns the cell of one node. c is a model with the part of
-	// every loaded module, and node is a name in its Nodes.
+	// every loaded [Observer], and node is a name in its Nodes.
 	Value func(c *model.Cluster, node string) string
 }
 
@@ -201,6 +241,13 @@ type Column struct {
 // cluster. Incus takes a POST request for that, so the help of the commands
 // that read the cluster can't promise GET requests alone. The help names each
 // such module and says what it runs, in the words that the module gives here.
+//
+// Assert in your package that your type is an ExecDescriber:
+//
+//	var _ module.ExecDescriber = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one that isn't an ExecDescriber.
 type ExecDescriber interface {
 	// Executes returns which commands the module runs and where, as the end
 	// of a sentence. The help prints "The <name> module also ", then this
@@ -219,6 +266,13 @@ type Seeds struct {
 
 // Seeder is a module that adds to the seeds of a node, for example an IncusOS
 // application that the module needs there.
+//
+// Assert in your package that your type is a Seeder:
+//
+//	var _ module.Seeder = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// takes the module for one that isn't a Seeder.
 type Seeder interface {
 	// Seeds returns what the module adds for node in the topology t. Return
 	// the zero Seeds to add nothing. Virga can ask about a node that t
@@ -246,6 +300,16 @@ func SeedsOf(modules []Module, t *topology.Topology, node string) Seeds {
 	}
 
 	return all
+}
+
+// ChecksOf returns the checks of m, and nil when m isn't a [Checker].
+func ChecksOf(m Module) []model.NamedCheck {
+	c, ok := m.(Checker)
+	if !ok {
+		return nil
+	}
+
+	return c.Checks()
 }
 
 // Order returns modules in the order that Virga observes them: each module
@@ -312,13 +376,19 @@ func unplaced(modules []Module, placed map[string]bool) []string {
 }
 
 // Codec returns the decoder of each module's part, which is the module's
-// DecodePart under the module's name. Give it to [model.Decode] or [model.Load]
-// to read a saved model that has the parts of these modules.
+// DecodePart under the module's name. The decoder is nil for a module that
+// isn't an [Observer]. Give the codec to [model.Decode] or [model.Load] to read
+// a saved model that has the parts of these modules.
 func Codec(modules []Module) model.Codec {
 	codec := model.Codec{}
 
 	for _, m := range modules {
-		codec[m.Name()] = m.DecodePart
+		codec[m.Name()] = nil
+
+		o, ok := m.(Observer)
+		if ok {
+			codec[m.Name()] = o.DecodePart
+		}
 	}
 
 	return codec

@@ -75,16 +75,19 @@ const moduleName = "tofu"
 // your [hosaka.cc/virga.Setup], and set the Seam of the setup. Virga calls its
 // methods, and a module of your own doesn't.
 //
-// Module implements [module.Module] with an empty part and no check. It
-// implements [op.Owner] with the one operation [Apply]. It implements
-// [seam.User], because the step of an apply works on the staged copy, which is
-// the copy of your repository that Virga runs tofu on.
+// Module implements [module.Module], [module.Observer] with an empty part, and
+// [module.Checker] with no check. It implements [op.Owner] with the one
+// operation [Apply]. It implements [seam.User], because the step of an apply
+// works on the staged copy, which is the copy of your repository that Virga
+// runs tofu on.
 type Module struct{}
 
 var (
-	_ module.Module = Module{}
-	_ op.Owner      = Module{}
-	_ seam.User     = Module{}
+	_ module.Module   = Module{}
+	_ module.Observer = Module{}
+	_ module.Checker  = Module{}
+	_ op.Owner        = Module{}
+	_ seam.User       = Module{}
 )
 
 // Name returns "tofu". It is the key of the module's part in the model, the

@@ -29,7 +29,7 @@ func bootstrapped(t *testing.T) *model.Cluster {
 	return c
 }
 
-// inSync is bootstrapped with node-1 as the database leader, no resource in use, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's.
+// inSync is bootstrapped with node-1 as the database leader, a snapshot s1 of the app, its resources named app and image, and one named linstor-db that isn't Incus's, each with its disks on node-1 and node-2, its tie breaker on node-3 and no replica in use.
 func inSync(t *testing.T) *model.Cluster {
 	t.Helper()
 
@@ -48,19 +48,24 @@ func inSync(t *testing.T) *model.Cluster {
 	byType := map[string]linstor.Resource{}
 
 	for _, r := range s.Resources {
-		for i := range r.Replicas {
-			r.Replicas[i].InUse = new(bool)
-		}
-
 		byType[r.IncusType] = r
 	}
 
-	app, image := byType["containers"], byType["images"]
+	app, hasApp := byType["containers"]
+	image, hasImage := byType["images"]
+
+	if !hasApp || !hasImage {
+		t.Fatalf("the model has no resource of a container or none of an image, it has %+v", s.Resources)
+	}
+
 	app.Name, image.Name = "app", "image"
 	app.Snapshots = []string{"s1"}
 
-	other := linstor.Resource{Name: "linstor-db", Replicas: []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}}
-	s.Resources = []linstor.Resource{app, image, other}
+	s.Resources = []linstor.Resource{app, image, {Name: "linstor-db"}}
+	for i := range s.Resources {
+		s.Resources[i].Replicas = []linstor.Replica{replica("node-1", "UpToDate", false), replica("node-2", "UpToDate", false), replica("node-3", "Diskless", false)}
+	}
+
 	s.Incus = append(s.Incus, "containers/incus-volume-app/s1")
 	slices.Sort(s.Incus)
 
@@ -322,7 +327,7 @@ func TestSyncedOfAPeerThatIsNotListed(t *testing.T) {
 	requireError(t, linstor.Synced(changed(t, func(s *linstor.State) {
 		delete(s.Satellites, "node-3")
 		s.Resources[0].Replicas[0].Connections["node-3"] = "Connecting"
-	})), "app's connection from node-1 to node-3 is Connecting")
+	})), "LINSTOR doesn't list node-3. Run virga linstor setup, app's connection from node-1 to node-3 is Connecting")
 }
 
 // Observed from the recorded answers: node-3 booted a satellite of another version, and its peers have its copies at Connecting.
@@ -367,14 +372,16 @@ func TestSyncedWithASatelliteStillToReboot(t *testing.T) {
 }
 
 // The key being unset matters on a cluster that should have a controller.
-func TestChecksWithoutAController(t *testing.T) {
+func TestChecksNameTheSetupWhileTheKeyIsUnset(t *testing.T) {
+	const notSetUp = "storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup"
+
 	checks := map[string]model.Check{
 		"Synced": linstor.Synced, "Idle": linstor.Idle, "UseKnown": linstor.UseKnown, "Agrees": linstor.Agrees,
 		"SizesRead": linstor.SizesRead, "NoDrift": linstor.NoDrift,
 	}
 
 	// A section SettingsOf refuses is a section all the same.
-	for section, want := range map[string]string{"": "", "{drives: [linstor]}": "storage.linstor.controller_connection is unset"} {
+	for section, want := range map[string]string{"": "", "{pool: remote, drives: [linstor]}": notSetUp, "{drives: [linstor]}": notSetUp} {
 		c := changed(t, func(s *linstor.State) { *s = linstor.State{} })
 		c.Topology = withSection(t, "data", section)
 
@@ -385,6 +392,39 @@ func TestChecksWithoutAController(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSyncedNamesAMemberThatLINSTORDoesNotList(t *testing.T) {
+	unlisted := func(s *linstor.State) { s.Satellites = map[string]linstor.Satellite{} }
+
+	for _, tc := range []struct {
+		listed []string
+		names  string
+	}{
+		{nil, "node-1, node-2 and node-3"},
+		{[]string{"node-3"}, "node-1 and node-2"},
+		{[]string{"node-1", "node-3"}, "node-2"},
+	} {
+		err := linstor.Synced(changed(t, func(s *linstor.State) {
+			unlisted(s)
+
+			for _, node := range tc.listed {
+				setConnection(s, node, "ONLINE")
+			}
+		}))
+		requireError(t, err, "LINSTOR doesn't list "+tc.names+". Run virga linstor setup")
+		requireWontRecover(t, err, true)
+	}
+
+	withDiskless := changed(t, func(s *linstor.State) { setConnection(s, "node-3", "ONLINE") })
+	withDiskless.Topology = withSection(t, "data", "{pool: remote, drives: [linstor], diskless: [node-3]}")
+	requireNoError(t, "with a diskless member that LINSTOR lists without a storage pool", linstor.Synced(withDiskless))
+
+	requireError(t, linstor.Synced(unreadLists(t)), "the controller's lists weren't read: no route")
+
+	withoutSection := changed(t, unlisted)
+	withoutSection.Topology = withSection(t, "data", "")
+	requireNoError(t, "without the section and with no node listed", linstor.Synced(withoutSection))
 }
 
 func TestSyncedWhenUnread(t *testing.T) {
@@ -431,8 +471,45 @@ func TestSatelliteOnline(t *testing.T) {
 		requireError(t, check(booted(t, versions[0], versions[1])), want)
 	}
 
-	requireError(t, check(changed(t, func(s *linstor.State) { delete(s.Satellites, "node-2") })), "LINSTOR has no node node-2")
 	requireError(t, check(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{} })), "storage.linstor.controller_connection is unset")
+}
+
+// A controller that still starts gives its lists later, so waiting helps.
+func TestUnreadListsNameNoSetup(t *testing.T) {
+	onlyLists := changed(t, func(s *linstor.State) { *s = linstor.State{Controller: s.Controller, Unread: "no route"} })
+	everySatellite := checkOf(t, setupPlan(t, toSetUp(t, remote)).Posts(), satellitesName)
+
+	for _, c := range []*model.Cluster{unreadLists(t), onlyLists} {
+		for _, check := range []model.Check{linstor.Synced, linstor.SatelliteOnline("node-2"), everySatellite} {
+			err := check(c)
+			requireError(t, err, "the controller's lists weren't read: no route")
+			requireWontRecover(t, err, false)
+		}
+	}
+}
+
+func TestSatelliteOnlineNamesTheSetup(t *testing.T) {
+	check := linstor.SatelliteOnline("node-2")
+	unlisted := func() *model.Cluster {
+		return changed(t, func(s *linstor.State) { delete(s.Satellites, "node-2") })
+	}
+
+	err := check(unlisted())
+	requireError(t, err, "LINSTOR doesn't list node-2. Run virga linstor setup")
+	requireWontRecover(t, err, true)
+
+	// The setup is for the members, and a join registers its node itself.
+	joining := unlisted()
+	delete(joining.Members, "node-2")
+
+	withoutSection := unlisted()
+	withoutSection.Topology = withSection(t, "data", "")
+
+	for _, c := range []*model.Cluster{joining, withoutSection} {
+		err = check(c)
+		requireError(t, err, "LINSTOR has no node node-2")
+		requireWontRecover(t, err, false)
+	}
 }
 
 func TestIdle(t *testing.T) {

@@ -17,7 +17,9 @@ import (
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
+	"hosaka.cc/virga/tofu"
 )
 
 // The releases of the update's tests: the one the nodes run with satellite 1.35.3, the one they are brought to with 1.36.0, and one that ships meanwhile with 1.37.0.
@@ -37,11 +39,36 @@ const (
 	online       = "every member's satellite is online"
 )
 
-// upgrader is a repository's module that brings the controller and upgrades it.
-type upgrader struct{ host }
+// upgrader is a repository's module that upgrades the controller.
+type upgrader struct{ incusos.Module }
+
+func (upgrader) Name() string { return "controller" }
 
 func (upgrader) UpgradeController(p *plan.Plan, _ *model.Cluster, _ incusos.UpdateArgs) {
 	p.Step(plan.Step{Name: upgrade, Do: func(context.Context, *plan.Action) error { return nil }, Done: linstor.ControllerUpgraded})
+}
+
+func TestTakesPartThrough(t *testing.T) {
+	for _, tc := range []struct {
+		d    op.Definition
+		want []string
+	}{
+		{incusos.Update, []string{"cluster", "linstor", "controller"}},
+		{incusos.Reboot, []string{"cluster", "linstor"}},
+		{cluster.Bootstrap, []string{"linstor"}},
+		{cluster.Join, []string{"linstor"}},
+	} {
+		var names []string
+		for _, m := range op.TakingPart([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, upgrader{}}, tc.d) {
+			names = append(names, m.Name())
+		}
+
+		requireNames(t, "modules in "+tc.d.Name(), names, tc.want)
+	}
+
+	if (linstor.Module{}).TakesPartThrough(incusos.Update, tofu.Module{}) {
+		t.Fatal("a module that upgrades no controller takes part in an update through linstor")
+	}
 }
 
 // setSatellite makes the satellite of release the one that node has staged and pins, of version.
@@ -250,6 +277,14 @@ var untold = map[string]struct {
 	},
 	"node-2 not listed": {
 		func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-2") },
+		"whether node-2 has to reboot for its satellite isn't known, LINSTOR doesn't list node-2. Run virga linstor setup",
+		syncName,
+	},
+	"node-2 not listed, without the section": {
+		func(c *model.Cluster) {
+			delete(linstor.From(c).Satellites, "node-2")
+			delete(c.Topology.Modules, "linstor")
+		},
 		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.2.12",
 		"",
 	},
@@ -333,10 +368,25 @@ func TestAnUpdateGivesReasonsThatNoOneGateHas(t *testing.T) {
 	c := toRoll(updated(t))
 	setConnection(linstor.From(c), "node-2", "OFFLINE")
 	delete(linstor.From(c).Satellites, "node-3")
+	delete(c.Topology.Modules, "linstor")
 
 	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
-	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed"].want)+runAgain)
+	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed, without the section"].want)+runAgain)
 	requireContains(t, checkOf(t, p.Gates(), syncName)(c), "node-2 is OFFLINE")
+}
+
+// With the section the gate on Synced has the member that isn't listed too, so it gives both reasons.
+func TestAnUpdateLeavesBothReasonsToTheGateOnSynced(t *testing.T) {
+	c := toRoll(updated(t))
+	setConnection(linstor.From(c), "node-2", "OFFLINE")
+	delete(linstor.From(c).Satellites, "node-3")
+
+	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	requireUnjudged(t, p, c, syncName, "LINSTOR doesn't list node-3. Run virga linstor setup, "+offline, rebootsKnown, "LINSTOR is in sync for node-1's reboot")
+	requireWontRecover(t, checkOf(t, p.Gates(), syncName)(c), true)
+
+	err := checkOf(t, p.Gates(), rebootsKnown)(c)
+	requireError(t, err, untold["node-2 OFFLINE"].want+", "+strings.ReplaceAll(untold["node-2 not listed"].want, "node-2", "node-3")+runAgain)
 }
 
 // Why node-2 has to reboot by what it staged, with an older release's satellite and with one of another version than the controller's.
@@ -406,12 +456,30 @@ func TestAWholeUpdateLeavesNoMemberToReboot(t *testing.T) {
 	}
 }
 
-func TestAMemberNotListedIsRegisteredAtItsAddress(t *testing.T) {
+func TestAMemberNotListedWaitsForTheSetup(t *testing.T) {
+	c := updated(t)
+	delete(linstor.From(c).Satellites, "node-2")
+
+	needed, why := linstor.Module{}.NeedsReboot(c, "node-2", target)
+	requireError(t, why, untold["node-2 not listed"].want)
+	requireWontRecover(t, why, true)
+
+	if needed {
+		t.Error("node-2 needs a reboot, want that it isn't known")
+	}
+
+	_, why = linstor.Module{}.NeedsReboot(silent(c), "node-2", target)
+	requireError(t, why, untold["the lists unread"].want)
+	requireWontRecover(t, why, false)
+}
+
+func TestAMemberNotListedWithoutTheSectionIsRegisteredAtItsAddress(t *testing.T) {
 	const unlisted = "whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2"
 
 	c := updated(t)
 	c.Nodes["node-2"] = model.Node{Address: "node-2.example.org:8443"}
 	delete(linstor.From(c).Satellites, "node-2")
+	delete(c.Topology.Modules, "linstor")
 
 	for want, addresses := range map[string][]string{unlisted + " 192.0.2.12": {"192.0.2.12", "192.0.2.13"}, unlisted: nil} {
 		m := linstor.From(c).Nodes["node-2"]

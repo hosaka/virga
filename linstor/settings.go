@@ -18,6 +18,11 @@ const defaultPlaceCount = 2
 // defaultPool names the IncusOS pool for LINSTOR and LINSTOR's storage pool on it when the section doesn't.
 const defaultPool = "linstor"
 
+// CreatedByCode is the CreatedBy of a [Settings] whose Incus pool the code of
+// the repository creates, and not Virga. It is the same value that a pool of
+// the cluster section has.
+const CreatedByCode = cluster.CreatedByCode
+
 // systemPool is IncusOS's own pool, on the boot drive.
 const systemPool = "local"
 
@@ -33,8 +38,8 @@ var (
 	letter          = regexp.MustCompile(`[A-Za-z]`)
 )
 
-// Settings is the linstor section of a topology. It names the Incus pool that
-// Virga creates on LINSTOR and the drives that each node gives to LINSTOR:
+// Settings is the linstor section of a topology. It names the Incus pool on
+// LINSTOR and the drives that each node gives to LINSTOR:
 //
 //	modules:
 //	  linstor:
@@ -52,9 +57,9 @@ var (
 // ZFS takes for a pool, StoragePool must be a name that LINSTOR takes for a
 // storage pool, and Diskless can name only nodes of the topology.
 type Settings struct {
-	// Pool is the name of the Incus pool on LINSTOR, which the bootstrap
-	// creates. It must be set, and no pool of the cluster section can have
-	// the same name.
+	// Pool is the name of the Incus pool on LINSTOR. CreatedBy says who
+	// creates the pool. Pool must be set, and no pool of the cluster
+	// section can have the same name.
 	Pool string `json:"pool" yaml:"pool"`
 
 	// Drives are the drives that each node gives to LINSTOR, by their names
@@ -84,6 +89,11 @@ type Settings struct {
 	// StoragePool is the name of the storage pool that LINSTOR gets on that
 	// IncusOS pool. If the section doesn't set it, it is "linstor".
 	StoragePool string `json:"storage_pool,omitempty" yaml:"storage_pool,omitempty"`
+
+	// CreatedBy says who creates the Incus pool. If it is [CreatedByCode],
+	// the code of the repository creates the pool. If it is "", Virga
+	// creates it. It can have no other value.
+	CreatedBy string `json:"created_by,omitempty" yaml:"created_by,omitempty"`
 }
 
 // settingsOf reads and validates the linstor section of t with its defaults set, nil when t is nil or has none.
@@ -126,6 +136,10 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 		return fmt.Errorf("place_count is %d, and a volume has at least one replica", s.PlaceCount)
 	}
 
+	if s.CreatedBy != "" && s.CreatedBy != CreatedByCode {
+		return fmt.Errorf("created_by is %q, and the only value is %s", s.CreatedBy, CreatedByCode)
+	}
+
 	err := s.checkPoolNames()
 	if err != nil {
 		return err
@@ -147,7 +161,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	for _, name := range s.Diskless {
-		if !slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name }) {
+		if !hasNode(t, name) {
 			return fmt.Errorf("diskless names %s, which is no node", name)
 		}
 	}
@@ -173,6 +187,11 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	return cluster.CheckLayout(s.Pool, s.Drives, s.Layout)
+}
+
+// hasNode reports whether t has the node name.
+func hasNode(t *topology.Topology, name string) bool {
+	return slices.ContainsFunc(t.Nodes, func(n topology.Node) bool { return n.Name == name })
 }
 
 // checkPoolNames refuses a name that IncusOS or LINSTOR wouldn't create a pool of.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 )
 
@@ -42,8 +43,16 @@ const (
 // [model.ErrWontRecover] when DRBD gave a connection up as StandAlone, because
 // DRBD doesn't try that connection again.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// When the topology has a section for linstor, Synced also fails when LINSTOR
+// doesn't list every member of the cluster as a node. This is so for a diskless
+// member too, and Synced doesn't look at the storage pools. The error names the
+// members that LINSTOR doesn't list, and says to run virga linstor setup, which
+// registers every member. It wraps [model.ErrWontRecover], because nothing else
+// registers a member.
+//
+// On a cluster whose Incus uses no controller, Synced passes when the topology
+// has no section for linstor. When the topology has one, Synced fails, and the
+// error says to bring the controller and to run virga linstor setup.
 var Synced = onCluster(checkSynced)
 
 func checkSynced(c *model.Cluster, s *State) error {
@@ -52,7 +61,7 @@ func checkSynced(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	var errs []error
+	errs := []error{membersListed(c, s, slices.Sorted(maps.Keys(c.Members)))}
 
 	down := map[string]int{} // by node, the links to it that its satellite's status explains
 
@@ -95,13 +104,17 @@ func checkSynced(c *model.Cluster, s *State) error {
 //
 // The check fails when LINSTOR doesn't list the node, when the lists of the
 // controller weren't read, and when Incus uses no controller.
+//
+// When LINSTOR doesn't list a member of the cluster and the topology has a
+// section for linstor, the error says to run virga linstor setup. It then wraps
+// [model.ErrWontRecover], because waiting doesn't register the member.
 func SatelliteOnline(member string) model.Check {
-	return onCluster(func(_ *model.Cluster, s *State) error {
+	return onCluster(func(c *model.Cluster, s *State) error {
 		if s.Unread == "" && s.Controller.Connection == "" {
 			return errUnset
 		}
 
-		return satelliteOnline(s, member)
+		return satelliteOnline(c, s, member)
 	})
 }
 
@@ -110,8 +123,9 @@ func SatelliteOnline(member string) model.Check {
 // say whether it is in use. It also fails when the lists of the controller
 // weren't read.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// On a cluster whose Incus uses no controller, Idle passes when the topology
+// has no section for linstor. When the topology has one, Idle fails, and the
+// error says to bring the controller and to run virga linstor setup.
 var Idle = onCluster(checkIdle)
 
 func checkIdle(c *model.Cluster, s *State) error {
@@ -146,8 +160,10 @@ func checkIdle(c *model.Cluster, s *State) error {
 // the version of the controller. For such a satellite the error wraps
 // [model.ErrWontRecover] and says how to bring the two to one version.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// On a cluster whose Incus uses no controller, UseKnown passes when the
+// topology has no section for linstor. When the topology has one, UseKnown
+// fails, and the error says to bring the controller and to run virga linstor
+// setup.
 var UseKnown = onCluster(checkUseKnown)
 
 func checkUseKnown(c *model.Cluster, s *State) error {
@@ -189,8 +205,9 @@ func checkUseKnown(c *model.Cluster, s *State) error {
 // fails when the lists of the controller weren't read, and when Virga didn't
 // read what Incus has in its pools on LINSTOR.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// On a cluster whose Incus uses no controller, Agrees passes when the topology
+// has no section for linstor. When the topology has one, Agrees fails, and the
+// error says to bring the controller and to run virga linstor setup.
 var Agrees = onCluster(checkAgrees)
 
 func checkAgrees(c *model.Cluster, s *State) error {
@@ -236,8 +253,10 @@ func checkAgrees(c *model.Cluster, s *State) error {
 // says which connection to bring back or on which node to start a container.
 // SizesRead fails when the lists of the controller weren't read.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// On a cluster whose Incus uses no controller, SizesRead passes when the
+// topology has no section for linstor. When the topology has one, SizesRead
+// fails, and the error says to bring the controller and to run virga linstor
+// setup.
 var SizesRead = onCluster(checkSizesRead)
 
 func checkSizesRead(c *model.Cluster, s *State) error {
@@ -256,8 +275,9 @@ func checkSizesRead(c *model.Cluster, s *State) error {
 // For each volume whose device grew, the error says by how many KiB the device
 // is larger.
 //
-// On a cluster whose Incus uses no controller it passes, unless the topology
-// has a section for linstor.
+// On a cluster whose Incus uses no controller, NoDrift passes when the topology
+// has no section for linstor. When the topology has one, NoDrift fails, and the
+// error says to bring the controller and to run virga linstor setup.
 var NoDrift = onCluster(checkNoDrift)
 
 func checkNoDrift(c *model.Cluster, s *State) error {
@@ -323,6 +343,7 @@ func checkControllerAnswers(c *model.Cluster, s *State) error {
 
 var (
 	errUnset            = errors.New(connectionKey + " is unset")
+	errNotSetUp         = fmt.Errorf("%w, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup", errUnset)
 	errNoneStaged       = errors.New("has no satellite staged")
 	errVersionsDiffer   = errors.New("the nodes have different satellites staged")
 	errControllerUnread = errors.New("the controller wasn't read")
@@ -378,20 +399,25 @@ func incusUnread(s *State) error {
 
 // listsRead holds when the lists were read, or the cluster has no controller and its topology asks for none.
 func listsRead(c *model.Cluster, s *State) error {
-	if s.Unread != "" {
+	switch {
+	case s.Unread != "":
 		return listsUnread(s)
-	}
-
-	if s.Controller.Connection != "" || c.Topology == nil {
-		return nil
-	}
-
-	_, section := c.Topology.Modules[moduleName]
-	if section {
-		return errUnset
+	case s.Controller.Connection == "" && hasSection(c):
+		return errNotSetUp
 	}
 
 	return nil
+}
+
+// hasSection reports whether c's topology has a section for linstor, valid or not.
+func hasSection(c *model.Cluster) bool {
+	if c.Topology == nil {
+		return false
+	}
+
+	_, found := c.Topology.Modules[moduleName]
+
+	return found
 }
 
 // controllerLists holds when there is a controller and its lists were read.
@@ -420,14 +446,38 @@ func satelliteOf(s *State, node string) (Satellite, error) {
 	return satellite, nil
 }
 
+// membersListed fails when the lists were read and lack one of nodes that is a member of a cluster with the section. The setup or a join registers every member there.
+func membersListed(c *model.Cluster, s *State, nodes []string) error {
+	if controllerLists(s) != nil || !hasSection(c) {
+		return nil
+	}
+
+	var unlisted []string
+
+	for _, node := range nodes {
+		_, member := c.Members[node]
+		_, listed := s.Satellites[node]
+
+		if member && !listed {
+			unlisted = append(unlisted, node)
+		}
+	}
+
+	if len(unlisted) == 0 {
+		return nil
+	}
+
+	return model.WontRecover(fmt.Errorf("LINSTOR doesn't list %s. Run virga linstor setup", cluster.Enumerated(unlisted)))
+}
+
 // satelliteOnline holds when node's satellite is ONLINE.
-func satelliteOnline(s *State, node string) error {
+func satelliteOnline(c *model.Cluster, s *State, node string) error {
 	satellite, err := satelliteOf(s, node)
 	version, other := bootedOther(s, node)
 
 	switch {
 	case err != nil:
-		return err
+		return cmp.Or(membersListed(c, s, []string{node}), err)
 	case satellite.Connection == online:
 		return nil
 	case satellite.Connection == versionMismatch && other:
@@ -486,7 +536,7 @@ func satelliteSynced(c *model.Cluster, s *State, node string) error {
 		return nil
 	}
 
-	return satelliteOnline(s, node)
+	return satelliteOnline(c, s, node)
 }
 
 // downWithPeer holds for a link that is down because the peer's satellite is, which the satellite's report covers. One that DRBD gave up as StandAlone stays down when the satellite is back.

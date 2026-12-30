@@ -72,7 +72,7 @@ Virga has an engine and modules. The engine knows Incus, IncusOS and clusters, a
 
 ### Operations
 
-An operation observes the cluster, decides a plan, and only then acts. The observation gives a model, which is the typed state of one cluster at one moment. The model has a core that the engine owns and one part for each loaded module. Operations decide from the model, and `virga status` prints it. Checks judge it. A check is a Go function, `cluster.Healthy` for example.
+An operation observes the cluster, decides a plan, and only then acts. The observation gives a model, which is the typed state of one cluster at one moment. The model has a core that the engine owns and one part for each loaded module that observes the cluster. Operations decide from the model, and `virga status` prints it. Checks judge it. A check is a Go function, `cluster.Healthy` for example.
 
 A plan has four kinds of entry:
 
@@ -95,7 +95,7 @@ Virga has five modules of its own, and they use this interface and nothing else:
 |---|---|
 | `incusos` | It owns what happens to the operating system of a node: updates, reboots, the storage of the nodes and install media. |
 | `cluster` | It owns the cluster as Incus sees it: forming it, joining and removing members, the remote of the client, and power off and power on. |
-| `linstor` | It reads and judges the LINSTOR storage of the cluster. It brings LINSTOR up in a bootstrap and a join, and it takes LINSTOR through an update, a reboot and a power-off. |
+| `linstor` | It reads and judges the LINSTOR storage of the cluster. It brings LINSTOR to the members of a cluster that is formed and to a node that joins, and it takes LINSTOR through an update, a reboot and a power-off. |
 | `ovn` | It reads and judges the OVN networks of the cluster. It takes OVN through a join, a reboot, an update, a power-off and a power-on. |
 | `tofu` | It applies your infrastructure code to a virtual cluster, and it refuses a real cluster. |
 
@@ -121,8 +121,8 @@ A layer is the state of a whole virtual cluster at one point of its build. Virga
 |---|---|
 | `empty` | The machines with their disks, their TPM and firmware state, and the test LAN |
 | `installed` | IncusOS installed on every node, every node ready, and the release pinned |
-| `clustered` | The cluster formed and every node joined. If the topology has a section for LINSTOR, the layer holds LINSTOR too. |
-| `platform` | OVN if the cluster uses it, and then your infrastructure code |
+| `clustered` | The cluster formed and every node joined, without LINSTOR |
+| `platform` | LINSTOR and OVN if the cluster uses them, and your infrastructure code |
 | A named layer | What a test left, under the name that the test gave |
 
 The key of a layer is a hash of the key of the layer below, the data of the layer and the code that builds it. If the key of a layer does not match, Virga does not restore the layer, and it uses no layer again silently. An edit to the code that builds a layer makes that layer and every layer above it stale.

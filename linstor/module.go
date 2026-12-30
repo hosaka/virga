@@ -1,6 +1,7 @@
 // Package linstor is the module of Virga for the LINSTOR storage of a cluster.
-// It reads and judges that storage. It brings LINSTOR up in a bootstrap and in
-// a join, and it takes LINSTOR through an update, a reboot and a power-off.
+// It reads and judges that storage. It brings LINSTOR to the members of a
+// cluster in an operation of its own, and to a node that joins a cluster with
+// LINSTOR. It takes LINSTOR through an update, a reboot and a power-off.
 //
 // LINSTOR keeps a volume as replicas on more than one node, and DRBD keeps the
 // replicas in sync. LINSTOR has one controller, which keeps the lists of the
@@ -16,7 +17,7 @@
 // describes. Read [Module] and [Settings] first.
 //
 // A module of your own then meets three things of this package: the part of the
-// model, the checks, and the two interfaces for the controller.
+// model, the checks, and what it uses to bring and upgrade the controller.
 //
 // # The part of the model
 //
@@ -47,22 +48,34 @@
 // pass, unless the topology has a section for linstor. The other four checks
 // fail there.
 //
+// A section for linstor in the topology means that the cluster must have
+// LINSTOR on every member. Bring the controller first, and then run virga
+// linstor setup, which brings LINSTOR to the members. Until then these checks
+// fail, and their errors name that command:
+//
+//   - While Incus uses no controller, [Synced], [Agrees], [Idle], [UseKnown],
+//     [SizesRead] and [NoDrift] fail.
+//   - While Incus uses a controller and LINSTOR doesn't list a member as a
+//     node, [Synced] fails, and so does [SatelliteOnline] for that member.
+//
 // # The controller
 //
 // The module doesn't make the controller, because the repository decides where
 // the controller runs. A module of your repository makes it:
 //
-//   - Implement [ControllerHost] to bring the controller when virga cluster
-//     bootstrap forms the cluster.
-//   - Implement [ControllerUpgrader] to install a new version of the controller
-//     in virga incusos update.
+//   - Bring the controller in the steps of an operation of your own, on a
+//     cluster that is formed. Then call [Entries], which brings LINSTOR to the
+//     members.
 //   - Call [StagedVersion] for the version that the controller must run, which
 //     is the version of the satellites.
-//   - Use [ControllerUpgraded] as the check that an upgrade worked.
+//   - Implement [ControllerUpgrader] to install a new version of the controller
+//     in virga incusos update. Use [ControllerUpgraded] as the check that an
+//     upgrade worked.
 //
-// Without such a module, the operation stops at its wait for the controller.
-// Its report says what to do by hand, and virga operation resume goes on from
-// there.
+// Without an operation of your own, bring the controller by hand and run virga
+// linstor setup. Without a [ControllerUpgrader], an update that changes the
+// version of LINSTOR stops at its wait for the controller. Its report says what
+// to do by hand, and virga operation resume goes on from there.
 //
 // # The operations
 //
@@ -72,13 +85,30 @@
 // the first step. A step is one change. A wait is a check that must hold within
 // a deadline. A postcondition is a check that says the operation worked.
 //
-// [Module] takes part in the operations of the modules cluster and incusos.
-// Virga calls the methods for that, and a module author doesn't. Their comments
-// say what the module adds to each plan:
+// The module has one operation of its own, [Setup], which is the command virga
+// linstor setup. It brings LINSTOR to every member of a cluster that is formed
+// and whose Incus uses a controller. When an operation of your own brings the
+// controller, call [Entries] in its plan function. It adds the same work to
+// that plan, after your steps.
+//
+// A bootstrap and a join go by the key storage.linstor.controller_connection of
+// Incus, which is the address of the controller:
+//
+//   - While the key is unset, virga cluster bootstrap forms the cluster without
+//     LINSTOR, and virga cluster join adds a node without it. The plan has a
+//     note that the satellites wait for virga linstor setup. Both commands
+//     refuse --wipe for a drive of LINSTOR, which virga linstor setup takes.
+//   - While the key is set, a node that joins becomes a satellite and gets its
+//     LINSTOR storage before it joins. This is so in virga cluster join, and in
+//     a bootstrap that somebody runs again to add a node.
+//
+// [Module] also takes part in the operations of the modules cluster and
+// incusos. Virga calls the methods for that, and a module author doesn't. Their
+// comments say what the module adds to each plan:
 //
 //   - virga cluster bootstrap: [Module.ClusterFormed].
-//   - virga cluster join: [Module.BeforeJoin], [Module.MemberConfig] and
-//     [Module.OwnDrives].
+//   - virga cluster join, and each join of a bootstrap: [Module.BeforeJoin],
+//     [Module.MemberConfig], [Module.OwnDrives] and [Module.RefuseWipe].
 //   - virga cluster poweroff and virga cluster poweron:
 //     [Module.Infrastructure], [Module.AppsRunning], [Module.AppsStopped] and
 //     [Module.InfrastructureRunning].
@@ -96,6 +126,7 @@ package linstor
 import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/topology"
 )
 
@@ -108,14 +139,18 @@ const application = "incus-linstor"
 // Module is the linstor module. It has no fields, so add Module{} to the
 // Modules of your [hosaka.cc/virga.Setup].
 //
-// Module implements [module.Module] and [module.Seeder]. It also implements the
-// interfaces of the packages [cluster] and [incusos] through which a module
-// takes part in their operations.
+// Module implements [module.Module], [module.Observer], [module.Checker],
+// [module.Seeder] and [op.Owner]. It also implements the interfaces of the
+// packages [cluster] and [incusos] through which a module takes part in their
+// operations.
 type Module struct{}
 
 var (
-	_ module.Module = Module{}
-	_ module.Seeder = Module{}
+	_ module.Module   = Module{}
+	_ module.Observer = Module{}
+	_ module.Checker  = Module{}
+	_ module.Seeder   = Module{}
+	_ op.Owner        = Module{}
 )
 
 // Name returns "linstor". This is the key of the module's part in the model,
@@ -164,7 +199,9 @@ replicas. If it is on a member, the check accepts it, so the state of those repl
 known.
 
 On a cluster without LINSTOR the check passes, unless the topology has a section for
-linstor.`,
+linstor. With the section it fails while Incus uses no controller, and while LINSTOR
+doesn't list every member as a node. Bring the controller, then run virga linstor setup,
+which brings LINSTOR to every member.`,
 		},
 		{
 			Name:    "linstor.agrees",
@@ -176,9 +213,16 @@ LINSTOR, and the other way around. It ignores a resource that Incus didn't creat
 It only compares the two lists. virga linstor synced checks the replicas.
 
 On a cluster without LINSTOR the check passes, unless the topology has a section for
-linstor.`,
+linstor. With the section it fails while Incus uses no controller. Bring the controller,
+then run virga linstor setup, which brings LINSTOR to every member.`,
 		},
 	}
+}
+
+// Operations returns the one operation of the module, [Setup]. It is the
+// command virga linstor setup.
+func (Module) Operations() []op.Definition {
+	return []op.Definition{Setup}
 }
 
 // Seeds returns the IncusOS application incus-linstor, which brings the

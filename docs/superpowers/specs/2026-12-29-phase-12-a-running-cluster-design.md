@@ -142,7 +142,7 @@ The example waits for a provider release with that import, [Further work](../../
 - **The name of a pool with `in_local`** is a letter, then letters, digits, `_`, `.`, `:` or `-`. The rule is Virga's own. A pool without `in_local` can have any name but `local`.
 - **A quota is sent in bytes and printed as a size,** in the largest unit from B to EiB that divides it with nothing left over. So the text is exact, and the topology's parser reads it back as the same number.
 - **The test has a package of its own in the area `cluster`,** `test/system/cluster/storage`. It makes an environment of its own and deletes it, so the kept environment stays the reference topology.
-- **The recorded models under `test/models/` weren't replaced as a whole.** They got only the `source` of each pool entry that was read, with the value that recording runs of the system tests and of the two examples observed. The reason is that 13 unit tests of `incusos`, `linstor` and `ovn` hold only on what the earlier runs happened to have: no `boot_id`, an update offer, the nodes where LINSTOR placed the replicas, and the member that leads. Phase 12b takes this up, [Phase 12b](#phase-12b-code-that-brings-linstor-s-controller).
+- **The recorded models under `test/models/` weren't replaced as a whole.** They got only the `source` of each pool entry that was read, with the value that recording runs of the system tests and of the two examples observed. The reason is that 13 unit tests of `incusos`, `linstor` and `ovn` hold only on what the earlier runs happened to have: no `boot_id`, an update offer, the nodes where LINSTOR placed the replicas, and the member that leads. Phase 12b takes this up, [Phase 12b](#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 **Proven by:**
 
@@ -154,31 +154,254 @@ The example waits for a provider release with that import, [Further work](../../
 - Decide tests of a join on a recorded model: the gate on members that differ in a source, each refusal for a pool that the section lacks, a join while a pool is `Pending` for the cluster, and one while a pool is `Errored` for the cluster and `Pending` on each member.
 - Unit tests of the check, on `clustered.json` with sources that differ. `cluster.Healthy`, with the check, also holds on `linstor.json` and `ovn.json`, the models of the two examples, each with its own topology.
 
-## Phase 12b: code that brings LINSTOR's controller
+## Phase 12b: LINSTOR comes after the cluster is formed
+
+This stage is built, and [linstor](2026-12-29-module-linstor-design.md), [cluster](2026-12-29-module-cluster-design.md), [Layers and the cache](2026-12-29-layers-design.md) and [The module interface](2026-12-29-module-interface-design.md) have what it brought. The problem below is that of a Virga without the stage, and "today" in this section means the same Virga.
 
 **The problem:** bootstrap asks for LINSTOR's controller while the founder is the only member, [linstor](2026-12-29-module-linstor-design.md). Infrastructure code that was written for a complete cluster may create the pools and networks on every member first and the controller after them, and then not even the controller's part can be applied at that moment. `examples/cluster-linstor` gets around it, since its controller and the controller's profile need nothing of the other members. A repository whose code can't do that needs a stand-in, which makes the controller some other way on virtual clusters alone, and what the virtual copy runs isn't what the real cluster runs.
 
 The same order keeps LINSTOR off a cluster that has its members already. A linstor section added to its topology fails at `create the Incus pool <pool>`, [linstor](2026-12-29-module-linstor-design.md).
 
-The module that brings the controller is also longer than its work. One that answers a single hook with a single step still has `Name`, `Reads`, `Observe`, `DecodePart` and `Checks`, [The module interface](2026-12-29-module-interface-design.md), and the last three do nothing in it. `examples/cluster-linstor` runs its commands in the controller's instance with about 35 lines of its own, where `cluster.Exec` takes one call, as `examples/cluster-ovn` has it. People copy an example as it is, and keep both.
+The hook that brings the controller inside bootstrap also can't run on a real cluster. Its entries apply the repository's code, and the gate `tofu runs on an environment` refuses an apply on a real cluster, [tofu](2026-12-29-module-tofu-design.md).
+
+The module that brings the controller is also longer than its work. It has `Name`, `Reads`, `Observe`, `DecodePart` and `Checks`, [The module interface](2026-12-29-module-interface-design.md), and the last three do nothing in it. `examples/cluster-linstor` runs its commands in the controller's instance with about 35 lines of its own, where `cluster.Exec` takes one call, as `examples/cluster-ovn` has it. People copy an example as it is, and keep both.
 
 **Delivers:**
 
-- **A repository tests the code its real cluster runs, without a stand-in for the controller.** Or its author learns from the docs, before they write a module, that the code has to be able to create the controller on a single member.
-- **A module with one job is its hook, its step and little else,** and `examples/cluster-linstor` shows it that way, with `cluster.Exec`.
-- **The linstor section takes `created_by: code`,** beside its `pool`, with the meaning that 12a gives the key on a pool of the cluster section. Bootstrap then leaves the Incus pool on LINSTOR to the repository's code. 12a doesn't deliver it, because leaving that pool to the code changes the moment of its creation, and that order is what this stage's plan settles.
+- **A repository tests the code that its real cluster runs, without a stand-in for the controller.** Bootstrap forms the whole cluster and brings nothing of LINSTOR. LINSTOR comes afterwards, as OVN does, [ovn](2026-12-29-module-ovn-design.md).
+- **`virga linstor setup`,** the command that brings LINSTOR to the members of a cluster, on a real cluster and on a virtual one. A linstor section that somebody adds to the topology of a running cluster comes with it.
+- **The linstor section takes `created_by: code`,** beside its `pool`, with the meaning that 12a gives the key on a pool of the cluster section. The setup then leaves the Incus pool on LINSTOR to the repository's code.
+- **A module leaves out the methods that do nothing in it.** `Observe` with `DecodePart`, and `Checks`, are optional. `examples/cluster-linstor` and `examples/cluster-ovn` show a module of the repository that way, and the first runs its commands with `cluster.Exec`.
 - **The recorded models are recorded again as a whole.** The unit tests of `incusos`, `linstor` and `ovn` hold on models that are recorded again as `docs/TESTING.md` describes, and the models under `test/models/` are then recorded that way. 12a gave them only the source of each pool, because 13 of these tests hold only on what one earlier run happened to have, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node).
 - **Two small things in `cluster` that the review of 12a found and left.** The doc comment of `Pool.Status` names `Errored` as a status of a pool on a member. By Incus's code at v7.8.0, Incus sets `Errored` for the cluster alone, so the comment names only the statuses that a member can have. The cluster section also drops an empty entry in `pools` without a word, and the gate `topology` refuses such an entry, as it refuses a pool without a name.
 
-**Its plan settles:**
+**Not in this stage:** a status of LINSTOR, which is 12c. The import of a running cluster's LINSTOR into a topology, which is 12d. A command that takes LINSTOR off a cluster. More than one controller.
 
-- Which of the two it is: a cluster that is formed with all its nodes first and gets LINSTOR afterwards, or the order as it is and docs that say so early.
-- What LINSTOR takes on a cluster that has its members. Each would need its storage, its satellite and its own definition of the Incus pool before the pool is created.
-- Whether every bootstrap then goes that way or a repository chooses, and which layer has LINSTOR. Today that is `clustered`, [Layers and the cache](2026-12-29-layers-design.md).
-- Whether a linstor section that is added to the topology of a running cluster comes with it.
-- How a module leaves out the methods that do nothing in it.
+**It must not:** apply the repository's code inside bootstrap. Accept a `--wipe` value and pass over it. Give a key that chooses between the two orders, because every cluster then has one path and the tests have one.
 
-**Proven by:** `examples/cluster-linstor`, whose scenarios pass with the shorter module. If the plan changes the order, also a scenario whose code creates its networks on every member first and the controller after them, applied as it is.
+### The order
+
+Bootstrap forms the cluster with every node of the topology. While `storage.linstor.controller_connection` is unset in the model that its plan is made from, as in every first bootstrap, its part of LINSTOR is one gate, `the linstor section`, so a section that the setup refuses is refused before the cluster forms. It then has no step, no wait and no postcondition of LINSTOR. `linstor.ControllerHost` is gone. The nodes still get the application `incus-linstor` with their seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md).
+
+A real cluster takes these steps, in this order:
+
+1. `virga cluster bootstrap`
+2. The controller, by the person's own means: their apply of the controller's part and what installs the package. At its end `storage.linstor.controller_connection` names a controller of the version that the nodes have staged.
+3. `virga linstor setup`
+4. The person's own apply of the whole code
+
+The person needs the satellites' version for the second step, before the setup can pass. `virga linstor setup --dry-run` gives it: the gate `the controller answers` refuses while the key is unset, and its refusal names the version.
+
+An environment takes the same steps in one operation of the repository's own module, with `tofu.Entries` in the place of the person's applies. `examples/cluster-linstor` has it as the build of its layer `platform`:
+
+```go
+// planSetup brings the controller, sets LINSTOR up on every member and applies the whole root.
+func planSetup(p *plan.Plan, c *model.Cluster, _ SetupArgs) {
+	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_instance.linstor_controller"}})
+	p.Step(installStep(c))
+	tofu.Entries(p, c, tofu.ApplyArgs{Targets: []string{"incus_server.linstor"}})
+	linstor.Entries(p, c, linstor.SetupArgs{})
+	tofu.Entries(p, c, tofu.ApplyArgs{})
+}
+```
+
+So the code has two moments. The controller's part comes before Virga's steps, because those need the controller. Everything that uses the Incus pool on LINSTOR comes after them, in the whole apply. It is the same code on both kinds of cluster, and it is never one apply.
+
+### The setup
+
+`linstor.Entries(p, c, a)` adds the gates, steps, waits and postconditions below to a plan. `linstor.Setup` is the operation behind `virga linstor setup`: one gate of its own, `the controller answers`, and then these entries. `linstor.SetupArgs` has `Wipe`, from `--wipe <node>:<drive>`.
+
+**The gate `the controller answers` is the command's and not the entries',** because the engine judges every gate of a plan before its first step, [Operations](2026-12-29-operations-design.md). A plan of the repository's own brings the controller in its steps, so a gate on the controller refuses it before it starts. The gate refuses when `ControllerAnswers` fails. While `storage.linstor.controller_connection` is unset the refusal names the version and the command that sets the key, as the wait of that name in bootstrap does today, without the words on a resume. The gates below that need the controller's lists aren't judged without it.
+
+The entries have the wait `the controller answers` in its place, as their first entry, for `ControllerAnswers` within 5 minutes, as bootstrap has it today. In `virga linstor setup` it holds at once.
+
+The setup works on the members of the cluster. A node of the topology that is no member yet gets its part when it joins, below.
+
+| Gate | Refuses when |
+|---|---|
+| `the linstor section` | as today. It also refuses a topology without the section, where the gate of a join adds nothing. And it refuses a member of the cluster that the topology lacks, since the section tells a diskless node by the topology's node: `node-9 is a member of the cluster and no node of the topology, so the linstor section doesn't say what storage it has. Add node-9 to the topology, or remove the member`. |
+| `every member is online` | a member isn't `Online`. The setup changes each member, so it waits for none. |
+| `every member runs incus-linstor` | as bootstrap's gate `every node runs incus-linstor` today, for the members |
+| `one satellite version` | as today, for the members |
+| the drive rule of [cluster](2026-12-29-module-cluster-design.md), for each drive of the section on each member that isn't diskless | a drive boots the node or belongs to another pool |
+| `LINSTOR lists no old storage pool on <member>`, for each member | as a join's gate of that name today |
+| `the pool <pool> can place on <member>`, for each member that isn't diskless | LINSTOR's resource group of the Incus pool places on storage pools and `<storage_pool>` isn't one of them, as the join's gate of that name says today. It holds while Incus has no pool on LINSTOR. The join's judgement of the source isn't part of it, and the setup has no gate `the pool <pool> has a source for <member>`, because both hold for every node that is a member. |
+
+**The last two gates need the controller's lists.** In `virga linstor setup` the controller answers before they are judged. In a plan that brings its controller the key is unset at that moment, so both hold without a judgement, as the gates of a first bootstrap do today. Such a plan runs on an environment alone, and its controller is new. An environment that somebody points at a controller with a kept database gets that database's entries removed first, by hand, as [linstor](2026-12-29-module-linstor-design.md) says today.
+
+After the wait, for each member in the order of the names, in a section of the plan with the member's name:
+
+1. The member's storage, unless it is diskless: `create pool <os_pool> on <member>` and `create volume <os_pool>/linstor on <member>`, [incusos](2026-12-29-module-incusos-design.md). A drive that `--wipe` names is erased first.
+2. `enable <member>'s satellite`
+3. `pin <member>'s incus-linstor`
+4. `register <member> in LINSTOR`
+5. The wait `<member>'s satellite is online`
+6. `create LINSTOR's storage pool on <member>`, unless it is diskless
+
+Each of these is the step or the wait of that name that bootstrap and a join have today, with the same rule for when it is done.
+
+Then for the cluster, unless the section has `created_by: code`:
+
+7. `define the Incus pool <pool> on <member>`, for each member: `POST /1.0/storage-pools?target=<member>` with the driver `linstor` and the member's `source`, which is the name of the pool's resource group in LINSTOR. That is the pool's own name, since Incus names the group so when it creates a pool without `linstor.resource_group.name`. The step is done once the member has the pool in any status but `Unknown`.
+8. `create the Incus pool <pool>`: `POST /1.0/storage-pools` with `linstor.resource_group.storage_pool` and `linstor.resource_group.place_count`, as today. It is done once the pool is `Created` for the cluster. A pool that a failed create left `Errored` is created again without config, as bootstrap does for a pool of the cluster section, [cluster](2026-12-29-module-cluster-design.md).
+
+The postconditions are `every member's satellite is online` and, unless the section has `created_by: code`, `the pool <pool> is created on every member`.
+
+- **A second run adds nothing that is there.** Every step has its rule for done, so the setup on a cluster that has LINSTOR passes with every step done. That is also how a linstor section comes to the topology of a cluster that got LINSTOR by hand.
+- **The source is sent on every member's definition.** Without it only the member that took the create request has a `source` afterwards, and the others have none, [Assumptions about upstream](../../UPSTREAM.md). With it the members are as today's order leaves them.
+- **A cluster that got its members without LINSTOR** needs the application on each node. The gate `every member runs incus-linstor` says how a node gets it, as today.
+
+### `created_by: code` in the linstor section
+
+```yaml
+modules:
+  linstor:
+    pool: remote
+    drives: [linstor]
+    created_by: code
+```
+
+The key takes the value `code` alone, as on a pool of the cluster section. With it the setup has no step for the Incus pool and no postcondition that asks for it. It ends with a satellite and a LINSTOR storage pool on every member, and the repository's code defines the pool on each member and creates it.
+
+- **The code gives `source` on each member's definition,** with the name of the resource group, which is the pool's name unless the code sets `linstor.resource_group.name`. Code that leaves it out gets a cluster whose members differ: the member that took the create request has the source and the others have none.
+- **Nothing in Virga notices a member without the source.** The join's gates on the sources pass over the pool, because linstor answers its key. `cluster.PoolSources` compares the pools of the cluster section alone. No check of linstor reads a member's source. Incus works without it as far as the spike went: a volume on such a pool got its replicas. A node that joins later gets the source from Virga, so the members stay mixed.
+- **A join while the code hasn't created the pool yet** makes the node a satellite with its storage pool, since the key is set, below. The source that linstor answers is for a pool that Incus doesn't have, and Incus uses a member's key only for a pool that the cluster has, `clusterInitMember` in `cmd/incusd/api_cluster.go` at 7.8.0. The joins of a first bootstrap answer for such a pool too. The code then defines the pool on the new member as on the others.
+- **No example uses the key.** The Incus provider at v1.2.1 can't carry code that defines a pool on each member, [The proof of a pool that the code creates](#the-proof-of-a-pool-that-the-code-creates). The example waits for the same provider release as 12a's, [Further work](../../ROADMAP.md#further-work).
+
+### A join, and a bootstrap's joins
+
+linstor's `BeforeJoin` goes by the model that the plan is made from:
+
+- **While `storage.linstor.controller_connection` is unset there,** it adds the gate `the linstor section, for <node>` and no step. The plan of `virga cluster join` has a note that the node's satellite waits for `virga linstor setup`, and the plan of a bootstrap has that note once. The model of a bootstrap is from before its first step, so the joins of a first bootstrap are of this kind, and so are those of its resume, which plans from the recorded model.
+- **While the key is set and the node is no member there,** it adds what a join has today: the gates, the node's storage, its satellite, its registration and its storage pool, before the node joins. Incus mounts the pool as the node joins, and the driver's mount fails unless LINSTOR has a node of the member's name that is `ONLINE`. This holds for a node that joins in a bootstrap that is run again on a cluster with LINSTOR too, which is why the hook doesn't go by `cluster.Bootstraps(p)`.
+- **While the key is set and the node is a member there,** it adds the gate `the linstor section, for <node>` alone. A bootstrap that is run again calls the hook for the members too. The join of a member is done, and the setup works on the members. So a bootstrap that is run again between the controller and the setup has no step of LINSTOR for them.
+
+- **A plan made while the key was unset doesn't run once the key is set.** With the key unset the hook also adds the gate `LINSTOR has no controller yet, for <node>`, which is judged on the live cluster as every gate is. It refuses when the key is set there: `the plan joins node-3 without LINSTOR's steps, since storage.linstor.controller_connection was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes node-3 a satellite first`. It holds for a node that is a member of the live cluster, since its join is done and the setup brings its LINSTOR. The refusal is the case of a bootstrap that an earlier Virga began in the old order and that somebody resumes, and of a key that is set between a plan and its run. Without the gate Incus mounts the pool on a node that is no satellite, and the join fails there.
+
+`MemberConfig` answers the pool's source in each of these cases, as today.
+
+### The storage and `--wipe`
+
+The setup makes LINSTOR's storage on every member. A join makes it on the node that joins while the key is set in the plan's model, in `virga cluster join` and in a bootstrap alike. So a first bootstrap makes none.
+
+- **`virga linstor setup` takes `--wipe <node>:<drive>`** for a drive of the linstor section on a member that isn't diskless. Its gate `the linstor section` refuses any other value.
+- **While the key is unset, `virga cluster bootstrap` and `virga cluster join` refuse a `--wipe` value that names a drive of the linstor section alone.** The refusal names the command that takes it: `node-1:linstor is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe node-1:linstor to that command`.
+- **While the key is set, both take such a value for a node that joins,** as today, since the join then creates the pool on that drive.
+- **While the key is set, both refuse such a value for a member that is ready and has no IncusOS pool for LINSTOR,** with the same words. That is so for every member between the controller and the setup. No bootstrap and no join creates the pool on a member, so without the refusal the value is accepted and passed over.
+- **A resume that can't go on with its plan says the way on.** A bootstrap that an earlier Virga began in the old order with `--wipe node-1:linstor` has a recorded model with the key unset. So every resume that keeps the value is refused with the words above, also after the setup took the drive. On a resume the refusal ends with `The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again`.
+
+### Between bootstrap and the setup
+
+A cluster with a linstor section and no controller is a normal state. The module's parts in a power-off, a power-on, a reboot and an update add nothing while the key is unset, as today.
+
+- **`Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` fail there,** as their docs say for a topology with the section. Their text names the way on: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. So `virga status` shows `linstor.synced` and `linstor.agrees` as failed with that text.
+- **The build of `clustered` asks none of these checks.** It is `virga cluster bootstrap`, and it asserts that operation's postconditions alone: every node is an online member, and every pool that Incus lists is created on every member. The postcondition `every member's satellite is online` is the setup's.
+
+### Between the controller and the setup
+
+Every real cluster is for a time in the state that the key is set and the setup didn't run, and it stays there when the setup is refused or given up. LINSTOR then lists no member. Without a rule `Synced` and `Agrees` pass there, a power-on waits 5 minutes for satellites that nobody registered, and a reboot fails after the member is down.
+
+**On a topology with the linstor section, `Synced` fails while LINSTOR doesn't list every member of the cluster as a node:** `LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup`. One sentence names the members in the order of their names, and the way on comes once, since `virga status` shows the text on every real cluster that is in this state. For one member it is `LINSTOR doesn't list node-2. Run virga linstor setup`.
+
+- **What the rule leans on.** After the setup LINSTOR lists every member, the diskless ones too, since the setup registers each member whatever its storage. A join registers its node before the node joins, while the key is set. So on a cluster that is set up, no member is unlisted while nothing runs.
+- **The rule reads LINSTOR's list of nodes and not its storage pools.** A diskless member that LINSTOR lists passes it. A decide test holds that.
+- **A power-off, a reboot and an update are refused at once,** by their gate `LINSTOR is in sync`, with the way on.
+- **A power-on says the same words.** Its wait `every member's satellite is online` fails with the one sentence for the members that LINSTOR doesn't list, as `Synced` does. `SatelliteOnline` is for one member and says `LINSTOR doesn't list node-2. Run virga linstor setup` of it, on a topology with the section.
+- **A topology without the section has no such rule,** and its checks are as today.
+- **`virga env stop` is refused in this state,** since its power-off has the gate `LINSTOR is in sync`. An environment gets there when the repository's operation stops after the controller's part and before the setup's end. The way on is that operation again, which finds done what it did, or `virga env stop --force`, which stops every machine as a power cut does and runs no power-off.
+- **The end of a test meets no such refusal.** It unlocks the environment and leaves it as it is, and it stops nothing. The next test restores a layer, and a restore stops every machine by force and asks no check, [Layers and the cache](2026-12-29-layers-design.md).
+- **While a member leaves, the rule can fail for a time.** A member that is removed from LINSTOR before it is removed from the cluster fails `Synced` until the second step. The gates of a plan are judged before its first step, so this is harmless inside one operation. No operation has both steps today: linstor has no part in `virga cluster remove`, and by hand the removal from the cluster comes first, [linstor](2026-12-29-module-linstor-design.md). Phase 13c gives a removal both steps and takes this up, [Phase 13c](2026-12-28-phase-13-a-node-is-replaced-design.md#phase-13c-a-node-of-a-cluster-with-linstor-is-replaced).
+
+### The layers
+
+`clustered` is the cluster formed with every node and the pools of the cluster section, without LINSTOR, for every topology. Its key has the code of each module that owns or takes part in the operations of its build, [Layers and the cache](2026-12-29-layers-design.md). linstor is one of them, through its hooks in a bootstrap and a join. The repository's module is none without `linstor.ControllerHost`. So a change to the repository's code or its module builds `platform` again and not `clustered`.
+
+`examples/cluster-linstor` declares `platform` on `clustered` with its module's operation, as `examples/cluster-ovn` does:
+
+```go
+var platform = layer.New("platform", cluster.Clustered, controller.Setup.With(controller.SetupArgs{}))
+```
+
+### The example
+
+`examples/cluster-linstor` changes in these ways:
+
+- **Its module has an operation in the place of the hook,** `planSetup` above, with `Name`, `Reads`, `Operations`, `StagedCopy` and `UpgradeController`. It has no `Observe`, `DecodePart` and `Checks`. The file has an assertion line for each interface that the module implements.
+- **`cluster.Exec` runs `install.sh`,** and the module's own code for an exec is gone.
+- **The step `the controller's placement names the founder` is gone,** with its reading of the placement file, since every member is there when the instance is made.
+- **The controller's instance is on the network that the code creates on every member.** Today its profile has a `bridged` device on the parent, so that it needs no network of the cluster. The profile takes `network = incus_network.uplink.name`, as the app's profile has it. The example is then the scenario that the stage asked for: code that creates its networks on every member first and the controller after them. Every member's host reaches an instance on that network at its address, the host that runs the instance too, as the try below saw.
+- **The README has a section "On a real cluster",** as `examples/cluster-ovn` has. It gives six steps: `virga cluster bootstrap`, the apply of `incus_instance.linstor_controller`, `install.sh` by hand in the instance, the apply of `incus_server.linstor`, `virga linstor setup`, and the whole apply. It says to run `virga linstor setup --dry-run` before the install and to read the satellites' version from its refusal. The rest of the README changes only where the new order makes it false.
+
+### A module without the three methods
+
+`module.Module` keeps `Name` and `Reads`. Two interfaces are optional, as `Diagnoser`, `StatusColumns`, `ExecDescriber` and `Seeder` are:
+
+```go
+// package module
+type Observer interface {
+	Observe(ctx context.Context, t *Target, c *model.Cluster, kept json.RawMessage) (part any, err error)
+	DecodePart(data []byte) (any, error)
+}
+
+type Checker interface {
+	Checks() []model.NamedCheck
+}
+```
+
+- **`Observe` and `DecodePart` are one interface,** so a module can't have one without the other.
+- **A module without `Observer` has no part in the model.** A saved model has no key for it.
+- **The read of a saved model passes over a part whose module is loaded and has no `Observer`,** without an error. A record of an earlier Virga has such a part, `"controller": {}` in `examples/cluster-linstor` for one. A part of a module that isn't loaded is refused, as today.
+- **A resume asks for a part only of a module with `Observer`.** Today the engine refuses a record whose model lacks the part of a loaded module, `loadRecord` in `internal/engine/operate.go`. So an operation resumes from a record with the empty part of an earlier Virga, and from one without it.
+- **The doc comment of each optional interface shows the assertion line,** `var _ module.Observer = Module{}` for one. A method with a wrong signature compiles without it, and the module then counts as one without the ability. The comments of the four interfaces that are optional today get the line too.
+- **Every module that exists still fits,** since it has the methods. `examples/cluster-ovn`'s module leaves the three out as the LINSTOR example's does.
+
+### The recorded models
+
+The models under `test/models/` are recorded once, after the code of this stage is done, because the new order and the modules without a part change what `linstor.json` and `ovn.json` hold. Each of the 13 tests that hold only on an earlier recording is changed first so that it sets up the state that it needs on the model, and no longer rests on what a run happened to leave. The full recordings of 12a under `/var/tmp/virga-12a/models-recorded` show which tests those are.
+
+### The proof
+
+- **`examples/cluster-linstor`,** whose three scenarios pass on a cluster whose members joined without LINSTOR. Its build runs the setup with the pool's two steps, the definition on each member and the creation, which is Incus's side of what code does with `created_by: code`. Its controller is on a network that the code creates on every member.
+- **Decide tests with `created_by: code` in the linstor section:** the setup's plan has no step for the Incus pool and its postconditions don't ask for the pool. And the plan of a join in that state, with the key set and no Incus pool on LINSTOR, has the node's satellite steps and the source.
+- **Decide tests of the rest:** the setup's gates and steps on a model without LINSTOR and on one that has it, `BeforeJoin` with the key unset and set and for a node that is a member, the refusals of `--wipe`, the checks' text while the key is unset, `Synced` with a member that LINSTOR doesn't list and with a diskless member that it lists, and a saved model with a part that has no decoder.
+- **A try on a virtual cluster,** IncusOS 202612240411 with Incus 7.8, three members with their satellites registered and no Incus pool on LINSTOR. The pool defined on each member and then created was `Created` on all three, and a volume on it got two replicas and a diskless tiebreaker. Without a source on the definitions only one member had a source afterwards. The key was set on the formed cluster before the pool was created. The members of that cluster were satellites before they joined, so the example proves the other half.
+- **A second try on the same cluster,** for the controller on the network `uplink`. The network was created as `physical` on each member and then for the cluster, and the controller's instance was moved from its `bridged` device to a device with `network=uplink` and restarted. It kept its address, on a veth. The controller listed the satellite of every member as `Online`, the one of its own host too. `incus storage info <pool> --target <member>` answered with LINSTOR's sizes for each of the three members, and a new volume got its replicas.
+- **`examples/cluster-ovn`,** whose scenarios pass with the shorter module.
+- **The system tests of the areas whose code changes,** and the unit tests on the models as recorded again.
+
+### What this stage changes elsewhere
+
+- [linstor](2026-12-29-module-linstor-design.md): its part in bootstrap and join, the hook, the checks' text, the section's key.
+- [cluster](2026-12-29-module-cluster-design.md): the hook that refuses a value of `--wipe`, the definition of a pool on one member, the empty entry in `pools`, and linstor's part in bootstrap and join.
+- [Layers and the cache](2026-12-29-layers-design.md): what `clustered` holds.
+- [The module interface](2026-12-29-module-interface-design.md): the optional interfaces.
+- `docs/UPSTREAM.md`: a row for each fact above that is tried or read. The pool defined on each member and created. The source of a member without one in its definition. The key set on a formed cluster. A member's key for a pool that the cluster lacks. An instance on a `physical` network whose parent is a bridge, which every member's host reaches. And one more that the try found: `incus config unset storage.linstor.controller_connection` fails at the other members with `Failed to connect to Linstor`, at `localhost:3370`. Nothing in this design unsets the key.
+- `docs/ROADMAP.md`: the stage is built, and under Further work the example with `created_by: code` in the linstor section stands beside 12a's.
+
+### What was considered
+
+| Question | Picked | Not picked, and why |
+|---|---|---|
+| The order | Every bootstrap forms the whole cluster, and LINSTOR comes afterwards | The order as it is, with docs that say so early: a repository whose code can't create the controller on one member keeps its stand-in, and a section added later still fails. A key that chooses: three paths to test and to explain. |
+| Where LINSTOR comes | Outside bootstrap, in the setup, as OVN | Inside bootstrap after the last join, with the hook: the hook applies the repository's code, which a real cluster refuses, and `clustered` keeps that code in its key. The same with a second hook for the pool's part: two hooks, and the code applied in three pieces. |
+| The command of a real cluster | `virga linstor setup`, which the repository's operation has as `linstor.Entries` | The repository's operation alone: its applies are refused on a real cluster. |
+| Who makes LINSTOR's storage | The setup, and a join while the key is set | Bootstrap as today: a section added to a running cluster needs the storage steps in the setup anyway, so two commands make it and two take `--wipe`. |
+| How `BeforeJoin` tells its cases apart | By the key and the members in the plan's model | `cluster.Bootstraps(p)`, as OVN: a bootstrap that is run again on a cluster with LINSTOR must still make a node that joins a satellite. The key alone: a bootstrap that is run again before the setup then brings LINSTOR to every node but the founder. |
+| The proof of `created_by: code` | Decide tests of the plan, with the example's pool step and the try for Incus's side | A new system test area that brings a controller through the API: about 15 minutes of run time for a state that the example's build passes through before its pool step. |
+| The key set and the setup not run | `Synced` fails for a member that LINSTOR doesn't list, and names the setup | Nothing: `virga status` shows LINSTOR as fine, and a power-on and a reboot fail late. |
+| A member without the source | Said in the docs, no check | A check that fails `virga status`: louder than the harm, which nobody saw. |
+| The methods that do nothing | Optional interfaces | A type to embed that brings empty ones: nothing in the engine changes, and the module keeps an empty part in every model. |
+
+**Settles:**
+
+- **The names of this design are kept,** `SetupArgs`, `Observer` and `Checker` among them. The function that gives the satellites' version, for the module that brings the controller, is `linstor.StagedVersion`.
+- **`cluster.WipeRefuser` is how bootstrap and a join learn that another command takes a `--wipe` value.** It is a hook beside `cluster.DriveOwner`, and linstor implements both. Through `DriveOwner` alone a module can only leave its drive out, and the refusal then says that no pool is on the drive.
+- **`cluster.DefinePool` defines an Incus pool on one member,** beside `cluster.CreatePool`. It reads the pool first and sends nothing when Incus has the pool defined on the member.
+- **linstor still takes part in an update through a hook of its own.** Its `TakesPartThrough` is for `linstor.ControllerUpgrader` in `virga incusos update` alone.
+- **A wrong `created_by` in the linstor section** is refused with `created_by is "tofu", and the only value is code`.
+- **A member that LINSTOR doesn't list isn't waited for** once the controller's lists were read, since only the setup registers it. The gate `whether each member has to reboot is known` of an update has the same words for it, on a topology with the section.
+- **When the controller gives no answer or no lists,** one gate of the setup says why and the later ones wait on it.
+- **A bootstrap or a join whose gate `topology` refuses the model that the plan is made from** has a plan without a step. The gate then refuses every later model too, so a resume can't end as done with nothing changed. On a resume the refusal says the way on.
 
 ## Phase 12c: a status for each module
 

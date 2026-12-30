@@ -11,6 +11,8 @@ import (
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 )
 
@@ -69,7 +71,18 @@ var (
 	_ incusos.Updater        = Module{}
 	_ incusos.Orderer        = Module{}
 	_ incusos.RebootRequirer = Module{}
+	_ op.Through             = Module{}
 )
+
+// TakesPartThrough reports whether the module m takes part in the operation d
+// through the linstor module. It reports true when d is [incusos.Update] and m
+// is a [ControllerUpgrader]. Virga calls it to find the modules that work in an
+// operation.
+func (Module) TakesPartThrough(d op.Definition, m module.Module) bool {
+	_, upgrades := m.(ControllerUpgrader)
+
+	return upgrades && d == incusos.Update
+}
 
 // MemberOrder returns the order that the module needs for the reboots of an
 // update, as pairs of members. Each member with LINSTOR storage comes before
@@ -133,7 +146,7 @@ func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool
 		return true, err
 	}
 
-	return false, runsStaged(s, member)
+	return false, runsStaged(c, s, member)
 }
 
 // notBehind holds unless member is read with a satellite that a reboot changes, or that an update to release does first.
@@ -147,7 +160,7 @@ func notBehind(c *model.Cluster, s *State, member, release string) error {
 	case other:
 		return otherStaged(s, member)
 	case s.Satellites[member].Connection == versionMismatch:
-		return satelliteOnline(s, member)
+		return satelliteOnline(c, s, member)
 	}
 
 	return nil
@@ -175,17 +188,20 @@ func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
 }
 
 // runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
-func runsStaged(s *State, member string) error {
+func runsStaged(c *model.Cluster, s *State, member string) error {
 	const unknown = "whether %s has to reboot for its satellite isn't known, "
 
 	m := s.Nodes[member]
 	satellite, err := satelliteOf(s, member)
+	unlisted := membersListed(c, s, []string{member})
 
 	switch {
 	case s.Unread != "":
 		return untoldWithoutLists(s)
 	case m.Staged == "" && m.Unread != "":
 		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s", member, m.Unread), pinName)
+	case unlisted != nil:
+		return model.Unjudged(fmt.Errorf(unknown+"%w", member, unlisted), syncName)
 	case err != nil:
 		return fmt.Errorf(unknown+"%w. Register it with %s", member, err, createCommand(s, member))
 	case satellite.Connection != online:

@@ -710,7 +710,7 @@ func canBeRestored(planned *model.Cluster, member string) model.Check {
 			return err
 		}
 
-		errs := []error{satelliteOnline(s, member)}
+		errs := []error{satelliteOnline(c, s, member)}
 
 		for _, r := range s.Resources {
 			for _, replica := range r.Replicas {

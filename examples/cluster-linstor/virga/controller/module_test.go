@@ -18,88 +18,104 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
-	"hosaka.cc/virga/seam"
+	"hosaka.cc/virga/topology"
 )
 
 const satellite = "1.35.3"
 
-// entries are what the module adds to a bootstrap from founder, with satellite staged on every node.
-func entries(founder string) []plan.Entry {
+// formed is a cluster of three members as virga cluster bootstrap leaves it, without LINSTOR and with satellite staged on each.
+func formed() *model.Cluster {
 	c := model.New()
-	nodes := map[string]linstor.Node{}
-
-	for _, node := range []string{"node-1", "node-2", "node-3"} {
-		c.Nodes[node] = model.Node{}
-		nodes[node] = linstor.Node{Staged: satellite}
+	c.Server = &model.Server{}
+	c.Topology = &topology.Topology{
+		Name:    "formed",
+		Modules: map[string]any{"linstor": linstor.Settings{Pool: "remote", Drives: []string{"linstor"}}},
 	}
 
+	nodes := map[string]linstor.Node{}
+
+	for _, name := range []string{"node-1", "node-2", "node-3"} {
+		c.Topology.Nodes = append(c.Topology.Nodes, topology.Node{Name: name, Drives: []topology.Drive{{Name: "linstor"}}})
+		c.Members[name] = model.Member{Status: model.Online}
+		nodes[name] = linstor.Node{Staged: satellite}
+	}
+
+	c.SetPart("incusos", &incusos.State{Virtual: true})
 	c.SetPart("linstor", &linstor.State{Nodes: nodes})
 
-	p := plan.New(nil)
-	Module{}.Controller(p, c, cluster.BootstrapArgs{Founder: founder})
-
-	return p.Entries()
+	return c
 }
 
-// action is what a step works with, on a staged copy whose placement file has the controller on member.
-func action(t *testing.T, member string) *plan.Action {
+// setup is the plan of a setup on c.
+func setup(t *testing.T, c *model.Cluster) *plan.Plan {
 	t.Helper()
 
-	root := t.TempDir()
+	p := plan.New(nil)
+	Setup.With(SetupArgs{}).Plan(p, c)
 
-	err := os.WriteFile(filepath.Join(root, placementFile), []byte("linstor_controller_member = \""+member+"\"\napp_member = \"node-2\"\n"), 0o600)
+	err := p.Validate()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return &plan.Action{
-		Target: &module.Target{},
-		Log:    func(...string) {},
-		Workspace: func(context.Context) (*seam.Workspace, error) {
-			return seam.NewWorkspace(root, root, t.TempDir(), nil, seam.Facts{}, nil), nil
-		},
-	}
+	return p
 }
 
-func TestControllerEntries(t *testing.T) {
-	var names []string
-	for _, e := range entries("node-1") {
+// installOf is the step that installs the controller, of a setup on a formed cluster.
+func installOf(t *testing.T) *plan.Step {
+	t.Helper()
+
+	entries := setup(t, formed()).Entries()
+
+	at := slices.IndexFunc(entries, func(e plan.Entry) bool { return e.Name() == "install linstor-controller "+satellite })
+	if at < 0 {
+		t.Fatal("the setup has no step that installs the controller")
+	}
+
+	return entries[at].Step
+}
+
+// namesOf are the names of the entries.
+func namesOf(entries []plan.Entry) (names []string) {
+	for _, e := range entries {
 		names = append(names, e.Name())
 	}
 
-	want := []string{
-		"the controller's placement names the founder",
-		"tofu apply -target=incus_instance.linstor_controller",
-		"install linstor-controller 1.35.3",
-		"tofu apply -target=incus_server.linstor",
+	return names
+}
+
+// action is what a step works with.
+func action() *plan.Action {
+	return &plan.Action{Target: &module.Target{}, Log: func(...string) {}}
+}
+
+func TestSetupEntries(t *testing.T) {
+	c := formed()
+
+	virgas := plan.New(nil)
+	linstor.Entries(virgas, c, linstor.SetupArgs{})
+
+	if len(virgas.Entries()) == 0 {
+		t.Fatal("linstor.Entries adds nothing on a formed cluster")
 	}
 
-	if !slices.Equal(names, want) {
-		t.Fatalf("the entries are %q, want %q", names, want)
+	want := slices.Concat(
+		[]string{
+			"tofu apply -target=incus_instance.linstor_controller",
+			"install linstor-controller 1.35.3",
+			"tofu apply -target=incus_server.linstor",
+		},
+		namesOf(virgas.Entries()),
+		[]string{"tofu apply"},
+	)
+
+	got := namesOf(setup(t, c).Entries())
+	if !slices.Equal(got, want) {
+		t.Fatalf("the entries are %q, want %q", got, want)
 	}
 }
 
-func TestPlacementMustNameTheFounder(t *testing.T) {
-	a := action(t, "node-1")
-
-	err := entries("node-1")[0].Step.Do(t.Context(), a)
-	if err != nil {
-		t.Fatalf("with the founder node-1: %v", err)
-	}
-
-	err = entries("node-2")[0].Step.Do(t.Context(), a)
-	if err == nil || !plan.IsFinal(err) {
-		t.Fatalf("with the founder node-2 the step returned %v, want a final error", err)
-	}
-
-	for _, part := range []string{"node-1", "node-2", "--founder", placementFile} {
-		if !strings.Contains(err.Error(), part) {
-			t.Errorf("the error is %q, want one with %q", err, part)
-		}
-	}
-}
-
-// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages to configure. BROKEN is one whose packages dpkg can't configure: with package an install that names LINSTOR's repairs them, with dependency only --fix-broken does. NO_ROOM is a disk that dpkg can't unpack LINSTOR's packages on. READS_STDIN has apt-get and dpkg read all of their stdin.
+// stub is every command install.sh runs, each under its own name. LINBIT's repository is there once tee has written its list. INTERRUPTED is a host that an earlier run left with an apt-get at work and packages to configure. BROKEN is one whose packages dpkg can't configure: with package an install that names LINSTOR's repairs them, with dependency only --fix-broken does. NO_ROOM is a disk that dpkg can't unpack LINSTOR's packages on.
 const stub = `#!/bin/sh
 ran="${0##*/} $*"
 echo "$ran" >> "$HOST/ran"
@@ -113,9 +129,7 @@ pinned() { while read -r line; do [ "$line" != "Pin: version 1.35.3-*" ] || retu
 case "$ran" in
 "pgrep -x apt-get") running; exit ;;
 "sleep "*) : > "$HOST/waited" ;;
-"dpkg "* | "apt-get "*)
-	running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend"
-	[ -z "$READS_STDIN" ] || while read -r _; do :; done ;;
+"dpkg "* | "apt-get "*) running && fail "E: Could not get lock /var/lib/dpkg/lock-frontend" ;;
 esac
 
 case "$ran" in
@@ -155,15 +169,15 @@ esac
 `
 
 // setExecute has the install step run its command with run until the test ends.
-func setExecute(t *testing.T, run func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)) {
+func setExecute(t *testing.T, run func(ctx context.Context, command []string, stdout, stderr io.Writer) (int, error)) {
 	t.Helper()
 
 	saved := execute
 
 	t.Cleanup(func() { execute = saved })
 
-	execute = func(ctx context.Context, _ *plan.Action, _ *model.Cluster, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-		return run(ctx, command, stdin, stdout, stderr)
+	execute = func(ctx context.Context, _ *plan.Action, _ *model.Cluster, command []string, stdout, stderr io.Writer) (int, error) {
+		return run(ctx, command, stdout, stderr)
 	}
 }
 
@@ -192,13 +206,13 @@ func stubHost(t *testing.T, env ...string) string {
 		}
 	}
 
-	setExecute(t, func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	setExecute(t, func(ctx context.Context, command []string, stdout, stderr io.Writer) (int, error) {
 		args := slices.Clone(command[1:])
 		args[1] = strings.ReplaceAll(args[1], "/etc/apt/", host+"/")
 
 		cmd := exec.CommandContext(ctx, sh, args...)
 		cmd.Env = append([]string{"PATH=" + bin, "HOST=" + host}, env...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+		cmd.Stdout, cmd.Stderr = stdout, stderr
 
 		err := cmd.Run()
 
@@ -234,12 +248,11 @@ func TestInstallScript(t *testing.T) {
 		{name: "a package lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, again: true, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
 		{name: "a tool lacks a dependency", env: []string{"LISTED=1.36.0-1 1.35.3-1", "BROKEN=dependency"}, installed: slices.Concat([]string{"apt-get install -y -o Dpkg::Use-Pty=0 --fix-broken --no-remove"}, installed)},
 		{name: "the disk is full", env: []string{"LISTED=1.35.3-1", "NO_ROOM=1"}, installed: installed[:1], err: "failed to write (No space left on device)\nE: Sub-process /usr/bin/dpkg returned an error code (1)"},
-		{name: "apt-get and dpkg read all of stdin", env: []string{"LISTED=1.35.3-1", "READS_STDIN=1"}, installed: installed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []string
 
-			a := action(t, "node-1")
+			a := action()
 			a.Log = func(lines ...string) { log = append(log, lines...) }
 			host := stubHost(t, tc.env...)
 
@@ -250,7 +263,7 @@ func TestInstallScript(t *testing.T) {
 				}
 			}
 
-			err := entries("node-1")[2].Step.Do(t.Context(), a)
+			err := installOf(t).Do(t.Context(), a)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.HasSuffix(err.Error(), tc.err) {
 				t.Errorf("the step returned %v, want an error that ends with %q", err, tc.err)
 			}
@@ -282,19 +295,19 @@ func TestInstallScript(t *testing.T) {
 }
 
 func TestInstallThatEndsAtTheDeadlineIsDone(t *testing.T) {
-	setExecute(t, func(context.Context, []string, io.Reader, io.Writer, io.Writer) (int, error) { return 0, nil })
+	setExecute(t, func(context.Context, []string, io.Writer, io.Writer) (int, error) { return 0, nil })
 
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
 	defer cancel()
 
-	err := entries("node-1")[2].Step.Do(ctx, action(t, "node-1"))
+	err := installOf(t).Do(ctx, action())
 	if err != nil {
 		t.Fatalf("with exit code 0 after the deadline the step returned %v, want it done", err)
 	}
 }
 
 func TestInstallRunsAgainAfterAFailure(t *testing.T) {
-	step := entries("node-1")[2].Step
+	step := installOf(t)
 	if step.Done != nil {
 		t.Fatal("the step has a Done, want the operation's record to decide whether it ran")
 	}
@@ -307,22 +320,17 @@ func TestInstallRunsAgainAfterAFailure(t *testing.T) {
 		{100, "E: dpkg was interrupted"},
 		{0, "W: a warning\n"},
 	} {
-		setExecute(t, func(_ context.Context, command []string, stdin io.Reader, _, stderr io.Writer) (int, error) {
-			input, err := io.ReadAll(stdin)
-			if err != nil || len(input) != 0 {
-				t.Errorf("stdin has %d bytes, %v, want none", len(input), err)
-			}
-
+		setExecute(t, func(_ context.Context, command []string, _, stderr io.Writer) (int, error) {
 			if !slices.Equal(command, []string{"sh", "-c", installScript, "install.sh", satellite}) {
 				t.Errorf("the command is %q", command)
 			}
 
-			_, err = io.WriteString(stderr, run.stderr)
+			_, err := io.WriteString(stderr, run.stderr)
 
 			return run.code, err
 		})
 
-		err := step.Do(t.Context(), action(t, "node-1"))
+		err := step.Do(t.Context(), action())
 		if run.code == 0 {
 			if err != nil {
 				t.Fatalf("with exit code 0: %v", err)
@@ -385,7 +393,7 @@ func TestUpgradeController(t *testing.T) {
 	}
 
 	newest := staging(newer, "202612240411")
-	a := action(t, "node-1")
+	a := action()
 	a.Target.Earlier = newest
 
 	for _, c := range []*model.Cluster{planned, newest} {
@@ -398,7 +406,7 @@ func TestUpgradeController(t *testing.T) {
 
 	code, stderr := 0, ""
 
-	setExecute(t, func(_ context.Context, command []string, _ io.Reader, _, w io.Writer) (int, error) {
+	setExecute(t, func(_ context.Context, command []string, _, w io.Writer) (int, error) {
 		ran = command
 		_, err := io.WriteString(w, stderr)
 
@@ -442,13 +450,13 @@ func TestAnUpgradeInAStoppedInstance(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			installed := false
 
-			setExecute(t, func(context.Context, []string, io.Reader, io.Writer, io.Writer) (int, error) {
+			setExecute(t, func(context.Context, []string, io.Writer, io.Writer) (int, error) {
 				installed = true
 
 				return 0, nil
 			})
 
-			a := action(t, "node-1")
+			a := action()
 			a.Target.Earlier = staging("1.36.0", "202612240411")
 			a.Target.Earlier.Members["node-1"] = model.Member{Status: tc.member}
 			cluster.From(a.Target.Earlier).Instances[1].Status = tc.status

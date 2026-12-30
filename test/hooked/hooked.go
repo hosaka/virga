@@ -28,6 +28,8 @@ type Module struct {
 
 var (
 	_ module.Module          = Module{}
+	_ module.Observer        = Module{}
+	_ module.Checker         = Module{}
 	_ cluster.Bootstrapper   = Module{}
 	_ cluster.Joiner         = Module{}
 	_ cluster.Remover        = Module{}

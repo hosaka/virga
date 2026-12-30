@@ -69,7 +69,7 @@ func checkNouns(modules []module.Module) error {
 
 // hasCheck is whether m has a check whose command is name.
 func hasCheck(m module.Module, name string) bool {
-	return slices.ContainsFunc(m.Checks(), func(check model.NamedCheck) bool { return checkName(m, check) == name })
+	return slices.ContainsFunc(module.ChecksOf(m), func(check model.NamedCheck) bool { return checkName(m, check) == name })
 }
 
 // sameName is the refusal of m for having both, two kinds of command, under one name.
@@ -108,8 +108,8 @@ true first, called gates. If one of them isn't, the command is refused and nothi
 changes. Before Virga changes a real cluster, it asks you to confirm, unless you give
 --yes. With --dry-run Virga prints the plan and stops there.`
 
-// aboutClusterCommands says what an operation and a check do, in the help of a module that has either.
-const aboutClusterCommands = `An operation changes the cluster. Virga prints a plan before it changes anything. The
+// aboutOperations says what an operation does, in the help of a module that has one.
+const aboutOperations = `An operation changes the cluster. Virga prints a plan before it changes anything. The
 plan has three parts:
   - the gates, the conditions that must be true before anything changes. If one isn't,
     the command is refused
@@ -117,9 +117,7 @@ plan has three parts:
   - the postconditions, the conditions that must be true after the last step
 
 With --dry-run Virga prints the plan and stops there. With --detach the operation goes
-on in the background.
-
-` + aboutChecks
+on in the background.`
 
 // aboutChecks says what a check does, in the help of a module that has one.
 const aboutChecks = `A check reads the cluster once, changes nothing, and says whether the cluster passes.`
@@ -127,18 +125,30 @@ const aboutChecks = `A check reads the cluster once, changes nothing, and says w
 // aboutLocalCommands says what a local command does, in the help of a module that has one.
 const aboutLocalCommands = `A local command works on this machine only. It reaches no cluster and has no plan.`
 
-// contents names the kinds of command m's group holds, and says what each of them does.
+// contents names the kinds of command m's group holds, at least one, and says what each of them does.
 func contents(m module.Module) (kinds, about string) {
-	switch {
-	case len(operationsOf(m)) == 0 && len(localsOf(m)) == 0:
-		return "Checks", aboutChecks
-	case len(localsOf(m)) == 0:
-		return "Operations and checks", aboutClusterCommands
-	case len(operationsOf(m)) == 0 && len(m.Checks()) == 0:
-		return "Local commands", aboutLocalCommands
-	default:
-		return "Operations, checks and local commands", aboutClusterCommands + "\n\n" + aboutLocalCommands
+	var names, says []string
+
+	if len(operationsOf(m)) > 0 {
+		names, says = append(names, "operations"), append(says, aboutOperations)
 	}
+
+	if len(module.ChecksOf(m)) > 0 {
+		names, says = append(names, "checks"), append(says, aboutChecks)
+	}
+
+	if len(localsOf(m)) > 0 {
+		names, says = append(names, "local commands"), append(says, aboutLocalCommands)
+	}
+
+	last := len(names) - 1
+
+	kinds = names[last]
+	if last > 0 {
+		kinds = strings.Join(names[:last], ", ") + " and " + kinds
+	}
+
+	return strings.ToUpper(kinds[:1]) + kinds[1:], strings.Join(says, "\n\n")
 }
 
 func (a *app) moduleCommand(m module.Module) *cobra.Command {
@@ -148,7 +158,7 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 		examples = append(examples, d.Examples()...)
 	}
 
-	for _, check := range m.Checks() {
+	for _, check := range module.ChecksOf(m) {
 		examples = append(examples, "virga "+m.Name()+" "+checkName(m, check))
 	}
 
@@ -178,7 +188,7 @@ Exit codes:
 		group.AddCommand(a.operationCommand(m, d))
 	}
 
-	for _, check := range m.Checks() {
+	for _, check := range module.ChecksOf(m) {
 		group.AddCommand(a.checkCommand(m, check))
 	}
 

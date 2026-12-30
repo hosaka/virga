@@ -24,8 +24,8 @@ import (
 
 // Observe reads the cluster behind t and returns its model. It reads the core
 // first, which is the nodes, the server and the members. Then it calls
-// [Module.Observe] of each module, in the order of [Order], with the document
-// that the module kept, and it puts each part into the model.
+// [Observer.Observe] of each module that has it, in the order of [Order], with
+// the document that the module kept, and it puts each part into the model.
 //
 // Observe reads through a copy of t. In the copy it notes each server that took
 // a request and didn't answer in time, and a later request of this observation
@@ -71,7 +71,12 @@ func Observe(ctx context.Context, t *Target, modules []Module) (*model.Cluster, 
 	}
 
 	for _, m := range ordered {
-		part, err := m.Observe(ctx, &observed, c, kept[m.Name()])
+		o, ok := m.(Observer)
+		if !ok {
+			continue
+		}
+
+		part, err := o.Observe(ctx, &observed, c, kept[m.Name()])
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}

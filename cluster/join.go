@@ -92,15 +92,49 @@ type MemberConfigurer interface {
 // The cluster module erases only the drives of its own pools. A DriveOwner
 // erases the drives of its pools itself, before it creates the pool. It finds
 // the values of --wipe in the Wipe of [JoinArgs] and of [BootstrapArgs].
+//
+// A module can also refuse a value of --wipe through [WipeRefuser].
 type DriveOwner interface {
 	// OwnDrives returns the drives of node that the pools of the module are
-	// on, by their names in the topology. Virga calls it while it makes the
-	// plan, and only when --wipe has a value. c is the model that the plan
-	// is made from.
+	// on, by their names in the topology.
+	//
+	// Virga calls OwnDrives only when --wipe has a value, once for each
+	// value. It does so while it makes the plan, and again when it judges
+	// the first gate of the operation. c is the model that the plan is made
+	// from, and then the model that the gate judges.
 	//
 	// If OwnDrives returns an error, the first gate of the operation fails
-	// with that error, and the plan has no step.
+	// with that error. If it does so while Virga makes the plan, the plan
+	// has no step, and the gate fails with that error on every model. When
+	// the operation is resumed, Virga then adds to the error how the user
+	// can go on.
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
+}
+
+// WipeRefuser is a module that refuses a value of --wipe in a join or a
+// bootstrap, for a drive that another command erases. [Join] and [Bootstrap]
+// ask each WipeRefuser before they look for a pool on the drive, so the user
+// reads the error of the module and not that no pool is on the drive.
+type WipeRefuser interface {
+	// RefuseWipe returns an error when the operation must not take
+	// --wipe <node>:<drive>, and nil for every other drive. node is a node
+	// of the topology. drive is the name that the user gave, and node can
+	// lack a drive of that name.
+	//
+	// Virga calls RefuseWipe only when --wipe has a value, once for each
+	// value. It does so while it makes the plan, and again when it judges
+	// the first gate of the operation. c is the model that the plan is made
+	// from, and then the model that the gate judges. When the operation is
+	// resumed, these are two different models. Virga makes the plan from
+	// the model that it recorded when the operation started, and the gate
+	// judges a new one.
+	//
+	// If RefuseWipe returns an error, the first gate of the operation fails
+	// with that error. If it does so while Virga makes the plan, the plan
+	// has no step, and the gate fails with that error on every model. When
+	// the operation is resumed, Virga then adds to the error how the user
+	// can go on.
+	RefuseWipe(c *model.Cluster, node, drive string) error
 }
 
 // takesPartInJoin reports whether m implements one of a join's hooks.
@@ -108,8 +142,9 @@ func takesPartInJoin(m module.Module) bool {
 	_, joins := m.(Joiner)
 	_, configures := m.(MemberConfigurer)
 	_, owns := m.(DriveOwner)
+	_, refuses := m.(WipeRefuser)
 
-	return joins || configures || owns
+	return joins || configures || owns || refuses
 }
 
 // Join is the operation behind virga cluster join. It adds one installed node
@@ -703,7 +738,10 @@ type scope struct {
 	wipe     map[string][]string
 }
 
-// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c. only is the one node the operation changes, "" for all of them.
+// afterRefusedResume ends the refusal of a resume's plan. The recorded model stays as it is, so only the flags of a resume can make another plan.
+const afterRefusedResume = "The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again"
+
+// topologyGate adds the gate topology, and is what c's topology gives the operation, false when c's topology refuses it, and the gate then refuses the plan for good. only is the one node the operation changes, "" for all of them.
 func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
 	read := func(c *model.Cluster) (scope, error) {
 		s, err := scopeOf(c.Topology, operation, named)
@@ -721,15 +759,22 @@ func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe 
 		return s, nil
 	}
 
+	s, planned := read(c)
+	if planned != nil && p.Resumed() {
+		planned = fmt.Errorf("%w. %s", planned, afterRefusedResume)
+	}
+
 	p.Gate("topology", func(c *model.Cluster) error {
+		if planned != nil {
+			return planned // the plan has no step, whatever the topology gives on c
+		}
+
 		_, err := read(c)
 
 		return err
 	})
 
-	s, err := read(c)
-
-	return s, err == nil
+	return s, planned == nil
 }
 
 // scopeOf is what t gives an operation on the nodes named, before any --wipe. It refuses a missing topology and a node t lacks.
@@ -761,7 +806,7 @@ func scopeOf(t *topology.Topology, operation string, named []string) (scope, err
 	return s, nil
 }
 
-// addWipe adds the drive that value of --wipe names. It refuses a value that isn't <node>:<drive> of a node of the scope and a drive of a pool there, and one of another node than only unless only is "".
+// addWipe adds the drive that value of --wipe names, or refuses the value. only is the one node that the operation changes, "" for all of them.
 func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only string) error {
 	node, drive, ok := strings.Cut(value, ":")
 
@@ -772,6 +817,13 @@ func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only st
 		return fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, c.Topology.Name)
 	case only != "" && node != only:
 		return fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
+	}
+
+	for _, h := range plan.Hooks[WipeRefuser](p) {
+		err := h.RefuseWipe(c, node, drive)
+		if err != nil {
+			return err
+		}
 	}
 
 	drives, err := s.pooledDrives(p, c, node)

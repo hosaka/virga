@@ -1,6 +1,6 @@
 # cluster
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node) and [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 The cluster module owns the cluster as Incus sees it: forming it, joining and removing members, the client's remote, and powering it off and on.
 
@@ -13,7 +13,7 @@ The cluster module owns the cluster as Incus sees it: forming it, joining and re
 | each instance's devices that keep it on its member when it evacuates by `auto`, `fixed_by`, section "Its part in the reboot" below | its expanded devices, the pools' drivers, the managed networks and the custom volumes of the pools that aren't remote |
 | every storage pool's status on every member, and its source there, which says where Incus keeps the pool | `GET /1.0/storage-pools/<pool>?target=<member>`, `status` and `source` in its config |
 | every storage pool's status for the cluster, `pool_statuses`, below | `status` in the list `GET /1.0/storage-pools?recursion=1` |
-| each pool's driver, and whether that driver is remote | `GET /1.0/storage-pools?recursion=1`, and `GET /1.0`'s `storage_supported_drivers`. The driver `linstor` is remote whatever that list says, since a server leaves it out from the bootstrap until its Incus restarts. |
+| each pool's driver, and whether that driver is remote | `GET /1.0/storage-pools?recursion=1`, and `GET /1.0`'s `storage_supported_drivers`. The driver `linstor` is remote whatever that list says, since a server leaves it out from LINSTOR's setup until its Incus restarts. |
 | the managed networks of the project `default` | `GET /1.0/networks?recursion=1` |
 | the custom volumes of each pool that isn't remote, each with its project and the member it's on | `GET /1.0/storage-pools/<pool>/volumes?recursion=1&all-projects=true`, for every pool |
 | which project an instance's custom volumes are in, the default project's when its own has `features.storage.volumes` off | `GET /1.0/projects`, when a local pool has a custom volume |
@@ -25,7 +25,7 @@ The instances, the pools, their volumes and the trust store are read once the cl
 
 An instance runs while its status is `Running` or `Ready`, which Incus gives in place of `Running` once the guest has said that it is ready, [Assumptions about upstream](../../UPSTREAM.md). What starts instances, or waits until they run again, goes by that. One that is `Frozen` is paused and doesn't run.
 
-**An Incus pool has one status for the cluster and one on each member,** [Assumptions about upstream](../../UPSTREAM.md), and the model keeps both. For the cluster it is `Pending` from the moment that somebody defines the pool on a member until somebody creates it for the cluster. After that it is `Created`, or `Errored` when the creation failed. A member has a status of its own for the pool: `Unknown`, without a source, when nobody defined the pool there, `Pending` when somebody did, `Created` once the member created it, and `Unavailable` while the member can't use it. So a pool whose creation failed is `Errored` for the cluster and can still be `Pending` on each member.
+**An Incus pool has one status for the cluster and one on each member,** [Assumptions about upstream](../../UPSTREAM.md), and the model keeps both. For the cluster it is `Pending` from the moment that somebody defines the pool on a member until somebody creates it for the cluster. After that it is `Created`, or `Errored` when the creation failed. A member has a status of its own for the pool: `Unknown`, without a source, when nobody defined the pool there, `Pending` when somebody did, `Created` once the member created it, and `Unavailable` while the member can't use it. No member has `Errored`. So a pool whose creation failed is `Errored` for the cluster and can still be `Pending` on each member.
 
 **The cluster has a pool** when the model has the pool and its status for the cluster isn't `Pending`. Incus goes by the same rule when a node joins. The statuses on the members take no part in it, so the cluster also has a pool that is `Errored`. A model that has a pool without a status for the cluster, as an earlier version of Virga recorded it, counts as having the pool.
 
@@ -63,7 +63,7 @@ Virga prepares the storage under each pool on every node, whoever creates the In
 
 The gate `topology` of bootstrap and join refuses a section that Virga can't create, and says why:
 
-- **The pool itself:** it is listed twice or has no name, it has the name `local`, its driver isn't `zfs`, or it has a `created_by` other than `code`.
+- **The pool itself:** it is listed twice, it has no name, as an empty entry in `pools` has none, it has the name `local`, its driver isn't `zfs`, or it has a `created_by` other than `code`.
 - **`in_local`:** it lists a node that the topology lacks, it lists a node twice, or the pool has a name that Virga refuses here: `pool 1data has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`. The rule is Virga's own. A pool without `in_local` can have another name.
 - **`local_quota`:** the pool has no `in_local`, the key has no value, or the value isn't a size above zero with a unit. For a key without a value the gate says `pool data has an empty local_quota, and a quota is a size such as 20GiB`. For `local_quota: 20` it says `pool data has local_quota "20", and a quota needs a unit, as in 20GiB`. An empty key doesn't mean a volume without a quota. IncusOS sets a quota only when it creates the volume, [Assumptions about upstream](../../UPSTREAM.md), so a quota that is missing by mistake can't be added to the volume later.
 - **`drives` and `layout`:** a node outside `in_local` lacks a drive of the pool, a pool has no drives and `in_local` doesn't list every node, more than one drive has no layout, the layout is unknown, or a drive is in two pools, named with both. For a pool without drives the refusal names a node that `in_local` misses, `pool data has no drives, and node-3 isn't in in_local`. When the pool has no `in_local`, it says `pool data has no drives`.
@@ -88,11 +88,13 @@ The part on the sources is `cluster.PoolSources`, which the package also exports
 
 Turns installed nodes into the cluster the topology describes. It builds the `clustered` layer.
 
-Storage comes before the joins. Incus asks a joining member for its own value of every member-specific key of the pools that exist, so a pool has to be there for a join to answer for it. That leaves one path by which a member gets its storage, the join, used at bootstrap and for every node after.
+Storage comes before the joins. Incus asks a joining member for its own value of every member-specific key of the pools that exist, so a pool has to be there for a join to answer for it. That leaves one path by which a member gets the storage of the section, the join, used at bootstrap and for every node after.
+
+An Incus pool can also come to a cluster that has its members already, as the one on LINSTOR does, [linstor](2026-12-29-module-linstor-design.md). It is then defined on each member and after that created for the cluster. The package exports both for the steps of a module. `cluster.DefinePool` defines a pool on one member with the config that is the member's own. It reads the pool first and sends nothing when Incus has it defined there. `cluster.CreatePool` creates it for the cluster, by the rules of step 3 below.
 
 | Gate | Refuses when |
 |---|---|
-| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive one of the node's pools is on, below |
+| `topology` | the cluster has no topology, its section above is refused, `--founder` names a node it lacks, or a `--wipe` value isn't `<node>:<drive>` of one of its nodes and a drive one of the node's pools is on, or a module refuses it, below. When it refuses the model that the plan is made from, the plan has no step. The gate then refuses every later model with the same reason, and on a resume the reason ends with the way on, below. |
 | `<founder> founds the cluster` | a cluster is formed already and the founder isn't a member, so it would form a second one. The refusal names the members, one of which `--founder` can name. |
 | `node <node> can cluster`, for every node | it isn't ready, its Incus doesn't answer, or one of the two refusals of join's gate below |
 | `one release` | two nodes run different releases, so the members would start on different Incus versions |
@@ -102,7 +104,7 @@ Storage comes before the joins. Incus asks a joining member for its own value of
 1. The founder's storage, as in the join below.
 2. Set the founder's `cluster.https_address` and enable clustering under its topology name.
 3. Create each Incus pool of the section on the founder, but for those with `created_by: code`: defined there with the founder's source, unless it is `Pending` already, then created. A pool that a failed create left `Errored` is created again without config, since Incus has it from that create and refuses it a second time.
-4. The hooks' entries once the cluster is formed, `Bootstrapper.ClusterFormed`. Its arguments name the founder whether `--founder` did or not. linstor's controller, satellite and Incus pool on the founder come here, [linstor](2026-12-29-module-linstor-design.md). A pool with `created_by: code` has its storage on the founder by then, and Incus doesn't have the pool.
+4. The hooks' entries once the cluster is formed, `Bootstrapper.ClusterFormed`. Its arguments name the founder whether `--founder` did or not. linstor adds no step here, only its gate on the section and a note, [linstor](2026-12-29-module-linstor-design.md). A pool with `created_by: code` has its storage on the founder by then, and Incus doesn't have the pool.
 5. The join below, for every other node in topology order, reached at the founder's address, with the hooks' entries of a join. `cluster.Bootstraps(p)` tells such a hook that the plan is a bootstrap's. After the last one a wait `every member reaches the others`, [Environments](2026-12-29-environments-design.md), once, which a topology of one node has none of.
 6. On a real cluster, `add the client's remote`: read the cluster's certificate from the founder and add the remote to the Incus client's configuration, at every node's address in topology order, with that certificate stored as the remote's. The configuration is saved as a removal's repoint saves it, below. Then what the modules kept moves to the cluster's fingerprint, [Operations](2026-12-29-operations-design.md).
 
@@ -115,19 +117,26 @@ On a real cluster `--cluster <name>` names the remote that step 6 adds, since no
 
 The founder is the topology's first node unless `--founder <node>` names another. A configuration that only works with one particular founder is a bug this argument exists to find. Once a cluster is formed, the founder has to be one of its members, so a resume or a second run that names a founder outside it is refused rather than forming a second cluster.
 
-**`--wipe` names a drive of any module's pool,** in a join as in a bootstrap. The gate `topology` takes a drive that one of the cluster module's pools is on, or a pool of a module that implements `cluster.DriveOwner`, on the node the value names:
+**`--wipe` names a drive of any module's pool,** in a join as in a bootstrap. The gate `topology` takes a drive that one of the cluster module's pools is on, or a pool of a module that implements `cluster.DriveOwner`, on the node the value names. A module that implements `cluster.WipeRefuser` can refuse a value:
 
 ```go
 // package cluster
 type DriveOwner interface {
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
 }
+
+type WipeRefuser interface {
+	RefuseWipe(c *model.Cluster, node, drive string) error
+}
 ```
 
-- **linstor answers with its section's drives,** and with none for a diskless node.
+- **linstor answers with its section's drives** while `storage.linstor.controller_connection` is set, since a join creates a pool on them then. It answers with none while the key is unset, and with none for a diskless node.
+- **A `WipeRefuser` refuses a drive that another command erases,** and its error names that command. The gate asks each one before it looks for a pool on the drive, so the refusal isn't the one for a drive no pool is on. It asks once for each value, as the plan is made and again as the gate is judged. linstor refuses a drive whose pool `virga linstor setup` creates, [linstor](2026-12-29-module-linstor-design.md).
 - **A drive no pool is on** is refused: `--wipe node-3:spare names drive spare, which no pool of topology cluster-linstor has on node-3`.
 - **A module that can't tell** has the gate refuse with the module's words, as linstor does while its section is one it refuses, [linstor](2026-12-29-module-linstor-design.md).
 - **The module whose pool the drive is on wipes it,** once, as a step before that pool is created. The cluster module refuses a drive that two of its own pools are on, and linstor a drive that one of the cluster module's pools is on. Between two other modules nothing compares the drives. Where both plan their pools with `incusos.StorageGates`, the gate `drive <node>:<drive>` is in the plan twice, and such a plan is refused before anything runs.
+
+**A resume whose plan the gate `topology` refuses can't go on with that plan,** because the plan is made from the recorded model, which stays as it is. So the refusal ends with the way on: `The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again`. A flag of a resume replaces the recorded value, and a refused resume records nothing, [Operations](2026-12-29-operations-design.md). So a resume without the wrong flag has the values of the last run again. A record whose own values are refused is usually one of an earlier Virga, such as a bootstrap that began with `--wipe node-1:linstor` while `storage.linstor.controller_connection` was unset.
 
 Postconditions: every node of the topology is a member and `Online`, and every pool that Incus lists is `Created` on every member. A pool that waits for the repository's code isn't in that list, so it doesn't fail the bootstrap.
 
@@ -158,7 +167,7 @@ Whether the node can join is decided by what its own Incus says and whether the 
 | is clustered | none | refuses: the node already belongs to another cluster |
 
 1. The clear step, `clear <node>'s certificate`: delete every server certificate under the node's name that an earlier, failed join left in the cluster's trust store. It is always planned, since a resume plans from a model observed before the join failed, and it is done once no such certificate is left or the node is a member.
-2. The hooks' entries before the join, `Joiner.BeforeJoin`. linstor's storage, satellite and registration on the node come here, [linstor](2026-12-29-module-linstor-design.md).
+2. The hooks' entries before the join, `Joiner.BeforeJoin`. While the cluster's Incus uses a LINSTOR controller, linstor's storage, satellite and registration on the node come here, [linstor](2026-12-29-module-linstor-design.md).
 3. The node's storage, [incusos](2026-12-29-module-incusos-design.md): for each pool of the topology, an IncusOS pool on the pool's drives and a volume in it for Incus. On a node that the pool's `in_local` lists it is a volume in `local` alone.
 4. Join, in one step: read the cluster's certificate from a member that is online and reach the node, then ask the cluster for a join token under the node's topology name and join with it, with the member's own config below. No token is asked for when either end can't be reached. The token is a secret, so it lives in this step alone and is never printed, logged or recorded, which it would have to be if a resume could start between the two.
 5. A wait, `<node> is online with its pools`, until the member is `Online` and every pool that the cluster has, [Its part of the model](#its-part-of-the-model), is `Created` on it, within 5 minutes.

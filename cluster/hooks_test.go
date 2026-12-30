@@ -139,8 +139,8 @@ func TestTakesPart(t *testing.T) {
 	}
 
 	for _, d := range []op.Definition{cluster.Bootstrap, cluster.Join} {
-		if !d.TakesPart(configurer{}) || !d.TakesPart(owner{}) {
-			t.Fatalf("%s takes part: a module that only answers for a joining member's config %t, one that only names its drives %t, want both", d.Name(), d.TakesPart(configurer{}), d.TakesPart(owner{}))
+		if !d.TakesPart(configurer{}) || !d.TakesPart(owner{}) || !d.TakesPart(refuser{}) {
+			t.Fatalf("%s takes part: a module that only answers for a joining member's config %t, one that only names its drives %t, one that only refuses a --wipe %t, want all three", d.Name(), d.TakesPart(configurer{}), d.TakesPart(owner{}), d.TakesPart(refuser{}))
 		}
 	}
 }
@@ -210,4 +210,22 @@ func (owner) OwnDrives(_ *model.Cluster, node string) ([]string, error) {
 	}
 
 	return []string{"spare"}, nil
+}
+
+// refusedWipe is the error with which a refuser refuses --wipe node-1:linstor.
+const refusedWipe = "another command erases drive linstor of node-1"
+
+// refuser only refuses --wipe node-1:linstor.
+type refuser struct{}
+
+func (refuser) Name() string { return "refuser" }
+
+func (refuser) Reads() []string { return nil }
+
+func (refuser) RefuseWipe(_ *model.Cluster, node, drive string) error {
+	if node == "node-1" && drive == "linstor" {
+		return errors.New(refusedWipe)
+	}
+
+	return nil
 }

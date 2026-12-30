@@ -3,7 +3,6 @@ module cluster-linstor/virga
 go 1.26.12
 
 require (
-	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/lxc/incus/v7 v7.8.0
 	hosaka.cc/virga v0.0.0
 )
@@ -41,6 +40,7 @@ require (
 	github.com/gorilla/securecookie v1.1.2 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/gosexy/gettext v0.0.0-20160830220431-74466a0a0c4a // indirect
+	github.com/hashicorp/hcl/v2 v2.26.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/kdomanski/iso9660 v0.4.0 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect

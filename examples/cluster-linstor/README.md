@@ -6,10 +6,17 @@ It is `examples/cluster-basic` with these added:
 
 - **A drive for LINSTOR on every node,** and the section `linstor` in `virga/topology.yaml`. It names the Incus pool, `remote`, and the drives it is on.
 - **The controller's instance** in `main.tf`, at an address of its own on the members' network, and the setting of the cluster's Incus that names it.
-- **A module of the repository's own,** `virga/controller`. LINSTOR has to be there before the second node joins, so the controller comes in the middle of `virga cluster bootstrap`. The module applies the two parts of the root that make it, and between them installs `linstor-controller` with `install.sh`, at the version the nodes' satellites run. It upgrades the controller in an OS update too, below. A bootstrap of a real cluster is refused with this module, since Virga applies tofu code to a virtual cluster alone. There the way is a bootstrap without it and a controller you bring by hand: the bootstrap's wait for the controller runs out and says what to do, set `storage.linstor.controller_connection` to the address of a controller of the satellites' version, and `virga operation resume <id>` does the rest.
-- **`linstor_controller_member`** in the placement file, the member the controller runs on. It has to be the founder, the only member there is when the controller is made. Bootstrap stops with both names when it isn't.
+- **A module of the repository's own,** `virga/controller`, with one operation, `virga controller setup`. `virga cluster bootstrap` forms the cluster without LINSTOR, and this operation brings LINSTOR to it. It takes these steps, and builds the layer `platform` that every scenario starts from:
+  1. It applies the controller's instance, and the network `uplink` that the instance is on.
+  2. It installs `linstor-controller` in the instance with `install.sh`, at the version the members' satellites run.
+  3. It applies the setting of the cluster's Incus that names the controller.
+  4. It makes every member a satellite and creates the Incus pool `remote`, as `virga linstor setup` does.
+  5. It applies the whole root.
 
-On a new cluster `virga cluster bootstrap` applies the root first, a part at a time: the controller's instance, then its package, then the setting. `tofu apply` of the whole root comes after that. On a cluster without the controller it fails, since Incus asks the controller for its version when the setting is applied.
+  The module upgrades the controller in an OS update too, below.
+- **`linstor_controller_member`** in the placement file, the member the controller runs on.
+
+On a cluster without the controller `tofu apply` of the whole root fails, since Incus asks the controller for its version when the setting is applied. So the controller's instance comes first, then its package, then the setting. The whole root comes after LINSTOR is set up on every member, since the app's disk is on the pool `remote`.
 
 The files of the root are of three kinds:
 
@@ -38,7 +45,7 @@ A run asks these hosts outside:
 | `deb.debian.org` | the packages the controller's depends on |
 | `packages.linbit.com` | `linstor-controller`, from LINBIT's public repository |
 
-When Debian's mirror or LINBIT's repository can't be reached, the step `install linstor-controller <version>` fails with the last lines the script printed, which name the host it asked. The bootstrap stops there with the cluster formed, and `virga operation resume <id>` runs the step again. `virga test` run again builds the cluster from the installed nodes. A repository that answers and lacks the version fails the same step with `packages.linbit.com has no linstor-controller <version>`, and nothing installs another version in its place, since LINSTOR refuses a satellite of another version than its controller's.
+When Debian's mirror or LINBIT's repository can't be reached, the step `install linstor-controller <version>` fails with the last lines the script printed, which name the host it asked. The setup stops there, and `virga operation resume <id>` runs the step again. `virga test` run again builds the layer from the formed cluster. A repository that answers and lacks the version fails the same step with `packages.linbit.com has no linstor-controller <version>`, and nothing installs another version in its place, since LINSTOR refuses a satellite of another version than its controller's.
 
 The last lines a failed install prints on stderr go into the operation's record and the run's log, in Virga's state directory on the machine that ran it. If you point `install.sh` at a repository of your own, keep credentials out of its URL, or they end up there too.
 
@@ -80,3 +87,49 @@ The values in `environment.auto.tfvars` are made up. Put your own cluster's ther
 **Take a member out of `members` only once it has left the cluster.** Each has an entry of its own in the state, `incus_network.uplink_member`, and the provider's delete of one deletes the whole network `uplink`, on every member. Incus refuses that only while something uses the network. Once the member has left, the next apply finds its entry gone and has nothing to delete. An `incus_server` with a `target` has no such way: once its member has left, its refresh fails with `Cluster member not found`, and so does each apply of the whole root, until `tofu state rm` takes the entry out. The one in `main.tf` has no `target`.
 
 `.terraform.lock.hcl` pins the provider `lxc/incus` at 1.2.1, which replaces the instance on a placement edit, so the app's disk starts empty. Later releases will move it in place. The controller is an instance like any other there, and it keeps its database on its disk, so leave `linstor_controller_member` as it is once the cluster holds volumes.
+
+## On a real cluster
+
+`virga controller setup` is refused on a real cluster, since Virga applies tofu code to an environment alone. There you take its steps by hand, once the nodes run IncusOS and `virga/topology.yaml` has their addresses and the ids of their drives. `<remote>` is the name of the cluster's Incus remote, which the first step adds. First read the two things above that are right for a test and wrong for a real cluster. Step 4 applies one of them, the controller's plain `http` address.
+
+1. Form the cluster with every node:
+
+   ```sh
+   virga cluster bootstrap --cluster <remote>
+   ```
+
+2. Make the controller's instance. This makes the network `uplink` on every member too, since the instance is on it:
+
+   ```sh
+   tofu apply -target=incus_instance.linstor_controller
+   ```
+
+3. Install the controller in its instance. It must have the version of the members' satellites, so ask Virga for that version first:
+
+   ```sh
+   virga linstor setup --cluster <remote> --dry-run
+   ```
+
+   The command changes nothing. It is refused, because Incus has no address of a controller yet, and the refusal names the version: `Set it to the address of a controller of version 1.35.3`. Leave the setting to the next step, and give the version to `install.sh`:
+
+   ```sh
+   incus exec <remote>:linstor-controller -- sh -c "$(cat virga/controller/install.sh)" install.sh 1.35.3
+   ```
+
+4. Give Incus the controller's address:
+
+   ```sh
+   tofu apply -target=incus_server.linstor
+   ```
+
+5. Set LINSTOR up on every member, which creates the Incus pool `remote` too:
+
+   ```sh
+   virga linstor setup --cluster <remote>
+   ```
+
+6. Apply the whole root:
+
+   ```sh
+   tofu apply
+   ```

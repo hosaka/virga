@@ -48,7 +48,8 @@
 //   - [Bootstrapper] takes part in a bootstrap, at the point where the cluster
 //     is formed.
 //   - [Joiner] takes part in a join, before and after the node joins.
-//     [MemberConfigurer] and [DriveOwner] answer what a join asks.
+//     [MemberConfigurer] and [DriveOwner] answer what a join asks, and
+//     [WipeRefuser] refuses a value of --wipe.
 //   - [Remover] takes part in the removal of a member.
 //   - [PowerOffer] takes part in a power-off, and [PowerOner] in a power-on.
 //   - [Infrastructure] names the instances that the cluster itself needs.
@@ -77,7 +78,8 @@
 //   - [HoldersOf] finds the instance that has an address.
 //   - [EvacuationOf] says what the evacuation of a member does to the instances
 //     on it.
-//   - [CreatePool] creates a storage pool of Incus on a new cluster.
+//   - [DefinePool] defines a storage pool of Incus on one member, and
+//     [CreatePool] creates it for the cluster.
 //
 // # The topology
 //
@@ -124,13 +126,16 @@ const (
 // Module is the cluster module. Add a Module{} to the Modules of your
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
-// Module implements [module.Module], [module.Diagnoser],
-// [module.StatusColumns], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga
-// calls its methods. A module of your own doesn't call them.
+// Module implements [module.Module], [module.Observer], [module.Checker],
+// [module.Diagnoser], [module.StatusColumns], [op.Owner], [op.Power] and
+// [incusos.Rebooter]. Virga calls its methods. A module of your own doesn't
+// call them.
 type Module struct{}
 
 var (
 	_ module.Module        = Module{}
+	_ module.Observer      = Module{}
+	_ module.Checker       = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ op.Owner             = Module{}
@@ -644,7 +649,7 @@ func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo)
 
 	drivers := map[string]Driver{}
 	for _, p := range pools {
-		// A server leaves linstor out of its supported drivers from the bootstrap until its Incus restarts.
+		// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
 		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || remote[p.Driver]}
 	}
 

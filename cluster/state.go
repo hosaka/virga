@@ -252,10 +252,12 @@ type Instance struct {
 
 // Pool is what Incus has for one storage pool on one member.
 type Pool struct {
-	// Status is the status that Incus gives the pool on the member, such as
-	// "Created", "Pending" or "Errored". It is "Unknown" on a member on
-	// which nobody defined the pool, such as a node that joined while the
-	// pool was Pending for the cluster.
+	// Status is the status that Incus gives the pool on the member. It is
+	// "Pending" when the pool is defined on the member and not created
+	// there, and "Created" when it is created there. It is "Unavailable"
+	// when the Incus of the member can't mount the pool. It is "Unknown" on
+	// a member on which nobody defined the pool, such as a node that joined
+	// while the pool was Pending for the cluster.
 	Status string `json:"status"`
 
 	// Source is the source that the pool's config has on the member, such
@@ -314,8 +316,8 @@ type Certificate struct {
 // From returns the part of the cluster module in the model c.
 //
 // From panics when c has no such part. A model has the part when [Module] is
-// among the loaded modules, and in [module.Module.Observe] of your module when
-// its Reads names "cluster". Call HasPart of [model.Cluster] first where a
+// among the loaded modules, and in [module.Observer.Observe] of your module
+// when its Reads names "cluster". Call HasPart of [model.Cluster] first where a
 // model can lack the part, as in [module.Diagnoser.Diagnose].
 func From(c *model.Cluster) *State {
 	part := c.Part(moduleName)

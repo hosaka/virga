@@ -84,16 +84,30 @@ func partWithTheController(member string) (before, after, last []string) {
 		append([]string{"start what stopped on " + member}, last...)
 }
 
-// setInstance changes the instance name in c.
-func setInstance(c *model.Cluster, name string, change func(i *cluster.Instance)) {
+// setInstance changes the instance name in c, and fails the test when c has none of that name.
+func setInstance(t *testing.T, c *model.Cluster, name string, change func(i *cluster.Instance)) {
+	t.Helper()
+
 	instances := cluster.From(c).Instances
+
 	at := slices.IndexFunc(instances, func(i cluster.Instance) bool { return i.Name == name })
+	if at < 0 {
+		var names []string
+		for _, i := range instances {
+			names = append(names, i.Name)
+		}
+
+		t.Fatalf("the model has no instance %s, it has %q", name, names)
+	}
+
 	change(&instances[at])
 }
 
 // appOn is c with the app on member in status.
-func appOn(c *model.Cluster, member, status string) *model.Cluster {
-	setInstance(c, "app", func(i *cluster.Instance) { i.Member, i.Status = member, status })
+func appOn(t *testing.T, c *model.Cluster, member, status string) *model.Cluster {
+	t.Helper()
+
+	setInstance(t, c, "app", func(i *cluster.Instance) { i.Member, i.Status = member, status })
 
 	return c
 }
@@ -107,9 +121,9 @@ func evacuated(c *model.Cluster, member string) *model.Cluster {
 	return c
 }
 
-// rebooted is c with member in another boot.
+// rebooted is c with member in another boot, an hour after the one that c has it in.
 func rebooted(c *model.Cluster, member string) *model.Cluster {
-	changeNode(c, member, func(n *incusos.Node) { n.BootID = "another" })
+	changeNode(c, member, func(n *incusos.Node) { n.Booted, n.BootID = n.Booted.Add(time.Hour), "another" })
 
 	return c
 }
@@ -379,14 +393,14 @@ func TestAVolumeThatGrewWithItsSizesUnreadLater(t *testing.T) {
 
 func TestRestoreWithoutTheResync(t *testing.T) {
 	restorable := func(status string) model.Check {
-		return entryOf(t, rolled(t, appOn(inSync(t), "node-2", status), nil, "node-2"), "node-2 can be restored").Wait.Check
+		return entryOf(t, rolled(t, appOn(t, inSync(t), "node-2", status), nil, "node-2"), "node-2 can be restored").Wait.Check
 	}
 
 	check := restorable("Running")
 
 	// back is the cluster after node-2's boot, with the app in status on member and node-2 still syncing the image.
 	back := func(member, status string) *model.Cluster {
-		return syncing(rebooted(evacuated(appOn(inSync(t), member, status), "node-2"), "node-2"), "node-2")
+		return syncing(rebooted(evacuated(appOn(t, inSync(t), member, status), "node-2"), "node-2"), "node-2")
 	}
 
 	requireHolds(t, "with the app down", check, back("node-2", "Stopped"), true)
@@ -407,7 +421,7 @@ func TestRestoreWithoutTheResync(t *testing.T) {
 	requireHolds(t, "with the others on another version", check, mismatched, true)
 
 	requireError(t, check(back("node-1", "Running")), "image on node-2 has a disk Inconsistent, image's replication from node-2 to node-1 is SyncTarget")
-	requireHolds(t, "with the app elsewhere and in sync", check, appOn(inSync(t), "node-1", "Running"), true)
+	requireHolds(t, "with the app elsewhere and in sync", check, appOn(t, inSync(t), "node-1", "Running"), true)
 
 	alone := back("node-2", "Stopped")
 	connect(alone, "node-2", "node-1", "Connecting")
@@ -445,10 +459,10 @@ func TestRestoreNeedsMoreThanHalfOfTheDisks(t *testing.T) {
 		"both on a member without a disk":       {"node-3", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			check := entryOf(t, rolled(t, appOn(inSync(t), tc.member, "Running"), nil, tc.member), tc.member+" can be restored").Wait.Check
+			check := entryOf(t, rolled(t, appOn(t, inSync(t), tc.member, "Running"), nil, tc.member), tc.member+" can be restored").Wait.Check
 
 			// The image still syncs, so the wait goes by the member's own replicas.
-			c := syncing(appOn(inSync(t), tc.member, "Stopped"), "node-2")
+			c := syncing(appOn(t, inSync(t), tc.member, "Stopped"), "node-2")
 			if tc.lost != "" {
 				connect(c, tc.member, tc.lost, "Connecting")
 			}
@@ -604,6 +618,7 @@ func TestRebootGateOnTheStagedSatellite(t *testing.T) {
 
 	// What node-2 has staged is no matter of node-3's reboot.
 	live := staged("1.35.3", "1.36.0")
+	linstor.From(live).Nodes["node-3"] = linstor.Node{Staged: "1.36.0"}
 	requireHolds(t, "node-3's gate", checkOf(t, rebooting(t, live, "node-3").Gates(), "node-3 starts the controller's satellite"), live, true)
 }
 
@@ -612,7 +627,7 @@ func TestResumeWithTheControllersMemberDown(t *testing.T) {
 	before, restored := entryOf(t, p, "LINSTOR is in sync before node-1 reboots").Wait, entryOf(t, p, "node-1 can be restored").Wait
 
 	down := evacuated(unreadLists(t), "node-1")
-	setInstance(down, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
+	setInstance(t, down, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 
 	requireHold(t, p.Gates(), down)
 	requireHolds(t, "the wait before the reboot", before.Check, down, true)
@@ -673,7 +688,7 @@ func TestEvacuationModeOfLINSTOR(t *testing.T) {
 	}
 
 	movable := inSync(t)
-	setInstance(movable, "linstor-controller", func(i *cluster.Instance) { i.Evacuate, i.FixedBy = "", nil })
+	setInstance(t, movable, "linstor-controller", func(i *cluster.Instance) { i.Evacuate, i.FixedBy = "", nil })
 
 	unlisted := inSync(t)
 	delete(linstor.From(unlisted).Satellites, "node-3")
@@ -736,10 +751,10 @@ func TestStartTheController(t *testing.T) {
 
 	requireHolds(t, "Done with it Running", step.Done, c, true)
 
-	setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Ready" })
+	setInstance(t, c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Ready" })
 	requireHolds(t, "Done with it Ready", step.Done, c, true)
 
-	setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
+	setInstance(t, c, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 	requireError(t, step.Done(c), "default/linstor-controller isn't running")
 }
 
@@ -769,20 +784,20 @@ func TestNoteWhatRuns(t *testing.T) {
 		kept, said string
 		err        string // "" for none
 	}{
-		"an app that came later":       {appOn(inSync(t), "node-1", "Running"), nil, kept, "running on node-1: default/app", ""},
-		"an app that is ready":         {appOn(inSync(t), "node-1", "Ready"), nil, kept, "running on node-1: default/app", ""},
-		"an app that is stopped":       {appOn(inSync(t), "node-1", "Stopped"), nil, "null", "running on node-1: none", ""},
-		"an app on another":            {appOn(inSync(t), "node-2", "Running"), nil, "null", "running on node-1: none", ""},
-		"an app in Error on another":   {appOn(inSync(t), "node-2", "Error"), nil, "null", "running on node-1: none", ""},
+		"an app that came later":       {appOn(t, inSync(t), "node-1", "Running"), nil, kept, "running on node-1: default/app", ""},
+		"an app that is ready":         {appOn(t, inSync(t), "node-1", "Ready"), nil, kept, "running on node-1: default/app", ""},
+		"an app that is stopped":       {appOn(t, inSync(t), "node-1", "Stopped"), nil, "null", "running on node-1: none", ""},
+		"an app on another":            {appOn(t, inSync(t), "node-2", "Running"), nil, "null", "running on node-1: none", ""},
+		"an app in Error on another":   {appOn(t, inSync(t), "node-2", "Error"), nil, "null", "running on node-1: none", ""},
 		"the instances weren't read":   {unreadInstances(t), nil, "", "", "the instances weren't read: no route"},
-		"in Error, and it runs":        {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Running), kept, "running on node-1: default/app", ""},
-		"in Error, and it is ready":    {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Ready), kept, "running on node-1: default/app", ""},
-		"in Error, and it is stopped":  {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Stopped), "null", "running on node-1: none", ""},
-		"in Error, and it has moved":   {appOn(inSync(t), "node-1", "Error"), now("node-2", api.Running), "null", "running on node-1: none", ""},
-		"in Error, and it is gone":     {appOn(inSync(t), "node-1", "Error"), func() (int, any) { return http.StatusNotFound, "Instance not found" }, "null", "running on node-1: none", ""},
-		"in Error, as its member says": {appOn(inSync(t), "node-1", "Error"), now("node-1", api.Error), "null", "running on node-1: none, not known whether they run: default/app", ""},
+		"in Error, and it runs":        {appOn(t, inSync(t), "node-1", "Error"), now("node-1", api.Running), kept, "running on node-1: default/app", ""},
+		"in Error, and it is ready":    {appOn(t, inSync(t), "node-1", "Error"), now("node-1", api.Ready), kept, "running on node-1: default/app", ""},
+		"in Error, and it is stopped":  {appOn(t, inSync(t), "node-1", "Error"), now("node-1", api.Stopped), "null", "running on node-1: none", ""},
+		"in Error, and it has moved":   {appOn(t, inSync(t), "node-1", "Error"), now("node-2", api.Running), "null", "running on node-1: none", ""},
+		"in Error, and it is gone":     {appOn(t, inSync(t), "node-1", "Error"), func() (int, any) { return http.StatusNotFound, "Instance not found" }, "null", "running on node-1: none", ""},
+		"in Error, as its member says": {appOn(t, inSync(t), "node-1", "Error"), now("node-1", api.Error), "null", "running on node-1: none, not known whether they run: default/app", ""},
 		"in Error, and it isn't read": {
-			appOn(inSync(t), "node-1", "Error"),
+			appOn(t, inSync(t), "node-1", "Error"),
 			func() (int, any) { return http.StatusServiceUnavailable, "no connection to node-1" },
 			"", "", "what Incus lists in Error on node-1 wasn't read: default/app: no connection to node-1",
 		},
@@ -802,7 +817,7 @@ func TestNoteWhatRuns(t *testing.T) {
 			target := newTarget(t)
 			target.Earlier = on(nodes, tc.live)
 
-			step := entryOf(t, rolled(t, on(nodes, appOn(inSync(t), "node-3", "Running")), nil, "node-1"), noteRan).Step
+			step := entryOf(t, rolled(t, on(nodes, appOn(t, inSync(t), "node-3", "Running")), nil, "node-1"), noteRan).Step
 			err := step.Do(t.Context(), &plan.Action{Target: target, Say: func(text string) { said = text }, Keep: func(_ string, doc any) error {
 				data, err := json.Marshal(doc)
 				kept = string(data)

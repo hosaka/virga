@@ -696,6 +696,69 @@ func TestCreatePoolAgainAfterAFailure(t *testing.T) {
 	}
 }
 
+func TestDefinePool(t *testing.T) {
+	post := api.StoragePoolsPost{Name: "remote", Driver: "linstor", StoragePoolPut: api.StoragePoolPut{Config: api.ConfigMap{"source": "remote"}}}
+
+	on := func(members ...string) api.StoragePool {
+		return api.StoragePool{Name: "remote", Driver: "linstor", Status: api.StoragePoolStatusPending, Locations: members}
+	}
+
+	for name, tc := range map[string]struct {
+		pool   any // what GET /1.0/storage-pools/remote answers, nil for a 404, an error for a 500 with its text
+		status int
+		answer any
+		want   string // what the error contains, "" for none
+		posted bool
+	}{
+		"no pool":                    {nil, http.StatusOK, nil, "", true},
+		"the pool on node-1 alone":   {on("node-1"), http.StatusOK, nil, "", true},
+		"the pool on node-2 as well": {on("node-1", "node-2"), http.StatusBadRequest, "The storage pool already defined on member", "", false},
+		"a read that fails":          {errors.New("database is locked"), http.StatusOK, nil, "database is locked", false},
+		"an answer with an error":    {nil, http.StatusBadRequest, "Storage pool already exists with a different driver", "different driver", true},
+	} {
+		first, second := fake.NewNode(t), fake.NewNode(t)
+		second.Handle("/1.0", server("node-2", true))
+		second.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return tc.status, tc.answer })
+
+		switch pool := tc.pool.(type) {
+		case nil:
+		case error:
+			second.HandleFunc("/1.0/storage-pools/remote", func(*http.Request) (int, any) { return http.StatusInternalServerError, pool.Error() })
+		default:
+			second.Handle("/1.0/storage-pools/remote", pool)
+		}
+
+		c := at(at(nodes(3), "node-1", first), "node-2", second)
+
+		err := cluster.DefinePool(t.Context(), envTarget(t, []*fake.Node{first, second}), c, "node-2", post)
+		if tc.want == "" && err != nil {
+			t.Fatalf("DefinePool with %s: %v", name, err)
+		}
+
+		if tc.want != "" && (!plan.IsFinal(err) || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("DefinePool with %s: %v, final %t, want a final error containing %q", name, err, plan.IsFinal(err), tc.want)
+		}
+
+		requireNames(t, "requests to node-1", first.Requests(), nil)
+
+		if !tc.posted {
+			requireNames(t, "POSTs with "+name, posts(second), nil)
+
+			continue
+		}
+
+		requireNames(t, "POSTs with "+name, posts(second), []string{"POST /1.0/storage-pools?target=node-2"})
+
+		var body api.StoragePoolsPost
+
+		decodeOne(t, second.Bodies("/1.0/storage-pools"), &body)
+
+		if !reflect.DeepEqual(body, post) {
+			t.Fatalf("the POST with %s carries %+v, want %+v", name, body, post)
+		}
+	}
+}
+
 // ownClientConfig keeps the machine's global remotes and default remote out of the test's client configurations.
 func ownClientConfig(t *testing.T) {
 	t.Helper()

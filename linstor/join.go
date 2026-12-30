@@ -18,17 +18,42 @@ var (
 	_ cluster.Joiner           = Module{}
 	_ cluster.MemberConfigurer = Module{}
 	_ cluster.DriveOwner       = Module{}
+	_ cluster.WipeRefuser      = Module{}
 )
 
 // onControllersVersion ends the name of the gate on a joining node's satellite.
 const onControllersVersion = "'s satellite is the controller's version"
 
-// BeforeJoin adds what makes the node a.Node a satellite with its storage,
-// before the node joins the cluster. Virga calls it for the plan of virga
-// cluster join and for each join of a bootstrap. BeforeJoin adds nothing when
-// the topology has no section for linstor.
+// BeforeJoin adds the part of the module that comes before the node a.Node
+// joins the cluster. Virga calls it for the plan of virga cluster join and for
+// each join of a bootstrap. BeforeJoin adds nothing when the topology has no
+// section for linstor.
 //
-// The gates make sure of four things:
+// The part depends on the key storage.linstor.controller_connection of Incus
+// and on the members of the cluster. BeforeJoin reads both in c, which is the
+// model that the plan is made from.
+//
+// While the key is unset, the node joins without LINSTOR, and [Setup] brings
+// LINSTOR to it later. BeforeJoin then adds two gates and no step. In virga
+// cluster join it also adds a note that the satellite of the node waits for the
+// setup. The gates make sure of these things:
+//
+//   - The section is valid.
+//   - The key is still unset when the gates are judged. If somebody set it
+//     after the plan was made, the join can fail, because Incus mounts its pool
+//     on LINSTOR only on a node with a satellite, and the plan has no step that
+//     makes one. The error says to abandon the operation and to run it again.
+//     This gate also holds when the node is a member of the cluster by then.
+//     Its join is done, and [Setup] brings LINSTOR to it.
+//
+// While the key is set, Incus uses a controller. If the node is a member of the
+// cluster in c already, as in a bootstrap that somebody runs again, BeforeJoin
+// adds only the gate that the section is valid. [Setup] brings LINSTOR to the
+// members.
+//
+// If the node is no member in c, BeforeJoin adds what makes the node a
+// satellite with its storage before it joins. The gates make sure of four
+// things:
 //
 //   - The section is valid.
 //   - The node has the version of the controller staged.
@@ -37,17 +62,46 @@ const onControllersVersion = "'s satellite is the controller's version"
 //     the node with must be the resource group of the pool, and that group must
 //     place volumes on the storage pool that the node gets.
 //
-// The steps are those that [Module.ClusterFormed] has for the founder, without
-// the controller and the Incus pool. They create the IncusOS pool, switch on
-// the LINSTOR service, pin the application, register the satellite, wait until
-// it is ONLINE, and create the storage pool of LINSTOR. A diskless node gets no
-// IncusOS pool and no storage pool.
+// The steps are those that [Entries] has for a member. They create the IncusOS
+// pool, switch on the LINSTOR service, pin the application, register the
+// satellite, wait until it is ONLINE, and create the storage pool of LINSTOR. A
+// diskless node gets no IncusOS pool and no storage pool.
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := sectionGate(p, c, "the linstor section, for "+a.Node)
-	if s == nil {
-		return
-	}
+	_, member := c.Members[a.Node]
 
+	switch {
+	case s == nil:
+	case From(c).Controller.Connection == "":
+		joinWithoutLINSTOR(p, a.Node)
+	case !member:
+		joinWithLINSTOR(p, c, s, a)
+	}
+}
+
+// joinWithoutLINSTOR adds the part of node's join to a cluster whose Incus uses no controller. A bootstrap has the note once, from ClusterFormed.
+func joinWithoutLINSTOR(p *plan.Plan, node string) {
+	p.Gate("LINSTOR has no controller yet, for "+node, noControllerYet(node))
+
+	if !cluster.Bootstraps(p) {
+		p.Note(waitsForSetup(node+" joins", "Its satellite waits"))
+	}
+}
+
+// noControllerYet refuses a plan that joins node without LINSTOR's steps once the cluster's Incus uses a controller. The join of a member is done, and the setup brings its LINSTOR.
+func noControllerYet(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, joined := c.Members[node]
+		if joined || From(c).Controller.Connection == "" {
+			return nil
+		}
+
+		return fmt.Errorf("the plan joins %s without LINSTOR's steps, since %s was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes %s a satellite first", node, connectionKey, node)
+	}
+}
+
+// joinWithLINSTOR adds what makes a.Node a satellite with its storage, on a cluster whose Incus uses a controller.
+func joinWithLINSTOR(p *plan.Plan, c *model.Cluster, s *Settings, a cluster.JoinArgs) {
 	version, matches := a.Node+onControllersVersion, matchesControllerIfAny(a.Node)
 
 	first := firstGate(p, func(name string) bool { return strings.HasSuffix(name, onControllersVersion) })
@@ -66,7 +120,7 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	if s.isDiskless(a.Node) {
 		p.Gate(onPool+"has a source for "+a.Node, joins)
 	} else {
-		p.Gate(onPool+"can place on "+a.Node, unjudgedWithout(first, placesOnStoragePool(s, a.Node, joins)))
+		p.Gate(onPool+"can place on "+a.Node, unjudgedWithout(first, placesOnStoragePool(s, a.Node, "a join", joins)))
 	}
 
 	storageEntries(p, c, s, a.Node, a.Wipe)
@@ -92,7 +146,7 @@ func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMe
 		return nil
 	}
 
-	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: "source", Value: sourceOf(c, s.Pool)}}
+	return []api.ClusterMemberConfigKey{{Entity: "storage-pool", Name: s.Pool, Key: sourceKey, Value: sourceOf(c, s.Pool)}}
 }
 
 // sourceOf is a member's source of the Incus pool on LINSTOR, its resource group, named after the pool while the model has none.
@@ -100,18 +154,62 @@ func sourceOf(c *model.Cluster, pool string) string {
 	return cmp.Or(From(c).ResourceGroups[pool], pool)
 }
 
-// OwnDrives returns the drives of node that the IncusOS pool for LINSTOR is on,
-// by their names in the topology. They are the Drives of the [Settings]. It
-// returns nil for a diskless node, and when the topology has no section for
-// linstor. It returns an error when the section isn't valid, as [Settings]
-// says.
+// OwnDrives returns the drives of node that a join creates the IncusOS pool for
+// LINSTOR on, by their names in the topology. They are the Drives of the
+// [Settings].
+//
+// OwnDrives returns nil while the key storage.linstor.controller_connection of
+// Incus is unset. A join and a bootstrap then create no pool for LINSTOR, so
+// they must not accept --wipe for its drives. [Setup] creates the pool and
+// takes --wipe itself. OwnDrives also returns nil for a diskless node, and when
+// the topology has no section for linstor.
+//
+// It returns an error when the section isn't valid, as [Settings] says.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 	s, err := settingsOf(c.Topology)
-	if s == nil || s.isDiskless(node) {
+	if s == nil || s.isDiskless(node) || From(c).Controller.Connection == "" {
 		return nil, err
 	}
 
 	return s.Drives, nil
+}
+
+// RefuseWipe returns an error for a drive of the linstor section when [Setup]
+// takes --wipe for that drive, and a join and a bootstrap don't. The error
+// names the command virga linstor setup. This is so in two cases:
+//
+//   - The key storage.linstor.controller_connection of Incus is unset. A join
+//     and a bootstrap then create no pool for LINSTOR.
+//   - The key is set, and node is a member of the cluster already and has no
+//     IncusOS pool for LINSTOR, because the setup didn't run yet. No bootstrap
+//     and no join creates that pool on a member.
+//
+// RefuseWipe returns nil for every other drive, for a diskless node, and when
+// the topology has no valid section for linstor.
+func (Module) RefuseWipe(c *model.Cluster, node, drive string) error {
+	s, err := settingsOf(c.Topology)
+	if s == nil || err != nil {
+		return nil // OwnDrives gives the error of a wrong section
+	}
+
+	hasDrive := !s.isDiskless(node) && slices.Contains(s.Drives, drive)
+	if !hasDrive || !leftToSetup(c, s, node) {
+		return nil
+	}
+
+	return fmt.Errorf("%s:%s is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe %s:%s to that command", node, drive, node, drive)
+}
+
+// leftToSetup reports whether the setup is what takes --wipe for node's drives for LINSTOR. No bootstrap and no join creates the IncusOS pool while the key is unset, nor on a member. Whether a member has the pool shows once it is ready.
+func leftToSetup(c *model.Cluster, s *Settings, node string) bool {
+	_, member := c.Members[node]
+
+	return From(c).Controller.Connection == "" || member && incusos.NodeReady(node)(c) == nil && !hasOSPool(c, s, node)
+}
+
+// hasOSPool reports whether node has the IncusOS pool for LINSTOR.
+func hasOSPool(c *model.Cluster, s *Settings, node string) bool {
+	return slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == s.OSPool })
 }
 
 // firstGate is the first of p's gates whose name is one of those named, "" before there is one. The later ones wait on it for a reason they all have.
@@ -137,7 +235,7 @@ func withUnread(check model.Check) model.Check {
 	}
 }
 
-// matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
+// matchesControllerIfAny holds when node has the controller's version staged, and while the cluster's Incus uses no controller, which the step that registers node refuses.
 func matchesControllerIfAny(node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
@@ -165,7 +263,7 @@ func matchesControllerIfAny(node string) model.Check {
 	}
 }
 
-// noOldStoragePool holds when node has the IncusOS pool for LINSTOR or LINSTOR lists no storage pool on it, and while the cluster's Incus uses no controller, as before a bootstrap brings one.
+// noOldStoragePool holds when node has the IncusOS pool for LINSTOR or LINSTOR lists no storage pool on it, and while the cluster's Incus uses no controller, as before the steps of a plan bring one.
 func noOldStoragePool(settings *Settings, node string) model.Check {
 	return func(c *model.Cluster) error {
 		s := From(c)
@@ -181,7 +279,7 @@ func noOldStoragePool(settings *Settings, node string) model.Check {
 		}
 
 		switch {
-		case slices.ContainsFunc(incusos.From(c).Nodes[node].Pools, func(p incusos.Pool) bool { return p.Name == settings.OSPool }):
+		case hasOSPool(c, settings, node):
 			return nil
 		case s.Unread != "":
 			return fmt.Errorf("Virga can't tell whether LINSTOR still lists an old storage pool on %s: %w", node, listsUnread(s))
@@ -213,8 +311,8 @@ func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first stri
 			return nil
 		case read && group != source:
 			err = fmt.Errorf("the plan joins %s with the source %s for the pool %s, but the pool's resource group is %s now, so Incus would refuse the join. Abandon the operation and run it again. The new plan has the right group", node, source, settings.Pool, group)
-		case !read && s.IncusUnread != "":
-			err = fmt.Errorf("the resource group of the pool %s isn't known, %w", settings.Pool, incusUnread(s))
+		default:
+			err = groupKnown(s, settings.Pool)
 		}
 
 		if first == "" {
@@ -225,10 +323,20 @@ func joinsWithGroup(planned *model.Cluster, settings *Settings, node, first stri
 	}
 }
 
-// placesOnStoragePool holds when joins does and the resource group of the Incus pool places on the storage pool a join gives node, or the controller's lists have no word on the group.
-func placesOnStoragePool(settings *Settings, node string, joins model.Check) model.Check {
+// groupKnown holds when the resource group of the Incus pool named pool was read, and when Incus was read and has no such pool.
+func groupKnown(s *State, pool string) error {
+	_, read := s.ResourceGroups[pool]
+	if !read && s.IncusUnread != "" {
+		return fmt.Errorf("the resource group of the pool %s isn't known, %w", pool, incusUnread(s))
+	}
+
+	return nil
+}
+
+// placesOnStoragePool holds when known does and the resource group of the Incus pool places on the storage pool that giver, a join or the setup, gives node, or the controller's lists have no word on the group.
+func placesOnStoragePool(settings *Settings, node, giver string, known model.Check) model.Check {
 	return func(c *model.Cluster) error {
-		err := joins(c)
+		err := known(c)
 		if err != nil {
 			return err
 		}
@@ -248,7 +356,7 @@ func placesOnStoragePool(settings *Settings, node string, joins model.Check) mod
 			named, way = "pools "+strings.Join(places, " and "), "Name one of them"
 		}
 
-		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and a join gives %s one named %s, which %s would never place on. %s in the linstor section, storage_pool: %s, with os_pool for the IncusOS pool it is on",
-			settings.Pool, named, node, settings.StoragePool, settings.Pool, way, places[0])
+		return fmt.Errorf("the pool %s places on LINSTOR's storage %s, and %s gives %s one named %s, which %s would never place on. %s in the linstor section, storage_pool: %s, with os_pool for the IncusOS pool it is on",
+			settings.Pool, named, giver, node, settings.StoragePool, settings.Pool, way, places[0])
 	}
 }

@@ -41,6 +41,26 @@ func (m testModule) Checks() []model.NamedCheck {
 	return nil
 }
 
+// plain is a module of that name with Name and Reads alone.
+type plain string
+
+func (p plain) Name() string {
+	return string(p)
+}
+
+func (plain) Reads() []string {
+	return nil
+}
+
+// checker is plain with a check.
+type checker struct {
+	plain
+}
+
+func (c checker) Checks() []model.NamedCheck {
+	return []model.NamedCheck{{Name: c.Name() + ".fine"}}
+}
+
 func mod(name string, reads ...string) module.Module {
 	return testModule{name: name, reads: reads}
 }
@@ -111,18 +131,30 @@ func TestOrder(t *testing.T) {
 }
 
 func TestCodec(t *testing.T) {
-	codec := module.Codec([]module.Module{mod("a"), mod("b")})
+	codec := module.Codec([]module.Module{mod("a"), plain("plain"), mod("b")})
 
 	keys := slices.Sorted(maps.Keys(codec))
-	if !slices.Equal(keys, []string{"a", "b"}) {
-		t.Fatalf("the codec's keys are %v, want [a b]", keys)
+	if !slices.Equal(keys, []string{"a", "b", "plain"}) || codec["plain"] != nil {
+		t.Fatalf("the codec's keys are %v with a decoder of plain %t, want [a b plain] and none", keys, codec["plain"] != nil)
 	}
 
-	for _, name := range keys {
+	for _, name := range []string{"a", "b"} {
 		part, err := codec[name]([]byte("1"))
 		if err != nil || fmt.Sprint(part) != name+":1" {
 			t.Fatalf("codec[%s](1) = %v, %v, want %s:1", name, part, err, name)
 		}
+	}
+}
+
+func TestChecksOf(t *testing.T) {
+	checks := module.ChecksOf(checker{"a"})
+	if len(checks) != 1 || checks[0].Name != "a.fine" {
+		t.Fatalf("ChecksOf() of a module with a check = %+v, want a.fine", checks)
+	}
+
+	checks = module.ChecksOf(plain("a"))
+	if checks != nil {
+		t.Fatalf("ChecksOf() of a module that isn't a Checker = %+v, want nil", checks)
 	}
 }
 

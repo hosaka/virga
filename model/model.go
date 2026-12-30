@@ -4,7 +4,7 @@
 // A [Cluster] is one model. It has a core, which Virga reads itself: the nodes,
 // the server and the members. A node is a machine, and a member is a node that
 // Incus counts in the cluster. Beside the core, the model has one part for each
-// loaded module, which that module reads and owns.
+// loaded module that observes the cluster, which that module reads and owns.
 //
 // A module author meets the model in three places:
 //
@@ -88,7 +88,7 @@ const (
 
 // Cluster is the model: the state of one cluster as Virga read it at one
 // moment. The exported fields are the core, which Virga reads itself. The part
-// of each loaded module is behind [Cluster.Part].
+// of each loaded module that observes the cluster is behind [Cluster.Part].
 //
 // A model is for reading. The Observe of a module returns its part, and Virga
 // puts it into the model.
@@ -221,9 +221,9 @@ func (c *Cluster) SetPart(module string, part any) {
 // DecodePart returned. The caller asserts its type. Virga's own modules have a
 // function From that does both, such as From of [hosaka.cc/virga/cluster].
 //
-// Part panics when the model has no part of that module. A module that names
-// the other module in its Reads can rely on the part. Other code asks
-// [Cluster.HasPart] first.
+// Part panics when the model has no part of that module. A module can rely on
+// the part of a module that its Reads names, when that module observes the
+// cluster. Other code asks [Cluster.HasPart] first.
 func (c *Cluster) Part(module string) any {
 	part, ok := c.parts[module]
 	if !ok {
@@ -234,8 +234,8 @@ func (c *Cluster) Part(module string) any {
 }
 
 // HasPart reports whether the model has a part of module. A model has none when
-// the module isn't loaded, and when the model was made before any module
-// observed.
+// the module isn't loaded, when the module observes nothing, and when the model
+// was made before any module observed.
 func (c *Cluster) HasPart(module string) bool {
 	_, ok := c.parts[module]
 

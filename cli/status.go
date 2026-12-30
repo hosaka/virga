@@ -104,7 +104,7 @@ func evaluate(modules []module.Module, c *model.Cluster) []result {
 	results := []result{}
 
 	for _, m := range modules {
-		for _, check := range m.Checks() {
+		for _, check := range module.ChecksOf(m) {
 			results = append(results, judge(check, c))
 		}
 	}

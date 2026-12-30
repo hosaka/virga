@@ -2,9 +2,6 @@
 package centrals
 
 import (
-	"context"
-	"encoding/json"
-
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
@@ -45,7 +42,7 @@ other.`,
 	Plan:     planSetup,
 })
 
-// Name is the key of its part in the model.
+// Name is the module's name, the word after virga in its commands.
 func (Module) Name() string {
 	return "centrals"
 }
@@ -53,28 +50,6 @@ func (Module) Name() string {
 // Reads names the modules whose work this one builds on.
 func (Module) Reads() []string {
 	return []string{"incusos", "cluster", "ovn", "tofu"}
-}
-
-// Observe is an empty part, since the ovn module observes the centrals.
-func (Module) Observe(context.Context, *module.Target, *model.Cluster, json.RawMessage) (any, error) {
-	return struct{}{}, nil
-}
-
-// DecodePart reads the empty part from a recorded model, refusing any field.
-func (Module) DecodePart(data []byte) (any, error) {
-	var part struct{}
-
-	err := model.UnmarshalStrict(data, &part)
-	if err != nil {
-		return nil, err
-	}
-
-	return part, nil
-}
-
-// Checks are none.
-func (Module) Checks() []model.NamedCheck {
-	return nil
 }
 
 // Operations are Setup alone.

@@ -117,6 +117,25 @@ func decoded(t *testing.T, data []byte) any {
 	return v
 }
 
+func TestAModuleWithNameAndReadsAlone(t *testing.T) {
+	lab(t)
+
+	modules := []module.Module{incusos.Module{}, cluster.Module{}}
+	with := append(slices.Clone(modules), bare("idle"))
+
+	_, want, _ := run(t, modules, "status", "--cluster", "lab")
+
+	code, stdout, stderr := run(t, with, "status", "--cluster", "lab")
+	if code != 0 || stdout != want {
+		t.Fatalf("status with the module idle = %d, %q,\n%s\nwant 0 and what it prints without idle\n%s", code, stderr, stdout, want)
+	}
+
+	code, stdout, stderr = run(t, with, "--help")
+	if code != 0 || slices.Contains(sectionOf(stdout, "Modules:"), "idle") || !slices.Contains(sectionOf(stdout, "Modules:"), "cluster") {
+		t.Fatalf("--help with the module idle = %d, %q,\n%s\nwant 0, the commands of cluster and none of idle", code, stderr, stdout)
+	}
+}
+
 func TestStatusFormats(t *testing.T) {
 	nodes := lab(t)
 

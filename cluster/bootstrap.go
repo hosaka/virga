@@ -203,7 +203,7 @@ const formsCluster = "form the cluster on "
 // so it reports true only when p has that step. The plan of a bootstrap has the
 // step when Virga calls a hook of [Bootstrapper], [Joiner] or
 // [MemberConfigurer]. It doesn't have the step yet when Virga calls
-// [DriveOwner.OwnDrives].
+// [DriveOwner.OwnDrives] or [WipeRefuser.RefuseWipe].
 func Bootstraps(p *plan.Plan) bool {
 	return slices.ContainsFunc(p.Entries(), func(e plan.Entry) bool { return strings.HasPrefix(e.Name(), formsCluster) })
 }
@@ -265,9 +265,10 @@ func poolStep(c *model.Cluster, founder string, pool PoolSettings, source string
 }
 
 // CreatePool creates a storage pool of Incus through the Incus of founder. It
-// defines the pool on founder and on no other member, so it is for a cluster
-// that has founder as its only member. It is made for the Do of a step that
-// [Bootstrapper.ClusterFormed] adds.
+// defines the pool on founder and on no other member. If the cluster has other
+// members, define the pool on every member with [DefinePool] first. CreatePool
+// is made for the Do of a step, such as one that [Bootstrapper.ClusterFormed]
+// adds.
 //
 // post has the name and the driver of the pool, and the configuration that is
 // the same on every member. own is the configuration that founder has for
@@ -309,6 +310,40 @@ func CreatePool(ctx context.Context, t *module.Target, c *model.Cluster, founder
 	}
 
 	return answered(nil, srv.CreateStoragePool(post))
+}
+
+// DefinePool defines a storage pool of Incus on member, through the Incus of
+// member. The pool then has the status Pending there. When each member has the
+// pool defined, [CreatePool] creates it for the cluster. DefinePool is made for
+// the Do of a step.
+//
+// DefinePool reads the pool first. If the pool is defined on member already,
+// DefinePool changes nothing and returns nil. It does not compare the
+// configuration there with post.
+//
+// post has the name and the driver of the pool. Its configuration has only keys
+// that each member sets for itself, such as source, because Incus refuses every
+// other key and a description here. t is the target to reach the cluster
+// through, and c is a model that has the address of member.
+//
+// If Incus answers a request with an error, DefinePool marks the error with
+// [plan.Final], so that the step fails at once.
+func DefinePool(ctx context.Context, t *module.Target, c *model.Cluster, member string, post api.StoragePoolsPost) error {
+	srv, _, err := reach(ctx, t, []string{c.Nodes[member].Address})
+	if err != nil {
+		return err
+	}
+
+	existing, _, err := srv.GetStoragePool(post.Name)
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return answered(nil, err)
+	}
+
+	if err == nil && slices.Contains(existing.Locations, member) {
+		return nil
+	}
+
+	return answered(nil, srv.UseTarget(member).CreateStoragePool(post))
 }
 
 // remoteStep adds the Incus client's remote of the cluster at the addresses of nodes, pinning the certificate founder presents.

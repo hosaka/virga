@@ -244,7 +244,8 @@ func TestRebootWaitsForTheOtherMembers(t *testing.T) {
 }
 
 func TestRebooted(t *testing.T) {
-	planned := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted = booted })
+	// Without a boot id, the check reads when node-2 booted.
+	planned := withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootID = booted, "" })
 	done := stepOf(t, rebootPlan(planned, "node-2"), "reboot node-2").Done
 
 	cases := []struct {
@@ -260,7 +261,7 @@ func TestRebooted(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		err := done(withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootSpread = tc.booted, tc.spread }))
+		err := done(withNode(recorded(t, "clustered.json"), "node-2", func(n *incusos.Node) { n.Booted, n.BootSpread, n.BootID = tc.booted, tc.spread, "" }))
 		if (err == nil) != tc.done {
 			t.Fatalf("with node-2 booted at %s at the latest and %ds earlier at the earliest the step's Done = %v, want it done %t", tc.booted, tc.spread, err, tc.done)
 		}
