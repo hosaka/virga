@@ -2,7 +2,7 @@
 
 A repository whose cluster was built without Virga starts to use it. Its topology comes from the cluster, its infrastructure code runs on a virtual copy, and Virga says before an update what that changes. Today the topology can't describe every such cluster, the code may have to be changed or worked around, and the way in is by hand.
 
-The stages are in the order in which they hold up a test of the repository's code on a virtual cluster, each with a plan of its own. 12a and 12b come first. 12d is last and needs 12a, since an import is only as good as what the topology can describe. 12c needs none of the others, so it can come before them.
+The stages are in the order in which they hold up a test of the repository's code on a virtual cluster, each with a plan of its own. 12a and 12b come first. 12d is last and needs 12a, since an import is only as good as what the topology can describe. 12c needs none of the others.
 
 ## Phase 12a: a pool differs from node to node
 
@@ -404,6 +404,8 @@ The models under `test/models/` are recorded once, after the code of this stage 
 - **A bootstrap or a join whose gate `topology` refuses the model that the plan is made from** has a plan without a step. The gate then refuses every later model too, so a resume can't end as done with nothing changed. On a resume the refusal says the way on.
 
 ## Phase 12c: a status for each module
+
+This stage is built, and [linstor](2026-12-29-module-linstor-design.md), [incusos](2026-12-29-module-incusos-design.md), [ovn](2026-12-29-module-ovn-design.md), [The module interface](2026-12-29-module-interface-design.md), [Command line interface](2026-12-29-cli-design.md) and [The test harness](2026-12-29-harness-design.md) have what it brought. The problem below is that of a Virga without the stage, and "today" in this section means the same Virga.
 
 **The problem:** `virga status` shows the IncusOS release that runs and the one that is staged. Of LINSTOR it has the two checks and no version, no pin and no controller. The version on each node's disk, the pins and the controller's version are in `--format json` alone. The version that the coming update brings is only in the plan of `virga incusos update`, [linstor](2026-12-29-module-linstor-design.md). Whether it differs from the controller's decides if the repository needs a module that upgrades the controller. The pins alone mislead here, since they look as if an update left LINSTOR as it is, and the update lifts them to stage the new satellite.
 
