@@ -375,6 +375,17 @@ func TestSetupNamesTheControllerOnce(t *testing.T) {
 	requireUnjudged(t, entriesPlan(t, c), c, old+"node-1", "Virga can't tell whether LINSTOR still lists an old storage pool on node-1: the controller's lists weren't read: no route",
 		slices.Concat(onEach(old, "node-2", "node-3"), onEach(places, "node-1", "node-2", "node-3"))...)
 
+	// The controller answers, and its lists weren't read.
+	c = toSetUp(t, remote)
+	linstor.From(c).Unread = "no route"
+	requireUnjudged(t, setupPlan(t, c), c, old+"node-1", "Virga can't tell whether LINSTOR still lists an old storage pool on node-1: the controller's lists weren't read: no route",
+		slices.Concat(onEach(old, "node-2", "node-3"), onEach(places, "node-1", "node-2", "node-3"))...)
+
+	// The gate of a member with the IncusOS pool holds without the lists, so it isn't the one that reports.
+	changeNode(c, "node-1", func(n *incusos.Node) { n.Pools = append(n.Pools, incusos.Pool{Name: "linstor"}) })
+	requireUnjudged(t, setupPlan(t, c), c, old+"node-2", "Virga can't tell whether LINSTOR still lists an old storage pool on node-2: the controller's lists weren't read: no route",
+		slices.Concat(onEach(old, "node-3"), onEach(places, "node-1", "node-2", "node-3"))...)
+
 	c = toSetUp(t, remote)
 	linstor.From(c).IncusUnread = "no route"
 	requireUnjudged(t, setupPlan(t, c), c, places+"node-1", "the resource group of the pool remote isn't known, what Incus has in the LINSTOR pool wasn't read: no route", onEach(places, "node-2", "node-3")...)
@@ -436,6 +447,31 @@ func TestSetupWipe(t *testing.T) {
 		requireNames(t, "entries", entryNames(p), nil)
 		requireError(t, checkOf(t, p.Gates(), sectionName)(c), tc.want)
 	}
+}
+
+func TestSetupOfTheMembersAlone(t *testing.T) {
+	c := toSetUp(t, remote)
+	delete(c.Members, "node-3")
+
+	p := setupPlan(t, c)
+	names := slices.Concat(checkNames(p.Gates()), entryNames(p), checkNames(p.Posts()))
+
+	requireHold(t, p.Gates(), c)
+
+	for _, name := range []string{"LINSTOR lists no old storage pool on node-2", "the pool remote can place on node-2", "create pool linstor on node-2", createName} {
+		if !slices.Contains(names, name) {
+			t.Errorf("the setup lacks %s", name)
+		}
+	}
+
+	for _, name := range names {
+		if strings.Contains(name, "node-3") {
+			t.Errorf("the setup has %s, and node-3 is no member", name)
+		}
+	}
+
+	p = setupPlan(t, c, "node-3:linstor")
+	requireError(t, checkOf(t, p.Gates(), sectionName)(c), "--wipe node-3:linstor names node node-3, which is no member of the cluster")
 }
 
 // requirePosted fails the test unless the POST requests that node got are requests, and carry pools.

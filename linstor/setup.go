@@ -244,7 +244,7 @@ func (s Settings) checkWipe(topology string, members []string, value string) err
 	return nil
 }
 
-// setupGates adds the gates of a setup on the satellites and the storage of members, at least one. Those that need the controller's lists wait on one gate, which reports why there are none.
+// setupGates adds the gates of a setup on the satellites and the storage of members, at least one. While the controller gives no answer or no lists, one gate of the plan reports why and the others wait on it.
 func setupGates(p *plan.Plan, c *model.Cluster, s *Settings, members []string) {
 	p.Gate("every member runs "+application, func(c *model.Cluster) error { return withApplication(unstaged(c, members)...) })
 	p.Gate("one satellite version", func(c *model.Cluster) error {
@@ -257,17 +257,8 @@ func setupGates(p *plan.Plan, c *model.Cluster, s *Settings, members []string) {
 		incusos.StorageGates(p, c, member, storageOf(c, s, member))
 	}
 
-	waitsOn := firstGate(p, func(name string) bool { return name == controllerAnswers })
-
 	for _, member := range members {
-		name, check := "LINSTOR lists no old storage pool on "+member, noOldStoragePool(s, member)
-		if waitsOn != "" {
-			check = unjudgedWithout(waitsOn, check)
-		} else {
-			waitsOn = name
-		}
-
-		p.Gate(name, check)
+		p.Gate("LINSTOR lists no old storage pool on "+member, unjudgedAfter(p.Gates(), noOldStoragePool(s, member)))
 	}
 
 	places := ""
@@ -278,11 +269,28 @@ func setupGates(p *plan.Plan, c *model.Cluster, s *Settings, members []string) {
 		}
 
 		name := fmt.Sprintf("the pool %s can place on %s", s.Pool, member)
-		p.Gate(name, unjudgedWithout(waitsOn, placesOnStoragePool(s, member, "the setup", groupKnownIfAny(s.Pool, places))))
+		p.Gate(name, unjudgedAfter(p.Gates(), placesOnStoragePool(s, member, "the setup", groupKnownIfAny(s.Pool, places))))
 
 		if places == "" {
 			places = name
 		}
+	}
+}
+
+// unjudgedAfter is check for a gate after gates. While the controller gives no answer or no lists it waits on the first of gates that fails for that.
+func unjudgedAfter(gates []model.NamedCheck, check model.Check) model.Check {
+	return func(c *model.Cluster) error {
+		err := check(c)
+		if !gaveNothing(err) {
+			return err
+		}
+
+		first := slices.IndexFunc(gates, func(g model.NamedCheck) bool { return gaveNothing(g.Check(c)) })
+		if first < 0 {
+			return err
+		}
+
+		return unjudgedWithout(gates[first].Name, check)(c)
 	}
 }
 
