@@ -1,5 +1,4 @@
-# The cluster's own services: local storage, and the members' LAN without a network of the cluster,
-# since the controller is made before the other members join.
+# The cluster's own services: local storage, and an address of their own on the members' LAN.
 resource "incus_profile" "infrastructure" {
   name = "infrastructure"
 
@@ -18,8 +17,7 @@ resource "incus_profile" "infrastructure" {
     type = "nic"
 
     properties = {
-      nictype = "bridged"
-      parent  = "uplink"
+      network = incus_network.uplink.name
     }
   }
 }
@@ -57,7 +55,7 @@ resource "incus_instance" "linstor_controller" {
 }
 
 # Incus asks the controller for its version when this is set, and depends_on waits for the instance alone,
-# so `virga cluster bootstrap` installs the controller's package before it applies this.
+# so the controller's package has to be installed before this is applied.
 resource "incus_server" "linstor" {
   depends_on = [incus_instance.linstor_controller]
 
@@ -85,7 +83,7 @@ resource "incus_network" "uplink" {
   type = "physical"
 }
 
-# The app's disk is on the pool the linstor module made at bootstrap.
+# The app's disk is on the pool that the linstor module creates, so this is applied after LINSTOR's setup.
 resource "incus_profile" "app" {
   name = "app"
 

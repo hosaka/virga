@@ -33,7 +33,7 @@ var examples = map[string]kept{
 			"\t\"hosaka.cc/virga/linstor\"",
 			"\t\"hosaka.cc/virga/tofu\"",
 			"// platform is the cluster with the repository's root applied.",
-			`var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))`,
+			`var platform = layer.New("platform", cluster.Clustered, controller.Setup.With(controller.SetupArgs{}))`,
 			"",
 			"\tSeam:     &seamManifest,",
 		},

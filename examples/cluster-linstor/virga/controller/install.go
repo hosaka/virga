@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
@@ -36,10 +35,19 @@ const stderrTail = 20
 var installScript string
 
 // execute runs command in the controller's instance and is its exit code. Tests set it.
-var execute = inInstance
+var execute = func(ctx context.Context, a *plan.Action, c *model.Cluster, command []string, stdout, stderr io.Writer) (int, error) {
+	srv, err := a.Target.Cluster(ctx, cmp.Or(a.Target.Earlier, c))
+	if err != nil {
+		return 0, err
+	}
 
-// installStep installs the controller's package at version, the one the satellites run.
-func installStep(c *model.Cluster, version string) plan.Step {
+	return cluster.Exec(ctx, srv, instance, command, stdout, stderr)
+}
+
+// installStep installs the controller's package at the version the satellites run.
+func installStep(c *model.Cluster) plan.Step {
+	version, _ := linstor.StagedVersion(c) // a gate of linstor's refuses the plan without one
+
 	return plan.Step{
 		Name: "install linstor-controller " + version,
 		Say:  fmt.Sprintf("install linstor-controller %s from packages.linbit.com in the instance %s, with install.sh", version, instance),
@@ -100,7 +108,7 @@ func install(ctx context.Context, a *plan.Action, c *model.Cluster, version stri
 	stdout, stderr := &lines{prefix: "install.sh stdout: ", log: a.Log}, &lines{prefix: "install.sh stderr: ", log: a.Log}
 
 	// An argument, since a command of the script that reads stdin would swallow what is left of a script there.
-	code, err := execute(ctx, a, c, []string{"sh", "-c", installScript, "install.sh", version}, strings.NewReader(""), stdout, stderr)
+	code, err := execute(ctx, a, c, []string{"sh", "-c", installScript, "install.sh", version}, stdout, stderr)
 
 	switch {
 	case err == nil && code == 0:
@@ -112,40 +120,6 @@ func install(ctx context.Context, a *plan.Action, c *model.Cluster, version stri
 	default:
 		return fmt.Errorf("install.sh exited with %d. Its stderr ended with: %s", code, stderr.tail())
 	}
-}
-
-// inInstance runs command in the controller's instance through the cluster's API.
-func inInstance(ctx context.Context, a *plan.Action, c *model.Cluster, command []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	srv, err := a.Target.Cluster(ctx, cmp.Or(a.Target.Earlier, c))
-	if err != nil {
-		return 0, err
-	}
-
-	done := make(chan bool)
-
-	op, err := srv.ExecInstance(instance, api.InstanceExecPost{Command: command, WaitForWS: true}, &incus.InstanceExecArgs{
-		Stdin: stdin, Stdout: stdout, Stderr: stderr, DataDone: done,
-	})
-	if err == nil {
-		err = op.WaitContext(ctx)
-	}
-
-	if err != nil {
-		return 0, err
-	}
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	}
-
-	code, ok := op.Get().Metadata["return"].(float64)
-	if !ok {
-		return 0, errors.New("no exit code")
-	}
-
-	return int(code), nil
 }
 
 // lines logs each line written to it and keeps the last ones.

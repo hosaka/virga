@@ -19,7 +19,7 @@ import (
 var topologyYAML []byte
 
 // platform is the cluster with the repository's root applied.
-var platform = layer.New("platform", cluster.Clustered, tofu.Apply.With(tofu.ApplyArgs{}))
+var platform = layer.New("platform", cluster.Clustered, controller.Setup.With(controller.SetupArgs{}))
 
 // setup loads the modules in Modules. After you import another one and add it there, run go mod tidy in this directory.
 var setup = virga.Setup{
