@@ -12,6 +12,8 @@ import (
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/seam"
 	"hosaka.cc/virga/topology"
 )
 
@@ -53,6 +55,68 @@ func sectionOf(help, section string) []string {
 	}
 
 	return words
+}
+
+// grouped is a module with the commands that are set.
+type grouped struct {
+	bare
+
+	operations []op.Definition
+	checks     []model.NamedCheck
+	locals     []op.Local
+}
+
+func (g grouped) Operations() []op.Definition {
+	return g.operations
+}
+
+func (g grouped) Checks() []model.NamedCheck {
+	return g.checks
+}
+
+func (g grouped) Locals() []op.Local {
+	return g.locals
+}
+
+func TestAGroupNamesOnlyWhatItsModuleHas(t *testing.T) {
+	operations := newStager().Operations()
+	checks := []model.NamedCheck{{Name: "group.fine", Check: func(*model.Cluster) error { return nil }}}
+	locals := []op.Local{{Name: "echo", Summary: "Echo a word"}}
+
+	about := []string{"An operation changes the cluster.", "A check reads the cluster once", "A local command works on this machine only."}
+
+	for _, tc := range []struct {
+		m     module.Module
+		kinds string
+		about []string // of all of about, those the help has
+	}{
+		{newStager(), "Operations", about[:1]}, // it is no module.Checker
+		{grouped{bare: "group", checks: checks}, "Checks", about[1:2]},
+		{grouped{bare: "group", locals: locals}, "Local commands", about[2:]},
+		{grouped{bare: "group", operations: operations, checks: checks}, "Operations and checks", about[:2]},
+		{grouped{bare: "group", operations: operations, locals: locals}, "Operations and local commands", []string{about[0], about[2]}},
+		{grouped{bare: "group", checks: checks, locals: locals}, "Checks and local commands", about[1:]},
+		{grouped{bare: "group", operations: operations, checks: checks, locals: locals}, "Operations, checks and local commands", about},
+	} {
+		c := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}, tc.m}, Topology: topology.Reference(), Seam: &seam.Manifest{}}
+		line := tc.kinds + " of the " + tc.m.Name() + " module"
+
+		_, root, _ := runWith(t, c, "--help")
+		if !strings.Contains(root, "  "+line+"\n") {
+			t.Errorf("virga --help is\n%s\nwant the line %q", root, line)
+		}
+
+		_, help, _ := runWith(t, c, tc.m.Name(), "--help")
+		if !strings.HasPrefix(help, line+".\n\n") {
+			t.Errorf("virga %s --help is\n%s\nwant it to start with %q", tc.m.Name(), help, line)
+		}
+
+		for _, text := range about {
+			if strings.Contains(help, text) != slices.Contains(tc.about, text) {
+				t.Errorf("the help of a module with %s says %q: %t, want %t", tc.kinds, text, strings.Contains(help, text), slices.Contains(tc.about, text))
+			}
+		}
+	}
 }
 
 func TestModulesHaveTheirOwnSection(t *testing.T) {
