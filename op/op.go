@@ -406,8 +406,8 @@ func OwnerOf(modules []module.Module, d Definition) (owner module.Module, name s
 
 // Through is a module whose part in another module's operation has hook
 // interfaces of its own. A third module then takes part in the operation
-// through this one. An example is the linstor module in a bootstrap, where it
-// asks the module that makes the LINSTOR controller.
+// through this one. An example is the linstor module in virga incusos update,
+// where it asks the module that upgrades the LINSTOR controller.
 type Through interface {
 	// TakesPartThrough reports whether the module m implements a hook
 	// interface that this module's part in the operation d has.
