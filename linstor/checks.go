@@ -448,12 +448,12 @@ func satelliteOf(s *State, node string) (Satellite, error) {
 	return satellite, nil
 }
 
-// memberListed fails for node when it is a member that the lists lack on a cluster with the section, where the setup or its join registers every member.
+// memberListed fails when the lists were read and lack node, a member of a cluster with the section. The setup or a join registers every member there.
 func memberListed(c *model.Cluster, s *State, node string) error {
 	_, member := c.Members[node]
 	_, listed := s.Satellites[node]
 
-	if s.Unread != "" || listed || !member || !hasSection(c) {
+	if controllerLists(s) != nil || listed || !member || !hasSection(c) {
 		return nil
 	}
 

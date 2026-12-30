@@ -133,7 +133,7 @@ func (Module) NeedsReboot(c *model.Cluster, member, release string) (needed bool
 		return true, err
 	}
 
-	return false, runsStaged(s, member)
+	return false, runsStaged(c, s, member)
 }
 
 // notBehind holds unless member is read with a satellite that a reboot changes, or that an update to release does first.
@@ -175,17 +175,20 @@ func releaseNeeded(c *model.Cluster, s *State, member, release string) string {
 }
 
 // runsStaged holds when member, which nothing shows to be behind, is known to run the satellite it has staged.
-func runsStaged(s *State, member string) error {
+func runsStaged(c *model.Cluster, s *State, member string) error {
 	const unknown = "whether %s has to reboot for its satellite isn't known, "
 
 	m := s.Nodes[member]
 	satellite, err := satelliteOf(s, member)
+	unlisted := memberListed(c, s, member)
 
 	switch {
 	case s.Unread != "":
 		return untoldWithoutLists(s)
 	case m.Staged == "" && m.Unread != "":
 		return model.Unjudged(fmt.Errorf(unknown+"the one it has staged wasn't read: %s", member, m.Unread), pinName)
+	case unlisted != nil:
+		return model.Unjudged(fmt.Errorf(unknown+"%w", member, unlisted), syncName)
 	case err != nil:
 		return fmt.Errorf(unknown+"%w. Register it with %s", member, err, createCommand(s, member))
 	case satellite.Connection != online:

@@ -250,6 +250,14 @@ var untold = map[string]struct {
 	},
 	"node-2 not listed": {
 		func(c *model.Cluster) { delete(linstor.From(c).Satellites, "node-2") },
+		"whether node-2 has to reboot for its satellite isn't known, LINSTOR doesn't list node-2. Run virga linstor setup",
+		syncName,
+	},
+	"node-2 not listed, without the section": {
+		func(c *model.Cluster) {
+			delete(linstor.From(c).Satellites, "node-2")
+			delete(c.Topology.Modules, "linstor")
+		},
 		"whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2 10.171.2.12",
 		"",
 	},
@@ -333,9 +341,10 @@ func TestAnUpdateGivesReasonsThatNoOneGateHas(t *testing.T) {
 	c := toRoll(updated(t))
 	setConnection(linstor.From(c), "node-2", "OFFLINE")
 	delete(linstor.From(c).Satellites, "node-3")
+	delete(c.Topology.Modules, "linstor")
 
 	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
-	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed"].want)+runAgain)
+	requireJudged(t, p, c, rebootsKnown, untold["node-2 OFFLINE"].want+", "+strings.NewReplacer("node-2", "node-3", "10.171.2.12", "10.171.2.13").Replace(untold["node-2 not listed, without the section"].want)+runAgain)
 	requireContains(t, checkOf(t, p.Gates(), syncName)(c), "node-2 is OFFLINE")
 }
 
@@ -406,12 +415,30 @@ func TestAWholeUpdateLeavesNoMemberToReboot(t *testing.T) {
 	}
 }
 
-func TestAMemberNotListedIsRegisteredAtItsAddress(t *testing.T) {
+func TestAMemberNotListedWaitsForTheSetup(t *testing.T) {
+	c := updated(t)
+	delete(linstor.From(c).Satellites, "node-2")
+
+	needed, why := linstor.Module{}.NeedsReboot(c, "node-2", target)
+	requireError(t, why, untold["node-2 not listed"].want)
+	requireWontRecover(t, why, true)
+
+	if needed {
+		t.Error("node-2 needs a reboot, want that it isn't known")
+	}
+
+	_, why = linstor.Module{}.NeedsReboot(silent(c), "node-2", target)
+	requireError(t, why, untold["the lists unread"].want)
+	requireWontRecover(t, why, false)
+}
+
+func TestAMemberNotListedWithoutTheSectionIsRegisteredAtItsAddress(t *testing.T) {
 	const unlisted = "whether node-2 has to reboot for its satellite isn't known, LINSTOR has no node node-2. Register it with linstor node create node-2"
 
 	c := updated(t)
 	c.Nodes["node-2"] = model.Node{Address: "node-2.example.org:8443"}
 	delete(linstor.From(c).Satellites, "node-2")
+	delete(c.Topology.Modules, "linstor")
 
 	for want, addresses := range map[string][]string{unlisted + " 192.0.2.12": {"192.0.2.12", "192.0.2.13"}, unlisted: nil} {
 		m := linstor.From(c).Nodes["node-2"]

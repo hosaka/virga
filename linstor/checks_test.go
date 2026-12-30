@@ -454,6 +454,20 @@ func TestSatelliteOnline(t *testing.T) {
 	requireError(t, check(changed(t, func(s *linstor.State) { s.Controller = linstor.Controller{} })), "storage.linstor.controller_connection is unset")
 }
 
+// A controller that still starts gives its lists later, so waiting helps.
+func TestUnreadListsNameNoSetup(t *testing.T) {
+	onlyLists := changed(t, func(s *linstor.State) { *s = linstor.State{Controller: s.Controller, Unread: "no route"} })
+	everySatellite := checkOf(t, bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{}).Posts(), "every member's satellite is online")
+
+	for _, c := range []*model.Cluster{unreadLists(t), onlyLists} {
+		for _, check := range []model.Check{linstor.Synced, linstor.SatelliteOnline("node-2"), everySatellite} {
+			err := check(c)
+			requireError(t, err, "the controller's lists weren't read: no route")
+			requireWontRecover(t, err, false)
+		}
+	}
+}
+
 func TestSatelliteOnlineNamesTheSetup(t *testing.T) {
 	check := linstor.SatelliteOnline("node-2")
 	unlisted := func() *model.Cluster {
