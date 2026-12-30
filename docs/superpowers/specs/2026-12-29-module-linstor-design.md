@@ -120,6 +120,50 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 - **A power-off, an update or a member's reboot planned without the controller's lists is refused at once,** since the plan can't pass once they are read. The gate on `Synced` waits for a controller only where the plan has them, as on a resume.
 - **`linstor.synced` and `linstor.agrees`** are the checks the module lists as commands, `virga linstor synced` and `virga linstor agrees`, [Command line interface](2026-12-29-cli-design.md).
 
+## The status
+
+`virga linstor status` shows the LINSTOR version of every node, the version of the controller and the version that the coming update brings, [The module interface](2026-12-29-module-interface-design.md). Its `Observe` is `incusos.ObserveOffers`, which asks the images servers what they offer, [incusos](2026-12-29-module-incusos-design.md#the-status).
+
+| Column | Value |
+|---|---|
+| `SATELLITE` | the version of the satellite on the node's disk. The node runs it after its next start. `-` when the node has no `incus-linstor` or wasn't read. |
+| `PINNED` | `yes` or `no`, and `-` where `SATELLITE` is `-`. An update lifts the pin to stage the new satellite and sets it again. |
+| `RUNS` | the version that the satellite runs now, by the table below |
+| `CONNECTION` | the status of the controller's connection to the satellite, such as `ONLINE`. `-` when the controller's lists weren't read or don't have the node. |
+| `STORAGE` | the storage pools that LINSTOR has on the node, comma-joined, and `-` for none |
+
+Virga works `RUNS` out from the model and doesn't read it from the node. LINSTOR's controller keeps a connection only to a satellite of its own version, and a satellite of another version reads `VERSION_MISMATCH`, [Assumptions about upstream](../../UPSTREAM.md).
+
+| The satellite is | `RUNS` |
+|---|---|
+| `ONLINE` | the controller's version |
+| `VERSION_MISMATCH`, and the node's `SATELLITE` is another version than the controller's | the node's `SATELLITE`. The node started it already, as after a power cut. |
+| `VERSION_MISMATCH`, and the node's `SATELLITE` is the controller's version | `not <the controller's version>`. The satellite still runs what it had before the new one was staged, and the model doesn't have that version. |
+| anything else, or the controller's version isn't known | `-` |
+
+The lines under the table, in this order:
+
+- **`controller`** has the controller's version and where it is: `1.35.3, the instance linstor-controller of the project default on node-1`. Without a known instance it has the value of the key in the instance's place, `1.35.3, at 10.0.0.50`. While `storage.linstor.controller_connection` is unset it is `none, storage.linstor.controller_connection is unset`. When the controller wasn't read it is `not read: <reason>`.
+- **`reboot`** is there once for each node whose `RUNS` differs from its `SATELLITE` and isn't `-`: `node-2 runs 1.35.3 and has 1.36.1 on its disk, which its next reboot starts`. For a node whose `RUNS` is `not <version>` the text is `node-2 runs another satellite than the 1.36.1 on its disk, which its next reboot starts`.
+- **`next update`** is always there, with one of the texts below.
+
+| Case | Text of `next update` |
+|---|---|
+| The update brings a newer version than the controller's | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller is 1.35.3`, and then one of the endings below |
+| The update brings the controller's version | `leaves LINSTOR at 1.35.3, which IncusOS 202612300210 has too` |
+| The update brings an older version than the controller's | `brings LINSTOR 1.35.3 with IncusOS 202612300210, older than the controller's 1.36.1. An update refuses that` |
+| [incusos's status](2026-12-29-module-incusos-design.md#the-status) has `none` or `not known` for the release | the same text as incusos's line |
+| The release is known and its satellite's version isn't | `not known, the LINSTOR version of IncusOS 202612300210 wasn't read: <reason>`, or without the reason when there is none. When no member staged that release's satellite and the provider doesn't offer the release, it is `not known, no member staged the satellite of IncusOS 202612300210, and the members' provider doesn't offer that release`. |
+| The controller's version isn't known, and the coming one is | `brings LINSTOR 1.36.1 with IncusOS 202612300210. The controller wasn't read` |
+| `storage.linstor.controller_connection` is unset, and the coming version is known | `brings LINSTOR 1.36.1 with IncusOS 202612300210. Incus uses no LINSTOR controller` |
+
+- **A newer version ends with who upgrades the controller.** The status looks among the loaded modules for those that are a `linstor.ControllerUpgrader`, below. With one the text ends with `, and the module controller upgrades it`, with the module's name, and with more than one `, and the modules a and b upgrade it`. Without one it ends with `, and no loaded module upgrades it. The update then stops before the first reboot, at its wait "LINSTOR's controller runs the staged version"`.
+- **The status names the module and doesn't ask it.** Whether the module adds a step for this update shows only in the plan, so `virga incusos update --dry-run` has the last word.
+- **The version is the one that the plan of an update names,** since both take it from the same function. The release in the text is the one that has that satellite. It can be newer than the release in incusos's status, when a newer release came out after every member staged that one.
+- **The text says nothing of the pins.** `PINNED` shows them.
+
+On a topology without the linstor section the status is the same. The columns have `-` where a node has no satellite, and `next update` says `not known` with the reason, or the version when a member has the application.
+
 ## Its part in the OS update
 
 LINSTOR refuses a satellite whose version differs from its controller's, even by a minor release. Upstream's answer is to pin `incus-linstor`, and the update is built around the pin: the members stage the OS, then each stages its satellite, the controller is upgraded once, and the members reboot into satellites that match it.

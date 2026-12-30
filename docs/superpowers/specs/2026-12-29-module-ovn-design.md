@@ -83,6 +83,25 @@ The nodes, the networks and the instances are read side by side, then the centra
 - **A chassis is matched to its member by host name,** IncusOS's `environment.hostname`, which the service hands to OVN. So `ChassisComplete` can't tell the row of a lost node from the one of the node reinstalled under its name. The join refuses that case, below.
 - **Centrals outside the cluster's instances aren't judged.** `RaftComplete`, `HasLeader` and `ChassisComplete` fail and say so. The parts below leave out what rests on the three, and a note says it: `OVN's centrals run in no instance of this cluster, 10.0.0.5, 10.0.0.6 and 10.0.0.7, so Virga doesn't judge their databases`.
 
+## The status
+
+`virga ovn status` shows the OVN service of every node, OVN's centrals and the OVN networks, [The module interface](2026-12-29-module-interface-design.md). It reads nothing beyond the observation.
+
+| Column | Value |
+|---|---|
+| `SERVICE` | `on` or `off`, for the OVN service of the node's IncusOS, and `-` for a node that wasn't read |
+| `TUNNEL` | the node's tunnel address and protocol, such as `10.0.0.11 geneve`, and `-` without an address |
+| `CHASSIS` | `yes` when OVN's southbound database lists a chassis with the node's host name, `no` when it doesn't, and `-` when the chassis or the host name weren't read |
+
+The lines under the table:
+
+- **`connection`** has the value of `network.ovn.northbound_connection`, or `none, network.ovn.northbound_connection is unset`. When the model says that OVN is outside the cluster, the text ends with `, outside the cluster`.
+- **`central`** is there once for each central, in the model's order: `10.0.0.101, the instance ovn-central-1 of the project default on node-1: northbound leader, southbound follower`. A database whose server names itself as the leader is `leader`, one that names another is `follower`, one that knows none is `no leader`, and one that wasn't read is `not read`. A central that Virga read no database of has its reason in the place of both: `10.0.0.101: <reason>`.
+- **`chassis`** is for a chassis whose host name no node has. If OVN lists one or more, the line is such as `OVN lists 2 that belong to no node: host-a, host-b`, and if the chassis weren't read, it is `not read: <reason>`. Otherwise the status has no such line. It has none either while a node's host name isn't known, since Virga can't tell then which chassis belongs to no node.
+- **`networks`** names each OVN network with its status, `default/ovn0 Created, default/ovn1 Created`, or `none`, or `not read: <reason>`.
+
+Without a list of the cluster's members, `connection` and `networks` say `not read: <reason>`.
+
 ## What it refuses and what it notes
 
 | Gate | In | Refuses when |
