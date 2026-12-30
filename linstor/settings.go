@@ -58,8 +58,8 @@ var (
 // storage pool, and Diskless can name only nodes of the topology.
 type Settings struct {
 	// Pool is the name of the Incus pool on LINSTOR. CreatedBy says who
-	// creates the pool. Pool must be set, and no pool of the cluster section
-	// can have the same name.
+	// creates the pool. Pool must be set, and no pool of the cluster
+	// section can have the same name.
 	Pool string `json:"pool" yaml:"pool"`
 
 	// Drives are the drives that each node gives to LINSTOR, by their names
@@ -137,7 +137,7 @@ func (s Settings) check(t *topology.Topology, local []cluster.PoolSettings) erro
 	}
 
 	if s.CreatedBy != "" && s.CreatedBy != CreatedByCode {
-		return fmt.Errorf("the linstor section has created_by %q, and the only value is %s", s.CreatedBy, CreatedByCode)
+		return fmt.Errorf("created_by is %q, and the only value is %s", s.CreatedBy, CreatedByCode)
 	}
 
 	err := s.checkPoolNames()

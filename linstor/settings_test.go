@@ -112,7 +112,7 @@ func TestCreatedByInTheSection(t *testing.T) {
 		t.Fatalf("SettingsOf() with created_by: code = %+v, %v, want it read", s, err)
 	}
 
-	const want = `the section of module linstor: the linstor section has created_by "tofu", and the only value is code`
+	const want = `the section of module linstor: created_by is "tofu", and the only value is code`
 
 	_, err = linstor.SettingsOf(withSection(t, "data", "{pool: remote, drives: [linstor], created_by: tofu}"))
 	if err == nil || !strings.HasSuffix(err.Error(), want) {

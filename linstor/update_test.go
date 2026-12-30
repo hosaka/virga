@@ -348,6 +348,20 @@ func TestAnUpdateGivesReasonsThatNoOneGateHas(t *testing.T) {
 	requireContains(t, checkOf(t, p.Gates(), syncName)(c), "node-2 is OFFLINE")
 }
 
+// With the section the gate on Synced has the member that isn't listed too, so it gives both reasons.
+func TestAnUpdateLeavesBothReasonsToTheGateOnSynced(t *testing.T) {
+	c := toRoll(updated(t))
+	setConnection(linstor.From(c), "node-2", "OFFLINE")
+	delete(linstor.From(c).Satellites, "node-3")
+
+	p := updating(t, c, incusos.UpdateArgs{}, nil, linstor.Module{}, upgrader{})
+	requireUnjudged(t, p, c, syncName, "LINSTOR doesn't list node-3. Run virga linstor setup, "+offline, rebootsKnown, "LINSTOR is in sync for node-1's reboot")
+	requireWontRecover(t, checkOf(t, p.Gates(), syncName)(c), true)
+
+	err := checkOf(t, p.Gates(), rebootsKnown)(c)
+	requireError(t, err, untold["node-2 OFFLINE"].want+", "+strings.ReplaceAll(untold["node-2 not listed"].want, "node-2", "node-3")+runAgain)
+}
+
 // Why node-2 has to reboot by what it staged, with an older release's satellite and with one of another version than the controller's.
 const (
 	olderStaged = "node-2 has staged the incus-linstor of " + before + ", not that of " + target
