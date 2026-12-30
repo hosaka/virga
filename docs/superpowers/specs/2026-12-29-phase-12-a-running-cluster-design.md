@@ -156,6 +156,8 @@ The example waits for a provider release with that import, [Further work](../../
 
 ## Phase 12b: LINSTOR comes after the cluster is formed
 
+This stage is built, and [linstor](2026-12-29-module-linstor-design.md), [cluster](2026-12-29-module-cluster-design.md), [Layers and the cache](2026-12-29-layers-design.md) and [The module interface](2026-12-29-module-interface-design.md) have what it brought. The problem below is that of a Virga without the stage, and "today" in this section means the same Virga.
+
 **The problem:** bootstrap asks for LINSTOR's controller while the founder is the only member, [linstor](2026-12-29-module-linstor-design.md). Infrastructure code that was written for a complete cluster may create the pools and networks on every member first and the controller after them, and then not even the controller's part can be applied at that moment. `examples/cluster-linstor` gets around it, since its controller and the controller's profile need nothing of the other members. A repository whose code can't do that needs a stand-in, which makes the controller some other way on virtual clusters alone, and what the virtual copy runs isn't what the real cluster runs.
 
 The same order keeps LINSTOR off a cluster that has its members already. A linstor section added to its topology fails at `create the Incus pool <pool>`, [linstor](2026-12-29-module-linstor-design.md).
@@ -263,7 +265,7 @@ The key takes the value `code` alone, as on a pool of the cluster section. With 
 
 - **The code gives `source` on each member's definition,** with the name of the resource group, which is the pool's name unless the code sets `linstor.resource_group.name`. Code that leaves it out gets a cluster whose members differ: the member that took the create request has the source and the others have none.
 - **Nothing in Virga notices a member without the source.** The join's gates on the sources pass over the pool, because linstor answers its key. `cluster.PoolSources` compares the pools of the cluster section alone. No check of linstor reads a member's source. Incus works without it as far as the spike went: a volume on such a pool got its replicas. A node that joins later gets the source from Virga, so the members stay mixed.
-- **A join while the code hasn't created the pool yet** makes the node a satellite with its storage pool, since the key is set, below. The source that linstor answers is for a pool that Incus doesn't have, and Incus uses a member's key only for a pool that the cluster has, `clusterInitMember` in `cmd/incusd/api_cluster.go` at 7.8.0, read and not tried. The code then defines the pool on the new member as on the others.
+- **A join while the code hasn't created the pool yet** makes the node a satellite with its storage pool, since the key is set, below. The source that linstor answers is for a pool that Incus doesn't have, and Incus uses a member's key only for a pool that the cluster has, `clusterInitMember` in `cmd/incusd/api_cluster.go` at 7.8.0. The joins of a first bootstrap answer for such a pool too. The code then defines the pool on the new member as on the others.
 - **No example uses the key.** The Incus provider at v1.2.1 can't carry code that defines a pool on each member, [The proof of a pool that the code creates](#the-proof-of-a-pool-that-the-code-creates). The example waits for the same provider release as 12a's, [Further work](../../ROADMAP.md#further-work).
 
 ### A join, and a bootstrap's joins
@@ -281,9 +283,10 @@ linstor's `BeforeJoin` goes by the model that the plan is made from:
 
 The setup makes LINSTOR's storage on every member. A join makes it on the node that joins while the key is set in the plan's model, in `virga cluster join` and in a bootstrap alike. So a first bootstrap makes none.
 
-- **`virga linstor setup` takes `--wipe <node>:<drive>`** for a drive of the linstor section on a member that isn't diskless. It refuses any other value in its first gate.
+- **`virga linstor setup` takes `--wipe <node>:<drive>`** for a drive of the linstor section on a member that isn't diskless. Its gate `the linstor section` refuses any other value.
 - **While the key is unset, `virga cluster bootstrap` and `virga cluster join` refuse a `--wipe` value that names a drive of the linstor section alone.** The refusal names the command that takes it: `node-1:linstor is a drive of the linstor section, and virga linstor setup creates its pool. Give --wipe node-1:linstor to that command`.
 - **While the key is set, both take such a value for a node that joins,** as today, since the join then creates the pool on that drive.
+- **While the key is set, both refuse such a value for a member that is ready and has no IncusOS pool for LINSTOR,** with the same words. That is the founder between the controller and the setup, on which a bootstrap that is run again creates no pool, so without the refusal the value is accepted and passed over. It is also another member before such a bootstrap creates its pool.
 
 ### Between bootstrap and the setup
 
@@ -367,6 +370,7 @@ The models under `test/models/` are recorded once, after the code of this stage 
 ### What this stage changes elsewhere
 
 - [linstor](2026-12-29-module-linstor-design.md): its part in bootstrap and join, the hook, the checks' text, the section's key.
+- [cluster](2026-12-29-module-cluster-design.md): the hook that refuses a value of `--wipe`, the definition of a pool on one member, the empty entry in `pools`, and linstor's part in bootstrap and join.
 - [Layers and the cache](2026-12-29-layers-design.md): what `clustered` holds.
 - [The module interface](2026-12-29-module-interface-design.md): the optional interfaces.
 - `docs/UPSTREAM.md`: a row for each fact above that is tried or read. The pool defined on each member and created. The source of a member without one in its definition. The key set on a formed cluster. A member's key for a pool that the cluster lacks. An instance on a `physical` network whose parent is a bridge, which every member's host reaches. And one more that the try found: `incus config unset storage.linstor.controller_connection` fails at the other members with `Failed to connect to Linstor`, at `localhost:3370`. Nothing in this design unsets the key.
@@ -386,12 +390,16 @@ The models under `test/models/` are recorded once, after the code of this stage 
 | A member without the source | Said in the docs, no check | A check that fails `virga status`: louder than the harm, which nobody saw. |
 | The methods that do nothing | Optional interfaces | A type to embed that brings empty ones: nothing in the engine changes, and the module keeps an empty part in every model. |
 
-### Left to the plan
+**Settles:**
 
-- The names of the new exported things where this design gives one, `SetupArgs`, `Observer` and `Checker` among them, when a better one shows.
-- How bootstrap and a join learn that a `--wipe` value names a drive of the linstor section alone, through `cluster.DriveOwner` or another way.
-- The words of the notes, and of each refusal that this design doesn't quote.
-- The order of the work, with the recording of the models last.
+- **The names of this design are kept,** `SetupArgs`, `Observer` and `Checker` among them. The function that gives the satellites' version, for the module that brings the controller, is `linstor.StagedVersion`.
+- **`cluster.WipeRefuser` is how bootstrap and a join learn that another command takes a `--wipe` value.** It is a hook beside `cluster.DriveOwner`, and linstor implements both. Through `DriveOwner` alone a module can only leave its drive out, and the refusal then says that no pool is on the drive.
+- **`cluster.DefinePool` defines an Incus pool on one member,** beside `cluster.CreatePool`. It reads the pool first and sends nothing when Incus has the pool defined on the member.
+- **linstor still takes part in an update through a hook of its own.** Its `TakesPartThrough` is for `linstor.ControllerUpgrader` in `virga incusos update` alone.
+- **A wrong `created_by` in the linstor section** is refused with `created_by is "tofu", and the only value is code`.
+- **A member that LINSTOR doesn't list isn't waited for** once the controller's lists were read, since only the setup registers it. The gate `whether each member has to reboot is known` of an update has the same words for it, on a topology with the section.
+- **When the controller gives no answer or no lists,** one gate of the setup says why and the later ones wait on it.
+- **A bootstrap or a join whose gate `topology` refuses the model that the plan is made from** has a plan without a step. The gate then refuses every later model too, so a resume can't end as done with nothing changed.
 
 ## Phase 12c: a status for each module
 

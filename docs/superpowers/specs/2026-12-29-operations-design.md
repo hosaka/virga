@@ -1,6 +1,6 @@
 # Operations
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 An operation observes the cluster into a model, decides a plan from it, and only then acts. The same code runs on a real cluster and on a virtual one. An operation that needs a read no other run needs, as the update does with the provider's offer, does it once per run, a resume's included: after the first observation, into that same model, and before the plan and its gates. Only a gate that observes again, below, has it read again, into the new model.
 
@@ -108,7 +108,7 @@ A cluster has at most one unfinished operation. Starting another is refused with
 
 - **Resuming can change flags.** `virga operation resume <id>` takes the operation's own flags, and one that is given replaces the recorded value. Positional arguments can't change. The plan is rebuilt from the recorded model and the new arguments, and the record keeps both sets. A join that failed on an old pool goes on this way with `--wipe`.
 - **A resume is checked like a first run.** It observes the cluster, runs every gate of the rebuilt plan against that live model, and prints the plan with what is done and what is left. On a real cluster it asks for confirmation again, so a wipe added on resume is listed before anyone confirms it.
-- **A resume is refused,** with exit code 2 and nothing changed, for an id no record has, a record that is done or abandoned, one of another cluster than its target is now, one whose operation or recorded model needs a module this binary lacks, one whose recorded model has no part of a module this binary has, and one a process may still run: its holder on this host while that process lives, or a holder on another host, which this host can't tell is gone. The refusal says which.
+- **A resume is refused,** with exit code 2 and nothing changed, for an id no record has, a record that is done or abandoned, one of another cluster than its target is now, one whose operation or recorded model needs a module this binary lacks, one whose recorded model has no part of a module this binary has that observes, and one a process may still run: its holder on this host while that process lives, or a holder on another host, which this host can't tell is gone. The refusal says which.
 - **Abandoning gives an operation up** and changes nothing on the cluster, and the record stays readable. `virga operation abandon` refuses a record whose holder still runs on this host and names the process, which would overwrite the abandon as it ends.
 - **Entries have names.** The log refers to a gate, step, wait or postcondition by its name, unique within its kind, so a plan that gained a step still knows which of the others ran.
 - **A restore ends it.** Restoring a layer or deleting an environment abandons the environment's unfinished operation and says so, because the cluster it described is gone. The records stay readable. A restore refuses, before any machine stops, an operation whose holder still runs on this host, as `virga operation abandon` does.

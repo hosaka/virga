@@ -1,6 +1,6 @@
 # Working with your HCL
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 Your infrastructure code isn't instrumented, it's fed. Every input to tofu is one of three kinds, and each kind has exactly one way into a test:
 
@@ -37,14 +37,15 @@ tofu then runs on the staged copy, with a state backend of Virga's in place of t
 - **There are no `var.is_test` switches.** A configuration that branches on being tested isn't the one being tested. The contract is that your code reads everything environment-specific from inputs.
 - **The root is the real root.** Most bugs are in its wiring, so a test-only root that calls your modules would skip exactly them.
 
-Your code can take part in an operation. In a configuration where tofu creates the LINSTOR controller, the controller comes into being in the middle of bootstrap: linstor's bootstrap part has a hook for it, `linstor.ControllerHost`, [linstor](2026-12-29-module-linstor-design.md), and your module answers by applying that part of your code to the staged copy. `examples/cluster-linstor` has such a module, `virga/controller`, whose entries are these:
+An operation of yours can apply your code in parts. In a configuration where tofu creates the LINSTOR controller, the controller has to be there before LINSTOR's setup, and what uses the Incus pool on LINSTOR comes after it, [linstor](2026-12-29-module-linstor-design.md). `examples/cluster-linstor` has a module for this, `virga/controller`. Its operation `virga controller setup` applies the code to the staged copy and has these entries:
 
-1. `the controller's placement names the founder`: the placement file has to put the controller on the founder, the only member there is at that point. The step fails otherwise, with both ways out: change the file, or bootstrap new nodes with `--founder`.
-2. `tofu apply -target=incus_instance.linstor_controller`, the instance and what it depends on.
-3. `install linstor-controller <version>`: a script run in the instance through Incus's exec API, which installs the package at the satellites' version. The step has 10 minutes, and a failure carries the last 20 lines of the script's stderr.
-4. `tofu apply -target=incus_server.linstor`, which sets `storage.linstor.controller_connection`.
+1. `tofu apply -target=incus_instance.linstor_controller`, the instance and what it depends on.
+2. `install linstor-controller <version>`: a script run in the instance through Incus's exec API, which installs the package at the satellites' version. The step has 10 minutes, and a failure carries the last 20 lines of the script's stderr.
+3. `tofu apply -target=incus_server.linstor`, which sets `storage.linstor.controller_connection`.
+4. The entries of `linstor.Entries`, which bring LINSTOR to every member.
+5. `tofu apply`, the whole root.
 
-The module implements `seam.User`, so the repository is checked before the bootstrap and the staged copy is in the key of `clustered`, [Layers and the cache](2026-12-29-layers-design.md). It takes part in the OS update too, where it runs the script again, [linstor](2026-12-29-module-linstor-design.md).
+The module implements `seam.User`, so the repository is checked before the setup and the staged copy is in the key of `platform`, the layer that the operation builds, [Layers and the cache](2026-12-29-layers-design.md). It takes part in the OS update too, where it runs the script again, [linstor](2026-12-29-module-linstor-design.md).
 
 Where this ends up is placement as data: every node name in the root moves into one placement file that operators, operations and tests edit alike. tofu is only the first workspace. The engine can feed any tool that takes files and runs commands the same way.
 

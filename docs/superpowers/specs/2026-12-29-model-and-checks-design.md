@@ -1,8 +1,8 @@
 # The model and checks
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
-The model is the typed state of one cluster at one moment. Operations decide from it, checks judge it, and `virga status` prints it. It has a core the engine owns and one part per loaded module.
+The model is the typed state of one cluster at one moment. Operations decide from it, checks judge it, and `virga status` prints it. It has a core the engine owns and one part per loaded module that observes.
 
 ## The core
 
@@ -50,7 +50,7 @@ func From(c *model.Cluster) *State
 
 ## Observing
 
-Each module has one observer that fills its part. Observers run in the order of what they read: the core first, then each module after the modules it declared. An observer gets the model built so far, which is how linstor finds its controller in `storage.linstor.controller_connection` and ovn its centrals from `network.ovn.northbound_connection`.
+A module that has a part implements `module.Observer`, which fills it, [The module interface](2026-12-29-module-interface-design.md). Observers run in the order of what they read: the core first, then each module after the modules it declared. An observer gets the model built so far, which is how linstor finds its controller in `storage.linstor.controller_connection` and ovn its centrals from `network.ovn.northbound_connection`.
 
 A source that doesn't answer isn't an error of the observation. The observer records what it couldn't read at the grain it reads it, a member or a controller, with the reason. A lost node's IncusOS API never answers, and the model of that cluster still has to be whole enough to plan its removal. Checks and gates treat what couldn't be read as not satisfied.
 
@@ -124,7 +124,7 @@ An apply that can't read the state there was fails before tofu runs, and the doc
 
 ## Recorded models
 
-A model serializes to one JSON document: the core, then each part under its module's name. A recorded model is that document in a file. Checks and decide steps are unit-tested against recorded models, and a recorded model loads only in a binary that has every module the recording names. A recording with a field the binary doesn't know is refused with the part named, so a recording that no longer matches its types fails loudly instead of loading with zero values. A field the recording lacks loads as its zero value.
+A model serializes to one JSON document: the core, then each part under its module's name. A recorded model is that document in a file. Checks and decide steps are unit-tested against recorded models, and a recorded model loads only in a binary that has every module the recording names. A part of a loaded module that isn't an observer is passed over. A recording with a field the binary doesn't know is refused with the part named, so a recording that no longer matches its types fails loudly instead of loading with zero values. A field the recording lacks loads as its zero value.
 
 The recorded models committed to Virga's repository come from virtual clusters only. A model of a real cluster holds no secrets, but it still describes someone's infrastructure, and it stays on the machine that recorded it.
 

@@ -1,6 +1,6 @@
 # incusos
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node) and [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 The incusos module owns what happens to a node's operating system: updates, reboots, the nodes' storage and install media.
 
@@ -68,7 +68,7 @@ The module's client tries these routes to a node, in order:
 
 ## The nodes' storage
 
-Bootstrap and join give each node its storage through this module's gates and steps, [cluster](2026-12-29-module-cluster-design.md) and [linstor](2026-12-29-module-linstor-design.md). On a node, a pool of the cluster module's settings is an IncusOS pool on the drives the pool names, with a volume `incus` in it for Incus. On a node that the pool's `in_local` lists, it is a volume with the pool's name in `local`, the pool that IncusOS itself has on every node. linstor's is the pool that its section's `os_pool` names, `linstor` by default, on the drives of the section, with a volume `linstor` for LINSTOR. A drive is found by its id under `/dev/disk/by-id/`: on real hardware the id the topology gives it, on a virtual node its device's, [The substrate](2026-12-29-substrate-design.md).
+Bootstrap, join and `virga linstor setup` give each node its storage through this module's gates and steps, [cluster](2026-12-29-module-cluster-design.md) and [linstor](2026-12-29-module-linstor-design.md). On a node, a pool of the cluster module's settings is an IncusOS pool on the drives the pool names, with a volume `incus` in it for Incus. On a node that the pool's `in_local` lists, it is a volume with the pool's name in `local`, the pool that IncusOS itself has on every node. linstor's is the pool that its section's `os_pool` names, `linstor` by default, on the drives of the section, with a volume `linstor` for LINSTOR. A drive is found by its id under `/dev/disk/by-id/`: on real hardware the id the topology gives it, on a virtual node its device's, [The substrate](2026-12-29-substrate-design.md).
 
 The gates are the drive rule of [cluster](2026-12-29-module-cluster-design.md), one per drive of each pool, and its note for a drive that looks free on a node where the module kept a pool on it. A pool that the node has already, `local`, has no drives to judge. Its gate is `pool <node>:<pool>`, which refuses when the node wasn't read and when the node lacks the pool, `node-2 has no pool local`. The plan has that gate once for a node, however many volumes go into the pool. The steps, pool by pool:
 

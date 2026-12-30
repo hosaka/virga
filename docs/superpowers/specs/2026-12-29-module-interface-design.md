@@ -1,8 +1,39 @@
 # The module interface
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
 
 A module is a Go package: the part of the model it observes, its checks, the operations it owns and its part in other modules' operations. Virga's own modules use this interface and nothing else.
+
+## What a module implements
+
+Every module implements `module.Module`, which has two methods:
+
+```go
+// package module
+type Module interface {
+	Name() string
+	Reads() []string
+}
+```
+
+`Name` is the key of the module's part in the model, the word after `virga` in its commands and the key of its section in a topology. `Reads` names the modules whose parts this one reads. Everything else is in optional interfaces, and Virga finds on a module the ones it implements:
+
+| Interface | What it brings |
+|---|---|
+| `module.Observer` | a part of the model. `Observe` reads it from the cluster, and `DecodePart` reads it back from a saved model, [The model and checks](2026-12-29-model-and-checks-design.md). |
+| `module.Checker` | the module's checks, `Checks` |
+| `module.Diagnoser` | what the module finds out about a node when a wait runs out of time |
+| `module.StatusColumns` | columns in the table of `virga status` |
+| `module.ExecDescriber` | which commands `Observe` runs in instances, for the help |
+| `module.Seeder` | what the module adds to a node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) |
+| `op.Owner`, `op.LocalOwner` | the module's operations and its local commands, below |
+| the hooks of an operation | the module's part in it, below |
+
+- **`Observe` and `DecodePart` are one interface,** so a module can't have one without the other.
+- **A module that isn't an observer has no part in the model,** and a saved model has no key for it. The modules `virga/controller` of `examples/cluster-linstor` and `virga/centrals` of `examples/cluster-ovn` are such modules.
+- **The read of a saved model passes over a part of a loaded module that isn't an observer,** as a record of an earlier version of Virga can have one. It refuses a part of a module that isn't loaded.
+- **A resume needs the part of each loaded module that is an observer,** and refuses a record without one, [Operations](2026-12-29-operations-design.md). It asks for no part of any other module.
+- **An assertion line for each interface,** `var _ module.Observer = Module{}` for one, makes the compiler reject a method with a wrong signature. Without the line such a method compiles, and Virga takes the module for one that doesn't implement the interface. The doc comment of each optional interface of the package `module` shows its line.
 
 ## Declaring an operation
 
@@ -65,8 +96,8 @@ func (Module) RemoveMember(p *plan.Plan, c *model.Cluster, a cluster.RemoveArgs)
 - A hook takes the operation's arguments struct, so a new argument doesn't break the modules that take part.
 - **A removal's part goes by the topology or the cluster's settings,** and not by what the lost member ran. Its steps are always planned, and one is done when nothing of the member is left.
 - **The spec's `TakesPart`** says whether a module implements one of the operation's hooks, and the operation's help names each loaded module for which it does.
-- **A part can have hooks of its own.** linstor's part in bootstrap calls the modules that implement `linstor.ControllerHost`, and its part in the update those that implement `linstor.ControllerUpgrader`, [linstor](2026-12-29-module-linstor-design.md). A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, [Layers and the cache](2026-12-29-layers-design.md), and the repository is checked for it when it works on the staged copy, [Working with your HCL](2026-12-29-seam-design.md).
-- An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot, and it asks one which members need a reboot although they run the target. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, [cluster](2026-12-29-module-cluster-design.md). Bootstrap and join have one more, for the drives a module's pools are on, [cluster](2026-12-29-module-cluster-design.md) too.
+- **A part can have hooks of its own.** linstor's part in the update calls the modules that implement `linstor.ControllerUpgrader`, [linstor](2026-12-29-module-linstor-design.md). A module whose part has a hook implements `op.Through`, whose `TakesPartThrough(d op.Definition, m module.Module) bool` says whether `m` answers a hook its part in `d` has. A module that answers takes part in the operation like one that implements the owner's hook, and so does one that answers a hook of its own part: the help names it, its code and its section are in the layer's key, [Layers and the cache](2026-12-29-layers-design.md), and the repository is checked for it when it works on the staged copy, [Working with your HCL](2026-12-29-seam-design.md).
+- An operation with more than one moment has one method per moment. The power-off has one while every app still runs and one once they have stopped. The OS update has one before anything is staged, one before a member's check and one before the first reboot, and it asks one which members need a reboot although they run the target. The reboot has one before a member's reboot, one after it and one after the member's restore, which the update's roll calls for each member, and one that a member's evacuation asks as it begins. The join has one before the join, one after, and one for what the join answers about the member, [cluster](2026-12-29-module-cluster-design.md). Bootstrap and join have two more, one for the drives a module's pools are on and one that refuses a `--wipe` for a drive that another command erases, [cluster](2026-12-29-module-cluster-design.md) too.
 - Every module that implements a hook carries the `var _` line, so the compiler rejects a method whose name or signature drifted.
 
 The cluster module's remove knows nothing of LINSTOR or OVN. A cluster on plain ZFS loads incusos and cluster only, and its remove is the cluster module's entries alone.
