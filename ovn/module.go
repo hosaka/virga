@@ -26,7 +26,8 @@
 //	Modules: []module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}},
 //
 // Virga then has a command for each check, such as virga ovn raft, and virga
-// status runs the checks. The module also takes part in virga cluster join,
+// status runs the checks. virga ovn status shows each node's OVN service, the
+// centrals and the networks. The module also takes part in virga cluster join,
 // virga incusos reboot, virga incusos update, virga cluster poweroff and virga
 // cluster poweron. It adds gates, steps and waits to their plans, so that an
 // operation doesn't take OVN's databases down, and so that it ends only when
@@ -82,6 +83,7 @@ const moduleName = "ovn"
 //
 //   - [module.Observer], to read its part of the model, which is a [State].
 //   - [module.Checker], for its checks.
+//   - [module.StatusOwner], for virga ovn status.
 //   - [module.ExecDescriber], because it runs commands in the instances of the
 //     centrals when it reads the cluster.
 //   - [cluster.Infrastructure], to name the instances of the centrals as
@@ -102,6 +104,7 @@ var (
 	_ module.Observer        = Module{}
 	_ module.Checker         = Module{}
 	_ module.ExecDescriber   = Module{}
+	_ module.StatusOwner     = Module{}
 	_ cluster.Infrastructure = Module{}
 )
 
