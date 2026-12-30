@@ -704,7 +704,7 @@ func TestDefinePool(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		pool   any // what GET /1.0/storage-pools/remote answers, nil for a 404
+		pool   any // what GET /1.0/storage-pools/remote answers, nil for a 404, an error for a 500 with its text
 		status int
 		answer any
 		want   string // what the error contains, "" for none
@@ -713,14 +713,19 @@ func TestDefinePool(t *testing.T) {
 		"no pool":                    {nil, http.StatusOK, nil, "", true},
 		"the pool on node-1 alone":   {on("node-1"), http.StatusOK, nil, "", true},
 		"the pool on node-2 as well": {on("node-1", "node-2"), http.StatusBadRequest, "The storage pool already defined on member", "", false},
+		"a read that fails":          {errors.New("database is locked"), http.StatusOK, nil, "database is locked", false},
 		"an answer with an error":    {nil, http.StatusBadRequest, "Storage pool already exists with a different driver", "different driver", true},
 	} {
 		first, second := fake.NewNode(t), fake.NewNode(t)
 		second.Handle("/1.0", server("node-2", true))
 		second.HandleFunc("/1.0/storage-pools", func(*http.Request) (int, any) { return tc.status, tc.answer })
 
-		if tc.pool != nil {
-			second.Handle("/1.0/storage-pools/remote", tc.pool)
+		switch pool := tc.pool.(type) {
+		case nil:
+		case error:
+			second.HandleFunc("/1.0/storage-pools/remote", func(*http.Request) (int, any) { return http.StatusInternalServerError, pool.Error() })
+		default:
+			second.Handle("/1.0/storage-pools/remote", pool)
 		}
 
 		c := at(at(nodes(3), "node-1", first), "node-2", second)

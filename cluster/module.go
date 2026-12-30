@@ -649,7 +649,7 @@ func driversOf(pools []api.StoragePool, supported []api.ServerStorageDriverInfo)
 
 	drivers := map[string]Driver{}
 	for _, p := range pools {
-		// A server leaves linstor out of its supported drivers from the bootstrap until its Incus restarts.
+		// A server leaves linstor out of its supported drivers from LINSTOR's setup until its Incus restarts.
 		drivers[p.Name] = Driver{Name: p.Driver, Remote: p.Driver == "linstor" || remote[p.Driver]}
 	}
 

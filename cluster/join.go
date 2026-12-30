@@ -115,13 +115,17 @@ type WipeRefuser interface {
 	// of the topology. drive is the name that the user gave, and node can
 	// lack a drive of that name.
 	//
-	// If RefuseWipe returns an error, the first gate of the operation fails
-	// with that error.
+	// Virga calls RefuseWipe only when --wipe has a value, once for each
+	// value. It does so while it makes the plan, and again when it judges
+	// the first gate of the operation. c is the model that the plan is made
+	// from, and then the model that the gate judges. When the operation is
+	// resumed, these are two different models. Virga makes the plan from the
+	// model that it recorded when the operation started, and the gate judges
+	// a new one.
 	//
-	// Virga calls RefuseWipe for the model that the plan is made from, and
-	// again for each model that the gate judges, and c is that model. When
-	// the operation is resumed, the plan is made from the model from the
-	// start of the operation, and the gate judges a new one.
+	// If RefuseWipe returns an error, the first gate of the operation fails
+	// with that error. If it does so while Virga makes the plan, the plan
+	// has no step.
 	RefuseWipe(c *model.Cluster, node, drive string) error
 }
 
