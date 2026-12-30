@@ -26,8 +26,24 @@ var upstreamProxy = http.ProxyFromEnvironment
 // indexRoot is the certificate the index of a real cluster or an install image has to be signed under, which tests replace.
 var indexRoot = release.Root
 
-// observeOffers sets the offers of the module's part of c to what the images providers of its nodes offer. It fails only once ctx has ended, since an index that can't be read is an offer with the reason.
-func observeOffers(ctx context.Context, t *module.Target, c *model.Cluster) error {
+// ObserveOffers reads what the images servers of the nodes offer, and sets the
+// Offers of the [State] in c. An observation of the cluster doesn't read them.
+// [Update] calls ObserveOffers before it builds its plan, and the statuses of
+// incusos and linstor call it before they print. It changes nothing.
+//
+// It asks each server that a node with the provider "images" names for its
+// index, once for each server. If a member has the application incus-linstor,
+// it also asks for the version of the LINSTOR satellite in the offered release.
+// These are GET requests from the machine that runs Virga to the server. The
+// read of an index has [module.RequestTimeout], and so has the read of a
+// version. On a real cluster the requests go through the proxy that the
+// environment variables name, and the index must have a valid signature. On a
+// virtual cluster they go to the server without a proxy. ObserveOffers leaves
+// out a node that isn't a member of a formed real cluster.
+//
+// A failed read is not an error. The [Offer] then has the reason in its Unread
+// or its SatelliteUnread. ObserveOffers returns an error only when ctx ended.
+func ObserveOffers(ctx context.Context, t *module.Target, c *model.Cluster) error {
 	s := From(c)
 	s.Offers = readOffers(ctx, t, c, withSay(c, s.Nodes))
 
@@ -128,8 +144,9 @@ func upstreamVersion(debian string) string {
 // read, and it looks them up in the Offers of the [State].
 //
 // It returns false when no member was read, and when the State has no offer for
-// that server and channel. Only [Update] reads the offers, into the model that
-// it builds its plan from, so Offered returns false on every other model.
+// that server and channel. Only [Update] and the statuses of incusos and linstor
+// read the offers into their model, with [ObserveOffers]. So Offered returns
+// false on every other model.
 func Offered(c *model.Cluster) (Offer, bool) {
 	read := membersRead(c)
 	if len(read) == 0 {

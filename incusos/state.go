@@ -32,8 +32,9 @@ type State struct {
 
 	// Offers are the newest releases that the images servers of the nodes
 	// offer, sorted by the URL of the server and then by the channel. Only
-	// the operation Update reads them, into the model that it builds its
-	// plan from. Every other model has none.
+	// [ObserveOffers] reads them. The operation Update has them in the
+	// model that it builds its plan from, and the statuses of incusos and
+	// linstor have them in their model. Every other model has none.
 	Offers []Offer `json:"offers"`
 
 	// Kept is the document that the module keeps about the cluster. Virga
