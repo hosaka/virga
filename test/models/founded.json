@@ -1,7 +1,7 @@
 {
   "core": {
     "topology": {
-      "name": "sys-f9eb9912",
+      "name": "sys-9542898b",
       "release": "",
       "domain": "virga.test",
       "timezone": "UTC",
@@ -12,8 +12,7 @@
             {
               "name": "data"
             }
-          ],
-          "hardware": {}
+          ]
         },
         {
           "name": "node-2",
@@ -21,8 +20,7 @@
             {
               "name": "data"
             }
-          ],
-          "hardware": {}
+          ]
         },
         {
           "name": "node-3",
@@ -30,8 +28,7 @@
             {
               "name": "data"
             }
-          ],
-          "hardware": {}
+          ]
         }
       ],
       "virtual": {
@@ -68,13 +65,13 @@
       }
     },
     "server": {
-      "version": "7.7",
+      "version": "7.8",
       "config": {
         "cluster.https_address": "10.171.0.11:8443",
         "core.https_address": ":8443"
       },
       "address": "10.171.0.11:8443",
-      "fingerprint": "f35e17e65f2eeef351c6a815339f8b2beaf31f321de29d5f288ac1f40797a5bd"
+      "fingerprint": "3d7ace72d3e2dfd7d86cb1343a25d4218e23fc1269cbb35a9ba306b4e2f424e3"
     },
     "members": {
       "node-1": {
@@ -117,46 +114,61 @@
         }
       }
     },
+    "pool_statuses": {
+      "data": "Created"
+    },
+    "drivers": {
+      "data": {
+        "name": "zfs",
+        "remote": false
+      }
+    },
+    "volumes": [],
     "certificates": [
       {
         "name": "node-1",
         "type": "server",
-        "fingerprint": "da52ce5c3d52671871cf04e7bb1e26888ab66fd7a594213548ff792d1e64c546"
+        "fingerprint": "c6a1b066618d708a7f99fe8bb827467e67d133998533c73a3ea70cc4c9a0a22b"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "8f9cb92ac781dbcb4f1a2099a45bd2201e237e327572f948ed969c5ae8c46453"
+        "fingerprint": "9dfa241365fc3f60ff682b01386ccc0437251cdb6b0a93a4abe6bc6088bd77a2"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "8f9cb92ac781dbcb4f1a2099a45bd2201e237e327572f948ed969c5ae8c46453",
+    "client_fingerprint": "9dfa241365fc3f60ff682b01386ccc0437251cdb6b0a93a4abe6bc6088bd77a2",
     "nodes": {
       "node-1": {
         "route": "direct",
-        "release": "202612151427",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
         "uptime": 23,
+        "booted": "2026-12-30T12:25:40Z",
+        "boot_spread": 2,
+        "boot_id": "dc5e9987aca4429aa4f6b00dffa4efe1",
         "update": {
+          "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:36239/os"
+            "server_url": "http://10.171.0.1:35531/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612151427",
-            "friendly_version": "7.7 [202612151427]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           }
         },
@@ -203,33 +215,38 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "8f9cb92ac781dbcb4f1a2099a45bd2201e237e327572f948ed969c5ae8c46453"
+            "9dfa241365fc3f60ff682b01386ccc0437251cdb6b0a93a4abe6bc6088bd77a2"
           ]
         }
       },
       "node-2": {
         "route": "direct",
-        "release": "202612151427",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
         "uptime": 23,
+        "booted": "2026-12-30T12:25:40Z",
+        "boot_spread": 2,
+        "boot_id": "1db6b26191664056ade36a82b97ee956",
         "update": {
+          "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:36239/os"
+            "server_url": "http://10.171.0.1:35531/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612151427",
-            "friendly_version": "7.7 [202612151427]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           }
         },
@@ -266,33 +283,38 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "8f9cb92ac781dbcb4f1a2099a45bd2201e237e327572f948ed969c5ae8c46453"
+            "9dfa241365fc3f60ff682b01386ccc0437251cdb6b0a93a4abe6bc6088bd77a2"
           ]
         }
       },
       "node-3": {
         "route": "direct",
-        "release": "202612151427",
+        "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 22,
+        "uptime": 23,
+        "booted": "2026-12-30T12:25:40Z",
+        "boot_spread": 2,
+        "boot_id": "960378355a264f83ae72f4b05728658a",
         "update": {
+          "auto_reboot": false,
           "channel": "virga-pinned",
           "check_frequency": "never",
           "status": "",
           "last_check": "0001-01-01T00:00:00Z",
-          "needs_reboot": false
+          "needs_reboot": false,
+          "in_progress": false
         },
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:36239/os"
+            "server_url": "http://10.171.0.1:35531/os"
           }
         },
         "applications": {
           "incus": {
-            "version": "202612151427",
-            "friendly_version": "7.7 [202612151427]",
+            "version": "202612240411",
+            "friendly_version": "7.8 [202612240411]",
             "pinned": false
           }
         },
@@ -329,11 +351,12 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "8f9cb92ac781dbcb4f1a2099a45bd2201e237e327572f948ed969c5ae8c46453"
+            "9dfa241365fc3f60ff682b01386ccc0437251cdb6b0a93a4abe6bc6088bd77a2"
           ]
         }
       }
     },
+    "offers": null,
     "kept": {
       "pools": [
         {
