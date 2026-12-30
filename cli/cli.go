@@ -263,7 +263,7 @@ Exit codes:
 	root.AddCommand(a.statusCommand(), a.modelCommand(), a.envCommand(), a.releaseCommand(), a.recordsCommand(), a.initCommand(), a.testCommand(), a.manpageCommand())
 
 	for _, m := range a.modules {
-		if len(operationsOf(m)) == 0 && len(m.Checks()) == 0 && len(localsOf(m)) == 0 {
+		if len(operationsOf(m)) == 0 && len(module.ChecksOf(m)) == 0 && len(localsOf(m)) == 0 {
 			continue
 		}
 

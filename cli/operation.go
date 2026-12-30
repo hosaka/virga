@@ -69,7 +69,7 @@ func checkNouns(modules []module.Module) error {
 
 // hasCheck is whether m has a check whose command is name.
 func hasCheck(m module.Module, name string) bool {
-	return slices.ContainsFunc(m.Checks(), func(check model.NamedCheck) bool { return checkName(m, check) == name })
+	return slices.ContainsFunc(module.ChecksOf(m), func(check model.NamedCheck) bool { return checkName(m, check) == name })
 }
 
 // sameName is the refusal of m for having both, two kinds of command, under one name.
@@ -134,7 +134,7 @@ func contents(m module.Module) (kinds, about string) {
 		return "Checks", aboutChecks
 	case len(localsOf(m)) == 0:
 		return "Operations and checks", aboutClusterCommands
-	case len(operationsOf(m)) == 0 && len(m.Checks()) == 0:
+	case len(operationsOf(m)) == 0 && len(module.ChecksOf(m)) == 0:
 		return "Local commands", aboutLocalCommands
 	default:
 		return "Operations, checks and local commands", aboutClusterCommands + "\n\n" + aboutLocalCommands
@@ -148,7 +148,7 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 		examples = append(examples, d.Examples()...)
 	}
 
-	for _, check := range m.Checks() {
+	for _, check := range module.ChecksOf(m) {
 		examples = append(examples, "virga "+m.Name()+" "+checkName(m, check))
 	}
 
@@ -178,7 +178,7 @@ Exit codes:
 		group.AddCommand(a.operationCommand(m, d))
 	}
 
-	for _, check := range m.Checks() {
+	for _, check := range module.ChecksOf(m) {
 		group.AddCommand(a.checkCommand(m, check))
 	}
 
