@@ -378,7 +378,7 @@ The postconditions are `every member's satellite is online` and, unless the sect
 
 **In bootstrap** the module has the gate `the linstor section`, which refuses a section that Virga can't create, above, before the cluster forms. The founder gets no step and no wait of LINSTOR, and the bootstrap gets no postcondition. Each other node gets the part of a join, below, which has no step while the key is unset and none for a node that is a member already. While `storage.linstor.controller_connection` is unset, as in every first bootstrap, the plan has a note: `storage.linstor.controller_connection is unset, so the cluster forms without LINSTOR. Its satellites wait for virga linstor setup, which needs LINSTOR's controller`. A bootstrap that is run again once the key is set has LINSTOR's steps for a node that is no member yet, and for no other. The members get LINSTOR from the setup.
 
-**In a join,** a bootstrap's joins included, the module's part comes before the node's own storage and the join. It goes by the key and by the members in the model that the plan is made from. A bootstrap's model is from before its first step, and a resume plans from the recorded model. So a join that is resumed after its node joined still has the node's steps of LINSTOR and finds them done.
+**In a join,** a bootstrap's joins included, the module's part comes before the node's own storage and the join. It goes by the key and by the members in the model that the plan is made from. A bootstrap's model is from before its first step, and a resume plans from the recorded model. So when the key is set in the recorded model, a join that is resumed after its node joined still has the node's steps of LINSTOR and finds them done.
 
 **While the key is unset there,** the node joins without LINSTOR, and the setup makes it a satellite later. The part has two gates and no step:
 
@@ -389,7 +389,7 @@ The postconditions are `every member's satellite is online` and, unless the sect
 
 The plan of `virga cluster join` also has the note `storage.linstor.controller_connection is unset, so node-3 joins without LINSTOR. Its satellite waits for virga linstor setup, which needs LINSTOR's controller`. A bootstrap has its own note once.
 
-**While the key is set there and the node is a member already,** the part is the gate `the linstor section, for <node>` alone. The join of that node is done, and the setup brings LINSTOR to the members. So a bootstrap that is run again between the controller and the setup has no step of LINSTOR.
+**While the key is set there and the node is a member already,** the part is the gate `the linstor section, for <node>` alone. The join of that node is done, and the setup brings LINSTOR to the members. So a bootstrap that is run again between the controller and the setup has no step of LINSTOR for them.
 
 **While the key is set there and the node is no member,** it becomes a satellite before it joins:
 
