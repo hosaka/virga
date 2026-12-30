@@ -276,6 +276,26 @@ func TestWipeRefusedByAModule(t *testing.T) {
 	}
 }
 
+// A plan that the topology gate refused has no step, so the gate must not hold on a resume, whose newer model may be fine.
+func TestTopologyGateRefusesAPlanWithoutSteps(t *testing.T) {
+	for name, intent := range map[string]op.Intent{
+		"a bootstrap": cluster.Bootstrap.With(cluster.BootstrapArgs{}),
+		"a join":      cluster.Join.With(cluster.JoinArgs{Node: "node-1"}),
+	} {
+		recorded := formed(nodes(3), "node-2")
+		recorded.Topology = nil
+
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+		intent.Plan(p, recorded)
+		requireOnlyTopology(t, p)
+
+		err := p.Gates()[0].Check(formed(nodes(3), "node-2"))
+		if err == nil || !strings.Contains(err.Error(), "needs the cluster's topology") {
+			t.Errorf("%s: the gate on a newer model: %v, want the reason that the plan has no step", name, err)
+		}
+	}
+}
+
 // offline is c with node an Offline member that its own Incus doesn't know of.
 func offline(c *model.Cluster, node string) *model.Cluster {
 	c.Members[node] = model.Member{Address: c.Nodes[node].Address, Status: cluster.Offline, Message: "No heartbeat for 30s"}

@@ -125,7 +125,7 @@ type WipeRefuser interface {
 	//
 	// If RefuseWipe returns an error, the first gate of the operation fails
 	// with that error. If it does so while Virga makes the plan, the plan
-	// has no step.
+	// has no step, and the gate fails with that error on every model.
 	RefuseWipe(c *model.Cluster, node, drive string) error
 }
 
@@ -730,7 +730,7 @@ type scope struct {
 	wipe     map[string][]string
 }
 
-// topologyGate adds the gate topology, and is what c's topology gives the operation, false when the gate fails on c. only is the one node the operation changes, "" for all of them.
+// topologyGate adds the gate topology, and is what c's topology gives the operation, false when c's topology refuses it, and the gate then refuses the plan for good. only is the one node the operation changes, "" for all of them.
 func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe []string, only string) (scope, bool) {
 	read := func(c *model.Cluster) (scope, error) {
 		s, err := scopeOf(c.Topology, operation, named)
@@ -748,15 +748,19 @@ func topologyGate(p *plan.Plan, c *model.Cluster, operation string, named, wipe 
 		return s, nil
 	}
 
+	s, planned := read(c)
+
 	p.Gate("topology", func(c *model.Cluster) error {
+		if planned != nil {
+			return planned // the plan has no step, whatever the topology gives on c
+		}
+
 		_, err := read(c)
 
 		return err
 	})
 
-	s, err := read(c)
-
-	return s, err == nil
+	return s, planned == nil
 }
 
 // scopeOf is what t gives an operation on the nodes named, before any --wipe. It refuses a missing topology and a node t lacks.
