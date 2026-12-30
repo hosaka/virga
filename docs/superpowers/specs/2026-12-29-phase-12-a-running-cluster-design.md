@@ -536,19 +536,22 @@ The columns are the five that the module has in `virga status`, with the same va
 
 The lines:
 
-- **`images server`** is there once for each server that the offers of the model name, with its URL: `https://images.example.org`. It is the one place that shows the URL. If the index of the server wasn't read, the line has the reason after the URL, `https://images.example.org, not read: <reason>`, and the server has no `offer` line.
-- **`offer`** follows the line of its server, once for each channel that the nodes follow there: `202612300210 on the channel stable`. A channel without a release gives `no release on the channel stable`.
+- **`offer`** is there once for each channel that the nodes follow: `202612300210 on the channel stable`. A channel without a release gives `no release on the channel stable`. A server whose index wasn't read has no `offer` line.
 - **`next update`** is always there, with one of these texts:
 
 | Case | Text |
 |---|---|
 | The provider offers a newer release than the members run | `brings IncusOS 202612300210` |
 | Every member staged the release already | `brings IncusOS 202612300210, which every member staged` |
-| Every member runs the offered release | `none, every member runs IncusOS 202612300210, the newest that its provider offers` |
+| Every member runs the offered release | `none, every member runs IncusOS 202612300210, the newest that the images server offers` |
 | The server has no release on the channel | `none, the images server has no release on the channel stable` |
 | A member runs a newer release than the offered one | `none, node-2 runs 202612300210, newer than the offered 202612240411` |
-| The index wasn't read | `not known, the images server wasn't read`. The line `images server` has the reason. |
+| The index wasn't read | `not known, the images server wasn't read`. The last line has the reason. |
 | Any other case where `incusos.Target` names no release: no member was read, the members don't follow one provider and channel, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on `--stage-only` and on a pinned release |
+
+- **`images server`** is the last line, and the one place that shows the URL: `https://images.example.org`. If the index of the server wasn't read, the line has the reason after the URL, `https://images.example.org, not read: <reason>`. The status has the line only when a node's provider is `images`, since Virga reads the offers of no other provider.
+- **Nodes that name more than one images server** get a last line for each server. Each `offer` line then ends with its server, `202612300210 on the channel stable of https://images.example.org`, because nothing else tells the offers apart.
+- **The texts say `images server` and not `provider`** where the server is meant. The provider is the setting of IncusOS that says where a node gets its updates, and an images server is one kind of it.
 
 ### The status of ovn
 
