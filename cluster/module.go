@@ -48,7 +48,8 @@
 //   - [Bootstrapper] takes part in a bootstrap, at the point where the cluster
 //     is formed.
 //   - [Joiner] takes part in a join, before and after the node joins.
-//     [MemberConfigurer] and [DriveOwner] answer what a join asks.
+//     [MemberConfigurer] and [DriveOwner] answer what a join asks, and
+//     [WipeRefuser] refuses a value of --wipe.
 //   - [Remover] takes part in the removal of a member.
 //   - [PowerOffer] takes part in a power-off, and [PowerOner] in a power-on.
 //   - [Infrastructure] names the instances that the cluster itself needs.
@@ -77,7 +78,8 @@
 //   - [HoldersOf] finds the instance that has an address.
 //   - [EvacuationOf] says what the evacuation of a member does to the instances
 //     on it.
-//   - [CreatePool] creates a storage pool of Incus on a new cluster.
+//   - [DefinePool] defines a storage pool of Incus on one member, and
+//     [CreatePool] creates it for the cluster.
 //
 // # The topology
 //

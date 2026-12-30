@@ -27,6 +27,9 @@ const CreatedByCode = "code"
 // volumeName matches the names that a pool with InLocal can have.
 var volumeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]*$`)
 
+// errNoName refuses a pool without a name.
+var errNoName = errors.New("a pool has no name")
+
 // layouts are the IncusOS pool types a pool's layout can name.
 var layouts = []string{singleDrive, "zfs-raid1", "zfs-raid10", "zfs-raidz1", "zfs-raidz2", "zfs-raidz3"}
 
@@ -93,7 +96,8 @@ type PoolSettings struct {
 //
 // It returns an error when the section has a key that [Settings] doesn't have,
 // and when a pool breaks a rule that [PoolSettings] gives for its fields. It
-// also returns an error when a pool has no name or is listed twice.
+// also returns an error when a pool has no name or is listed twice. An empty
+// entry in the list is a pool without a name.
 func SettingsOf(t *topology.Topology) (Settings, error) {
 	var s Settings
 
@@ -137,11 +141,11 @@ func checkPools(t *topology.Topology, pools []PoolSettings) error {
 		}
 	}
 
-	return checkQuotaKeys(t)
+	return checkAsWritten(t)
 }
 
-// checkQuotaKeys refuses a local_quota that t's section has without a value, which decodes as an absent one.
-func checkQuotaKeys(t *topology.Topology) error {
+// checkAsWritten refuses an empty entry in the pools of t's section and a local_quota without a value, which the decoded Settings don't show.
+func checkAsWritten(t *topology.Topology) error {
 	var section struct {
 		Pools []map[string]any `yaml:"pools"`
 	}
@@ -152,6 +156,10 @@ func checkQuotaKeys(t *topology.Topology) error {
 	}
 
 	for _, keys := range section.Pools {
+		if len(keys) == 0 {
+			return errNoName
+		}
+
 		quota, there := keys["local_quota"]
 		if there && (quota == nil || quota == "") {
 			return fmt.Errorf("pool %v has an empty local_quota, and a quota is a size such as 20GiB", keys["name"])
@@ -165,7 +173,7 @@ func checkQuotaKeys(t *topology.Topology) error {
 func (p PoolSettings) check(t *topology.Topology) error {
 	switch {
 	case p.Name == "":
-		return errors.New("a pool has no name")
+		return errNoName
 	case p.Name == localPool:
 		return fmt.Errorf("pool %s has the name of IncusOS's own pool", p.Name)
 	case p.Driver != "zfs":

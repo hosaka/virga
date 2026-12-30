@@ -64,6 +64,8 @@ func TestSettingsOf(t *testing.T) {
 		{"pools: [{name: data, driver: zfs, drives: [data], size: 4GiB}]", []string{"cluster", "size"}},
 		{`pools: [{name: "a_b.c:d-e", driver: zfs, drives: [data], in_local: [node-2]}]`, nil},
 		{"pools: [{name: 1data, driver: zfs, drives: [data], in_local: [node-2]}]", []string{`pool 1data has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`}},
+		{"pools:\n  -\n", []string{"a pool has no name"}},
+		{"pools:\n  - {name: data, driver: zfs, drives: [data]}\n  -\n", []string{"a pool has no name"}},
 	} {
 		_, err := cluster.SettingsOf(withSection(t, tc.section))
 
@@ -111,9 +113,8 @@ func TestSettingsOfAPoolInLocal(t *testing.T) {
 		{section: "pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: }]", want: emptyQuota},
 		{section: `pools: [{name: data, driver: zfs, drives: [data], local_quota: ""}]`, want: emptyQuota},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], local_quota: }]", want: emptyQuota},
-		{section: "pools:\n  -\n  - {name: data, driver: zfs, drives: [data], in_local: [node-1], local_quota: }\n  - {name: two, driver: zfs, drives: [fast]}", want: emptyQuota},
-		{section: "pools:\n  -\n  - {name: data, driver: zfs, drives: [data], in_local: [node-1], local_quota: }", want: emptyQuota},
-		{section: "pools:\n  -\n"},
+		{section: "pools:\n  -\n  - {name: data, driver: zfs, drives: [data], in_local: [node-1], local_quota: }\n  - {name: two, driver: zfs, drives: [fast]}", want: "a pool has no name"},
+		{section: "pools:\n  -\n  - {name: data, driver: zfs, drives: [data], in_local: [node-1], local_quota: }", want: "a pool has no name"},
 		{section: "pools: [{name: data, driver: zfs, drives: [data], created_by: virga}]", want: `pool data has created_by "virga", and the only value is code`},
 		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data], in_local: [node-2]}]`, want: `pool my_pool! has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`},
 		{section: `pools: [{name: "my_pool!", driver: zfs, drives: [data]}]`},

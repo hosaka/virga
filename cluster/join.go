@@ -92,6 +92,8 @@ type MemberConfigurer interface {
 // The cluster module erases only the drives of its own pools. A DriveOwner
 // erases the drives of its pools itself, before it creates the pool. It finds
 // the values of --wipe in the Wipe of [JoinArgs] and of [BootstrapArgs].
+//
+// A module can also refuse a value of --wipe through [WipeRefuser].
 type DriveOwner interface {
 	// OwnDrives returns the drives of node that the pools of the module are
 	// on, by their names in the topology. Virga calls it while it makes the
@@ -103,13 +105,34 @@ type DriveOwner interface {
 	OwnDrives(c *model.Cluster, node string) ([]string, error)
 }
 
+// WipeRefuser is a module that refuses a value of --wipe in a join or a
+// bootstrap, for a drive that another command erases. [Join] and [Bootstrap]
+// ask each WipeRefuser before they look for a pool on the drive, so the user
+// reads the error of the module and not that no pool is on the drive.
+type WipeRefuser interface {
+	// RefuseWipe returns an error when the operation must not take
+	// --wipe <node>:<drive>, and nil for every other drive. node is a node
+	// of the topology. drive is the name that the user gave, and node can
+	// lack a drive of that name.
+	//
+	// If RefuseWipe returns an error, the first gate of the operation fails
+	// with that error.
+	//
+	// Virga calls RefuseWipe for the model that the plan is made from, and
+	// again for each model that the gate judges, and c is that model. When
+	// the operation is resumed, the plan is made from the model from the
+	// start of the operation, and the gate judges a new one.
+	RefuseWipe(c *model.Cluster, node, drive string) error
+}
+
 // takesPartInJoin reports whether m implements one of a join's hooks.
 func takesPartInJoin(m module.Module) bool {
 	_, joins := m.(Joiner)
 	_, configures := m.(MemberConfigurer)
 	_, owns := m.(DriveOwner)
+	_, refuses := m.(WipeRefuser)
 
-	return joins || configures || owns
+	return joins || configures || owns || refuses
 }
 
 // Join is the operation behind virga cluster join. It adds one installed node
@@ -761,7 +784,7 @@ func scopeOf(t *topology.Topology, operation string, named []string) (scope, err
 	return s, nil
 }
 
-// addWipe adds the drive that value of --wipe names. It refuses a value that isn't <node>:<drive> of a node of the scope and a drive of a pool there, and one of another node than only unless only is "".
+// addWipe adds the drive that value of --wipe names, or refuses the value. only is the one node that the operation changes, "" for all of them.
 func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only string) error {
 	node, drive, ok := strings.Cut(value, ":")
 
@@ -772,6 +795,13 @@ func (s scope) addWipe(p *plan.Plan, c *model.Cluster, operation, value, only st
 		return fmt.Errorf("--wipe %s names node %s, which topology %s lacks", value, node, c.Topology.Name)
 	case only != "" && node != only:
 		return fmt.Errorf("--wipe %s names node %s, and %s changes %s alone", value, node, operation, only)
+	}
+
+	for _, h := range plan.Hooks[WipeRefuser](p) {
+		err := h.RefuseWipe(c, node, drive)
+		if err != nil {
+			return err
+		}
 	}
 
 	drives, err := s.pooledDrives(p, c, node)

@@ -252,10 +252,12 @@ type Instance struct {
 
 // Pool is what Incus has for one storage pool on one member.
 type Pool struct {
-	// Status is the status that Incus gives the pool on the member, such as
-	// "Created", "Pending" or "Errored". It is "Unknown" on a member on
-	// which nobody defined the pool, such as a node that joined while the
-	// pool was Pending for the cluster.
+	// Status is the status that Incus gives the pool on the member. It is
+	// "Pending" when the pool is defined on the member and not created
+	// there, and "Created" when it is created there. It is "Unavailable"
+	// when the Incus of the member can't mount the pool. It is "Unknown" on
+	// a member on which nobody defined the pool, such as a node that joined
+	// while the pool was Pending for the cluster.
 	Status string `json:"status"`
 
 	// Source is the source that the pool's config has on the member, such

@@ -26,6 +26,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/op"
 	"hosaka.cc/virga/plan"
 	"hosaka.cc/virga/topology"
 )
@@ -222,6 +223,53 @@ func TestWipeNamesADriveOfAnyModulesPool(t *testing.T) {
 
 		if err == nil || err.Error() != tc.want {
 			t.Fatalf("the gate topology with --wipe %s:spare: %v, want %q", tc.node, err, tc.want)
+		}
+
+		requireOnlyTopology(t, p)
+	}
+}
+
+func TestWipeRefusedByAModule(t *testing.T) {
+	const noPool = ", which no pool of topology reference has on "
+
+	join := func(wipe ...string) op.Intent {
+		return cluster.Join.With(cluster.JoinArgs{Node: "node-1", Wipe: wipe})
+	}
+
+	bootstrap := func(wipe ...string) op.Intent {
+		return cluster.Bootstrap.With(cluster.BootstrapArgs{Wipe: wipe})
+	}
+
+	for name, tc := range map[string]struct {
+		c      *model.Cluster
+		intent op.Intent
+		want   string // "" when the gate holds
+	}{
+		"a join with the drive":                       {formed(nodes(3), "node-2"), join("node-1:linstor"), refusedWipe},
+		"a join with the drive after another":         {formed(nodes(3), "node-2"), join("node-1:data", "node-1:linstor"), refusedWipe},
+		"a join with another drive":                   {formed(nodes(3), "node-2"), join("node-1:data"), ""},
+		"a join with a drive that no pool has":        {formed(nodes(3), "node-2"), join("node-1:nope"), "--wipe node-1:nope names drive nope" + noPool + "node-1"},
+		"a bootstrap with the drive":                  {nodes(3), bootstrap("node-1:linstor"), refusedWipe},
+		"a bootstrap with the drive after another":    {nodes(3), bootstrap("node-2:data", "node-1:linstor"), refusedWipe},
+		"a bootstrap with another drive":              {nodes(3), bootstrap("node-1:data"), ""},
+		"a bootstrap with the drive's name on node-2": {nodes(3), bootstrap("node-2:linstor"), "--wipe node-2:linstor names drive linstor" + noPool + "node-2"},
+	} {
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, refuser{}})
+		tc.intent.Plan(p, tc.c)
+
+		gate := p.Gates()[0]
+		err := gate.Check(tc.c)
+
+		if tc.want == "" {
+			if err != nil || !slices.Contains(entryNames(p), "wipe node-1:data") {
+				t.Errorf("%s: the gate %s: %v, with the entries %q, want it to hold and node-1:data wiped", name, gate.Name, err, entryNames(p))
+			}
+
+			continue
+		}
+
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: the gate %s: %v, want %q", name, gate.Name, err, tc.want)
 		}
 
 		requireOnlyTopology(t, p)
