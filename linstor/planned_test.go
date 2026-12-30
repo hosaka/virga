@@ -207,7 +207,7 @@ func TestWhatMovesInPlaceOfTheController(t *testing.T) {
 	// movable is a cluster whose controller on node-1 would move, beside the instances of others there.
 	movable := func(others ...cluster.Instance) *model.Cluster {
 		c := inSync(t)
-		setInstance(c, "linstor-controller", func(i *cluster.Instance) { i.Evacuate, i.FixedBy = "", nil })
+		setInstance(t, c, "linstor-controller", func(i *cluster.Instance) { i.Evacuate, i.FixedBy = "", nil })
 
 		s := cluster.From(c)
 		s.Instances = slices.DeleteFunc(s.Instances, func(i cluster.Instance) bool { return i.Member == "node-1" && i.Name != "linstor-controller" })

@@ -245,7 +245,7 @@ func TestPowerOffOfInfrastructureOnLINSTOR(t *testing.T) {
 
 	// What the module names itself is infrastructure too.
 	both := on("remote")
-	setInstance(both, "linstor-controller", func(i *cluster.Instance) { i.Pools = []string{"remote"} })
+	setInstance(t, both, "linstor-controller", func(i *cluster.Instance) { i.Pools = []string{"remote"} })
 	requireError(t, gate(both), "default/linstor-controller"+onLinstor+", default/ovn-central"+onLinstor)
 
 	unread := on("data")
@@ -812,7 +812,7 @@ func appStopped(t *testing.T) *model.Cluster {
 	t.Helper()
 
 	c := withVolume(t, exact)
-	setInstance(c, "app", func(i *cluster.Instance) {
+	setInstance(t, c, "app", func(i *cluster.Instance) {
 		i.Status = "Stopped"
 		cluster.From(c).Kept = &cluster.Kept{Stopped: []cluster.StoppedApp{{Project: i.Project, Name: i.Name, LastUsed: i.LastUsed}}}
 	})
@@ -843,7 +843,7 @@ func TestPowerOnPlan(t *testing.T) {
 	requireError(t, synced.Check(down), offline+", 4 connections to node-2 are down")
 
 	stopped := withVolume(t, exact)
-	setInstance(stopped, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
+	setInstance(t, stopped, "linstor-controller", func(i *cluster.Instance) { i.Status = "Stopped" })
 	requireError(t, entryOf(t, p, "every infrastructure instance is running").Wait.Check(stopped), "default/linstor-controller is Stopped")
 
 	*linstor.From(c) = linstor.State{}
