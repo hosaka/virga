@@ -108,14 +108,16 @@ const application = "incus-linstor"
 // Module is the linstor module. It has no fields, so add Module{} to the
 // Modules of your [hosaka.cc/virga.Setup].
 //
-// Module implements [module.Module] and [module.Seeder]. It also implements the
-// interfaces of the packages [cluster] and [incusos] through which a module
-// takes part in their operations.
+// Module implements [module.Module], [module.Observer], [module.Checker] and
+// [module.Seeder]. It also implements the interfaces of the packages [cluster]
+// and [incusos] through which a module takes part in their operations.
 type Module struct{}
 
 var (
-	_ module.Module = Module{}
-	_ module.Seeder = Module{}
+	_ module.Module   = Module{}
+	_ module.Observer = Module{}
+	_ module.Checker  = Module{}
+	_ module.Seeder   = Module{}
 )
 
 // Name returns "linstor". This is the key of the module's part in the model,
