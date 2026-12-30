@@ -20,6 +20,7 @@
 //   - [Diagnoser] says why a node fails, when a wait of an operation runs out
 //     of time.
 //   - [StatusColumns] adds columns to the table that virga status prints.
+//   - [StatusOwner] gives the module a status of its own.
 //   - [Seeder] adds IncusOS applications to the install of a node.
 //   - [ExecDescriber] says that the module runs commands in instances when it
 //     reads the cluster.
@@ -60,9 +61,9 @@ import (
 //
 // What a module does is in optional interfaces. Implement the ones that your
 // module needs, and Virga finds them on the module. This package has
-// [Observer], [Checker], [Diagnoser], [StatusColumns], [ExecDescriber] and
-// [Seeder]. Other packages have more, such as [hosaka.cc/virga/op.Owner] for
-// operations.
+// [Observer], [Checker], [Diagnoser], [StatusColumns], [StatusOwner],
+// [ExecDescriber] and [Seeder]. Other packages have more, such as
+// [hosaka.cc/virga/op.Owner] for operations.
 type Module interface {
 	// Name returns the name of the module. The name is the key of the
 	// module's part in the model, the word after virga in the module's
