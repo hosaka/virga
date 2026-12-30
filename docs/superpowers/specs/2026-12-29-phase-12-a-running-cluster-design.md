@@ -553,7 +553,10 @@ The lines:
 | The server has no release on the channel | `none, the images server has no release on the channel stable` |
 | A member runs a newer release than the offered one | `none, node-2 runs 202612300210, newer than the offered 202612240411` |
 | The index wasn't read | `not known, the images server wasn't read`. The last line has the reason. |
-| Any other case where `incusos.Target` names no release: no member was read, the members don't follow one provider and channel, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on `--stage-only` and on a pinned release |
+| Virga didn't read what the images server offers on the members' channel | `not known, Virga didn't read what the images server offers on the channel stable` |
+| The members don't follow one provider and channel | `not known, ` and how they differ, such as `node-3 follows the channel testing and the other members follow stable` |
+| No cluster is formed | `not known, no cluster is formed` |
+| No member was read, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on `--stage-only` and on a pinned release |
 
 - **`images server`** is the last line, and the one place that shows the URL: `https://images.example.org`. If the index of the server wasn't read, the line has the reason after the URL, `https://images.example.org, not read: <reason>`. The status has the line only when a node's provider is `images`, since Virga reads the offers of no other provider.
 - **Nodes that name more than one images server** get a last line for each server. Each `offer` line then ends with its server, `202612300210 on the channel stable of https://images.example.org`, because nothing else tells the offers apart.

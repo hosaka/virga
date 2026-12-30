@@ -90,7 +90,7 @@ The gates are the drive rule of [cluster](2026-12-29-module-cluster-design.md), 
 
 Its `Observe` is `incusos.ObserveOffers`, the read of the offers that the update makes, above.
 
-- **The mirror of a virtual cluster runs only during an install and while a test offers a release.** On an environment outside a test, the `images server` line of `virga incusos status` therefore says that the server wasn't read. While every member has staged one release that one of them doesn't run yet, `next update` in both statuses still goes by that release. Otherwise it says in both that the images server wasn't read.
+- **The mirror of a virtual cluster runs only during an install and while a test offers a release.** On an environment outside a test, the `images server` line of `virga incusos status` therefore says that the server wasn't read. While every member has staged one release that one of them doesn't run yet, `next update` in both statuses still goes by that release. Otherwise, when a member was read and the members follow one images server and channel, it says in both that the images server wasn't read.
 - **A server that gives no answer doesn't fail the status,** which says why and exits with 0.
 
 The lines under the table:
@@ -108,6 +108,8 @@ The lines under the table:
 | A member runs a newer release than the offered one | `none, node-2 runs 202612300210, newer than the offered 202612240411` |
 | The index wasn't read | `not known, the images server wasn't read`. The last line has the reason. |
 | The members don't follow one provider and channel | `not known, ` and how they differ, such as `node-3 follows the channel testing and the other members follow stable` |
+| Virga didn't read what the images server offers on the members' channel | `not known, Virga didn't read what the images server offers on the channel stable` |
+| No cluster is formed | `not known, no cluster is formed` |
 | No member was read, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on how to go on |
 
 Nodes that name more than one images server get a last line for each server. Each `offer` line then ends with its server, `202612300210 on the channel stable of https://images.example.org`, because nothing else tells the offers apart.
