@@ -193,7 +193,7 @@ func runsStaged(c *model.Cluster, s *State, member string) error {
 
 	m := s.Nodes[member]
 	satellite, err := satelliteOf(s, member)
-	unlisted := memberListed(c, s, member)
+	unlisted := membersListed(c, s, []string{member})
 
 	switch {
 	case s.Unread != "":

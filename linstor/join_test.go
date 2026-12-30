@@ -130,6 +130,39 @@ func TestJoinWithoutAController(t *testing.T) {
 	requireNames(t, "notes with a controller", joinPlan(t, founded(installed(t, remote), atVersion("1.35.3"))).Notes(), nil)
 }
 
+func TestAJoinOfAMemberIsLeftToTheSetup(t *testing.T) {
+	c := toSetUp(t, remote)
+	bare := toSetUp(t, remote)
+	delete(bare.Topology.Modules, "linstor")
+
+	for _, node := range []string{"node-1", "node-2", "node-3"} {
+		intent := cluster.Join.With(cluster.JoinArgs{Node: node})
+		without, p := planOf(t, bare, intent), planOf(t, c, intent)
+
+		requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(without.Gates())), []string{"the linstor section, for " + node})
+		requireNames(t, "entries", entryNames(p), entryNames(without))
+		requireHold(t, p.Gates(), c)
+	}
+}
+
+// The recorded model is from before the node joined, so the resume has LINSTOR's steps and finds them done.
+func TestAJoinResumedAfterItsNodeJoined(t *testing.T) {
+	p := resumedPlan(t, founded(installed(t, remote), atVersion("1.35.3")), cluster.Join.With(cluster.JoinArgs{Node: "node-3", Wipe: []string{"node-3:linstor"}}))
+	live := pinned(bootstrapped(t))
+
+	requireHold(t, p.Gates(), live)
+
+	for _, name := range joinEntries("node-3") {
+		e := entryOf(t, p, name)
+
+		if e.Step != nil {
+			requireNoError(t, name, e.Step.Done(live))
+		} else {
+			requireNoError(t, name, e.Wait.Check(live))
+		}
+	}
+}
+
 func TestAPlanFromBeforeTheKeyWasSet(t *testing.T) {
 	const want = "the plan joins node-3 without LINSTOR's steps, since storage.linstor.controller_connection was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes node-3 a satellite first"
 
@@ -143,36 +176,50 @@ func TestAPlanFromBeforeTheKeyWasSet(t *testing.T) {
 
 		// A controller that doesn't answer is set all the same.
 		requireError(t, gate(founded(installed(t, remote), linstor.Controller{Connection: "x", Unread: "no route"})), want)
+
+		// Its join is done, and the setup brings its LINSTOR.
+		requireNoError(t, "with node-3 a member", gate(joined(founded(installed(t, remote), atVersion("1.35.3")), "node-3")))
 	}
 }
 
 func TestAFirstBootstrapResumedAfterTheKeyWasSet(t *testing.T) {
 	// The record of a first bootstrap has no member, whatever the first run did since.
-	p := bootstrapPlan(t, installed(t, remote), cluster.BootstrapArgs{})
-
-	live := func(ctl linstor.Controller) *model.Cluster {
-		c := founded(installed(t, remote), ctl)
-		cluster.From(c).Nodes["node-1"] = cluster.Node{Answers: true, Clustered: true}
-
-		return c
-	}
-
-	requireHold(t, p.Gates(), live(linstor.Controller{}))
-
-	var refusals []string
-
-	for _, gate := range p.Gates() {
-		err := gate.Check(live(atVersion("1.35.3")))
-		if err != nil {
-			refusals = append(refusals, gate.Name+": "+err.Error())
-		}
-	}
+	p := resumedPlan(t, installed(t, remote), cluster.Bootstrap.With(cluster.BootstrapArgs{}))
 
 	refusal := func(node string) string {
 		return "LINSTOR has no controller yet, for " + node + ": the plan joins " + node + " without LINSTOR's steps, since storage.linstor.controller_connection was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes " + node + " a satellite first"
 	}
 
-	requireNames(t, "refusals", refusals, []string{refusal("node-2"), refusal("node-3")})
+	for _, tc := range []struct {
+		members []string // those that joined in the first run
+		want    []string
+	}{
+		{[]string{"node-1"}, []string{refusal("node-2"), refusal("node-3")}},
+		{[]string{"node-1", "node-2"}, []string{refusal("node-3")}},
+		{[]string{"node-1", "node-2", "node-3"}, nil},
+	} {
+		live := func(ctl linstor.Controller) *model.Cluster {
+			c := founded(installed(t, remote), ctl)
+			for _, node := range tc.members {
+				joined(c, node)
+			}
+
+			return c
+		}
+
+		requireHold(t, p.Gates(), live(linstor.Controller{}))
+
+		var refusals []string
+
+		for _, gate := range p.Gates() {
+			err := gate.Check(live(atVersion("1.35.3")))
+			if err != nil {
+				refusals = append(refusals, gate.Name+": "+err.Error())
+			}
+		}
+
+		requireNames(t, "refusals", refusals, tc.want)
+	}
 }
 
 func TestJoinPlannedBeforeTheKeyWasUnset(t *testing.T) {
@@ -187,21 +234,30 @@ func TestJoinPlannedBeforeTheKeyWasUnset(t *testing.T) {
 }
 
 func TestWipeOfADriveOfAMember(t *testing.T) {
-	// The controller is there and the setup didn't run, so node-1 has no pool for LINSTOR, which a bootstrap doesn't create on the founder.
-	c := founded(installed(t, remote), atVersion("1.35.3"))
-	gate := planOf(t, c, wiping("node-1")[0]).Gates()[0].Check
-	requireError(t, gate(c), leftToSetup("node-1"))
+	// The controller is there and the setup didn't run, so no member has a pool for LINSTOR, and no bootstrap and no join creates one on a member.
+	c := toSetUp(t, remote)
+
+	for _, node := range []string{"node-1", "node-2", "node-3"} {
+		for _, intent := range wiping(node) {
+			p := planOf(t, c, intent)
+
+			requireNames(t, "entries", entryNames(p), nil)
+			requireError(t, p.Gates()[0].Check(c), leftToSetup(node))
+		}
+	}
 
 	// A join that is resumed after the node joined finds the pool that it created.
+	c = founded(installed(t, remote), atVersion("1.35.3"))
+
 	for _, intent := range wiping("node-3") {
 		gate := planOf(t, c, intent).Gates()[0].Check
 
-		joined := bootstrapped(t)
-		requireNoError(t, "with node-3 a member with the pool", gate(joined))
+		live := bootstrapped(t)
+		requireNoError(t, "with node-3 a member with the pool", gate(live))
 
 		// Other gates say that the node wasn't read.
-		changeNode(joined, "node-3", func(n *incusos.Node) { *n = incusos.Node{Unread: "no route"} })
-		requireNoError(t, "with node-3 unread", gate(joined))
+		changeNode(live, "node-3", func(n *incusos.Node) { *n = incusos.Node{Unread: "no route"} })
+		requireNoError(t, "with node-3 unread", gate(live))
 	}
 }
 
@@ -226,9 +282,23 @@ func sourceOfRemote(value string) []api.ClusterMemberConfigKey {
 func rebuilt(t *testing.T) *model.Cluster {
 	t.Helper()
 
-	c := withoutPools(bootstrapped(t), "node-3", "data", "linstor")
-	delete(c.Members, "node-3")
-	cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true}
+	return withoutPools(outside(bootstrapped(t), "node-3"), "node-3", "data", "linstor")
+}
+
+// outside is c with nodes as no members of its cluster, the Incus of each answering alone.
+func outside(c *model.Cluster, nodes ...string) *model.Cluster {
+	for _, node := range nodes {
+		delete(c.Members, node)
+		cluster.From(c).Nodes[node] = cluster.Node{Answers: true}
+	}
+
+	return c
+}
+
+// joined is c with node as an online member of its cluster.
+func joined(c *model.Cluster, node string) *model.Cluster {
+	c.Members[node] = model.Member{Status: model.Online}
+	cluster.From(c).Nodes[node] = cluster.Node{Answers: true, Clustered: true}
 
 	return c
 }
@@ -337,7 +407,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	requireJudged(t, joinPlan(t, c), c, pool+"node-3", "Virga can't tell whether node-3 has the IncusOS pool linstor: node-3 isn't ready yet")
 
 	// Every join of a bootstrap needs the controller, and those after the first have a reason of their own alone.
-	c = silent(bootstrapped(t))
+	c = silent(outside(bootstrapped(t), "node-2", "node-3"))
 	p := bootstrapPlan(t, c, cluster.BootstrapArgs{})
 	requireUnjudged(t, p, c, "node-2"+version, unread, places+"node-2", "node-3"+version, places+"node-3")
 
@@ -345,7 +415,7 @@ func TestJoinNamesTheControllerOnce(t *testing.T) {
 	requireJudged(t, p, c, "node-3"+version, "node-3 has no satellite staged"+getsApplication)
 
 	// The first join's gate reports it, whichever node founded the cluster.
-	c = silent(bootstrapped(t))
+	c = silent(outside(bootstrapped(t), "node-1", "node-3"))
 	requireUnjudged(t, bootstrapPlan(t, c, cluster.BootstrapArgs{Founder: "node-2"}), c, "node-1"+version, unread, places+"node-1", "node-3"+version, places+"node-3")
 
 	// A controller that gives its version and no lists leaves the gate on the version nothing to wait for.
@@ -419,13 +489,6 @@ func TestJoinGateOnAResourceGroupThatWasNotRead(t *testing.T) {
 		return c
 	}
 
-	joined := func(c *model.Cluster) *model.Cluster {
-		c.Members["node-3"] = model.Member{Status: model.Online}
-		cluster.From(c).Nodes["node-3"] = cluster.Node{Answers: true, Clustered: true}
-
-		return c
-	}
-
 	for name, c := range map[string]*model.Cluster{places: withDisks(), source: diskless("node-3")} {
 		p := joinPlan(t, c)
 		requireHold(t, p.Gates(), c)
@@ -435,7 +498,7 @@ func TestJoinGateOnAResourceGroupThatWasNotRead(t *testing.T) {
 		requireHold(t, p.Gates(), c)
 
 		requireUnjudged(t, joinPlan(t, unreadPools(c)), c, name+"node-3", unread)
-		requireHold(t, p.Gates(), joined(c))
+		requireHold(t, p.Gates(), joined(c, "node-3"))
 	}
 
 	// Without a pool on LINSTOR in Incus, as before the setup creates it.
@@ -445,8 +508,7 @@ func TestJoinGateOnAResourceGroupThatWasNotRead(t *testing.T) {
 
 	// A bootstrap's joins have the one reason, which the first of them gives.
 	for name, c := range map[string]*model.Cluster{places: withDisks(), source: diskless("node-2")} {
-		delete(c.Members, "node-2")
-		cluster.From(c).Nodes["node-2"] = cluster.Node{Answers: true}
+		outside(c, "node-2")
 		requireUnjudged(t, bootstrapPlan(t, unreadPools(c), cluster.BootstrapArgs{}), c, name+"node-2", unread, places+"node-3")
 	}
 }

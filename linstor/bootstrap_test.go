@@ -94,6 +94,18 @@ func planOf(t *testing.T, c *model.Cluster, intent op.Intent, others ...module.M
 	return p
 }
 
+// resumedPlan is the plan of a resume of intent, built from its recorded model by Virga's modules.
+func resumedPlan(t *testing.T, recorded *model.Cluster, intent op.Intent) *plan.Plan {
+	t.Helper()
+
+	p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}})
+	p.SetResumed(true)
+	intent.Plan(p, recorded)
+	requireNoError(t, "of the resumed plan", p.Validate())
+
+	return p
+}
+
 func entryNames(p *plan.Plan) []string {
 	var names []string
 	for _, e := range p.Entries() {
@@ -226,16 +238,11 @@ func TestABootstrapRunAgainOnAClusterWithLINSTOR(t *testing.T) {
 	alone, join := joinPlan(t, bare()), joinPlan(t, c)
 	without, p := bootstrapPlan(t, bare(), cluster.BootstrapArgs{}), bootstrapPlan(t, c, cluster.BootstrapArgs{})
 
-	ofNode := func(names []string) []string {
-		return slices.DeleteFunc(names, func(name string) bool { return !strings.Contains(name, "node-3") })
-	}
-
-	entries := added(entryNames(p), entryNames(without))
-	requireNames(t, "gates for node-3", ofNode(added(checkNames(p.Gates()), checkNames(without.Gates()))), added(checkNames(join.Gates()), checkNames(alone.Gates())))
-	requireNames(t, "entries for node-3", ofNode(slices.Clone(entries)), added(entryNames(join), entryNames(alone)))
-
-	// The founder is a member, which the setup brings LINSTOR to.
-	requireNames(t, "entries", entries, slices.Concat(joinEntries("node-2"), joinEntries("node-3")))
+	// The members have LINSTOR from the setup, and node-3 is no member.
+	ofNode3 := added(checkNames(join.Gates()), checkNames(alone.Gates()))
+	requireNames(t, "gates of the join", ofNode3, joinGates("node-3"))
+	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(without.Gates())), append([]string{sectionName, "the linstor section, for node-2"}, ofNode3...))
+	requireNames(t, "entries", added(entryNames(p), entryNames(without)), joinEntries("node-3"))
 	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(without.Posts()))
 	requireHold(t, p.Gates(), c)
 
@@ -244,6 +251,24 @@ func TestABootstrapRunAgainOnAClusterWithLINSTOR(t *testing.T) {
 			t.Errorf("the plan has the note %q, want none that LINSTOR waits for the setup", note)
 		}
 	}
+}
+
+func TestABootstrapRunAgainBeforeTheSetup(t *testing.T) {
+	bare := toSetUp(t, remote)
+	delete(bare.Topology.Modules, "linstor")
+
+	// The key is set, and LINSTOR lists none of the three members.
+	c := toSetUp(t, remote)
+	without, p := bootstrapPlan(t, bare, cluster.BootstrapArgs{}), bootstrapPlan(t, c, cluster.BootstrapArgs{})
+
+	requireNames(t, "gates", added(checkNames(p.Gates()), checkNames(without.Gates())), []string{sectionName, "the linstor section, for node-2", "the linstor section, for node-3"})
+	requireNames(t, "entries", entryNames(p), entryNames(without))
+	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(without.Posts()))
+	requireNames(t, "notes", p.Notes(), without.Notes())
+	requireHold(t, p.Gates(), c)
+
+	// So it needs no controller that answers.
+	requireHold(t, p.Gates(), silent(c))
 }
 
 func TestWipesADriveOfTheNode(t *testing.T) {
@@ -298,8 +323,10 @@ func TestWipeOfALINSTORDriveWithoutAController(t *testing.T) {
 			requireNames(t, "entries", entryNames(p), nil)
 			requireError(t, p.Gates()[0].Check(c), leftToSetup(node))
 
-			// The plan has no step, so a resume is refused too once somebody set the key.
-			requireError(t, p.Gates()[0].Check(bootstrapped(t)), leftToSetup(node))
+			// The recorded model stays without the key, so a resume of an earlier Virga's record is refused too once somebody set it.
+			resumed := resumedPlan(t, installed(t, remote), intent)
+			requireNames(t, "gates of the resume", checkNames(resumed.Gates()), []string{"topology"})
+			requireError(t, resumed.Gates()[0].Check(bootstrapped(t)), leftToSetup(node)+". The operation can't go on with this plan. If you gave this resume a wrong flag, correct it or leave it out. Otherwise abandon the operation and run it again")
 		}
 	}
 

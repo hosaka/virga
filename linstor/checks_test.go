@@ -397,9 +397,24 @@ func TestChecksNameTheSetupWhileTheKeyIsUnset(t *testing.T) {
 func TestSyncedNamesAMemberThatLINSTORDoesNotList(t *testing.T) {
 	unlisted := func(s *linstor.State) { s.Satellites = map[string]linstor.Satellite{} }
 
-	err := linstor.Synced(changed(t, unlisted))
-	requireError(t, err, "LINSTOR doesn't list node-1. Run virga linstor setup, LINSTOR doesn't list node-2. Run virga linstor setup, LINSTOR doesn't list node-3. Run virga linstor setup")
-	requireWontRecover(t, err, true)
+	for _, tc := range []struct {
+		listed []string
+		names  string
+	}{
+		{nil, "node-1, node-2 and node-3"},
+		{[]string{"node-3"}, "node-1 and node-2"},
+		{[]string{"node-1", "node-3"}, "node-2"},
+	} {
+		err := linstor.Synced(changed(t, func(s *linstor.State) {
+			unlisted(s)
+
+			for _, node := range tc.listed {
+				setConnection(s, node, "ONLINE")
+			}
+		}))
+		requireError(t, err, "LINSTOR doesn't list "+tc.names+". Run virga linstor setup")
+		requireWontRecover(t, err, true)
+	}
 
 	withDiskless := changed(t, func(s *linstor.State) { setConnection(s, "node-3", "ONLINE") })
 	withDiskless.Topology = withSection(t, "data", "{pool: remote, drives: [linstor], diskless: [node-3]}")

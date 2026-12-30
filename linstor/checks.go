@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/model"
 )
 
@@ -42,11 +43,12 @@ const (
 // [model.ErrWontRecover] when DRBD gave a connection up as StandAlone, because
 // DRBD doesn't try that connection again.
 //
-// When the topology has a section for linstor, Synced also fails for each
-// member of the cluster that LINSTOR doesn't list as a node. This is so for a
-// diskless member too, and Synced doesn't look at the storage pools. The error
-// says to run virga linstor setup, which registers every member. It wraps
-// [model.ErrWontRecover], because nothing else registers a member.
+// When the topology has a section for linstor, Synced also fails when LINSTOR
+// doesn't list every member of the cluster as a node. This is so for a diskless
+// member too, and Synced doesn't look at the storage pools. The error names the
+// members that LINSTOR doesn't list, and says to run virga linstor setup, which
+// registers every member. It wraps [model.ErrWontRecover], because nothing else
+// registers a member.
 //
 // On a cluster whose Incus uses no controller, Synced passes when the topology
 // has no section for linstor. When the topology has one, Synced fails, and the
@@ -59,13 +61,9 @@ func checkSynced(c *model.Cluster, s *State) error {
 		return err
 	}
 
-	var errs []error
+	errs := []error{membersListed(c, s, slices.Sorted(maps.Keys(c.Members)))}
 
 	down := map[string]int{} // by node, the links to it that its satellite's status explains
-
-	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
-		errs = append(errs, memberListed(c, s, member))
-	}
 
 	for _, node := range slices.Sorted(maps.Keys(s.Satellites)) {
 		errs = append(errs, satelliteSynced(c, s, node))
@@ -448,16 +446,28 @@ func satelliteOf(s *State, node string) (Satellite, error) {
 	return satellite, nil
 }
 
-// memberListed fails when the lists were read and lack node, a member of a cluster with the section. The setup or a join registers every member there.
-func memberListed(c *model.Cluster, s *State, node string) error {
-	_, member := c.Members[node]
-	_, listed := s.Satellites[node]
-
-	if controllerLists(s) != nil || listed || !member || !hasSection(c) {
+// membersListed fails when the lists were read and lack one of nodes that is a member of a cluster with the section. The setup or a join registers every member there.
+func membersListed(c *model.Cluster, s *State, nodes []string) error {
+	if controllerLists(s) != nil || !hasSection(c) {
 		return nil
 	}
 
-	return model.WontRecover(fmt.Errorf("LINSTOR doesn't list %s. Run virga linstor setup", node))
+	var unlisted []string
+
+	for _, node := range nodes {
+		_, member := c.Members[node]
+		_, listed := s.Satellites[node]
+
+		if member && !listed {
+			unlisted = append(unlisted, node)
+		}
+	}
+
+	if len(unlisted) == 0 {
+		return nil
+	}
+
+	return model.WontRecover(fmt.Errorf("LINSTOR doesn't list %s. Run virga linstor setup", cluster.Enumerated(unlisted)))
 }
 
 // satelliteOnline holds when node's satellite is ONLINE.
@@ -467,7 +477,7 @@ func satelliteOnline(c *model.Cluster, s *State, node string) error {
 
 	switch {
 	case err != nil:
-		return cmp.Or(memberListed(c, s, node), err)
+		return cmp.Or(membersListed(c, s, []string{node}), err)
 	case satellite.Connection == online:
 		return nil
 	case satellite.Connection == versionMismatch && other:
