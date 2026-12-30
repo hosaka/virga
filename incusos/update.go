@@ -747,7 +747,14 @@ func targetOf(c *model.Cluster) updateTarget {
 
 	read := membersRead(c)
 	if len(read) == 0 {
-		return updateTarget{why: "Virga couldn't read the IncusOS API of any member"}
+		t := updateTarget{why: "Virga couldn't read the IncusOS API of any member"}
+
+		_, err := c.MemberNames()
+		if errors.Is(err, model.ErrNoCluster) {
+			t.status = "not known, no cluster is formed"
+		}
+
+		return t
 	}
 
 	err := agree(c)

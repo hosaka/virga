@@ -158,6 +158,7 @@ func TestNextUpdate(t *testing.T) {
 		{name: "no member read", change: func(c *model.Cluster) {
 			withNodes(c, func(n *incusos.Node) { *n = incusos.Node{Unread: "no route"} })
 		}, text: "not known, Virga couldn't read the IncusOS API of any member"},
+		{name: "no cluster formed", change: func(c *model.Cluster) { c.Server, c.Members = nil, nil }, text: "not known, no cluster is formed"},
 	}
 
 	for _, tc := range cases {

@@ -66,9 +66,9 @@ answer, the status says why.`,
 // NextUpdate and [Target] name the same release, because they judge the model
 // in the same way. NextUpdate adds a text in the words of a status. The reasons
 // of Target are for the plan of an update, so they keep the advice on how to go
-// on. The two differ in one case. When the images server offers the release that
-// every member runs, Target returns that release. NextUpdate returns "", because
-// every member runs it.
+// on. The two differ in one case. When the images server offers the release
+// that every member runs, Target returns that release. NextUpdate returns "",
+// because every member runs it.
 //
 // Call [ObserveOffers] on c first. Without the offers, NextUpdate knows a
 // release only when the members staged one.

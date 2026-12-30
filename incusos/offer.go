@@ -144,9 +144,9 @@ func upstreamVersion(debian string) string {
 // read, and it looks them up in the Offers of the [State].
 //
 // It returns false when no member was read, and when the State has no offer for
-// that server and channel. Only [Update] and the statuses of incusos and linstor
-// read the offers into their model, with [ObserveOffers]. So Offered returns
-// false on every other model.
+// that server and channel. Only [Update] and the statuses of incusos and
+// linstor read the offers into their model, with [ObserveOffers]. So Offered
+// returns false on every other model.
 func Offered(c *model.Cluster) (Offer, bool) {
 	read := membersRead(c)
 	if len(read) == 0 {
