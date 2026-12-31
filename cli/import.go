@@ -35,7 +35,7 @@ func (r ImportRefusal) Unwrap() error { return r.Err }
 // importInto gives o the topology of the cluster behind the remote and the modules it needs, and returns what prints the command's output. It refuses what Init would refuse before it asks the cluster.
 func (a *app) importInto(ctx context.Context, o *adapter.InitOptions, remote string) (func(w io.Writer) error, error) {
 	if a.imports == nil {
-		return nil, refusal{errors.New("this virga was built from a virga/ directory, and it can't read a topology from a cluster. Run the virga command itself, in a directory without a virga/")}
+		return nil, refusal{errors.New("this virga was built from a virga/ directory, and it can't read a topology from a cluster. Run the virga command itself, in a directory with no virga/ in it or in a parent directory")}
 	}
 
 	err := adapter.Check(*o)

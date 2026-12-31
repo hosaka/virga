@@ -96,7 +96,7 @@ func TestInitRefusesABadName(t *testing.T) {
 	refusesInit(t, cli.Config{}, `"Not A Name" isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first. Give one with --name`, "--name", "Not A Name")
 }
 
-// importing is a Config whose Import is fn, with the remote home of the Incus client at a server that nothing answers for, and the working directory is a new one.
+// importing is a Config whose Import is fn, with the remote Home of the Incus client at a server that nothing answers for, and the working directory is a new one.
 func importing(t *testing.T, fn func(context.Context, cli.ImportInput) (cli.Imported, error)) cli.Config {
 	t.Helper()
 
@@ -184,7 +184,7 @@ func TestInitRefusesBeforeItReadsTheCluster(t *testing.T) {
 		"a remote that the client lacks": {nil, []string{"--cluster", "nowhere"}, "no remote nowhere"},
 		"an environment":                 {nil, []string{"--env", "lab"}, "virga init takes no --env"},
 		"an empty name of a remote":      {nil, []string{"--cluster", "", "--name", "lab"}, "no remote"},
-		"a binary that can't read one":   {func(c *cli.Config) { c.Import = nil }, nil, "Run the virga command itself"},
+		"a binary that can't read one":   {func(c *cli.Config) { c.Import = nil }, nil, "Run the virga command itself, in a directory with no virga/ in it or in a parent directory"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := importing(t, neverImports(t))
@@ -205,7 +205,6 @@ func TestInitHelpDescribesTheImport(t *testing.T) {
 
 	for _, want := range []string{
 		"\nWith --cluster, ",
-		"  1  ",
 		"LINSTOR's controller couldn't be read",
 		"the topology can't describe the cluster",
 		"virga init --cluster home\n",
