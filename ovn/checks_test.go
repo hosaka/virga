@@ -339,6 +339,7 @@ func TestChecksOnTheRecordedModel(t *testing.T) {
 
 	for name, check := range map[string]model.Check{
 		"Healthy":         cluster.Healthy,
+		"Described":       cluster.Described,
 		"RaftComplete":    ovn.RaftComplete,
 		"HasLeader":       ovn.HasLeader,
 		"ChassisComplete": ovn.ChassisComplete,

@@ -251,6 +251,10 @@ type Pool struct {
 
 	// Volumes are the names of the volumes in the pool.
 	Volumes []string `json:"volumes"`
+
+	// Quotas has the quota of each volume of the pool in bytes, by the name of
+	// the volume. A volume without a quota has no entry.
+	Quotas map[string]int64 `json:"quotas,omitempty"`
 }
 
 // Security is the security state that IncusOS reports for one node. It has none

@@ -20,6 +20,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/fake"
+	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
@@ -161,7 +162,7 @@ func TestStatusFormats(t *testing.T) {
 			t.Fatalf("status --format %s is\n%s\nwant borders only on the table", format, table)
 		}
 
-		for _, line := range []string{"ok    incusos.ready", "fail  cluster.healthy: node-3 is Offline: no heartbeat"} {
+		for _, line := range []string{"ok    incusos.ready", "fail  cluster.healthy: node-3 is Offline: no heartbeat", "ok    cluster.described"} {
 			if !slices.Contains(strings.Split(checks, "\n"), line) {
 				t.Fatalf("status --format %s prints the checks\n%s\nwant the line %q", format, checks, line)
 			}
@@ -256,6 +257,11 @@ func TestStatusMarksANodeOnItsOwnCertificate(t *testing.T) {
 		t.Fatalf("the table is\n%s\nwant a column OWN CERTIFICATE with %q", table, want[3])
 	}
 
+	const absent = "fail  cluster.described: node-4 is in the topology and isn't a member. Run virga cluster join node-4\n"
+	if !strings.HasSuffix(table, absent) {
+		t.Fatalf("status printed\n%s\nwant it to end with %q", table, absent)
+	}
+
 	members := status(t)
 	if strings.Contains(members, "OWN CERTIFICATE") {
 		t.Fatalf("with every node a member status printed\n%s\nwant no column for a certificate", members)
@@ -298,5 +304,62 @@ func TestStatusHoldsNoSecret(t *testing.T) {
 		if strings.Contains(out, "PRIVATE") || strings.Contains(out, "RECOVERY") {
 			t.Fatalf("an output holds a secret:\n%s", out)
 		}
+	}
+}
+
+// noting is a module with lines for virga status.
+type noting struct {
+	bare
+
+	lines []module.Line
+}
+
+func (n noting) Differences(*model.Cluster) []module.Line {
+	return n.lines
+}
+
+func TestStatusShowsTheDifferences(t *testing.T) {
+	lab(t)
+
+	lines := []module.Line{{Label: "differs", Text: "a quota"}, {Label: "repository", Text: "a section"}}
+	modules := []module.Module{incusos.Module{}, cluster.Module{}}
+	with := append(slices.Clone(modules), noting{"noting", lines})
+	printed := func(loaded []module.Module, format string) string {
+		t.Helper()
+
+		code, stdout, stderr := run(t, loaded, "status", "--cluster", "lab", "--format", format)
+		if code != 0 {
+			t.Fatalf("status --format %s = %d, %q, want 0", format, code, stderr)
+		}
+
+		return stdout
+	}
+
+	for _, format := range []string{"table", "compact"} {
+		want := printed(modules, format) + "\ndiffers     a quota\nrepository  a section\n"
+
+		got := printed(with, format)
+		if got != want {
+			t.Errorf("status --format %s is\n%q\nwant\n%q", format, got, want)
+		}
+	}
+
+	got, want := printed(with, "csv"), printed(modules, "csv")
+	if got != want {
+		t.Errorf("status --format csv is %q, want %q", got, want)
+	}
+
+	var doc, fromYAML struct {
+		Lines []module.Line `json:"lines" yaml:"lines"`
+	}
+
+	err := json.Unmarshal([]byte(printed(with, "json")), &doc)
+	if err != nil || !slices.Equal(doc.Lines, lines) {
+		t.Errorf("status --format json has the lines %v, %v, want %v", doc.Lines, err, lines)
+	}
+
+	err = yaml.Unmarshal([]byte(printed(with, "yaml")), &fromYAML)
+	if err != nil || !slices.Equal(fromYAML.Lines, lines) {
+		t.Errorf("status --format yaml has the lines %v, %v, want %v", fromYAML.Lines, err, lines)
 	}
 }

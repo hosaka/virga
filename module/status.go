@@ -26,8 +26,8 @@ type StatusOwner interface {
 	Status() Status
 }
 
-// Status is what the status of a module shows and reads. [ReportOf] turns it
-// into the text of one model.
+// Status is what the status of a module shows and reads. [ReportOf] turns the
+// status of a module into the text of one model.
 //
 // The columns here are independent of those of [StatusColumns], which are for
 // virga status. A module can have either of them or both.
@@ -67,7 +67,43 @@ type Status struct {
 	Observe func(ctx context.Context, t *Target, c *model.Cluster) error
 }
 
-// Line is one line under the table of a status.
+// Differ is a module that compares its part of the topology with the cluster
+// and finds differences that fail nothing, such as one that matters only for a
+// new node. virga status shows the lines of every loaded module under its
+// checks. If the module is also a [StatusOwner], virga <module> status shows
+// its lines too, after the lines of its [Status].
+//
+// Assert in your package that your type is a Differ:
+//
+//	var _ module.Differ = Module{}
+//
+// Without that line, a method with a wrong signature still compiles, and Virga
+// shows no lines of the module.
+type Differ interface {
+	// Differences returns one line for each difference that the model c
+	// has, and nil without one. Give no line about a value that wasn't
+	// read. c can have no topology, and then there is nothing to compare.
+	//
+	// The label of Virga's own modules is "differs".
+	Differences(c *model.Cluster) []Line
+}
+
+// DifferencesOf returns the lines of every module of loaded that is a
+// [Differ], in the order of loaded.
+func DifferencesOf(loaded []Module, c *model.Cluster) []Line {
+	var lines []Line
+
+	for _, m := range loaded {
+		d, ok := m.(Differ)
+		if ok {
+			lines = append(lines, d.Differences(c)...)
+		}
+	}
+
+	return lines
+}
+
+// Line is one line under a status.
 type Line struct {
 	// Label says what the line is about, such as "next update". More than
 	// one line can have the same label.
@@ -94,12 +130,17 @@ type Report struct {
 	Lines []Line
 }
 
-// ReportOf returns what the status s says of the model c. loaded are the
+// ReportOf returns what the status of m says of the model c. loaded are the
 // modules that Virga loaded, in the order in which it observes them, and the
-// Lines of s gets them. ReportOf doesn't call the Observe of s, so it reads
-// nothing from a cluster. To have what that Observe reads, call it on c first.
-func ReportOf(s Status, c *model.Cluster, loaded []Module) Report {
+// Lines of the status gets them. If m is a [Differ], its differences are the
+// last lines of the report.
+//
+// ReportOf doesn't call the Observe of the status, so it reads nothing from a
+// cluster. To have what that Observe reads, call it on c first.
+func ReportOf(m StatusOwner, c *model.Cluster, loaded []Module) Report {
 	var r Report
+
+	s := m.Status()
 
 	if len(s.Columns) > 0 {
 		r.Header = []string{"NODE"}
@@ -119,6 +160,11 @@ func ReportOf(s Status, c *model.Cluster, loaded []Module) Report {
 
 	if s.Lines != nil {
 		r.Lines = s.Lines(c, loaded)
+	}
+
+	d, ok := m.(Differ)
+	if ok {
+		r.Lines = append(r.Lines, d.Differences(c)...)
 	}
 
 	return r

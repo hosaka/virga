@@ -76,6 +76,15 @@ var driveName = regexp.MustCompile(`^[A-Za-z0-9]{1,30}$`)
 // hostName is labels of letters, digits and hyphens. The last has a letter, so an IP address with a mistake in it isn't one.
 var hostName = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)*([A-Za-z0-9][A-Za-z0-9-]*)?[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?\.?$`)
 
+// MaxDriveName is the length that the Name of a [Drive] can have at most.
+const MaxDriveName = 30
+
+// ReservedDrive reports whether no [Drive] can have the Name name, because a
+// virtual machine of an environment has a device with that name.
+func ReservedDrive(name string) bool {
+	return reservedDrives[name]
+}
+
 // Device names a machine already uses, so no drive may take them.
 var reservedDrives = map[string]bool{"root": true, "vtpm": true, "eth0": true, "install": true, "seed": true}
 
@@ -535,12 +544,12 @@ func validateAddress(node, address string) error {
 }
 
 func validateDrive(node, name string) error {
-	if reservedDrives[name] {
+	if ReservedDrive(name) {
 		return fmt.Errorf("topology: node %s: the drive name %q is reserved for a machine's own device", node, name)
 	}
 
-	if len(name) > 30 {
-		return fmt.Errorf("topology: node %s: the drive name %q is longer than 30 characters", node, name)
+	if len(name) > MaxDriveName {
+		return fmt.Errorf("topology: node %s: the drive name %q is longer than %d characters", node, name, MaxDriveName)
 	}
 
 	if !driveName.MatchString(name) {

@@ -48,7 +48,7 @@ func withNodes(c *model.Cluster, change func(n *incusos.Node)) *model.Cluster {
 
 // reported is what the status of the module says of c.
 func reported(c *model.Cluster) module.Report {
-	return module.ReportOf(incusos.Module{}.Status(), c, nil)
+	return module.ReportOf(incusos.Module{}, c, nil)
 }
 
 func TestStatusOnRecordedModels(t *testing.T) {
@@ -284,5 +284,57 @@ func TestStatusReadsTheOffers(t *testing.T) {
 	got := reported(c).Text("next update")
 	if !slices.Equal(got, []string{"brings IncusOS B"}) || server.requests.Load() != 1 {
 		t.Fatalf("the next update is %q after %d requests, want B after one", got, server.requests.Load())
+	}
+}
+
+func TestDifferences(t *testing.T) {
+	const pinned = "202612151427"
+
+	line := func(run string) []module.Line {
+		return []module.Line{{Label: "differs", Text: "the topology pins a copy to IncusOS " + pinned + ", and no member runs it. The members run " + run}}
+	}
+
+	release := func(name, release string) func(c *model.Cluster) {
+		return func(c *model.Cluster) { withNode(c, name, func(n *incusos.Node) { n.Release = release }) }
+	}
+
+	for name, tc := range map[string]struct {
+		pin    string
+		change func(c *model.Cluster)
+		want   []module.Line
+	}{
+		"no member runs it":       {pin: pinned, want: line(recordedRelease)},
+		"members on two others":   {pin: pinned, change: release("node-2", newerRelease), want: line(recordedRelease + " and " + newerRelease)},
+		"one member runs it":      {pin: pinned, change: release("node-3", pinned)},
+		"every member runs it":    {pin: recordedRelease},
+		"no release":              {},
+		"a member wasn't read":    {pin: pinned, change: func(c *model.Cluster) { withNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no answer" }) }},
+		"the members unread":      {pin: pinned, change: func(c *model.Cluster) { c.MembersUnread = "no answer" }},
+		"no cluster":              {pin: pinned, change: func(c *model.Cluster) { c.Server, c.Members = nil, nil }},
+		"a model has no topology": {pin: pinned, change: func(c *model.Cluster) { c.Topology = nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := recorded(t, "clustered.json")
+			c.Topology.Release = tc.pin
+
+			if tc.change != nil {
+				tc.change(c)
+			}
+
+			got := incusos.Module{}.Differences(c)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Differences = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStatusHasTheReleaseLineAfterTheImagesServer(t *testing.T) {
+	c := offering(recorded(t, "clustered.json"), newerRelease)
+	c.Topology.Release = "202612151427"
+
+	lines := reported(c).Lines
+	if len(lines) < 2 || lines[len(lines)-2].Label != "images server" || lines[len(lines)-1].Label != "differs" {
+		t.Errorf("the lines are %q, want images server and then differs at the end", lines)
 	}
 }

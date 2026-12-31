@@ -39,6 +39,7 @@
  - The commit structure described in `CONTRIBUTING.md` should generally be followed.
  - Name the remote in every incus command, `virga:` for test machines. The client's default remote may be a production cluster.
  - Never `go run` or a fresh build with `--cluster`, never pass `--yes` with it, never `model record --cluster`. Real output stays out of the repo.
+ - A system test may use `--cluster` when it sets `INCUS_CONF` to a directory that it made, whose only remote is its own environment. `--yes` and `model record` stay forbidden with it.
 
  # External references
 

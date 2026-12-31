@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/module"
@@ -71,7 +73,8 @@ Virga also adds a client certificate that the node will trust, so that Virga can
 node once it is installed. This is client.crt of your Incus client. If your client has
 another certificate for the cluster's remote, name the remote with --remote.
 
-The command fails if the index of the release isn't signed by the IncusOS project.
+The command refuses a node whose hardware still has a field that virga init left out. It
+fails if the index of the release isn't signed by the IncusOS project.
 
 The image has the file mode 0600, so that only you can read it, because it may hold a
 password or a private key. A file that exists isn't overwritten. A build that fails leaves
@@ -185,9 +188,10 @@ type MediaOptions struct {
 // the file that it began to write.
 //
 // The error wraps [op.ErrRefused] when o has no ClientCertificate, when
-// something exists at the path of the output, and when the seeds can't be
-// built, for example because the topology lacks the node. Media also returns an
-// error when the index of the release isn't signed by the IncusOS project.
+// something exists at the path of the output, when the seeds can't be built,
+// for example because the topology lacks the node, and when a field of the
+// node's hardware has the value [LeftOut]. Media also returns an error when the
+// index of the release isn't signed by the IncusOS project.
 func Media(ctx context.Context, o MediaOptions) (string, error) {
 	path, _, err := buildMedia(ctx, o)
 
@@ -210,6 +214,11 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 	files, err := seed.Real(o.Topology, o.Node, o.ClientCertificate, o.Seeds)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", op.ErrRefused, err)
+	}
+
+	err = refuseLeftOut(o.Topology, o.Node)
+	if err != nil {
+		return "", "", err
 	}
 
 	seeds, err := seed.Tar(files)
@@ -264,6 +273,26 @@ func buildMedia(ctx context.Context, o MediaOptions) (path, version string, err 
 	}
 
 	return path, version, nil
+}
+
+// refuseLeftOut refuses a node whose hardware has a field with the value LeftOut. t must have the node.
+func refuseLeftOut(t *topology.Topology, node string) error {
+	i := slices.IndexFunc(t.Nodes, func(n topology.Node) bool { return n.Name == node })
+
+	paths := LeftOutIn(t.Nodes[i].Hardware)
+	if len(paths) == 0 {
+		return nil
+	}
+
+	fields, last := "1 field", len(paths)-1
+	named := paths[last]
+
+	if last > 0 {
+		fields = fmt.Sprintf("%d fields", len(paths))
+		named = strings.Join(paths[:last], ", ") + " and " + named
+	}
+
+	return fmt.Errorf("%w: node %s: hardware has %s that virga init left out, %s. Put the value in, or remove the field", op.ErrRefused, node, fields, named)
 }
 
 // refuseExisting refuses an output at path when something is there already.

@@ -15,7 +15,7 @@ import (
 
 // reported is what the status of the module says of c.
 func reported(c *model.Cluster) module.Report {
-	return module.ReportOf(ovn.Module{}.Status(), c, []module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}})
+	return module.ReportOf(ovn.Module{}, c, []module.Module{incusos.Module{}, cluster.Module{}, ovn.Module{}})
 }
 
 // requireTexts fails the test unless the lines of c's status with label have the texts want.

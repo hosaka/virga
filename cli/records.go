@@ -378,14 +378,14 @@ func (a *app) resume(cmd *cobra.Command, args []string) error {
 	addArgFlags(flags, d.Args())
 	addRunFlags(flags, &run)
 	flags.Var(&a.format, "format", "the format of the output, one of "+strings.Join(formats, ", "))
-	hideTarget(flags)
+	hideFlags(flags, targetFlags...)
 
 	err = flags.Parse(args[1:])
 	if err != nil {
 		return usage{fmt.Errorf("%w. virga %s --help lists the flags of %s", err, strings.Replace(rec.Operation, ".", " ", 1), rec.Operation)}
 	}
 
-	err = refuseTarget(flags, cmd.CommandPath(), namesItsCluster)
+	err = refuseFlags(flags, cmd.CommandPath(), namesItsCluster, targetFlags...)
 	if err != nil {
 		return usage{err}
 	}

@@ -480,9 +480,9 @@ func TestObserveReadsTheController(t *testing.T) {
 	}
 
 	satellites := map[string]linstor.Satellite{
-		"node-1": {Address: "10.171.0.11", Connection: "ONLINE", StoragePools: []string{"linstor"}},
-		"node-2": {Address: "10.171.0.12", Connection: "ONLINE", StoragePools: []string{"linstor"}},
-		"node-3": {Address: "10.171.0.13", Connection: "ONLINE", StoragePools: []string{"linstor"}},
+		"node-1": {Address: "10.171.0.11", Connection: "ONLINE", StoragePools: []string{"linstor"}, OSPools: map[string]string{"linstor": "linstor"}},
+		"node-2": {Address: "10.171.0.12", Connection: "ONLINE", StoragePools: []string{"linstor"}, OSPools: map[string]string{"linstor": "linstor"}},
+		"node-3": {Address: "10.171.0.13", Connection: "ONLINE", StoragePools: []string{"linstor"}, OSPools: map[string]string{"linstor": "linstor"}},
 	}
 
 	if !reflect.DeepEqual(s.Satellites, satellites) {
@@ -933,6 +933,37 @@ func TestClientTakesNothingFromTheShell(t *testing.T) {
 	s = observe(t, newTarget(t), c)
 	if !strings.Contains(s.Controller.Unread, missing) || !strings.Contains(s.Controller.InstanceUnread, missing) || !strings.Contains(s.Unread, missing) {
 		t.Errorf("with LS_ROOT_CA_FILE at a file that isn't there the controller is %+v, the lists unread %q, want all unread with its name", s.Controller, s.Unread)
+	}
+}
+
+func TestObserveReadsPlaceCounts(t *testing.T) {
+	answers := recorded(t, "app")
+	answers["/v1/resource-groups"] = []byte(`[{"name": "remote", "select_filter": {"place_count": 2}}, {"name": "three", "select_filter": {"place_count": 3}}, {"name": "bare"}]`)
+
+	s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
+
+	want := map[string]int{"remote": 2, "three": 3}
+	if !maps.Equal(s.PlaceCounts, want) {
+		t.Fatalf("the place counts are %v, the lists unread %q, want %v", s.PlaceCounts, s.Unread, want)
+	}
+}
+
+func TestObserveReadsOSPools(t *testing.T) {
+	answers := recorded(t, "app")
+	answers["/v1/view/storage-pools"] = []byte(`[
+		{"node_name": "node-1", "storage_pool_name": "linstor", "provider_kind": "ZFS_THIN", "props": {"StorDriver/StorPoolName": "linstor/linstor"}},
+		{"node_name": "node-1", "storage_pool_name": "whole", "provider_kind": "ZFS", "props": {"StorDriver/StorPoolName": "data"}},
+		{"node_name": "node-1", "storage_pool_name": "lvm", "provider_kind": "LVM_THIN", "props": {"StorDriver/StorPoolName": "vg/thin"}},
+		{"node_name": "node-1", "storage_pool_name": "unnamed", "provider_kind": "ZFS_THIN"},
+		{"node_name": "node-1", "storage_pool_name": "DfltDisklessStorPool", "provider_kind": "DISKLESS"},
+		{"node_name": "node-2", "storage_pool_name": "DfltDisklessStorPool", "provider_kind": "DISKLESS"}
+	]`)
+
+	s := observe(t, newTarget(t), formed(t, threeNodes(t), serveController(t, answers).URL))
+
+	want := map[string]string{"linstor": "linstor", "whole": "data"}
+	if !maps.Equal(s.Satellites["node-1"].OSPools, want) || s.Satellites["node-2"].OSPools != nil {
+		t.Fatalf("the satellites are %+v, the lists unread %q, want node-1 over %v and node-2 over none", s.Satellites, s.Unread, want)
 	}
 }
 

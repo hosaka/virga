@@ -14,18 +14,16 @@ import (
 // statusName is the command of a module's status.
 const statusName = "status"
 
-// statusOf is m's status, and whether it has one.
-func statusOf(m module.Module) (module.Status, bool) {
+// statusOf is m as the owner of a status, and whether it has one.
+func statusOf(m module.Module) (module.StatusOwner, bool) {
 	owner, ok := m.(module.StatusOwner)
-	if !ok {
-		return module.Status{}, false
-	}
 
-	return owner.Status(), true
+	return owner, ok
 }
 
-// moduleStatusCommand is virga <module> status, for the status s of m.
-func (a *app) moduleStatusCommand(m module.Module, s module.Status) *cobra.Command {
+// moduleStatusCommand is virga <module> status, for the status of m, which owner is.
+func (a *app) moduleStatusCommand(m module.Module, owner module.StatusOwner) *cobra.Command {
+	s := owner.Status()
 	columns := ""
 	if len(s.Columns) > 0 {
 		columns = columnsHelp(append([]module.Column{coreColumns[0]}, s.Columns...)) + "\n\n"
@@ -45,13 +43,13 @@ func (a *app) moduleStatusCommand(m module.Module, s module.Status) *cobra.Comma
 		Example: "  virga " + m.Name() + " status\n  virga " + m.Name() + " status --cluster home --format json",
 		Args:    cobra.NoArgs,
 		RunE: a.runs(func(cmd *cobra.Command, _ []string) error {
-			return a.moduleStatus(cmd, m, s)
+			return a.moduleStatus(cmd, m, owner, s)
 		}),
 	}
 }
 
 // moduleStatus observes the cluster once, reads what s reads beyond that, and prints what s says of it and m's checks.
-func (a *app) moduleStatus(cmd *cobra.Command, m module.Module, s module.Status) error {
+func (a *app) moduleStatus(cmd *cobra.Command, m module.Module, owner module.StatusOwner, s module.Status) error {
 	r, target, _, err := a.start(cmd, false)
 	if err != nil {
 		return err
@@ -69,7 +67,7 @@ func (a *app) moduleStatus(cmd *cobra.Command, m module.Module, s module.Status)
 		}
 	}
 
-	report := module.ReportOf(s, c, a.modules)
+	report := module.ReportOf(owner, c, a.modules)
 
 	if a.format != formatTable && a.format != formatCompact {
 		return render(a.stdout, a.format, report.Header, report.Rows, statusDocument{Model: c, Checks: evaluate(a.modules, c), Lines: report.Lines})

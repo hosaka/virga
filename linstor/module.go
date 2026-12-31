@@ -36,7 +36,9 @@
 // passes. Use the checks of this package in the plans and in the tests of your
 // repository:
 //
-//   - [Synced] and [Agrees] are the two checks that virga status runs.
+//   - [Synced], [Agrees] and [Described] are the three checks that virga status
+//     runs. [Described] compares the section for linstor in the topology with
+//     the cluster.
 //   - [SatelliteOnline], [StagedMatchesController], [ControllerAnswers] and
 //     [ControllerUpgraded] judge the satellites and the controller.
 //   - [Idle] and [UseKnown] judge whether the replicas are in use.
@@ -44,19 +46,20 @@
 //
 // Every check needs the part of this module in the model, and it fails when the
 // model has no list of the members. On a cluster whose Incus uses no
-// controller, [Synced], [Agrees], [Idle], [UseKnown], [SizesRead] and [NoDrift]
-// pass, unless the topology has a section for linstor. The other four checks
-// fail there.
+// controller, [Synced], [Agrees], [Described], [Idle], [UseKnown], [SizesRead]
+// and [NoDrift] pass, unless the topology has a section for linstor. The other
+// four checks fail there.
 //
 // A section for linstor in the topology means that the cluster must have
 // LINSTOR on every member. Bring the controller first, and then run virga
 // linstor setup, which brings LINSTOR to the members. Until then these checks
 // fail, and their errors name that command:
 //
-//   - While Incus uses no controller, [Synced], [Agrees], [Idle], [UseKnown],
-//     [SizesRead] and [NoDrift] fail.
+//   - While Incus uses no controller, [Synced], [Agrees], [Described], [Idle],
+//     [UseKnown], [SizesRead] and [NoDrift] fail.
 //   - While Incus uses a controller and LINSTOR doesn't list a member as a
-//     node, [Synced] fails, and so does [SatelliteOnline] for that member.
+//     node, [Synced] and [Described] fail, and so does [SatelliteOnline] for
+//     that member.
 //
 // # The controller
 //
@@ -100,7 +103,8 @@
 //     refuse --wipe for a drive of LINSTOR, which virga linstor setup takes.
 //   - While the key is set, a node that joins becomes a satellite and gets its
 //     LINSTOR storage before it joins. This is so in virga cluster join, and in
-//     a bootstrap that somebody runs again to add a node.
+//     a bootstrap that somebody runs again to add a node. Both commands refuse
+//     that join while the topology has no section for linstor.
 //
 // [Module] also takes part in the operations of the modules cluster and
 // incusos. Virga calls the methods for that, and a module author doesn't. Their
@@ -182,9 +186,9 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks returns the two checks that virga status runs and that are commands of
-// their own: linstor.synced, which is [Synced], and linstor.agrees, which is
-// [Agrees].
+// Checks returns the three checks that virga status runs and that are commands
+// of their own: linstor.synced, which is [Synced], linstor.agrees, which is
+// [Agrees], and linstor.described, which is [Described].
 func (Module) Checks() []model.NamedCheck {
 	return []model.NamedCheck{
 		{
@@ -216,6 +220,21 @@ It only compares the two lists. virga linstor synced checks the replicas.
 On a cluster without LINSTOR the check passes, unless the topology has a section for
 linstor. With the section it fails while Incus uses no controller. Bring the controller,
 then run virga linstor setup, which brings LINSTOR to every member.`,
+		},
+		{
+			Name:    "linstor.described",
+			Check:   Described,
+			Summary: "Check that the linstor section of the topology describes LINSTOR on the cluster",
+			Covers: `The check compares the section for linstor in the topology with the cluster. It passes
+when Incus has the pool of the section on LINSTOR, with the place count of the section.
+Each member must also have the storage that the section gives it. That is a storage pool
+in LINSTOR, on an IncusOS pool with the right drives and type. A member that the section
+lists as diskless must have no storage pool in LINSTOR.
+
+It passes over what Virga can't read. When the topology has no section for linstor, it has
+nothing to compare and passes. With the section it fails while Incus uses no controller,
+and while LINSTOR doesn't list every member as a node. Bring the controller, then run
+virga linstor setup, which brings LINSTOR to every member.`,
 		},
 	}
 }

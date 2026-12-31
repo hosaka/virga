@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	osapi "github.com/lxc/incus-os/incus-osd/api"
 	"go.yaml.in/yaml/v4"
 
 	"hosaka.cc/virga/cli"
@@ -342,5 +345,37 @@ func TestTheGroupNamesItsStatus(t *testing.T) {
 		if !slices.Contains(sectionOf(help, "Available Commands:"), "status") {
 			t.Errorf("virga probe --help is\n%s\nwant the command status", help)
 		}
+	}
+}
+
+func TestIncusOSStatusShowsItsDifference(t *testing.T) {
+	images := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(images.Close)
+
+	nodes := lab(t)
+	for _, n := range nodes {
+		n.Handle("/os/1.0/system/provider", osapi.SystemProvider{Config: osapi.SystemProviderConfig{Name: "images", Config: map[string]string{"server_url": images.URL}}})
+	}
+
+	// A real cluster's model has the topology only when every node has an address.
+	top := topology.Reference()
+	top.Release = "202611010000"
+
+	for i, n := range nodes {
+		top.Nodes[i].Address = n.Addr()
+	}
+
+	config := cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: top}
+
+	code, stdout, stderr := runWith(t, config, "incusos", "status", "--cluster", "lab")
+	if code != 0 {
+		t.Fatalf("incusos status = %d, %q, want 0", code, stderr)
+	}
+
+	_, after, found := strings.Cut(stdout, "\nimages server  ")
+	_, after, _ = strings.Cut(after, "\n")
+	want := "differs        the topology pins a copy to IncusOS 202611010000, and no member runs it. The members run " + release + "\n"
+	if !found || !strings.HasPrefix(after, want) {
+		t.Errorf("incusos status is\n%s\nwant the line %q after images server", stdout, want)
 	}
 }

@@ -320,3 +320,28 @@ nodes:
 		t.Fatalf("round trip differs, %v:\n%s", err, data)
 	}
 }
+
+func TestParseAcceptsLeftOutFields(t *testing.T) {
+	got, err := topology.Parse([]byte(`name: home
+nodes:
+  - name: a
+    address: 10.0.0.11
+    hardware:
+      network:
+        version: "1"
+        wireguard: [{name: wg0, private_key: left-out-by-virga-init}]
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	require(t, got.Nodes[0].Hardware.Network.Wireguard[0].PrivateKey == "left-out-by-virga-init")
+}
+
+func TestReservedDrive(t *testing.T) {
+	for name, want := range map[string]bool{"root": true, "vtpm": true, "eth0": true, "install": true, "seed": true, "data": false, "seed1": false} {
+		if topology.ReservedDrive(name) != want {
+			t.Errorf("ReservedDrive(%q) = %t, want %t", name, !want, want)
+		}
+	}
+}

@@ -1,0 +1,41 @@
+created virga/ with the topology home and one test. The topology has 3 nodes
+
+these secret fields were left out of the topology. Put each value in, or remove the field:
+  node-1: network.wireguard[0].private_key
+  node-1: services.tailscale.auth_key
+  node-2: provider.config.token
+
+bootstrap creates the pool cache on a virtual copy. If the code of this repository creates it, set created_by: code for the pool
+bootstrap creates the pool data on a virtual copy. If the code of this repository creates it, set created_by: code for the pool
+virga linstor setup creates the pool remote on a virtual copy. If the code of this repository creates it, set created_by: code for the pool
+the code of this repository has an incus_storage_pool resource in modules/pool/main.tf, tofu/platform/storage.tf
+the pool local with the driver zfs isn't in the topology, because the cluster section can't have a pool with the name of IncusOS's own pool
+the pool scratch with the driver dir isn't in the topology, because the cluster section has zfs pools only. Its source is /a on node-1, /b on node-2, empty on node-3. Virga refuses a join until a module of this repository answers for the pool
+notes on LINSTOR:
+  a linstor section with the storage pool linstor doesn't describe the storage pool slow on node-1
+notes on the pools:
+  the volume cache in local on node-1 has a quota of 1GiB
+
+the members run IncusOS 202612252003. release in the topology is empty, so a copy installs the newest release. Set it to pin a copy to one release
+
+the topology has no place for this configuration of IncusOS, so a new node lacks it:
+  every node: security.custom_ca_certs
+  every node: fallback_listener.listen_address
+  node-1: kernel.blacklist_modules
+  node-2: logging.syslog.address
+  node-3: kernel.blacklist_modules
+the topology has no place for the physical networks dmz and uplink, so a virtual copy lacks them
+
+the infrastructure code in this directory:
+  files with an incus_storage_pool resource: modules/pool/main.tf
+the infrastructure code in modules/unused has nothing to report
+the infrastructure code in tofu/platform:
+  files of values, each of which the seam manifest has to name: placement.auto.tfvars, terraform.tfvars
+  files of values that git ignores, which the seam manifest has to write for a copy: secrets.auto.tfvars
+  providers: hashicorp/random, lxc/incus
+  names of members in resources, and not in a placement file: tofu/platform/main.tf:12, tofu/platform/main.tf:30
+  files with an incus_storage_pool resource: modules/pool/main.tf, tofu/platform/storage.tf
+  code that this report doesn't cover: shared, tofu/platform/extra.tf.json
+one of these directories can be a module that no code of this repository uses. The seam manifest names the one root that the tests apply
+
+next: virga status --cluster home-1 compares the topology with the cluster, and virga test builds a virtual copy

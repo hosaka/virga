@@ -16,6 +16,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/linstor"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/plan"
 )
 
@@ -61,7 +62,9 @@ func requirePart(t *testing.T, c *model.Cluster, gates, entries []string) *plan.
 	bare := joinPlan(t, founded(installed(t, nil), atVersion("1.35.3")))
 	p := joinPlan(t, c)
 
-	requireNames(t, "gates", checkNames(p.Gates()), append(checkNames(bare.Gates()), gates...))
+	// Without the section the module refuses this join.
+	bareGates := without(checkNames(bare.Gates()), "LINSTOR has a section, for node-3")
+	requireNames(t, "gates", checkNames(p.Gates()), append(bareGates, gates...))
 	requireNames(t, "entries", entryNames(p), insertAfter(entryNames(bare), "clear node-3's certificate", entries...))
 	requireNames(t, "postconditions", checkNames(p.Posts()), checkNames(bare.Posts()))
 
@@ -115,6 +118,50 @@ func TestJoinGateRefusesAnotherVersion(t *testing.T) {
 		linstor.From(c).Nodes["node-3"] = tc.node
 
 		requireError(t, checkOf(t, joinPlan(t, c).Gates(), "node-3's satellite is the controller's version")(c), tc.want)
+	}
+}
+
+func TestJoinWithoutASection(t *testing.T) {
+	const (
+		name = "LINSTOR has a section, for node-4"
+		want = "node-4 can't join: storage.linstor.controller_connection is set and the topology has no linstor section, so the join can't register node-4 with LINSTOR. Write the section, and run this again"
+	)
+
+	// The topology of the recorded model has no fourth node.
+	fourth := func(ctl linstor.Controller, section any) *model.Cluster {
+		c := founded(installed(t, section), ctl)
+		added := c.Topology.Nodes[2]
+		added.Name = "node-4"
+		c.Topology.Nodes = append(c.Topology.Nodes, added)
+
+		return c
+	}
+
+	set := func() *model.Cluster { return fourth(atVersion("1.35.3"), nil) }
+	unset := func() *model.Cluster { return fourth(linstor.Controller{}, nil) }
+
+	gate := checkOf(t, planOf(t, set(), cluster.Join.With(cluster.JoinArgs{Node: "node-4"})).Gates(), name)
+
+	requireError(t, gate(set()), want)
+	// A controller that doesn't answer is set all the same.
+	requireError(t, gate(fourth(linstor.Controller{Connection: "x", Unread: "no route"}, nil)), want)
+	requireNoError(t, "with the key unset since the plan was made", gate(unset()))
+	requireNoError(t, "with node-4 a member", gate(joined(set(), "node-4")))
+
+	for _, tc := range []struct {
+		what, node string
+		c          *model.Cluster
+		want       []string
+	}{
+		{"the key set, a member", "node-1", set(), nil},
+		{"the key unset", "node-4", unset(), nil},
+		{"the key set, with the section", "node-3", founded(installed(t, remote), atVersion("1.35.3")), joinGates("node-3")},
+	} {
+		intent := cluster.Join.With(cluster.JoinArgs{Node: tc.node})
+		bare := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+		intent.Plan(bare, tc.c)
+
+		requireNames(t, "gates with "+tc.what, added(checkNames(planOf(t, tc.c, intent).Gates()), checkNames(bare.Gates())), tc.want)
 	}
 }
 

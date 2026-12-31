@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -81,3 +82,24 @@ var EachMember = eachMember
 
 // EndpointOf is where a node's IncusOS API is reached.
 var EndpointOf = endpoint
+
+// Field is one row of the table of the fields.
+type Field struct {
+	Path               string
+	Secret, InHardware bool
+}
+
+// Fields are the rows of the table of the fields.
+func Fields() []Field {
+	var all []Field
+	for _, f := range fields {
+		all = append(all, Field{Path: f.path, Secret: f.secret, InHardware: f.place == inHardware})
+	}
+
+	return all
+}
+
+// Differs reports whether v is another value than a field with the value plain after a plain install has.
+func Differs(plain, v any) bool {
+	return field{plain: plain}.differs(reflect.ValueOf(v))
+}

@@ -35,8 +35,9 @@ const journalEntries = 20
 //	Modules: []module.Module{incusos.Module{}, cluster.Module{}},
 //
 // Besides [module.Module], it implements [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns] and [module.StatusOwner]. It owns
-// the operations [Reboot] and [Update] and the command virga incusos media.
+// [module.Diagnoser], [module.StatusColumns], [module.StatusOwner] and
+// [module.Differ]. It owns the operations [Reboot] and [Update] and the command
+// virga incusos media.
 // Virga calls its methods, and a module of your own doesn't.
 type Module struct{}
 
@@ -47,6 +48,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ module.StatusOwner   = Module{}
+	_ module.Differ        = Module{}
 	_ op.Owner             = Module{}
 	_ op.LocalOwner        = Module{}
 )
@@ -686,11 +688,24 @@ func pools(in []osapi.SystemStoragePool) []Pool {
 
 	for _, p := range in {
 		var volumes []string
+
+		var quotas map[string]int64
+
 		for _, v := range p.Volumes {
 			volumes = append(volumes, v.Name)
+
+			if v.QuotaInBytes == 0 {
+				continue
+			}
+
+			if quotas == nil {
+				quotas = map[string]int64{}
+			}
+
+			quotas[v.Name] = int64(v.QuotaInBytes)
 		}
 
-		out = append(out, Pool{Name: p.Name, Type: p.Type, Drives: p.Devices, Volumes: volumes})
+		out = append(out, Pool{Name: p.Name, Type: p.Type, Drives: p.Devices, Volumes: volumes, Quotas: quotas})
 	}
 
 	return out

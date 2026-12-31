@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -261,6 +262,65 @@ func TestStatusObservesAndRunsTheStatusesObserve(t *testing.T) {
 			// The rows have what the status's Observe read, and the lines the modules as they are observed.
 			if len(report.Rows) == 0 || report.Rows[0][1] != "read" || !reflect.DeepEqual(report.Text("loaded"), []string{"statused dependent"}) {
 				t.Errorf("Status returned %+v", report)
+			}
+		})
+	}
+}
+
+// noting is a statused module with a line for virga status.
+type noting struct{ *statused }
+
+func (noting) Differences(c *model.Cluster) []module.Line {
+	return []module.Line{{Label: "differs", Text: fmt.Sprint(c.Part("statused"))}}
+}
+
+func TestDifferencesObservesTheCluster(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		observing error
+		want      string // what the test fails with, and "" for the lines
+	}{
+		{name: "read"},
+		{name: "unobserved", observing: errors.New("no part"), want: "observing the cluster: module statused: no part"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := losing(t, true, nil)
+			c.modules = []module.Module{noting{&statused{observing: tc.observing}}}
+
+			r, err := engine.Start(engine.Options{StateDir: t.TempDir(), Out: c.out, Target: c.run.Target(), Modules: c.modules})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			t.Cleanup(func() { _ = r.Close() })
+			c.run = r
+
+			var lines []module.Line
+
+			f := &fakeTB{TB: t}
+			done := make(chan struct{})
+
+			// Fatal ends the goroutine it is called on.
+			go func() {
+				defer close(done)
+				lines = c.Differences(f)
+			}()
+
+			<-done
+
+			failure := strings.Join(f.failed, "\n")
+
+			if tc.want != "" {
+				if !strings.HasPrefix(failure, tc.want+"\nlog: ") {
+					t.Errorf("Differences failed with %q, want %q and the run's log", failure, tc.want)
+				}
+
+				return
+			}
+
+			want := []module.Line{{Label: "differs", Text: ""}}
+			if failure != "" || !slices.Equal(lines, want) {
+				t.Errorf("Differences = %v and failed with %q, want %v", lines, failure, want)
 			}
 		})
 	}

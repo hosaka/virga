@@ -26,12 +26,20 @@ const onControllersVersion = "'s satellite is the controller's version"
 
 // BeforeJoin adds the part of the module that comes before the node a.Node
 // joins the cluster. Virga calls it for the plan of virga cluster join and for
-// each join of a bootstrap. BeforeJoin adds nothing when the topology has no
-// section for linstor.
+// each join of a bootstrap.
 //
-// The part depends on the key storage.linstor.controller_connection of Incus
-// and on the members of the cluster. BeforeJoin reads both in c, which is the
-// model that the plan is made from.
+// The part depends on the key storage.linstor.controller_connection of Incus,
+// on the members of the cluster and on the section for linstor in the topology.
+// BeforeJoin reads all of them in c, which is the model that the plan is made
+// from.
+//
+// When the topology has no section, BeforeJoin adds at most one gate and no
+// step. It adds the gate while the key is set and the node is no member of the
+// cluster in c. The gate refuses the join, because the plan has no step that
+// registers the node with LINSTOR. The error says to write the section. The
+// gate holds once the node is a member, or while the key is unset.
+//
+// The rest of this comment is about a topology with the section.
 //
 // While the key is unset, the node joins without LINSTOR, and [Setup] brings
 // LINSTOR to it later. BeforeJoin then adds two gates and no step. In virga
@@ -71,6 +79,8 @@ func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	_, member := c.Members[a.Node]
 
 	switch {
+	case !hasSection(c) && !member && From(c).Controller.Connection != "":
+		p.Gate("LINSTOR has a section, for "+a.Node, noSectionWhileSet(a.Node))
 	case s == nil:
 	case From(c).Controller.Connection == "":
 		joinWithoutLINSTOR(p, a.Node)
@@ -97,6 +107,18 @@ func noControllerYet(node string) model.Check {
 		}
 
 		return fmt.Errorf("the plan joins %s without LINSTOR's steps, since %s was unset when it was made, and the key is set now. Abandon the operation and run it again. The new plan makes %s a satellite first", node, connectionKey, node)
+	}
+}
+
+// noSectionWhileSet refuses a plan that joins node without a linstor section while the cluster's Incus uses a controller. The join of a member is done.
+func noSectionWhileSet(node string) model.Check {
+	return func(c *model.Cluster) error {
+		_, joined := c.Members[node]
+		if joined || From(c).Controller.Connection == "" {
+			return nil
+		}
+
+		return fmt.Errorf("%s can't join: %s is set and the topology has no linstor section, so the join can't register %s with LINSTOR. Write the section, and run this again", node, connectionKey, node)
 	}
 }
 
@@ -141,7 +163,7 @@ func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 //
 // MemberConfig returns nil when the topology has no valid section for linstor.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil
 	}
@@ -166,7 +188,7 @@ func sourceOf(c *model.Cluster, pool string) string {
 //
 // It returns an error when the section isn't valid, as [Settings] says.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || s.isDiskless(node) || From(c).Controller.Connection == "" {
 		return nil, err
 	}
@@ -187,7 +209,7 @@ func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 // RefuseWipe returns nil for every other drive, for a diskless node, and when
 // the topology has no valid section for linstor.
 func (Module) RefuseWipe(c *model.Cluster, node, drive string) error {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil // OwnDrives gives the error of a wrong section
 	}

@@ -21,6 +21,8 @@ import (
 //   - images server is the URL of the server, and why it wasn't read when that
 //     read failed. There is one line for each server, and none when no node has
 //     the provider "images".
+//   - differs is the line of [Module.Differences], which [module.ReportOf] puts
+//     after the others.
 //
 // The status reads the offers with [ObserveOffers].
 func (Module) Status() module.Status {
@@ -29,7 +31,8 @@ func (Module) Status() module.Status {
 
 The lines under the table say which release the images server offers on the channel that
 the nodes follow, and which release the next virga incusos update brings. The images
-server is where a node with the provider images gets its updates.
+server is where a node with the provider images gets its updates. A line differs shows
+when the topology pins a release that no member runs.
 
 The cluster doesn't know what that server offers, so Virga asks the server. It sends one
 GET request for the index to each server that the nodes name. If a member has LINSTOR's
@@ -45,6 +48,33 @@ answer, the status says why.`,
 		Lines:   statusLines,
 		Observe: ObserveOffers,
 	}
+}
+
+// Differences returns one line when the topology pins a copy to a release, and
+// no member runs that release. It returns nil when the topology has no release,
+// and when a member wasn't read.
+func (Module) Differences(c *model.Cluster) []module.Line {
+	members, err := c.MemberNames()
+	if err != nil || c.Topology == nil || c.Topology.Release == "" {
+		return nil
+	}
+
+	var releases []string
+
+	for _, name := range members {
+		n, err := readOf(c, name)
+		if err != nil || n.Release == c.Topology.Release {
+			return nil
+		}
+
+		releases = append(releases, n.Release)
+	}
+
+	slices.Sort(releases)
+
+	text := "the topology pins a copy to IncusOS " + c.Topology.Release + ", and no member runs it. The members run " + strings.Join(slices.Compact(releases), " and ")
+
+	return []module.Line{{Label: "differs", Text: text}}
 }
 
 // NextUpdate returns the release that the coming update brings, and the text of

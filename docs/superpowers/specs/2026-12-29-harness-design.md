@@ -1,6 +1,6 @@
 # The harness
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 ## Bindings
 
@@ -68,7 +68,8 @@ func TestRemoveLostNode(t *testing.T) {
 | `c.Fails(t, intent)` | expects it to fail midway and returns the unfinished operation. Its `Resume(t, intent)` goes on with it, [Operations](2026-12-29-operations-design.md), given an intent of the same operation with the record's positional arguments, whose flags replace the recorded ones. An operation a command or a person carries out keeps no record, so `c.Fails` fails the test for one. |
 | `c.Eventually(t, check)` | waits for a check, as a wait in a plan does, [Operations](2026-12-29-operations-design.md), 5 minutes at most |
 | `c.Check(t, check)` | asserts a check on one observation |
-| `c.Status(t, module)` | observes once, calls the `Observe` of the module's status and returns what `virga <module> status` shows: the header and the rows of the table and the lines under it, [The module interface](2026-12-29-module-interface-design.md). The report's `Text(label)` gives the texts of the lines with one label. It fails the test when the observation or that `Observe` fails. A test offers a release with `c.Offer` first, as before an update. |
+| `c.Status(t, module)` | observes once, calls the `Observe` of the module's status and returns what `virga <module> status` shows: the header and the rows of the table and the lines under it, the module's differences from the topology last, [The module interface](2026-12-29-module-interface-design.md). The report's `Text(label)` gives the texts of the lines with one label. It fails the test when the observation or that `Observe` fails. A test offers a release with `c.Offer` first, as before an update. |
+| `c.Differences(t)` | observes once and returns the lines that `virga status` shows under its checks, the differences between the topology and the cluster that fail no check, [The module interface](2026-12-29-module-interface-design.md#differences-from-the-topology). It returns nil when there is none, and fails the test when the observation fails. |
 | `c.PowerCycle(t)` | powers the cluster off and on again, as `virga env stop` and `virga env start` do, [Environments](2026-12-29-environments-design.md). It fails the test when either half does. |
 | `c.Kill`, `c.Start`, `c.Reinstall` | faults, [Faults](2026-12-29-faults-design.md) |
 | `c.Probe(t, node)` | starts a probe on a member, below |

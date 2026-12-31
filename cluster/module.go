@@ -26,9 +26,11 @@
 //
 // A check is a function that judges a model. [Healthy] is the check behind
 // virga cluster healthy. [PoolSources] is the part of it that compares the
-// source of each storage pool with the topology. [MemberIs], [PoolsCreatedOn]
-// and [PoolCreated] make a check for one member or one pool. Give a check to a
-// gate, a wait or a postcondition of a plan, or to a test.
+// source of each storage pool with the topology. [Described] is the check behind
+// virga cluster described, which compares the topology with the cluster.
+// [MemberIs], [PoolsCreatedOn] and [PoolCreated] make a check for one member or
+// one pool. Give a check to a gate, a wait or a postcondition of a plan, or to a
+// test.
 //
 // # The operations
 //
@@ -90,10 +92,10 @@
 // # What Virga's own modules call
 //
 // Some names are exported because the linstor and ovn modules of Virga call
-// them: [SettingsOf], [CheckLayout], [Settings.PoolSpecs], [Resolve],
-// [ReadInError], [InfrastructureOf], [WithLocalPools], [Enumerated] and
-// [NoState]. A module of your own can call them, but it usually has no reason
-// to.
+// them: [SettingsOf], [CheckLayout], [Settings.PoolSpecs], [CheckStorage],
+// [Resolve], [ReadInError], [InfrastructureOf], [WithLocalPools], [Enumerated]
+// and [NoState]. A module of your own can call them, but it usually has no
+// reason to.
 package cluster
 
 import (
@@ -127,9 +129,9 @@ const (
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns], [op.Owner], [op.Power] and
-// [incusos.Rebooter]. Virga calls its methods. A module of your own doesn't
-// call them.
+// [module.Diagnoser], [module.StatusColumns], [module.Differ], [op.Owner],
+// [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your
+// own doesn't call them.
 type Module struct{}
 
 var (
@@ -138,6 +140,7 @@ var (
 	_ module.Checker       = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ module.Differ        = Module{}
 	_ op.Owner             = Module{}
 	_ op.Power             = Module{}
 )
@@ -153,6 +156,14 @@ func (Module) Name() string {
 // operations read the part of the incusos module.
 func (Module) Reads() []string {
 	return []string{"incusos"}
+}
+
+// Differences returns a line for each volume of a pool that has another quota
+// than LocalQuota of the pool, on the nodes that InLocal lists. That is also a
+// quota where the section has none, and no quota where it has one. IncusOS sets
+// a quota only when it creates a volume, so no check fails on it.
+func (Module) Differences(c *model.Cluster) []module.Line {
+	return quotaDifferences(c)
 }
 
 // Observe reads the module's part from the cluster and returns it as a
@@ -214,7 +225,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
-			s.NetworksUnread = nets.unread
+			s.PhysicalNetworks, s.NetworksUnread = nets.physical, nets.unread
 		})
 	}
 
@@ -259,15 +270,16 @@ func (Module) DecodePart(data []byte) (any, error) {
 	return &s, nil
 }
 
-// Checks returns the one named check of the module, cluster.healthy, which is
-// [Healthy]. virga status runs it, and it is also the command virga cluster
-// healthy.
+// Checks returns the two checks that virga status runs and that are commands of
+// their own: cluster.healthy, which is [Healthy], and cluster.described, which
+// is [Described].
 func (Module) Checks() []model.NamedCheck {
-	return []model.NamedCheck{{
-		Name:    "cluster.healthy",
-		Check:   Healthy,
-		Summary: "Check that every member is online and every storage pool is created with the right source",
-		Covers: `The check passes when every member of the Incus cluster has the status Online and every
+	return []model.NamedCheck{
+		{
+			Name:    "cluster.healthy",
+			Check:   Healthy,
+			Summary: "Check that every member is online and every storage pool is created with the right source",
+			Covers: `The check passes when every member of the Incus cluster has the status Online and every
 storage pool has the status Created on every member. Each storage pool of the topology
 must also have, on each member, the source that the topology gives it. The source says
 where Incus keeps the pool on that member, such as local/data. The check fails when Virga
@@ -275,7 +287,24 @@ can't read the cluster's pools, instances or certificates.
 
 It doesn't look at replicated storage, at the overlay network or at whether an instance
 runs. The linstor and ovn modules have checks for the first two.`,
-	}}
+		},
+		{
+			Name:    "cluster.described",
+			Check:   Described,
+			Summary: "Check that the topology describes the members, their addresses and their storage pools",
+			Covers: `The check compares the topology with the cluster. It passes when every member is a node of
+the topology, every node is a member and Incus has every pool of the topology. Each member
+must also have the storage that the topology gives it. That is an IncusOS pool with the
+right drives and type, or a volume in IncusOS's pool local.
+
+On a real cluster each member must have the address of its node. The check doesn't resolve
+a host name, so it doesn't compare an address that has one.
+
+It passes over what Virga can't read, and it has nothing to compare on a cluster without a
+topology. It doesn't compare the hardware of a node, the quota of a volume or a pool that
+the topology doesn't list.`,
+		},
+	}
 }
 
 // Operations returns the operations of the module: [Bootstrap], [Join],
@@ -500,10 +529,18 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	var n networks
 
 	for _, network := range all {
-		if network.Managed {
-			n.managed = append(n.managed, network.Name)
+		if !network.Managed {
+			continue
+		}
+
+		n.managed = append(n.managed, network.Name)
+
+		if network.Type == "physical" {
+			n.physical = append(n.physical, network.Name)
 		}
 	}
+
+	slices.Sort(n.physical)
 
 	return n
 }

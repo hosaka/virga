@@ -275,7 +275,7 @@ func volumeStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 
 	quota := ""
 	if pool.Quota != 0 {
-		quota = "with a quota of " + byteSize(pool.Quota) + ", "
+		quota = "with a quota of " + ByteSize(pool.Quota) + ", "
 	}
 
 	return plan.Step{
@@ -304,8 +304,10 @@ func volumeStep(c *model.Cluster, node string, pool PoolSpec) plan.Step {
 	}
 }
 
-// byteSize is n bytes in the largest binary unit that divides it with nothing left over.
-func byteSize(n int64) string {
+// ByteSize returns n bytes as a size in the largest binary unit that divides n
+// with nothing left over, such as "20GiB" or "1536MiB". For zero it returns
+// "0B".
+func ByteSize(n int64) string {
 	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 	i := 0

@@ -701,3 +701,19 @@ func TestObserveReadsAnInstancesNetworks(t *testing.T) {
 		t.Errorf("the instances are %+v, want web with the networks apps and lan", got)
 	}
 }
+
+func TestObserveReadsThePhysicalNetworks(t *testing.T) {
+	nodes := threeMembers(t)
+	nodes[0].Handle("/1.0/networks", []api.Network{
+		{Name: "uplink", Type: "physical", Managed: true},
+		{Name: "incusbr0", Type: "bridge", Managed: true},
+		{Name: "dmz", Type: "physical", Managed: true},
+		// As Incus lists a network card of the member.
+		{Name: "enp5s0", Type: "physical"},
+	})
+
+	got := cluster.From(observe(t, envTarget(t, nodes)))
+	if got.NetworksUnread != "" || !slices.Equal(got.PhysicalNetworks, []string{"dmz", "uplink"}) {
+		t.Errorf("the physical networks are %q, unread %q, want dmz and uplink", got.PhysicalNetworks, got.NetworksUnread)
+	}
+}

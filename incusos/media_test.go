@@ -193,6 +193,47 @@ func TestMediaRefuses(t *testing.T) {
 	}
 }
 
+func TestMediaRefusesLeftOutFields(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		marks func(h *topology.Hardware)
+		want  string
+	}{
+		{"one", func(h *topology.Hardware) {
+			h.Network.Wireguard[0].PrivateKey = incusos.LeftOut
+		}, "hardware has 1 field that virga init left out, network.wireguard[0].private_key."},
+		{"two", func(h *topology.Hardware) {
+			h.Network.Wireguard[0].PrivateKey = incusos.LeftOut
+			h.Provider = &osseed.Provider{SystemProviderConfig: osapi.SystemProviderConfig{Config: map[string]string{"token": incusos.LeftOut}}}
+		}, "hardware has 2 fields that virga init left out, network.wireguard[0].private_key and provider.config.token."},
+		{"three", func(h *topology.Hardware) {
+			h.Network.Wireguard[0].PrivateKey = incusos.LeftOut
+			h.Provider = &osseed.Provider{SystemProviderConfig: osapi.SystemProviderConfig{Config: map[string]string{"server_token": incusos.LeftOut, "token": incusos.LeftOut}}}
+		}, "hardware has 3 fields that virga init left out, network.wireguard[0].private_key, provider.config.server_token and provider.config.token."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := mediaOptions(t, "esp", "seed-data")
+			tc.marks(&o.Topology.Nodes[0].Hardware)
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				t.Errorf("the release was looked up: %s", r.URL.Path)
+			}))
+			t.Cleanup(upstream.Close)
+
+			o.Store.Upstream = upstream.URL
+
+			_, err := incusos.Media(t.Context(), o)
+
+			want := "node node-1: " + tc.want + " Put the value in, or remove the field"
+			if !errors.Is(err, op.ErrRefused) || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("Media = %v, want ErrRefused ending in %s", err, want)
+			}
+
+			expectNoOutput(t, "the refusal")
+		})
+	}
+}
+
 func TestMediaRefusesAnOutputThatExists(t *testing.T) {
 	create := func(path string) {
 		err := os.WriteFile(path, []byte("mine"), 0o600)

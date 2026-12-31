@@ -62,6 +62,13 @@ type State struct {
 	// lists weren't read.
 	PlacesOn map[string][]string `json:"places_on"`
 
+	// PlaceCounts has the place count of each resource group that the
+	// controller lists, by the name of the group. The place count is how
+	// many replicas with a disk LINSTOR makes of a volume in the group. A
+	// group without a place count has no entry. PlaceCounts is nil when no
+	// group has one, and when the lists weren't read.
+	PlaceCounts map[string]int `json:"place_counts,omitempty"`
+
 	// Unread is why the lists of the controller weren't read. It is "" when
 	// they were read, and when Incus uses no controller.
 	Unread string `json:"unread,omitempty"`
@@ -184,6 +191,13 @@ type Satellite struct {
 	// the node, sorted. DfltDisklessStorPool, which every node has, is left
 	// out.
 	StoragePools []string `json:"storage_pools"`
+
+	// OSPools has the IncusOS pool under each ZFS storage pool of the node,
+	// by the name of the storage pool. It is the pool of the dataset that the
+	// storage pool is on. A storage pool of another kind, such as a diskless
+	// one, has no entry, and neither has a ZFS one whose answer has no
+	// dataset property. OSPools is nil when no storage pool has one.
+	OSPools map[string]string `json:"os_pools,omitempty"`
 }
 
 // Resource is a resource definition of LINSTOR with its replicas. Incus makes

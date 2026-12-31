@@ -192,7 +192,7 @@ func setupGate(p *plan.Plan, c *model.Cluster, wipe []string) *Settings {
 
 // setupSection is the linstor section of c's topology, which a setup needs to have the storage of each member and each drive that wipe names.
 func setupSection(c *model.Cluster, wipe []string) (*Settings, error) {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 
 	switch {
 	case err != nil:

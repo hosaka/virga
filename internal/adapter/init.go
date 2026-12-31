@@ -44,12 +44,51 @@ type InitOptions struct {
 	Version string // the Virga version to require, "" with Replace
 	Replace string // a Virga checkout to replace it with, "" for none
 	Stderr  io.Writer
+
+	Topology []byte   // the content of topology.yaml, nil for the reference topology under Name
+	Modules  []string // Virga's modules that main.go loads beside incusos and cluster
+}
+
+// dir is the virga directory that Init creates.
+func (o InitOptions) dir() string {
+	return filepath.Join(o.In, "virga")
+}
+
+// Check is why Init refuses o, before it creates anything.
+func Check(o InitOptions) error {
+	if !topologyName.MatchString(o.Name) {
+		return fmt.Errorf("%q %w", o.Name, ErrName)
+	}
+
+	if o.Replace != "" {
+		_, err := checkoutPath(o.Replace)
+		if err != nil {
+			return err
+		}
+	}
+
+	_, err := exec.LookPath("go")
+	if err != nil {
+		return ErrNoGo
+	}
+
+	_, err = os.Lstat(o.dir())
+
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s %w", o.dir(), ErrExists)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	default:
+		return err
+	}
 }
 
 // Init creates In/virga with one passing scenario, tidies its go.mod and has git ignore install images in In. When it fails it leaves no directory it made.
 func Init(ctx context.Context, o InitOptions) (err error) {
-	if !topologyName.MatchString(o.Name) {
-		return fmt.Errorf("%q %w", o.Name, ErrName)
+	err = Check(o)
+	if err != nil {
+		return err
 	}
 
 	files, err := o.files()
@@ -57,18 +96,9 @@ func Init(ctx context.Context, o InitOptions) (err error) {
 		return err
 	}
 
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		return ErrNoGo
-	}
-
-	dir := filepath.Join(o.In, "virga")
+	dir := o.dir()
 
 	err = os.Mkdir(dir, 0o755)
-	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s %w", dir, ErrExists)
-	}
-
 	if err != nil {
 		return err
 	}
@@ -86,7 +116,7 @@ func Init(ctx context.Context, o InitOptions) (err error) {
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, goTool, "mod", "tidy")
+	cmd := exec.CommandContext(ctx, "go", "mod", "tidy")
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = o.Stderr, o.Stderr
 
@@ -98,8 +128,8 @@ func Init(ctx context.Context, o InitOptions) (err error) {
 	return ignoreImages(o.In)
 }
 
-// topologyComment starts the topology.yaml that Init writes.
-const topologyComment = `# The cluster: its nodes, their drives and the settings of each module.
+// TopologyComment starts the topology.yaml of a virga directory.
+const TopologyComment = `# The cluster: its nodes, their drives and the settings of each module.
 # The nodes of a real cluster also have an address, an id for each drive, and the settings to
 # install IncusOS with, under hardware. virga incusos media --help lists them with an example.
 `
@@ -140,7 +170,13 @@ func ignoreImages(dir string) error {
 
 // files are the virga directory's files by name.
 func (o InitOptions) files() (map[string][]byte, error) {
-	data := struct{ Module, Go, Version, Replace string }{Module: o.Name + "/virga", Go: goVersion(), Version: o.Version}
+	data := struct {
+		Module, Go, Version, Replace string
+		Modules                      []string
+		Imports                      []string // the packages of Virga that main.go imports, sorted
+	}{Module: o.Name + "/virga", Go: goVersion(), Version: o.Version, Modules: o.Modules}
+
+	data.Imports = slices.Sorted(slices.Values(slices.Concat([]string{"cluster", "incusos", "layer", "module"}, o.Modules)))
 
 	if o.Replace != "" {
 		path, err := checkoutPath(o.Replace)
@@ -170,6 +206,12 @@ func (o InitOptions) files() (map[string][]byte, error) {
 		files[strings.TrimSuffix(t.Name(), ".tmpl")] = []byte(out.String())
 	}
 
+	if o.Topology != nil {
+		files["topology.yaml"] = o.Topology
+
+		return files, nil
+	}
+
 	top := topology.Reference()
 	top.Name = o.Name
 
@@ -178,7 +220,7 @@ func (o InitOptions) files() (map[string][]byte, error) {
 		return nil, err
 	}
 
-	files["topology.yaml"] = slices.Concat([]byte(topologyComment), document)
+	files["topology.yaml"] = slices.Concat([]byte(TopologyComment), document)
 
 	return files, nil
 }

@@ -21,6 +21,7 @@
 //     of time.
 //   - [StatusColumns] adds columns to the table that virga status prints.
 //   - [StatusOwner] gives the module a status of its own.
+//   - [Differ] adds lines to virga status for differences that fail nothing.
 //   - [Seeder] adds IncusOS applications to the install of a node.
 //   - [ExecDescriber] says that the module runs commands in instances when it
 //     reads the cluster.
@@ -41,8 +42,9 @@
 //
 // # What Virga calls
 //
-// Virga itself calls [Observe], [Order], [Codec], [ChecksOf] and [SeedsOf] with
-// the modules that it loaded. A test calls [Codec] too, to read a saved model.
+// Virga itself calls [Observe], [Order], [Codec], [ChecksOf], [SeedsOf] and
+// [DifferencesOf] with the modules that it loaded. A test calls [Codec] too, to
+// read a saved model.
 package module
 
 import (
@@ -61,7 +63,7 @@ import (
 //
 // What a module does is in optional interfaces. Implement the ones that your
 // module needs, and Virga finds them on the module. This package has
-// [Observer], [Checker], [Diagnoser], [StatusColumns], [StatusOwner],
+// [Observer], [Checker], [Diagnoser], [StatusColumns], [StatusOwner], [Differ],
 // [ExecDescriber] and [Seeder]. Other packages have more, such as
 // [hosaka.cc/virga/op.Owner] for operations.
 type Module interface {
