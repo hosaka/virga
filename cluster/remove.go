@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v7/shared/cliconfig"
@@ -89,7 +90,7 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 	p.Gate("the database keeps a majority without "+member, keepsMajority(member))
 
 	if incusos.FallbackUntried(c, member) {
-		p.Note(fmt.Sprintf("IncusOS on %s couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, member))
+		p.Note(fallbackNote(c, member))
 	}
 
 	p.Summary("removes " + member + " from the cluster by force")
@@ -107,6 +108,23 @@ func planRemove(p *plan.Plan, c *model.Cluster, a RemoveArgs) {
 
 	p.Post(member+" isn't a member", removed(member))
 	p.Post("no trusted certificate is named "+member, noCertificateNamed(member))
+}
+
+// fallbackNote says what the observation tried of the fallback listener of member, whose own port it didn't know.
+func fallbackNote(c *model.Cluster, member string) string {
+	tried := "couldn't be tried on its fallback listener, whose port no node reports"
+
+	ports := incusos.From(c).Nodes[member].FallbackTried
+	if len(ports) > 0 {
+		names := make([]string, len(ports))
+		for i, port := range ports {
+			names[i] = strconv.Itoa(port)
+		}
+
+		tried = "was tried on its fallback listener at the ports that other nodes report, " + Enumerated(names) + ", and nothing answered. Its own port isn't known"
+	}
+
+	return fmt.Sprintf("IncusOS on %s %s. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, tried, member)
 }
 
 // maintenance are the statuses Incus gives a member under maintenance before it looks at the heartbeat, so a member that dies in one keeps it.

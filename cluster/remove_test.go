@@ -247,11 +247,20 @@ func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 		t.Fatalf("on a real cluster with no listener's port reported the notes are %q, want first %q", notes, want)
 	}
 
-	changeNode(c, "node-2", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
+	changeNode(c, "node-1", func(n *incusos.Node) { n.FallbackTried = []int{8445, 9443} })
+
+	tried := "IncusOS on node-1 was tried on its fallback listener at the ports that other nodes report, 8445 and 9443, and nothing answered. Its own port isn't known. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
 
 	notes = removePlan(c, "node-1").Notes()
-	if !slices.Contains(notes, want) {
-		t.Fatalf("with node-2 reporting its listener's port the notes are %q, want the one about an untried listener", notes)
+	if len(notes) == 0 || notes[0] != tried {
+		t.Fatalf("with node-1 tried on the ports of others the notes are %q, want first %q", notes, tried)
+	}
+
+	changeNode(c, "node-1", func(n *incusos.Node) { n.Fallback.Address, n.FallbackTried = "10.0.0.11:8445", nil })
+
+	notes = removePlan(c, "node-1").Notes()
+	if slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, "fallback listener") }) {
+		t.Fatalf("with node-1's own listener's port known the notes are %q, want none about a listener", notes)
 	}
 
 	notes = removePlan(lost(voters(), "node-1"), "node-1").Notes()
