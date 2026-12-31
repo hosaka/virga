@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -156,10 +155,7 @@ func (i *intakeTest) initFromCluster(t *testing.T) {
 		t.Errorf("virga init names the left-out fields %q, want %s of %s alone", leftOut, secretPath, secretNode)
 	}
 
-	var want []string
-	for _, n := range i.e.Topology.Nodes {
-		want = append(want, n.Name+": "+outsideHardware)
-	}
+	want := []string{"every node: " + outsideHardware}
 
 	outside := under(stdout, "the topology has no place for this configuration of IncusOS")
 	if !slices.Equal(outside, want) || strings.Contains(stdout, "the topology has no place for the physical network") {
@@ -238,30 +234,8 @@ func (i *intakeTest) sameHardware(t *testing.T) {
 			t.Fatalf("the hardware of %s has no provider", n.Name)
 		}
 
-		if n.Hardware.Services == nil {
-			t.Fatalf("the hardware of %s has no services", n.Name)
-		}
-
-		want := i.seeded(t, n.Name, i.mirrorOf(t, n))
-		want.Services = plainServices(n.Hardware.Services)
-
-		requireSame(t, "the hardware of "+n.Name, want, n.Hardware)
+		requireSame(t, "the hardware of "+n.Name, i.seeded(t, n.Name, i.mirrorOf(t, n)), n.Hardware)
 	}
-}
-
-// plainServices has the services that listed has, each as after a plain install, which leaves its configuration empty. The engine writes no seed for them.
-func plainServices(listed *osseed.Services) *osseed.Services {
-	plain := &osseed.Services{}
-	from, to := reflect.ValueOf(listed).Elem(), reflect.ValueOf(plain).Elem()
-
-	for i := range from.NumField() {
-		service := from.Field(i)
-		if service.Kind() == reflect.Pointer && !service.IsNil() {
-			to.Field(i).Set(reflect.New(service.Type().Elem()))
-		}
-	}
-
-	return plain
 }
 
 // mirrorOf is the URL of the mirror that n was installed from. The engine keeps its port nowhere, so the rest of the URL is what the test can check.
@@ -278,7 +252,7 @@ func (i *intakeTest) mirrorOf(t *testing.T, n topology.Node) string {
 	return mirror
 }
 
-// seeded is the engine's seeds of the node as an import has to read them back.
+// seeded is the engine's seeds of the node as an import has to write them. The engine seeds no service, and an import leaves out a service that has no value.
 func (i *intakeTest) seeded(t *testing.T, node, mirror string) topology.Hardware {
 	t.Helper()
 
@@ -323,6 +297,9 @@ func (i *intakeTest) seeded(t *testing.T, node, mirror string) topology.Hardware
 
 	// virga incusos media adds incus itself.
 	h.Applications.Applications = slices.DeleteFunc(h.Applications.Applications, func(a osseed.Application) bool { return a.Name == "incus" })
+	if len(h.Applications.Applications) == 0 {
+		h.Applications = nil
+	}
 
 	if node == secretNode {
 		h.Provider.Config[secretKey] = incusos.LeftOut
