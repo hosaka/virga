@@ -628,9 +628,10 @@ s := c.Status(t, linstor.Module{})
 - **A topology without secrets.** Each secret field of a node's `hardware` is left out, marked in the file and named in the output. `virga incusos media` refuses a node that still has a mark.
 - **A report of what the topology doesn't hold,** and of what the repository's root needs before its code runs on a virtual copy.
 - **`virga status` compares the topology with the cluster,** in everything but `hardware`. Some differences fail a check, and the others are lines that fail nothing.
+- **A join is refused on a cluster whose Incus uses LINSTOR's controller while the topology has no linstor section.** Today such a join adds a member that LINSTOR doesn't list.
 - **The README describes this way in** beside the one for a new virtual cluster.
 
-**Not in this stage:** an import of the secrets, by a flag or otherwise. A seam manifest, also as a skeleton. A comparison of `hardware` with the cluster. A gate of an operation on the new checks. A value for `release` or for `created_by`. A place in the topology for a `physical` network, which comes with 13b.
+**Not in this stage:** an import of the secrets, by a flag or otherwise. A seam manifest, also as a skeleton. A comparison of `hardware` with the cluster. A gate of an operation on the new checks. The one new gate, on a join without a linstor section, comes from another rule, [A join without a section](#a-join-without-a-section). A value for `release` or for `created_by`. A place in the topology for a `physical` network, which comes with 13b.
 
 **It must not:** print a secret or write one to a file, a model or a record. Change anything on the cluster. Read the tofu state. Leave a `virga/` directory behind when it refuses.
 
@@ -732,30 +733,43 @@ The import writes a linstor section when Incus has one pool with the driver `lin
 
 ### LINSTOR without a section
 
-`main.go` loads linstor on every cluster that has LINSTOR, and the import can't always write a section. The rule is that the import goes on only where each of Virga's commands acts rightly or refuses. Where one of them acts wrongly and doesn't refuse, the import refuses the cluster.
+`main.go` loads linstor on every cluster that has LINSTOR, and the import can't always write a section. The key below is `storage.linstor.controller_connection`.
 
 | The cluster has | The import |
 |---|---|
 | the key set and one Incus pool on LINSTOR | writes the section |
-| the key unset, and a member with `incus-linstor` | writes no section and goes on, below |
-| the key set, and two or more Incus pools on LINSTOR | refuses, below |
-| the key set, and no Incus pool on LINSTOR | refuses, below |
+| the key set, and two or more Incus pools on LINSTOR | writes no section and names each pool |
+| the key set, and no Incus pool on LINSTOR | writes no section and says that Incus has no pool on LINSTOR |
+| the key unset, and a member with `incus-linstor` | writes no section and says that LINSTOR isn't set up |
 
-**With the key unset, a cluster without a section is safe.** LINSTOR is installed there and Incus doesn't use it.
+- **Where no section was written, the output says that the section has to be written by hand.** With the key set it also names the consequence: Virga refuses a join until the section is there, by the gate below.
+- **With the key set, LINSTOR must still list every member,** [The linstor section](#the-linstor-section), whatever the number of Incus pools.
+- **`incus-linstor` stays in `hardware.applications` on a cluster without a section,** [The hardware](#the-hardware), so the image of a rebuilt node has it.
 
-- **The checks of linstor hold.** `Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` hold while the key is unset on a topology without the section, [linstor](2026-12-29-module-linstor-design.md), and `linstor.described` has nothing to compare.
-- **An update pins the satellite as on any cluster with the module,** since that part goes by the application on the members and by the controller, and not by the section.
-- **A join adds nothing of LINSTOR,** and nothing is there for it to register the node with. The node's image has `incus-linstor` from its `hardware.applications`, [The hardware](#the-hardware).
-- **The output says that LINSTOR isn't set up,** and that `virga linstor setup` needs a section that the user writes.
+What Virga's commands do on such a cluster:
 
-**With the key set, a join without a section acts wrongly and doesn't refuse.** Without the section the module adds nothing to a join, [linstor](2026-12-29-module-linstor-design.md). No module answers the join for the Incus pools on LINSTOR, so 12a's rule sends the source that every member has, [A pool that the section lacks](#a-pool-that-the-section-lacks). The node becomes a member that LINSTOR doesn't list, with no satellite registered and no storage of LINSTOR, and nothing says so before a later reboot or update is refused. The checks and an update are sound there: they go by the controller, and their texts for a topology without the section name the way on by hand, `Register it with linstor node create`.
+| | The key is set | The key is unset |
+|---|---|---|
+| The checks of linstor | They go by the controller and not by the section. Their texts for a topology without the section name the way on by hand, `Register it with linstor node create`. `linstor.described` has nothing to compare. | `Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` hold, [linstor](2026-12-29-module-linstor-design.md), and `linstor.described` has nothing to compare. |
+| An update | It pins the satellite and has the controller upgraded first, since that part goes by the application on the members and by the controller. | It pins the satellite the same way. |
+| A join | Refused, by the gate below. | It adds nothing of LINSTOR, and nothing is there for it to register the node with. |
+| `virga linstor setup` | Refused, as today, whatever the key: `topology <name> has no section for linstor. Add one with the pool and the drives of LINSTOR, and run this again`, `setupSection` in `linstor/setup.go`. | The same. |
 
-So the import refuses such a cluster:
+The builder makes sure of the rows on the checks and on an update in the code before the plan leans on them.
 
-- **Two or more Incus pools on LINSTOR:** `Incus has 2 pools on LINSTOR, remote and fast, and the linstor section of a topology describes one. Virga can't manage this cluster yet`.
-- **No Incus pool on LINSTOR:** `storage.linstor.controller_connection is set and Incus has no pool on LINSTOR, so the import can't write the linstor section. Create the pool, and run this again`.
+### A join without a section
 
-The builder makes sure of each statement of this section in the code before the plan leans on it. Where the code does otherwise, the rule at the top decides.
+This gate is not part of the import. It closes a hole that is there without it: a topology that somebody wrote by hand, without a linstor section, for a cluster whose Incus uses a controller.
+
+Today the module adds nothing to a join without the section, [linstor](2026-12-29-module-linstor-design.md). No module answers the join for the Incus pools on LINSTOR, so 12a's rule sends the source that every member has, [A pool that the section lacks](#a-pool-that-the-section-lacks). The node becomes a member that LINSTOR doesn't list, with no satellite registered and no storage of LINSTOR, and nothing says so before a later reboot or update is refused.
+
+**linstor's part of a join gets a gate, `LINSTOR has a section, for <node>`.** It refuses while `storage.linstor.controller_connection` is set in the plan's model and the topology has no linstor section: `node-4 can't join: storage.linstor.controller_connection is set and the topology has no linstor section, so the join can't register node-4 with LINSTOR. Write the section, and run this again`.
+
+- **It is in `BeforeJoin`,** so `virga cluster join` has it and so does each join of a bootstrap.
+- **It passes over a node that is a member already,** as the other parts of that hook do. That node's join is done.
+- **While the key is unset it adds nothing,** and a join without a section is as today.
+- **[linstor](2026-12-29-module-linstor-design.md) gets the gate,** and its sentence that the module adds nothing to a join without the section gets this exception.
+- **Decide tests hold it:** the key set and unset, with and without the section, for a node and for a member.
 
 ### The hardware
 
@@ -816,7 +830,6 @@ A cluster that the topology can't describe is refused with the reason. That also
 | a `zfs` pool whose source on a member has neither of the two forms | [The pools](#the-pools) |
 | a pool on drives with another number of drives or another type from node to node | [The drives](#the-drives) |
 | LINSTOR that doesn't list every member | [The linstor section](#the-linstor-section) |
-| the key `storage.linstor.controller_connection` set, and not one Incus pool on LINSTOR | [LINSTOR without a section](#linstor-without-a-section) |
 | anything that the gate `topology` of the cluster module or of linstor refuses in the built topology | [The gates, the drive rule and `--wipe`](#the-gates-the-drive-rule-and---wipe) |
 
 The last row is the safety net. The import runs the built topology through `Parse` and through the checks on the sections that a bootstrap's gate runs, and a failure there is a refusal with the gate's words. A file that the import writes is so never one that Virga's own commands refuse.
@@ -952,7 +965,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - [Command line interface](2026-12-29-cli-design.md): `virga init --cluster`, and the lines of `virga status` in each format.
 - [The topology](2026-12-29-topology-design.md): the fixed value of a field that was left out, and that the load accepts it.
 - [The module interface](2026-12-29-module-interface-design.md): the optional interface `Differ`.
-- [cluster](2026-12-29-module-cluster-design.md), [linstor](2026-12-29-module-linstor-design.md) and [incusos](2026-12-29-module-incusos-design.md): the check `described` of the first two, the lines, the release line in the status of incusos, the quota of a volume in the model, the read of the hardware, the table of the fields, and the refusal of `virga incusos media`.
+- [cluster](2026-12-29-module-cluster-design.md), [linstor](2026-12-29-module-linstor-design.md) and [incusos](2026-12-29-module-incusos-design.md): the check `described` of the first two, linstor's gate on a join without a section, the lines, the release line in the status of incusos, the quota of a volume in the model, the read of the hardware, the table of the fields, and the refusal of `virga incusos media`.
 - [The test harness](2026-12-29-harness-design.md): `Differences`.
 - [Real clusters](2026-12-29-real-clusters-design.md): `virga init --cluster` among the commands that only read.
 - `README.md`: the way in from a running cluster, beside the one for a new virtual cluster. It says in one sentence that the import names IncusOS configuration outside the topology only where it differs from a plain install. It also says that a second import into an empty directory and a diff of the two files shows what changed on the cluster since, `hardware` included.
@@ -977,9 +990,9 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 | Who turns the cluster into a topology | Each module exports a plain function, and an internal package puts the file together | An optional interface of `module`: no module of a repository exists when `virga init` runs, so it has no user outside Virga. One internal package for all: the rule for a source and its inverse are then in two places. |
 | How a secret that was left out is marked | A fixed value at the field's place, with a comment | A list of paths under the node: a new key of the schema that lives only until the user is done, and the field's place is empty. A comment alone: `virga incusos media` can't find it. |
 | How a difference that fails nothing shows | Lines that a module declares, under the checks | A third result of a check: every gate, wait and harness call that judges a check then needs a rule for it. |
-| A cluster with the key set and two Incus pools on LINSTOR | Refused | No section, with both pools named: a join then adds a member that LINSTOR doesn't list, and doesn't refuse. A new gate of linstor on a join without a section, which keeps the import: a gate is a change to an operation for a cluster that few have. |
+| A cluster with the key set and not one Incus pool on LINSTOR | No section, with each pool named, and a gate of linstor that refuses a join without a section | A refusal of the import: it turns a cluster away for something that only a join needs. No gate: a join then adds a member that LINSTOR doesn't list, and doesn't refuse. |
 | How the round trip reaches its cluster | Through `--cluster`, with a client configuration of the test's own | Through `--env`: the test then proves nothing of the path that a real cluster takes. |
-| What the import does with what the topology has no place for | It writes the topology and names each such thing | A refusal: a cluster with LINSTOR has such configuration, so the import then turns most real clusters away. LINSTOR with the key set and no section is the one case that is refused, [LINSTOR without a section](#linstor-without-a-section). |
+| What the import does with what the topology has no place for | It writes the topology and names each such thing | A refusal: a cluster with LINSTOR has such configuration, so the import then turns most real clusters away. |
 | A pool that was left out and whose sources differ | Named, with the consequence for a join | A refusal: the user can write the module that answers for it after the import, and nothing but a join needs it. |
 | `release` | Empty, with a line on what the members run | What the members run: the pin is out of date after the first update, and every copy is then one release behind. |
 | `created_by` | Unset, with the key as a comment and a line in the output | `code` when the files have an `incus_storage_pool` resource: the names are often behind variables, so the import then marks every pool. A flag that marks every pool: one more thing to know before the first run. |
