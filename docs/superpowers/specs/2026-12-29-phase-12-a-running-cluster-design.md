@@ -792,17 +792,18 @@ The import reads the IncusOS configuration of each node and writes it as the nod
 
 - **From `hardware.install` only the target can be read back.** IncusOS deletes the install seed once it is installed, so a value such as `force_install` is lost.
 - **Bond members come back as MAC addresses,** also where the seed had interface names. It means the same and is harder to read.
-- **A part that IncusOS has at its value after a plain install is written all the same.** The file then shows what the node has, and `virga incusos media` builds an image that doesn't depend on the defaults of a later release.
+- **A field at the zero value of its type isn't written,** such as `false`, `0` or an empty text, and neither is a part that is then empty, such as a service that is off and has nothing set. A seed can't tell an absent field from a zero one, so `virga incusos media` builds an image that gives the node the same configuration. Every value that is set is written, also one that IncusOS has after a plain install, such as `update.channel`. A list keeps its elements and their order, so an element whose fields are all at zero is written as `{}`.
+- **`install`, `provider`, `network.proxy` and each proxy server are written when they are empty too,** because their absence means something else. `virga incusos media` refuses a node without `install`. Without `provider` IncusOS takes the provider `images`. An empty `network.proxy` starts the local proxy of IncusOS, and the key of a proxy server is its name.
 
 ### The secret fields
 
-Of `hardware` only the secret fields are left out. The section also holds the install target, the network and the services, and most clusters have few secrets in it or none. These are the fields in IncusOS 202612252003:
+Of the values in `hardware` only the secrets are left out. The section also holds the install target, the network and the services, and most clusters have few secrets in it or none. These are the fields in IncusOS 202612252003:
 
 - `network`: a WireGuard interface's `private_key`, its peers' `preshared_key`, a proxy server's `password`, and `wakeonlan_password`
 - `provider`: `token` and `server_token` in its `config`
 - `services`: NetBird's `setup_key`, Tailscale's `auth_key` and OVN's `tls_client_key`
 
-**The provider's `config` is a map,** so a key that a later IncusOS version adds is in no type, and the test on the types can't find it. For this map the import writes only the keys that the table lists as not secret. Every other key gets the mark and is named, as `token` and `server_token` are.
+**The provider's `config` is a map,** so a key that a later IncusOS version adds is in no type, and the test on the types can't find it. For this map the import writes only the keys that the table lists as not secret. Every other key that has a value gets the mark and is named, as `token` and `server_token` are.
 
 **A URL can hold a password,** as in `https://user:password@host`. The provider's `server_url` is one that IncusOS takes in this form. So every string of `hardware` that has an `@` gets the mark and is named, whatever its field. That also leaves out a value that is no secret, such as an email address or the user name of a proxy with a domain in it, and the user puts it back.
 
@@ -818,6 +819,7 @@ wireguard:
 ```
 
 - **The comment says what IncusOS does without the field where the design knows it.** That is so for a WireGuard `private_key` alone: IncusOS generates a new key when the field is missing, so a rebuilt node then comes up with a key that its peers don't know. For every other field the comment ends after `or remove the field`.
+- **An empty secret field has no mark,** since it isn't written, [The hardware](#the-hardware). So every secret field in the file is one to fill in or to remove.
 - **The output names each field that was left out,** by node and path and never with its value.
 - **The load of a topology accepts the value.** So `virga status` and a test run while the file still has a mark. A virtual copy ignores `hardware`.
 - **Only `virga incusos media` refuses it,** with exit code 2 and before it looks a release up. The refusal names the node and each path, and says the two ways on: `node node-1: hardware has 2 fields that virga init left out, network.wireguard[0].private_key and services.tailscale.auth_key. Put the value in, or remove the field`.
@@ -830,7 +832,7 @@ wireguard:
 - **A value is named only when it differs from what IncusOS has after a plain install.** A syslog address, a kernel module that is blocked and a custom CA certificate are named. The plain values are in the table of [The secret fields](#the-secret-fields). For most fields that is an empty value, and IncusOS sets two itself, `storage.scrub_schedule` to `0 4 * * 0` and `storage.trim_schedule` to `0 4 * * 6`.
 - **What every install makes for itself is never named.** These are the recovery keys of the node's encryption, `security.encryption_recovery_keys`, and `fallback_listener.trusted_client_certificates`, which IncusOS copies from the client certificates of the Incus seed. So a certificate that somebody added to that list by hand isn't named either. The pools in `storage.pools` aren't named here, since the pools and the drives of the topology come from them.
 - **A value that a module of the new `main.go` sets itself is not named.** When the import writes the linstor section, the linstor module enables the satellite's service at a join and in the setup, so that this service is on is not something that a new node lacks. Without the section it is named. The other fields of that service are named in both cases, such as the paths of its TLS configuration.
-- **Each is named by node and path, and never with a value.** Some of these fields are secret: LINSTOR's `tls_server_key`, the `key` of each Ceph keyring, the `tls_client_key` of the journal upload, and the recovery keys `encryption_recovery_keys`, `drive_recovery_keys` and `pool_recovery_keys`. The import neither prints nor writes one.
+- **Each is named by node and path, and never with a value.** On a cluster of more than one node, a path that every node has is named once, as `every node: fallback_listener.listen_address`. Some of these fields are secret: LINSTOR's `tls_server_key`, the `key` of each Ceph keyring, the `tls_client_key` of the journal upload, and the recovery keys `encryption_recovery_keys`, `drive_recovery_keys` and `pool_recovery_keys`. The import neither prints nor writes one.
 - **A `physical` network is named the same way,** with its name. A virtual copy lacks it until 13b, and the user knows that before the first test.
 
 ### What the import refuses
@@ -874,7 +876,7 @@ The output is plain text on stdout, in this order, and a part without content is
 2. the secret fields that were left out
 3. the pools: the line on `created_by` for each pool of the sections, then the pools that were left out, the notes on LINSTOR and the notes on the pools, which are the quotas that differ
 4. the line on the release
-5. what the topology has no place for
+5. what the topology has no place for, first what every node has and then the rest by node
 6. the report on the root
 7. the next steps
 
@@ -966,14 +968,15 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 
 - **Every other check passes,** and the test asserts that too, so a new failure doesn't hide behind the table. Three other places in a status ask whether the target is virtual: the read of the offers, which no status of this test makes, the routes to a node that didn't answer, and `cluster.described`. On a real cluster that check compares the addresses of the members, and it takes a drive by its `id` and not by its name. It passes here, because the import wrote both from this cluster, the `address` of each node from the member list and the `id` of each drive from IncusOS's storage state. If a run shows another check that fails, either the table gets it with its reason, or what makes it fail is corrected.
 - **The written topology is the one that built the cluster,** in the nodes, the drives, the pools, `in_local` and `local_quota`. The names of the drives can differ, since the import names them after the pools.
-- **The same test compares the hardware.** A virtual cluster carries no `hardware` from its topology. The engine writes each node's seeds itself, `internal/seed`. So the test compares the imported `hardware` of each node with the seeds that the engine wrote for that node: the install target, the interface with its MAC address, address, route and roles, the DNS and the time zone, the update configuration, the provider and the applications.
+- **The same test compares the hardware.** A virtual cluster carries no `hardware` from its topology. The engine writes each node's seeds itself, `internal/seed`. So the test compares the imported `hardware` of each node with the seeds that the engine wrote for that node: the install target, the interface with its MAC address, address, route and roles, the DNS and the time zone, the update configuration, the provider and the applications. The engine seeds no service, so the test also holds that the file has none.
 - **The test lists the differences that the design expects, and any other difference fails it.** Before the import it sets one secret field on one node through the IncusOS API, and expects that field left out, marked in the file and named in the output. The field is `server_token` in the provider's `config`, because it must not disturb the node. IncusOS's provider `images` doesn't read that key. With `token` in its place the provider registers the node with its server at once, [Assumptions about upstream](../../UPSTREAM.md). The install values that IncusOS deletes have no case on a virtual node, whose install seed has the target alone, and the list says so.
-- **The same import names one field outside `hardware`,** `fallback_listener.listen_address` on each node. The engine fixes the port of that listener after an install, because Virga reaches a node whose Incus is down through it. For the rest a virtual cluster is a plain install, so any other name there is a wrong plain value in the table.
+- **The same import names one field outside `hardware`,** `fallback_listener.listen_address`, once for every node. The engine fixes the port of that listener after an install, because Virga reaches a node whose Incus is down through it. For the rest a virtual cluster is a plain install, so any other name there is a wrong plain value in the table.
 - **The media refusal runs in that test too:** `virga incusos media` on the node with the mark is refused and names the path.
 - **Bonds as MAC addresses stay with the unit tests.** A virtual node has one interface, and a second one is a change to the engine that this stage doesn't need.
 - **Unit tests of the import** on the recorded models and on recorded answers of the IncusOS API: the three groups of pools, each refusal with its text, the names of the drives, a left-out pool whose sources differ, the comments of `created_by`, and the report on the root from a directory of files.
 - **Unit tests of the linstor section** on `test/models/linstor.json`. No system test has a cluster with LINSTOR, and the examples are repositories to copy and not test rigs, so this part of the import has no live proof in this stage.
 - **Unit tests of the list of secret fields:** the walk over IncusOS's types, each field left out and named, a key of the provider's `config` that the table lacks, a read that fails without a part of an answer in its error, the mark and its comment in the file, the load that accepts the mark, and the refusal of `virga incusos media`.
+- **Unit tests of the zero values:** the exact file of a hardware with services that are off, which reads back with the same meaning and gives the same seeds, and the parts that are written when they are empty.
 - **Decide tests of the two checks and the two lines,** on models that the test changes, with one case for each row of the table of states.
 - **A test of a module's status** holds that `virga incusos status` has the release line after its other lines, and that the status of linstor lists `linstor.described`.
 - **Tests of the command:** the lines in each format of `virga status`, and the help of `virga init` with `--cluster`.

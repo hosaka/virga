@@ -74,7 +74,7 @@ virga test
 
 `virga init` and `virga status` only read the cluster. `virga/topology.yaml` then has the nodes, their drives, the storage pools and the IncusOS configuration of each node. `virga status` compares that file with the cluster, and `virga test` builds a virtual copy. Before the first test, read the output of `virga init`. It says what your infrastructure code needs on the copy, and which storage pools Virga creates there.
 
-Virga doesn't copy secrets. Each secret field of the IncusOS configuration has the value `left-out-by-virga-init`, and the output names the field. `virga incusos media`, which builds the install image of a node, refuses a node with such a field, so put the value in or remove the field first. The recovery keys of the nodes are neither copied nor named, because a new install makes its own.
+Virga doesn't copy secrets. Each secret field that is set in the IncusOS configuration has the value `left-out-by-virga-init` in the file, and the output names the field. `virga incusos media`, which builds the install image of a node, refuses a node with such a field, so put the value in or remove the field first. The recovery keys of the nodes are neither copied nor named, because a new install makes its own.
 
 The topology has no place for some of the IncusOS configuration, such as the logging. `virga init` names such configuration only where it differs from a plain install.
 
