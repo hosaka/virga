@@ -43,7 +43,7 @@ The stages are built in this order, each with a plan of its own. 13c and 13d nee
   - The mark is the field `ConfigUnread` of `cluster.Instance`. It is true when Incus gave no config at all for the instance.
   - The status `Error` isn't the test. Incus builds the entry of such an instance with the name, the project, the location and the status `Error` only, but an instance that Incus read can have that status too. An instance that Incus read always has `volatile` keys, so an absent config is the sign. The comment of the field gives this reason.
 
-**Proven by:** the tests these items name, and the areas `cluster` and `env`.
+**Proven by:** the tests these items name, and the areas `cluster` and `env`. `just test system cluster env` passed, 20 of 20 tests. With two environments at once it took 29 minutes, of which `cluster` took 26 minutes and `env` 7 minutes. The run had the new test `TestClusterStartRefusesALostMember`. In it, `TestClusterRemoveAndRejoin` recorded `test/models/lost.json` and `removed.json` again.
 
 ## Phase 13b: a node of a plain cluster is replaced
 
