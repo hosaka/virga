@@ -77,10 +77,9 @@ const onControllersVersion = "'s satellite is the controller's version"
 func (Module) BeforeJoin(p *plan.Plan, c *model.Cluster, a cluster.JoinArgs) {
 	s := sectionGate(p, c, "the linstor section, for "+a.Node)
 	_, member := c.Members[a.Node]
-	_, written := c.Topology.Modules[moduleName]
 
 	switch {
-	case !written && !member && From(c).Controller.Connection != "":
+	case !hasSection(c) && !member && From(c).Controller.Connection != "":
 		p.Gate("LINSTOR has a section, for "+a.Node, noSectionWhileSet(a.Node))
 	case s == nil:
 	case From(c).Controller.Connection == "":

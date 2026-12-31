@@ -103,7 +103,8 @@
 //     refuse --wipe for a drive of LINSTOR, which virga linstor setup takes.
 //   - While the key is set, a node that joins becomes a satellite and gets its
 //     LINSTOR storage before it joins. This is so in virga cluster join, and in
-//     a bootstrap that somebody runs again to add a node.
+//     a bootstrap that somebody runs again to add a node. Both commands refuse
+//     that join while the topology has no section for linstor.
 //
 // [Module] also takes part in the operations of the modules cluster and
 // incusos. Virga calls the methods for that, and a module author doesn't. Their
