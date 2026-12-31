@@ -106,10 +106,14 @@ func renamed(c *model.Cluster, name, to string) {
 
 // incusPool gives the cluster a zfs pool in place of the pool data, with the source of every member.
 func incusPool(c *model.Cluster, name, source string) {
-	s := cluster.From(c)
-	delete(s.Drivers, "data")
-	delete(s.Pools, "data")
+	delete(cluster.From(c).Drivers, "data")
+	delete(cluster.From(c).Pools, "data")
+	addPool(c, name, source)
+}
 
+// addPool gives the cluster a zfs pool more, with the source of every member.
+func addPool(c *model.Cluster, name, source string) {
+	s := cluster.From(c)
 	s.Drivers[name] = cluster.Driver{Name: "zfs"}
 	s.Pools[name] = map[string]cluster.Pool{}
 
@@ -219,16 +223,41 @@ func TestBuildWithoutANetworkConfiguration(t *testing.T) {
 	}
 }
 
+const (
+	offline   = "node-2 is Offline, and every member must be Online. Run this command again when node-2 is Online"
+	evacuated = "node-3 is Evacuated, and every member must be Online. Run this command again when node-3 is Online"
+	forms     = ". Virga expects data/incus there, for a pool on the node's drives, or local/data, for a volume in the pool local of IncusOS"
+)
+
 func TestBuildRefusesAMemberThatIsNotOnline(t *testing.T) {
 	c := recorded(t, "clustered.json")
-	changeMember(c, "node-2", func(m *model.Member) { m.Status = model.Offline })
 	changeMember(c, "node-3", func(m *model.Member) { m.Status = model.Evacuated })
-	changeNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no route to host" })
+	requireRefused(t, c, evacuated)
 
-	requireRefused(t, c,
-		"node-2 is Offline, and every member must be Online. Run this command again when node-2 is Online",
-		"node-3 is Evacuated, and every member must be Online. Run this command again when node-3 is Online",
-	)
+	cluster.From(c).Pools["data"]["node-1"] = cluster.Pool{Status: "Created", Source: "tank/incus"}
+	requireRefused(t, c, evacuated, "pool data has the source tank/incus on node-1"+forms)
+}
+
+// The member that isn't Online explains the missing reading, so no reason is made up from it.
+func TestBuildRefusesAMemberThatIsOff(t *testing.T) {
+	for what, unread := range map[string]func(c *model.Cluster){
+		"the node": func(c *model.Cluster) {
+			changeNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no route to host" })
+		},
+		"the pool":       func(c *model.Cluster) { cluster.From(c).Pools["data"]["node-2"] = cluster.Pool{Unread: "timed out"} },
+		"the pools":      func(c *model.Cluster) { cluster.From(c).PoolsUnread = "timed out" },
+		"the controller": func(c *model.Cluster) { linstor.From(c).Controller.Unread = "timed out" },
+	} {
+		t.Run(what, func(t *testing.T) {
+			c := withLINSTOR(t)
+			changeMember(c, "node-2", func(m *model.Member) { m.Status = model.Offline })
+			changeMember(c, "node-3", func(m *model.Member) { m.Status = model.Evacuated })
+			cluster.From(c).Pools["data"]["node-1"] = cluster.Pool{Status: "Created", Source: "tank/incus"}
+			unread(c)
+
+			requireRefused(t, c, offline, evacuated)
+		})
+	}
 }
 
 func TestBuildCollectsEveryReason(t *testing.T) {
@@ -242,7 +271,6 @@ func TestBuildCollectsEveryReason(t *testing.T) {
 		t.Fatalf("linstor refuses with %v, want one reason", unlisted)
 	}
 
-	forms := ". Virga expects data/incus there, for a pool on the node's drives, or local/data, for a volume in the pool local of IncusOS"
 	requireRefused(t, c,
 		"pool data has the source tank/incus on node-1"+forms,
 		"pool data has the source tank/incus on node-3"+forms,
@@ -267,33 +295,54 @@ func TestBuildRefusesADriveNameOfBothSections(t *testing.T) {
 
 // The checks of the built topology are the ones that a bootstrap's gate runs, and their words are the refusal.
 func TestBuildRefusesWhatVirgaRefuses(t *testing.T) {
-	onOnePool := withLINSTOR(t)
-	for name, satellite := range linstor.From(onOnePool).Satellites {
-		satellite.OSPools = map[string]string{"linstor": "bulk"}
-		linstor.From(onOnePool).Satellites[name] = satellite
+	const (
+		oneAddress = "topology: node-1 and node-2 have the same address 10.171.2.11:8443"
+		noVolume   = ` has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`
+		section    = "topology lab: the section of module "
+		onOnePool  = section + "linstor: pool bulk of module cluster and LINSTOR's storage would both be the IncusOS pool bulk on a member"
+	)
+
+	atOneAddress := func(c *model.Cluster) {
+		changeMember(c, "node-2", func(m *model.Member) { m.Address = "10.171.2.11:8443" })
 	}
 
-	renamed(onOnePool, "data", "bulk")
-	incusPool(onOnePool, "bulk", "bulk/incus")
+	notVolumes := func(c *model.Cluster) {
+		addPool(c, "2nd", "local/2nd")
+		addPool(c, "3rd", "local/3rd")
+	}
 
-	notAVolume := recorded(t, "clustered.json")
-	incusPool(notAVolume, "2nd", "local/2nd")
+	bothOnBulk := func(c *model.Cluster) {
+		for name, satellite := range linstor.From(c).Satellites {
+			satellite.OSPools = map[string]string{"linstor": "bulk"}
+			linstor.From(c).Satellites[name] = satellite
+		}
 
-	atOneAddress := recorded(t, "clustered.json")
-	changeMember(atOneAddress, "node-2", func(m *model.Member) { m.Address = "10.171.0.11:8443" })
+		renamed(c, "data", "bulk")
+		incusPool(c, "bulk", "bulk/incus")
+	}
 
 	for what, tc := range map[string]struct {
-		c    *model.Cluster
-		want string
+		change []func(c *model.Cluster)
+		want   []string
 	}{
-		"a cluster pool on LINSTOR's IncusOS pool": {onOnePool, "pool bulk of module cluster and LINSTOR's storage would both be the IncusOS pool bulk on a member"},
-		"a pool that no volume can be named after": {notAVolume, `pool 2nd has in_local, and its name must then be a letter`},
-		"two members at one address":               {atOneAddress, "topology: node-1 and node-2 have the same address 10.171.0.11:8443"},
+		"two members at one address":               {[]func(*model.Cluster){atOneAddress}, []string{oneAddress}},
+		"pools that no volume can be named after":  {[]func(*model.Cluster){notVolumes}, []string{section + "cluster: pool 2nd" + noVolume, section + "cluster: pool 3rd" + noVolume}},
+		"a cluster pool on LINSTOR's IncusOS pool": {[]func(*model.Cluster){bothOnBulk}, []string{onOnePool}},
+		"all of them, and a member that isn't Online": {
+			[]func(*model.Cluster){atOneAddress, bothOnBulk, notVolumes, func(c *model.Cluster) {
+				changeMember(c, "node-3", func(m *model.Member) { m.Status = model.Evacuated })
+			}},
+			[]string{evacuated, oneAddress, section + "cluster: pool 2nd" + noVolume, section + "cluster: pool 3rd" + noVolume, onOnePool},
+		},
 	} {
-		_, err := intake.Build(t.Context(), "lab", tc.c, plain)
-		if !errors.Is(err, intake.ErrRefused) || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("Build() on %s = %v, want a refusal with %q", what, err, tc.want)
-		}
+		t.Run(what, func(t *testing.T) {
+			c := withLINSTOR(t)
+			for _, change := range tc.change {
+				change(c)
+			}
+
+			requireRefused(t, c, tc.want...)
+		})
 	}
 }
 

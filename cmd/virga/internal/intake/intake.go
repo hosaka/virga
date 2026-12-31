@@ -62,28 +62,19 @@ func Build(ctx context.Context, name string, c *model.Cluster, hardware func(ctx
 		return Result{}, err
 	}
 
-	// A member that isn't Online has unread parts, so nothing else is judged beside it.
 	reasons := notOnline(c, members)
-	if len(reasons) > 0 {
-		return Result{}, refused(reasons...)
-	}
 
-	err = unread(c, members)
-	if err != nil {
+	storage, err := read(c, members)
+
+	switch {
+	case err != nil && len(reasons) > 0:
+		// A member that isn't Online explains why a part of the cluster wasn't read.
+		return Result{}, refused(reasons...)
+	case err != nil:
 		return Result{}, err
 	}
 
-	storage := linstor.Import(c)
-	if storage.Unread != nil {
-		return Result{}, storage.Unread
-	}
-
 	local := cluster.Import(c, storage.Pools)
-
-	reasons = slices.Concat(local.Refusals, storage.Refusals, sameNames(members, local.Drives, storage.Drives))
-	if len(reasons) > 0 {
-		return Result{}, refused(reasons...)
-	}
 
 	r := Result{
 		Topology: &topology.Topology{Name: name, Modules: sections(local, storage)},
@@ -91,28 +82,36 @@ func Build(ctx context.Context, name string, c *model.Cluster, hardware func(ctx
 		Report:   report(c, members, local, storage),
 	}
 
+	for _, node := range members {
+		r.Topology.Nodes = append(r.Topology.Nodes, topology.Node{
+			Name:    node,
+			Address: withoutIncusPort(c.Members[node].Address),
+			Drives:  slices.Concat(local.Drives[node], storage.Drives[node]),
+		})
+	}
+
+	reasons = slices.Concat(reasons, local.Refusals, storage.Refusals, r.failures(local.Pools, sameNames(members, local.Drives, storage.Drives)))
+	if len(reasons) > 0 {
+		return Result{}, refused(reasons...)
+	}
+
 	var skip []string
 	if storage.Section != nil {
 		skip = []string{satellite}
 	}
 
-	for _, node := range members {
+	for i, node := range members {
 		h, err := hardware(ctx, node, skip)
 		if err != nil {
 			return Result{}, err
 		}
 
-		r.add(node, h, topology.Node{
-			Name:     node,
-			Address:  withoutIncusPort(c.Members[node].Address),
-			Drives:   slices.Concat(local.Drives[node], storage.Drives[node]),
-			Hardware: h.Seeds,
-		})
+		r.add(i, h)
 	}
 
 	r.Topology, err = r.readBack()
 	if err != nil {
-		return Result{}, err
+		return Result{}, refused(err)
 	}
 
 	return r, nil
@@ -133,6 +132,18 @@ func notOnline(c *model.Cluster, members []string) []error {
 	}
 
 	return reasons
+}
+
+// read is what linstor reads from c, or what c lacks because a read failed.
+func read(c *model.Cluster, members []string) (linstor.Imported, error) {
+	err := unread(c, members)
+	if err != nil {
+		return linstor.Imported{}, err
+	}
+
+	storage := linstor.Import(c)
+
+	return storage, storage.Unread
 }
 
 // unread is what c lacks of incusos and cluster because a read failed, nil when it lacks nothing that the topology or the report needs.
@@ -273,10 +284,13 @@ func withoutIncusPort(address string) string {
 	return host
 }
 
-// add puts node into the topology, and what its hardware h lacks into the report. The first node gives the topology its domain and time zone.
-func (r *Result) add(name string, h incusos.Hardware, node topology.Node) {
+// add gives the node at i its hardware, and the report what h lacks of it. The first node gives the topology its domain and time zone.
+func (r *Result) add(i int, h incusos.Hardware) {
+	node := &r.Topology.Nodes[i]
+	node.Hardware = h.Seeds
+
 	network := h.Seeds.Network
-	if len(r.Topology.Nodes) == 0 && network != nil {
+	if i == 0 && network != nil {
 		if network.DNS != nil {
 			r.Topology.Domain = network.DNS.Domain
 		}
@@ -286,18 +300,16 @@ func (r *Result) add(name string, h incusos.Hardware, node topology.Node) {
 		}
 	}
 
-	r.Topology.Nodes = append(r.Topology.Nodes, node)
-
 	if len(h.LeftOut) > 0 {
-		r.Report.LeftOut[name] = h.LeftOut
+		r.Report.LeftOut[node.Name] = h.LeftOut
 	}
 
 	if len(h.Outside) > 0 {
-		r.Report.Outside[name] = h.Outside
+		r.Report.Outside[node.Name] = h.Outside
 	}
 }
 
-// readBack is the topology as Virga reads its file. A file that Virga's own commands would refuse is a refusal with their words.
+// readBack is the topology as Virga reads its file, or why Virga refuses to load it.
 func (r *Result) readBack() (*topology.Topology, error) {
 	file, err := YAML(*r, "")
 	if err != nil {
@@ -306,24 +318,57 @@ func (r *Result) readBack() (*topology.Topology, error) {
 
 	t, err := topology.Parse(file)
 	if err != nil {
-		return nil, refused(err)
+		return nil, err
 	}
 
-	err = t.CheckModules(append([]string{incusosModule, clusterModule}, r.Modules...))
+	return t, t.CheckModules(append([]string{incusosModule, clusterModule}, r.Modules...))
+}
+
+// failures are why Virga's own commands would refuse the topology: its file, and the sections with the pools of the cluster section. clashes are the ones of sameNames.
+func (r *Result) failures(pools []cluster.PoolSettings, clashes []error) []error {
+	var (
+		failures []error
+		passed   []cluster.PoolSettings
+	)
+
+	_, err := r.readBack()
 	if err != nil {
-		return nil, refused(err)
+		failures = append(failures, err)
 	}
 
-	// The check of the linstor section starts with that of the cluster section, but only when there is a linstor section.
-	_, err = cluster.SettingsOf(t)
+	// A check stops at its first failure, so each pool is checked by itself, and the linstor section beside the pools that passed.
+	for _, p := range pools {
+		_, err := cluster.SettingsOf(r.with(p))
+		if err != nil {
+			failures = append(failures, err)
+
+			continue
+		}
+
+		passed = append(passed, p)
+	}
+
+	failures = append(failures, clashes...)
+	checked := r.with(passed...)
+
+	_, err = cluster.SettingsOf(checked)
+	if err == nil && len(clashes) == 0 {
+		// It takes two drives of one name for one drive, which the clashes say better.
+		_, err = linstor.SettingsOf(checked)
+	}
+
 	if err != nil {
-		return nil, refused(err)
+		failures = append(failures, err)
 	}
 
-	_, err = linstor.SettingsOf(t)
-	if err != nil {
-		return nil, refused(err)
-	}
+	return failures
+}
 
-	return t, nil
+// with is the topology whose cluster section has pools alone.
+func (r *Result) with(pools ...cluster.PoolSettings) *topology.Topology {
+	t := *r.Topology
+	t.Modules = maps.Clone(t.Modules)
+	t.Modules[clusterModule] = cluster.Settings{Pools: pools}
+
+	return &t
 }
