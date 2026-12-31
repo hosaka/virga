@@ -8,10 +8,11 @@ import (
 	"os"
 	"syscall"
 
-	"hosaka.cc/virga"
+	"hosaka.cc/virga/cli"
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/start"
 	"hosaka.cc/virga/layer"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
@@ -29,7 +30,7 @@ func main() {
 	// A virga that started this process may have set it.
 	_ = os.Unsetenv(adapter.DirEnv)
 
-	virga.Run(virga.Setup{
+	start.Run(cli.Config{
 		Modules:  []module.Module{incusos.Module{}, cluster.Module{}},
 		Layers:   []layer.Layer{cluster.Clustered},
 		Topology: topology.Reference(),
