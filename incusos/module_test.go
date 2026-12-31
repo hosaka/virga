@@ -760,6 +760,22 @@ func TestObserveHalfRead(t *testing.T) {
 	}
 }
 
+func TestObserveReadsQuotas(t *testing.T) {
+	target := newTarget(t, true)
+	node := installedNode(t, target)
+	node.Handle("/os/1.0/system/storage", osapi.SystemStorage{Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{
+		Name:    "local",
+		Volumes: []osapi.SystemStoragePoolVolume{{Name: "data", QuotaInBytes: 21474836480}, {Name: "incus"}},
+	}}}})
+
+	got := incusos.From(observed(t, target, node.Addr())).Nodes["node-1"].Pools[0]
+
+	want := map[string]int64{"data": 21474836480}
+	if !reflect.DeepEqual(got.Quotas, want) || !slices.Equal(got.Volumes, []string{"data", "incus"}) {
+		t.Fatalf("the pool has the volumes %v with the quotas %v, want data and incus with %v", got.Volumes, got.Quotas, want)
+	}
+}
+
 func TestObserveUnreadApplication(t *testing.T) {
 	target := newTarget(t, true)
 	node := installedNode(t, target)

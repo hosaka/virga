@@ -686,11 +686,24 @@ func pools(in []osapi.SystemStoragePool) []Pool {
 
 	for _, p := range in {
 		var volumes []string
+
+		var quotas map[string]int64
+
 		for _, v := range p.Volumes {
 			volumes = append(volumes, v.Name)
+
+			if v.QuotaInBytes == 0 {
+				continue
+			}
+
+			if quotas == nil {
+				quotas = map[string]int64{}
+			}
+
+			quotas[v.Name] = int64(v.QuotaInBytes)
 		}
 
-		out = append(out, Pool{Name: p.Name, Type: p.Type, Drives: p.Devices, Volumes: volumes})
+		out = append(out, Pool{Name: p.Name, Type: p.Type, Drives: p.Devices, Volumes: volumes, Quotas: quotas})
 	}
 
 	return out
