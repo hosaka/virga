@@ -311,31 +311,54 @@ func (Module) BeforeFirstReboot(p *plan.Plan, c *model.Cluster, a incusos.Update
 	p.Wait(plan.Wait{Name: afterUpgrade, Check: controllerRunsStaged, Deadline: controllerDeadline, OnFailure: beforeRoll})
 }
 
-// comingVersion is the version of the satellite each member of c has once an update staged it: the one a member has from the update's release or a newer one already, or that of what the provider offers, which can be newer than the release too.
+// comingVersion is the version of the satellite each member of c has once an update staged it, or why that isn't known, as the end of a plan's sentence.
 func comingVersion(c *model.Cluster) (string, error) {
+	coming := comingOf(c)
+	if coming.why != "" {
+		return "", errors.New(coming.why)
+	}
+
+	return coming.version, nil
+}
+
+// comingSatellite is the satellite that an update brings the members to, or why its version isn't known.
+type comingSatellite struct {
+	version    string
+	release    string // the release that has the satellite
+	why        string // why there is no version, as the end of a plan's sentence
+	unread     string // the error of the read that didn't give the version, "" without one
+	notOffered bool   // whether why is that no member staged the satellite and the provider doesn't offer the release
+}
+
+// comingOf is the satellite each member of c has once an update staged it: the one a member has from the update's release or a newer one already, or that of what the provider offers, which can be newer than the release too.
+func comingOf(c *model.Cluster) comingSatellite {
 	release := releaseToStage(c)
 
 	for _, member := range slices.Sorted(maps.Keys(c.Members)) {
 		staged := From(c).Nodes[member].Staged
 		if staged != "" && release != "" && releaseStaged(c, member) >= release {
-			return staged, nil
+			return comingSatellite{version: staged, release: release}
 		}
 	}
 
-	offer, _ := incusos.Offered(c)
+	const noOffer = "nor what the members' provider offers"
+
+	offer, found := incusos.Offered(c)
 
 	switch {
+	case !found:
+		return comingSatellite{release: release, why: noOffer}
 	case offer.Unread != "":
-		return "", fmt.Errorf("what the members' provider offers wasn't read: %s", offer.Unread)
+		return comingSatellite{release: release, why: "what the members' provider offers wasn't read: " + offer.Unread, unread: offer.Unread}
 	case offer.Release == "" || offer.Release < release:
-		return "", errors.New("nor what the members' provider offers")
+		return comingSatellite{release: release, why: noOffer, notOffered: offer.Channel != ""}
 	case offer.SatelliteUnread != "":
-		return "", fmt.Errorf("the version %s carries wasn't read: %s", offer.Release, offer.SatelliteUnread)
+		return comingSatellite{release: offer.Release, why: fmt.Sprintf("the version %s carries wasn't read: %s", offer.Release, offer.SatelliteUnread), unread: offer.SatelliteUnread}
 	case offer.Satellite == "":
-		return "", fmt.Errorf("the version %s carries wasn't read", offer.Release)
+		return comingSatellite{release: offer.Release, why: fmt.Sprintf("the version %s carries wasn't read", offer.Release)}
 	}
 
-	return offer.Satellite, nil
+	return comingSatellite{version: offer.Satellite, release: offer.Release}
 }
 
 // summarize says which version of LINSTOR an update of c brings it to.

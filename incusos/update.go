@@ -212,7 +212,7 @@ that Virga downloaded while it was the newest. VIRGA_RELEASE names the one to st
 
     VIRGA_RELEASE=202612192303 virga test -- -run TestUpdate`,
 	Examples: []string{"virga incusos update --cluster home --dry-run", "virga incusos update --cluster home", "virga incusos update --cluster home --stage-only", "virga incusos update --cluster home --detach"},
-	Observe:  observeOffers,
+	Observe:  ObserveOffers,
 	Plan:     planUpdate,
 	TakesPart: func(m module.Module) bool {
 		_, updater := m.(Updater)
@@ -716,50 +716,103 @@ func stage(p *plan.Plan, c *model.Cluster, a UpdateArgs, release string) {
 // and channel, the provider has no release on the channel, or a member runs a
 // newer release than the offered one.
 //
-// Only the model that [Update] builds its plan from has the offers. On any
-// other model, Target finds a release only when the members staged one.
+// Only a model that [ObserveOffers] read into has the offers. That is the model
+// that [Update] builds its plan from, and the model of the statuses of incusos
+// and linstor. On any other model, Target finds a release only when the members
+// staged one.
+//
+// err is for the plan of an update, so it can end with advice on how to go on.
+// [NextUpdate] names the same release with a text for a status.
 func Target(c *model.Cluster) (release string, unknown bool, err error) {
+	t := targetOf(c)
+	if t.why != "" {
+		return "", t.unknown, errors.New(t.why + t.advice)
+	}
+
+	return t.release, false, nil
+}
+
+// updateTarget is what an update brings the members to: its release, or why it has none.
+type updateTarget struct {
+	release string
+	why     string // why there is no release, without advice
+	advice  string // what a plan says after why
+	unknown bool   // whether why is that Virga doesn't know what the provider offers
+	status  string // what a status says in place of why, "" where it says why
+}
+
+// targetOf is the target of an update of c, which Target gives to a plan and NextUpdate to a status.
+func targetOf(c *model.Cluster) updateTarget {
 	s := From(c)
 
 	read := membersRead(c)
 	if len(read) == 0 {
-		return "", false, errors.New("Virga couldn't read the IncusOS API of any member")
+		t := updateTarget{why: "Virga couldn't read the IncusOS API of any member"}
+
+		_, err := c.MemberNames()
+		if errors.Is(err, model.ErrNoCluster) {
+			t.status = "not known, no cluster is formed"
+		}
+
+		return t
 	}
 
-	err = agree(c)
+	err := agree(c)
 	if err != nil {
-		return "", false, err
+		return updateTarget{why: err.Error(), status: "not known, " + apart(c, read)}
 	}
 
 	staged, ok := stagedByAll(c, read)
 	if ok {
-		return staged, false, nil
+		return updateTarget{release: staged}
 	}
 
 	n := s.Nodes[read[0]]
 	url, channel := serverURL(n), n.Update.Channel
 	offer, found := Offered(c)
 
-	why := neverSaid(n)
+	t := updateTarget{why: neverSaid(n), advice: stageOnlyHint + virtualHint(s), unknown: true}
 
 	switch {
-	case why != "":
+	case t.why != "":
 	case !found:
-		why = fmt.Sprintf("Virga didn't read what %s offers on channel %s", url, channel)
+		t.why = fmt.Sprintf("Virga didn't read what %s offers on channel %s", url, channel)
+		t.status = "not known, Virga didn't read what the images server offers on the channel " + channel
 	case offer.Unread != "":
-		why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, offer.Unread)
+		t.why = fmt.Sprintf("the index at %s couldn't be read when the update began: %s", url, offer.Unread)
+		t.status = "not known, the images server wasn't read"
 	case offer.Release == "":
-		return "", false, errors.New(virtualHint(s, fmt.Sprintf("%s has no release on the members' channel %s, so there is no update", url, channel)))
+		t.why = fmt.Sprintf("%s has no release on the members' channel %s, so there is no update", url, channel)
+		t.advice, t.unknown = virtualHint(s), false
+		t.status = "none, the images server has no release on the channel " + channel
 	default:
-		err = noneNewer(c, read, offer)
-		if err != nil {
-			return "", false, err
-		}
-
-		return offer.Release, false, nil
+		t = offeredTarget(c, read, offer)
 	}
 
-	return "", true, errors.New(virtualHint(s, why+stageOnlyHint))
+	return t
+}
+
+// offeredTarget is the release that o has, unless a member of read runs a newer one, since IncusOS installs no older one.
+func offeredTarget(c *model.Cluster, read []string, o Offer) updateTarget {
+	var newer, running []string
+
+	for _, name := range read {
+		release := From(c).Nodes[name].Release
+		// Releases are timestamps of one width, so they compare as strings.
+		if release > o.Release {
+			newer = append(newer, fmt.Sprintf("%s (%s)", name, release))
+			running = append(running, name+" runs "+release)
+		}
+	}
+
+	if len(newer) == 0 {
+		return updateTarget{release: o.Release}
+	}
+
+	return updateTarget{
+		why:    fmt.Sprintf("the provider offers %s on channel %s, older than what runs on %s, and IncusOS installs no older release, so no update brings every member to it", o.Release, o.Channel, strings.Join(newer, ", ")),
+		status: fmt.Sprintf("none, %s, newer than the offered %s", strings.Join(running, " and "), o.Release),
+	}
 }
 
 // neverSaid is why what n's provider offers is never known, "" where its index says it.
@@ -774,32 +827,13 @@ func neverSaid(n Node) string {
 	}
 }
 
-// noneNewer holds when no member of read runs a release newer than o's, since IncusOS installs no older one.
-func noneNewer(c *model.Cluster, read []string, o Offer) error {
-	var newer []string
-
-	for _, name := range read {
-		running := From(c).Nodes[name].Release
-		// Releases are timestamps of one width, so they compare as strings.
-		if running > o.Release {
-			newer = append(newer, fmt.Sprintf("%s (%s)", name, running))
-		}
-	}
-
-	if len(newer) == 0 {
-		return nil
-	}
-
-	return fmt.Errorf("the provider offers %s on channel %s, older than what runs on %s, and IncusOS installs no older release, so no update brings every member to it", o.Release, o.Channel, strings.Join(newer, ", "))
-}
-
-// virtualHint is text, ended on a virtual cluster with how one gets a release to update to.
-func virtualHint(s *State, text string) string {
+// virtualHint is how a virtual cluster gets a release to update to, "" for a real one.
+func virtualHint(s *State) string {
 	if s.Virtual {
-		return text + pinnedHint
+		return pinnedHint
 	}
 
-	return text
+	return ""
 }
 
 // membersRead are the members whose nodes were read, by name.

@@ -36,3 +36,6 @@ func ShortenStart(t *testing.T, within, retry time.Duration) {
 
 	t.Cleanup(func() { startWithin, startRetry = savedWithin, savedRetry })
 }
+
+// AfterUpgrade is the name of the wait that an update stops at while the controller has its old version.
+const AfterUpgrade = afterUpgrade

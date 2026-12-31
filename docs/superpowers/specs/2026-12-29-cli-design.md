@@ -14,7 +14,8 @@ The binary is built with a repository's modules, so its help lists exactly the o
 
 | Command | What it does |
 |---|---|
-| `virga status` | the cluster's state, each loaded module's part and its checks. Exit code 0 when it could observe, whatever the checks say. A status for each module comes with phase 12c, [Phase 12c: a status for each module](2026-12-29-phase-12-a-running-cluster-design.md#phase-12c-a-status-for-each-module). |
+| `virga status` | the cluster's state, each loaded module's part and its checks. Exit code 0 when it could observe, whatever the checks say. |
+| `virga <module> status` | the status of a module that has one, [The module interface](2026-12-29-module-interface-design.md): a table with a row for each node, lines for what belongs to no single row, and the module's checks. A part that is empty is left out. It observes once and changes nothing. Exit code 0 when the cluster was read, whatever the lines and the checks say, and 1 when it couldn't be read or the status's own read returned an error. [linstor](2026-12-29-module-linstor-design.md#the-status), [incusos](2026-12-29-module-incusos-design.md#the-status) and [ovn](2026-12-29-module-ovn-design.md#the-status) have one. |
 | `virga <module> <operation>` | an operation: `virga cluster remove node-1`, `virga incusos update` |
 | `virga <module> <local command>` | a module's command that reaches no cluster, [The module interface](2026-12-29-module-interface-design.md): `virga incusos media node-1` |
 | `virga <module> <check>` | a check: `virga linstor synced`. It observes once and prints `ok    <check>` or `fail  <check>: <reason>`, or with `--format json` or `yaml` its result as a document. Exit code 0 when it holds, 1 when it doesn't or the observation failed. A check that doesn't hold prints nothing on stderr. |
@@ -59,7 +60,7 @@ A module is a noun and its operations, checks and local commands are its verbs. 
 |---|---|---|
 | `--cluster <remote>` | every command that reaches a cluster | names a real cluster, [Real clusters](2026-12-29-real-clusters-design.md) |
 | `--env <name>` | the same commands | names a virtual cluster. The default is the topology's name. |
-| `--format csv\|json\|table\|yaml\|compact` | every list and `virga status` | Incus's formats, rendered by Incus's own code |
+| `--format csv\|json\|table\|yaml\|compact` | every list, `virga status` and `virga <module> status` | Incus's formats, rendered by Incus's own code. In a module's status `table` and `compact` have the table, the lines with their labels padded to one width, and the module's checks. `csv` has the rows of the table alone. `json` and `yaml` have the document of `virga status`, with the model that the status read into and the results of every module's checks, and beside them `lines`, a list of `label` and `text`. |
 | `--format yaml\|json` | every show | a show's document, `yaml` by default. It is nested, so it has no table. |
 | `-c` | every list | the columns |
 | `--dry-run` | every operation | prints the plan and changes nothing |
@@ -86,7 +87,7 @@ The help is for someone who knows how operating systems and Incus work and hasn'
 - **Sentences are plain and short,** 32 words at most, and a paragraph has 6 lines at most. `TestHelpIsPlain` in `cmd/virga` holds every command of every module of Virga to this. It isn't in `cli`, since the `go.sum` of each `virga/` lists what the tests of `cli` import.
 - **A check's help says what it covers and what it leaves to other checks,** from its `Summary` and `Covers`, [The model and checks](2026-12-29-model-and-checks-design.md).
 - **A command that reads a cluster says how.** It sends GET requests, and a module that runs commands for its part names them, `module.ExecDescriber`, [The model and checks](2026-12-29-model-and-checks-design.md).
-- **`virga status --help` explains each column,** by the column's `Help`, [The model and checks](2026-12-29-model-and-checks-design.md).
+- **`virga status --help` explains each column,** by the column's `Help`, [The model and checks](2026-12-29-model-and-checks-design.md). The help of a module's status does the same, and the help of the module's group names the status beside its operations and checks.
 - **`virga incusos media --help` lists what `hardware` can have,** with an example that a test builds seeds from.
 
 An error follows the same rules: what happened, why, and what to do about it.

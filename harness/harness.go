@@ -27,6 +27,8 @@
 //   - [Cluster.Check] and [Cluster.Eventually] observe the cluster and judge
 //     the result with a check, such as [hosaka.cc/virga/cluster.Healthy]. To
 //     observe is to read the state of the cluster, which changes nothing.
+//   - [Cluster.Status] observes the cluster and returns what the status of a
+//     module says of it.
 //   - [Cluster.Do] runs an operation, which is a command that changes the
 //     cluster, such as virga cluster join. [Cluster.Refused] and
 //     [Cluster.Fails] run an operation that must not succeed.
@@ -447,6 +449,48 @@ func (c *Cluster) Check(t testing.TB, check model.Check) {
 	if err != nil {
 		c.fail(t, fmt.Errorf("the check doesn't hold: %w", err))
 	}
+}
+
+// Status observes the cluster one time and returns what the status of m says of
+// it, as the command virga <module> status does. m is a module of the setup,
+// such as linstor.Module{}. Status calls the status's Observe, which reads what
+// the status needs beyond the observation, and it changes nothing on the
+// cluster. It fails the test if the observation or that Observe fails.
+//
+// The report has the header and the rows of the table, and the lines under it.
+// [module.Report.Text] returns the texts of the lines with one label.
+//
+// A status can read what a release offers. To have a release there, offer it
+// with [Cluster.Offer] first, as before an update:
+//
+//	c.Offer(t, to)
+//	report := c.Status(t, linstor.Module{})
+//	t.Log(report.Text("next update"))
+func (c *Cluster) Status(t testing.TB, m module.StatusOwner) module.Report {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	loaded, err := module.Order(c.modules)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	observed, err := c.run.Observe(t.Context())
+	if err != nil {
+		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
+	}
+
+	s := m.Status()
+	if s.Observe != nil {
+		err = s.Observe(t.Context(), c.run.Target(), observed)
+		if err != nil {
+			c.fail(t, fmt.Errorf("reading what the status needs: %w", err))
+		}
+	}
+
+	return module.ReportOf(s, observed, loaded)
 }
 
 // Eventually waits until check holds, as a wait in the plan of an operation

@@ -46,6 +46,7 @@ func TestUpdateMovesLINSTOR(t *testing.T) {
 	before := controllerOf(t, c)
 
 	c.Offer(t, to)
+	coming := comingLINSTOR(t, c)
 	c.Do(t, incusos.Update.With(incusos.UpdateArgs{}))
 
 	c.Check(t, everyMemberRuns(to))
@@ -57,6 +58,11 @@ func TestUpdateMovesLINSTOR(t *testing.T) {
 		t.Logf("LINSTOR's version changed from %s to %s", before.Version, after.Version)
 	}
 
+	if after.Version != coming {
+		t.Fatalf("LINSTOR's controller has %s, want the %s that the status named before the update", after.Version, coming)
+	}
+
+	requireSatellites(t, c, coming)
 	volume.requireKept(t, c)
 	c.Check(t, controllerRunsOn(before.Member))
 
@@ -187,6 +193,51 @@ func (g grownVolume) requireKept(t *testing.T, c *harness.Cluster) {
 	read := strings.TrimRight(onMember(t, c, g.app, "dd", "if="+g.device(), "bs=512", "skip="+g.oldEnd(), "count=1"), "\n\x00")
 	if read != g.marker {
 		t.Fatalf("the grown part of the app's volume starts with %q, want the %q written before", read, g.marker)
+	}
+}
+
+// comingLINSTOR is the LINSTOR version that linstor's status says the next update brings or leaves.
+func comingLINSTOR(t *testing.T, c *harness.Cluster) string {
+	t.Helper()
+
+	next := c.Status(t, linstor.Module{}).Text("next update")
+	if len(next) != 1 {
+		t.Fatalf("linstor's status has the next update lines %q, want one", next)
+	}
+
+	rest, brings := strings.CutPrefix(next[0], "brings LINSTOR ")
+	if brings && !strings.Contains(rest, "the module controller upgrades it") {
+		t.Fatalf("the next update %q doesn't say that the module controller upgrades it", next[0])
+	}
+
+	if !brings {
+		var leaves bool
+
+		rest, leaves = strings.CutPrefix(next[0], "leaves LINSTOR at ")
+		if !leaves {
+			t.Fatalf("the next update %q names no LINSTOR version", next[0])
+		}
+	}
+
+	version, _, _ := strings.Cut(rest, " ")
+
+	return strings.TrimSuffix(version, ",")
+}
+
+// requireSatellites fails the test unless linstor's status has the version as the SATELLITE of every node.
+func requireSatellites(t *testing.T, c *harness.Cluster, version string) {
+	t.Helper()
+
+	status := c.Status(t, linstor.Module{})
+	column := slices.Index(status.Header, "SATELLITE")
+	if column < 0 || len(status.Rows) == 0 {
+		t.Fatalf("linstor's status has %q and %d rows, want a row for each node with SATELLITE", status.Header, len(status.Rows))
+	}
+
+	for _, row := range status.Rows {
+		if row[column] != version {
+			t.Fatalf("linstor's status has %q with the row %q, want the SATELLITE %s", status.Header, row, version)
+		}
 	}
 }
 

@@ -64,6 +64,8 @@ The last lines a failed install prints on stderr go into the operation's record 
 - **A version that `packages.linbit.com` lacks** fails the step `upgrade LINSTOR's controller`, before any member has rebooted, and the old controller runs on. Run `virga operation resume <id>` once the repository has the version.
 - **A controller whose instance is stopped** fails that step too, before anything is installed. The error has the command that starts it.
 
+Before an update, `virga linstor status` says which LINSTOR version the update brings and whether the module's `UpgradeController` upgrades the controller.
+
 A repository without this module has its controller upgraded by hand. The update stops before the first reboot and names the version. Install that where the controller runs, then run `virga operation resume <id>`.
 
 `virga incusos reboot <member>` looks after LINSTOR the same way for one member.

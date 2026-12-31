@@ -24,6 +24,7 @@ type Module interface {
 | `module.Checker` | the module's checks, `Checks` |
 | `module.Diagnoser` | what the module finds out about a node when a wait runs out of time |
 | `module.StatusColumns` | columns in the table of `virga status` |
+| `module.StatusOwner` | a status of its own, the command `virga <module> status`, below |
 | `module.ExecDescriber` | which commands `Observe` runs in instances, for the help |
 | `module.Seeder` | what the module adds to a node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) |
 | `op.Owner`, `op.LocalOwner` | the module's operations and its local commands, below |
@@ -113,3 +114,36 @@ A module can have a command that reaches no cluster and has no plan, as `virga i
 - The command takes no `--cluster` and no `--env`, and prints plain text whatever `--format` says.
 - An error that wraps `op.ErrRefused` ends it with exit code 2, any other with 1.
 - An operation, a check and a local command of one module can't share a name.
+
+## A status
+
+A module can have a status, the command `virga <module> status`. It shows more about the module's part of the cluster than `virga status` does, and it changes nothing, [Command line interface](2026-12-29-cli-design.md). The module implements `module.StatusOwner`:
+
+```go
+// package module
+type StatusOwner interface {
+	Status() Status
+}
+
+type Status struct {
+	Description string
+	Columns     []Column
+	Lines       func(c *model.Cluster, loaded []Module) []Line
+	Observe     func(ctx context.Context, t *Target, c *model.Cluster) error
+}
+
+type Line struct {
+	Label, Text string
+}
+```
+
+The module declares what the status shows, and Virga draws it in every format.
+
+- **`Columns` are the columns of the table after `NODE`,** which Virga adds as the first column. The rows are the nodes of the model by name, as in `virga status`. A status without columns has no table.
+- **`Lines` gives the lines under the table,** in the order that the status shows them. A label can repeat. `loaded` are the modules that Virga loaded, in the order in which it observes them, so a line can say what another module does. The columns get the model alone. Each line is one line of text, and Virga doesn't wrap it. If `Lines` is nil, the status has no lines.
+- **`Observe` reads what the status needs beyond the observation,** into the model, and changes nothing on the cluster. It has the meaning of the `Observe` of an operation's spec: Virga calls it once, on the model that it observed, before it asks the columns and the lines. A read that fails puts its reason into the model, and a line shows it. If the status can't go on at all, `Observe` returns an error.
+- **`Description` is the text that the command's help starts with.** A status with an `Observe` says there which requests that read sends and to whom, because the help of the other commands that read the cluster promises requests to the cluster alone.
+- **`StatusColumns` is for `virga status` alone.** A module can have it, a status, or both, and the two lists of columns are independent.
+- **`status` is then a name that the module can't give anything else.** If a module with a status has an operation, a check or a local command of that name, Virga refuses to start.
+
+`module.ReportOf` turns a status, a model and the loaded modules into the header, the rows and the lines. The command and [the harness](2026-12-29-harness-design.md) both draw from it.
