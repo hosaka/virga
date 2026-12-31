@@ -3,6 +3,7 @@ package adapter_test
 import (
 	"bytes"
 	"errors"
+	"go/format"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -117,6 +118,49 @@ func TestInit(t *testing.T) {
 	refusesTopology(t, dir)
 }
 
+// TestInitWithATopologyAndModules needs the network as TestInit does.
+func TestInitWithATopologyAndModules(t *testing.T) {
+	goTool := goTool(t)
+	in := t.TempDir()
+
+	const document = "# mine\nname: home\nnodes:\n  - name: node-1\n"
+
+	var stderr bytes.Buffer
+
+	err := adapter.Init(t.Context(), adapter.InitOptions{In: in, Name: "home", Replace: checkout(t, goTool), Topology: []byte(document), Modules: []string{"linstor", "ovn"}, Stderr: &stderr})
+	if err != nil {
+		t.Fatalf("Init() = %v\n%s", err, &stderr)
+	}
+
+	dir := filepath.Join(in, "virga")
+
+	written, err := os.ReadFile(filepath.Join(dir, "topology.yaml"))
+	if err != nil || string(written) != document {
+		t.Errorf("topology.yaml = %q, %v, want %q", written, err, document)
+	}
+
+	path := filepath.Join(dir, "main.go")
+	explains(t, path, "Modules:  []module.Module{incusos.Module{}, cluster.Module{}, linstor.Module{}, ovn.Module{}},\n")
+
+	written, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	formatted, err := format.Source(written)
+	if err != nil || !bytes.Equal(formatted, written) {
+		t.Errorf("main.go isn't as gofmt writes it, %v:\n%s", err, written)
+	}
+
+	vet := exec.CommandContext(t.Context(), goTool, "vet", "-tags", "virga", ".")
+	vet.Dir = dir
+
+	out, err := vet.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go vet: %v\n%s", err, out)
+	}
+}
+
 // createdInHelp are the files that virga init --help says it creates, sorted.
 func createdInHelp(t *testing.T) []string {
 	t.Helper()
@@ -209,6 +253,41 @@ func requireNone(t *testing.T, path string) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Lstat(%s) = %v, want nothing there", path, err)
 	}
+}
+
+func TestCheckSaysWhatInitRefuses(t *testing.T) {
+	goTool(t)
+
+	in := t.TempDir()
+	good := adapter.InitOptions{In: in, Name: "lab", Version: "v0.1.0"}
+
+	err := adapter.Check(good)
+	if err != nil {
+		t.Errorf("Check() = %v, want nothing to refuse", err)
+	}
+
+	badName, badReplace := good, good
+	badName.Name, badReplace.Replace = "Lab", in
+
+	taken := good
+	taken.In = t.TempDir()
+	write(t, filepath.Join(taken.In, "virga"), "a file")
+
+	for want, o := range map[error]adapter.InitOptions{adapter.ErrName: badName, adapter.ErrNotCheckout: badReplace, adapter.ErrExists: taken} {
+		err := adapter.Check(o)
+		if !errors.Is(err, want) {
+			t.Errorf("Check() = %v, want %v", err, want)
+		}
+	}
+
+	t.Setenv("PATH", "")
+
+	err = adapter.Check(good)
+	if !errors.Is(err, adapter.ErrNoGo) {
+		t.Errorf("Check() without a go tool = %v, want ErrNoGo", err)
+	}
+
+	requireNone(t, filepath.Join(in, "virga"))
 }
 
 func TestInitRemovesWhatItWroteWhenTidyFails(t *testing.T) {

@@ -5,10 +5,9 @@ import (
 	_ "embed"
 
 	"hosaka.cc/virga"
-	"hosaka.cc/virga/cluster"
-	"hosaka.cc/virga/incusos"
-	"hosaka.cc/virga/layer"
-	"hosaka.cc/virga/module"
+{{- range .Imports}}
+	"hosaka.cc/virga/{{.}}"
+{{- end}}
 )
 
 //go:embed topology.yaml
@@ -16,7 +15,7 @@ var topologyYAML []byte
 
 // setup loads the modules in Modules. After you import another one and add it there, run go mod tidy in this directory.
 var setup = virga.Setup{
-	Modules:  []module.Module{incusos.Module{}, cluster.Module{}},
+	Modules:  []module.Module{incusos.Module{}, cluster.Module{}{{range .Modules}}, {{.}}.Module{}{{end}}},
 	Topology: virga.Topology("topology.yaml", topologyYAML),
 	Layers:   []layer.Layer{cluster.Clustered},
 }
