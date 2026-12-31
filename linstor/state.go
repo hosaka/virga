@@ -195,7 +195,8 @@ type Satellite struct {
 	// OSPools has the IncusOS pool under each ZFS storage pool of the node,
 	// by the name of the storage pool. It is the pool of the dataset that the
 	// storage pool is on. A storage pool of another kind, such as a diskless
-	// one, has no entry, and OSPools is nil when no storage pool has one.
+	// one, has no entry, and neither has a ZFS one whose answer has no
+	// dataset property. OSPools is nil when no storage pool has one.
 	OSPools map[string]string `json:"os_pools,omitempty"`
 }
 

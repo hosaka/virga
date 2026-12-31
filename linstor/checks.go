@@ -452,22 +452,27 @@ func membersListed(c *model.Cluster, s *State, nodes []string) error {
 		return nil
 	}
 
-	var unlisted []string
+	return unlisted(c, s, nodes)
+}
+
+// unlisted fails for the members among nodes that the lists don't have, whatever the topology says.
+func unlisted(c *model.Cluster, s *State, nodes []string) error {
+	var missing []string
 
 	for _, node := range nodes {
 		_, member := c.Members[node]
 		_, listed := s.Satellites[node]
 
 		if member && !listed {
-			unlisted = append(unlisted, node)
+			missing = append(missing, node)
 		}
 	}
 
-	if len(unlisted) == 0 {
+	if len(missing) == 0 {
 		return nil
 	}
 
-	return model.WontRecover(fmt.Errorf("LINSTOR doesn't list %s. Run virga linstor setup", cluster.Enumerated(unlisted)))
+	return model.WontRecover(fmt.Errorf("LINSTOR doesn't list %s. Run virga linstor setup", cluster.Enumerated(missing)))
 }
 
 // satelliteOnline holds when node's satellite is ONLINE.
