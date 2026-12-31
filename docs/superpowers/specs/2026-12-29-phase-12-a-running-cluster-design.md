@@ -974,7 +974,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - **The media refusal runs in that test too:** `virga incusos media` on the node with the mark is refused and names the path.
 - **Bonds as MAC addresses stay with the unit tests.** A virtual node has one interface, and a second one is a change to the engine that this stage doesn't need.
 - **Unit tests of the import** on the recorded models and on recorded answers of the IncusOS API: the three groups of pools, each refusal with its text, the names of the drives, a left-out pool whose sources differ, the comments of `created_by`, and the report on the root from a directory of files.
-- **Unit tests of the linstor section** on `test/models/linstor.json`. No system test has a cluster with LINSTOR, and the examples are repositories to copy and not test rigs, so this part of the import has no live proof in this stage.
+- **Unit tests of the linstor section** on `test/models/linstor.json`. No system test has a cluster with LINSTOR, and the examples are repositories to copy and not test rigs, so no system test proves this part of the import. One import of a real cluster with LINSTOR wrote the section that was written by hand before, [Roadmap](../../ROADMAP.md#tested-on-real-hardware).
 - **Unit tests of the list of secret fields:** the walk over IncusOS's types, each field left out and named, a key of the provider's `config` that the table lacks, a read that fails without a part of an answer in its error, the mark and its comment in the file, the load that accepts the mark, and the refusal of `virga incusos media`.
 - **Unit tests of the zero values:** the exact file of a hardware with services that are off, which reads back with the same meaning and gives the same seeds, and the parts that are written when they are empty.
 - **Decide tests of the two checks and the two lines,** on models that the test changes, with one case for each row of the table of states.
@@ -994,7 +994,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - `docs/TESTING.md`: the area that the round trip is in.
 - `AGENTS.md`: one sentence beside the rule on `--cluster`. A system test may use `--cluster` when it sets `INCUS_CONF` to a directory that it made, whose only remote is its own environment. `--yes` and `model record` stay forbidden with it.
 - `docs/UPSTREAM.md`: a row for each fact about IncusOS that the work finds, such as what a node does without a secret field.
-- `docs/ROADMAP.md`: the stage is built. Further work gets a live proof of the import of the linstor section.
+- `docs/ROADMAP.md`: the stage is built. Further work gets a system test of the import on a cluster with LINSTOR.
 
 ### Where the code lives
 
