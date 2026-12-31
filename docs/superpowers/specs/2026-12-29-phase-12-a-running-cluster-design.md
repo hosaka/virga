@@ -633,7 +633,7 @@ s := c.Status(t, linstor.Module{})
 
 **Not in this stage:** an import of the secrets, by a flag or otherwise. A seam manifest, also as a skeleton. A comparison of `hardware` with the cluster. A gate of an operation on the new checks. The one new gate, on a join without a linstor section, comes from another rule, [A join without a section](#a-join-without-a-section). A value for `release` or for `created_by`. A place in the topology for a `physical` network, which comes with 13b.
 
-**It must not:** print a secret or write one to a file, a model or a record. Change anything on the cluster. Read the tofu state. Leave a `virga/` directory behind when it refuses.
+**It must not:** print a secret or write one to a file, a model, a record or Virga's log. Change anything on the cluster. Read the tofu state. Leave a `virga/` directory behind when it refuses.
 
 ### It reads the cluster and not the infrastructure code
 
@@ -773,7 +773,7 @@ Today the module adds nothing to a join without the section, [linstor](2026-12-2
 
 ### The hardware
 
-The import reads the IncusOS configuration of each node and writes it as the node's `hardware`. The read is a function of the package `incusos` that asks the node's IncusOS API through the target and returns the seeds, the paths of the fields that it left out, and the configuration outside `hardware` that it names. Nothing of this read enters a model or a record. A model is written to disk with a record, and `hardware` stays out of every model for that reason, [The topology](2026-12-29-topology-design.md).
+The import reads the IncusOS configuration of each node and writes it as the node's `hardware`. The read is a function of the package `incusos` that asks the node's IncusOS API through the target and returns the seeds, the paths of the fields that it left out, and the configuration outside `hardware` that it names. Nothing of this read enters a model or a record. No answer of it goes into Virga's log or into the text of an error, so an error of the read names the node, the request and the kind of failure, and never a part of an answer. A model is written to disk with a record, and `hardware` stays out of every model for that reason, [The topology](2026-12-29-topology-design.md).
 
 | Part of `hardware` | Where it comes from |
 |---|---|
@@ -795,6 +795,8 @@ Of `hardware` only the secret fields are left out. The section also holds the in
 - `network`: a WireGuard interface's `private_key`, its peers' `preshared_key`, a proxy server's `password`, and `wakeonlan_password`
 - `provider`: `token` and `server_token` in its `config`
 - `services`: NetBird's `setup_key`, Tailscale's `auth_key` and OVN's `tls_client_key`
+
+**The provider's `config` is a map,** so a key that a later IncusOS version adds is in no type, and the test on the types can't find it. For this map the import writes only the keys that the table lists as not secret. Every other key gets the mark and is named, as `token` and `server_token` are.
 
 **Virga keeps the list of these fields itself.** The IncusOS API returns them in plain text, and nothing in its types marks them as secret. The list is one table in the package `incusos`. It has every field of the IncusOS configuration that the import reads, inside `hardware` and outside it, and says of each whether it is secret and which value it has after a plain install. A test walks IncusOS's types and fails on a field that the table lacks. So a new IncusOS version can't add a field that nobody looked at.
 
@@ -842,6 +844,7 @@ In the working directory the import changes only what every `virga init` does, t
 - which providers the code needs
 - where member names are written into resources and not into a placement file
 - whether the code has an `incus_storage_pool` resource, and in which files
+- which files of values are in the root and ignored by git, by their names from the directory listing. The import opens none of them. Those are often the files of secrets, which the seam manifest has to write for a copy.
 
 **What a root is.** A root is a directory at or under the working directory in which git lists a `.tf` file, unless a `module` block of a listed file names that directory as its local source, a `source` that starts with `./` or `../`. So a repository with one root and forty modules gets one part and not forty-one. A `source` is always a literal string in tofu, so the import reads it without evaluating the code.
 
@@ -955,7 +958,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - **Bonds as MAC addresses stay with the unit tests.** A virtual node has one interface, and a second one is a change to the engine that this stage doesn't need.
 - **Unit tests of the import** on the recorded models and on recorded answers of the IncusOS API: the three groups of pools, each refusal with its text, the names of the drives, a left-out pool whose sources differ, the comments of `created_by`, and the report on the root from a directory of files.
 - **Unit tests of the linstor section** on `test/models/linstor.json`. No system test has a cluster with LINSTOR, and the examples are repositories to copy and not test rigs, so this part of the import has no live proof in this stage.
-- **Unit tests of the list of secret fields:** the walk over IncusOS's types, each field left out and named, the mark and its comment in the file, the load that accepts the mark, and the refusal of `virga incusos media`.
+- **Unit tests of the list of secret fields:** the walk over IncusOS's types, each field left out and named, a key of the provider's `config` that the table lacks, a read that fails without a part of an answer in its error, the mark and its comment in the file, the load that accepts the mark, and the refusal of `virga incusos media`.
 - **Decide tests of the two checks and the two lines,** on models that the test changes, with one case for each row of the table of states.
 - **A test of a module's status** holds that `virga incusos status` has the release line after its other lines, and that the status of linstor lists `linstor.described`.
 - **Tests of the command:** the lines in each format of `virga status`, and the help of `virga init` with `--cluster`.

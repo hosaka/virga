@@ -18,7 +18,7 @@
 - Test first for every change of behaviour: the failing case, then the code.
 - No implementer runs a system test, an example's scenario, an `incus` command or anything with `--cluster`. `just check`, `just test` and `go test` are theirs. The runs on a virtual cluster are in Task 15 and are the controller's.
 - Nothing under `test/models/` changes. A test that needs a field that the recorded models lack sets it on the loaded model.
-- No secret is printed or written to a file, a model or a record. No test fixture holds a value that looks like a real key. Use `secret-value-1` and the like, and assert that the output and the file don't contain it.
+- No secret is printed or written to a file, a model, a record or Virga's log. No answer of the hardware read goes into the log or into the text of an error. No test fixture holds a value that looks like a real key. Use `secret-value-1` and the like, and assert that the output and the file don't contain it.
 - The import changes nothing on the cluster. Its reads are GET requests alone.
 - No new dependency. Contributions stay compatible with Apache 2.0.
 - `cluster.Healthy` and `PoolSources` keep their behaviour and their texts. `cluster/checks_test.go` passes unchanged but for new tests.
@@ -107,9 +107,11 @@ func LeftOutIn(h topology.Hardware) []string
   - `TestReadHardwareSkipsApplications`: with `skip == []string{"incus-linstor"}` the applications are those of the node without `incus` and `incus-linstor`. With `skip == nil` they have `incus-linstor`.
   - `TestReadHardwareNamesWhatIsOutside`: a syslog address and a blocked kernel module are in `Outside` by their paths. A node of plain values gives an empty `Outside`. The recovery keys are never in it, and a secret value outside `hardware` is named by its path alone.
   - `TestReadHardwareKeepsBondMembersAsMACs`: a bond whose members are MAC addresses comes back with the same members.
+  - `TestReadHardwareMarksUnknownProviderKeys`: the provider's `config` has `server_url`, which the table lists as not secret, and `new_key: secret-value-9`, which the table doesn't list. `server_url` comes back as it is, `new_key` comes back as `LeftOut`, and `provider.config.new_key` is in `Hardware.LeftOut`.
+  - `TestReadHardwareErrorsQuoteNoAnswer`: a node that answers the network configuration with a body that holds `secret-value-1` and doesn't decode, and a node that answers it and then fails the next request. In both the error names the node and the request's path, and neither the error's text nor anything that the test's log writer got contains `secret-value-1` or another part of a body.
   - `TestLeftOutIn`: finds a mark in a struct field and in the provider's `config`.
 - [ ] **Step 4: Run them.** Expected: FAIL.
-- [ ] **Step 5: Write `ReadHardware` and `LeftOutIn`.** The read never writes to `c`.
+- [ ] **Step 5: Write `ReadHardware` and `LeftOutIn`.** The read never writes to `c`. For the provider's `config` it writes only the keys that the table lists as not secret, and marks every other key. It decodes the answers itself and builds its errors from the node, the path and the kind of failure, and it uses no helper that logs a body or quotes one in an error. Read `Client.Get` and `decode` in `incusos/client.go` first, and if they quote a body, don't pass their error on.
 - [ ] **Step 6: Run** `just check && just test`. Expected: PASS.
 - [ ] **Step 7: Commit** `incusos: Read the hardware of a node without its secrets`.
 
@@ -141,8 +143,8 @@ func LeftOutIn(h topology.Hardware) []string
 ```go
 // package cluster
 
-// Read is what ReadSection returns.
-type Read struct {
+// Imported is what Import returns.
+type Imported struct {
 	Pools    []PoolSettings              // the pools of the section, by name
 	Drives   map[string][]topology.Drive // the drives that the pools need on each node
 	LeftOut  []LeftOutPool               // the pools that the section doesn't get
@@ -156,22 +158,22 @@ type LeftOutPool struct {
 }
 
 // skip are the names of the Incus pools that another module owns.
-func ReadSection(c *model.Cluster, skip []string) Read
+func Import(c *model.Cluster, skip []string) Imported
 
 // DriveNames returns the names of count drives of the IncusOS pool.
 func DriveNames(pool string, count int) []string
 ```
 
 - [ ] **Step 1: Write the failing tests** on `test/models/` models that the test changes:
-  - `TestReadSectionWritesAPoolOnDrives`: `data/incus` on every member gives the pool `data`, driver `zfs`, drives `[data]`, and on each node a drive `data` with the id of the IncusOS pool's drive without `/dev/disk/by-id/`. A pool of two drives gives `data1` and `data2` in the order of the ids and the pool's type as `layout`. One drive of the type `zfs-raid0` gives no `layout`.
-  - `TestReadSectionPutsLocalVolumesInLocal`: `local/data` on `node-2` and `node-3` gives `in_local: [node-2, node-3]`, and `local_quota: 20GiB` when both volumes have 21474836480. With different quotas the key is empty and `Quotas` names each volume.
-  - `TestReadSectionLeavesPoolsOut`: Incus's `local`, a pool of `skip` and a pool with the driver `dir` are in `LeftOut` and not in `Pools`. One whose sources differ has `Sources` set, and `Refusals` is empty.
-  - `TestReadSectionRefusesAnotherSource`: `pool data has the source tank/incus on node-2. Virga expects data/incus there, for a pool on the node's drives, or local/data, for a volume in the pool local of IncusOS`.
-  - `TestReadSectionRefusesUnevenDrives`: two drives on `node-1` and one on `node-2` is refused, and the text names both nodes with their numbers. Another type from node to node is refused the same way.
+  - `TestImportWritesAPoolOnDrives`: `data/incus` on every member gives the pool `data`, driver `zfs`, drives `[data]`, and on each node a drive `data` with the id of the IncusOS pool's drive without `/dev/disk/by-id/`. A pool of two drives gives `data1` and `data2` in the order of the ids and the pool's type as `layout`. One drive of the type `zfs-raid0` gives no `layout`.
+  - `TestImportPutsLocalVolumesInLocal`: `local/data` on `node-2` and `node-3` gives `in_local: [node-2, node-3]`, and `local_quota: 20GiB` when both volumes have 21474836480. With different quotas the key is empty and `Quotas` names each volume.
+  - `TestImportLeavesPoolsOut`: Incus's `local`, a pool of `skip` and a pool with the driver `dir` are in `LeftOut` and not in `Pools`. One whose sources differ has `Sources` set, and `Refusals` is empty.
+  - `TestImportRefusesAnotherSource`: `pool data has the source tank/incus on node-2. Virga expects data/incus there, for a pool on the node's drives, or local/data, for a volume in the pool local of IncusOS`.
+  - `TestImportRefusesUnevenDrives`: two drives on `node-1` and one on `node-2` is refused, and the text names both nodes with their numbers. Another type from node to node is refused the same way.
   - `TestDriveNames`: `("data", 1)` is `[data]`, `("my-data", 2)` is `[mydata1 mydata2]`, `("seed", 1)` is `[seed1]`, and a name of 40 letters with 12 drives gives names of 30 characters at most.
-  - `TestReadSectionPassesItsOwnGate`: for each model above that isn't refused, a topology built from the result passes `SettingsOf`.
+  - `TestImportPassesItsOwnGate`: for each model above that isn't refused, a topology built from the result passes `SettingsOf`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Write `ReadSection` and `DriveNames`.** Two pools whose drives get the same name: the second pool's drives get the next free number, and the test `TestDriveNamesStayApart` holds it.
+- [ ] **Step 3: Write `Import` and `DriveNames`.** Two pools whose drives get the same name: the second pool's drives get the next free number, and the test `TestDriveNamesStayApart` holds it.
 - [ ] **Step 4: Run** `just check && just test`. Expected: PASS.
 - [ ] **Step 5: Commit** `cluster: Read the section of a topology from a model`.
 
@@ -187,8 +189,8 @@ func DriveNames(pool string, count int) []string
 ```go
 // package linstor
 
-// Read is what ReadSection returns.
-type Read struct {
+// Imported is what Import returns.
+type Imported struct {
 	Present  bool                        // the cluster has LINSTOR, so main.go loads the module
 	Section  *Settings                   // nil when no section is written
 	Pools    []string                    // the Incus pools on LINSTOR, for the cluster section to leave out
@@ -197,20 +199,20 @@ type Read struct {
 	Refusals []error
 }
 
-func ReadSection(c *model.Cluster) Read
+func Import(c *model.Cluster) Imported
 ```
 
   - If `storage.linstor.controller_connection` is set or a member has the application `incus-linstor`, `Present` is true.
 
 - [ ] **Step 1: Write the failing tests** on `test/models/linstor.json`, with `PlaceCounts` and `OSPools` set by the test:
-  - `TestReadSectionWritesTheSection`: `pool`, `drives`, `diskless` for a member without a storage pool, and `place_count`. If `storage_pool`, `os_pool` or `place_count` has the default of `Settings`, it is left out.
-  - `TestReadSectionWithoutASection`: one case for each row of the spec's table in "LINSTOR without a section". Two Incus pools on LINSTOR give `Section == nil`, both names in `Pools` and a note that names both and says that the section has to be written by hand and that Virga refuses a join until it is there. No Incus pool with the key set gives the same with its own sentence. The key unset with `incus-linstor` on a member gives `Present`, no section, and a note that LINSTOR isn't set up, without the sentence on a join.
-  - `TestReadSectionRefusesUnlistedMembers`: with the key set and a member that LINSTOR doesn't list, the refusal is `Synced`'s sentence, `LINSTOR doesn't list node-2. Run virga linstor setup`.
-  - `TestReadSectionNamesWhatItCantExpress`: a second storage pool on a member is in `Notes`, by node and name.
-  - `TestReadSectionOnAClusterWithoutLINSTOR`: `Present` is false and everything else is zero.
-  - `TestReadSectionPassesItsOwnGate`: a topology built from a written section passes `settingsOf` and its `check`.
+  - `TestImportWritesTheSection`: `pool`, `drives`, `diskless` for a member without a storage pool, and `place_count`. If `storage_pool`, `os_pool` or `place_count` has the default of `Settings`, it is left out.
+  - `TestImportWithoutASection`: one case for each row of the spec's table in "LINSTOR without a section". Two Incus pools on LINSTOR give `Section == nil`, both names in `Pools` and a note that names both and says that the section has to be written by hand and that Virga refuses a join until it is there. No Incus pool with the key set gives the same with its own sentence. The key unset with `incus-linstor` on a member gives `Present`, no section, and a note that LINSTOR isn't set up, without the sentence on a join.
+  - `TestImportRefusesUnlistedMembers`: with the key set and a member that LINSTOR doesn't list, the refusal is `Synced`'s sentence, `LINSTOR doesn't list node-2. Run virga linstor setup`.
+  - `TestImportNamesWhatItCantExpress`: a second storage pool on a member is in `Notes`, by node and name.
+  - `TestImportOnAClusterWithoutLINSTOR`: `Present` is false and everything else is zero.
+  - `TestImportPassesItsOwnGate`: a topology built from a written section passes `settingsOf` and its `check`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Write `ReadSection`.** A controller that wasn't read is an error for Task 10's caller, so return it as a refusal that wraps `errListsUnread` or `errControllerUnread`, and Task 10 turns those two into exit code 1.
+- [ ] **Step 3: Write `Import`.** A controller that wasn't read is an error for Task 10's caller, so return it as a refusal that wraps `errListsUnread` or `errControllerUnread`, and Task 10 turns those two into exit code 1.
 - [ ] **Step 4: Run** `just check && just test`. Expected: PASS.
 - [ ] **Step 5: Commit** `linstor: Read the section of a topology from a model`.
 
@@ -291,7 +293,7 @@ func (c *Cluster) Differences(t testing.TB) []module.Line
 - Create: `internal/intake/intake.go`, `internal/intake/intake_test.go`, `internal/intake/file.go`, `internal/intake/file_test.go`
 
 **Interfaces:**
-- Consumes: `cluster.ReadSection`, `linstor.ReadSection`, `incusos.ReadHardware`, `incusos.LeftOut`.
+- Consumes: `cluster.Import`, `linstor.Import`, `incusos.ReadHardware`, `incusos.LeftOut`.
 - Produces:
 
 ```go
@@ -330,7 +332,7 @@ func YAML(r Result) ([]byte, error)
   - a member that isn't `Online` is refused, and the text names it and says when to run the command again
   - every reason of the two sections is collected into one error that wraps `ErrRefused`, in a fixed order
   - a `hardware` function that fails, and linstor's unread controller, give an error that doesn't wrap `ErrRefused`
-  - if `linstor.ReadSection` says `Present`, `Modules` has `linstor`, and if `network.ovn.northbound_connection` is set, it has `ovn`
+  - if `linstor.Import` says `Present`, `Modules` has `linstor`, and if `network.ovn.northbound_connection` is set, it has `ovn`
   - if a linstor section is written, `skip` is `[incus-linstor]`, and otherwise it is empty
   - the release line for one release and for two, with the texts of the spec's section "The release"
   - a `physical` network is in `Outside[""]` by its name
@@ -358,6 +360,7 @@ func YAML(r Result) ([]byte, error)
 type Root struct {
 	Path        string   // relative to the working directory, "." for itself
 	ValueFiles  []string // terraform.tfvars, terraform.tfvars.json, *.auto.tfvars and *.auto.tfvars.json
+	Ignored     []string // the files of values in the root that git ignores, by name from the directory listing
 	Providers   []string // the source of each required provider
 	MemberNames []string // "<file>:<line>" where a resource has a member's name as a literal
 	PoolFiles   []string // the files with an incus_storage_pool resource
@@ -371,7 +374,7 @@ func Roots(ctx context.Context, dir string, members []string) (roots []Root, tra
   - one root with a `modules/a` and a `modules/b` that `module` blocks name with `source = "./modules/a"` and `"../b"` from inside `a`: one root, `.`
   - a second directory with `.tf` files that nothing names: two roots
   - the value files, the providers of `required_providers`, a `target = "node-1"` in a resource, and an `incus_storage_pool` resource in a module, which counts for the root that uses the module
-  - a file that git doesn't list, an ignored `secrets.auto.tfvars` for one, isn't reported, and no state file is opened
+  - an ignored `secrets.auto.tfvars` in a root is in `Ignored` by its name and in no other field. The test makes the file unreadable, mode 0000, so a read of it fails the test. An ignored file that isn't a file of values, `terraform.tfstate` for one, is in no field, and no state file is opened
   - a directory without git: `tracked == false` and no error
   - a working directory under the repository's root: only the files at and under it
 - [ ] **Step 2: Run them.** Expected: FAIL.
