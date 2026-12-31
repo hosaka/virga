@@ -82,6 +82,11 @@ type beside struct {
 // drive as the boot drive. The error names the node, the request and the kind
 // of failure, with the HTTP status when an error answer came back. It quotes
 // nothing else of an answer, because an answer can hold a secret.
+//
+// It also returns an error when a key of a map has an @, such as a proxy server
+// whose name is a URL with a password. A key is a part of Seeds and of the
+// paths, so it can't be left out as a value can. The error names the node and
+// the path of the map, and not the key.
 func ReadHardware(ctx context.Context, t *module.Target, c *model.Cluster, node string, skip []string) (Hardware, error) {
 	client, err := NodeClient(t.To(c, node), c, node)
 	if err != nil {
@@ -91,6 +96,13 @@ func ReadHardware(ctx context.Context, t *module.Target, c *model.Cluster, node 
 	seeds, others, err := configurationReader{client: client, node: node}.read(ctx, skip)
 	if err != nil {
 		return Hardware{}, err
+	}
+
+	for _, part := range []reflect.Value{reflect.ValueOf(&seeds), reflect.ValueOf(&others)} {
+		at := mapWithSecretKey(value{Value: part})
+		if at != "" {
+			return Hardware{}, fmt.Errorf("node %s: a key in %s has an @, so it can hold a password, and Virga would write it down. Change that key on the node, and run this again", node, at)
+		}
 	}
 
 	leaveSecretsOut(&seeds)
@@ -115,6 +127,19 @@ func LeftOutIn(h topology.Hardware) []string {
 	return paths
 }
 
+// mapWithSecretKey is the path of the first map under v that has a key with an @, "" when none has. An outer map comes before the maps in it, so no such key is in the path.
+func mapWithSecretKey(v value) string {
+	var at string
+
+	v.walk(func(part value) {
+		if at == "" && part.Kind() == reflect.Map && slices.ContainsFunc(part.MapKeys(), func(key reflect.Value) bool { return strings.Contains(key.String(), "@") }) {
+			at = part.path
+		}
+	})
+
+	return at
+}
+
 // leaveSecretsOut gives each secret of h that isn't empty the value LeftOut.
 func leaveSecretsOut(h *topology.Hardware) {
 	value{Value: reflect.ValueOf(h)}.walk(func(v value) {
@@ -136,7 +161,7 @@ func outsideHardware(b beside, skip []string) []string {
 		f := rows[v.row]
 		setByModule := v.row == "services.linstor.enabled" && slices.Contains(skip, linstorApplication)
 
-		if f.place != unnamed && f.differs(v.Value) && !setByModule {
+		if v.Kind() != reflect.Map && f.place != unnamed && f.differs(v.Value) && !setByModule {
 			paths = append(paths, v.path)
 		}
 	})

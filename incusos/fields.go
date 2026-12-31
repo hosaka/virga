@@ -359,7 +359,7 @@ func (v value) element(i int) value {
 	return value{Value: v.Index(i), path: fmt.Sprintf("%s[%d]", v.path, i), row: v.row + "[]"}
 }
 
-// walk calls visit with what v has for each field, in the order of the types and of the keys. visit can set the value, so v has to be settable.
+// walk calls visit with what v has for each field, in the order of the types and of the keys, and with each map before what is in it. visit can set the value of a field, so v has to be settable.
 func (v value) walk(visit func(value)) {
 	_, listed := rows[v.row]
 
@@ -374,6 +374,7 @@ func (v value) walk(visit func(value)) {
 	case v.Kind() == reflect.Struct:
 		v.walkStruct(visit)
 	case v.Kind() == reflect.Map:
+		visit(v)
 		v.walkMap(visit)
 	case v.Kind() == reflect.Slice:
 		for i := range v.Len() {

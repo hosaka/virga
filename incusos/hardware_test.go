@@ -496,6 +496,45 @@ func TestReadHardwareErrorsQuoteNoAnswer(t *testing.T) {
 	}
 }
 
+func TestReadHardwareRefusesAKeyThatCanHoldASecret(t *testing.T) {
+	const key = "http://user:secret-value-1@proxy.test"
+
+	ceph := func(clusters map[string]osapi.ServiceCephCluster) osapi.ServiceCeph {
+		return osapi.ServiceCeph{Config: osapi.ServiceCephConfig{Clusters: clusters}}
+	}
+
+	for path, tc := range map[string]struct {
+		at     string
+		answer any
+	}{
+		"network.proxy.servers": {"/system/network", osapi.SystemNetwork{Config: &osapi.SystemNetworkConfig{Proxy: &osapi.SystemNetworkProxy{
+			Servers: map[string]osapi.SystemNetworkProxyServer{"open": {Host: "open.test:3128"}, key: {Host: "proxy.test:3128", Password: "secret-value-2"}},
+		}}}},
+		"provider.config":        {"/system/provider", osapi.SystemProvider{Config: osapi.SystemProviderConfig{Config: map[string]string{key: "on"}}}},
+		"services.ceph.clusters": {"/services/ceph", ceph(map[string]osapi.ServiceCephCluster{key: {}})},
+		"services.ceph.clusters.ceph.keyrings": {"/services/ceph", ceph(map[string]osapi.ServiceCephCluster{
+			"ceph": {Keyrings: map[string]osapi.ServiceCephKeyring{key: {Key: "secret-value-2"}}},
+		})},
+		"services.ceph.clusters.ceph.client_config": {"/services/ceph", ceph(map[string]osapi.ServiceCephCluster{
+			"ceph": {ClientConfig: map[string]string{key: ""}},
+		})},
+	} {
+		node := plainNode(t)
+		node.Handle("/os/1.0"+tc.at, tc.answer)
+
+		h, err := incusos.ReadHardware(t.Context(), newTarget(t, false), modelOf(node), "node-1", nil)
+
+		want := "node node-1: a key in " + path + " has an @, so it can hold a password, and Virga would write it down. Change that key on the node, and run this again"
+		if err == nil || err.Error() != want {
+			t.Errorf("ReadHardware's error is %v, want %s", err, want)
+		}
+
+		if !reflect.DeepEqual(h, incusos.Hardware{}) {
+			t.Errorf("ReadHardware returned %+v beside its error on %s, want nothing", h, path)
+		}
+	}
+}
+
 func TestReadHardwareNamesANodeThatDoesNotAnswer(t *testing.T) {
 	node := plainNode(t)
 	c := modelOf(node)
