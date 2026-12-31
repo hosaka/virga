@@ -777,7 +777,7 @@ The import reads the IncusOS configuration of each node and writes it as the nod
 
 | Part of `hardware` | Where it comes from |
 |---|---|
-| `install` | the target alone, from the drive that IncusOS's storage state marks as the boot drive, with its id and its bus |
+| `install` | the target alone, with the id of the drive that IncusOS's storage state marks as the boot drive. It has no `bus`. The storage state's `bus` is the device type that `smartctl` gives, and the seed's `bus` is matched against the `SUBSYSTEMS` text of `lsblk`, so the first can't be written as the second. |
 | `network` | the network configuration |
 | `update` | the update configuration |
 | `provider` | the provider's name and its `config` |
@@ -797,6 +797,8 @@ Of `hardware` only the secret fields are left out. The section also holds the in
 - `services`: NetBird's `setup_key`, Tailscale's `auth_key` and OVN's `tls_client_key`
 
 **The provider's `config` is a map,** so a key that a later IncusOS version adds is in no type, and the test on the types can't find it. For this map the import writes only the keys that the table lists as not secret. Every other key gets the mark and is named, as `token` and `server_token` are.
+
+**A URL can hold a password,** as in `https://user:password@host`. A string of `hardware` that is such a URL gets the mark and is named, whatever its field. The provider's `server_url` is one that IncusOS takes in this form.
 
 **Virga keeps the list of these fields itself.** The IncusOS API returns them in plain text, and nothing in its types marks them as secret. The list is one table in the package `incusos`. It has every field of the IncusOS configuration that the import reads, inside `hardware` and outside it, and says of each whether it is secret and which value it has after a plain install. A test walks IncusOS's types and fails on a field that the table lacks. So a new IncusOS version can't add a field that nobody looked at.
 
