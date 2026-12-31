@@ -4,6 +4,7 @@ package remove
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -212,6 +213,78 @@ func TestClusterStartLeavesALostNodeDown(t *testing.T) {
 	if err != nil || machine.StatusCode == api.Running {
 		t.Fatalf("node-1's machine after env start: %v, %v, want it not running", machine, err)
 	}
+
+	requireHealthy(t, l)
+}
+
+// TestClusterStartRefusesALostMember starts a cluster that lost node-1 and still has it as a member, then removes it and starts again.
+func TestClusterStartRefusesALostMember(t *testing.T) {
+	suite.KeptAt(t, cluster.Clustered)
+
+	l := suite.Kept(t)
+
+	// A subtest, so the environment's lock is released before env stop.
+	lost := t.Run("lost", func(t *testing.T) {
+		c := harness.Start(t, l.Setup, cluster.Clustered, nil)
+
+		suite.Lose(t, c)
+		l.RequireLost(t, "node-1")
+	})
+	if !lost {
+		t.FailNow()
+	}
+
+	suite.RequireUnlocked(t, l.Name)
+
+	// By force, since a power-off needs every member.
+	l.RequireCode(t, 0, "env", "stop", "--force", l.Name)
+
+	begun := time.Now()
+	code, stdout, stderr := l.Virga(t, "env", "start", l.Name)
+	took := time.Since(begun)
+
+	if code != 1 || !strings.Contains(stderr, "virga cluster remove node-1 --env "+l.Name) || took >= 5*time.Minute {
+		t.Fatalf("env start with a lost member = %d, %q, %q after %s, want 1 and the removal of node-1 within 5 minutes", code, stdout, stderr, took)
+	}
+
+	requireNoneUnfinished(t, l)
+
+	l.RequireCode(t, 0, "cluster", "remove", "node-1", "--env", l.Name)
+
+	code, stdout, stderr = l.Virga(t, "env", "start", l.Name)
+	if code != 0 || !strings.Contains(stdout, "left down, lost: node-1") {
+		t.Fatalf("env start after the removal = %d, %q, %q, want 0 and node-1 left down", code, stdout, stderr)
+	}
+
+	requireHealthy(t, l)
+}
+
+// requireNoneUnfinished checks that virga operation list has no unfinished operation of the environment.
+func requireNoneUnfinished(t *testing.T, l suite.OnEnv) {
+	t.Helper()
+
+	code, stdout, stderr := l.Virga(t, "operation", "list", "--format", "json")
+	if code != 0 {
+		t.Fatalf("operation list = %d, %q, want 0", code, stderr)
+	}
+
+	var list []engine.Record
+
+	err := json.Unmarshal([]byte(stdout), &list)
+	if err != nil {
+		t.Fatalf("operation list --format json: %v", err)
+	}
+
+	for _, r := range list {
+		if r.Target == l.Name && r.Status == engine.Unfinished {
+			t.Errorf("the operation %s, %s, is unfinished, want none", r.ID, r.Operation)
+		}
+	}
+}
+
+// requireHealthy checks that the environment's cluster is healthy on an observation of its own.
+func requireHealthy(t *testing.T, l suite.OnEnv) {
+	t.Helper()
 
 	m, err := module.Observe(t.Context(), engine.ForEnv(suite.Open(t, l.Name)), l.Setup.Modules)
 	if err != nil {
