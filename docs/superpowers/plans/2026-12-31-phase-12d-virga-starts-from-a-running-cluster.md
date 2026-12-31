@@ -200,10 +200,10 @@ type Read struct {
 func ReadSection(c *model.Cluster) Read
 ```
 
-  - `Present` is true when `storage.linstor.controller_connection` is set or a member has the application `incus-linstor`.
+  - If `storage.linstor.controller_connection` is set or a member has the application `incus-linstor`, `Present` is true.
 
 - [ ] **Step 1: Write the failing tests** on `test/models/linstor.json`, with `PlaceCounts` and `OSPools` set by the test:
-  - `TestReadSectionWritesTheSection`: `pool`, `drives`, `diskless` for a member without a storage pool, and `place_count`. `storage_pool`, `os_pool` and `place_count` are left out when they are the defaults of `Settings`.
+  - `TestReadSectionWritesTheSection`: `pool`, `drives`, `diskless` for a member without a storage pool, and `place_count`. If `storage_pool`, `os_pool` or `place_count` has the default of `Settings`, it is left out.
   - `TestReadSectionWithoutASection`: one case for each row of the spec's table in "LINSTOR without a section". Two Incus pools on LINSTOR give `Section == nil`, both names in `Pools` and a note that names both and says that the section has to be written by hand and that Virga refuses a join until it is there. No Incus pool with the key set gives the same with its own sentence. The key unset with `incus-linstor` on a member gives `Present`, no section, and a note that LINSTOR isn't set up, without the sentence on a join.
   - `TestReadSectionRefusesUnlistedMembers`: with the key set and a member that LINSTOR doesn't list, the refusal is `Synced`'s sentence, `LINSTOR doesn't list node-2. Run virga linstor setup`.
   - `TestReadSectionNamesWhatItCantExpress`: a second storage pool on a member is in `Notes`, by node and name.
@@ -275,11 +275,11 @@ func (c *Cluster) Differences(t testing.TB) []module.Line
   - `ReportOf` gets the module itself, so that it can add the module's own differences after its lines. Pick the change of signature that touches the fewest callers and name it in the report.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `cluster`: the three quota cases of the spec's table of lines, with the text `the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GiB. Only a new volume gets the quota of the topology`, and its two variants for a quota where the key is unset and for none where it is set. No line when they agree.
-  - `incusos`: `the topology pins a copy to IncusOS 202612151427, and no member runs it. The members run 202612252003`, no line when a member runs the release, and none when `release` is empty.
+  - `cluster`: the three quota cases of the spec's table of lines, with the text `the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GiB. Only a new volume gets the quota of the topology`, and its two variants for a quota where the key is unset and for none where it is set. If they agree, there is no line.
+  - `incusos`: `the topology pins a copy to IncusOS 202612151427, and no member runs it. The members run 202612252003`, and if a member runs the release or `release` is empty, there is no line.
   - `module`: `DifferencesOf` keeps the order of the modules, and a report of a module that is a `Differ` has its differences after its own lines.
   - `cli`: `virga status` prints the lines after an empty line under the checks, with the labels padded, and has no such part without a line. `json` and `yaml` have `lines`, `csv` doesn't change, and the exit code is 0 with a line. `virga incusos status` has the release line after `images server`.
-  - `harness`: `Differences` returns the lines, and fails the test when the observation fails.
+  - `harness`: `Differences` returns the lines. If the observation fails, it fails the test.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Write the interface, the two `Differences`, the output and the harness method.**
 - [ ] **Step 4: Run** `just check && just test`. Expected: PASS, and `virga status` on every recorded model without a difference prints what it printed before.
@@ -327,11 +327,11 @@ func YAML(r Result) ([]byte, error)
 
 - [ ] **Step 1: Write the failing tests of `Build`,** with a `hardware` function of the test:
   - the fields of the spec's table "Where each field comes from": the name, the nodes by name, each `address` without `:8443` and with another port kept, an empty `release`, `domain` and `timezone` of the first node by name, no `virtual`
-  - a member that isn't `Online` is refused, and the text names it and says to run the command again when the member is back
+  - a member that isn't `Online` is refused, and the text names it and says when to run the command again
   - every reason of the two sections is collected into one error that wraps `ErrRefused`, in a fixed order
   - a `hardware` function that fails, and linstor's unread controller, give an error that doesn't wrap `ErrRefused`
-  - `Modules` has `linstor` when `linstor.ReadSection` says `Present`, and `ovn` when `network.ovn.northbound_connection` is set
-  - `skip` is `[incus-linstor]` only when a linstor section is written
+  - if `linstor.ReadSection` says `Present`, `Modules` has `linstor`, and if `network.ovn.northbound_connection` is set, it has `ovn`
+  - if a linstor section is written, `skip` is `[incus-linstor]`, and otherwise it is empty
   - the release line for one release and for two, with the texts of the spec's section "The release"
   - a `physical` network is in `Outside[""]` by its name
   - the built topology passes `topology.Parse` of its own YAML and `CheckModules`, and a failure there is a refusal
@@ -388,7 +388,7 @@ func Roots(ctx context.Context, dir string, members []string) (roots []Root, tra
 **Interfaces:**
 - Consumes: `intake.Build`, `intake.YAML`, `intake.Roots`, `engine.ForRemote`.
 - Produces:
-  - `adapter.InitOptions.Topology []byte`, the content of `topology.yaml` in place of the reference topology when it isn't nil, and `adapter.InitOptions.Modules []string`, the modules that `main.go` loads beside incusos and cluster.
+  - `adapter.InitOptions.Topology []byte`, the content of `topology.yaml`, and if it is nil the file is the reference topology, and `adapter.InitOptions.Modules []string`, the modules that `main.go` loads beside incusos and cluster.
   - `func Print(w io.Writer, name, remote string, r Result, roots []Root, tracked bool) error` in `intake`, which writes the seven parts of the spec's section "The output" and leaves an empty part out.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -396,7 +396,7 @@ func Roots(ctx context.Context, dir string, members []string) (roots []Root, tra
   - `intake`: `Print` on a full result against a file under `testdata`, and on a result without secrets, without left-out pools and without roots, where those parts are missing. No secret value is in either. With a pool file, the lines on `created_by` name it. The last lines name `virga status --cluster <remote>` and `virga test`.
   - `cli`, on a fake cluster behind `fake.AsRemote`: `virga init --cluster <remote>` creates `virga/` with the topology of the fake and exits 0. A refusal exits 2, a node that wasn't read exits 1, and a failed `go mod tidy` exits 1, and each leaves no `virga/` and an unchanged `.gitignore`. A `virga/` that exists is refused before any request. `--env` is refused. `--name` sets the name, and without it the name is the remote's. The help has the paragraph on `--cluster` with the exit codes.
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Write it.** `init` loses `takesNoTarget` for `--cluster` alone. The command observes once with the modules incusos, cluster, linstor and ovn and a nil topology, whatever the binary's own configuration loads. It asks for no confirmation.
+- [ ] **Step 3: Write it.** `init` loses `takesNoTarget` for `--cluster` alone. The command observes once with the modules incusos, cluster, linstor and ovn and a nil topology, whatever the binary's own configuration loads. It doesn't ask the user to confirm.
 - [ ] **Step 4: Run** `just check && just test`. Expected: PASS.
 - [ ] **Step 5: Commit** `adapter:`, `intake:` and `cli:`, one each.
 
