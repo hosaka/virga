@@ -114,7 +114,10 @@ func TestHoldersOf(t *testing.T) {
 			nodes := threeMembers(t)
 			target := envTarget(t, nodes)
 			c := observe(t, target)
-			nodes[0].Handle("/1.0/instances", tc.instances)
+
+			for _, n := range nodes {
+				n.Handle("/1.0/instances", tc.instances)
+			}
 
 			var listed []cluster.Instance
 			for _, i := range tc.instances {
@@ -122,7 +125,7 @@ func TestHoldersOf(t *testing.T) {
 			}
 
 			cluster.From(c).Instances = listed
-			before := len(nodes[0].Requests())
+			before := len(instanceLists(nodes))
 
 			holders, settled := cluster.HoldersOf(t.Context(), target, c, "a central's", tc.hosts)
 
@@ -158,12 +161,26 @@ func TestHoldersOf(t *testing.T) {
 				t.Errorf("the holders are %v, settled %t, want %v, %t", got, settled, tc.want, tc.settled)
 			}
 
-			asked := slices.DeleteFunc(nodes[0].Requests()[before:], func(r string) bool { return !strings.Contains(r, "/1.0/instances") })
-			if len(asked) != 1 || !strings.HasPrefix(asked[0], "GET /1.0/instances?") || !strings.Contains(asked[0], "recursion=2") {
-				t.Errorf("the requests for instances are %v, want one list with every state", asked)
+			// The observation's own list has no state.
+			asked := instanceLists(nodes)
+			withStates := slices.DeleteFunc(slices.Clone(asked), func(r string) bool { return !strings.Contains(r, "recursion=2") })
+
+			if len(asked) != before+1 || len(withStates) != 1 || !strings.HasPrefix(withStates[0], "GET /1.0/instances?") {
+				t.Errorf("the requests for instances are %v, %d of them the observation's, want one list with every state beside those", asked, before)
 			}
 		})
 	}
+}
+
+// instanceLists are the requests for instances that nodes saw, since any member can be the one that is asked.
+func instanceLists(nodes []*fake.Node) []string {
+	var asked []string
+
+	for _, n := range nodes {
+		asked = append(asked, slices.DeleteFunc(n.Requests(), func(r string) bool { return !strings.Contains(r, "/1.0/instances") })...)
+	}
+
+	return asked
 }
 
 // An instance that shows no address may have one all the same when a device of it can carry a network.
@@ -179,7 +196,10 @@ func TestHoldersOfByTheDevicesOfASilentInstance(t *testing.T) {
 			nodes := threeMembers(t)
 			target := envTarget(t, nodes)
 			c := observe(t, target)
-			nodes[0].Handle("/1.0/instances", []api.InstanceFull{withDevice(kind, instanceAt("default", "vm", ""))})
+
+			for _, n := range nodes {
+				n.Handle("/1.0/instances", []api.InstanceFull{withDevice(kind, instanceAt("default", "vm", ""))})
+			}
 
 			cluster.From(c).Instances = []cluster.Instance{{Project: "default", Name: "vm", Member: "node-1", Status: "Running"}}
 
@@ -195,7 +215,10 @@ func TestHoldersOfWithoutAnAnswer(t *testing.T) {
 	nodes := threeMembers(t)
 	target := envTarget(t, nodes)
 	c := observe(t, target)
-	nodes[0].HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+
+	for _, n := range nodes {
+		n.HandleFunc("/1.0/instances", func(*http.Request) (int, any) { return http.StatusInternalServerError, "boom" })
+	}
 
 	holders, settled := cluster.HoldersOf(t.Context(), target, c, "a central's", []string{"10.0.0.1", "10.0.0.2"})
 
@@ -215,7 +238,10 @@ func TestHoldersOfWithTheInstancesUnread(t *testing.T) {
 	nodes := threeMembers(t)
 	target := envTarget(t, nodes)
 	c := observe(t, target)
-	nodes[0].Handle("/1.0/instances", []api.InstanceFull{instanceAt("default", "offline", "")})
+
+	for _, n := range nodes {
+		n.Handle("/1.0/instances", []api.InstanceFull{instanceAt("default", "offline", "")})
+	}
 
 	cluster.From(c).Instances, cluster.From(c).Unread = []cluster.Instance{}, "the instances: boom"
 
