@@ -239,6 +239,21 @@ type Instance struct {
 	// seconds.
 	HostShutdownTimeout string `json:"host_shutdown_timeout"`
 
+	// ConfigUnread is true if Incus gave no config for the instance. Incus
+	// gives none for an instance that it couldn't render, such as on a member
+	// that Incus can't reach. A broken instance on a member that answers is
+	// another cause, so this doesn't say that the member is down.
+	//
+	// Then Evacuate, StopPriority, AutostartPriority, Autostart and
+	// HostShutdownTimeout are empty because they weren't read, and an empty
+	// value isn't the default.
+	//
+	// The status "Error" doesn't tell this. Incus gives such an instance its
+	// name, project, location and the status "Error" only, but an instance
+	// that it did read can have that status too. An instance that Incus read
+	// always has "volatile" keys in its config.
+	ConfigUnread bool `json:"config_unread,omitempty"`
+
 	// LastUsed is the last_used_at of the instance, which Incus sets when
 	// it starts the instance.
 	LastUsed time.Time `json:"last_used"`

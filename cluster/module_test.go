@@ -461,6 +461,27 @@ func TestObserveReadsLastUsed(t *testing.T) {
 	}
 }
 
+func TestObserveMarksAnInstanceWithoutItsConfig(t *testing.T) {
+	nodes := threeMembers(t)
+
+	for _, n := range nodes {
+		n.Handle("/1.0/instances", []api.Instance{
+			{Name: "gone", Project: "default", Status: "Error", Location: "node-1"},
+			{Name: "broken", Project: "default", Status: "Error", Location: "node-2", ExpandedConfig: map[string]string{"volatile.uuid": "x"}},
+		})
+	}
+
+	unread := map[string]bool{}
+	for _, i := range cluster.From(observe(t, envTarget(t, nodes))).Instances {
+		unread[i.Name] = i.ConfigUnread
+	}
+
+	want := map[string]bool{"gone": true, "broken": false}
+	if !reflect.DeepEqual(unread, want) {
+		t.Fatalf("the config is unread on %v, want %v", unread, want)
+	}
+}
+
 func TestReadPoolsAndDrivers(t *testing.T) {
 	node := fake.NewNode(t)
 	s := server("node-1", true)
