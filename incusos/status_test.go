@@ -310,7 +310,7 @@ func TestDifferences(t *testing.T) {
 		"no release":              {},
 		"a member wasn't read":    {pin: pinned, change: func(c *model.Cluster) { withNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no answer" }) }},
 		"the members unread":      {pin: pinned, change: func(c *model.Cluster) { c.MembersUnread = "no answer" }},
-		"no cluster":              {pin: pinned, change: func(c *model.Cluster) { c.Members = nil }},
+		"no cluster":              {pin: pinned, change: func(c *model.Cluster) { c.Server, c.Members = nil, nil }},
 		"a model has no topology": {pin: pinned, change: func(c *model.Cluster) { c.Topology = nil }},
 	} {
 		t.Run(name, func(t *testing.T) {

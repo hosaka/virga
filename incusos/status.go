@@ -31,7 +31,8 @@ func (Module) Status() module.Status {
 
 The lines under the table say which release the images server offers on the channel that
 the nodes follow, and which release the next virga incusos update brings. The images
-server is where a node with the provider images gets its updates.
+server is where a node with the provider images gets its updates. A line differs shows
+when the topology pins a release that no member runs.
 
 The cluster doesn't know what that server offers, so Virga asks the server. It sends one
 GET request for the index to each server that the nodes name. If a member has LINSTOR's
