@@ -234,8 +234,7 @@ func TopologyDrives(p incusos.Pool, names []string) []topology.Drive {
 	var drives []topology.Drive
 
 	for i, path := range slices.Sorted(slices.Values(p.Drives)) {
-		id := strings.TrimPrefix(path, incusos.DriveID(false, topology.Drive{}))
-		drives = append(drives, topology.Drive{Name: names[i], ID: id})
+		drives = append(drives, topology.Drive{Name: names[i], ID: driveIDOf(path)})
 	}
 
 	return drives

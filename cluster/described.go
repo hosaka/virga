@@ -1,0 +1,233 @@
+package cluster
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/topology"
+)
+
+// Described is the check cluster.described, which virga cluster described runs.
+// It passes when the topology describes the cluster. It compares these parts:
+//
+//   - Every member is a node of the topology, and every node is a member.
+//   - On a real cluster, the address of each member is the address of its node.
+//     Port 8443 stands for a port that an address doesn't name. Described
+//     doesn't resolve a name, so it passes over a node when one of the two
+//     addresses has a host name.
+//   - Incus lists every pool of the cluster section.
+//   - Each member has the storage that the section gives it, as [CheckStorage]
+//     says. When Incus lacks a pool that has no CreatedBy, Described doesn't
+//     compare the storage of that pool.
+//
+// Its error names each difference, on one line, and says what to do about a
+// node that isn't a member, a member that isn't a node and a pool that Incus
+// lacks. It wraps [model.ErrWontRecover], because waiting changes neither the
+// topology nor the cluster.
+//
+// Described passes over what Virga couldn't read, and [Healthy] or the check
+// [incusos.Ready] fails there. It passes when the model has no topology. A pool
+// that the section lacks and the quota of a volume are no failure. [Healthy]
+// doesn't include Described, and no operation uses it as a gate.
+//
+// When no cluster is formed, the error wraps [model.ErrNoCluster]. When the
+// cluster didn't list its members, it wraps [model.ErrMembersUnread] and not
+// [model.ErrWontRecover], because a later observation can have the list. If the
+// cluster section isn't valid, the error has the reason from [SettingsOf].
+//
+// The model must have the parts of the modules cluster and incusos.
+var Described model.Check = func(c *model.Cluster) error {
+	err := checkDescribed(c)
+	if errors.Is(err, model.ErrMembersUnread) {
+		return err
+	}
+
+	return model.WontRecover(err)
+}
+
+func checkDescribed(c *model.Cluster) error {
+	members, err := c.MemberNames()
+	if err != nil || c.Topology == nil {
+		return err
+	}
+
+	errs := membersAreNodes(c.Topology, members)
+
+	if !incusos.From(c).Virtual {
+		for _, n := range memberNodes(c) {
+			errs = append(errs, sameAddress(n, c.Members[n.Name]))
+		}
+	}
+
+	return join(append(errs, poolsDescribed(c)...))
+}
+
+// memberNodes are the nodes of c's topology that are members.
+func memberNodes(c *model.Cluster) []topology.Node {
+	return slices.DeleteFunc(slices.Clone(c.Topology.Nodes), func(n topology.Node) bool {
+		_, member := c.Members[n.Name]
+
+		return !member
+	})
+}
+
+// membersAreNodes is one error for the members that t lacks, and one for the nodes of t that aren't members.
+func membersAreNodes(t *topology.Topology, members []string) []error {
+	var unknown, absent []string
+
+	for _, member := range members {
+		if !hasNode(t, member) {
+			unknown = append(unknown, member)
+		}
+	}
+
+	for _, n := range t.Nodes {
+		if !slices.Contains(members, n.Name) {
+			absent = append(absent, n.Name)
+		}
+	}
+
+	var errs []error
+
+	switch len(unknown) {
+	case 0:
+	case 1:
+		errs = append(errs, fmt.Errorf("%s is a member and isn't in the topology. Add it to the topology, or remove it from the cluster", unknown[0]))
+	default:
+		errs = append(errs, fmt.Errorf("%s are members and aren't in the topology. Add them to the topology, or remove them from the cluster", Enumerated(unknown)))
+	}
+
+	switch len(absent) {
+	case 0:
+	case 1:
+		errs = append(errs, fmt.Errorf("%s is in the topology and isn't a member. Run virga cluster join %s", absent[0], absent[0]))
+	default:
+		errs = append(errs, fmt.Errorf("%s are in the topology and aren't members. Run virga cluster join for each of them", Enumerated(absent)))
+	}
+
+	return errs
+}
+
+// sameAddress holds when m is at the address of its node n, and when one of the two has a host name.
+func sameAddress(n topology.Node, m model.Member) error {
+	want, wantErr := netip.ParseAddrPort(n.Endpoint())
+	has, hasErr := netip.ParseAddrPort(topology.Node{Address: m.Address}.Endpoint())
+
+	if wantErr != nil || hasErr != nil || has == want {
+		return nil
+	}
+
+	return fmt.Errorf("%s has the address %s in the cluster, and the topology gives it %s", n.Name, has, want)
+}
+
+// poolsDescribed are the differences between the cluster section and the pools of c with their storage.
+func poolsDescribed(c *model.Cluster) []error {
+	settings, err := SettingsOf(c.Topology)
+	if err != nil {
+		return []error{err}
+	}
+
+	s := From(c)
+
+	var errs []error
+
+	for i, p := range settings.Pools {
+		_, there := s.Pools[p.Name]
+		if !there && s.PoolsUnread == "" {
+			errs = append(errs, lacksPool(p))
+
+			// A bootstrap prepares the storage of a pool that it leaves to the code. Nobody has to have prepared any other.
+			if p.CreatedBy != CreatedByCode {
+				continue
+			}
+		}
+
+		for _, n := range memberNodes(c) {
+			errs = append(errs, CheckStorage(c, n.Name, settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, n.Name)[i]))
+		}
+	}
+
+	return errs
+}
+
+// lacksPool is the error that Incus doesn't list p, with what to do about it.
+func lacksPool(p PoolSettings) error {
+	if p.CreatedBy == CreatedByCode {
+		return fmt.Errorf("Incus has no pool %s, which the topology leaves to the code of this repository. Apply that code", p.Name)
+	}
+
+	return fmt.Errorf("Incus has no pool %s. Create it, or take it out of the topology", p.Name)
+}
+
+// CheckStorage returns an error when the IncusOS of node doesn't have the
+// storage that want describes. want is a spec for node from
+// [Settings.PoolSpecs]. If want has Drives, the IncusOS pool must have its Type
+// and exactly its Drives, in any order. If want has no Drives, the IncusOS pool
+// must have its Volume. CheckStorage doesn't compare the quota of the volume.
+//
+// CheckStorage returns nil when node wasn't read or isn't ready, because Virga
+// doesn't know its IncusOS pools then. The model c must have the part of the
+// incusos module.
+func CheckStorage(c *model.Cluster, node string, want incusos.PoolSpec) error {
+	if incusos.NodeReady(node)(c) != nil {
+		return nil
+	}
+
+	pools := incusos.From(c).Nodes[node].Pools
+	i := slices.IndexFunc(pools, func(p incusos.Pool) bool { return p.Name == want.Name })
+
+	switch {
+	case i < 0:
+		return fmt.Errorf("%s has no IncusOS pool %s, and the topology gives it one", node, want.Name)
+	case len(want.Drives) > 0:
+		return onDrivesOf(node, pools[i], want)
+	case !slices.Contains(pools[i].Volumes, want.Volume):
+		return fmt.Errorf("%s has no volume %s in IncusOS's pool %s, and the topology puts it there", node, want.Volume, want.Name)
+	}
+
+	return nil
+}
+
+// onDrivesOf holds when node's IncusOS pool p has the type and the drives of want.
+func onDrivesOf(node string, p incusos.Pool, want incusos.PoolSpec) error {
+	var errs []error
+
+	if p.Type != want.Type {
+		errs = append(errs, fmt.Errorf("%s's IncusOS pool %s has the type %s, and the topology gives it %s", node, p.Name, p.Type, want.Type))
+	}
+
+	var ids, wantIDs []string
+
+	for _, path := range p.Drives {
+		ids = append(ids, driveIDOf(path))
+	}
+
+	for _, d := range want.Drives {
+		wantIDs = append(wantIDs, cmp.Or(driveIDOf(d.ID), "the drive "+d.Name+" without an id"))
+	}
+
+	slices.Sort(ids)
+	slices.Sort(wantIDs)
+
+	if !slices.Equal(ids, wantIDs) {
+		on := "no drive"
+		if len(ids) > 0 {
+			on = Enumerated(ids)
+		}
+
+		errs = append(errs, fmt.Errorf("%s's IncusOS pool %s is on %s, and the topology puts it on %s", node, p.Name, on, Enumerated(wantIDs)))
+	}
+
+	return join(errs)
+}
+
+// driveIDOf is the id that a topology gives the drive at path on a node.
+func driveIDOf(path string) string {
+	return strings.TrimPrefix(path, incusos.DriveID(false, topology.Drive{}))
+}
