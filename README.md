@@ -78,7 +78,7 @@ Virga doesn't copy secrets. Each secret field of the IncusOS configuration has t
 
 The topology has no place for some of the IncusOS configuration, such as the logging. `virga init` names such configuration only where it differs from a plain install.
 
-To find out later what changed on the cluster, run `virga init --cluster home` again in an empty directory, and compare the two `topology.yaml` files. The comparison covers `hardware`, the IncusOS configuration of each node, which `virga status` doesn't compare.
+To find out later what changed on the cluster, run `virga init --cluster home` again in an empty directory outside the repository, and compare the two `topology.yaml` files. The comparison covers `hardware`, the IncusOS configuration of each node, which `virga status` doesn't compare.
 
 ## Modules
 
