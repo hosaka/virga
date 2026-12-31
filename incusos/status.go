@@ -143,7 +143,7 @@ func differ(c *model.Cluster, read []string, value func(n Node) string, has, hav
 		rest = "the other members " + have
 	}
 
-	return strings.Join(append(texts, rest+" "+cmp.Or(common, "none")), " and ")
+	return strings.Join(append(texts, rest+" "+cmp.Or(common, "no "+noun)), " and ")
 }
 
 // statusLines are what the images servers of the nodes offer, what the coming update brings, and the servers.

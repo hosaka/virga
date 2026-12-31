@@ -133,6 +133,11 @@ func TestNextUpdate(t *testing.T) {
 		{name: "two channels, the first member's is the rarer one", change: func(c *model.Cluster) {
 			offering(withNode(c, "node-1", func(n *incusos.Node) { n.Update.Channel = "daily" }), newerRelease)
 		}, text: "not known, node-1 follows the channel daily and the other members follow " + recordedChannel},
+		{name: "one member names a channel", change: func(c *model.Cluster) {
+			withNode(c, "node-1", func(n *incusos.Node) { n.Update.Channel = "" })
+			withNode(c, "node-3", func(n *incusos.Node) { n.Update.Channel = "" })
+			offering(withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" }), newerRelease)
+		}, text: "not known, node-2 follows the channel daily and the other members follow no channel"},
 		{name: "a channel for each member", change: func(c *model.Cluster) {
 			withNode(c, "node-2", func(n *incusos.Node) { n.Update.Channel = "daily" })
 			offering(withNode(c, "node-3", func(n *incusos.Node) { n.Update.Channel = "" }), newerRelease)
