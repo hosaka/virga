@@ -73,7 +73,7 @@ member can't take part any more, so Incus removes it by force. Another voter cou
 the majority when it is online, or when it is evacuated and its own Incus answers.
 
 If your Incus client's remote for a real cluster has the address of this member, Virga
-changes it to the address of another one.`,
+changes it to the address of another one. A system-wide remote is left as it is.`,
 	Examples: []string{"virga cluster remove node-1", "virga cluster remove node-1 --dry-run"},
 	Plan:     planRemove,
 	TakesPart: func(m module.Module) bool {
@@ -122,7 +122,12 @@ func fallbackNote(c *model.Cluster, member string) string {
 			names[i] = strconv.Itoa(port)
 		}
 
-		tried = "was tried on its fallback listener at the ports that other nodes report, " + Enumerated(names) + ", and nothing answered. Its own port isn't known"
+		noun := "port"
+		if len(ports) > 1 {
+			noun = "ports"
+		}
+
+		tried = "was tried on its fallback listener at the " + noun + " that other nodes report, " + Enumerated(names) + ", and nothing answered. Its own port isn't known"
 	}
 
 	return fmt.Sprintf("IncusOS on %s %s. A node whose Incus died while IncusOS runs answers only there, so check %s is down before you confirm", member, tried, member)
@@ -395,7 +400,7 @@ func repointStep(c *model.Cluster, member string) plan.Step {
 
 	return plan.Step{
 		Name: "repoint the client's remote off " + member,
-		Say:  fmt.Sprintf("drop %s from the addresses of the Incus client's remote, adding %s when none is left, and save the client's configuration", address, fallback),
+		Say:  fmt.Sprintf("drop %s from the addresses of the Incus client's remote, adding %s when none is left, and save the client's configuration. A system-wide remote is left as it is", address, fallback),
 		Do: func(_ context.Context, a *plan.Action) error {
 			return repoint(a, address, fallback)
 		},
@@ -469,7 +474,7 @@ func leftGlobal(name, path, address string, addrs []string) string {
 		tries = "first"
 	}
 
-	return fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s, so each connection to the cluster tries that address %s and walks past it, in the rest of this operation and in every later command. Take %s out of the remote in %s", name, path, address, tries, address, path)
+	return fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s, so the incus client still tries that address %s and walks past it, and so does Virga wherever it tries the remote's addresses in order. Take %s out of the remote in %s", name, path, address, tries, address, path)
 }
 
 // saveConfig replaces the file at path with conf, as replaceFile does.

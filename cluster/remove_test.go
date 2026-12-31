@@ -309,6 +309,15 @@ func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 		t.Fatalf("on a real cluster with no listener's port reported the notes are %q, want first %q", notes, want)
 	}
 
+	changeNode(c, "node-1", func(n *incusos.Node) { n.FallbackTried = []int{8445} })
+
+	one := "IncusOS on node-1 was tried on its fallback listener at the port that other nodes report, 8445, and nothing answered. Its own port isn't known. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
+
+	notes = removePlan(c, "node-1").Notes()
+	if len(notes) == 0 || notes[0] != one {
+		t.Fatalf("with node-1 tried on the one port of others the notes are %q, want first %q", notes, one)
+	}
+
 	changeNode(c, "node-1", func(n *incusos.Node) { n.FallbackTried = []int{8445, 9443} })
 
 	tried := "IncusOS on node-1 was tried on its fallback listener at the ports that other nodes report, 8445 and 9443, and nothing answered. Its own port isn't known. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
@@ -495,7 +504,7 @@ func TestRepointLeavesAGlobalRemote(t *testing.T) {
 
 	global := filepath.Join(system, "config.yml")
 	path := filepath.Join(t.TempDir(), "config.yml")
-	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443, so each connection to the cluster tries that address %s and walks past it, in the rest of this operation and in every later command. Take https://10.0.0.11:8443 out of the remote in " + global
+	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443, so the incus client still tries that address %s and walks past it, and so does Virga wherever it tries the remote's addresses in order. Take https://10.0.0.11:8443 out of the remote in " + global
 
 	for _, tc := range []struct {
 		addr, want string
