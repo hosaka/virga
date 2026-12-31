@@ -249,9 +249,9 @@ type Instance struct {
 	// value isn't the default.
 	//
 	// The status "Error" doesn't tell this. Incus gives such an instance its
-	// name, project, location and the status "Error" only, but an instance
-	// that it did read can have that status too. An instance that Incus read
-	// always has "volatile" keys in its config.
+	// name, project, type, location and the status "Error" only, but an
+	// instance that it did read can have that status too. An instance that
+	// Incus read always has "volatile" keys in its config.
 	ConfigUnread bool `json:"config_unread,omitempty"`
 
 	// LastUsed is the last_used_at of the instance, which Incus sets when

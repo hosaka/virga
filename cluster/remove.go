@@ -215,7 +215,7 @@ func keepsMajority(member string) model.Check {
 			return nil
 		}
 
-		err = fmt.Errorf("without %s, %d of %d database voters left are online and a majority needs %d", member, online, voters, majority)
+		err = fmt.Errorf("without %s, %d of %d database voters left are online or answer while evacuated, and a majority needs %d", member, online, voters, majority)
 		if len(unanswered) > 0 {
 			err = fmt.Errorf("%w. Nothing answers for %s", err, strings.Join(unanswered, " or "))
 		}
@@ -469,12 +469,14 @@ func leftGlobal(name, path, address string, addrs []string) string {
 		return fmt.Sprintf("remote %s is system-wide, in %s, and doesn't name %s, so it is left as it is", name, path, address)
 	}
 
-	tries := "too"
+	left := fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s", name, path, address)
+	take := fmt.Sprintf(". Take %s out of the remote in %s", address, path)
+
 	if at == 0 {
-		tries = "first"
+		return left + fmt.Sprintf(" as its first address, so the incus client tries %s first and walks past it, and so do the scripts and the tofu that Virga starts with the remote", address) + take
 	}
 
-	return fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s, so the incus client still tries that address %s and walks past it, and so does Virga wherever it tries the remote's addresses in order. Take %s out of the remote in %s", name, path, address, tries, address, path)
+	return left + ", which the incus client tries only when no address before it answers" + take
 }
 
 // saveConfig replaces the file at path with conf, as replaceFile does.

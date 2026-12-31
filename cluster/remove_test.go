@@ -148,14 +148,14 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 	}
 
 	c := justDown()
-	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3. Nothing answers for node-4 or node-5")
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3. Nothing answers for node-4 or node-5")
 
 	// Incus lists these two as they are, and something answers at both.
 	memberAs(c, "node-4", cluster.Offline, true)
 	memberAs(c, "node-5", cluster.Evacuated, true)
 	// An accepted connection alone doesn't count an evacuated voter, and formed had set Clustered.
 	cluster.From(c).Nodes["node-5"] = cluster.Node{Answers: true}
-	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
+	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3")
 
 	// As through one forwarded port, which leads to no member's own address.
 	forwarded := justDown()
@@ -178,7 +178,7 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 func TestRemoveCountsAnEvacuatedVoterWhoseIncusAnswers(t *testing.T) {
 	names := []string{"node-1", "node-2", "node-3", "node-4", "node-5"}
 	majority := "the database keeps a majority without node-1"
-	short := "without node-1, 2 of 4 database voters left are online and a majority needs 3"
+	short := "without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3"
 
 	// evacuated is five voters with node-1 lost, and node-4 and node-5 evacuated, each with the entry n in the cluster's part.
 	evacuated := func(n cluster.Node) *model.Cluster {
@@ -504,13 +504,16 @@ func TestRepointLeavesAGlobalRemote(t *testing.T) {
 
 	global := filepath.Join(system, "config.yml")
 	path := filepath.Join(t.TempDir(), "config.yml")
-	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443, so the incus client still tries that address %s and walks past it, and so does Virga wherever it tries the remote's addresses in order. Take https://10.0.0.11:8443 out of the remote in " + global
+	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443"
+	take := ". Take https://10.0.0.11:8443 out of the remote in " + global
+	first := left + " as its first address, so the incus client tries https://10.0.0.11:8443 first and walks past it, and so do the scripts and the tofu that Virga starts with the remote" + take
+	later := left + ", which the incus client tries only when no address before it answers" + take
 
 	for _, tc := range []struct {
 		addr, want string
 	}{
-		{"https://10.0.0.11:8443,https://10.0.0.12:8443", fmt.Sprintf(left, "first")},
-		{"https://10.0.0.12:8443,https://10.0.0.11:8443", fmt.Sprintf(left, "too")},
+		{"https://10.0.0.11:8443,https://10.0.0.12:8443", first},
+		{"https://10.0.0.12:8443,https://10.0.0.11:8443", later},
 		{"https://10.0.0.12:8443", "remote home is system-wide, in " + global + ", and doesn't name https://10.0.0.11:8443, so it is left as it is"},
 	} {
 		contents := map[string]string{
