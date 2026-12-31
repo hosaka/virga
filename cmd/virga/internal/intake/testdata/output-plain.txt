@@ -1,0 +1,7 @@
+created virga/ with the topology home and one test. The topology has 1 node
+
+bootstrap creates the pool data on a virtual copy. If the code of this repository creates it, set created_by: code for the pool
+
+the members run IncusOS 202612252003. release in the topology is empty, so a copy installs the newest release. Set it to pin a copy to one release
+
+next: virga status --cluster home-1 compares the topology with the cluster, and virga test builds a virtual copy
