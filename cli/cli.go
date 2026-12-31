@@ -51,6 +51,9 @@ type Config struct {
 
 	// Password asks for the password of a client key's file at the terminal. nil when stdin isn't one.
 	Password func(file string) (string, error)
+
+	// Import reads the topology of a running cluster for virga init --cluster. nil in a binary that can't.
+	Import func(ctx context.Context, in ImportInput) (Imported, error)
 }
 
 // app is one invocation: its modules, its flags and the run its command started.
@@ -64,6 +67,7 @@ type app struct {
 	code     layerkey.Coder // nil until a command keys a layer, unless Config gave one
 	confirm  func(prompt string) (bool, error)
 	password func(file string) (string, error)
+	imports  func(ctx context.Context, in ImportInput) (Imported, error)
 	stdout   io.Writer
 	detaches bool // the run is handed to a detached process, which has no terminal
 
@@ -126,7 +130,7 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 	given := c.Topology
 	c.Topology = given.WithoutHardware()
 
-	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, seam: c.Seam, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, stdout: stdout, format: formatTable}
+	a := &app{modules: modules, topology: c.Topology, given: given, layers: c.Layers, seam: c.Seam, dir: c.Dir, code: c.Code, confirm: c.Confirm, password: c.Password, imports: c.Import, stdout: stdout, format: formatTable}
 
 	root := a.root()
 	root.SetArgs(args)
@@ -171,12 +175,15 @@ func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer)
 
 // exitCode is 3 for an operation a wait's timeout found still running, 2 for an error that refused the command before it changed anything, else 1.
 func exitCode(err error) int {
-	var r refusal
+	var (
+		r refusal
+		i ImportRefusal
+	)
 
 	switch {
 	case errors.Is(err, engine.ErrRunning):
 		return 3
-	case errors.As(err, &r), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
+	case errors.As(err, &r), errors.As(err, &i), errors.Is(err, substrate.ErrNoRemote), errors.Is(err, env.ErrLocked), errors.Is(err, env.ErrSchema), errors.Is(err, env.ErrExists),
 		errors.Is(err, env.ErrNotFound), errors.Is(err, env.ErrNotWaiting), errors.Is(err, engine.ErrRefused), errors.Is(err, engine.ErrNoRecord), errors.Is(err, op.ErrRefused),
 		errors.Is(err, install.ErrReleasesDiffer):
 		return 2
@@ -195,9 +202,10 @@ func usageText(err error) string {
 	return text + ". "
 }
 
-// errorText is the error's text on one line, unless it is laid out around a command to copy.
+// errorText is the error's text on one line, unless it is laid out around a command to copy or has a reason on each line.
 func errorText(err error) string {
-	if errors.Is(err, substrate.ErrNoRemote) {
+	var r ImportRefusal
+	if errors.Is(err, substrate.ErrNoRemote) || errors.As(err, &r) {
 		return err.Error()
 	}
 
@@ -283,25 +291,30 @@ var targetFlags = []string{"cluster", "env"}
 
 // takesNoTarget hides the root's --cluster and --env from parent and the commands under it, and refuses them with why.
 func takesNoTarget(parent *cobra.Command, why string) {
+	takesNo(parent, why, targetFlags...)
+}
+
+// takesNo hides the root's flags of these names from parent and the commands under it, and refuses them with why.
+func takesNo(parent *cobra.Command, why string, names ...string) {
 	// A persistent flag shadows the root's of the same name in the command and those under it.
-	hideTarget(parent.PersistentFlags())
+	hideFlags(parent.PersistentFlags(), names...)
 
 	parent.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		return refuseTarget(cmd.Flags(), cmd.CommandPath(), why)
+		return refuseFlags(cmd.Flags(), cmd.CommandPath(), why, names...)
 	}
 }
 
-// hideTarget adds --cluster and --env to flags, hidden, for refuseTarget.
-func hideTarget(flags *pflag.FlagSet) {
-	for _, name := range targetFlags {
+// hideFlags adds flags of these names to flags, hidden, for refuseFlags.
+func hideFlags(flags *pflag.FlagSet, names ...string) {
+	for _, name := range names {
 		flags.String(name, "", "")
 		_ = flags.MarkHidden(name)
 	}
 }
 
-// refuseTarget refuses --cluster and --env when they were set, with why.
-func refuseTarget(flags *pflag.FlagSet, command, why string) error {
-	for _, name := range targetFlags {
+// refuseFlags refuses the flags of these names when they were set, with why.
+func refuseFlags(flags *pflag.FlagSet, command, why string, names ...string) error {
+	for _, name := range names {
 		if flags.Changed(name) {
 			return fmt.Errorf("%s takes no --%s. %s", command, name, why)
 		}

@@ -1,7 +1,10 @@
 package cli_test
 
 import (
+	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -91,6 +94,130 @@ func TestInitRefusesWhatIsntACheckout(t *testing.T) {
 func TestInitRefusesABadName(t *testing.T) {
 	cli.SetVersion(t, "v0.3.1")
 	refusesInit(t, cli.Config{}, `"Not A Name" isn't a name for a topology. Use lower-case letters, digits and hyphens, and a letter or a digit first. Give one with --name`, "--name", "Not A Name")
+}
+
+// importing is a Config whose Import is fn, with the remote home of the Incus client at a server that nothing answers for, and the working directory is a new one.
+func importing(t *testing.T, fn func(context.Context, cli.ImportInput) (cli.Imported, error)) cli.Config {
+	t.Helper()
+
+	cli.SetVersion(t, "v0.3.1")
+	clientConfig(t, "remotes:\n  Home:\n    addr: https://127.0.0.1:1\n", nil)
+	t.Chdir(t.TempDir())
+
+	return cli.Config{Modules: []module.Module{incusos.Module{}, cluster.Module{}}, Topology: topology.Reference(), Import: fn}
+}
+
+// neverImports fails the test when virga init asks for the topology of a cluster.
+func neverImports(t *testing.T) func(context.Context, cli.ImportInput) (cli.Imported, error) {
+	t.Helper()
+
+	return func(context.Context, cli.ImportInput) (cli.Imported, error) {
+		t.Error("the cluster was read")
+
+		return cli.Imported{}, errors.New("the cluster was read")
+	}
+}
+
+func TestInitGivesTheImportItsInput(t *testing.T) {
+	for want, args := range map[string][]string{
+		"home":   {"init", "--cluster", "Home"},
+		"second": {"--cluster", "Home", "init", "--name", "second"},
+	} {
+		var got cli.ImportInput
+
+		c := importing(t, func(_ context.Context, in cli.ImportInput) (cli.Imported, error) {
+			got = in
+
+			return cli.Imported{}, errors.New("node-1 didn't answer")
+		})
+
+		code, stdout, stderr := runWith(t, c, args...)
+		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "Error: node-1 didn't answer\n") {
+			t.Errorf("%v = %d, %q, %q, want 1 and the error of the import", args, code, stdout, stderr)
+		}
+
+		in, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got.Name != want || got.Dir != in || got.Target == nil || got.Target.Name != "Home" || got.Target.Topology != nil {
+			t.Errorf("%v gave the import %+v, want the name %s, the directory %s and the target Home without a topology", args, got, want, in)
+		}
+
+		entries, err := os.ReadDir(".")
+		if err != nil || len(entries) != 0 {
+			t.Errorf("%v left %v, %v, want nothing", args, entries, err)
+		}
+	}
+}
+
+func TestInitPrintsEachReasonOfARefusedImport(t *testing.T) {
+	c := importing(t, func(context.Context, cli.ImportInput) (cli.Imported, error) {
+		return cli.Imported{}, cli.ImportRefusal{Err: errors.New("the topology can't describe this cluster:\nnode-2 is Offline\npool data has no source")}
+	})
+
+	code, stdout, stderr := runWith(t, c, "init", "--cluster", "Home")
+	if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "Error: the topology can't describe this cluster:\nnode-2 is Offline\npool data has no source\nlog: ") {
+		t.Errorf("a refused import = %d, %q, %q, want 2 with each reason on a line", code, stdout, stderr)
+	}
+}
+
+func TestInitRefusesBeforeItReadsTheCluster(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	for name, tt := range map[string]struct {
+		change func(c *cli.Config)
+		args   []string
+		want   string
+	}{
+		"a virga directory with a build": {func(c *cli.Config) { c.Dir = "/x/virga" }, nil, "this repository has a virga/ directory already, at /x/virga"},
+		"a virga directory without a go.mod": {func(*cli.Config) {
+			err := os.Mkdir("virga", 0o755)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, nil, "/virga exists already"},
+		"a name that no topology has":    {nil, []string{"--name", "Not A Name"}, "Give one with --name"},
+		"what isn't a checkout":          {nil, []string{"--virga", missing}, "isn't the source code of hosaka.cc/virga"},
+		"a build without a version":      {func(*cli.Config) { cli.SetVersion(t, "(devel)") }, nil, "Give the directory of that source code with --virga"},
+		"a remote that the client lacks": {nil, []string{"--cluster", "nowhere"}, "no remote nowhere"},
+		"an environment":                 {nil, []string{"--env", "lab"}, "virga init takes no --env"},
+		"an empty name of a remote":      {nil, []string{"--cluster", "", "--name", "lab"}, "no remote"},
+		"a binary that can't read one":   {func(c *cli.Config) { c.Import = nil }, nil, "Run the virga command itself"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := importing(t, neverImports(t))
+			if tt.change != nil {
+				tt.change(&c)
+			}
+
+			code, stdout, stderr := runWith(t, c, append([]string{"init", "--cluster", "Home"}, tt.args...)...)
+			if code != 2 || stdout != "" || !strings.Contains(stderr, tt.want) {
+				t.Errorf("init = %d, %q, %q, want 2 and %q", code, stdout, stderr, tt.want)
+			}
+		})
+	}
+}
+
+func TestInitHelpDescribesTheImport(t *testing.T) {
+	code, stdout, stderr := virga(t, "init", "--help")
+
+	for _, want := range []string{
+		"\nWith --cluster, ",
+		"  1  ",
+		"LINSTOR's controller couldn't be read",
+		"the topology can't describe the cluster",
+		"virga init --cluster home\n",
+	} {
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Errorf("init --help = %d, %q, %q, want %q in it", code, stdout, stderr, want)
+		}
+	}
+
+	if strings.Contains(stdout, "--env ") {
+		t.Errorf("init --help is\n%s\nwant no --env", stdout)
+	}
 }
 
 func TestTestNeedsAnAdapter(t *testing.T) {

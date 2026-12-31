@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -46,7 +47,7 @@ func versionOf(info *debug.BuildInfo) string {
 }
 
 func (a *app) initCommand() *cobra.Command {
-	var name, checkout string
+	var name, checkout, remote string
 
 	cmd := &cobra.Command{
 		Use:   "init",
@@ -88,22 +89,40 @@ You don't have to install anything else. Only a virga that you built from source
 yourself may have no version that can be downloaded. Then give the directory of that
 source code with --virga.
 
+With --cluster, the topology describes a cluster that runs already, in place of the three
+nodes. Give the Incus remote of that cluster. Virga only reads the cluster, so it doesn't
+ask you to confirm. Without --name, the topology gets the name of the remote, changed in
+the same way as that of a directory.
+
+The topology then has the IncusOS configuration of each node under hardware, without its
+secrets. Virga puts left-out-by-virga-init in the place of each secret and names the
+field in the output. The output also says what the topology doesn't describe, and what a
+test needs from the infrastructure code in this repository.
+
+If the topology can't describe the cluster, the command is refused and names every
+reason. This is the case while a member isn't Online, for example.
+
 Exit codes:
   0  created
-  1  go mod tidy failed or .gitignore couldn't be written, and virga/ was removed
-  2  refused with nothing changed`,
+  1  go mod tidy failed or .gitignore couldn't be written, and virga/ was removed. With
+     --cluster also: the cluster, a node or LINSTOR's controller couldn't be read, and
+     nothing changed
+  2  refused with nothing changed. With --cluster also: the topology can't describe the
+     cluster`,
 		Example: `  virga init
-  virga init --name lab --virga ../virga-checkout`,
+  virga init --name lab --virga ../virga-checkout
+  virga init --cluster home`,
 		Args: cobra.NoArgs,
 		RunE: a.runs(func(cmd *cobra.Command, _ []string) error {
-			return a.initDir(cmd, name, checkout)
+			return a.initDir(cmd, name, checkout, remote)
 		}),
 	}
 
-	takesNoTarget(cmd, "It only works on the working directory")
+	takesNo(cmd, "It never reads an environment", "env")
 
 	flags := cmd.Flags()
-	flags.StringVar(&name, "name", "", "the name of the topology (default the working directory's)")
+	flags.StringVar(&remote, "cluster", "", "read the topology from the running cluster that has this Incus remote")
+	flags.StringVar(&name, "name", "", "the name of the topology (default the working directory's, or the remote's with --cluster)")
 	flags.StringVar(&checkout, "virga", "", "the directory of Virga's source code, to use in place of a released version")
 
 	return cmd
@@ -208,8 +227,8 @@ func (a *app) testDir(cmd *cobra.Command, o adapter.TestOptions) error {
 	return nil
 }
 
-// initDir creates virga/ in the working directory, requiring the binary's own version of Virga unless checkout replaces it.
-func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
+// initDir creates virga/ in the working directory, requiring the binary's own version of Virga unless checkout replaces it. With --cluster its topology is the one of the cluster behind the remote.
+func (a *app) initDir(cmd *cobra.Command, name, checkout, remote string) error {
 	if a.dir != "" {
 		return refusal{fmt.Errorf("this repository has a virga/ directory already, at %s", a.dir)}
 	}
@@ -219,8 +238,14 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 		return err
 	}
 
-	if !cmd.Flags().Changed("name") {
-		name = defaultName(in)
+	importing := cmd.Flags().Changed("cluster")
+
+	switch {
+	case cmd.Flags().Changed("name"):
+	case importing:
+		name = defaultName(remote)
+	default:
+		name = defaultName(filepath.Base(in))
 	}
 
 	o := adapter.InitOptions{In: in, Name: name, Replace: checkout, Stderr: cmd.ErrOrStderr()}
@@ -231,29 +256,46 @@ func (a *app) initDir(cmd *cobra.Command, name, checkout string) error {
 		}
 	}
 
-	err = adapter.Init(cmd.Context(), o)
+	printOutput := func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "created virga/ with the topology %s and one test. Use virga test to run it\n", name)
 
+		return err
+	}
+
+	if importing {
+		printOutput, err = a.importInto(cmd.Context(), &o, remote)
+		if err != nil {
+			return initError(err)
+		}
+	}
+
+	err = adapter.Init(cmd.Context(), o)
+	if err != nil {
+		return initError(err)
+	}
+
+	return printOutput(a.stdout)
+}
+
+// initError is err as the command's, a refusal for what adapter.Check refuses.
+func initError(err error) error {
 	switch {
 	case errors.Is(err, adapter.ErrName):
 		return refusal{fmt.Errorf("%w. Give one with --name", err)}
 	case errors.Is(err, adapter.ErrExists), errors.Is(err, adapter.ErrNotCheckout), errors.Is(err, adapter.ErrNoGo):
 		return refusal{err}
-	case err != nil:
+	default:
 		return err
 	}
-
-	_, err = fmt.Fprintf(a.stdout, "created virga/ with the topology %s and one test. Use virga test to run it\n", name)
-
-	return err
 }
 
-// defaultName is the topology's name for a virga directory in dir.
-func defaultName(dir string) string {
+// defaultName is the topology's name after the name of a directory or a remote.
+func defaultName(name string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
 			return r
 		}
 
 		return '-'
-	}, strings.ToLower(filepath.Base(dir)))
+	}, strings.ToLower(name))
 }
