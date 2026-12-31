@@ -161,7 +161,7 @@ An operation that changes a real cluster shows its plan first. The header of the
 
 People and agents use the same command line. It follows the conventions of the Incus command line, and every command explains itself in its help.
 
-`virga status` prints the state of the cluster. `virga <module> <operation>` runs an operation, for example `virga cluster remove node-1`. `virga <module> <check>` observes one time and prints whether the check holds. `virga env` and `virga operation` work on virtual clusters and on operation records. `virga init` creates the `virga/` directory, and `virga test` runs its scenarios.
+`virga status` prints the state of the cluster. `virga <module> <operation>` runs an operation, for example `virga cluster remove node-1`. `virga <module> <check>` observes one time and prints whether the check holds. `virga <module> status` prints what one module knows of the cluster, for example `virga linstor status`: a table with a row for each node, lines for what belongs to no single node, and the results of the module's checks. `virga env` and `virga operation` work on virtual clusters and on operation records. `virga init` creates the `virga/` directory, and `virga test` runs its scenarios.
 
 ## Where to read more
 
