@@ -259,7 +259,7 @@ Expected: FAIL, no such field.
 
 `instanceFrom` sets `ConfigUnread: len(i.Config) == 0 && len(i.ExpandedConfig) == 0`. The doc comment of the field says:
 
-- If Incus gave no config for the instance, it is true. Incus gives none for an instance on a member that it can't reach.
+- If Incus gave no config for the instance, it is true. Incus gives none for an instance that it couldn't render, such as one on a member that it can't reach. A broken instance on a member that answers is another cause, so the mark doesn't say that the member is down.
 - Then `Evacuate`, `StopPriority`, `AutostartPriority` and `HostShutdownTimeout` are empty because they weren't read, and an empty value isn't the default.
 - The status `Error` isn't the sign, since Incus gives such an instance the name, the project, the location and the status `Error` only, and an instance that it did read can have that status too. An instance that Incus read always has `volatile` keys.
 
@@ -292,7 +292,7 @@ Commit: `cluster: Read the mark of a lost member's instance on a recorded model`
 
 - [ ] **Step 8: Docs**
 
-In `2026-12-29-module-cluster-design.md`, the sentence at "Incus lists an instance on a member it can't reach" names the mark. Commit: `docs: Name the mark of an instance without its config`.
+In `2026-12-29-module-cluster-design.md`, the sentence at "Incus lists an instance on a member it can't reach" names the mark, and says "such as on a member that Incus can't reach", since that isn't the only cause. Commit: `docs: Name the mark of an instance without its config`.
 
 ---
 
@@ -427,28 +427,32 @@ Expected: PASS. If a test holds the help's text, change it with the help.
 
 Commit: `cmd/virga: Say that env start refuses while a lost node is a member`. If `git log --oneline -- cli/power.go` shows another prefix for this file, use that one.
 
-- [ ] **Step 7: The system test in `test/system/cluster/remove/remove_test.go`**
+- [ ] **Step 7: Try a forced stop while a node is lost**
+
+What `virga env stop --force <env>` does while a node is lost isn't proven. Before you write the system test, try it on an environment at `cluster.Clustered` with node-1 lost and not removed. If it refuses, or waits for the lost machine, stop and report that as a finding with the command's output. Don't work around it inside the test.
+
+- [ ] **Step 8: The system test in `test/system/cluster/remove/remove_test.go`**
 
 Add `TestEnvStartRefusesALostMember` beside the test that ends at line 228, and build it as that test is. In this order:
 
 1. Start an environment at `cluster.Clustered` and lose node-1 with `suite.Lose`, without removing it. Assert `l.RequireLost(t, "node-1")`.
 2. Stop the machines with `virga env stop --force <env>`, since a power-off needs every member.
 3. `virga env start <env>`: exit code 1, and stderr has `virga cluster remove node-1 --env <env>`. The command returns in less than 5 minutes.
-4. `virga operation list --env <env>`, or the command that the other system tests use to read the operations, shows no unfinished operation.
+4. `virga operation list --env <env>` shows no unfinished operation.
 5. `virga cluster remove node-1 --env <env>` with the confirmation that the suite's `RemoveNode1` gives: exit code 0.
 6. `virga env start <env>`: exit code 0, and stdout has `left down, lost: node-1`.
 7. `cluster.Healthy` holds on an observation of the environment.
 
 Add the test to the table of `docs/TESTING.md` beside `TestClusterRemoveAndRejoin`, in one sentence, for a user of the tests.
 
-- [ ] **Step 8: Run the areas**
+- [ ] **Step 9: Run the areas**
 
 Run, from a clean tree: `just test system cluster env`
 Expected: PASS. Note the time of each area for the pull request.
 
 Commit: `tests: Add test for env start with a lost member`.
 
-- [ ] **Step 9: Docs**
+- [ ] **Step 10: Docs**
 
 In `2026-12-29-environments-design.md`, the passage on a start with a lost member says that the start refuses, with which exit code, and that no operation is left. Commit: `docs: Say that env start refuses while a lost node is a member`.
 
@@ -470,3 +474,9 @@ Commit: `docs: Phase 13a is built`.
 - [ ] **Step 3: Look for a fact about upstream**
 
 If the work found a fact about Incus or IncusOS that `docs/UPSTREAM.md` lacks, such as what Incus gives for an instance on a member that it can't reach, add its row. Commit: `docs: Add what Incus lists of an instance it can't reach`.
+
+- [ ] **Step 4: Open the pull request and stop**
+
+Push the branch and open the pull request. Its title says what the change does, without a phase label. Its text has no dates, and links the forge's runs at `code.hosaka.cc`.
+
+Don't merge. Task 6 changes the connection of every module read on a real cluster. Before the merge the user runs one read-only `virga status --cluster` from the branch, on a remote that lists every member's address. The pull request's text says that this run is open.
