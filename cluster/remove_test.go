@@ -153,6 +153,8 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 	// Incus lists these two as they are, and something answers at both.
 	memberAs(c, "node-4", cluster.Offline, true)
 	memberAs(c, "node-5", cluster.Evacuated, true)
+	// An accepted connection alone doesn't count an evacuated voter, and formed had set Clustered.
+	cluster.From(c).Nodes["node-5"] = cluster.Node{Answers: true}
 	requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), "without node-1, 2 of 4 database voters left are online and a majority needs 3")
 
 	// As through one forwarded port, which leads to no member's own address.
@@ -170,6 +172,54 @@ func TestRemoveCountsAVoterThatJustWentDown(t *testing.T) {
 		if err != nil {
 			t.Errorf("with %s the gate = %v, want it to go by the list", what, err)
 		}
+	}
+}
+
+func TestRemoveCountsAnEvacuatedVoterWhoseIncusAnswers(t *testing.T) {
+	names := []string{"node-1", "node-2", "node-3", "node-4", "node-5"}
+	majority := "the database keeps a majority without node-1"
+	short := "without node-1, 2 of 4 database voters left are online and a majority needs 3"
+
+	// evacuated is five voters with node-1 lost, and node-4 and node-5 evacuated, each with the entry n in the cluster's part.
+	evacuated := func(n cluster.Node) *model.Cluster {
+		c := formed(nodes(5), names...)
+		for _, name := range names {
+			m := c.Members[name]
+			m.Roles = []string{"database"}
+			c.Members[name] = m
+		}
+
+		lost(c, "node-1")
+
+		for _, name := range []string{"node-4", "node-5"} {
+			memberAs(c, name, cluster.Evacuated, n.Answers)
+			cluster.From(c).Nodes[name] = n
+		}
+
+		return c
+	}
+
+	c := evacuated(cluster.Node{Answers: true, Clustered: true})
+
+	err := gateOf(t, removePlan(c, "node-1"), majority)(c)
+	if err != nil {
+		t.Errorf("with the Incus of node-4 and node-5 answering the gate = %v, want it to hold", err)
+	}
+
+	// As through one forwarded port, which leads to no member's own address.
+	forwarded := evacuated(cluster.Node{})
+	for _, name := range names {
+		memberAs(forwarded, name, forwarded.Members[name].Status, false)
+	}
+
+	for what, c := range map[string]*model.Cluster{
+		"an unread Incus":             evacuated(cluster.Node{Answers: true, Unread: "the read: context deadline exceeded"}),
+		"an Incus that isn't formed":  evacuated(cluster.Node{Answers: true}),
+		"no member's address answers": forwarded,
+	} {
+		t.Run(what, func(t *testing.T) {
+			requireError(t, gateOf(t, removePlan(c, "node-1"), majority)(c), short)
+		})
 	}
 }
 

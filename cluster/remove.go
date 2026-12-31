@@ -69,7 +69,8 @@ Offline, Evacuated, Evacuating or Restoring. A member keeps one of the last thre
 dies during maintenance.
 
 The removal is also refused if the cluster's database would lose its majority. The
-member can't take part any more, so Incus removes it by force.
+member can't take part any more, so Incus removes it by force. Another voter counts toward
+the majority when it is online, or when it is evacuated and its own Incus answers.
 
 If your Incus client's remote for a real cluster has the address of this member, Virga
 changes it to the address of another one.`,
@@ -169,7 +170,7 @@ func isLost(planned *model.Cluster, member string) model.Check {
 	}
 }
 
-// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online and not silent.
+// keepsMajority holds when the cluster is formed and more than half of its database voters other than member are Online and not silent, or Evacuated with their own Incus answering.
 func keepsMajority(member string) model.Check {
 	return func(c *model.Cluster) error {
 		members, err := c.MemberNames()
@@ -199,7 +200,7 @@ func keepsMajority(member string) model.Check {
 			switch {
 			case silent:
 				unanswered = append(unanswered, name)
-			case m.Status == Online:
+			case m.Status == Online, m.Status == Evacuated && n.Answers && n.Unread == "" && n.Clustered:
 				online++
 			}
 		}

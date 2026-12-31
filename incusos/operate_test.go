@@ -517,11 +517,6 @@ func requireTheWayOut(t *testing.T, l *lab) {
 		t.Fatalf("another reboot of node-2 = %v, want it refused with %q", err, want)
 	}
 
-	_, err = l.operate(t, "cluster.remove", remove, "")
-	if !errors.Is(err, engine.ErrRefused) || !strings.Contains(err.Error(), "a majority needs 2") {
-		t.Fatalf("the removal of node-3 before the restore = %v, want it refused for the majority", err)
-	}
-
 	a := plan.Action{Target: l.target(), Say: func(string) {}}
 
 	srv, err := a.Target.Incus(t.Context(), l.nodes[0].URL())
