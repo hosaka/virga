@@ -1,10 +1,10 @@
 # linstor
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then, of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed) and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 The linstor module reads the cluster's LINSTOR and judges it. It brings LINSTOR to the members of a formed cluster and to a node that joins a cluster with LINSTOR, and it takes LINSTOR through an OS update, a member's reboot and a power-off.
 
-A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and `virga linstor setup` is refused. The module still reads and checks a cluster that has a controller.
+A repository that uses LINSTOR lists `linstor.Module{}` with incusos and cluster, whose parts it reads, and has the module's section in its topology. `examples/cluster-linstor` is one. Without the section the module adds nothing to a node's seeds, to a bootstrap or to a join, and `virga linstor setup` is refused. The one exception is a gate that refuses a join while the cluster's Incus uses a controller, [below](#its-part-in-bootstrap-and-join). The module still reads and checks a cluster that has a controller.
 
 ## Its section of the topology
 
@@ -47,14 +47,17 @@ LINSTOR compares names without case, and so does Virga with those of storage poo
 - **A join while the code hasn't created the pool yet** makes the node a satellite once `storage.linstor.controller_connection` is set, with its storage pool unless it is diskless, below. The source that linstor answers is then for a pool that Incus doesn't have, and Incus doesn't use it, [Assumptions about upstream](../../UPSTREAM.md). The code defines the pool on the new member as on the others.
 - **No example uses the key,** because the Incus provider at v1.2.1 can't carry code that defines a pool on each member, [Further work](../../ROADMAP.md#further-work).
 
+**`virga init --cluster` reads the section from a running cluster,** [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#the-linstor-section). `linstor.Import` writes it from the model when Incus uses a controller and has one pool on LINSTOR, and it leaves out each key that has its default. It writes no section when LINSTOR isn't set up, when Incus has no pool on LINSTOR or several, and when the section can't express the storage that LINSTOR has. The output of the command then says why, and that the section has to be written by hand.
+
 ## What it observes
 
 - The controller: its address from `storage.linstor.controller_connection`, its version, and the instance and member it runs on.
-- Every satellite: the address and the connection status LINSTOR has for it, and its storage pools but `DfltDisklessStorPool`, which every one has.
+- Every satellite: the address and the connection status LINSTOR has for it, its storage pools but `DfltDisklessStorPool`, which every one has, and the IncusOS pool under each storage pool that is a ZFS dataset, `os_pools`.
 - Every resource: its replicas, each volume's disk state, its peer connections and replication states, whether it's in use.
 - Every volume definition: its size, whether that is exact, and the minor of its DRBD device when LINSTOR gives one. Of one with an exact size also the device's size on every member with a replica.
 - What Incus has in its pools of the driver `linstor`, the volumes and snapshots of every project, by the names LINSTOR has for them.
 - Per Incus pool of that driver: the name of its resource group in LINSTOR, `resource_groups`, and the storage pools that group places on, `places_on`, empty for one that places on any.
+- Every resource group: its place count, `place_counts`. A group without a place count has no entry.
 - Per node of the model: the satellite version staged for the next boot, whether `incus-linstor` is pinned, whether the node's LINSTOR service is switched on, whether the topology's section lists it as diskless, and the IP addresses of its address in the topology.
 - What the module kept, the instances that ran on a member before its reboot, below.
 
@@ -94,6 +97,7 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 | `Agrees` | Incus and LINSTOR know the same volumes and snapshots, resources Incus didn't make left out |
 | `StagedMatchesController(member)` | the satellite the member starts at its next boot is the controller's version |
 | `ControllerAnswers` | the controller answers and every member has its version staged. A member with another version staged means waiting won't help. |
+| `Described` | The linstor section describes the cluster: Incus has the section's pool on LINSTOR with its place count, and each member has the storage that the section gives it, below. It holds on a topology without the section. |
 
 `VERSION_MISMATCH` counts as in sync because DRBD replicates without its satellite, and mostly the member only has to reboot into the satellite the controller already matches. Of its own replicas only a deletion is judged, which is LINSTOR's own word, since the satellite gives no state of them. Its peers' connections to it are judged. Such a satellite can read `OFFLINE` for up to 10 seconds as it connects, and the checks say so of an `OFFLINE` one.
 
@@ -108,9 +112,9 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
 
 - **A satellite that isn't `ONLINE` and whose node is no member of the cluster** is named by `Synced` with the status LINSTOR gives it and a way out: `node-4 is OFFLINE and no member of the cluster. If that is a node that is gone remove it with linstor node lost node-4`. It can be a lost node, which `virga cluster remove` leaves in LINSTOR, or one that was never a member and only reboots, whose replicas `linstor node lost` would cost. The check can't tell the two, so waiting may help. One that is `ONLINE` and no member is judged as a member's.
 - **Without a formed cluster every check fails,** as it does when what it needs wasn't read.
-- **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` hold on a cluster whose topology has no linstor section. On one whose topology has it they fail with the way on: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either, with `storage.linstor.controller_connection is unset` alone.
-- **Between bootstrap and the setup** a cluster has the section and no controller. That is a normal state, and the module adds nothing to a power-off, a power-on, a reboot or an update there. `virga status` shows `linstor.synced` and `linstor.agrees` as failed with the text above.
-- **Between the controller and the setup** the key is set and LINSTOR lists no member. Every real cluster is in that state for a time, and it stays there when the setup is refused or given up. So on a topology with the section `Synced` fails while LINSTOR doesn't list every member of the cluster as a node. One sentence names those members in the order of their names, and the way on comes once: `LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup`. For one member it is `LINSTOR doesn't list node-2. Run virga linstor setup`.
+- **While `storage.linstor.controller_connection` is unset,** `Synced`, `Idle`, `UseKnown`, `Agrees`, `SizesRead` and `NoDrift` hold on a cluster whose topology has no linstor section. On one whose topology has it they fail, and `Described` with them, with the way on: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. `SatelliteOnline`, `StagedMatchesController` and `ControllerAnswers` fail on either, with `storage.linstor.controller_connection is unset` alone.
+- **Between bootstrap and the setup** a cluster has the section and no controller. That is a normal state, and the module adds nothing to a power-off, a power-on, a reboot or an update there. `virga status` shows `linstor.synced`, `linstor.agrees` and `linstor.described` as failed with the text above.
+- **Between the controller and the setup** the key is set and LINSTOR lists no member. Every real cluster is in that state for a time, and it stays there when the setup is refused or given up. So on a topology with the section `Synced` fails while LINSTOR doesn't list every member of the cluster as a node. One sentence names those members in the order of their names, and the way on comes once: `LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup`. For one member it is `LINSTOR doesn't list node-2. Run virga linstor setup`. `Described` fails with the same sentence and compares nothing else until LINSTOR lists every member.
   - **The rule goes by LINSTOR's list of nodes and not by its storage pools.** The setup registers every member, a diskless one too, and a join registers its node before the node joins. So on a cluster that is set up no member is unlisted while nothing runs.
   - **Waiting won't help,** since nothing but the setup registers such a member. That is so only once the controller's lists were read. Lists that weren't read are a failure of their own, which waiting can fix.
   - **A power-off, a reboot and an update are refused at once** by their gate on `Synced`, with the way on, and an update with nothing to do by `whether each member has to reboot is known`, below. So is `virga env stop`, which runs the power-off. `virga env stop --force` runs none.
@@ -118,7 +122,24 @@ Of LINSTOR's properties the model has the ones named here and no other, since a 
   - **A member that is removed from LINSTOR before it is removed from the cluster** fails `Synced` until it is gone from the cluster too.
 - **A controller that gives no answer or no lists is reported by one gate** of an operation, and those that need it beside that one aren't judged, [Operations](2026-12-29-operations-design.md). That gate is `LINSTOR is in sync` in a power-off and an update, `whether each member has to reboot is known` in an update with nothing to do, `LINSTOR is in sync for <member>'s reboot` in a reboot alone, and in a join `<node>'s satellite is the controller's version`, in a bootstrap that of the first node that joins. In `virga linstor setup` it is `the controller answers`, and for a controller that gives its version alone the first gate that needs the lists. A gate with a reason of its own, such as a node that isn't ready, is refused with that beside it. So is each gate of a join or a bootstrap that needs the lists of a controller that gives its version alone.
 - **A power-off, an update or a member's reboot planned without the controller's lists is refused at once,** since the plan can't pass once they are read. The gate on `Synced` waits for a controller only where the plan has them, as on a resume.
-- **`linstor.synced` and `linstor.agrees`** are the checks the module lists as commands, `virga linstor synced` and `virga linstor agrees`, [Command line interface](2026-12-29-cli-design.md).
+- **`linstor.synced`, `linstor.agrees` and `linstor.described`** are the checks the module lists as commands, `virga linstor synced`, `virga linstor agrees` and `virga linstor described`, [Command line interface](2026-12-29-cli-design.md). `virga status` and `virga linstor status` run all three.
+
+**`linstor.Described` compares the section with the cluster.** No operation has it as a gate. It names each difference:
+
+| Difference | Text |
+|---|---|
+| Incus lacks the section's pool | `Incus has no pool remote. Run virga linstor setup`, or with `created_by: code` `Incus has no pool remote, which the topology leaves to the code of this repository. Apply that code` |
+| the Incus pool has another driver | `the Incus pool remote has the driver zfs, and the topology has it on LINSTOR` |
+| another place count | `the pool remote has the place count 3 in LINSTOR, and the topology gives it 2` |
+| a member in `diskless` has a storage pool | `the topology lists node-3 in diskless, and LINSTOR has storage there, linstor` |
+| a member outside `diskless` has none | `LINSTOR has no storage pool on node-3, and the topology doesn't list node-3 in diskless. Run virga linstor setup, or add node-3 to diskless` |
+| a member has another storage pool than the section's | `LINSTOR has no storage pool linstor on node-1, which the topology gives it. It has fast there` |
+| the storage pool is on another IncusOS pool | `LINSTOR's storage pool linstor on node-1 is on the IncusOS pool tank, and the topology puts it on linstor` |
+| that IncusOS pool has another type or other drives | the texts of `cluster.described`, [cluster](2026-12-29-module-cluster-design.md#clusterdescribed), with the same limit on a drive that holds no data |
+
+- **It compares LINSTOR's storage on the members also while Incus lacks the pool,** because the setup makes that storage before anybody creates the pool.
+- **It passes over what Virga couldn't read.** While the controller's lists weren't read, that is everything, and `Synced` fails there. It also passes over a member that the topology lacks, which `cluster.described` names.
+- **Waiting fixes none of these failures,** `model.WontRecover`. The one exception is a cluster that didn't list its members, `model.ErrMembersUnread`.
 
 ## The status
 
@@ -423,6 +444,8 @@ The postconditions are `every member's satellite is online` and, unless the sect
 **In bootstrap** the module has the gate `the linstor section`, which refuses a section that Virga can't create, above, before the cluster forms. The founder gets no step and no wait of LINSTOR, and the bootstrap gets no postcondition. Each other node gets the part of a join, below, which has no step while the key is unset and none for a node that is a member already. While `storage.linstor.controller_connection` is unset, as in every first bootstrap, the plan has a note: `storage.linstor.controller_connection is unset, so the cluster forms without LINSTOR. Its satellites wait for virga linstor setup, which needs LINSTOR's controller`. A bootstrap that is run again once the key is set has LINSTOR's steps for a node that is no member yet, and for no other. The members get LINSTOR from the setup.
 
 **In a join,** a bootstrap's joins included, the module's part comes before the node's own storage and the join. It goes by the key and by the members in the model that the plan is made from. A bootstrap's model is from before its first step, and a resume plans from the recorded model. So when the key is set in the recorded model, a join that is resumed after its node joined still has the node's steps of LINSTOR and finds them done.
+
+**On a topology without the section** a join has one gate of the module, `LINSTOR has a section, for <node>`, and only while the key is set and the node is no member. It refuses the join: `node-4 can't join: storage.linstor.controller_connection is set and the topology has no linstor section, so the join can't register node-4 with LINSTOR. Write the section, and run this again`. Without the section the join has no step of LINSTOR, so without the gate the node becomes a member that LINSTOR doesn't list. The gate holds once the node is a member, since its join is done.
 
 **While the key is unset there,** the node joins without LINSTOR, and the setup makes it a satellite later. The part has two gates and no step:
 

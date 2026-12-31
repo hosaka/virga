@@ -1,6 +1,6 @@
 # The module interface
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then, of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed) and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 A module is a Go package: the part of the model it observes, its checks, the operations it owns and its part in other modules' operations. Virga's own modules use this interface and nothing else.
 
@@ -25,6 +25,7 @@ type Module interface {
 | `module.Diagnoser` | what the module finds out about a node when a wait runs out of time |
 | `module.StatusColumns` | columns in the table of `virga status` |
 | `module.StatusOwner` | a status of its own, the command `virga <module> status`, below |
+| `module.Differ` | lines for the differences between the topology and the cluster that fail no check, below |
 | `module.ExecDescriber` | which commands `Observe` runs in instances, for the help |
 | `module.Seeder` | what the module adds to a node's seeds, [Installing IncusOS](2026-12-29-installing-incusos-design.md) |
 | `op.Owner`, `op.LocalOwner` | the module's operations and its local commands, below |
@@ -146,4 +147,23 @@ The module declares what the status shows, and Virga draws it in every format.
 - **`StatusColumns` is for `virga status` alone.** A module can have it, a status, or both, and the two lists of columns are independent.
 - **`status` is then a name that the module can't give anything else.** If a module with a status has an operation, a check or a local command of that name, Virga refuses to start.
 
-`module.ReportOf` turns a status, a model and the loaded modules into the header, the rows and the lines. The command and [the harness](2026-12-29-harness-design.md) both draw from it.
+`module.ReportOf` turns a module with a status, a model and the loaded modules into the header, the rows and the lines. If the module is also a `module.Differ`, its differences are the last lines. The command and [the harness](2026-12-29-harness-design.md) both draw from it.
+
+## Differences from the topology
+
+A module compares its part of the topology with the cluster. A difference that makes Virga act wrongly on the cluster fails one of the module's checks, `cluster.described` for one. Some differences matter only for a new volume or a new copy of the cluster, so they fail nothing. For these the module implements `module.Differ`:
+
+```go
+// package module
+type Differ interface {
+	Differences(c *model.Cluster) []Line
+}
+```
+
+`Line` is the type that a status has. `Differences` returns one line for each difference, and nil when there is none.
+
+- **`virga status` shows the lines of every loaded module** under the checks, in the order of the modules, [Command line interface](2026-12-29-cli-design.md#flags). `module.DifferencesOf` collects them, for the command and for [the harness](2026-12-29-harness-design.md).
+- **`virga <module> status` shows the lines of its own module,** after its other lines.
+- **A line changes no exit code,** and no gate and no wait looks at it.
+- **A module gives no line about a value that Virga didn't read,** and none when the model has no topology.
+- **The label is `differs` for Virga's own modules.** A module of a repository can pick another.

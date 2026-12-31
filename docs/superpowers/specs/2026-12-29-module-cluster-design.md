@@ -1,6 +1,6 @@
 # cluster
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node) and [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node), [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed) and [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 The cluster module owns the cluster as Incus sees it: forming it, joining and removing members, the client's remote, and powering it off and on.
 
@@ -14,7 +14,7 @@ The cluster module owns the cluster as Incus sees it: forming it, joining and re
 | every storage pool's status on every member, and its source there, which says where Incus keeps the pool | `GET /1.0/storage-pools/<pool>?target=<member>`, `status` and `source` in its config |
 | every storage pool's status for the cluster, `pool_statuses`, below | `status` in the list `GET /1.0/storage-pools?recursion=1` |
 | each pool's driver, and whether that driver is remote | `GET /1.0/storage-pools?recursion=1`, and `GET /1.0`'s `storage_supported_drivers`. The driver `linstor` is remote whatever that list says, since a server leaves it out from LINSTOR's setup until its Incus restarts. |
-| the managed networks of the project `default` | `GET /1.0/networks?recursion=1` |
+| the managed networks of the project `default`, of which the model has the names of those with the type `physical`, `physical_networks` | `GET /1.0/networks?recursion=1` |
 | the custom volumes of each pool that isn't remote, each with its project and the member it's on | `GET /1.0/storage-pools/<pool>/volumes?recursion=1&all-projects=true`, for every pool |
 | which project an instance's custom volumes are in, the default project's when its own has `features.storage.volumes` off | `GET /1.0/projects`, when a local pool has a custom volume |
 | whether anything answers at each node's address, or the name in it that didn't resolve | a connection to its port 8443 |
@@ -70,9 +70,20 @@ The gate `topology` of bootstrap and join refuses a section that Virga can't cre
 
 **Virga never makes an Incus pool named `local`.** IncusOS makes one on `local/incus` when a node's Incus seed asks for the defaults or the node has no such seed. Virga's seeds switch the defaults off, [Installing IncusOS](2026-12-29-installing-incusos-design.md) and [incusos](2026-12-29-module-incusos-design.md). So code that expects the pool from IncusOS's defaults fails on a virtual copy, which is a virtual cluster made from the same topology. Code that creates the pool itself runs there. A join of a cluster that has the pool answers for it, below.
 
-## Its check
+**`virga init --cluster` reads the section from a running cluster,** [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#the-pools). `cluster.Import` writes it from the model:
 
-`cluster.Healthy` is the check behind `virga cluster healthy`, and `virga status` runs it too. It passes when all of these hold:
+- **A pool with the driver `zfs`** gets an entry. A member whose source is `local/<pool>` goes into `in_local`, and a member whose source is `<pool>/incus` gets the drives of its IncusOS pool.
+- **`local_quota`** is the quota that every volume of the pool in `local` has. When the quotas differ, the key is left out, and the output of the command names each volume with its quota.
+- **`created_by` is never set,** since Incus doesn't say who created a pool.
+- **Incus's pool `local`, the pools on LINSTOR and every pool with another driver** are left out and named. A `zfs` pool that the section can't express is refused with the reason, such as a source of neither form, or another number of drives from node to node.
+
+## Its checks
+
+The module has two checks. `virga status` runs both, and each is a command, `virga cluster healthy` and `virga cluster described`.
+
+### `cluster.healthy`
+
+`cluster.Healthy` is the check behind `virga cluster healthy`. It passes when all of these hold:
 
 - Every member is `Online`.
 - Every pool that Incus lists is `Created` on every member.
@@ -83,6 +94,40 @@ It also fails when no cluster is formed, when the list of the members, the pools
 The part on the sources is `cluster.PoolSources`, which the package also exports by itself. A source can differ when the code of a repository creates the pool. If the code names a missing dataset of an IncusOS pool that the node has, Incus creates the dataset, [Assumptions about upstream](../../UPSTREAM.md). The apply then passes, and only this check shows the difference: `pool data has the source local/dta on node-2, and the topology gives it local/data there`. A pool that was read and has no source in the model fails it too, `pool data on node-2 has no source in the model`, as in a model that an earlier version of Virga recorded.
 
 `PoolSources` goes by the pool and not by the member's status, so it also compares a pool on a member that is `Evacuated`. It passes over a pool that wasn't read on a member and over one that is `Pending` for the cluster, and `Healthy` fails on both by its other parts. It also passes over a member that the topology lacks, because the topology gives the pool no source there. It has nothing to compare for a pool outside the section, or for a model whose topology has no section.
+
+### `cluster.described`
+
+`cluster.Described` compares the topology with the cluster, in everything that the cluster module knows of it. `Healthy` doesn't include it, and no operation has it as a gate, since each fact that an operation depends on has a gate of its own. It fails for each of these differences, with one text for each:
+
+| Difference | Text |
+|---|---|
+| a member that the topology lacks | `node-9 is a member and isn't in the topology. Add it to the topology, or remove it from the cluster` |
+| a node that isn't a member | `node-4 is in the topology and isn't a member. Run virga cluster join node-4` |
+| a member at another address than its node's | `node-1 has the address 10.0.0.21:8443 in the cluster, and the topology gives it 10.0.0.11:8443` |
+| a pool of the section that Incus lacks | `Incus has no pool data. Create it, or take it out of the topology`, or with `created_by: code` `Incus has no pool data, which the topology leaves to the code of this repository. Apply that code` |
+| a node without the IncusOS pool | `node-1 has no IncusOS pool data, and the topology gives it one` |
+| a node in `in_local` without the volume | `node-2 has no volume data in IncusOS's pool local, and the topology puts it there` |
+| an IncusOS pool of another type | `node-1's IncusOS pool data has the type zfs-raid0, and the topology gives it zfs-raid1` |
+| an IncusOS pool on other drives | `node-1's IncusOS pool data is on <ids>, and the topology puts it on <ids>` |
+| a drive of the section that the node doesn't have | `node-1's IncusOS pool data lacks the drive <id>, which IncusOS doesn't list on node-1` |
+
+- **Several members or nodes are named in one sentence,** `node-4 and node-5 are in the topology and aren't members. Run virga cluster join for each of them`.
+- **The addresses are compared on a real cluster alone,** since a virtual cluster ignores those of its topology. They are compared as addresses and not as text, each with Incus's port 8443 when it names none. The check passes over a node when its `address` or the address that Incus lists for it is a host name, because it asks no DNS.
+- **The storage of a pool that Incus lacks** is compared only with `created_by: code`, because a bootstrap prepares that storage before the code runs.
+- **It passes over what Virga couldn't read,** and over the storage of a node that isn't ready. `Healthy` or a check of incusos fails there. Without a topology it has nothing to compare and passes.
+- **When the section isn't valid it fails** with the reason of the gate `topology`.
+- **Without a cluster it fails** with `model.ErrNoCluster`. When the cluster didn't list its members, it fails with `model.ErrMembersUnread`, which waiting can fix. Waiting fixes no other failure of it, `model.WontRecover`.
+- **It can't tell a pool's data drive from its cache, log, special or degraded drive,** because IncusOS says only which pool a drive belongs to. So it passes a topology that names such a drive in place of a data drive.
+
+### The line on a quota
+
+IncusOS sets a quota only when it creates a volume, so another quota than `local_quota` fails no check. The module gives a line for it, [The module interface](2026-12-29-module-interface-design.md#differences-from-the-topology), which `virga status` shows under the checks:
+
+```
+differs  the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GiB. Only a new volume gets the quota of the topology
+```
+
+A volume without a quota `has no quota`, and where the section has no `local_quota` the topology `gives it none`.
 
 ## `virga cluster bootstrap`
 

@@ -1,6 +1,6 @@
 # incusos
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node) and [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12a](2026-12-29-phase-12-a-running-cluster-design.md#phase-12a-a-pool-differs-from-node-to-node), [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed) and [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 The incusos module owns what happens to a node's operating system: updates, reboots, the nodes' storage and install media.
 
@@ -15,7 +15,7 @@ Per node, a member or not, read from that node's own IncusOS API:
 | whether IncusOS reboots by itself once it has staged an update, the update channel, check frequency, and the last check: its status, when it began, whether a reboot is needed, and on a node that reports them whether a check runs and the OS's own status | `GET /1.0/system/update`, `auto_reboot`, `channel`, `check_frequency`, `status`, `last_check`, `needs_reboot`, `in_progress`, `os_status` |
 | the provider | `GET /1.0/system/provider` |
 | each application's version, its friendly version and whether it's pinned, or why its read failed | `GET /1.0/applications/<name>` |
-| each drive: its id, whether it boots the node and the pool it's a member of. Each pool: its type, drives and volumes. | `GET /1.0/system/storage` |
+| each drive: its id, whether it boots the node and the pool it's a member of. Each pool: its type, drives and volumes, and the quota in bytes of each volume that has one, `quotas`. | `GET /1.0/system/storage` |
 | the security state: Secure Boot, the TPM, whether the node counts itself degraded. Never the recovery keys. | `GET /1.0/system/security` |
 | the fallback listener: whether it's active, its address, whether it's persistent, and the fingerprints of the certificates it trusts | `GET /1.0/system/fallback-listener` |
 | the route that answered, below | the client |
@@ -97,7 +97,8 @@ The lines under the table:
 
 - **`offer`** is there once for each channel that the nodes follow: `202612300210 on the channel stable`. A channel without a release gives `no release on the channel stable`. A server whose index wasn't read has no `offer` line.
 - **`next update`** is always there, with one of the texts below. `incusos.NextUpdate` gives the release and this text, and names the same release as `incusos.Target`, which the update's plan uses. The one exception is an offered release that every member runs already: `Target` returns it, and `NextUpdate` returns none, with a text that starts with `none`.
-- **`images server`** is the last line, and the one place that shows the URL: `https://images.example.org`. If the index of the server wasn't read, the line has the reason after the URL, `https://images.example.org, not read: <reason>`. The status has the line only when a node's provider is `images`, since Virga reads the offers of no other provider.
+- **`images server`** comes after it, and is the one place that shows the URL: `https://images.example.org`. If the index of the server wasn't read, the line has the reason after the URL, `https://images.example.org, not read: <reason>`. The status has the line only when a node's provider is `images`, since Virga reads the offers of no other provider.
+- **`differs`** is the last line, and there only when `release` in the topology is set and no member runs that release: `the topology pins a copy to IncusOS 202612151427, and no member runs it. The members run 202612252003`. The line isn't there while a member wasn't read. `virga status` shows it too, [The module interface](2026-12-29-module-interface-design.md#differences-from-the-topology).
 
 | Case | Text of `next update` |
 |---|---|
@@ -106,13 +107,13 @@ The lines under the table:
 | Every member runs the offered release | `none, every member runs IncusOS 202612300210, the newest that the images server offers` |
 | The server has no release on the channel | `none, the images server has no release on the channel stable` |
 | A member runs a newer release than the offered one | `none, node-2 runs 202612300210, newer than the offered 202612240411` |
-| The index wasn't read | `not known, the images server wasn't read`. The last line has the reason. |
+| The index wasn't read | `not known, the images server wasn't read`. The line `images server` has the reason. |
 | The members don't follow one provider and channel | `not known, ` and how they differ, such as `node-3 follows the channel testing and the other members follow stable` |
 | Virga didn't read what the images server offers on the members' channel | `not known, Virga didn't read what the images server offers on the channel stable` |
 | No cluster is formed | `not known, no cluster is formed` |
 | No member was read, the provider isn't `images`, or the members name no channel | `not known, <reason>`, with `Target`'s reason and without its advice on how to go on |
 
-Nodes that name more than one images server get a last line for each server. Each `offer` line then ends with its server, `202612300210 on the channel stable of https://images.example.org`, because nothing else tells the offers apart.
+Nodes that name more than one images server get a line `images server` for each. Each `offer` line then ends with its server, `202612300210 on the channel stable of https://images.example.org`, because nothing else tells the offers apart.
 
 ## `virga incusos media <node>`
 
@@ -140,9 +141,21 @@ The seeds are the node's `hardware`, completed:
 
 - **It refuses, with exit code 2,** a node the topology lacks, a node with no `hardware.install`, since an image without an install seed runs from the stick and installs nothing, a `hardware.update` that IncusOS wouldn't take, an Incus client without a `client.crt` and its `client.key`, naming `incus remote generate-certificate`, a `--remote` the client doesn't have, and an output that exists.
 - **An image has one primary application, Incus,** since IncusOS refuses a second. Applications that name `incus-lts-7.0`, `migration-manager` or `operations-center` are refused before the release is looked up, with exit code 2: `node node-1: hardware.applications has operations-center, which can't be installed beside Incus. IncusOS takes one primary application, and that is Incus`.
+- **A secret that `virga init` left out of `hardware` refuses the node,** below. The refusal comes before the release is looked up, with exit code 2, and names each such field: `node node-1: hardware has 2 fields that virga init left out, network.wireguard[0].private_key and services.tailscale.auth_key. Put the value in, or remove the field`.
 - **The release's index has to be signed by upstream,** [Releases](2026-12-29-incusos-releases-design.md). It is verified on every run, a stored index too, before the raw image is fetched. One that isn't fails the command with exit code 1.
 - **Only you can read the image,** mode 0600, since the seeds may hold a key or a password. A failure or an interrupt leaves no image.
 - **The raw image stays in the release store,** [Releases](2026-12-29-incusos-releases-design.md), so a second node's image needs no download.
+
+## Reading a node's `hardware`
+
+`incusos.ReadHardware` reads the IncusOS configuration of a running node as the `hardware` of a topology. `virga init --cluster` calls it for each member, [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#the-hardware), and nothing else does.
+
+- **It sends GET requests alone,** by the routes above, and nothing of the read enters the model, a record or the log. An answer can hold a secret, so an error quotes none. It names the node, the request and the kind of failure, with the HTTP status when there is one.
+- **`install` has the id of the drive that the node boots from, and nothing else.** IncusOS doesn't keep the other values of that seed, and the `bus` of its storage state isn't the seed's `bus`, [Assumptions about upstream](../../UPSTREAM.md).
+- **The table in `incusos/fields.go` has every field of the configuration that is read.** It says which field is a secret, for which field `hardware` has a place, and which value each other field has after a plain install. A test walks the types of IncusOS and fails on a field that the table lacks.
+- **A secret gets the value `left-out-by-virga-init` in its field,** `incusos.LeftOut`. So does a string that the table lacks, such as a key of the provider's `config` that a later IncusOS adds, and every string with an `@`, since a URL can have a password in it. An empty string stays as it is.
+- **A key of a map that has an `@` fails the read,** since a key can't be left out as a value can: `node node-1: a key in network.proxy.servers has an @, so it can hold a password, and Virga would write it down. Change that key on the node, and run this again`.
+- **What `hardware` has no place for is named by its path, and never with a value,** when it differs from a plain install. That is the logging, the security, the kernel, the power and the storage configuration, the fallback listener, and the services of LINSTOR and Ceph. The recovery keys of the node's encryption and the client certificates that the fallback listener trusts are never named, since every install has its own.
 
 ## What IncusOS does on an update
 

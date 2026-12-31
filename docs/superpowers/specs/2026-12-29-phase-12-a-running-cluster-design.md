@@ -646,14 +646,14 @@ The code for the Incus provider describes what runs in the cluster and not the m
 It works in this order, and it writes nothing before the last step:
 
 1. It refuses a working directory that has a `virga/` already, as `virga init` does.
-2. It observes the cluster once, with the modules incusos, cluster, linstor and ovn and without a topology.
+2. It observes the cluster once, with the modules incusos, cluster and linstor and without a topology. It doesn't observe ovn, whose observation runs commands in the centrals and so sends POST requests. An import sends GET requests alone, and of OVN it takes only whether Incus's configuration has `network.ovn.northbound_connection`.
 3. It reads the `hardware` of each node, [The hardware](#the-hardware).
 4. It builds the topology, or refuses with every reason that it found, [What the import refuses](#what-the-import-refuses).
 5. It creates `virga/` as `virga init` does, with the built topology, and prints the report.
 
 The exit codes are those of `virga init`, with two more cases. If the cluster, a node or LINSTOR's controller couldn't be read, the command stops at once with the reason and the code 1. If the import refuses the cluster, the code is 2. In both cases nothing was changed.
 
-- **Every member must be `Online`.** A member that is down has no sources and no IncusOS configuration in the reading, so the import can't describe it. The refusal names the member and says to run the command again when the member is back.
+- **Every member must be `Online`.** A member that is down has no sources and no IncusOS configuration in the reading, so the import can't describe it. The refusal names the member and says to run the command again when the member is `Online`. It is the answer too when a part of the cluster couldn't be read beside such a member, since the member is the likely reason, and the code is then 2.
 - **`main.go` loads the modules that the cluster uses.** It loads incusos and cluster always. It loads linstor whenever the cluster has LINSTOR, which is when `storage.linstor.controller_connection` is set or a member has the application `incus-linstor`, with or without a section. Without the module, `virga incusos update` and `virga incusos reboot` refuse such a cluster, so the repository couldn't update or reboot its own cluster. It loads ovn when `network.ovn.northbound_connection` is set. `go.mod` needs no change for them, since they are packages of Virga's one Go module.
 - **The first test stays `TestClusterForms`.** It builds a virtual copy from the imported topology and asks whether the cluster is healthy.
 - **The last line of the output names the next steps:** `virga status --cluster <remote>`, which compares the file with the cluster, and `virga test`.
@@ -662,7 +662,7 @@ The exit codes are those of `virga init`, with two more cases. If the cluster, a
 
 | Field | Where it comes from |
 |---|---|
-| `name` | the remote's name, or `--name` |
+| `name` | `--name` as it is given, or the remote's name in lower case, with `-` in place of each character other than `a` to `z`, `0` to `9` and `-`. A remote `Home` gives `home`. A name that doesn't start with a letter or a digit is refused, and the refusal asks for `--name`. |
 | the nodes | the members of the cluster, by name |
 | `address` | each member's address in the member list, without the port when it is 8443 |
 | `release` | stays empty, [The release](#the-release) |
@@ -681,7 +681,7 @@ The import sorts the Incus pools of the cluster into three groups.
 
 - **`layout`** is the type of the IncusOS pool `<pool>`. A pool of one drive with the type `zfs-raid0` gets no `layout`, as in the reference topology.
 - **`local_quota`** is the quota of the volume `<pool>` in `local`, when every such volume has the same quota. When the quotas differ or only some volumes have one, the key is left out and the output names each volume with its quota. The comparison then shows them, [The lines](#the-lines).
-- **The model gets the quota of each volume** for that. Today incusos's part has the names of a pool's volumes alone. `incusos.Pool` gets a second field with the quota of each volume by name, from the same request, and `Volumes` stays as it is, so the recorded models and the records of an earlier Virga still load.
+- **The model has the quota of each volume** for that, in `Quotas` of `incusos.Pool` by the name of the volume, from the same request. `Volumes` beside it has the names alone, so the recorded models and the records of an earlier Virga still load.
 
 **It leaves a pool out** when the cluster section can't list it or doesn't own it. These are Incus's pool `local`, the pool of the linstor section, and every pool with another driver than `zfs`. 12a's rule for a pool that the section lacks covers them: a join sends the source that every member has, [A pool that the section lacks](#a-pool-that-the-section-lacks).
 
@@ -690,14 +690,18 @@ The import sorts the Incus pools of the cluster into three groups.
 
 **It refuses a `zfs` pool whose source on a member has neither form.** The refusal names the pool, the member, the source that was read and the two forms: `pool data has the source tank/incus on node-2. Virga expects data/incus there, for a pool on the node's drives, or local/data, for a volume in the pool local of IncusOS`. Incus's pool `local` and the pool of the linstor section never reach this rule, since they are left out before it.
 
+**It also refuses a pool whose IncusOS pool isn't there,** since nothing then says which drives it is on: `IncusOS on node-1 has no pool data, and the Incus pool data has the source data/incus there`.
+
 ### The drives
 
 A node's drives in the topology are those of the IncusOS pools that the two sections name: the pool `<pool>` under each pool of the cluster section, and the IncusOS pool that holds LINSTOR's storage. The boot drive is not one of them.
 
-- **The id** is the drive's id in IncusOS's storage state without `/dev/disk/by-id/`.
+- **The id** is the drive's id in IncusOS's storage state without `/dev/disk/by-id/`. A pool can name its drive by another link than that id. The import then finds the drive by the pool that IncusOS lists it in, and still writes the id.
+- **One case is beyond that.** IncusOS says that a drive belongs to a pool, and not whether it holds the pool's data or is its cache, log, special or degraded drive. So where a pool has such a drive and names its data drive by another link, the import can't tell the two apart and writes the pool's link. And where the topology names such a drive in place of the data drive, `cluster.described` passes.
 - **A drive is named after the IncusOS pool that it belongs to,** with a number when the pool has several, `data1` and `data2`, in the order of the ids. The name is only a label that the sections refer to, and neither Incus nor IncusOS has one to read.
 - **A drive's name has only letters and digits, 30 at most,** so other characters of the pool's name are dropped and the rest is cut. `root`, `vtpm`, `eth0`, `install` and `seed` are a machine's own devices, and no drive can have such a name. A pool with such a name gets a number also for one drive, `seed1`.
-- **Two pools whose drives get the same name by these rules** are a case for the builder, who picks a rule that gives each drive a name of its own.
+- **Two pools of the cluster section whose drives get one name by these rules** both keep a drive of their own, because the drive of the second pool gets a number, `data` and `data1`.
+- **A drive of the cluster section and a drive of the linstor section with one name on one node** are refused, since each section names its drives after its own pool: `node-1 has a drive of the cluster section and a drive of the linstor section that would both have the name data. A drive is named after the letters and digits of its IncusOS pool, so give one of the pools another name`.
 - **A section names a drive on every node that has the pool on drives,** so such a pool must have the same number of drives and the same type on each of those nodes. The import refuses a pool that doesn't, and the refusal names the nodes with their numbers or types.
 
 ### `created_by`
@@ -705,7 +709,7 @@ A node's drives in the topology are those of the IncusOS pools that the two sect
 The cluster doesn't say who created a pool, and a wrong guess breaks the first test either way. So the import leaves `created_by` unset, and the file holds no guess.
 
 - **The file has the key as a comment** at each pool of the cluster section, and at the linstor section when the import writes one: `# created_by: code    # remove the first "#" if the code of this repository creates this pool`.
-- **The output has one line for each of these pools.** It says that bootstrap creates the pool on a virtual copy, and that `created_by: code` is the key when the repository's code creates it.
+- **The output has one line for each of these pools.** It says what creates the pool on a virtual copy, and that `created_by: code` is the key when the repository's code creates it. Bootstrap creates a pool of the cluster section, and `virga linstor setup` the pool of the linstor section. So the line on that pool is `virga linstor setup creates the pool remote on a virtual copy. If the code of this repository creates it, set created_by: code for the pool`.
 - **When the files that git lists have an `incus_storage_pool` resource,** the output says so beside those lines, and names the files. It is also in the report on the root, [The report on the root](#the-report-on-the-root).
 
 ### The release
@@ -716,7 +720,7 @@ The output has one line with the release that the members run, such as `the memb
 
 ### The linstor section
 
-The import writes a linstor section when Incus has one pool with the driver `linstor`.
+The import writes a linstor section when Incus has one pool with the driver `linstor`, and the section can express its storage.
 
 | Key | Where it comes from |
 |---|---|
@@ -726,8 +730,9 @@ The import writes a linstor section when Incus has one pool with the driver `lin
 | `diskless` | the members that LINSTOR lists without a storage pool |
 | `place_count` | the place count of the pool's resource group in LINSTOR, left out when it is the section's default |
 
-- **linstor's part of the model gets what the table needs and lacks today:** the place count of each resource group, and for each storage pool of a satellite the IncusOS pool under it. The observation of linstor reads both from the controller. `linstor.described` compares the same two values.
-- **The section says only what it can express.** The output names what it found beyond that, by what it is and where, and never with a value. Examples are a second LINSTOR storage pool on a member and a TLS configuration of the satellite's service. The builder lists these cases from linstor's part of the model and from IncusOS's type of the service.
+- **linstor's part of the model has what the table needs:** the place count of each resource group, `PlaceCounts`, and for each storage pool of a satellite the IncusOS pool under it, `OSPools`. The observation of linstor reads both from the controller. `linstor.described` compares the same two values.
+- **The section says only what it can express.** The output names what the import found beyond that, by what it is and where, and never with a value: another storage pool of LINSTOR on a member, another storage pool that the Incus pool also places on, and a node of LINSTOR that isn't a member of the cluster. A TLS configuration of the satellite's service is IncusOS's, so it is among the paths of [What the topology has no place for](#what-the-topology-has-no-place-for).
+- **Where the section can't express the storage at all, the import writes none** and the output says why. That is so when the pool places on several storage pools, when a storage pool isn't a ZFS dataset, when a member has storage in LINSTOR and not the section's storage pool, when that storage pool is on another IncusOS pool from node to node, and when the section's own rules refuse a name, the layout or the place count.
 - **A cluster between the controller and the setup,** where LINSTOR doesn't list every member, is refused with the words of `Synced`, [Between the controller and the setup](#between-the-controller-and-the-setup). The import can't tell a diskless member from one that the setup didn't reach.
 - **A cluster whose controller wasn't read** ends the command with the code 1 and the reason, as a node that wasn't read does, since the section is then a guess.
 
@@ -737,7 +742,8 @@ The import writes a linstor section when Incus has one pool with the driver `lin
 
 | The cluster has | The import |
 |---|---|
-| the key set and one Incus pool on LINSTOR | writes the section |
+| the key set, and one Incus pool on LINSTOR | writes the section |
+| the key set, and one Incus pool on LINSTOR whose storage the section can't express | writes no section and says why |
 | the key set, and two or more Incus pools on LINSTOR | writes no section and names each pool |
 | the key set, and no Incus pool on LINSTOR | writes no section and says that Incus has no pool on LINSTOR |
 | the key unset, and a member with `incus-linstor` | writes no section and says that LINSTOR isn't set up |
@@ -755,8 +761,6 @@ What Virga's commands do on such a cluster:
 | A join | Refused, by the gate below. | It adds nothing of LINSTOR, and nothing is there for it to register the node with. |
 | `virga linstor setup` | Refused, as today, whatever the key: `topology <name> has no section for linstor. Add one with the pool and the drives of LINSTOR, and run this again`, `setupSection` in `linstor/setup.go`. | The same. |
 
-The builder makes sure of the rows on the checks and on an update in the code before the plan leans on them.
-
 ### A join without a section
 
 This gate is not part of the import. It closes a hole that is there without it: a topology that somebody wrote by hand, without a linstor section, for a cluster whose Incus uses a controller.
@@ -773,11 +777,11 @@ Today the module adds nothing to a join without the section, [linstor](2026-12-2
 
 ### The hardware
 
-The import reads the IncusOS configuration of each node and writes it as the node's `hardware`. The read is a function of the package `incusos` that asks the node's IncusOS API through the target and returns the seeds, the paths of the fields that it left out, and the configuration outside `hardware` that it names. Nothing of this read enters a model or a record. No answer of it goes into Virga's log or into the text of an error, so an error of the read names the node, the request and the kind of failure, and never a part of an answer. A model is written to disk with a record, and `hardware` stays out of every model for that reason, [The topology](2026-12-29-topology-design.md).
+The import reads the IncusOS configuration of each node and writes it as the node's `hardware`. The read is `incusos.ReadHardware`, which asks the node's IncusOS API through the target and returns the seeds, the paths of the fields that it left out, and the configuration outside `hardware` that it names. Nothing of this read enters a model or a record. No answer of it goes into Virga's log or into the text of an error, so an error of the read names the node, the request and the kind of failure, with the HTTP status when there is one, and never a part of an answer. A model is written to disk with a record, and `hardware` stays out of every model for that reason, [The topology](2026-12-29-topology-design.md).
 
 | Part of `hardware` | Where it comes from |
 |---|---|
-| `install` | the target alone, with the id of the drive that IncusOS's storage state marks as the boot drive. It has no `bus`. The storage state's `bus` is the device type that `smartctl` gives, and the seed's `bus` is matched against the `SUBSYSTEMS` text of `lsblk`, so the first can't be written as the second. |
+| `install` | the target alone, with the id of the drive that IncusOS's storage state marks as the boot drive, without `/dev/disk/by-id/`. It has no `bus`. The storage state's `bus` is the device type that `smartctl` gives, and the seed's `bus` is matched against the `SUBSYSTEMS` text of `lsblk`, so the first can't be written as the second. When IncusOS marks no boot drive, the read of the node fails. |
 | `network` | the network configuration |
 | `update` | the update configuration |
 | `provider` | the provider's name and its `config` |
@@ -798,7 +802,9 @@ Of `hardware` only the secret fields are left out. The section also holds the in
 
 **The provider's `config` is a map,** so a key that a later IncusOS version adds is in no type, and the test on the types can't find it. For this map the import writes only the keys that the table lists as not secret. Every other key gets the mark and is named, as `token` and `server_token` are.
 
-**A URL can hold a password,** as in `https://user:password@host`. A string of `hardware` that is such a URL gets the mark and is named, whatever its field. The provider's `server_url` is one that IncusOS takes in this form.
+**A URL can hold a password,** as in `https://user:password@host`. The provider's `server_url` is one that IncusOS takes in this form. So every string of `hardware` that has an `@` gets the mark and is named, whatever its field. That also leaves out a value that is no secret, such as an email address or the user name of a proxy with a domain in it, and the user puts it back.
+
+**The key of a map can hold one too,** such as a proxy server that is named by its URL. A key is a part of the file and of each path that the output names, so the import can't leave it out as it leaves out a value. The read of a node with such a key fails, inside `hardware` and outside it. The error names the node and the map, and not the key: `node node-1: a key in network.proxy.servers has an @, so it can hold a password, and Virga would write it down. Change that key on the node, and run this again`.
 
 **Virga keeps the list of these fields itself.** The IncusOS API returns them in plain text, and nothing in its types marks them as secret. The list is one table in the package `incusos`. It has every field of the IncusOS configuration that the import reads, inside `hardware` and outside it, and says of each whether it is secret and which value it has after a plain install. A test walks IncusOS's types and fails on a field that the table lacks. So a new IncusOS version can't add a field that nobody looked at.
 
@@ -812,15 +818,16 @@ wireguard:
 - **The comment says what IncusOS does without the field where the design knows it.** That is so for a WireGuard `private_key` alone: IncusOS generates a new key when the field is missing, so a rebuilt node then comes up with a key that its peers don't know. For every other field the comment ends after `or remove the field`.
 - **The output names each field that was left out,** by node and path and never with its value.
 - **The load of a topology accepts the value.** So `virga status` and a test run while the file still has a mark. A virtual copy ignores `hardware`.
-- **Only `virga incusos media` refuses it,** with exit code 2 and before it looks a release up. The refusal names the node and each path, and says the two ways on: `node node-1: hardware has 2 fields that virga init left out, network.interfaces[1].wireguard.private_key and services.tailscale.config.auth_key. Put the value in, or remove the field`. The paths in this design are examples, and the builder takes them from IncusOS's types.
+- **Only `virga incusos media` refuses it,** with exit code 2 and before it looks a release up. The refusal names the node and each path, and says the two ways on: `node node-1: hardware has 2 fields that virga init left out, network.wireguard[0].private_key and services.tailscale.auth_key. Put the value in, or remove the field`.
 - **No flag imports the secrets.** Git tracks the topology, and there are few enough of them to fill in by hand. A flag with a warning in its help was rejected for the same reason: a cluster can have a key that its user doesn't think of, a NetBird setup key for one.
 
 ### What the topology has no place for
 
 `hardware` has no place for some of the IncusOS configuration: LINSTOR's and Ceph's services, the logging, the security, the kernel and power configuration, the fallback listener, and the storage configuration beside the pools. The import writes none of it, and the output names what a new node lacks.
 
-- **A value is named only when it differs from what IncusOS has after a plain install.** A syslog address, a kernel module that is blocked and a custom CA certificate are named. The recovery keys that every node has are not, since a new install makes its own. The plain values are in the table of [The secret fields](#the-secret-fields).
-- **A value that a module of the new `main.go` sets itself is not named.** The linstor module enables the satellite's service at a join and in the setup, so that service is not something that a new node lacks. Of that service the output names only what the linstor section can't express, [The linstor section](#the-linstor-section).
+- **A value is named only when it differs from what IncusOS has after a plain install.** A syslog address, a kernel module that is blocked and a custom CA certificate are named. The plain values are in the table of [The secret fields](#the-secret-fields). For most fields that is an empty value, and IncusOS sets two itself, `storage.scrub_schedule` to `0 4 * * 0` and `storage.trim_schedule` to `0 4 * * 6`.
+- **What every install makes for itself is never named.** These are the recovery keys of the node's encryption, `security.encryption_recovery_keys`, and `fallback_listener.trusted_client_certificates`, which IncusOS copies from the client certificates of the Incus seed. So a certificate that somebody added to that list by hand isn't named either. The pools in `storage.pools` aren't named here, since the pools and the drives of the topology come from them.
+- **A value that a module of the new `main.go` sets itself is not named.** When the import writes the linstor section, the linstor module enables the satellite's service at a join and in the setup, so that this service is on is not something that a new node lacks. Without the section it is named. The other fields of that service are named in both cases, such as the paths of its TLS configuration.
 - **Each is named by node and path, and never with a value.** Some of these fields are secret: LINSTOR's `tls_server_key`, the `key` of each Ceph keyring, the `tls_client_key` of the journal upload, and the recovery keys `encryption_recovery_keys`, `drive_recovery_keys` and `pool_recovery_keys`. The import neither prints nor writes one.
 - **A `physical` network is named the same way,** with its name. A virtual copy lacks it until 13b, and the user knows that before the first test.
 
@@ -832,7 +839,9 @@ A cluster that the topology can't describe is refused with the reason. That also
 |---|---|
 | a member that isn't `Online` | [The command](#the-command) |
 | a `zfs` pool whose source on a member has neither of the two forms | [The pools](#the-pools) |
+| an Incus pool whose IncusOS pool isn't there on a member | [The pools](#the-pools) |
 | a pool on drives with another number of drives or another type from node to node | [The drives](#the-drives) |
+| a drive of the cluster section and one of the linstor section that get one name on a node | [The drives](#the-drives) |
 | LINSTOR that doesn't list every member | [The linstor section](#the-linstor-section) |
 | anything that the gate `topology` of the cluster module or of linstor refuses in the built topology | [The gates, the drive rule and `--wipe`](#the-gates-the-drive-rule-and---wipe) |
 
@@ -847,8 +856,9 @@ In the working directory the import changes only what every `virga init` does, t
 - where member names are written into resources and not into a placement file
 - whether the code has an `incus_storage_pool` resource, and in which files
 - which files of values are in the root and ignored by git, by their names from the directory listing. The import opens none of them. Those are often the files of secrets, which the seam manifest has to write for a copy.
+- which code the report doesn't cover: code in JSON, a file that doesn't parse, a link to a file that git doesn't list, and a local module whose code git doesn't list
 
-**What a root is.** A root is a directory at or under the working directory in which git lists a `.tf` file, unless a `module` block of a listed file names that directory as its local source, a `source` that starts with `./` or `../`. So a repository with one root and forty modules gets one part and not forty-one. A `source` is always a literal string in tofu, so the import reads it without evaluating the code.
+**What a root is.** A root is a directory at or under the working directory in which git lists a file with code, `.tf` or `.tofu` or the `.json` form of the two, unless a `module` block of a listed file names that directory as its local source, a `source` that starts with `./` or `../`. So a repository with one root and forty modules gets one part and not forty-one. The import reads a `source` that is a literal string, and it doesn't evaluate the code.
 
 No rule tells a root from a module for sure. A module that no code of this repository uses, because another repository does, looks like a root. So when the report has more than one root, it says in one line that a directory in the list can be such a module, and that the seam manifest names the one root that the tests apply.
 
@@ -866,7 +876,7 @@ The output is plain text on stdout, in this order, and a part without content is
 6. the report on the root
 7. the next steps
 
-The builder picks the exact words, under the rules of [Command line interface](2026-12-29-cli-design.md) for a command's output.
+The words follow the rules of [Command line interface](2026-12-29-cli-design.md) for a command's output.
 
 ### The comparison in `virga status`
 
@@ -879,15 +889,15 @@ Two kinds of difference exist. A difference that makes Virga act wrongly on the 
 | Check | It fails when |
 |---|---|
 | `cluster.described` | a member isn't a node of the topology, a node isn't a member, a member's address isn't its node's, a pool of the section isn't in Incus, a pool's storage isn't what the section says, or a drive of the section isn't the one that the IncusOS pool has |
-| `linstor.described` | Incus has no pool of the section's name on LINSTOR, the drives or the type of LINSTOR's IncusOS pool differ, a member is diskless and the section doesn't say so or the other way round, or the place count differs |
+| `linstor.described` | Incus has no pool of the section's name on LINSTOR, a member that isn't diskless lacks the section's storage pool, that storage pool is on another IncusOS pool than the section's, the drives or the type of that IncusOS pool differ, a member is diskless and the section doesn't say so or the other way round, or the place count differs |
 
 - **`cluster.Healthy` stays as it is,** with `PoolSources` in it. Modules and tests use it as a gate, and the new checks are not part of it.
 - **No operation gains a gate from the two checks in this stage,** and the design proposes none. Each fact that an operation depends on has its gate already: the gate `topology`, the gates on the sources and on the drives of a join, and `LINSTOR is in sync`.
 - **The storage of a pool is compared as the import reads it.** On a node with drives the IncusOS pool `<pool>` has the section's drives, by their ids, and its type. On a node in `in_local` the volume `<pool>` is in `local`. A drive's id comes from `incusos.DriveID`, so the check works on a virtual node too.
-- **A member's address is compared on a real cluster alone.** A virtual cluster ignores the addresses of its topology. Both sides get Incus's port 8443 where they name none. When both hosts are IP addresses, the check compares them as addresses and not as text, so two spellings of one IPv6 address are equal. When the node's `address` is a host name, the check passes over that node, because a check that resolves a name depends on DNS.
+- **A member's address is compared on a real cluster alone.** A virtual cluster ignores the addresses of its topology. Both sides get Incus's port 8443 where they name none. When both hosts are IP addresses, the check compares them as addresses and not as text, so two spellings of one IPv6 address are equal. When one of the two is a host name, the node's `address` or the address that Incus lists for the member, the check passes over that node, because a check that resolves a name depends on DNS.
 - **A pool of Incus that no section lists fails nothing.** 12a's rule covers it.
 - **Both checks pass over what Virga couldn't read,** as `PoolSources` does, since the checks on the reading fail there already.
-- **Neither check is recoverable by waiting,** so each failure is one that `model.WontRecover` marks.
+- **Neither check is recoverable by waiting,** so each failure is one that `model.WontRecover` marks. One failure is without the mark: when the cluster didn't list its members, both fail with `model.ErrMembersUnread`, and a later observation can have the list.
 
 Some failures are states that Virga itself leaves a cluster in. In each of them the text ends with what to run or do, as 12b's checks do:
 
@@ -900,6 +910,7 @@ Some failures are states that Virga itself leaves a cluster in. In each of them 
 | A pool without `created_by` that Incus lacks | `cluster.described` fails: `Incus has no pool data. Create it, or take it out of the topology`. |
 | Between bootstrap and the setup | `linstor.described` fails with the text of the other checks of linstor: `storage.linstor.controller_connection is unset, so LINSTOR isn't set up on this cluster. Bring the controller and run virga linstor setup`. |
 | Between the controller and the setup | `linstor.described` fails with the sentence of `Synced`: `LINSTOR doesn't list node-1, node-2 and node-3. Run virga linstor setup`. It compares nothing else until LINSTOR lists every member. |
+| Incus lacks the pool of the linstor section, and LINSTOR lists every member | `linstor.described` fails: `Incus has no pool remote. Run virga linstor setup`. LINSTOR's storage on the members is compared all the same. |
 | The linstor section has `created_by: code`, and the code didn't run | `linstor.described` fails: `Incus has no pool remote, which the topology leaves to the code of this repository. Apply that code`. LINSTOR's storage on the members is compared all the same. |
 | A topology without the linstor section | `linstor.described` passes, since it has nothing to compare. |
 
@@ -943,7 +954,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 
 ### The proof
 
-- **A round trip, as a system test.** The test names a virtual cluster by a remote, as it would a real one, and runs `virga init --cluster` in an empty directory. Its cluster has a pool on drives with a storage node in `in_local` and a quota, which is 12a's shape. Then `virga status --cluster` with the written topology has no line and passes every check but those of the table below. The test fails on a line as it fails on a check.
+- **A round trip, as a system test,** `TestAdapterInitFromACluster` in the area `adapter`. The test names a virtual cluster by a remote, as it would a real one, and runs `virga init --cluster` in an empty directory. Its cluster has a pool on drives with a storage node in `in_local` and a quota, which is 12a's shape. Then `virga status --cluster` with the written topology has no line and passes every check but those of the table below. The test fails on a line as it fails on a check.
 - **The test makes its own client configuration.** It writes an Incus client configuration into a temporary directory, whose only remote is its own environment at the addresses of the members, with the client certificate that the environment trusts. It sets `INCUS_CONF` to that directory for the commands that it runs, and it never reads the developer's own configuration. It never passes `--yes` and never runs `virga model record`.
 - **Through a remote the target isn't virtual,** so the modules take their paths for a real cluster. These checks fail there, each for a reason that the test asserts:
 
@@ -951,11 +962,11 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 |---|---|
 | `incusos.trusted` | IncusOS reports the security state of a virtual node as degraded, with `using swtpm` and `incus-agent is/was fully enabled`. The check drops these two reasons on an environment alone. The test asserts that the failure names no other reason. |
 
-- **Every other check passes,** and the test asserts that too, so a new failure doesn't hide behind the table. The table has what the code shows today: the other places where a module asks whether the target is virtual are the transport of the read of the offers, which no status of this test makes, and the routes to a node that didn't answer. If the first run shows another check that fails, the builder adds it to the table with its reason, or corrects what makes it fail.
+- **Every other check passes,** and the test asserts that too, so a new failure doesn't hide behind the table. The table has what the code shows today: the other places where a module asks whether the target is virtual are the transport of the read of the offers, which no status of this test makes, and the routes to a node that didn't answer. If a run shows another check that fails, either the table gets it with its reason, or what makes it fail is corrected.
 - **The written topology is the one that built the cluster,** in the nodes, the drives, the pools, `in_local` and `local_quota`. The names of the drives can differ, since the import names them after the pools.
 - **The same test compares the hardware.** A virtual cluster carries no `hardware` from its topology. The engine writes each node's seeds itself, `internal/seed`. So the test compares the imported `hardware` of each node with the seeds that the engine wrote for that node: the install target, the interface with its MAC address, address, route and roles, the DNS and the time zone, the update configuration, the provider and the applications.
-- **The test lists the differences that the design expects, and any other difference fails it.** Before the import it sets one secret field on one node through the IncusOS API, and expects that field left out, marked in the file and named in the output. The plan picks the field after a try on a virtual node, since it must not disturb the node. The install values that IncusOS deletes have no case on a virtual node, whose install seed has the target alone, and the list says so.
-- **The same import names nothing outside `hardware`.** A virtual cluster is a plain install, so a name there is a wrong plain value in the table.
+- **The test lists the differences that the design expects, and any other difference fails it.** Before the import it sets one secret field on one node through the IncusOS API, and expects that field left out, marked in the file and named in the output. The field is `server_token` in the provider's `config`, because it must not disturb the node. IncusOS's provider `images` doesn't read that key. With `token` in its place the provider registers the node with its server at once, [Assumptions about upstream](../../UPSTREAM.md). The install values that IncusOS deletes have no case on a virtual node, whose install seed has the target alone, and the list says so.
+- **The same import names one field outside `hardware`,** `fallback_listener.listen_address` on each node. The engine fixes the port of that listener after an install, because Virga reaches a node whose Incus is down through it. For the rest a virtual cluster is a plain install, so any other name there is a wrong plain value in the table.
 - **The media refusal runs in that test too:** `virga incusos media` on the node with the mark is refused and names the path.
 - **Bonds as MAC addresses stay with the unit tests.** A virtual node has one interface, and a second one is a change to the engine that this stage doesn't need.
 - **Unit tests of the import** on the recorded models and on recorded answers of the IncusOS API: the three groups of pools, each refusal with its text, the names of the drives, a left-out pool whose sources differ, the comments of `created_by`, and the report on the root from a directory of files.
@@ -979,13 +990,12 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - `docs/UPSTREAM.md`: a row for each fact about IncusOS that the work finds, such as what a node does without a secret field.
 - `docs/ROADMAP.md`: the stage is built. Further work gets a live proof of the import of the linstor section.
 
-### What is left to the builder
+### Where the code lives
 
-- The names of the new package and functions, and where the import's code lives. Each module exports a plain function that gives its part of the topology from the model, beside the code that reads the section, and an internal package puts the file together.
-- How the file gets its comments, since `Topology.YAML` writes none today.
-- The exact paths of the fields, the plain values in the table, and the words of the output.
-- The secret field that the round trip sets, and the area of the system tests that the round trip is in.
-- The rule for two pools whose drives get the same name.
+- **Each module exports a plain function for its part,** beside the code that reads the section: `cluster.Import` and `linstor.Import` give a section with its drives from the model, and `incusos.ReadHardware` reads the hardware of a node.
+- **The package `cmd/virga/internal/intake` puts the topology, the file and the output together.** It is under `cmd/virga` and not in the engine, because the engine imports no module, which `test/lint/engine-imports-no-module.sh` holds. For the same reason `cmd/virga` hands the import to the package `cli` in the field `Import` of `cli.Config`, and `cli` doesn't import it.
+- **The start of a command is in `internal/start`,** which `virga.Run` and `cmd/virga` both call. A binary that is built from a `virga/` directory has no import, so there `virga init --cluster` is refused and names the `virga` command itself.
+- **The comments of the file** are the package's too. It encodes the topology as a tree of YAML nodes and puts a comment at each marked field and at each pool, since `Topology.YAML` writes none.
 
 ### What was considered
 

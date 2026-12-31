@@ -62,9 +62,27 @@ virga env shell -- incus cluster list
 virga env delete my-cluster
 ```
 
+### From a running cluster
+
+If your cluster runs already, `virga init` can read the topology from it. In the repository that has your infrastructure code, give the Incus remote of the cluster, `home` here:
+
+```bash
+virga init --cluster home
+virga status --cluster home
+virga test
+```
+
+`virga init` and `virga status` only read the cluster. `virga/topology.yaml` then has the nodes, their drives, the storage pools and the IncusOS configuration of each node. `virga status` compares that file with the cluster, and `virga test` builds a virtual copy. Before the first test, read the output of `virga init`. It says what your infrastructure code needs on the copy, and which storage pools Virga creates there.
+
+Virga doesn't copy secrets. Each secret field of the IncusOS configuration has the value `left-out-by-virga-init`, and the output names the field. `virga incusos media`, which builds the install image of a node, refuses a node with such a field, so put the value in or remove the field first. The recovery keys of the nodes are neither copied nor named, because a new install makes its own.
+
+The topology has no place for some of the IncusOS configuration, such as the logging. `virga init` names such configuration only where it differs from a plain install.
+
+To find out later what changed on the cluster, run `virga init --cluster home` again in an empty directory, and compare the two `topology.yaml` files. The comparison covers `hardware`, the IncusOS configuration of each node, which `virga status` doesn't compare.
+
 ## Modules
 
-`virga init` loads the modules `cluster` and `incusos`. Virga has three more: `linstor` for LINSTOR, `ovn` for OVN, and `tofu`, which applies your OpenTofu code to the virtual cluster. To load one, import it in `virga/main.go` and add it to `Modules`:
+`virga init` loads the modules `cluster` and `incusos`. Virga has three more: `linstor` for LINSTOR, `ovn` for OVN, and `tofu`, which applies your OpenTofu code to the virtual cluster. With `--cluster`, `virga init` also loads `linstor` and `ovn` if the cluster uses them. To load a module yourself, import it in `virga/main.go` and add it to `Modules`:
 
 ```go
 import "hosaka.cc/virga/linstor"

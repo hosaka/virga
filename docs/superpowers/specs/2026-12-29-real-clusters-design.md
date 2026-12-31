@@ -1,6 +1,6 @@
 # Real clusters
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed).
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then, of [phase 12b](2026-12-29-phase-12-a-running-cluster-design.md#phase-12b-linstor-comes-after-the-cluster-is-formed) and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 Nothing touches a real cluster unless `--cluster <remote>` names it. The remote is one the Incus client already has. Only an operation that forms a cluster, bootstrap, takes the name of one it doesn't have yet, below. Virga never uses the client's default remote: a default that points at production would turn a slip into a change on production.
 
@@ -8,7 +8,7 @@ Nothing touches a real cluster unless `--cluster <remote>` names it. The remote 
 |---|---|
 | Only the `--cluster` flag selects a real cluster. No environment variable does. | A variable left set in a shell is a default remote by another name. |
 | An operation that changes a real cluster needs `--yes`, or the word `yes` typed at a terminal. | [Command line interface](2026-12-29-cli-design.md) has the rule for a stdin that isn't a terminal. |
-| Commands that only read need neither. | `virga status --cluster home` is safe by construction. |
+| Commands that only read need neither. | `virga status --cluster home` is safe by construction. So is `virga init --cluster home`, which sends GET requests alone and writes nothing but files in the working directory. |
 | The plan's header names the cluster before the confirmation: remote, address, certificate fingerprint and member count, or before bootstrap has formed it, the node count. The plan is listed with `--yes` too. | The operator confirms a cluster, not a flag. |
 | Virga uses the remote's own client certificate and never adds one to a real cluster's trust store. | It gets the access the operator already has and no more. |
 | A remote the client doesn't have, except for bootstrap, one that isn't the Incus API over `https://`, and one that logs in with OIDC are refused with exit code 2 before anything is reached. The refusal names the remote and what gets past it. | A remote Virga can't use with its own client certificate is a slip, not a failure. |

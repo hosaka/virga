@@ -1,6 +1,6 @@
 # Command line interface
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 People and agents use the same CLI. It follows the Incus CLI's conventions, and every command explains itself, so an agent learns Virga by reading its help as far as its task needs.
 
@@ -14,7 +14,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 
 | Command | What it does |
 |---|---|
-| `virga status` | the cluster's state, each loaded module's part and its checks. Exit code 0 when it could observe, whatever the checks say. |
+| `virga status` | the cluster's state, each loaded module's part and its checks. Under the checks a line names each difference between the topology and the cluster that fails none of them, [The module interface](2026-12-29-module-interface-design.md#differences-from-the-topology). Exit code 0 when it could observe, whatever the checks and the lines say. |
 | `virga <module> status` | the status of a module that has one, [The module interface](2026-12-29-module-interface-design.md): a table with a row for each node, lines for what belongs to no single row, and the module's checks. A part that is empty is left out. It observes once and changes nothing. Exit code 0 when the cluster was read, whatever the lines and the checks say, and 1 when it couldn't be read or the status's own read returned an error. [linstor](2026-12-29-module-linstor-design.md#the-status), [incusos](2026-12-29-module-incusos-design.md#the-status) and [ovn](2026-12-29-module-ovn-design.md#the-status) have one. |
 | `virga <module> <operation>` | an operation: `virga cluster remove node-1`, `virga incusos update` |
 | `virga <module> <local command>` | a module's command that reaches no cluster, [The module interface](2026-12-29-module-interface-design.md): `virga incusos media node-1` |
@@ -25,7 +25,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 | `virga operation list`, `show`, `log`, `wait`, `resume`, `abandon`, `delete` | operation records, [Operations](2026-12-29-operations-design.md). `wait` waits for an operation to end, one run with `--detach` for one. |
 | `virga model record` | writes the observed model to a file, for a decide test |
 | `virga test [flags] [-- <go test flags>]` | runs the scenarios in `virga/`, below |
-| `virga init` | creates a `virga/` directory with one passing scenario, below |
+| `virga init` | creates a `virga/` directory with one passing scenario, below. With `--cluster <remote>` it reads the topology from a running cluster. |
 
 `virga env shell [name] [-- <command>...]` opens a local shell whose `INCUS_CONF` points at the environment's cluster, the same way an external command gets its target, [The adapter](2026-12-29-adapter-design.md). It is not a shell inside a node.
 
@@ -43,6 +43,15 @@ The binary is built with a repository's modules, so its help lists exactly the o
 - **It has git ignore install images.** `virga incusos media` writes one into the working directory, and one may hold a password or a key. So `virga init` appends the lines `# virga` and `*.img` to the `.gitignore` beside `virga/`, or creates the file. It changes nothing when a line of the file is `*.img` already. When the file can't be written, `virga/` is removed and the exit code is 1.
 - **It refuses with exit code 2** a repository that has a `virga/` already, a name it can't use, a `--virga` that isn't a checkout, and a machine with no go tool on the path.
 
+`virga init --cluster <remote>` does the same with the topology of a running cluster in place of the reference topology, [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster). `main.go` loads incusos and cluster, and linstor and ovn when the cluster uses them.
+
+- **It only reads the cluster,** with GET requests, so it asks for no confirmation.
+- **The name** is `--name`, else the remote's name, changed by the rule above.
+- **It refuses the same things before it asks the cluster.** It also refuses a remote that the client doesn't have, and a cluster that the topology can't describe, with every reason that it found.
+- **The output says what is left to do:** the secrets that it left out of the topology, who creates each pool on a virtual copy, what the topology has no place for, and what the infrastructure code needs before it runs on a copy. The last line names the next commands.
+- **The exit code is also 1** when the cluster, a node or LINSTOR's controller couldn't be read, and 2 for each refusal. In both cases nothing was changed.
+- **It is a command of `virga` itself.** A binary built from a `virga/` directory refuses `--cluster` with exit code 2 and says to run the `virga` command.
+
 `virga test` runs `go test` in the `virga/` directory, `-tags virga -count=1 -p 1 -timeout 120m -v ./...`, and what follows `--` after that, `virga test -- -run TestClusterForms` for one.
 
 - **The tag** keeps the scenarios out of a plain `go test ./...`. One package runs at a time, since an environment belongs to one process, [Environments](2026-12-29-environments-design.md).
@@ -50,7 +59,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 - **It first ends what the scenario runs,** when it comes during `Start` of the harness or `Do`, `Refused`, `Fails`, `Resume`, `PowerCycle` or `Snapshot`, [The harness](2026-12-29-harness-design.md). An external command ends as in [The adapter](2026-12-29-adapter-design.md) and its client configuration goes, tofu ends as in [tofu](2026-12-29-module-tofu-design.md) and its state is kept, and a wait or a machine's stop or start is cancelled. Creating a machine, importing an ISO, and taking, restoring or deleting a snapshot can't be cancelled, so the interrupt waits until Incus is done with the one that runs. Another interrupt changes nothing meanwhile, under a plain `go test` too. During anything else a scenario does the test binary ends at once.
 - **Its exit code is `go test`'s,** 1 for a scenario that failed, a build that failed, a flag `go test` doesn't know and an interrupt, and 2 for a flag's value it refuses. 2 is also Virga's own refusal before any test ran: a usage error, no go tool on the path, or no `virga/` directory: `this repository has no virga/ directory. Use virga init to create one`.
 
-Neither takes `--cluster` or `--env`. A run's settings are the variables of [The harness](2026-12-29-harness-design.md). `virga init --cluster <remote>`, which reads the topology from a running cluster, comes with phase 12d, [Phase 12d: Virga starts from a running cluster](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
+`virga test` takes neither `--cluster` nor `--env`, and `virga init` takes no `--env`, since it never reads an environment. A run's settings are the variables of [The harness](2026-12-29-harness-design.md).
 
 A module is a noun and its operations, checks and local commands are its verbs. Where Incus has a verb for the same thing Virga uses it: list, show, info, create, delete, start, stop, restart. A module can't be named as one of Virga's own commands, `status`, `model`, `env`, `release`, `operation`, `init`, `test`, `help` or `completion`, and can't have two of its commands of one name. A binary built with such a module refuses to start with exit code 2 and says which.
 
@@ -58,9 +67,9 @@ A module is a noun and its operations, checks and local commands are its verbs. 
 
 | Flag | On | What it does |
 |---|---|---|
-| `--cluster <remote>` | every command that reaches a cluster | names a real cluster, [Real clusters](2026-12-29-real-clusters-design.md) |
-| `--env <name>` | the same commands | names a virtual cluster. The default is the topology's name. |
-| `--format csv\|json\|table\|yaml\|compact` | every list, `virga status` and `virga <module> status` | Incus's formats, rendered by Incus's own code. In a module's status `table` and `compact` have the table, the lines with their labels padded to one width, and the module's checks. `csv` has the rows of the table alone. `json` and `yaml` have the document of `virga status`, with the model that the status read into and the results of every module's checks, and beside them `lines`, a list of `label` and `text`. |
+| `--cluster <remote>` | every command that reaches a cluster, and `virga init` | names a real cluster, [Real clusters](2026-12-29-real-clusters-design.md). `virga init` reads the topology from it. |
+| `--env <name>` | the same commands but `virga init` | names a virtual cluster. The default is the topology's name. |
+| `--format csv\|json\|table\|yaml\|compact` | every list, `virga status` and `virga <module> status` | Incus's formats, rendered by Incus's own code. `virga status` has its lines under the checks in `table` and `compact`, with the labels padded to one width, `json` and `yaml` have them in a field `lines`, a list of `label` and `text` that is left out when it is empty, and `csv` has the rows of the table alone. In a module's status `table` and `compact` have the table, the lines with their labels padded to one width, and the module's checks. `csv` has the rows of the table alone. `json` and `yaml` have the document of `virga status`, with the model that the status read into and the results of every module's checks, and beside them `lines`, a list of `label` and `text`. |
 | `--format yaml\|json` | every show | a show's document, `yaml` by default. It is nested, so it has no table. |
 | `-c` | every list | the columns |
 | `--dry-run` | every operation | prints the plan and changes nothing |
