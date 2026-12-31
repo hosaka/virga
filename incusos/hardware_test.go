@@ -39,13 +39,13 @@ func plainNode(t *testing.T) *fake.Node {
 		"/system/logging":           osapi.SystemLogging{},
 		"/system/kernel":            osapi.SystemKernel{},
 		"/system/power":             osapi.SystemPower{},
-		"/system/fallback-listener": osapi.SystemFallbackListener{},
+		"/system/fallback-listener": osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{TrustedClientCertificates: []string{"certificate"}}},
 		"/system/security": osapi.SystemSecurity{
 			Config: osapi.SystemSecurityConfig{EncryptionRecoveryKeys: []string{"secret-value-10"}},
 			State:  osapi.SystemSecurityState{PoolRecoveryKeys: map[string]string{"local": "secret-value-11"}, DriveRecoveryKeys: map[string]string{"root": "secret-value-12"}},
 		},
 		"/system/storage": osapi.SystemStorage{
-			Config: osapi.SystemStorageConfig{Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0"}}},
+			Config: osapi.SystemStorageConfig{ScrubSchedule: "0 4 * * 0", TrimSchedule: "0 4 * * 6", Pools: []osapi.SystemStoragePool{{Name: "local", Type: "zfs-raid0"}}},
 			State: osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{
 				{ID: "/dev/disk/by-id/" + dataDrive, Bus: "scsi"},
 				{ID: "/dev/disk/by-id/" + rootDrive, Bus: "sata", Boot: true, MemberPool: "local"},
@@ -370,9 +370,9 @@ func TestReadHardwareNamesWhatIsOutside(t *testing.T) {
 		EncryptionRecoveryKeys: []string{"secret-value-2"},
 	}})
 	node.Handle("/os/1.0/system/power", osapi.SystemPower{Config: osapi.SystemPowerConfig{CPU: &osapi.SystemPowerConfigCPU{ScalingGovernor: "powersave"}}})
-	node.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{Persistent: true}})
+	node.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{Persistent: true, TrustedClientCertificates: []string{"certificate"}}})
 	node.Handle("/os/1.0/system/storage", osapi.SystemStorage{
-		Config: osapi.SystemStorageConfig{ScrubSchedule: "0 5 * * 1", Pools: []osapi.SystemStoragePool{{Name: "local"}}},
+		Config: osapi.SystemStorageConfig{ScrubSchedule: "0 5 * * 1", TrimSchedule: "0 5 * * 2", Pools: []osapi.SystemStoragePool{{Name: "local"}}},
 		State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true}}},
 	})
 	node.Handle("/os/1.0/services/ceph", osapi.ServiceCeph{Config: osapi.ServiceCephConfig{Clusters: map[string]osapi.ServiceCephCluster{
@@ -392,6 +392,7 @@ func TestReadHardwareNamesWhatIsOutside(t *testing.T) {
 		"power.cpu.scaling_governor",
 		"fallback_listener.persistent",
 		"storage.scrub_schedule",
+		"storage.trim_schedule",
 	}
 
 	h := hardwareOf(t, node)

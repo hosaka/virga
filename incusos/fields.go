@@ -256,7 +256,7 @@ var fields = []field{
 
 	{path: "fallback_listener.listen_address", place: outside},
 	{path: "fallback_listener.persistent", place: outside},
-	{path: "fallback_listener.trusted_client_certificates", place: outside},
+	{path: "fallback_listener.trusted_client_certificates", place: unnamed},
 	{path: "kernel.blacklist_modules", place: outside},
 	{path: "kernel.console[].baud_rate", place: outside},
 	{path: "kernel.console[].device", place: outside},
@@ -314,8 +314,8 @@ var fields = []field{
 	{path: "storage.device_rules[].scheduler", place: outside},
 	{path: "storage.device_rules[].write_cache", place: outside},
 	{path: "storage.pools", place: unnamed},
-	{path: "storage.scrub_schedule", place: outside},
-	{path: "storage.trim_schedule", place: outside},
+	{path: "storage.scrub_schedule", place: outside, plain: "0 4 * * 0"},
+	{path: "storage.trim_schedule", place: outside, plain: "0 4 * * 6"},
 }
 
 // rows has the fields by their path.
