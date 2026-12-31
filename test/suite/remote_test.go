@@ -14,6 +14,33 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
+func TestCheckRemoteArgsKeepsATestOffTheUsersClusters(t *testing.T) {
+	for _, tc := range []struct {
+		incusConf string
+		args      []string
+		refused   string // what the error says, empty when the arguments are allowed
+	}{
+		{args: []string{"test", "--env", "sys-1"}},
+		{args: []string{"deploy", "--yes"}},
+		{args: []string{"status", "--cluster", "prod"}, refused: "RemoteOf"},
+		{args: []string{"status", "--cluster=prod"}, refused: "RemoteOf"},
+		{incusConf: "conf", args: []string{"status", "--cluster", "sys-1"}},
+		{incusConf: "conf", args: []string{"status", "--cluster=sys-1"}},
+		{incusConf: "conf", args: []string{"deploy", "--cluster", "sys-1", "--yes"}, refused: "--yes"},
+		{incusConf: "conf", args: []string{"deploy", "--yes=true", "--cluster=sys-1"}, refused: "--yes"},
+	} {
+		err := CheckRemoteArgs(tc.incusConf, tc.args)
+
+		if tc.refused == "" && err != nil {
+			t.Errorf("%q with the configuration %q: %v, want no error", tc.args, tc.incusConf, err)
+		}
+
+		if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+			t.Errorf("%q with the configuration %q: %v, want an error with %q", tc.args, tc.incusConf, err, tc.refused)
+		}
+	}
+}
+
 func TestWriteRemoteHasTheClusterAndNoRemoteOfTheUsers(t *testing.T) {
 	// The user's own configuration has the remote virga.
 	fake.NewNode(t).AsRemote(t)

@@ -243,21 +243,23 @@ func (a *adapterTest) note() string {
 func (a *adapterTest) virga(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
+	err := suite.CheckRemoteArgs(a.incusConf, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var stdout, stderr bytes.Buffer
 
 	cmd := exec.CommandContext(t.Context(), a.launcher, args...)
 	cmd.Dir = a.repo
 
-	switch {
-	case a.incusConf != "":
+	if a.incusConf != "" {
 		cmd.Env = engine.ClientEnv(a.incusConf)
-	case slices.Contains(args, "--cluster"):
-		t.Fatal("--cluster would name a remote of the user's, set incusConf to a configuration of the test's own")
 	}
 
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, t.Output()), io.MultiWriter(&stderr, t.Output())
 
-	err := cmd.Run()
+	err = cmd.Run()
 
 	_, exited := errors.AsType[*exec.ExitError](err)
 	if err != nil && !exited {

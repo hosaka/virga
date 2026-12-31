@@ -3,13 +3,14 @@
 package adapter
 
 import (
-	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ modules:
 // The secret that secretNode has in its provider's configuration before the import.
 const (
 	secretNode = "node-1"
-	secretKey  = "token"
+	secretKey  = "server_token"
 	secret     = "secret-value-1"
 
 	secretPath = "provider.config." + secretKey
@@ -143,11 +144,7 @@ func (i *intakeTest) initFromCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for what, text := range map[string]string{"stdout": stdout, "stderr": stderr, "topology.yaml": string(file), "the run's log": suite.NewLog(t, before)} {
-		if strings.Contains(text, secret) {
-			t.Errorf("%s has the value of %s", what, secretPath)
-		}
-	}
+	requireNoSecret(t, map[string]string{"stdout": stdout, "stderr": stderr, "topology.yaml": string(file), "the run's log": suite.NewLog(t, before)})
 
 	i.imported, err = topology.Parse(file)
 	if err != nil {
@@ -167,6 +164,21 @@ func (i *intakeTest) initFromCluster(t *testing.T) {
 	outside := under(stdout, "the topology has no place for this configuration of IncusOS")
 	if !slices.Equal(outside, want) || strings.Contains(stdout, "the topology has no place for the physical network") {
 		t.Errorf("virga init names %q outside hardware, want %q and no physical network", outside, want)
+	}
+}
+
+// requireNoSecret stops the test if one of the texts, by what they are, has the secret, and prints none of them.
+func requireNoSecret(t *testing.T, texts map[string]string) {
+	t.Helper()
+
+	for _, what := range slices.Sorted(maps.Keys(texts)) {
+		if strings.Contains(texts[what], secret) {
+			t.Errorf("%s has the value of %s", what, secretPath)
+		}
+	}
+
+	if t.Failed() {
+		t.FailNow()
 	}
 }
 
@@ -222,22 +234,34 @@ func withoutDriveNames(t *testing.T, top *topology.Topology) any {
 // sameHardware compares each node's hardware with the seeds that the engine wrote for the node.
 func (i *intakeTest) sameHardware(t *testing.T) {
 	for _, n := range i.imported.Nodes {
-		if n.Hardware.Provider == nil || n.Hardware.Services == nil {
-			t.Fatalf("the hardware of %s has no provider or no services: %+v", n.Name, n.Hardware)
+		if n.Hardware.Provider == nil {
+			t.Fatalf("the hardware of %s has no provider", n.Name)
+		}
+
+		if n.Hardware.Services == nil {
+			t.Fatalf("the hardware of %s has no services", n.Name)
 		}
 
 		want := i.seeded(t, n.Name, i.mirrorOf(t, n))
-
-		// The engine writes no seed for the services, so the import has those of a plain install, which are all off.
-		services, err := yaml.Marshal(n.Hardware.Services)
-		if err != nil || bytes.Contains(services, []byte("enabled: true")) {
-			t.Errorf("the services of %s are, %v,\n%s\nwant each one off", n.Name, err, services)
-		}
-
-		n.Hardware.Services = nil
+		want.Services = plainServices(n.Hardware.Services)
 
 		requireSame(t, "the hardware of "+n.Name, want, n.Hardware)
 	}
+}
+
+// plainServices has the services that listed has, each as after a plain install, which leaves its configuration empty. The engine writes no seed for them.
+func plainServices(listed *osseed.Services) *osseed.Services {
+	plain := &osseed.Services{}
+	from, to := reflect.ValueOf(listed).Elem(), reflect.ValueOf(plain).Elem()
+
+	for i := range from.NumField() {
+		service := from.Field(i)
+		if service.Kind() == reflect.Pointer && !service.IsNil() {
+			to.Field(i).Set(reflect.New(service.Type().Elem()))
+		}
+	}
+
+	return plain
 }
 
 // mirrorOf is the URL of the mirror that n was installed from. The engine keeps its port nowhere, so the rest of the URL is what the test can check.
@@ -317,6 +341,8 @@ func (i *intakeTest) mediaRefused(t *testing.T) {
 // status finds that the cluster is what the written topology describes, in every check but the one that a virtual node can't pass through a remote.
 func (i *intakeTest) status(t *testing.T) {
 	code, stdout, stderr := i.virga(t, "status", "--cluster", i.remote, "--format", "json")
+
+	requireNoSecret(t, map[string]string{"stdout": stdout, "stderr": stderr})
 
 	var status struct {
 		Checks []struct {
