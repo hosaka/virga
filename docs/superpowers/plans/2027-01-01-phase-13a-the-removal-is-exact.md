@@ -161,7 +161,7 @@ Add `TestRemoveCountsAnEvacuatedVoterWhoseIncusAnswers`. Five voters as in `Test
 | `cluster.Node` of both | The gate |
 |---|---|
 | `{Answers: true, Clustered: true}` | holds, 4 of 4 |
-| `{Answers: true, Unread: "the read: context deadline exceeded"}` | fails: `without node-1, 2 of 4 database voters left are online and a majority needs 3` |
+| `{Answers: true, Unread: "the read: context deadline exceeded"}` | fails: `without node-1, 2 of 4 database voters left are online or answer while evacuated, and a majority needs 3` |
 | `{Answers: true}`, so read and not clustered | fails with the same text |
 
 Add a fourth case where no member's address answers, as `forwarded` is built in the test beside it: the gate fails with the same text, since nothing shows that the evacuated voters are alive.
