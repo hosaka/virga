@@ -92,7 +92,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		return nil, err
 	}
 
-	s.Satellites, s.Resources, s.Volumes = l.satellites, l.resources, l.volumes
+	s.Satellites, s.Resources, s.Volumes, s.PlaceCounts = l.satellites, l.resources, l.volumes, l.placeCounts
 	s.PlacesOn = map[string][]string{}
 
 	for pool, group := range s.ResourceGroups {
@@ -194,10 +194,11 @@ func hostOf(address string) string {
 
 // lists are what the controller lists.
 type lists struct {
-	satellites map[string]Satellite
-	resources  []Resource
-	volumes    []VolumeDefinition
-	groups     map[string][]string // by resource group, the storage pools it places on
+	satellites  map[string]Satellite
+	resources   []Resource
+	volumes     []VolumeDefinition
+	groups      map[string][]string // by resource group, the storage pools it places on
+	placeCounts map[string]int      // by resource group, nil when none has one
 }
 
 // emptyLists are lists of nothing.
@@ -252,7 +253,7 @@ func readController(ctx context.Context, client *controllerClient) (version stri
 	return answer.Version, l, "", ""
 }
 
-// readLists reads the controller's nodes with their storage pools, its resources with their volumes, and what its resource groups place on.
+// readLists reads the controller's nodes with their storage pools, its resources with their volumes, and how its resource groups place them.
 func readLists(ctx context.Context, client *controllerClient) (lists, error) {
 	nodes, err := client.Nodes.GetAll(ctx)
 	if err != nil {
@@ -281,13 +282,14 @@ func readLists(ctx context.Context, client *controllerClient) (lists, error) {
 	}
 
 	l := emptyLists()
+	l.placeCounts = placeCounts(groups)
 
 	for _, g := range groups {
 		l.groups[g.Name] = append([]string{}, g.SelectFilter.StoragePoolList...)
 	}
 
 	for _, n := range nodes {
-		l.satellites[n.Name] = Satellite{Address: satelliteAddress(n), Connection: n.ConnectionStatus, StoragePools: storagePools(n.Name, pools)}
+		l.satellites[n.Name] = Satellite{Address: satelliteAddress(n), Connection: n.ConnectionStatus, StoragePools: storagePools(n.Name, pools), OSPools: osPools(n.Name, pools)}
 	}
 
 	replicas := replicasByResource(views, nodes)
@@ -334,6 +336,50 @@ func storagePools(node string, pools []golinstor.StoragePool) []string {
 	slices.Sort(names)
 
 	return names
+}
+
+// osPools are the IncusOS pools under node's ZFS storage pools of pools, by storage pool, nil when it has none.
+func osPools(node string, pools []golinstor.StoragePool) map[string]string {
+	var under map[string]string
+
+	for _, p := range pools {
+		if p.NodeName != node || p.ProviderKind != golinstor.ZFS && p.ProviderKind != golinstor.ZFS_THIN {
+			continue
+		}
+
+		// The dataset is named from its pool down, such as "linstor/linstor".
+		pool, _, _ := strings.Cut(p.Props[datasetProperty], "/")
+		if pool == "" {
+			continue
+		}
+
+		if under == nil {
+			under = map[string]string{}
+		}
+
+		under[p.StoragePoolName] = pool
+	}
+
+	return under
+}
+
+// placeCounts are the place counts of the groups that have one, by name, nil when none has.
+func placeCounts(groups []golinstor.ResourceGroup) map[string]int {
+	var counts map[string]int
+
+	for _, g := range groups {
+		if g.SelectFilter.PlaceCount == 0 {
+			continue
+		}
+
+		if counts == nil {
+			counts = map[string]int{}
+		}
+
+		counts[g.Name] = int(g.SelectFilter.PlaceCount)
+	}
+
+	return counts
 }
 
 // replicasByResource are the replicas of views by resource name, each resource's by node, their peers named as nodes has them.
