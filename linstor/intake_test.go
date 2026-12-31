@@ -14,6 +14,8 @@ import (
 	"hosaka.cc/virga/topology"
 )
 
+const byID = "/dev/disk/by-id/"
+
 const (
 	byHand = "The linstor section has to be written by hand"
 	noJoin = "Virga refuses a join until it is there"
@@ -58,13 +60,44 @@ func stored(c *model.Cluster, node, name, os string) {
 
 // underneath changes the IncusOS pool name of node.
 func underneath(c *model.Cluster, node, name string, change func(p *incusos.Pool)) {
-	n := incusos.From(c).Nodes[node]
-	n.Pools = slices.Clone(n.Pools)
+	changeNode(c, node, func(n *incusos.Node) {
+		change(&n.Pools[slices.IndexFunc(n.Pools, func(p incusos.Pool) bool { return p.Name == name })])
+	})
+}
 
-	i := slices.IndexFunc(n.Pools, func(p incusos.Pool) bool { return p.Name == name })
-	change(&n.Pools[i])
+// onDrives puts the IncusOS pool name of node on the drives ids alone, which node lists as the pool's.
+func onDrives(c *model.Cluster, node, name string, ids ...string) {
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Drives = slices.DeleteFunc(n.Drives, func(d incusos.Drive) bool { return d.MemberPool == name })
+	})
 
-	incusos.From(c).Nodes[node] = n
+	var paths []string
+
+	for _, id := range ids {
+		paths = append(paths, byID+id)
+		listed(c, node, name, id)
+	}
+
+	underneath(c, node, name, func(p *incusos.Pool) { p.Drives = paths })
+}
+
+// listed has node list the drive id in the IncusOS pool named pool, or in none when it is "".
+func listed(c *model.Cluster, node, pool, id string) {
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Drives = append(n.Drives, incusos.Drive{ID: byID + id, MemberPool: pool})
+	})
+}
+
+// renamed gives the IncusOS pool name of node the name to.
+func renamed(c *model.Cluster, node, name, to string) {
+	underneath(c, node, name, func(p *incusos.Pool) { p.Name = to })
+	changeNode(c, node, func(n *incusos.Node) {
+		for i := range n.Drives {
+			if n.Drives[i].MemberPool == name {
+				n.Drives[i].MemberPool = to
+			}
+		}
+	})
 }
 
 func secondPool(c *model.Cluster) {
@@ -103,10 +136,9 @@ func mirrored(t *testing.T) *model.Cluster {
 		satellite(c, node, func(s *linstor.Satellite) {
 			s.StoragePools, s.OSPools = []string{"fast"}, map[string]string{"fast": "tank"}
 		})
-		underneath(c, node, "linstor", func(p *incusos.Pool) {
-			p.Name, p.Type = "tank", "zfs-raid1"
-			p.Drives = []string{"/dev/disk/by-id/nvme-b-" + node, "/dev/disk/by-id/nvme-a-" + node}
-		})
+		onDrives(c, node, "linstor", "nvme-b-"+node, "nvme-a-"+node)
+		renamed(c, node, "linstor", "tank")
+		underneath(c, node, "tank", func(p *incusos.Pool) { p.Type = "zfs-raid1" })
 	}
 
 	return c

@@ -40,7 +40,8 @@ func withoutIncusPool(c *model.Cluster) {
 
 // onOther puts node's IncusOS pool linstor on another drive.
 func onOther(c *model.Cluster, node string) {
-	underneath(c, node, "linstor", func(p *incusos.Pool) { p.Drives = []string{"/dev/disk/by-id/nvme-b"} })
+	onDrives(c, node, "linstor", "nvme-b")
+	listed(c, node, "", osDrive)
 }
 
 func disklessInLINSTOR(c *model.Cluster, node string) {
@@ -97,7 +98,8 @@ func differing() map[string]describedCase {
 		},
 		"another IncusOS pool under a storage pool in another case, on another drive": {
 			linstor.Settings{Pool: "remote", Drives: []string{"linstor"}, StoragePool: "Linstor"}, func(c *model.Cluster) {
-				underneath(c, "node-2", "linstor", func(p *incusos.Pool) { p.Name, p.Drives = "tank", []string{"/dev/disk/by-id/nvme-b"} })
+				onOther(c, "node-2")
+				renamed(c, "node-2", "linstor", "tank")
 				satellite(c, "node-2", func(s *linstor.Satellite) { s.OSPools = map[string]string{"linstor": "tank"} })
 			}, "LINSTOR's storage pool linstor on node-2 is on the IncusOS pool tank, and the topology puts it on linstor, " +
 				"node-2's IncusOS pool tank is on nvme-b, and the topology puts it on " + osDrive,
