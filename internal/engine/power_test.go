@@ -739,13 +739,15 @@ func TestStartEnvRefusesALostMember(t *testing.T) {
 		lost         []string
 		stillMembers bool     // the cluster lists the lost nodes
 		running      []string // the machines that run before the start
+		bound        bool     // a script is bound to the power-on
 		want         string   // the refusal, "" when the power-on runs
 		unchanged    bool     // the refusal says that nothing changed
 	}{
-		{"a lost member while the others run", []string{"node-1"}, true, []string{"node-2", "node-3"}, one, true},
-		{"a lost member while a machine is off", []string{"node-1"}, true, []string{"node-2"}, one, false},
-		{"two lost members", []string{"node-1", "node-3"}, true, nil, two, false},
-		{"a lost node that is no member", []string{"node-1"}, false, nil, "", false},
+		{"a lost member while the others run", []string{"node-1"}, true, []string{"node-2", "node-3"}, false, one, true},
+		{"a lost member while a machine is off", []string{"node-1"}, true, []string{"node-2"}, false, one, false},
+		{"two lost members", []string{"node-1", "node-3"}, true, nil, false, two, false},
+		{"a lost node that is no member", []string{"node-1"}, false, nil, false, "", false},
+		{"a lost member with a bound command", []string{"node-1"}, true, []string{"node-2", "node-3"}, true, one, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var planned, ran atomic.Int32
@@ -769,7 +771,15 @@ func TestStartEnvRefusesALostMember(t *testing.T) {
 				t.Fatalf("SetLost: %v", err)
 			}
 
-			r, out := start(t, engine.Options{Target: losing(t, tc.lost, tc.stillMembers), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}, on: on}}})
+			script, dir := carryScript(t, "")
+			opts := engine.Options{Target: losing(t, tc.lost, tc.stillMembers), Modules: []module.Module{powerModule{worldModule: worldModule{w: newWorld()}, on: on}}}
+
+			if tc.bound {
+				opts.Dir = t.TempDir()
+				opts.Bound = map[op.Definition]engine.Command{on.Definition(): {Path: script}}
+			}
+
+			r, out := start(t, opts)
 
 			// One round is all that fits in the 5 seconds.
 			engine.SetInterval(t, time.Minute)
@@ -794,6 +804,10 @@ func TestStartEnvRefusesALostMember(t *testing.T) {
 
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("StartEnv() = %v, want %s:\n%s", err, tc.want, out)
+			}
+
+			if exists(filepath.Join(dir, "conf"))(nil) == nil {
+				t.Errorf("StartEnv() ran the bound script:\n%s", out)
 			}
 
 			if errors.Is(err, engine.ErrTimeout) || errors.Is(err, engine.ErrRefused) != tc.unchanged {
