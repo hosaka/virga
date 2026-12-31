@@ -301,7 +301,10 @@ func TestReadHardwareMarksURLsWithPasswords(t *testing.T) {
 		{name: "no scheme and another URL in the query", url: "user:secret-value-8@proxy:3128/?next=http://x", marked: true},
 		{name: "no scheme and a password with one in it", url: "user:secret-value-8://9@proxy:3128", marked: true},
 		{name: "a user alone", url: "https://secret-value-8@host", marked: true},
-		{name: "neither", url: "https://host:8443/os?at=user:x@y"},
+		{name: "a password with a colon and a slash", url: "user:12/34@proxy:3128", marked: true},
+		{name: "a password and an IPv6 host", url: "user:secret-value-8@[::1]:3128", marked: true},
+		{name: "an @ in a query", url: "https://host:8443/os?at=user:x@y", marked: true},
+		{name: "no @", url: "https://host:8443/os?at=user:x"},
 		{name: "a host and a port", url: "host:3128"},
 		{name: "an IPv6 address", url: "fd00::1"},
 	} {

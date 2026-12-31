@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -26,9 +24,6 @@ import (
 // [ReadHardware] returns. virga init writes it into the topology in place of
 // the secret.
 const LeftOut = "left-out-by-virga-init"
-
-// scheme is the start of a URL that has one.
-var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // Hardware is what [ReadHardware] returns for one node.
 type Hardware struct {
@@ -78,7 +73,7 @@ type beside struct {
 //
 // A secret field that isn't empty has the value [LeftOut]. The same goes for a
 // key of the provider's configuration that this package doesn't know, and for
-// a URL that names a user, with or without a password.
+// each text that has an @, such as a URL that names a user.
 //
 // Outside of the result doesn't name that the LINSTOR service is on when skip
 // has incus-linstor, because the linstor module then turns the service on.
@@ -126,25 +121,11 @@ func leaveSecretsOut(h *topology.Hardware) {
 		f, listed := rows[v.row]
 
 		v.texts(func(text value) {
-			if text.String() != "" && (!listed || f.secret || holdsUser(text.String())) {
+			if text.String() != "" && (!listed || f.secret || strings.Contains(text.String(), "@")) {
 				text.SetString(LeftOut)
 			}
 		})
 	})
-}
-
-// holdsUser reports whether text is a URL with user info, where a password or a token can be. IncusOS takes a proxy's host without a scheme too. A text that doesn't parse counts when it can have user info.
-func holdsUser(text string) bool {
-	if !scheme.MatchString(text) {
-		text = "http://" + text
-	}
-
-	u, err := url.Parse(text)
-	if err != nil {
-		return strings.Contains(text, "@")
-	}
-
-	return u.User != nil
 }
 
 // outsideHardware are the paths of the values of b that differ from a plain install, without the enabled of the LINSTOR service when skip has its application, since the linstor module then sets it.
