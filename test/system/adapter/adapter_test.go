@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"hosaka.cc/virga/internal/adapter"
+	"hosaka.cc/virga/internal/engine"
 	"hosaka.cc/virga/internal/env"
 	"hosaka.cc/virga/test/suite"
 )
@@ -31,26 +32,27 @@ import (
 type Module struct{ hooked.Module }
 `
 
-// adapterTest is the repository TestAdapterInitAndTest's steps share, each working on what the ones before it left.
+// adapterTest is the repository a test's steps share, each working on what the ones before it left.
 type adapterTest struct {
-	name     string // the topology's and the environment's
-	checkout string // the Virga that virga/ is built with
-	launcher string // the path of the built cmd/virga
-	repo     string
-	builds   string // where the launcher builds the repository's virga/, "" until init
+	name      string // the topology's and the environment's
+	checkout  string // the Virga that virga/ is built with
+	launcher  string // the path of the built cmd/virga
+	repo      string
+	builds    string // where the launcher builds the repository's virga/, "" until init
+	incusConf string // the Incus client configuration that the commands get, "" for the user's
 }
 
-func TestAdapterInitAndTest(t *testing.T) {
-	// The scenario's environment is the topology's.
-	t.Setenv("VIRGA_ENV", "")
-
-	// As on a first run, so virga test finds the setting.
-	t.Setenv("VIRGA_SECUREBOOT", "")
-
-	a := &adapterTest{name: suite.Name(t), checkout: suite.Checkout(t)}
+// newAdapterTest is an empty repository for the environment name.
+func newAdapterTest(t *testing.T, name string) *adapterTest {
+	t.Helper()
 
 	tmp := t.TempDir()
-	a.launcher, a.repo = filepath.Join(tmp, "bin", "virga"), filepath.Join(tmp, "repo")
+	a := &adapterTest{
+		name:     name,
+		checkout: suite.Checkout(t),
+		launcher: filepath.Join(tmp, "bin", "virga"),
+		repo:     filepath.Join(tmp, "repo"),
+	}
 
 	err := errors.Join(os.Mkdir(filepath.Dir(a.launcher), 0o755), os.Mkdir(a.repo, 0o755))
 	if err != nil {
@@ -67,6 +69,18 @@ func TestAdapterInitAndTest(t *testing.T) {
 			t.Errorf("cleanup: %v", err)
 		}
 	})
+
+	return a
+}
+
+func TestAdapterInitAndTest(t *testing.T) {
+	// The scenario's environment is the topology's.
+	t.Setenv("VIRGA_ENV", "")
+
+	// As on a first run, so virga test finds the setting.
+	t.Setenv("VIRGA_SECUREBOOT", "")
+
+	a := newAdapterTest(t, suite.Name(t))
 
 	suite.RunSteps(t, []suite.Step{
 		{Name: "build", Run: a.build},
@@ -101,14 +115,9 @@ func (a *adapterTest) initRepo(t *testing.T) {
 		t.Fatalf(".gitignore = %q, %v, want install images ignored", ignored, err)
 	}
 
+	a.buildDir(t)
+
 	dir := filepath.Join(a.repo, "virga")
-
-	binary, err := adapter.Build(t.Context(), dir, adapter.CacheDir(), t.Output())
-	if err != nil {
-		t.Fatalf("building what virga init created: %v", err)
-	}
-
-	a.builds = filepath.Dir(binary)
 
 	err = errors.Join(os.Mkdir(filepath.Join(dir, "note"), 0o755), os.WriteFile(a.note(), []byte(noteSource), 0o644))
 	if err != nil {
@@ -118,6 +127,18 @@ func (a *adapterTest) initRepo(t *testing.T) {
 	main := filepath.Join(dir, "main.go")
 	replaceOnce(t, main, `cluster.Module{}}`, `cluster.Module{}, note.Module{Module: hooked.Module{Label: "note"}}}`)
 	replaceOnce(t, main, "\t\"hosaka.cc/virga/module\"\n", "\t\"hosaka.cc/virga/module\"\n\t\"hosaka.cc/virga/test/hooked\"\n\n\t\""+a.name+"/virga/note\"\n")
+}
+
+// buildDir builds the virga/ that virga init created, as the launcher does, and has the test's end delete the build.
+func (a *adapterTest) buildDir(t *testing.T) {
+	t.Helper()
+
+	binary, err := adapter.Build(t.Context(), filepath.Join(a.repo, "virga"), adapter.CacheDir(), t.Output())
+	if err != nil {
+		t.Fatalf("building what virga init created: %v", err)
+	}
+
+	a.builds = filepath.Dir(binary)
 }
 
 func (a *adapterTest) scenario(t *testing.T) {
@@ -226,6 +247,14 @@ func (a *adapterTest) virga(t *testing.T, args ...string) (int, string, string) 
 
 	cmd := exec.CommandContext(t.Context(), a.launcher, args...)
 	cmd.Dir = a.repo
+
+	switch {
+	case a.incusConf != "":
+		cmd.Env = engine.ClientEnv(a.incusConf)
+	case slices.Contains(args, "--cluster"):
+		t.Fatal("--cluster would name a remote of the user's, set incusConf to a configuration of the test's own")
+	}
+
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, t.Output()), io.MultiWriter(&stderr, t.Output())
 
 	err := cmd.Run()
