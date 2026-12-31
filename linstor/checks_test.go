@@ -171,7 +171,7 @@ func TestChecksWithoutACluster(t *testing.T) {
 
 	for name, check := range map[string]model.Check{
 		"Synced": linstor.Synced, "Idle": linstor.Idle, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers,
-		"UseKnown": linstor.UseKnown, "SizesRead": linstor.SizesRead, "NoDrift": linstor.NoDrift,
+		"UseKnown": linstor.UseKnown, "SizesRead": linstor.SizesRead, "NoDrift": linstor.NoDrift, "Described": linstor.Described,
 		"SatelliteOnline": linstor.SatelliteOnline("node-1"), "StagedMatchesController": linstor.StagedMatchesController("node-1"),
 	} {
 		err := check(c)
