@@ -320,3 +320,11 @@ nodes:
 		t.Fatalf("round trip differs, %v:\n%s", err, data)
 	}
 }
+
+func TestReservedDrive(t *testing.T) {
+	for name, want := range map[string]bool{"root": true, "vtpm": true, "eth0": true, "install": true, "seed": true, "data": false, "seed1": false} {
+		if topology.ReservedDrive(name) != want {
+			t.Errorf("ReservedDrive(%q) = %t, want %t", name, !want, want)
+		}
+	}
+}
