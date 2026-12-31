@@ -27,12 +27,10 @@ type Root struct {
 	Providers   []string // the source of each required provider
 	MemberNames []string // "<file>:<line>" where a resource has a member's name as a literal
 	PoolFiles   []string // the files with an incus_storage_pool resource
-	Unread      []string // the files of the code that weren't read: JSON syntax, no parse, a link to an unlisted file
+	Unread      []string // the code that wasn't read: a file, or a local module with no listed code
 }
 
 // Roots reads the files that git lists at and under dir. tracked is false when git doesn't track dir.
-//
-// A root is a directory with code that no module block names. Its part covers its local modules, with files relative to dir.
 func Roots(ctx context.Context, dir string, members []string) (roots []Root, tracked bool, err error) {
 	listed, err := gitFiles(ctx, dir, "--cached")
 	if err != nil || len(listed) == 0 {
@@ -123,8 +121,8 @@ type place struct {
 
 // directory is what the listed code files of one directory have.
 type directory struct {
-	hasCode   bool
 	modules   []string // the directories that its module blocks name as a local source
+	linked    []string // the directories that those of modules which are links lead to
 	providers []string
 	members   []place
 	poolFiles []string
@@ -153,7 +151,6 @@ func readCode(dir string, listed, members []string) (codeByDir, error) {
 		}
 
 		d := code[at]
-		d.hasCode = d.hasCode || isCode(file)
 
 		content, err := readListed(resolved, file, listed)
 
@@ -167,7 +164,31 @@ func readCode(dir string, listed, members []string) (codeByDir, error) {
 		}
 	}
 
+	for at, d := range code {
+		d.linked = linkTargets(resolved, at, d.modules)
+	}
+
 	return code, nil
+}
+
+// linkTargets are the directories behind the modules that are links, without at, which names them.
+func linkTargets(dir, at string, modules []string) []string {
+	var targets []string
+
+	for _, module := range modules {
+		// A module that isn't there leads nowhere, and its part names it as unread.
+		target, err := filepath.EvalSymlinks(filepath.Join(dir, module))
+		if err != nil {
+			continue
+		}
+
+		name, err := filepath.Rel(dir, target)
+		if err == nil && filepath.ToSlash(name) != module && filepath.ToSlash(name) != at {
+			targets = append(targets, filepath.ToSlash(name))
+		}
+	}
+
+	return targets
 }
 
 // readListed reads file, and follows a link only to a code file that git lists too.
@@ -296,20 +317,20 @@ func literal(expr hcl.Expression) (string, bool) {
 	return value.AsString(), true
 }
 
-// rootDirs are the directories with code that no module block names, sorted.
+// rootDirs are the directories with code that no module block names or links to, sorted.
 func (c codeByDir) rootDirs() []string {
 	named := map[string]bool{}
 
 	for _, d := range c {
-		for _, module := range d.modules {
+		for _, module := range slices.Concat(d.modules, d.linked) {
 			named[module] = true
 		}
 	}
 
 	var roots []string
 
-	for at, d := range c {
-		if d.hasCode && !named[at] {
+	for at := range c {
+		if !named[at] {
 			roots = append(roots, at)
 		}
 	}
@@ -332,12 +353,18 @@ func (c codeByDir) root(at string) Root {
 		dir := next[0]
 		next = next[1:]
 
-		d := c[dir]
-		if d == nil || seen[dir] {
+		if seen[dir] {
 			continue
 		}
 
 		seen[dir] = true
+
+		d := c[dir]
+		if d == nil {
+			root.Unread = append(root.Unread, dir)
+			continue
+		}
+
 		next = append(next, d.modules...)
 
 		root.Providers = append(root.Providers, d.providers...)

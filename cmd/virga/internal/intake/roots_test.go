@@ -21,6 +21,16 @@ func isolate(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	// A git hook sets these, and with them the test would write to the developer's index.
+	for _, name := range []string{"GIT_DIR", "GIT_INDEX_FILE"} {
+		t.Setenv(name, "") // restores the value after the test
+
+		err := os.Unsetenv(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func write(t *testing.T, dir string, files map[string]string) {
@@ -67,6 +77,10 @@ func repository(t *testing.T, files map[string]string) string {
 func unreadable(t *testing.T, dir string, names ...string) {
 	t.Helper()
 
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0000, so it can't show that a file isn't read")
+	}
+
 	for _, name := range names {
 		err := os.Chmod(filepath.Join(dir, name), 0)
 		if err != nil {
@@ -112,7 +126,72 @@ func TestRootsAreEveryDirectoryThatNothingNames(t *testing.T) {
 		"json/a.tf.json": "{}",
 	})
 
-	expect(t, dir, intake.Root{Path: "."}, intake.Root{Path: "other"}, intake.Root{Path: "tofu"})
+	expect(t, dir,
+		intake.Root{Path: "."},
+		intake.Root{Path: "json", Unread: []string{"json/a.tf.json"}},
+		intake.Root{Path: "other"},
+		intake.Root{Path: "tofu"},
+	)
+}
+
+func TestRootsOfARepositoryOfJSONAlone(t *testing.T) {
+	dir := repository(t, map[string]string{"main.tf.json": "{}", "lab/main.tofu.json": "{}"})
+
+	expect(t, dir,
+		intake.Root{Path: ".", Unread: []string{"main.tf.json"}},
+		intake.Root{Path: "lab", Unread: []string{"lab/main.tofu.json"}},
+	)
+}
+
+func TestRootsNameALocalModuleWithoutListedCode(t *testing.T) {
+	dir := repository(t, map[string]string{
+		".gitignore":             "ignored/\n",
+		"envs/prod/main.tf":      `module "up" { source = "../../../modules" }` + "\n" + `module "a" { source = "./a" }`,
+		"envs/prod/a/main.tf":    `module "i" { source = "../ignored" }` + "\n" + `module "e" { source = "../empty" }`,
+		"envs/prod/ignored/x.tf": "",
+		"envs/prod/empty/x.md":   "",
+	})
+
+	expect(t, filepath.Join(dir, "envs"), intake.Root{Path: "prod", Unread: []string{"../../modules", "prod/empty", "prod/ignored"}})
+}
+
+func TestRootsNameAModuleInASubmodule(t *testing.T) {
+	dir := repository(t, map[string]string{"main.tf": `module "s" { source = "./sub" }`})
+
+	sub := filepath.Join(dir, "sub")
+	write(t, sub, map[string]string{"main.tf": `resource "incus_storage_pool" "x" {}`})
+	git(t, sub, "init", "--quiet", "--initial-branch=main")
+	git(t, sub, "add", "--all")
+	git(t, sub, "-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "--quiet", "--message=sub")
+	git(t, dir, "add", "sub")
+
+	expect(t, dir, intake.Root{Path: ".", Unread: []string{"sub"}})
+}
+
+func TestRootsNameAModuleThatIsALinkToADirectory(t *testing.T) {
+	dir := repository(t, map[string]string{
+		"main.tf":            `module "l" { source = "./link" }` + "\n" + `module "n" { source = "./through/inner" }`,
+		"lib/main.tf":        `resource "incus_storage_pool" "x" {}`,
+		"more/inner/main.tf": "",
+	})
+
+	for name, target := range map[string]string{"link": "lib", "through": "more"} {
+		err := os.Symlink(target, filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	git(t, dir, "add", "--all")
+
+	expect(t, dir, intake.Root{Path: ".", Unread: []string{"link", "through/inner"}})
+}
+
+func TestRootsNameAListedFileThatCannotBeRead(t *testing.T) {
+	dir := repository(t, map[string]string{"main.tf": "", "closed.tf": ""})
+	unreadable(t, dir, "closed.tf")
+
+	expect(t, dir, intake.Root{Path: ".", Unread: []string{"closed.tf"}})
 }
 
 func TestRootsReportWhatTheCodeNeeds(t *testing.T) {
@@ -200,7 +279,10 @@ func TestRootsNameFilesThatAreNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expect(t, dir, intake.Root{Path: ".", Unread: []string{"a/more.tofu.json", "broken.tf", "extra.tf.json"}})
+	expect(t, dir,
+		intake.Root{Path: ".", Unread: []string{"a/more.tofu.json", "broken.tf", "extra.tf.json"}},
+		intake.Root{Path: "a/b", Unread: []string{"a/b/unused.tf.json"}},
+	)
 }
 
 func TestRootsFollowNoLinkToAFileThatGitDoesNotList(t *testing.T) {
