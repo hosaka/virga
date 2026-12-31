@@ -285,9 +285,9 @@ func (t *Target) Incus(ctx context.Context, url string) (incus.InstanceServer, e
 // Cluster tries each of Entries in order and returns the first that answers.
 // Without Entries, as in an environment, it tries the members that c has as
 // online, in the order of their names. In both cases it tries the server that
-// answered the target last first, while that server is among those that the call
-// tries, and then the others in order. [Observe] and Cluster note which server
-// answered. A target that Observe never used has no such server.
+// answered the target last first, while that server is among those that the
+// call tries, and then the others in order. [Observe] and Cluster note which
+// server answered. A target that Observe never used has no such server.
 //
 // It returns an error that wraps [model.ErrNoCluster] or
 // [model.ErrMembersUnread] when c has no list of the members. When no server
