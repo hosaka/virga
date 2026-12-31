@@ -161,7 +161,7 @@ func TestStatusFormats(t *testing.T) {
 			t.Fatalf("status --format %s is\n%s\nwant borders only on the table", format, table)
 		}
 
-		for _, line := range []string{"ok    incusos.ready", "fail  cluster.healthy: node-3 is Offline: no heartbeat"} {
+		for _, line := range []string{"ok    incusos.ready", "fail  cluster.healthy: node-3 is Offline: no heartbeat", "ok    cluster.described"} {
 			if !slices.Contains(strings.Split(checks, "\n"), line) {
 				t.Fatalf("status --format %s prints the checks\n%s\nwant the line %q", format, checks, line)
 			}
@@ -254,6 +254,11 @@ func TestStatusMarksANodeOnItsOwnCertificate(t *testing.T) {
 	_, table, _ := runWith(t, config, "status", "--cluster", "lab")
 	if !strings.Contains(table, "OWN CERTIFICATE") || !strings.Contains(table, want[3]) {
 		t.Fatalf("the table is\n%s\nwant a column OWN CERTIFICATE with %q", table, want[3])
+	}
+
+	const absent = "fail  cluster.described: node-4 is in the topology and isn't a member. Run virga cluster join node-4\n"
+	if !strings.HasSuffix(table, absent) {
+		t.Fatalf("status printed\n%s\nwant it to end with %q", table, absent)
 	}
 
 	members := status(t)
