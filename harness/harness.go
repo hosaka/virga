@@ -458,6 +458,7 @@ func (c *Cluster) Check(t testing.TB, check model.Check) {
 // cluster. It fails the test if the observation or that Observe fails.
 //
 // The report has the header and the rows of the table, and the lines under it.
+// Those end with the differences of m, if m is a [module.Differ].
 // [module.Report.Text] returns the texts of the lines with one label.
 //
 // A status can read what a release offers. To have a release there, offer it
@@ -490,7 +491,7 @@ func (c *Cluster) Status(t testing.TB, m module.StatusOwner) module.Report {
 		}
 	}
 
-	return module.ReportOf(s, observed, loaded)
+	return module.ReportOf(m, observed, loaded)
 }
 
 // Eventually waits until check holds, as a wait in the plan of an operation

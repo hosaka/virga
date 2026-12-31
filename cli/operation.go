@@ -203,7 +203,7 @@ func (a *app) moduleCommand(m module.Module) *cobra.Command {
 		examples = append(examples, l.Examples...)
 	}
 
-	status, hasStatus := statusOf(m)
+	owner, hasStatus := statusOf(m)
 	if hasStatus {
 		examples = append(examples, "virga "+m.Name()+" status")
 	}
@@ -239,7 +239,7 @@ Exit codes:
 	}
 
 	if hasStatus {
-		group.AddCommand(a.moduleStatusCommand(m, status))
+		group.AddCommand(a.moduleStatusCommand(m, owner))
 	}
 
 	return group

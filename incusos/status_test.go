@@ -48,7 +48,7 @@ func withNodes(c *model.Cluster, change func(n *incusos.Node)) *model.Cluster {
 
 // reported is what the status of the module says of c.
 func reported(c *model.Cluster) module.Report {
-	return module.ReportOf(incusos.Module{}.Status(), c, nil)
+	return module.ReportOf(incusos.Module{}, c, nil)
 }
 
 func TestStatusOnRecordedModels(t *testing.T) {

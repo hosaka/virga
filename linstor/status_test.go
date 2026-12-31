@@ -32,7 +32,7 @@ func (u upgraderNamed) Name() string { return u.name }
 
 // reported is what the status of the module says of c with ownModules and others loaded.
 func reported(c *model.Cluster, others ...module.Module) module.Report {
-	return module.ReportOf(linstor.Module{}.Status(), c, slices.Concat(ownModules, others))
+	return module.ReportOf(linstor.Module{}, c, slices.Concat(ownModules, others))
 }
 
 // requireTexts fails the test unless the lines of c's status with label have the texts want.
