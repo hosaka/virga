@@ -28,6 +28,9 @@ func TestCheckRemoteArgsKeepsATestOffTheUsersClusters(t *testing.T) {
 		{incusConf: "conf", args: []string{"status", "--cluster=sys-1"}},
 		{incusConf: "conf", args: []string{"deploy", "--cluster", "sys-1", "--yes"}, refused: "--yes"},
 		{incusConf: "conf", args: []string{"deploy", "--yes=true", "--cluster=sys-1"}, refused: "--yes"},
+		{args: []string{"model", "record", "sys-1.json", "--env", "sys-1"}},
+		{incusConf: "conf", args: []string{"model", "record", "sys-1.json", "--cluster", "sys-1"}, refused: "model record"},
+		{incusConf: "conf", args: []string{"--cluster=sys-1", "model", "--format", "json", "record", "sys-1.json"}, refused: "model record"},
 	} {
 		err := CheckRemoteArgs(tc.incusConf, tc.args)
 

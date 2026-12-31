@@ -47,7 +47,7 @@ func RemoteOf(t *testing.T, e *env.Env) (incusConf, remote string) {
 	return incusConf, e.Name
 }
 
-// CheckRemoteArgs returns an error if virga with args could reach a cluster of the user's, or change any cluster behind a remote. incusConf is the client configuration that the command gets, empty for the user's own.
+// CheckRemoteArgs returns an error if virga with args could reach a cluster of the user's, or change or record any cluster behind a remote. incusConf is the client configuration that the command gets, empty for the user's own.
 func CheckRemoteArgs(incusConf string, args []string) error {
 	if !hasFlag(args, "--cluster") {
 		return nil
@@ -59,6 +59,10 @@ func CheckRemoteArgs(incusConf string, args []string) error {
 
 	if hasFlag(args, "--yes") {
 		return errors.New("a test never passes --yes with --cluster")
+	}
+
+	if slices.Contains(args, "model") && slices.Contains(args, "record") {
+		return errors.New("a test never runs model record with --cluster")
 	}
 
 	return nil
