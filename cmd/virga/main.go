@@ -34,6 +34,7 @@ func main() {
 		Modules:  []module.Module{incusos.Module{}, cluster.Module{}},
 		Layers:   []layer.Layer{cluster.Clustered},
 		Topology: topology.Reference(),
+		Import:   importTopology,
 	})
 }
 
