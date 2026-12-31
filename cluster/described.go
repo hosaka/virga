@@ -188,7 +188,7 @@ func quotaDifferences(c *model.Cluster) []module.Line {
 			has, there := volumeQuota(c, n.Name, want)
 			if there && has != want.Quota {
 				lines = append(lines, module.Line{Label: "differs", Text: fmt.Sprintf("the volume %s/%s on %s has %s, and the topology gives it %s. Only a new volume gets the quota of the topology",
-					want.Name, want.Volume, n.Name, volumeHas(has), cmp.Or(sizeOf(want.Quota), "none"))})
+					want.Name, want.Volume, n.Name, volumeHas(has), cmp.Or(p.LocalQuota, "none"))})
 			}
 		}
 	}
@@ -213,16 +213,7 @@ func volumeHas(n int64) string {
 		return "no quota"
 	}
 
-	return "a quota of " + sizeOf(n)
-}
-
-// sizeOf is the size of n bytes as a topology writes it, "" for 0.
-func sizeOf(n int64) string {
-	if n == 0 {
-		return ""
-	}
-
-	return incusos.ByteSize(n)
+	return "a quota of " + incusos.ByteSize(n)
 }
 
 // lacksPool is the error that Incus doesn't list p, with what to do about it.

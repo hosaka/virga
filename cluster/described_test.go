@@ -429,9 +429,14 @@ func TestQuotaDifferences(t *testing.T) {
 		"another quota":                  {section: withQuota, change: volume(10 * gib), want: "the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GiB"},
 		"a quota where the key is unset": {section: withoutQuota, change: volume(10 * gib), want: "the volume local/data on node-2 has a quota of 10GiB, and the topology gives it none"},
 		"no quota where the key is set":  {section: withQuota, change: volume(0), want: "the volume local/data on node-2 has no quota, and the topology gives it 20GiB"},
-		"the same quota":                 {section: withQuota, change: volume(20 * gib)},
-		"no quota at all":                {section: withoutQuota, change: volume(0)},
-		"no volume":                      {section: withQuota},
+		"a quota with a decimal unit": {
+			section: `pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: 20GB}]`,
+			change:  volume(10 * gib),
+			want:    "the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GB",
+		},
+		"the same quota":  {section: withQuota, change: volume(20 * gib)},
+		"no quota at all": {section: withoutQuota, change: volume(0)},
+		"no volume":       {section: withQuota},
 		"a node that wasn't read": {section: withQuota, change: func(c *model.Cluster) {
 			volume(10 * gib)(c)
 			changeNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no answer" })
