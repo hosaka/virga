@@ -90,20 +90,11 @@ func requireWritten(t *testing.T, got linstor.Imported, want linstor.Settings) {
 	}
 }
 
-func TestImportWritesTheSection(t *testing.T) {
+// mirrored is imported with no key of its section at the default: two drives in a mirror on node-1 and node-2, and node-3 without storage.
+func mirrored(t *testing.T) *model.Cluster {
+	t.Helper()
+
 	c := imported(t)
-
-	got := linstor.Import(c)
-	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
-
-	drive := []topology.Drive{{Name: "linstor", ID: "scsi-0QEMU_QEMU_HARDDISK_incus_linstor"}}
-	want := map[string][]topology.Drive{"node-1": drive, "node-2": drive, "node-3": drive}
-
-	if !got.Present || !slices.Equal(got.Pools, []string{"remote"}) || !reflect.DeepEqual(got.Drives, want) || len(got.Notes) > 0 {
-		t.Errorf("Import() = %+v, want the pool remote, the drives %v and no note", got, want)
-	}
-
-	c = imported(t)
 	linstor.From(c).PlaceCounts["remote"] = 1
 	linstor.From(c).PlacesOn = map[string][]string{"remote": {"fast"}}
 	satellite(c, "node-3", func(s *linstor.Satellite) { s.StoragePools, s.OSPools = []string{}, nil })
@@ -117,6 +108,24 @@ func TestImportWritesTheSection(t *testing.T) {
 			p.Drives = []string{"/dev/disk/by-id/nvme-b-" + node, "/dev/disk/by-id/nvme-a-" + node}
 		})
 	}
+
+	return c
+}
+
+func TestImportWritesTheSection(t *testing.T) {
+	c := imported(t)
+
+	got := linstor.Import(c)
+	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
+
+	drive := []topology.Drive{{Name: "linstor", ID: "scsi-0QEMU_QEMU_HARDDISK_incus_linstor"}}
+	want := map[string][]topology.Drive{"node-1": drive, "node-2": drive, "node-3": drive}
+
+	if !got.Present || !slices.Equal(got.Pools, []string{"remote"}) || !reflect.DeepEqual(got.Drives, want) || len(got.Notes) > 0 {
+		t.Errorf("Import() = %+v, want the pool remote, the drives %v and no note", got, want)
+	}
+
+	c = mirrored(t)
 
 	got = linstor.Import(c)
 	requireWritten(t, got, linstor.Settings{
@@ -311,15 +320,119 @@ func TestImportOnAClusterWithoutLINSTOR(t *testing.T) {
 }
 
 func TestImportPassesItsOwnGate(t *testing.T) {
-	got := linstor.Import(imported(t))
+	for _, c := range []*model.Cluster{imported(t), mirrored(t)} {
+		got := linstor.Import(c)
+		if got.Section == nil {
+			t.Fatalf("Import() = %+v, want a section", got)
+		}
 
-	top := topology.Topology{Name: "test", Modules: map[string]any{"linstor": got.Section}}
-	for _, name := range []string{"node-1", "node-2", "node-3"} {
-		top.Nodes = append(top.Nodes, topology.Node{Name: name, Drives: got.Drives[name]})
+		top := topology.Topology{Name: "test", Modules: map[string]any{"linstor": got.Section}}
+		for _, name := range []string{"node-1", "node-2", "node-3"} {
+			top.Nodes = append(top.Nodes, topology.Node{Name: name, Drives: got.Drives[name]})
+		}
+
+		s, err := linstor.SettingsOf(&top)
+		if err != nil || s == nil {
+			t.Fatalf("SettingsOf() of the section %+v = %+v, %v, want it valid", got.Section, s, err)
+		}
+	}
+}
+
+func TestImportRefusesUnreadPools(t *testing.T) {
+	c := imported(t)
+	cluster.From(c).PoolsUnread = "no answer"
+
+	got := linstor.Import(c)
+
+	want := "the storage pools of the cluster couldn't be read: no answer"
+	if got.Section != nil || len(got.Refusals) != 1 || got.Refusals[0].Error() != want {
+		t.Errorf("Import() = %+v, want the refusal %q and no section", got, want)
+	}
+}
+
+// places gives the resource group of the pool remote the storage pools names, and node-2 a ZFS dataset for each of datasets and no dataset for each of others.
+func places(c *model.Cluster, names, datasets, others []string) {
+	linstor.From(c).PlacesOn = map[string][]string{"remote": names}
+
+	for _, name := range datasets {
+		stored(c, "node-2", name, "linstor")
 	}
 
-	s, err := linstor.SettingsOf(&top)
-	if err != nil || s == nil {
-		t.Fatalf("SettingsOf() of the written section = %+v, %v, want it valid", s, err)
+	for _, name := range others {
+		stored(c, "node-2", name, "")
+	}
+}
+
+func TestImportNotesWhereTheGroupPlaces(t *testing.T) {
+	c := imported(t)
+	places(c, []string{"fast", "linstor", "slow"}, nil, nil)
+
+	got := linstor.Import(c)
+	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
+	requireNotes(t, got, "the resource group of the pool remote also places volumes on the storage pools fast and slow")
+
+	c = imported(t)
+	places(c, []string{"fast", "slow"}, nil, []string{"fast"})
+
+	got = linstor.Import(c)
+	requireNotes(t, got, "none of the storage pools fast and slow, which the resource group of the pool remote places on, is a ZFS dataset on a member", byHand)
+
+	if got.Section != nil || strings.Contains(got.Notes[0], "linstor on node-1") {
+		t.Errorf("Import() = %+v, want no section and a reason that doesn't list datasets", got)
+	}
+}
+
+func TestImportNotesWhatItCantExpressWithoutASection(t *testing.T) {
+	beside := "LINSTOR lists node-4, which isn't a member"
+
+	for _, tc := range []struct {
+		what   string
+		change func(c *model.Cluster)
+		want   []string
+	}{
+		{"two Incus pools", func(c *model.Cluster) {
+			secondPool(c)
+			stored(c, "node-2", "lvm", "")
+		}, []string{"the storage pool lvm on node-2"}},
+		{"no Incus pool", func(c *model.Cluster) {
+			delete(cluster.From(c).Drivers, "remote")
+			stored(c, "node-2", "lvm", "")
+		}, []string{"the storage pool lvm on node-2"}},
+		{"no Incus pool and two datasets", func(c *model.Cluster) {
+			delete(cluster.From(c).Drivers, "remote")
+			stored(c, "node-2", "extra", "data")
+		}, []string{"the storage pool extra on node-2", "the storage pool linstor on node-1"}},
+		{"an ambiguous storage pool", func(c *model.Cluster) {
+			places(c, []string{}, []string{"extra"}, []string{"lvm"})
+		}, []string{"the storage pool lvm on node-2", "the storage pool extra on node-2"}},
+	} {
+		c := imported(t)
+		tc.change(c)
+		linstor.From(c).Satellites["node-4"] = linstor.Satellite{}
+
+		got := linstor.Import(c)
+		if got.Section != nil {
+			t.Errorf("%s: the section is %+v, want none", tc.what, got.Section)
+		}
+
+		requireNotes(t, got, append(tc.want, beside, byHand)...)
+	}
+}
+
+func TestImportKeepsANoteOnOneLine(t *testing.T) {
+	c := imported(t)
+	linstor.From(c).PlaceCounts["remote"] = 4
+
+	for node := range linstor.From(c).Satellites {
+		satellite(c, node, func(s *linstor.Satellite) { s.OSPools = map[string]string{"linstor": "local"} })
+	}
+
+	got := linstor.Import(c)
+	requireNotes(t, got, "os_pool is local", "place_count is 4")
+
+	for _, note := range got.Notes {
+		if strings.Contains(note, "\n") {
+			t.Errorf("the note %q has a newline", note)
+		}
 	}
 }

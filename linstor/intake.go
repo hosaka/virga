@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"hosaka.cc/virga/cluster"
@@ -100,13 +99,20 @@ func Import(c *model.Cluster) Imported {
 	}
 
 	switch len(got.Pools) {
-	case 0:
-		got.withoutSection("Incus has no pool on LINSTOR")
 	case 1:
 		got.write(c, s, got.Pools[0])
+
+		return got
+	case 0:
+		got.withoutSection("Incus has no pool on LINSTOR")
 	default:
 		got.withoutSection(fmt.Sprintf("Incus has the pools %s on LINSTOR, and a linstor section names one pool", cluster.Enumerated(got.Pools)))
 	}
+
+	// Without one Incus pool, the only ZFS dataset there is stands for the section's storage pool.
+	members := slices.Sorted(maps.Keys(c.Members))
+	name, _ := sectionStoragePool(s, "", members)
+	got.Notes = append(got.Notes, beyond(c, s, members, name)...)
 
 	return got
 }
@@ -149,11 +155,12 @@ func (got *Imported) write(c *model.Cluster, s *State, pool string) {
 	name, err := sectionStoragePool(s, pool, members)
 	if err != nil {
 		got.withoutSection(err.Error())
+		got.Notes = append(got.Notes, beyond(c, s, members, name)...)
 
 		return
 	}
 
-	got.Notes = beyond(c, s, members, name)
+	got.Notes = append(beyond(c, s, members, name), alsoPlacesOn(s, pool, name)...)
 
 	section := Settings{Pool: pool, StoragePool: name, PlaceCount: cmp.Or(s.PlaceCounts[cmp.Or(group, pool)], defaultPlaceCount)}
 
@@ -161,7 +168,7 @@ func (got *Imported) write(c *model.Cluster, s *State, pool string) {
 
 	section.OSPool, withStorage, section.Diskless, err = underneath(s, name, members)
 	if err == nil {
-		err = errors.Join(section.checkPoolNames(), section.checkPlaceCount(len(withStorage)))
+		err = oneLine(section.checkPoolNames(), section.checkPlaceCount(len(withStorage)))
 	}
 
 	if err != nil {
@@ -191,8 +198,22 @@ func (got *Imported) write(c *model.Cluster, s *State, pool string) {
 		return
 	}
 
-	got.Drives = drivesOf(onDrives, section.Drives)
+	got.Drives = map[string][]topology.Drive{}
+	for node, p := range onDrives {
+		got.Drives[node] = cluster.TopologyDrives(p, section.Drives)
+	}
+
 	got.Section = withoutDefaults(section)
+}
+
+// oneLine is the errors among errs as one, without the newline that errors.Join puts between them.
+func oneLine(errs ...error) error {
+	err := errors.Join(errs...)
+	if err == nil {
+		return nil
+	}
+
+	return errors.New(strings.ReplaceAll(err.Error(), "\n", ". "))
 }
 
 // sectionStoragePool is the storage pool of LINSTOR that the section of the Incus pool names.
@@ -218,14 +239,14 @@ func sectionStoragePool(s *State, pool string, members []string) (string, error)
 	case 1:
 		return names[0], nil
 	case 0:
-		return "", noDataset(s, members)
+		return "", noDataset(s, pool, members)
 	}
 
 	return "", fmt.Errorf("the pool %s places volumes on the storage pools %s, and a linstor section names one", pool, cluster.Enumerated(names))
 }
 
 // noDataset says why no storage pool of the members is one that a section can name.
-func noDataset(s *State, members []string) error {
+func noDataset(s *State, pool string, members []string) error {
 	var each []string
 
 	for _, member := range members {
@@ -236,6 +257,11 @@ func noDataset(s *State, members []string) error {
 
 	if len(each) == 0 {
 		return errors.New("no member has a storage pool in LINSTOR")
+	}
+
+	placesOn := s.PlacesOn[pool]
+	if len(placesOn) > 1 {
+		return fmt.Errorf("none of the storage pools %s, which the resource group of the pool %s places on, is a ZFS dataset on a member", cluster.Enumerated(placesOn), pool)
 	}
 
 	return fmt.Errorf("a linstor section can express a ZFS dataset alone, and no storage pool is one: %s", strings.Join(each, ", "))
@@ -277,13 +303,31 @@ func underneath(s *State, name string, members []string) (osPool string, withSto
 	return osPool, withStorage, without, nil
 }
 
-// beyond are the notes on what LINSTOR has that a section with the storage pool name doesn't say.
+// alsoPlacesOn notes the storage pools beside name that the resource group of the Incus pool places on.
+func alsoPlacesOn(s *State, pool, name string) []string {
+	others := slices.DeleteFunc(slices.Clone(s.PlacesOn[pool]), func(other string) bool { return other == name })
+	if len(others) == 0 {
+		return nil
+	}
+
+	what := "storage pool"
+	if len(others) > 1 {
+		what = "storage pools"
+	}
+
+	return []string{fmt.Sprintf("the resource group of the pool %s also places volumes on the %s %s, which the linstor section can't express", pool, what, cluster.Enumerated(others))}
+}
+
+// beyond are the notes on what LINSTOR has that a section with the storage pool name doesn't say. When name is "", that is every storage pool.
 func beyond(c *model.Cluster, s *State, members []string, name string) []string {
 	var notes []string
 
 	for _, member := range members {
 		for _, other := range s.Satellites[member].StoragePools {
-			if other != name {
+			switch {
+			case name == "":
+				notes = append(notes, fmt.Sprintf("LINSTOR has the storage pool %s on %s", other, member))
+			case other != name:
 				notes = append(notes, fmt.Sprintf("the linstor section doesn't describe the storage pool %s on %s", other, member))
 			}
 		}
@@ -325,48 +369,7 @@ func incusOSPools(c *model.Cluster, pool, osPool string, nodes []string) (map[st
 		return nil, refusals
 	}
 
-	return found, unevenDrives(pool, nodes, found)
-}
-
-// unevenDrives refuses IncusOS pools that differ between the nodes in the number of drives or in the type.
-func unevenDrives(pool string, nodes []string, on map[string]incusos.Pool) []error {
-	var refusals []error
-
-	for _, rule := range []struct {
-		of        func(incusos.Pool) string
-		what, why string
-	}{
-		{func(p incusos.Pool) string { return strconv.Itoa(len(p.Drives)) }, "number of drives", "A topology names the same drives for a pool on every node"},
-		{func(p incusos.Pool) string { return p.Type }, "type", "A topology gives a pool one layout"},
-	} {
-		var values, each []string
-
-		for _, node := range nodes {
-			value := rule.of(on[node])
-			values = append(values, value)
-			each = append(each, value+" on "+node)
-		}
-
-		if len(slices.Compact(values)) > 1 {
-			refusals = append(refusals, fmt.Errorf("pool %s has another %s from node to node: %s. %s", pool, rule.what, strings.Join(each, ", "), rule.why))
-		}
-	}
-
-	return refusals
-}
-
-// drivesOf are the drives of each node's IncusOS pool under the names, in the order of their ids.
-func drivesOf(on map[string]incusos.Pool, names []string) map[string][]topology.Drive {
-	drives := map[string][]topology.Drive{}
-
-	for node, pool := range on {
-		for i, path := range slices.Sorted(slices.Values(pool.Drives)) {
-			id := strings.TrimPrefix(path, incusos.DriveID(false, topology.Drive{}))
-			drives[node] = append(drives[node], topology.Drive{Name: names[i], ID: id})
-		}
-	}
-
-	return drives
+	return found, cluster.CheckSameDrives(pool, found)
 }
 
 // withoutDefaults is s without the keys that have the value the module sets when a section leaves them out.
