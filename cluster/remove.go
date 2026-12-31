@@ -321,9 +321,9 @@ func notesDeleted(p *plan.Plan, c *model.Cluster, member string) {
 	}
 }
 
-// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when the pools weren't read.
+// instanceNote says what the forced removal does to i's data: it is lost on i's local pools, kept on the remote ones, and unknown when what was read can't tell.
 func (s *State) instanceNote(i Instance) string {
-	if s.PoolsUnread != "" {
+	if s.PoolsUnread != "" || (s.VolumesUnread != "" && len(i.Pools) == 0) {
 		return unknownData(i)
 	}
 

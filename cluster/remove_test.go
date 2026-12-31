@@ -236,6 +236,18 @@ func TestRemoveNotesWhatItDeletes(t *testing.T) {
 	}
 }
 
+func TestRemoveNotesAnInstanceWhoseVolumesWereNotListed(t *testing.T) {
+	c := withInstances(lost(voters(), "node-1"), on("app", "node-1"))
+	requireNames(t, "notes with every volume listed", removePlan(c, "node-1").Notes()[1:], []string{"default/app has no volume"})
+
+	cluster.From(c).VolumesUnread = "pool data: GET volumes: context deadline exceeded"
+	notes := removePlan(c, "node-1").Notes()
+
+	if !slices.Contains(notes, "default/app: whether its data is kept isn't known") || slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, "has no volume") }) {
+		t.Fatalf("with a volume list failed the notes are %q, want default/app's data unknown and no note of no volume", notes)
+	}
+}
+
 func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 	want := "IncusOS on node-1 couldn't be tried on its fallback listener, whose port no node reports. A node whose Incus died while IncusOS runs answers only there, so check node-1 is down before you confirm"
 
