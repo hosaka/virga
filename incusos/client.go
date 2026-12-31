@@ -241,6 +241,37 @@ func ErrorAnswer(err error) string {
 	return r.answer
 }
 
+// withStatus is the error of an error answer and its HTTP status.
+type withStatus struct {
+	err    error
+	status int
+}
+
+// Error is the text of the request's error.
+func (w withStatus) Error() string {
+	return w.err.Error()
+}
+
+// Unwrap gives the request's error.
+func (w withStatus) Unwrap() error {
+	return w.err
+}
+
+// noRoute is the error of a GET that no route answered.
+type noRoute struct {
+	err error
+}
+
+// Error is the text of the GET's error.
+func (n noRoute) Error() string {
+	return n.err.Error()
+}
+
+// Unwrap gives the GET's error.
+func (n noRoute) Unwrap() error {
+	return n.err
+}
+
 // unwritten reports whether err is of a write to the connection that failed. net/http traces a request as written before it flushes it.
 func unwritten(err error) bool {
 	op, ok := errors.AsType[*net.OpError](err)
@@ -473,7 +504,7 @@ func (c *Client) first(ctx context.Context, ref *url.URL, payload []byte, out an
 		reasons[i] = fmt.Errorf("%s %s: %w", h.route, h.host, replies[i].err)
 	}
 
-	return fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, join(reasons...))
+	return noRoute{fmt.Errorf("GET %s: no route to %s answers: %w", ref, c.endpoint.Name, join(reasons...))}
 }
 
 // bestOf is the reply that counts, nil while none does. A hop's error, such as the refusal of a listener that doesn't trust the client, counts only once no hop before it is still asked.
@@ -584,10 +615,10 @@ func (c *Client) send(ctx context.Context, h hop, method string, ref *url.URL, p
 	if resp.StatusCode >= http.StatusMultipleChoices || envelope.Type == api.ErrorResponse {
 		status := strings.TrimSpace(resp.Status + " " + envelope.Error)
 		if !h.answers(resp.StatusCode) {
-			return nil, false, refusal(method, errors.New(status), status)
+			return nil, false, withStatus{err: refusal(method, errors.New(status), status), status: resp.StatusCode}
 		}
 
-		return nil, true, plan.Final(refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status))
+		return nil, true, plan.Final(withStatus{err: refusal(method, fmt.Errorf("%s %s: %s", method, ref, status), status), status: resp.StatusCode})
 	}
 
 	if decodeErr != nil {

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -24,6 +26,9 @@ import (
 // [ReadHardware] returns. virga init writes it into the topology in place of
 // the secret.
 const LeftOut = "left-out-by-virga-init"
+
+// scheme is the start of a URL that has one.
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // Hardware is what [ReadHardware] returns for one node.
 type Hardware struct {
@@ -73,15 +78,15 @@ type beside struct {
 //
 // A secret field that isn't empty has the value [LeftOut]. The same goes for a
 // key of the provider's configuration that this package doesn't know, and for
-// a URL that holds a password.
+// a URL that names a user, with or without a password.
 //
 // Outside of the result doesn't name that the LINSTOR service is on when skip
 // has incus-linstor, because the linstor module then turns the service on.
 //
 // ReadHardware returns an error when a request fails and when IncusOS marks no
 // drive as the boot drive. The error names the node, the request and the kind
-// of failure. It quotes nothing of an answer, because an answer can hold a
-// secret.
+// of failure, with the HTTP status when an error answer came back. It quotes
+// nothing else of an answer, because an answer can hold a secret.
 func ReadHardware(ctx context.Context, t *module.Target, c *model.Cluster, node string, skip []string) (Hardware, error) {
 	client, err := NodeClient(t.To(c, node), c, node)
 	if err != nil {
@@ -121,16 +126,16 @@ func leaveSecretsOut(h *topology.Hardware) {
 		f, listed := rows[v.row]
 
 		v.texts(func(text value) {
-			if text.String() != "" && (!listed || f.secret || holdsPassword(text.String())) {
+			if text.String() != "" && (!listed || f.secret || holdsUser(text.String())) {
 				text.SetString(LeftOut)
 			}
 		})
 	})
 }
 
-// holdsPassword reports whether text is a URL with a password. IncusOS takes a proxy's host without a scheme too. A text that doesn't parse counts when it can have user info.
-func holdsPassword(text string) bool {
-	if !strings.Contains(text, "://") {
+// holdsUser reports whether text is a URL with user info, where a password or a token can be. IncusOS takes a proxy's host without a scheme too. A text that doesn't parse counts when it can have user info.
+func holdsUser(text string) bool {
+	if !scheme.MatchString(text) {
 		text = "http://" + text
 	}
 
@@ -139,9 +144,7 @@ func holdsPassword(text string) bool {
 		return strings.Contains(text, "@")
 	}
 
-	_, set := u.User.Password()
-
-	return set
+	return u.User != nil
 }
 
 // outsideHardware are the paths of the values of b that differ from a plain install, without the enabled of the LINSTOR service when skip has its application, since the linstor module then sets it.
@@ -345,14 +348,20 @@ func (r configurationReader) get(ctx context.Context, at string, out any) error 
 		return r.decode(at, answer, out)
 	}
 
+	refused, hasStatus := errors.AsType[withStatus](err)
+	_, silent := errors.AsType[noRoute](err)
 	_, broken := errors.AsType[*json.SyntaxError](err)
 	_, misfit := errors.AsType[*json.UnmarshalTypeError](err)
 
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("node %s: GET %s: %w", r.node, at, ctx.Err())
+	case hasStatus && refused.status >= http.StatusMultipleChoices:
+		return r.failed(at, fmt.Sprintf("the answer has the HTTP status %d", refused.status))
 	case plan.IsFinal(err):
-		return r.failed(at, "IncusOS answered with an error")
+		return r.failed(at, "the node answered with an error")
+	case silent:
+		return r.failed(at, "no route answered")
 	case broken, misfit:
 		return r.failed(at, "the answer doesn't decode")
 	default:

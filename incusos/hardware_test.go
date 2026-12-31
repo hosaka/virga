@@ -298,7 +298,9 @@ func TestReadHardwareMarksURLsWithPasswords(t *testing.T) {
 		{name: "a password that doesn't parse", url: "https://user:secret-value-8%@host", marked: true},
 		{name: "a password with a slash", url: "https://user:secret-value-8/9@host", marked: true},
 		{name: "no scheme", url: "user:secret-value-8@host:3128", marked: true},
-		{name: "a user", url: "https://user@host/os"},
+		{name: "no scheme and another URL in the query", url: "user:secret-value-8@proxy:3128/?next=http://x", marked: true},
+		{name: "no scheme and a password with one in it", url: "user:secret-value-8://9@proxy:3128", marked: true},
+		{name: "a user alone", url: "https://secret-value-8@host", marked: true},
 		{name: "neither", url: "https://host:8443/os?at=user:x@y"},
 		{name: "a host and a port", url: "host:3128"},
 		{name: "an IPv6 address", url: "fd00::1"},
@@ -364,6 +366,12 @@ func TestReadHardwareNamesWhatIsOutside(t *testing.T) {
 		CustomCACerts:          []string{"certificate"},
 		EncryptionRecoveryKeys: []string{"secret-value-2"},
 	}})
+	node.Handle("/os/1.0/system/power", osapi.SystemPower{Config: osapi.SystemPowerConfig{CPU: &osapi.SystemPowerConfigCPU{ScalingGovernor: "powersave"}}})
+	node.Handle("/os/1.0/system/fallback-listener", osapi.SystemFallbackListener{Config: osapi.SystemFallbackListenerConfig{Persistent: true}})
+	node.Handle("/os/1.0/system/storage", osapi.SystemStorage{
+		Config: osapi.SystemStorageConfig{ScrubSchedule: "0 5 * * 1", Pools: []osapi.SystemStoragePool{{Name: "local"}}},
+		State:  osapi.SystemStorageState{Drives: []osapi.SystemStorageDrive{{ID: rootDrive, Boot: true}}},
+	})
 	node.Handle("/os/1.0/services/ceph", osapi.ServiceCeph{Config: osapi.ServiceCephConfig{Clusters: map[string]osapi.ServiceCephCluster{
 		"ceph": {Keyrings: map[string]osapi.ServiceCephKeyring{"admin": {Key: "secret-value-3"}}, ClientConfig: map[string]string{"log_file": "none"}},
 	}}})
@@ -378,6 +386,9 @@ func TestReadHardwareNamesWhatIsOutside(t *testing.T) {
 		"kernel.blacklist_modules",
 		"kernel.pci.sriov[0].pci_address",
 		"kernel.pci.sriov[0].vf_count",
+		"power.cpu.scaling_governor",
+		"fallback_listener.persistent",
+		"storage.scrub_schedule",
 	}
 
 	h := hardwareOf(t, node)
@@ -426,9 +437,11 @@ func TestReadHardwareErrorsQuoteNoAnswer(t *testing.T) {
 		{name: "no configuration", network: map[string]any{"state": "secret-value-1"}, path: network, want: "the answer doesn't decode"},
 		{name: "a body that isn't JSON", network: body("secret-value-1"), path: network, want: "the answer doesn't decode"},
 		{name: "a body that breaks off", network: fake.Raw("HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{\"metadata\": \"secret-value-1"), path: network, want: "no whole answer came back"},
-		{name: "an answer that isn't HTTP", network: fake.Raw("secret-value-1\r\n\r\n"), path: network, want: "no whole answer came back"},
-		{name: "a refusal after an answer", network: secret, status: http.StatusInternalServerError, update: "secret-value-1 failed", path: update, want: "IncusOS answered with an error"},
-		{name: "no route after an answer", network: secret, status: http.StatusBadGateway, update: "secret-value-1 failed", path: update, want: "no whole answer came back"},
+		{name: "an answer that isn't HTTP", network: fake.Raw("secret-value-1\r\n\r\n"), path: network, want: "no route answered"},
+		{name: "a refusal after an answer", network: secret, status: http.StatusInternalServerError, update: "secret-value-1 failed", path: update, want: "the answer has the HTTP status 500"},
+		{name: "a refusal", network: fake.Raw("HTTP/1.1 403 secret-value-1\r\nContent-Length: 0\r\n\r\n"), path: network, want: "the answer has the HTTP status 403"},
+		{name: "an error with the status of a success", network: body(`{"type": "error", "error": "secret-value-1"}`), path: network, want: "the node answered with an error"},
+		{name: "no route after an answer", network: secret, status: http.StatusBadGateway, update: "secret-value-1 failed", path: update, want: "the answer has the HTTP status 502"},
 		{name: "a broken answer after an answer", network: secret, update: body("secret-value-1"), path: update, want: "the answer doesn't decode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -486,7 +499,7 @@ func TestReadHardwareNamesANodeThatDoesNotAnswer(t *testing.T) {
 	node.Stop()
 
 	_, err := incusos.ReadHardware(t.Context(), newTarget(t, false), c, "node-1", nil)
-	requireFails(t, err, "node node-1: GET /1.0/system/network: no whole answer came back")
+	requireFails(t, err, "node node-1: GET /1.0/system/network: no route answered")
 }
 
 func TestReadHardwareEndsWithItsContext(t *testing.T) {
