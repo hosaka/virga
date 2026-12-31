@@ -10,6 +10,7 @@ import (
 	incustls "github.com/lxc/incus/v7/shared/tls"
 	"github.com/spf13/cobra"
 
+	"hosaka.cc/virga/internal/reporttext"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 )
@@ -24,12 +25,13 @@ func (a *app) statusCommand() *cobra.Command {
 
 The output has a row for each node, then a line for each check: ok, or fail with the
 reason. Every check is a command of its own too, such as virga cluster healthy, and its
---help says what the check covers.
+--help says what the check covers. After the checks and an empty line, a line says each
+difference between the topology and the cluster that fails no check.
 
 ` + columnsHelp(append(tableColumns(a.modules), ownCertificateColumn)) + `
 
-The checks are in the table and compact formats. csv has only the rows, and json and yaml
-have everything that Virga read, with the results of the checks.
+The checks and the lines are in the table and compact formats. csv has only the rows. json
+and yaml have everything that Virga read, with the results of the checks and the lines.
 
 Exit codes:
   0  the cluster was read, whether its checks pass or not
@@ -59,14 +61,26 @@ func (a *app) status(cmd *cobra.Command, _ []string) error {
 	results := evaluate(a.modules, c)
 	header, rows := nodeTable(a.modules, c)
 
-	err = render(a.stdout, a.format, header, rows, statusDocument{Model: c, Checks: results})
+	differences := module.DifferencesOf(a.modules, c)
+
+	err = render(a.stdout, a.format, header, rows, statusDocument{Model: c, Checks: results, Lines: differences})
 	if err != nil {
 		return err
 	}
 
-	if a.format == formatTable || a.format == formatCompact {
-		_, err = io.WriteString(a.stdout, "\n"+checkLines(results))
+	if a.format != formatTable && a.format != formatCompact {
+		return nil
 	}
+
+	drawn, err := reporttext.Draw(module.Report{Lines: differences}, string(a.format))
+	if err != nil {
+		return err
+	}
+
+	parts := []string{checkLines(results), drawn}
+	parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+
+	_, err = io.WriteString(a.stdout, "\n"+strings.Join(parts, "\n"))
 
 	return err
 }
@@ -90,7 +104,7 @@ func checkLines(results []result) string {
 type statusDocument struct {
 	Model  *model.Cluster `json:"model"`
 	Checks []result       `json:"checks"`
-	Lines  []module.Line  `json:"lines,omitempty"` // a module's status alone has them
+	Lines  []module.Line  `json:"lines,omitempty"`
 }
 
 // result is what a check says of the model.
