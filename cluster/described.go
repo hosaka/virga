@@ -302,11 +302,8 @@ func onDrivesOf(node string, p incusos.Pool, drives []incusos.Drive, want incuso
 }
 
 // poolDriveIDs are the sorted ids that a topology gives the drives of p, a pool of the node that has drives.
-//
-// A path of p that is no drive's ID is another link to a drive that has p as its pool. It stays when there are more or
-// fewer such drives than paths. That is so beside a cache drive, which p leaves out, and a guess could name a drive twice.
 func poolDriveIDs(p incusos.Pool, drives []incusos.Drive) []string {
-	var ids, links, unnamed []string
+	var ids, links []string
 
 	for _, path := range p.Drives {
 		if slices.ContainsFunc(drives, func(d incusos.Drive) bool { return d.ID == path }) {
@@ -316,17 +313,24 @@ func poolDriveIDs(p incusos.Pool, drives []incusos.Drive) []string {
 		}
 	}
 
+	return slices.Sorted(slices.Values(append(ids, linkedDriveIDs(p, drives, links)...)))
+}
+
+// linkedDriveIDs are the ids of the drives that p names by links. They are links as they are when the node has another number of such drives, as beside a cache drive that p leaves out, since a guess could name a drive twice.
+func linkedDriveIDs(p incusos.Pool, drives []incusos.Drive, links []string) []string {
+	var ids []string
+
 	for _, d := range drives {
 		if d.MemberPool == p.Name && !slices.Contains(p.Drives, d.ID) {
-			unnamed = append(unnamed, driveIDOf(d.ID))
+			ids = append(ids, driveIDOf(d.ID))
 		}
 	}
 
-	if len(unnamed) == len(links) {
-		links = unnamed
+	if len(ids) != len(links) {
+		return links
 	}
 
-	return slices.Sorted(slices.Values(append(ids, links...)))
+	return ids
 }
 
 // driveIDOf is the id that a topology gives the drive at path on a node.
