@@ -41,7 +41,7 @@ The binary is built with a repository's modules, so its help lists exactly the o
 - **`go.mod` asks for the version of the `virga` that runs.** One with no released version, a development build, needs `--virga <checkout>`, which replaces the dependency by that checkout. A clean build of a commit without a tag has a version, [Layers and the cache](2026-12-29-layers-design.md), and `go mod tidy` can fetch it once the commit is on the forge.
 - **It then runs `go mod tidy`.** When that fails, the directory is removed and the exit code is 1.
 - **It has git ignore install images.** `virga incusos media` writes one into the working directory, and one may hold a password or a key. So `virga init` appends the lines `# virga` and `*.img` to the `.gitignore` beside `virga/`, or creates the file. It changes nothing when a line of the file is `*.img` already. When the file can't be written, `virga/` is removed and the exit code is 1.
-- **It refuses with exit code 2** a repository that has a `virga/` already, a name it can't use, a `--virga` that isn't a checkout, and a machine with no go tool on the path.
+- **It refuses with exit code 2** a repository that has a `virga/` already, in the working directory or in one above it, a name it can't use, a `--virga` that isn't a checkout, and a machine with no go tool on the path.
 
 `virga init --cluster <remote>` does the same with the topology of a running cluster in place of the reference topology, [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster). `main.go` loads incusos and cluster, and linstor and ovn when the cluster uses them.
 

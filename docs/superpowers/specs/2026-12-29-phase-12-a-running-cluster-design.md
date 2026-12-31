@@ -647,7 +647,7 @@ The code for the Incus provider describes what runs in the cluster and not the m
 
 It works in this order, and it writes nothing before the last step:
 
-1. It refuses a working directory that has a `virga/` already, as `virga init` does.
+1. It refuses when the working directory or a directory above it has a `virga/` already, as `virga init` does.
 2. It observes the cluster once, with the modules incusos, cluster and linstor and without a topology. It doesn't observe ovn, whose observation runs commands in the centrals and so sends POST requests. An import sends GET requests alone, and of OVN it takes only whether Incus's configuration has `network.ovn.northbound_connection`.
 3. It reads the `hardware` of each node, [The hardware](#the-hardware).
 4. It builds the topology, or refuses with every reason that it found, [What the import refuses](#what-the-import-refuses).
@@ -872,7 +872,7 @@ The output is plain text on stdout, in this order, and a part without content is
 
 1. the line of `virga init`, `created virga/ with the topology <name> and one test`, with the count of the nodes
 2. the secret fields that were left out
-3. the pools: the line on `created_by` for each pool of the sections, then the pools that were left out
+3. the pools: the line on `created_by` for each pool of the sections, then the pools that were left out, the notes on LINSTOR and the notes on the pools, which are the quotas that differ
 4. the line on the release
 5. what the topology has no place for
 6. the report on the root

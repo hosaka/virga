@@ -168,6 +168,8 @@ The table shows where each operation or part was proven. A decide test runs the 
 | a layer built through a bound script, an interrupted apply | yes | yes, by hand | |
 | a released binary, its `virga test` and its layer keys | | yes, `v0.1.0-rc.1` and `v0.1.0`, release 202612240411 | |
 | pools that differ from node to node, a join while a pool is pending | yes, 2026-12-30 | yes, 2026-12-30, release 202612240411 | |
+| `virga init --cluster` on a cluster without LINSTOR, and `virga status` with the topology that it wrote | yes | yes, release 202612240411 | |
+| the linstor section that `virga init --cluster` writes | yes | | |
 
 No test saw a LINSTOR satellite reconnect on a cluster while Virga evaluated the gates of a power-off, an update or a reboot, because a test cannot time that moment there. `TestPowerOffRidesOutASatellite` has the case on models. `TestUpdatePart` and `TestRebootPart` make sure that the gates of the other two operations observe for the same time.
 
@@ -184,6 +186,7 @@ Nothing else ran on real hardware. For what a virtual cluster cannot show, unit 
 - A real bootstrap. It reaches the nodes at the addresses of their topology, its last step adds the remote, and what the modules kept moves to the fingerprint of the cluster, [cluster](superpowers/specs/2026-12-29-module-cluster-design.md) and [Real clusters](superpowers/specs/2026-12-29-real-clusters-design.md).
 - A join of a real node to a formed cluster. Virga reads and joins the node on a certificate of its own, and it expects the certificate of the cluster from the node after the node is a member, [Real clusters](superpowers/specs/2026-12-29-real-clusters-design.md). Nobody saw on hardware at which moment Incus changes the certificate that it presents during a join, or which certificate the fallback listener of IncusOS presents before and after.
 - LINSTOR on real nodes. This is `virga linstor setup` with a controller that you install, its drives found by their ids, a controller on real hardware, and a power-off, a power-on, an update and a reboot of such a cluster.
+- An import of a real cluster with `virga init --cluster`. It reads the IncusOS configuration of each node into `hardware`, [incusos](superpowers/specs/2026-12-29-module-incusos-design.md#reading-a-nodes-hardware). A virtual node has one network interface, so only unit tests prove how the import writes a bond. The configuration of a virtual node is also almost that of a plain install, so nobody saw what the import names on a cluster that somebody configured.
 - An install from a USB stick. A virtual machine installed from the same image on a disk, [Installing IncusOS](superpowers/specs/2026-12-29-installing-incusos-design.md).
 - An update that plans from the index of upstream. Virga reads the index through the proxy configuration of the workstation and makes sure that its signature is valid, [incusos](superpowers/specs/2026-12-29-module-incusos-design.md). A test does this with the live index, but no update used the live index.
 - A real power-on whose machines come back minutes apart. The wait for the members continues through that time, [cluster](superpowers/specs/2026-12-29-module-cluster-design.md).
