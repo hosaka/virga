@@ -494,6 +494,32 @@ func (c *Cluster) Status(t testing.TB, m module.StatusOwner) module.Report {
 	return module.ReportOf(m, observed, loaded)
 }
 
+// Differences observes the cluster and returns the lines of every module that is
+// a [module.Differ], as virga status shows them under its checks. It returns nil
+// when no module has a line. It fails the test if the observation fails.
+//
+//	if lines := c.Differences(t); len(lines) > 0 {
+//		t.Errorf("the cluster differs from the topology: %v", lines)
+//	}
+func (c *Cluster) Differences(t testing.TB) []module.Line {
+	t.Helper()
+
+	restore := c.out.to(t)
+	defer restore()
+
+	loaded, err := module.Order(c.modules)
+	if err != nil {
+		c.fail(t, err)
+	}
+
+	observed, err := c.run.Observe(t.Context())
+	if err != nil {
+		c.fail(t, fmt.Errorf("observing the cluster: %w", err))
+	}
+
+	return module.DifferencesOf(loaded, observed)
+}
+
 // Eventually waits until check holds, as a wait in the plan of an operation
 // does. It observes the cluster again and again, and it returns when check
 // holds on one of the models.
