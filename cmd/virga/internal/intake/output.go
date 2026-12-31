@@ -53,7 +53,7 @@ func leftOutLines(paths map[string][]string) []string {
 	return under("these secret fields were left out of the topology. Put each value in, or remove the field:", byNode(paths))
 }
 
-// poolLines are the pools of the sections, the code that can create them, the pools that no section has, and the notes.
+// poolLines are the pools of the sections, the code that can create them, the pools that no section has, and the notes on LINSTOR and on the quotas.
 func poolLines(r Report, roots []Root) []string {
 	var lines []string
 
@@ -86,7 +86,9 @@ func poolLines(r Report, roots []Root) []string {
 		}
 	}
 
-	return append(lines, under("notes on the pools:", r.Notes)...)
+	lines = append(lines, under("notes on LINSTOR:", r.LINSTOR)...)
+
+	return append(lines, under("notes on the pools:", r.Quotas)...)
 }
 
 func leftOutPoolLine(p cluster.LeftOutPool) string {

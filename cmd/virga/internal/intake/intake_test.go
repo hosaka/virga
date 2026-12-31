@@ -518,14 +518,14 @@ func TestBuildReports(t *testing.T) {
 			{Name: "remote", Driver: "linstor"},
 			{Name: "scratch", Driver: "dir", Sources: map[string]string{"node-1": "/a", "node-2": "/b", "node-3": "/b"}},
 		},
-		Release: r.Report.Release,
-		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}},
-		Notes: []string{
-			notes[0],
+		LINSTOR: notes,
+		Quotas: []string{
 			"the volume cache in local on node-1 has a quota of 1GiB",
 			"the volume cache in local on node-2 has a quota of 2GiB",
 			"the volume cache in local on node-3 has a quota of 3GiB",
 		},
+		Release: r.Report.Release,
+		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}},
 	}
 
 	if !reflect.DeepEqual(r.Report, want) {
@@ -533,7 +533,7 @@ func TestBuildReports(t *testing.T) {
 	}
 
 	plainReport := build(t, recorded(t, "clustered.json")).Report
-	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.Outside)+len(plainReport.Notes) > 0 {
+	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.Outside)+len(plainReport.LINSTOR)+len(plainReport.Quotas) > 0 {
 		t.Errorf("the report on a plain cluster is %+v, want nothing left out and no note", plainReport)
 	}
 }

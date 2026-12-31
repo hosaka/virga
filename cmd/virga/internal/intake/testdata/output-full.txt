@@ -11,8 +11,9 @@ virga linstor setup creates the pool remote on a virtual copy. If the code of th
 the code of this repository has an incus_storage_pool resource in modules/pool/main.tf, tofu/platform/storage.tf
 the pool local with the driver zfs isn't in the topology, because the cluster section can't have a pool with the name of IncusOS's own pool
 the pool scratch with the driver dir isn't in the topology, because the cluster section has zfs pools only. Its source is /a on node-1, /b on node-2, empty on node-3. Virga refuses a join until a module of this repository answers for the pool
+notes on LINSTOR:
+  a linstor section with the storage pool linstor doesn't describe the storage pool slow on node-1
 notes on the pools:
-  the linstor section doesn't describe the storage pool slow on node-1
   the volume cache in local on node-1 has a quota of 1GiB
 
 the members run IncusOS 202612252003. release in the topology is empty, so a copy installs the newest release. Set it to pin a copy to one release

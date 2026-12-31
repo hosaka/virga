@@ -55,9 +55,10 @@ func TestPrintWritesEveryPart(t *testing.T) {
 			{Name: "remote", Driver: "linstor"},
 			{Name: "scratch", Driver: "dir", Sources: map[string]string{"node-1": "/a", "node-2": "/b", "node-3": ""}},
 		},
+		LINSTOR: []string{"a linstor section with the storage pool linstor doesn't describe the storage pool slow on node-1"},
+		Quotas:  []string{"the volume cache in local on node-1 has a quota of 1GiB"},
 		Release: releases,
 		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}, "node-1": {"kernel.blacklist_modules", "security.custom_ca_certs"}},
-		Notes:   []string{"the linstor section doesn't describe the storage pool slow on node-1", "the volume cache in local on node-1 has a quota of 1GiB"},
 	}
 
 	code := intake.Code{Tracked: true, Roots: []intake.Root{

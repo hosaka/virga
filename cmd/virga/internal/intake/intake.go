@@ -48,14 +48,13 @@ type Report struct {
 	LeftOut      map[string][]string   // the paths of the secret fields that were left out, by node
 	Pools        []string              // the pools of the sections, for the lines on created_by
 	LeftOutPools []cluster.LeftOutPool // the pools that the cluster section lacks, also the one of a linstor section
+	LINSTOR      []string              // linstor's notes
+	Quotas       []string              // the quota of each volume of a pool whose quotas differ
 	Release      string                // the one line on the release
 	Outside      map[string][]string   // the paths of what hardware has no place for, by node, and under "" the names of the physical networks
-	Notes        []string              // linstor's notes, then the quotas that differ
 }
 
-// Build makes the topology named name from c, the model of a cluster with the parts of incusos, cluster, linstor and ovn. hardware reads one node, without the applications in skip, which a module adds to the node's seeds itself.
-//
-// An error wraps ErrRefused when the topology can't describe the cluster. Any other error says what wasn't read.
+// Build makes the topology named name from c, a model with the parts of incusos, cluster, linstor and ovn, and from what hardware reads of each node without the applications in skip. Its error wraps ErrRefused unless something wasn't read.
 func Build(ctx context.Context, name string, c *model.Cluster, hardware func(ctx context.Context, node string, skip []string) (incusos.Hardware, error)) (Result, error) {
 	members, err := c.MemberNames()
 	if err != nil {
@@ -234,9 +233,10 @@ func report(c *model.Cluster, members []string, local cluster.Imported, storage 
 		Nodes:        len(members),
 		LeftOut:      map[string][]string{},
 		LeftOutPools: local.LeftOut,
+		LINSTOR:      storage.Notes,
+		Quotas:       local.Quotas,
 		Release:      releaseLine(c, members),
 		Outside:      map[string][]string{},
-		Notes:        slices.Concat(storage.Notes, local.Quotas),
 	}
 
 	for _, p := range local.Pools {
