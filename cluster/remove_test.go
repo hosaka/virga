@@ -250,8 +250,8 @@ func TestRemoveNotesAnUntriedFallback(t *testing.T) {
 	changeNode(c, "node-2", func(n *incusos.Node) { n.Fallback.Address = ":8445" })
 
 	notes = removePlan(c, "node-1").Notes()
-	if slices.Contains(notes, want) {
-		t.Fatalf("with node-2 reporting its listener's port the notes are %q, want none about an untried listener", notes)
+	if !slices.Contains(notes, want) {
+		t.Fatalf("with node-2 reporting its listener's port the notes are %q, want the one about an untried listener", notes)
 	}
 
 	notes = removePlan(lost(voters(), "node-1"), "node-1").Notes()
