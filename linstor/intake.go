@@ -200,7 +200,7 @@ func (got *Imported) write(c *model.Cluster, s *State, pool string) {
 
 	got.Drives = map[string][]topology.Drive{}
 	for node, p := range onDrives {
-		got.Drives[node] = cluster.TopologyDrives(p, section.Drives)
+		got.Drives[node] = cluster.TopologyDrives(p, incusos.From(c).Nodes[node].Drives, section.Drives)
 	}
 
 	got.Section = withoutDefaults(section)

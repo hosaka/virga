@@ -19,6 +19,18 @@ type describedCase struct {
 }
 
 const (
+	dataDrive = "scsi-0QEMU_QEMU_HARDDISK_incus_data"
+	fastDrive = "scsi-0QEMU_QEMU_HARDDISK_incus_fast"
+)
+
+// inPool gives node the drive id in the IncusOS pool named pool, in none when it is "", without a change to the pool.
+func inPool(c *model.Cluster, node, pool, id string) {
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Drives = append(slices.Clone(n.Drives), incusos.Drive{ID: byID + id, MemberPool: pool})
+	})
+}
+
+const (
 	bulkByCode = `pools:
   - {name: data, driver: zfs, drives: [data]}
   - {name: bulk, driver: zfs, in_local: [node-1, node-2, node-3], created_by: code}`
@@ -94,25 +106,76 @@ var differing = map[string]describedCase{
 		want:    "Incus has no pool bulk. Create it, or take it out of the topology",
 	},
 	"another drive": {
+		change: func(c *model.Cluster) {
+			onDrives(c, "node-2", "data", "zfs-raid0", "nvme-b")
+			inPool(c, "node-2", "", dataDrive)
+		},
+		want: "node-2's IncusOS pool data is on nvme-b, and the topology puts it on " + dataDrive,
+	},
+	"a drive that is in another pool": {
+		change: func(c *model.Cluster) {
+			onDrives(c, "node-2", "data", "zfs-raid0", "nvme-b")
+			onDrives(c, "node-2", "tank", "zfs-raid0", dataDrive)
+		},
+		want: "node-2's IncusOS pool data is on nvme-b, and the topology puts it on " + dataDrive,
+	},
+	"a drive that the node doesn't have": {
 		change: func(c *model.Cluster) { onDrives(c, "node-2", "data", "zfs-raid0", "nvme-b") },
-		want:   "node-2's IncusOS pool data is on nvme-b, and the topology puts it on scsi-0QEMU_QEMU_HARDDISK_incus_data",
+		want:   "node-2's IncusOS pool data lacks the drive " + dataDrive + ", which IncusOS doesn't list on node-2",
+	},
+	"one drive of two that the node doesn't have": {
+		section: "pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}]",
+		change: func(c *model.Cluster) {
+			for _, node := range []string{"node-1", "node-2", "node-3"} {
+				onDrives(c, node, "data", "zfs-raid1", dataDrive, fastDrive)
+			}
+
+			onDrives(c, "node-2", "data", "zfs-raid1", dataDrive)
+		},
+		want: "node-2's IncusOS pool data lacks the drive " + fastDrive + ", which IncusOS doesn't list on node-2",
+	},
+	"one drive of two, and the other is free": {
+		section: "pools: [{name: data, driver: zfs, drives: [fast, data], layout: zfs-raid1}]",
+		change: func(c *model.Cluster) {
+			for _, node := range []string{"node-1", "node-2", "node-3"} {
+				onDrives(c, node, "data", "zfs-raid1", dataDrive, fastDrive)
+			}
+
+			onDrives(c, "node-2", "data", "zfs-raid1", dataDrive)
+			inPool(c, "node-2", "", fastDrive)
+		},
+		want: "node-2's IncusOS pool data is on " + dataDrive + ", and the topology puts it on " + dataDrive + " and " + fastDrive,
+	},
+	"an extra drive": {
+		change: func(c *model.Cluster) { onDrives(c, "node-2", "data", "zfs-raid0", dataDrive, "nvme-b") },
+		want:   "node-2's IncusOS pool data is on nvme-b and " + dataDrive + ", and the topology puts it on " + dataDrive,
+	},
+	"an extra drive beside one that the pool names by another link": {
+		change: func(c *model.Cluster) {
+			onDrives(c, "node-2", "data", "zfs-raid0", dataDrive, "nvme-b")
+			underLink(c, "node-2", "data", dataDrive, "wwn-0x5000")
+		},
+		want: "node-2's IncusOS pool data is on nvme-b and " + dataDrive + ", and the topology puts it on " + dataDrive,
 	},
 	"a second drive and another type": {
 		change: func(c *model.Cluster) {
-			onDrives(c, "node-2", "data", "zfs-raid1", "scsi-0QEMU_QEMU_HARDDISK_incus_data", "nvme-b")
+			onDrives(c, "node-2", "data", "zfs-raid1", dataDrive, "nvme-b")
 		},
 		want: "node-2's IncusOS pool data has the type zfs-raid1, and the topology gives it zfs-raid0, " +
 			"node-2's IncusOS pool data is on nvme-b and scsi-0QEMU_QEMU_HARDDISK_incus_data, and the topology puts it on scsi-0QEMU_QEMU_HARDDISK_incus_data",
 	},
 	"another type": {
 		change: func(c *model.Cluster) {
-			onDrives(c, "node-2", "data", "zfs-raid1", "scsi-0QEMU_QEMU_HARDDISK_incus_data")
+			onDrives(c, "node-2", "data", "zfs-raid1", dataDrive)
 		},
 		want: "node-2's IncusOS pool data has the type zfs-raid1, and the topology gives it zfs-raid0",
 	},
 	"an IncusOS pool without a drive": {
-		change: func(c *model.Cluster) { onDrives(c, "node-2", "data", "zfs-raid0") },
-		want:   "node-2's IncusOS pool data is on no drive, and the topology puts it on scsi-0QEMU_QEMU_HARDDISK_incus_data",
+		change: func(c *model.Cluster) {
+			onDrives(c, "node-2", "data", "zfs-raid0")
+			inPool(c, "node-2", "", dataDrive)
+		},
+		want: "node-2's IncusOS pool data is on no drive, and the topology puts it on scsi-0QEMU_QEMU_HARDDISK_incus_data",
 	},
 	"no IncusOS pool": {
 		change: func(c *model.Cluster) { changeNode(c, "node-2", func(n *incusos.Node) { n.Pools = nil }) },
@@ -190,7 +253,29 @@ func TestDescribed(t *testing.T) {
 			section: "pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}]",
 			change: func(c *model.Cluster) {
 				for _, node := range []string{"node-1", "node-2", "node-3"} {
-					onDrives(c, node, "data", "zfs-raid1", "scsi-0QEMU_QEMU_HARDDISK_incus_fast", "scsi-0QEMU_QEMU_HARDDISK_incus_data")
+					onDrives(c, node, "data", "zfs-raid1", fastDrive, dataDrive)
+				}
+			},
+		},
+		"a drive that the pool names by another link": {
+			change: func(c *model.Cluster) { underLink(c, "node-2", "data", dataDrive, "wwn-0x5000") },
+		},
+		"a drive that the topology names by the pool's link": {
+			change: func(c *model.Cluster) {
+				onlyNode1Real(c, "10.171.0.11")
+				underLink(c, "node-1", "data", "ata-data", "wwn-0x5000")
+				c.Topology.Nodes[0].Drives[0].ID = "wwn-0x5000"
+			},
+		},
+		"a cache drive, which the pool's drives leave out": {
+			change: func(c *model.Cluster) { inPool(c, "node-2", "data", "nvme-cache") },
+		},
+		"a degraded drive, which the pool's drives leave out": {
+			section: "pools: [{name: data, driver: zfs, drives: [data, fast], layout: zfs-raid1}]",
+			change: func(c *model.Cluster) {
+				for _, node := range []string{"node-1", "node-2", "node-3"} {
+					onDrives(c, node, "data", "zfs-raid1", dataDrive)
+					inPool(c, node, "data", fastDrive)
 				}
 			},
 		},
@@ -244,6 +329,9 @@ func TestDescribedComparesAddresses(t *testing.T) {
 		{"2001:db8::1", "[2001:0db8:0:0:0:0:0:1]:8443", false},
 		{"[2001:db8::1]:8443", "[2001:0db8:0:0:0:0:0:1]:8443", false},
 		{"2001:db8::2", "[2001:db8::1]:8443", true},
+		{"::ffff:10.0.0.11", "10.0.0.11:8443", false},
+		{"10.0.0.11", "[::ffff:10.0.0.11]:8443", false},
+		{"::ffff:10.0.0.12", "10.0.0.11:8443", true},
 		{"node-1.example.org", "10.0.0.11:8443", false},
 		{"10.0.0.11", "node-1.example.org:8443", false},
 	} {
@@ -257,7 +345,7 @@ func TestDescribedComparesAddresses(t *testing.T) {
 			t.Errorf("Described with the address %s in the topology and %s in the cluster = %v, want it to fail: %t", tc.topology, tc.member, err, tc.differs)
 		}
 
-		onDrives(c, "node-1", "data", "zfs-raid0", "scsi-0QEMU_QEMU_HARDDISK_incus_data")
+		onDrives(c, "node-1", "data", "zfs-raid0", dataDrive)
 		incusos.From(c).Virtual = true
 
 		err = cluster.Described(c)

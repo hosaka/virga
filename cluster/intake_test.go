@@ -19,18 +19,43 @@ const gib = 1 << 30
 
 const byID = "/dev/disk/by-id/"
 
-// onDrives gives node an IncusOS pool named pool of the type kind on the drives ids, in place of one of that name.
+// onDrives gives node an IncusOS pool named pool of the type kind on the drives ids, in place of one of that name and its drives.
 func onDrives(c *model.Cluster, node, pool, kind string, ids ...string) {
 	n := incusos.From(c).Nodes[node]
 	n.Pools = slices.DeleteFunc(slices.Clone(n.Pools), func(p incusos.Pool) bool { return p.Name == pool })
+	n.Drives = slices.DeleteFunc(slices.Clone(n.Drives), func(d incusos.Drive) bool { return d.MemberPool == pool })
 
 	paths := make([]string, len(ids))
 	for i, id := range ids {
 		paths[i] = byID + id
+		n.Drives = append(n.Drives, incusos.Drive{ID: paths[i], MemberPool: pool})
 	}
 
 	n.Pools = append(n.Pools, incusos.Pool{Name: pool, Type: kind, Drives: paths})
 	incusos.From(c).Nodes[node] = n
+}
+
+// underLink has node's IncusOS pool name its drive id by link, the one that the pool was created with. The drive keeps its id.
+func underLink(c *model.Cluster, node, pool, id, link string) {
+	changeNode(c, node, func(n *incusos.Node) {
+		n.Pools = slices.Clone(n.Pools)
+
+		p := &n.Pools[slices.IndexFunc(n.Pools, func(p incusos.Pool) bool { return p.Name == pool })]
+		p.Drives = slices.Clone(p.Drives)
+		p.Drives[slices.Index(p.Drives, byID+id)] = byID + link
+	})
+}
+
+// withLinks is withTwoDrives whose pools name one drive of node-1 and both of node-2 by another link than its id.
+func withLinks(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := withTwoDrives(t)
+	underLink(c, "node-1", "data", "nvme-a-node-1", "wwn-0x5001")
+	underLink(c, "node-2", "data", "nvme-a-node-2", "wwn-0x5004")
+	underLink(c, "node-2", "data", "nvme-b-node-2", "wwn-0x5003")
+
+	return c
 }
 
 // volumeInLocal gives node the volume name in IncusOS's pool local, without a quota when quota is 0.
@@ -133,6 +158,43 @@ func TestImportWritesAPoolOnDrives(t *testing.T) {
 	two := []topology.Drive{{Name: "data1", ID: "nvme-a-node-2"}, {Name: "data2", ID: "nvme-b-node-2"}}
 	if !reflect.DeepEqual(got.Drives["node-2"], two) {
 		t.Fatalf("the drives of node-2 are %+v, want %+v", got.Drives["node-2"], two)
+	}
+}
+
+func TestImportGivesADriveItsIDAndNotThePoolsLink(t *testing.T) {
+	got := cluster.Import(withLinks(t), nil)
+	requireNoRefusal(t, got)
+
+	for _, node := range []string{"node-1", "node-2", "node-3"} {
+		want := []topology.Drive{{Name: "data1", ID: "nvme-a-" + node}, {Name: "data2", ID: "nvme-b-" + node}}
+		if !reflect.DeepEqual(got.Drives[node], want) {
+			t.Errorf("the drives of %s are %+v, want %+v", node, got.Drives[node], want)
+		}
+	}
+}
+
+// TestDescribedHoldsOnWhatTheImportWrote has the check pass on a real cluster with the topology that an import wrote for it.
+func TestDescribedHoldsOnWhatTheImportWrote(t *testing.T) {
+	for name, c := range map[string]*model.Cluster{
+		"a pool on a drive":     recorded(t, "clustered.json"),
+		"two drives":            withTwoDrives(t),
+		"drives by other links": withLinks(t),
+		"volumes in local":      withLocalVolumes(t, 20*gib, 0),
+		"names that would meet": withNamesThatMeet(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := cluster.Import(c, nil)
+			requireNoRefusal(t, got)
+
+			incusos.From(c).Virtual = false
+			c.Topology = &topology.Topology{Name: "imported", Modules: map[string]any{"cluster": cluster.Settings{Pools: got.Pools}}}
+
+			for _, node := range []string{"node-1", "node-2", "node-3"} {
+				c.Topology.Nodes = append(c.Topology.Nodes, topology.Node{Name: node, Address: c.Members[node].Address, Drives: got.Drives[node]})
+			}
+
+			requireCheck(t, cluster.Described(c), "")
+		})
 	}
 }
 
@@ -393,16 +455,49 @@ func TestCheckSameDrives(t *testing.T) {
 }
 
 func TestTopologyDrives(t *testing.T) {
-	pool := incusos.Pool{Drives: []string{byID + "b", byID + "a"}}
+	in := func(pool string, ids ...string) []incusos.Drive {
+		var drives []incusos.Drive
+		for _, id := range ids {
+			drives = append(drives, incusos.Drive{ID: byID + id, MemberPool: pool})
+		}
 
-	got := cluster.TopologyDrives(pool, []string{"data1", "data2"})
-	want := []topology.Drive{{Name: "data1", ID: "a"}, {Name: "data2", ID: "b"}}
-
-	if !slices.Equal(got, want) {
-		t.Fatalf("TopologyDrives = %+v, want %+v", got, want)
+		return drives
 	}
 
-	if !slices.Equal(pool.Drives, []string{byID + "b", byID + "a"}) {
-		t.Fatalf("TopologyDrives changed the drives of the pool to %q", pool.Drives)
+	for name, tc := range map[string]struct {
+		paths  []string // of the pool's drives, as the pool names them
+		drives []incusos.Drive
+		want   []string // the ids, in the order of the names
+	}{
+		"by their ids":                         {[]string{"b", "a"}, in("data", "a", "b"), []string{"a", "b"}},
+		"by other links":                       {[]string{"wwn-1", "wwn-2"}, in("data", "b", "a"), []string{"a", "b"}},
+		"one by another link":                  {[]string{"wwn-1", "b"}, in("data", "a", "b"), []string{"a", "b"}},
+		"beside the drives of another pool":    {[]string{"wwn-1"}, append(in("bulk", "b"), in("data", "a")...), []string{"a"}},
+		"beside a cache drive":                 {[]string{"a"}, in("data", "a", "cache"), []string{"a"}},
+		"a drive that the node doesn't list":   {[]string{"b", "a"}, in("data", "a"), []string{"a", "b"}},
+		"a link that can be one of two drives": {[]string{"wwn-1"}, in("data", "a", "cache"), []string{"wwn-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool := incusos.Pool{Name: "data"}
+			for _, path := range tc.paths {
+				pool.Drives = append(pool.Drives, byID+path)
+			}
+
+			before := slices.Clone(pool.Drives)
+			got := cluster.TopologyDrives(pool, tc.drives, []string{"data1", "data2"})
+
+			var want []topology.Drive
+			for i, id := range tc.want {
+				want = append(want, topology.Drive{Name: fmt.Sprintf("data%d", i+1), ID: id})
+			}
+
+			if !slices.Equal(got, want) {
+				t.Fatalf("TopologyDrives = %+v, want %+v", got, want)
+			}
+
+			if !slices.Equal(pool.Drives, before) {
+				t.Fatalf("TopologyDrives changed the drives of the pool to %q", pool.Drives)
+			}
+		})
 	}
 }

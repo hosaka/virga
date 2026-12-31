@@ -119,11 +119,16 @@ func sameAddress(n topology.Node, m model.Member) error {
 	want, wantErr := netip.ParseAddrPort(n.Endpoint())
 	has, hasErr := netip.ParseAddrPort(topology.Node{Address: m.Address}.Endpoint())
 
-	if wantErr != nil || hasErr != nil || has == want {
+	if wantErr != nil || hasErr != nil || unmapped(has) == unmapped(want) {
 		return nil
 	}
 
 	return fmt.Errorf("%s has the address %s in the cluster, and the topology gives it %s", n.Name, has, want)
+}
+
+// unmapped is a with an IPv4 address that is written as IPv6, like ::ffff:10.0.0.11, as IPv4.
+func unmapped(a netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
 }
 
 // poolsDescribed are the differences between the cluster section and the pools of c with their storage.
@@ -168,8 +173,13 @@ func lacksPool(p PoolSettings) error {
 // CheckStorage returns an error when the IncusOS of node doesn't have the
 // storage that want describes. want is a spec for node from
 // [Settings.PoolSpecs]. If want has Drives, the IncusOS pool must have its Type
-// and exactly its Drives, in any order. If want has no Drives, the IncusOS pool
-// must have its Volume. CheckStorage doesn't compare the quota of the volume.
+// and its Drives, in any order, and no more drives than that. If want has no
+// Drives, the IncusOS pool must have its Volume. CheckStorage doesn't compare
+// the quota of the volume.
+//
+// A drive can have several names under /dev/disk/by-id. A drive of want is in
+// the IncusOS pool when the pool names it by that ID, or when IncusOS lists a
+// drive with that ID as one of the pool.
 //
 // CheckStorage returns nil when node wasn't read or isn't ready, because Virga
 // doesn't know its IncusOS pools then. The model c must have the part of the
@@ -179,52 +189,89 @@ func CheckStorage(c *model.Cluster, node string, want incusos.PoolSpec) error {
 		return nil
 	}
 
-	pools := incusos.From(c).Nodes[node].Pools
-	i := slices.IndexFunc(pools, func(p incusos.Pool) bool { return p.Name == want.Name })
+	n := incusos.From(c).Nodes[node]
+	i := slices.IndexFunc(n.Pools, func(p incusos.Pool) bool { return p.Name == want.Name })
 
 	switch {
 	case i < 0:
 		return fmt.Errorf("%s has no IncusOS pool %s, and the topology gives it one", node, want.Name)
 	case len(want.Drives) > 0:
-		return onDrivesOf(node, pools[i], want)
-	case !slices.Contains(pools[i].Volumes, want.Volume):
+		return onDrivesOf(node, n.Pools[i], n.Drives, want)
+	case !slices.Contains(n.Pools[i].Volumes, want.Volume):
 		return fmt.Errorf("%s has no volume %s in IncusOS's pool %s, and the topology puts it there", node, want.Volume, want.Name)
 	}
 
 	return nil
 }
 
-// onDrivesOf holds when node's IncusOS pool p has the type and the drives of want.
-func onDrivesOf(node string, p incusos.Pool, want incusos.PoolSpec) error {
+// onDrivesOf holds when node, which has drives, has the IncusOS pool p with the type and the drives of want.
+func onDrivesOf(node string, p incusos.Pool, drives []incusos.Drive, want incusos.PoolSpec) error {
 	var errs []error
 
 	if p.Type != want.Type {
 		errs = append(errs, fmt.Errorf("%s's IncusOS pool %s has the type %s, and the topology gives it %s", node, p.Name, p.Type, want.Type))
 	}
 
-	var ids, wantIDs []string
+	var wantIDs []string
 
-	for _, path := range p.Drives {
-		ids = append(ids, driveIDOf(path))
-	}
+	differs := len(p.Drives) > len(want.Drives)
 
 	for _, d := range want.Drives {
-		wantIDs = append(wantIDs, cmp.Or(driveIDOf(d.ID), "the drive "+d.Name+" without an id"))
+		id := driveIDOf(d.ID)
+		wantIDs = append(wantIDs, cmp.Or(id, "the drive "+d.Name+" without an id"))
+
+		i := slices.IndexFunc(drives, func(has incusos.Drive) bool { return has.ID == d.ID })
+
+		switch {
+		case slices.Contains(p.Drives, d.ID):
+		case i >= 0:
+			differs = differs || drives[i].MemberPool != p.Name
+		case id == "":
+			differs = true
+		default:
+			errs = append(errs, fmt.Errorf("%s's IncusOS pool %s lacks the drive %s, which IncusOS doesn't list on %s", node, p.Name, id, node))
+		}
 	}
 
-	slices.Sort(ids)
-	slices.Sort(wantIDs)
-
-	if !slices.Equal(ids, wantIDs) {
+	if differs {
 		on := "no drive"
-		if len(ids) > 0 {
-			on = Enumerated(ids)
+		if len(p.Drives) > 0 {
+			on = Enumerated(poolDriveIDs(p, drives))
 		}
 
+		slices.Sort(wantIDs)
 		errs = append(errs, fmt.Errorf("%s's IncusOS pool %s is on %s, and the topology puts it on %s", node, p.Name, on, Enumerated(wantIDs)))
 	}
 
 	return join(errs)
+}
+
+// poolDriveIDs are the sorted ids that a topology gives the drives of p, a pool of the node that has drives.
+//
+// A path of p that is no drive's ID is another link to a drive that has p as its pool. It stays when there are more or
+// fewer such drives than paths. That is so beside a cache drive, which p leaves out, and a guess could name a drive twice.
+func poolDriveIDs(p incusos.Pool, drives []incusos.Drive) []string {
+	var ids, links, unnamed []string
+
+	for _, path := range p.Drives {
+		if slices.ContainsFunc(drives, func(d incusos.Drive) bool { return d.ID == path }) {
+			ids = append(ids, driveIDOf(path))
+		} else {
+			links = append(links, driveIDOf(path))
+		}
+	}
+
+	for _, d := range drives {
+		if d.MemberPool == p.Name && !slices.Contains(p.Drives, d.ID) {
+			unnamed = append(unnamed, driveIDOf(d.ID))
+		}
+	}
+
+	if len(unnamed) == len(links) {
+		links = unnamed
+	}
+
+	return slices.Sorted(slices.Values(append(ids, links...)))
 }
 
 // driveIDOf is the id that a topology gives the drive at path on a node.

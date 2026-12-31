@@ -160,7 +160,7 @@ func (got *Imported) add(c *model.Cluster, name string, members []string, source
 		return
 	}
 
-	got.addDrives(&p, onDrives, taken)
+	got.addDrives(c, &p, onDrives, taken)
 	got.addQuota(&p, quotas)
 	got.Pools = append(got.Pools, p)
 }
@@ -227,21 +227,25 @@ func CheckSameDrives(pool string, on map[string]incusos.Pool) []error {
 }
 
 // TopologyDrives returns the drives of the IncusOS pool p as a topology has
-// them on one node. The IDs are those of the drives of p without
-// "/dev/disk/by-id/", in their order, and the drive with the first ID gets the
-// first of names. names must have a name for each drive of p.
-func TopologyDrives(p incusos.Pool, names []string) []topology.Drive {
-	var drives []topology.Drive
+// them on one node. drives are all the drives of that node. The ID of a drive is
+// the one that IncusOS lists the drive with, without "/dev/disk/by-id/". The
+// pool can name the drive by another link. When TopologyDrives can't tell which
+// drive such a link is, the ID is the link of the pool.
+//
+// The drives are in the order of their IDs, and the first one gets the first of
+// names. names must have a name for each drive of p.
+func TopologyDrives(p incusos.Pool, drives []incusos.Drive, names []string) []topology.Drive {
+	var named []topology.Drive
 
-	for i, path := range slices.Sorted(slices.Values(p.Drives)) {
-		drives = append(drives, topology.Drive{Name: names[i], ID: driveIDOf(path)})
+	for i, id := range poolDriveIDs(p, drives) {
+		named = append(named, topology.Drive{Name: names[i], ID: id})
 	}
 
-	return drives
+	return named
 }
 
 // addDrives names the drives of the pool, which every node in onDrives has in the same number and type.
-func (got *Imported) addDrives(p *PoolSettings, onDrives map[string]incusos.Pool, taken map[string]bool) {
+func (got *Imported) addDrives(c *model.Cluster, p *PoolSettings, onDrives map[string]incusos.Pool, taken map[string]bool) {
 	for node, pool := range onDrives {
 		if p.Drives == nil {
 			p.Drives = driveNames(p.Name, len(pool.Drives), taken)
@@ -251,7 +255,7 @@ func (got *Imported) addDrives(p *PoolSettings, onDrives map[string]incusos.Pool
 			}
 		}
 
-		got.Drives[node] = append(got.Drives[node], TopologyDrives(pool, p.Drives)...)
+		got.Drives[node] = append(got.Drives[node], TopologyDrives(pool, incusos.From(c).Nodes[node].Drives, p.Drives)...)
 	}
 }
 
