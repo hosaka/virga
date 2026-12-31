@@ -479,3 +479,54 @@ func TestRepointTheRemote(t *testing.T) {
 	a, _ := action(&module.Target{Name: "home"})
 	requireFails(t, step.Do(t.Context(), a), "configuration")
 }
+
+func TestRepointLeavesAGlobalRemote(t *testing.T) {
+	system := t.TempDir()
+	t.Setenv("INCUS_GLOBAL_CONF", system)
+
+	c := lost(voters(), "node-1")
+	incusos.From(c).Virtual = false
+
+	for i, name := range []string{"node-1", "node-2", "node-3"} {
+		c.Nodes[name] = model.Node{Address: fmt.Sprintf("10.0.0.1%d:8443", i+1)}
+	}
+
+	step := stepOf(t, removePlan(c, "node-1"), "repoint the client's remote off node-1")
+
+	global := filepath.Join(system, "config.yml")
+	path := filepath.Join(t.TempDir(), "config.yml")
+	left := "remote home is system-wide, in " + global + ", so it is left as it is. It still has https://10.0.0.11:8443, so each connection to the cluster tries that address %s and walks past it, in the rest of this operation and in every later command. Take https://10.0.0.11:8443 out of the remote in " + global
+
+	for _, tc := range []struct {
+		addr, want string
+	}{
+		{"https://10.0.0.11:8443,https://10.0.0.12:8443", fmt.Sprintf(left, "first")},
+		{"https://10.0.0.12:8443,https://10.0.0.11:8443", fmt.Sprintf(left, "too")},
+		{"https://10.0.0.12:8443", "remote home is system-wide, in " + global + ", and doesn't name https://10.0.0.11:8443, so it is left as it is"},
+	} {
+		contents := map[string]string{
+			global: "remotes:\n  home:\n    addr: " + tc.addr + "\n",
+			path:   "remotes:\n  other:\n    addr: https://10.0.0.11:8443\n",
+		}
+
+		for file, content := range contents {
+			writeConfig(t, file, content)
+		}
+
+		a, got := action(&module.Target{Name: "home", Config: path})
+
+		err := step.Do(t.Context(), a)
+		if err != nil {
+			t.Fatalf("Do with the global home at %s: %v", tc.addr, err)
+		}
+
+		requireNames(t, "lines said with the global home at "+tc.addr, got.said, []string{tc.want})
+
+		for file, content := range contents {
+			data, err := os.ReadFile(file)
+			if err != nil || string(data) != content {
+				t.Fatalf("with the global home at %s the file %s is %q, %v, want it unchanged", tc.addr, file, data, err)
+			}
+		}
+	}
+}

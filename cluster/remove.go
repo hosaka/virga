@@ -402,7 +402,7 @@ func repointStep(c *model.Cluster, member string) plan.Step {
 	}
 }
 
-// repoint drops address from the addresses of the target's remote and from its last working address, adding fallback when none is left, and saves the client's configuration.
+// repoint drops address from the addresses of the target's remote and from its last working address, adding fallback when none is left, and saves the client's configuration. It leaves a system-wide remote as it is, since the client's save doesn't write one.
 func repoint(a *plan.Action, address, fallback string) error {
 	name, path := a.Target.Name, a.Target.Config
 	if path == "" {
@@ -417,6 +417,12 @@ func repoint(a *plan.Action, address, fallback string) error {
 	r, ok := conf.Remotes[name]
 	if !ok {
 		return fmt.Errorf("the Incus client's configuration %s has no remote %s", path, name)
+	}
+
+	if r.Global {
+		a.Say(leftGlobal(name, conf.GlobalConfigPath("config.yml"), address, r.Addrs))
+
+		return nil
 	}
 
 	addresses := slices.DeleteFunc(slices.Clone(r.Addrs), func(addr string) bool { return addr == address })
@@ -449,6 +455,21 @@ func repoint(a *plan.Action, address, fallback string) error {
 	a.Say(fmt.Sprintf("dropped %s from remote %s, which is now at %s", address, name, strings.Join(addresses, ", ")))
 
 	return nil
+}
+
+// leftGlobal says that the system-wide remote name, of the file at path, is left as it is, and what it costs when addrs still have address.
+func leftGlobal(name, path, address string, addrs []string) string {
+	at := slices.Index(addrs, address)
+	if at < 0 {
+		return fmt.Sprintf("remote %s is system-wide, in %s, and doesn't name %s, so it is left as it is", name, path, address)
+	}
+
+	tries := "too"
+	if at == 0 {
+		tries = "first"
+	}
+
+	return fmt.Sprintf("remote %s is system-wide, in %s, so it is left as it is. It still has %s, so each connection to the cluster tries that address %s and walks past it, in the rest of this operation and in every later command. Take %s out of the remote in %s", name, path, address, tries, address, path)
 }
 
 // saveConfig replaces the file at path with conf, as replaceFile does.
