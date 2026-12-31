@@ -96,8 +96,13 @@ type Settings struct {
 	CreatedBy string `json:"created_by,omitempty" yaml:"created_by,omitempty"`
 }
 
-// settingsOf reads and validates the linstor section of t with its defaults set, nil when t is nil or has none.
-func settingsOf(t *topology.Topology) (*Settings, error) {
+// SettingsOf reads the section of the linstor module from the topology t and
+// returns it with the defaults of PlaceCount, OSPool and StoragePool set. If t
+// is nil or has no such section, it returns nil and no error.
+//
+// It returns an error when the section or the cluster section of t isn't valid,
+// by the rules in the comment of [Settings].
+func SettingsOf(t *topology.Topology) (*Settings, error) {
 	if t == nil {
 		return nil, nil
 	}

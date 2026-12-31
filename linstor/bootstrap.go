@@ -40,13 +40,13 @@ func waitsForSetup(happens, wait string) string {
 
 // sectionGate adds the gate name over the topology's linstor section, none without a section. The settings are nil then, and when the gate fails on c.
 func sectionGate(p *plan.Plan, c *model.Cluster, name string) *Settings {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil && err == nil {
 		return nil
 	}
 
 	p.Gate(name, func(c *model.Cluster) error {
-		_, err := settingsOf(c.Topology)
+		_, err := SettingsOf(c.Topology)
 
 		return err
 	})

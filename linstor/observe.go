@@ -72,8 +72,8 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 		}
 	}
 
-	// The operations' gates report a section settingsOf refuses.
-	s.Settings, _ = settingsOf(c.Topology)
+	// The operations' gates report a section SettingsOf refuses.
+	s.Settings, _ = SettingsOf(c.Topology)
 
 	var (
 		wg sync.WaitGroup

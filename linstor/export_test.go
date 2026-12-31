@@ -15,9 +15,6 @@ func SetSatellitesDeadline(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { satellitesDeadline = before })
 }
 
-// SettingsOf is how the module reads and validates the linstor section of a topology.
-var SettingsOf = settingsOf
-
 // Reattach is a replica that ReattachRemedy takes down and brings up again.
 type Reattach = reattach
 

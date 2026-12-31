@@ -164,7 +164,7 @@ func (Module) AfterJoin(*plan.Plan, *model.Cluster, cluster.JoinArgs) {}
 //
 // MemberConfig returns nil when the topology has no valid section for linstor.
 func (Module) MemberConfig(c *model.Cluster, _ cluster.JoinArgs) []api.ClusterMemberConfigKey {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil
 	}
@@ -189,7 +189,7 @@ func sourceOf(c *model.Cluster, pool string) string {
 //
 // It returns an error when the section isn't valid, as [Settings] says.
 func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || s.isDiskless(node) || From(c).Controller.Connection == "" {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func (Module) OwnDrives(c *model.Cluster, node string) ([]string, error) {
 // RefuseWipe returns nil for every other drive, for a diskless node, and when
 // the topology has no valid section for linstor.
 func (Module) RefuseWipe(c *model.Cluster, node, drive string) error {
-	s, err := settingsOf(c.Topology)
+	s, err := SettingsOf(c.Topology)
 	if s == nil || err != nil {
 		return nil // OwnDrives gives the error of a wrong section
 	}

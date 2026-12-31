@@ -54,7 +54,7 @@ var Described model.Check = func(c *model.Cluster) error {
 }
 
 func checkDescribed(c *model.Cluster, s *State) error {
-	settings, err := settingsOf(c.Topology)
+	settings, err := SettingsOf(c.Topology)
 
 	switch {
 	case err != nil:
