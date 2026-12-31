@@ -87,6 +87,10 @@ func differing() map[string]describedCase {
 			"the Incus pool remote has the driver zfs, and the topology has it on LINSTOR",
 		},
 		"another drive": {remote, func(c *model.Cluster) { onOther(c, "node-2") }, onOtherDrive},
+		"a drive that the node doesn't have": {
+			remote, func(c *model.Cluster) { onDrives(c, "node-2", "linstor", "nvme-b") },
+			"node-2's IncusOS pool linstor lacks the drive " + osDrive + ", which IncusOS doesn't list on node-2",
+		},
 		"another type": {
 			remote, func(c *model.Cluster) {
 				underneath(c, "node-2", "linstor", func(p *incusos.Pool) { p.Type = "zfs-raid1" })
@@ -144,6 +148,10 @@ func TestDescribed(t *testing.T) {
 
 	for name, tc := range map[string]describedCase{
 		"as the section has it": {section: remote},
+		"a drive that the pool names by another link": {
+			section: remote,
+			change:  func(c *model.Cluster) { byAnotherLink(c, "node-2", "linstor", osDrive, "wwn-0x5000") },
+		},
 		"a diskless member that the section lists": {
 			section: withoutStorage("node-3"),
 			change: func(c *model.Cluster) {

@@ -81,6 +81,25 @@ func onDrives(c *model.Cluster, node, name string, ids ...string) {
 	underneath(c, node, name, func(p *incusos.Pool) { p.Drives = paths })
 }
 
+// byAnotherLink has node's IncusOS pool name its drive id by link, the one that the pool was created with. The node lists the drive with its id.
+func byAnotherLink(c *model.Cluster, node, name, id, link string) {
+	underneath(c, node, name, func(p *incusos.Pool) {
+		p.Drives = slices.Clone(p.Drives)
+		p.Drives[slices.Index(p.Drives, byID+id)] = byID + link
+	})
+}
+
+// withLinks is mirrored with a pool on each node that names a drive by another link than its id.
+func withLinks(t *testing.T) *model.Cluster {
+	t.Helper()
+
+	c := mirrored(t)
+	byAnotherLink(c, "node-1", "tank", "nvme-a-node-1", "wwn-0x5001")
+	byAnotherLink(c, "node-2", "tank", "nvme-b-node-2", "wwn-0x5002")
+
+	return c
+}
+
 // listed has node list the drive id in the IncusOS pool named pool, or in none when it is "".
 func listed(c *model.Cluster, node, pool, id string) {
 	changeNode(c, node, func(n *incusos.Node) {
@@ -348,6 +367,48 @@ func TestImportOnAClusterWithoutLINSTOR(t *testing.T) {
 	got := linstor.Import(c)
 	if !reflect.DeepEqual(got, linstor.Imported{}) {
 		t.Errorf("Import() = %+v, want the zero value", got)
+	}
+}
+
+func TestImportGivesADriveItsIDAndNotThePoolsLink(t *testing.T) {
+	got := linstor.Import(withLinks(t))
+
+	for _, node := range []string{"node-1", "node-2"} {
+		want := []topology.Drive{{Name: "tank1", ID: "nvme-a-" + node}, {Name: "tank2", ID: "nvme-b-" + node}}
+		if !reflect.DeepEqual(got.Drives[node], want) {
+			t.Errorf("the drives of %s are %+v, want %+v", node, got.Drives[node], want)
+		}
+	}
+}
+
+// TestDescribedHoldsOnWhatTheImportWrote has the checks of both modules pass on a real cluster with the topology that an import wrote for it.
+func TestDescribedHoldsOnWhatTheImportWrote(t *testing.T) {
+	for name, c := range map[string]*model.Cluster{
+		"a drive on each node":                   imported(t),
+		"a mirror and a member without storage":  mirrored(t),
+		"a mirror whose pool names another link": withLinks(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := linstor.Import(c)
+			pools := cluster.Import(c, got.Pools)
+
+			if got.Section == nil || len(got.Refusals) > 0 || len(pools.Refusals) > 0 {
+				t.Fatalf("the imports are %+v and %+v, want a section and no refusal", got, pools)
+			}
+
+			incusos.From(c).Virtual = false
+			c.Topology = &topology.Topology{Name: "imported", Modules: map[string]any{
+				"cluster": cluster.Settings{Pools: pools.Pools}, "linstor": got.Section,
+			}}
+
+			for _, node := range []string{"node-1", "node-2", "node-3"} {
+				c.Topology.Nodes = append(c.Topology.Nodes, topology.Node{
+					Name: node, Address: c.Members[node].Address, Drives: slices.Concat(pools.Drives[node], got.Drives[node]),
+				})
+			}
+
+			requireNoError(t, "on what the import wrote", cluster.Described(c), linstor.Described(c))
+		})
 	}
 }
 

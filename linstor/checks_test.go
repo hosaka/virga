@@ -189,7 +189,11 @@ func TestChecksWithoutACluster(t *testing.T) {
 func TestChecksOnTheRecordedModel(t *testing.T) {
 	c := bootstrapped(t)
 
-	checks := map[string]model.Check{"Synced": linstor.Synced, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers}
+	checks := map[string]model.Check{
+		"Synced": linstor.Synced, "Agrees": linstor.Agrees, "ControllerAnswers": linstor.ControllerAnswers,
+		"Described": linstor.Described, "Described of the cluster": cluster.Described,
+	}
+
 	for member := range c.Members {
 		checks["SatelliteOnline of "+member] = linstor.SatelliteOnline(member)
 		checks["StagedMatchesController of "+member] = linstor.StagedMatchesController(member)
