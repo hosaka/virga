@@ -129,8 +129,8 @@ const (
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns], [op.Owner], [op.Power] and
-// [incusos.Rebooter]. Virga calls its methods. A module of your own doesn't
+// [module.Diagnoser], [module.StatusColumns], [module.Differ], [op.Owner],
+// [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your own doesn't
 // call them.
 type Module struct{}
 
@@ -140,6 +140,7 @@ var (
 	_ module.Checker       = Module{}
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
+	_ module.Differ        = Module{}
 	_ op.Owner             = Module{}
 	_ op.Power             = Module{}
 )
@@ -155,6 +156,14 @@ func (Module) Name() string {
 // operations read the part of the incusos module.
 func (Module) Reads() []string {
 	return []string{"incusos"}
+}
+
+// Differences returns a line for each volume of a pool that has another quota
+// than LocalQuota of the pool, on the nodes that InLocal lists. That is also a
+// quota where the section has none, and no quota where it has one. IncusOS sets
+// a quota only when it creates a volume, so no check fails on it.
+func (Module) Differences(c *model.Cluster) []module.Line {
+	return quotaDifferences(c)
 }
 
 // Observe reads the module's part from the cluster and returns it as a

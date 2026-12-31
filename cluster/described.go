@@ -10,6 +10,7 @@ import (
 
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -33,8 +34,9 @@ import (
 //
 // Described passes over what Virga couldn't read, and [Healthy] or the check
 // [incusos.Ready] fails there. It passes when the model has no topology. A pool
-// that the section lacks and the quota of a volume are no failure. [Healthy]
-// doesn't include Described, and no operation uses it as a gate.
+// that the section lacks and the quota of a volume are no failure, and
+// [Module.Differences] has a line for the quota. [Healthy] doesn't include
+// Described, and no operation uses it as a gate.
 //
 // When no cluster is formed, the error wraps [model.ErrNoCluster]. When the
 // cluster didn't list its members, it wraps [model.ErrMembersUnread] and not
@@ -159,6 +161,68 @@ func poolsDescribed(c *model.Cluster) []error {
 	}
 
 	return errs
+}
+
+// quotaDifferences is a line for each volume of a pool with InLocal whose quota isn't the one of the section.
+func quotaDifferences(c *model.Cluster) []module.Line {
+	if c.Topology == nil {
+		return nil
+	}
+
+	// Described fails on a section that isn't valid.
+	settings, err := SettingsOf(c.Topology)
+	if err != nil {
+		return nil
+	}
+
+	var lines []module.Line
+
+	for i, p := range settings.Pools {
+		for _, n := range c.Topology.Nodes {
+			if !p.inLocal(n.Name) || incusos.NodeReady(n.Name)(c) != nil {
+				continue
+			}
+
+			want := settings.PoolSpecs(c.Topology, incusos.From(c).Virtual, n.Name)[i]
+
+			has, there := volumeQuota(c, n.Name, want)
+			if there && has != want.Quota {
+				lines = append(lines, module.Line{Label: "differs", Text: fmt.Sprintf("the volume %s/%s on %s has %s, and the topology gives it %s. Only a new volume gets the quota of the topology",
+					want.Name, want.Volume, n.Name, volumeHas(has), cmp.Or(sizeOf(want.Quota), "none"))})
+			}
+		}
+	}
+
+	return lines
+}
+
+// volumeQuota is the quota in bytes of the volume of want on node, 0 without one, and whether node has that volume.
+func volumeQuota(c *model.Cluster, node string, want incusos.PoolSpec) (int64, bool) {
+	for _, p := range incusos.From(c).Nodes[node].Pools {
+		if p.Name == want.Name && slices.Contains(p.Volumes, want.Volume) {
+			return p.Quotas[want.Volume], true
+		}
+	}
+
+	return 0, false
+}
+
+// volumeHas is what a volume with a quota of n bytes has.
+func volumeHas(n int64) string {
+	if n == 0 {
+		return "no quota"
+	}
+
+	return "a quota of " + sizeOf(n)
+}
+
+// sizeOf is the size of n bytes as a topology writes it, "" for 0.
+func sizeOf(n int64) string {
+	if n == 0 {
+		return ""
+	}
+
+	return incusos.ByteSize(n)
 }
 
 // lacksPool is the error that Incus doesn't list p, with what to do about it.

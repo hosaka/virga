@@ -8,6 +8,7 @@ import (
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/incusos"
 	"hosaka.cc/virga/model"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -410,5 +411,45 @@ func TestDescribedWontRecover(t *testing.T) {
 func TestHealthyLeavesTheDescriptionToDescribed(t *testing.T) {
 	for _, name := range []string{"a node that hasn't joined", "another drive", "another type"} {
 		requireCheck(t, cluster.Healthy(differing[name].model(t)), "")
+	}
+}
+
+func TestQuotaDifferences(t *testing.T) {
+	const (
+		withQuota    = `pools: [{name: data, driver: zfs, drives: [data], in_local: [node-2], local_quota: 20GiB}]`
+		withoutQuota = dataInLocal
+		after        = ". Only a new volume gets the quota of the topology"
+	)
+
+	volume := func(quota int64) func(c *model.Cluster) {
+		return func(c *model.Cluster) { volumeInLocal(c, "node-2", "data", quota) }
+	}
+
+	for name, tc := range map[string]describedCase{
+		"another quota":                  {section: withQuota, change: volume(10 * gib), want: "the volume local/data on node-2 has a quota of 10GiB, and the topology gives it 20GiB"},
+		"a quota where the key is unset": {section: withoutQuota, change: volume(10 * gib), want: "the volume local/data on node-2 has a quota of 10GiB, and the topology gives it none"},
+		"no quota where the key is set":  {section: withQuota, change: volume(0), want: "the volume local/data on node-2 has no quota, and the topology gives it 20GiB"},
+		"the same quota":                 {section: withQuota, change: volume(20 * gib)},
+		"no quota at all":                {section: withoutQuota, change: volume(0)},
+		"no volume":                      {section: withQuota},
+		"a node that wasn't read": {section: withQuota, change: func(c *model.Cluster) {
+			volume(10 * gib)(c)
+			changeNode(c, "node-2", func(n *incusos.Node) { n.Unread = "no answer" })
+		}},
+		"no topology": {change: func(c *model.Cluster) { c.Topology = nil }},
+		"no section":  {change: func(c *model.Cluster) { delete(c.Topology.Modules, "cluster") }},
+		"as recorded": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want []module.Line
+			if tc.want != "" {
+				want = []module.Line{{Label: "differs", Text: tc.want + after}}
+			}
+
+			got := cluster.Module{}.Differences(tc.model(t))
+			if !slices.Equal(got, want) {
+				t.Errorf("Differences = %q, want %q", got, want)
+			}
+		})
 	}
 }
