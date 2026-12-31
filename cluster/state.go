@@ -91,9 +91,18 @@ type State struct {
 	// FixedBy of an instance can name a device that Incus can move.
 	VolumesUnread string `json:"volumes_unread,omitempty"`
 
+	// PhysicalNetworks are the names of the managed networks of the project
+	// default that have the type physical, sorted. A network card that Incus
+	// doesn't manage isn't in the list.
+	//
+	// An earlier version of Virga didn't record these names, so a model from
+	// that version has none.
+	PhysicalNetworks []string `json:"physical_networks,omitempty"`
+
 	// NetworksUnread says why the managed networks couldn't be listed. It
-	// is "" when they were. Otherwise the FixedBy of an instance can lack a
-	// network device on a bridge that Incus doesn't manage.
+	// is "" when they were. Otherwise PhysicalNetworks is empty, and the
+	// FixedBy of an instance can lack a network device on a bridge that
+	// Incus doesn't manage.
 	NetworksUnread string `json:"networks_unread,omitempty"`
 
 	// Certificates are the certificates that the cluster trusts, sorted by

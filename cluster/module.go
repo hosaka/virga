@@ -225,7 +225,7 @@ func (Module) Observe(ctx context.Context, t *module.Target, c *model.Cluster, k
 			s.Pools, s.PoolStatuses, s.Drivers, s.PoolsUnread = p.Pools, p.PoolStatuses, p.Drivers, p.PoolsUnread
 			s.Instances, s.Certificates, s.Unread = l.Instances, l.Certificates, l.Unread
 			s.Volumes, s.VolumesUnread = l.Volumes, l.VolumesUnread
-			s.NetworksUnread = nets.unread
+			s.PhysicalNetworks, s.NetworksUnread = nets.physical, nets.unread
 		})
 	}
 
@@ -529,10 +529,18 @@ func readNetworks(ctx context.Context, srv incus.InstanceServer) networks {
 	var n networks
 
 	for _, network := range all {
-		if network.Managed {
-			n.managed = append(n.managed, network.Name)
+		if !network.Managed {
+			continue
+		}
+
+		n.managed = append(n.managed, network.Name)
+
+		if network.Type == "physical" {
+			n.physical = append(n.physical, network.Name)
 		}
 	}
+
+	slices.Sort(n.physical)
 
 	return n
 }
