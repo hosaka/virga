@@ -35,8 +35,9 @@ const journalEntries = 20
 //	Modules: []module.Module{incusos.Module{}, cluster.Module{}},
 //
 // Besides [module.Module], it implements [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns] and [module.StatusOwner]. It owns
-// the operations [Reboot] and [Update] and the command virga incusos media.
+// [module.Diagnoser], [module.StatusColumns], [module.StatusOwner] and
+// [module.Differ]. It owns the operations [Reboot] and [Update] and the command
+// virga incusos media.
 // Virga calls its methods, and a module of your own doesn't.
 type Module struct{}
 
@@ -47,6 +48,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ module.StatusOwner   = Module{}
+	_ module.Differ        = Module{}
 	_ op.Owner             = Module{}
 	_ op.LocalOwner        = Module{}
 )
