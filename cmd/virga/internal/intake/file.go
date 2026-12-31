@@ -22,14 +22,14 @@ const (
 	newKeyComment    = leftOutComment + ". Without the field IncusOS makes a new key, which the peers don't know"
 )
 
-// partsThatCount are the parts of the hardware that mean something else when they are empty than when they are absent.
+// partsThatCount are the parts of the hardware that mean something else when they are empty than when they are absent, beside the proxy servers, which countsEmpty adds.
 var partsThatCount = []string{
 	"install",       // virga incusos media refuses a node without it
 	"network.proxy", // an empty one starts the local proxy of IncusOS
 	"provider",      // without it IncusOS takes the provider images
 }
 
-// YAML is the topology of r as a file that starts with comment, which has the # of each line and its newline. The hardware has no field at the zero value of its type, since a seed can't tell it from an absent one, and no empty part beside partsThatCount. A field that was left out and a pool that the code can create have a comment of their own.
+// YAML is the topology of r as a file that starts with comment, which has the # of each line and its newline. The hardware has no field at the zero value of its type and no empty part, since a seed can't tell them from absent ones, but for the parts of countsEmpty and the elements of a list. A field that was left out and a pool that the code can create have a comment of their own.
 func YAML(r Result, comment string) ([]byte, error) {
 	top, err := inOrder(r.Topology)
 	if err != nil {

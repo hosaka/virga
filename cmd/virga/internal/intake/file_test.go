@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -383,26 +384,127 @@ func TestYAMLKeepsAnEmptyPartThatCounts(t *testing.T) {
 		what     string
 		hardware topology.Hardware
 		want     string
+		holds    func(read topology.Hardware) bool
 	}{
-		{"install, which media asks for", topology.Hardware{Install: &osseed.Install{}}, "      hardware:\n        install: {}\n"},
-		{"provider, whose default is images", topology.Hardware{Provider: &osseed.Provider{}}, "      hardware:\n        provider: {}\n"},
+		{
+			"install, which media asks for",
+			topology.Hardware{Install: &osseed.Install{}},
+			"      hardware:\n        install: {}\n",
+			func(read topology.Hardware) bool { return read.Install != nil },
+		},
+		{
+			"provider, whose default is images",
+			topology.Hardware{Provider: &osseed.Provider{}},
+			"      hardware:\n        provider: {}\n",
+			func(read topology.Hardware) bool { return read.Provider != nil },
+		},
 		{
 			"proxy, which starts the local one of IncusOS",
 			topology.Hardware{Network: &osseed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{Proxy: &osapi.SystemNetworkProxy{}}}},
 			"      hardware:\n        network:\n            proxy: {}\n",
+			func(read topology.Hardware) bool { return read.Network != nil && read.Network.Proxy != nil },
 		},
 		{
 			"a proxy server, whose name is a value",
 			topology.Hardware{Network: &osseed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{Proxy: &osapi.SystemNetworkProxy{Servers: map[string]osapi.SystemNetworkProxyServer{"proxy.test": {}}}}}},
 			"      hardware:\n        network:\n            proxy:\n                servers:\n                    proxy.test: {}\n",
+			func(read topology.Hardware) bool {
+				return read.Network != nil && read.Network.Proxy != nil && len(read.Network.Proxy.Servers) == 1
+			},
 		},
-		{"no other part, and no hardware without a part", topology.Hardware{Network: &osseed.Network{}, Update: &osseed.Update{}, Services: &osseed.Services{OVN: &osapi.ServiceOVNConfig{}}, Applications: &osseed.Applications{}}, ""},
+		{
+			"no other part, and no hardware without a part",
+			topology.Hardware{Network: &osseed.Network{}, Update: &osseed.Update{}, Services: &osseed.Services{OVN: &osapi.ServiceOVNConfig{}}, Applications: &osseed.Applications{}},
+			"",
+			func(read topology.Hardware) bool { return reflect.ValueOf(read).IsZero() },
+		},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			got := requireFileOf(t, tc.hardware, node+tc.want).Nodes[0].Hardware
+			if !tc.holds(got) {
+				t.Errorf("the file reads back as %+v, which has another part or lacks this one", got)
+			}
+
+			// filled gives got the parts that it lacks, so it comes last.
 			if !reflect.DeepEqual(filled(got), filled(tc.hardware)) {
 				t.Errorf("the file reads back as another hardware, %+v, want %+v", got, tc.hardware)
 			}
 		})
+	}
+}
+
+// decidedParts are the parts of the hardware that can be absent, by their path. For each, somebody read in IncusOS and in Virga what an empty one does. Where that isn't what an absent one does, the import writes the empty one, by countsEmpty.
+var decidedParts = []string{
+	"applications",
+	"install",
+	"install.security",
+	"install.target",
+	"network",
+	"network.bonds[].bridge",
+	"network.bonds[].ethernet",
+	"network.bonds[].options",
+	"network.dns",
+	"network.interfaces[].bridge",
+	"network.interfaces[].ethernet",
+	"network.loopbacks[].dns",
+	"network.proxy",
+	"network.proxy.servers",
+	"network.time",
+	"provider",
+	"provider.config",
+	"services",
+	"services.iscsi",
+	"services.lvm",
+	"services.multipath",
+	"services.netbird",
+	"services.nvme",
+	"services.ovn",
+	"services.tailscale",
+	"services.usbip",
+	"update",
+}
+
+func TestEveryPartThatCanBeAbsentIsDecided(t *testing.T) {
+	got := absentParts(t, reflect.TypeFor[topology.Hardware](), "")
+	slices.Sort(got)
+
+	if !slices.Equal(got, decidedParts) {
+		t.Errorf("the parts of the hardware that can be absent are\n%s\nwant\n%s\nFor a new part, read what IncusOS does with an empty one. If it isn't what it does without the part, add the part to partsThatCount. Then add it to decidedParts",
+			strings.Join(got, "\n"), strings.Join(decidedParts, "\n"))
+	}
+}
+
+// absentParts are the paths of the pointers and the maps in typ, which is at path.
+func absentParts(t *testing.T, typ reflect.Type, path string) []string {
+	t.Helper()
+
+	switch typ.Kind() {
+	case reflect.Pointer:
+		return append([]string{path}, absentParts(t, typ.Elem(), path)...)
+	case reflect.Map:
+		return append([]string{path}, absentParts(t, typ.Elem(), path+".*")...)
+	case reflect.Slice:
+		return absentParts(t, typ.Elem(), path+"[]")
+	case reflect.Struct:
+		var parts []string
+
+		for field := range typ.Fields() {
+			name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+
+			at := strings.TrimPrefix(path+"."+name, ".")
+			if name == "" {
+				at = path // the field is inline
+			}
+
+			parts = append(parts, absentParts(t, field.Type, at)...)
+		}
+
+		return parts
+	case reflect.String, reflect.Bool, reflect.Int:
+		return nil
+	default:
+		t.Fatalf("%s is a %s, which this walk doesn't know", path, typ.Kind())
+
+		return nil
 	}
 }
