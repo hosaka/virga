@@ -1,6 +1,6 @@
 # Packages
 
-This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then.
+This design holds the state on 2026-12-29, the day `docs/SPEC.md` was split, with the changes of all phases up to then and of [phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#phase-12d-virga-starts-from-a-running-cluster).
 
 The engine is a library, and the binary is a thin layer on it. Knowledge flows one way: an adapter imports the engine, modules import the engine and each other's public parts, and the engine imports no module.
 
@@ -27,7 +27,9 @@ The engine is a library, and the binary is a thin layer on it. Knowledge flows o
 | `incusos`, `cluster`, `linstor`, `ovn` | Virga's modules |
 | `tofu` | Virga's module that runs tofu on the staged copy, which a repository adds, [tofu](2026-12-29-module-tofu-design.md) |
 | `internal/process` | running an external process in a group of its own until it exits: its output line by line, its interrupt and what it leaves running. `runtime` runs a command through it, and `tofu` runs tofu. |
+| `internal/start` | the start of a command: the signals that interrupt it, its questions on the terminal and its exit code. `virga.Run` and `cmd/virga` both call it. |
 | the root package | `virga.Setup` and `virga.Run` |
 | `cmd/virga` | the launcher |
+| `cmd/virga/internal/intake` | what `virga init --cluster` makes of a running cluster: the topology, its file with the comments, the report on the repository's roots, and the output. It is under `cmd/virga` because it imports the modules, which the engine doesn't. |
 
 A commit's prefix is the package it changes, as CONTRIBUTING.md describes.

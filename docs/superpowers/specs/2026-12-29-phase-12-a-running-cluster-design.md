@@ -1,6 +1,6 @@
 # Phase 12: Virga on a cluster that runs already
 
-A repository whose cluster was built without Virga starts to use it. Its topology comes from the cluster, its infrastructure code runs on a virtual copy, and Virga says before an update what that changes. Today the topology can't describe every such cluster, the code may have to be changed or worked around, and the way in is by hand.
+A repository whose cluster was built without Virga starts to use it. Its topology comes from the cluster, its infrastructure code runs on a virtual copy, and Virga says before an update what that changes. Without this phase the topology can't describe every such cluster, the code may have to be changed or worked around, and the way in is by hand.
 
 The stages are in the order in which they hold up a test of the repository's code on a virtual cluster, each with a plan of its own. 12a and 12b come first. 12d is last and needs 12a, since an import is only as good as what the topology can describe. 12c needs none of the others.
 
@@ -620,6 +620,8 @@ s := c.Status(t, linstor.Module{})
 
 ## Phase 12d: Virga starts from a running cluster
 
+This stage is built, and [cluster](2026-12-29-module-cluster-design.md), [linstor](2026-12-29-module-linstor-design.md), [incusos](2026-12-29-module-incusos-design.md), [The module interface](2026-12-29-module-interface-design.md), [The topology](2026-12-29-topology-design.md), [Command line interface](2026-12-29-cli-design.md), [Real clusters](2026-12-29-real-clusters-design.md), [The test harness](2026-12-29-harness-design.md) and [Packages](2026-12-29-packages-design.md) have what it brought. The problem below is that of a Virga without the stage, and "today" in this section means the same Virga.
+
 **The problem:** a repository whose cluster was built without Virga has no topology, and somebody has to write the first one by hand. That person reads the members, the drives of each pool and the IncusOS configuration of each node from the cluster, and a mistake shows only later, at a join or on a rebuilt node. `virga status` compares the source of each pool with the topology and nothing else, [Phase 12a](#phase-12a-a-pool-differs-from-node-to-node), so a topology that is wrong elsewhere passes.
 
 **Delivers:**
@@ -948,7 +950,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 **A module's status shows that module's differences, as `virga status` shows all of them.**
 
 - **Each check of the comparison belongs to the module whose section or part of the topology it compares.** `virga <module> status` prints a module's checks under its lines since 12c, so `virga linstor status` prints `linstor.described` with linstor's other checks and needs no change for it.
-- **A line that a module declares through `Differ` is also in that module's own status,** after its other lines and in every format. The one function that draws a status, [The interface](#the-interface), adds them. Today that is the release line of incusos, which `virga incusos status` shows after `images server`.
+- **A line that a module declares through `Differ` is also in that module's own status,** after its other lines and in every format. The one function that draws a status, [The interface](#the-interface), adds them. Of Virga's own modules only incusos has such a line and a status, so `virga incusos status` shows the release line after `images server`.
 - **The cluster module has no status,** [Phase 12c](#phase-12c-a-status-for-each-module), so `cluster.described` and the quota line are in `virga status` alone. This stage gives it none.
 - **A module of a repository that compares a section of its own** gets both the same way: its check is in its status, and its `Differ` lines are in both places.
 
@@ -962,7 +964,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 |---|---|
 | `incusos.trusted` | IncusOS reports the security state of a virtual node as degraded, with `using swtpm` and `incus-agent is/was fully enabled`. The check drops these two reasons on an environment alone. The test asserts that the failure names no other reason. |
 
-- **Every other check passes,** and the test asserts that too, so a new failure doesn't hide behind the table. The table has what the code shows today. Three other places in a status ask whether the target is virtual: the read of the offers, which no status of this test makes, the routes to a node that didn't answer, and `cluster.described`. On a real cluster that check compares the addresses of the members, and it takes a drive by its `id` and not by its name. It passes here, because the import wrote both from this cluster, the `address` of each node from the member list and the `id` of each drive from IncusOS's storage state. If a run shows another check that fails, either the table gets it with its reason, or what makes it fail is corrected.
+- **Every other check passes,** and the test asserts that too, so a new failure doesn't hide behind the table. Three other places in a status ask whether the target is virtual: the read of the offers, which no status of this test makes, the routes to a node that didn't answer, and `cluster.described`. On a real cluster that check compares the addresses of the members, and it takes a drive by its `id` and not by its name. It passes here, because the import wrote both from this cluster, the `address` of each node from the member list and the `id` of each drive from IncusOS's storage state. If a run shows another check that fails, either the table gets it with its reason, or what makes it fail is corrected.
 - **The written topology is the one that built the cluster,** in the nodes, the drives, the pools, `in_local` and `local_quota`. The names of the drives can differ, since the import names them after the pools.
 - **The same test compares the hardware.** A virtual cluster carries no `hardware` from its topology. The engine writes each node's seeds itself, `internal/seed`. So the test compares the imported `hardware` of each node with the seeds that the engine wrote for that node: the install target, the interface with its MAC address, address, route and roles, the DNS and the time zone, the update configuration, the provider and the applications.
 - **The test lists the differences that the design expects, and any other difference fails it.** Before the import it sets one secret field on one node through the IncusOS API, and expects that field left out, marked in the file and named in the output. The field is `server_token` in the provider's `config`, because it must not disturb the node. IncusOS's provider `images` doesn't read that key. With `token` in its place the provider registers the node with its server at once, [Assumptions about upstream](../../UPSTREAM.md). The install values that IncusOS deletes have no case on a virtual node, whose install seed has the target alone, and the list says so.
@@ -984,6 +986,7 @@ differs  the topology pins a copy to IncusOS 202612151427, and no member runs it
 - [cluster](2026-12-29-module-cluster-design.md), [linstor](2026-12-29-module-linstor-design.md) and [incusos](2026-12-29-module-incusos-design.md): the check `described` of the first two, linstor's gate on a join without a section, the lines, the release line in the status of incusos, the quota of a volume in the model, the read of the hardware, the table of the fields, and the refusal of `virga incusos media`.
 - [The test harness](2026-12-29-harness-design.md): `Differences`.
 - [Real clusters](2026-12-29-real-clusters-design.md): `virga init --cluster` among the commands that only read.
+- [Packages](2026-12-29-packages-design.md): `internal/start` and `cmd/virga/internal/intake`, [Where the code lives](#where-the-code-lives).
 - `README.md`: the way in from a running cluster, beside the one for a new virtual cluster. It says in one sentence that the import names IncusOS configuration outside the topology only where it differs from a plain install. It also says that a second import into an empty directory outside the repository and a diff of the two files shows what changed on the cluster since, `hardware` included.
 - `docs/TESTING.md`: the area that the round trip is in.
 - `AGENTS.md`: one sentence beside the rule on `--cluster`. A system test may use `--cluster` when it sets `INCUS_CONF` to a directory that it made, whose only remote is its own environment. `--yes` and `model record` stay forbidden with it.

@@ -1,6 +1,6 @@
 # Further work
 
-The detail of nine items under [Further work](../../ROADMAP.md#further-work), which says each in a sentence or two and links to its heading here. None of them has a phase yet.
+The detail of ten items under [Further work](../../ROADMAP.md#further-work), which says each in a sentence or two and links to its heading here. None of them has a phase yet.
 
 ## What an install that runs out of time shows
 
@@ -54,6 +54,12 @@ Sharing pays where a test takes a layer it doesn't check.
 - In the seconds between the two starts of `TestClusterRemoveByCommand` it fails the test's check that `clustered` was restored.
 - During `TestClusterBootstrap`, once its environment is there, a file in `installed`'s key fails the test's next restore of `installed`, which is refused as stale.
 - During `TestAdapterInitAndTest`, once its scenario has built `clustered`, it fails the `stale` step, which first asks for a current one.
+
+## A live proof of the import of the linstor section
+
+`virga init --cluster` writes the linstor section when Incus uses a LINSTOR controller and has one pool on it, [Phase 12d](2026-12-29-phase-12-a-running-cluster-design.md#the-linstor-section). Only unit tests prove that part. They run on the recorded model `test/models/linstor.json`. The model has neither the place count of a resource group nor the IncusOS pool under a storage pool, so the tests set both by hand.
+
+No test runs `virga init --cluster` on a cluster with a LINSTOR controller. `TestAdapterInitFromACluster`, which runs the command on a virtual cluster, has one without LINSTOR. For the proof, a system test needs a cluster with a controller, and no system test has one. The examples have one, but they are repositories to copy and not test rigs. The test then imports that cluster and asserts that the written section is the one that built it, and that `linstor.described` passes with it.
 
 ## What the forge does with a run that waits when another is started in its group
 
