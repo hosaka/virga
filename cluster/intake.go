@@ -151,7 +151,7 @@ func (got *Imported) add(c *model.Cluster, name string, members []string, source
 	}
 
 	if len(refusals) == 0 {
-		refusals = uneven(name, onDrives)
+		refusals = CheckSameDrives(name, onDrives)
 	}
 
 	if len(refusals) > 0 {
@@ -194,8 +194,13 @@ func otherSource(pool, member, source string) error {
 		pool, has, member, pool, incusos.IncusVolume, localPool, pool)
 }
 
-// uneven refuses a pool whose IncusOS pools differ between the nodes in the number of drives or in the type.
-func uneven(pool string, onDrives map[string]incusos.Pool) []error {
+// CheckSameDrives returns an error for each way in which the IncusOS pools
+// under one pool differ between the nodes: in the number of drives, and in the
+// type. A topology names the same drives for a pool on every node and gives it
+// one layout, so it can't describe such a pool. on has the IncusOS pool of each
+// node, by the name of the node. pool is the name of the pool, for the text of
+// the errors. When the pools don't differ, it returns nil.
+func CheckSameDrives(pool string, on map[string]incusos.Pool) []error {
 	var refusals []error
 
 	for _, rule := range []struct {
@@ -207,8 +212,8 @@ func uneven(pool string, onDrives map[string]incusos.Pool) []error {
 	} {
 		var values, each []string
 
-		for _, node := range slices.Sorted(maps.Keys(onDrives)) {
-			value := rule.of(onDrives[node])
+		for _, node := range slices.Sorted(maps.Keys(on)) {
+			value := rule.of(on[node])
 			values = append(values, value)
 			each = append(each, value+" on "+node)
 		}
@@ -219,6 +224,21 @@ func uneven(pool string, onDrives map[string]incusos.Pool) []error {
 	}
 
 	return refusals
+}
+
+// TopologyDrives returns the drives of the IncusOS pool p as a topology has
+// them on one node. The IDs are those of the drives of p without
+// "/dev/disk/by-id/", in their order, and the drive with the first ID gets the
+// first of names. names must have a name for each drive of p.
+func TopologyDrives(p incusos.Pool, names []string) []topology.Drive {
+	var drives []topology.Drive
+
+	for i, path := range slices.Sorted(slices.Values(p.Drives)) {
+		id := strings.TrimPrefix(path, incusos.DriveID(false, topology.Drive{}))
+		drives = append(drives, topology.Drive{Name: names[i], ID: id})
+	}
+
+	return drives
 }
 
 // addDrives names the drives of the pool, which every node in onDrives has in the same number and type.
@@ -232,9 +252,7 @@ func (got *Imported) addDrives(p *PoolSettings, onDrives map[string]incusos.Pool
 			}
 		}
 
-		for i, path := range slices.Sorted(slices.Values(pool.Drives)) {
-			got.Drives[node] = append(got.Drives[node], topology.Drive{Name: p.Drives[i], ID: strings.TrimPrefix(path, incusos.DriveID(false, topology.Drive{}))})
-		}
+		got.Drives[node] = append(got.Drives[node], TopologyDrives(pool, p.Drives)...)
 	}
 }
 
@@ -242,30 +260,17 @@ func (got *Imported) addDrives(p *PoolSettings, onDrives map[string]incusos.Pool
 func (got *Imported) addQuota(p *PoolSettings, quotas map[string]int64) {
 	switch values := slices.Compact(slices.Sorted(maps.Values(quotas))); {
 	case len(values) == 1 && values[0] > 0:
-		p.LocalQuota = sizeWithUnit(values[0])
+		p.LocalQuota = incusos.ByteSize(values[0])
 	case len(values) > 1:
 		for _, node := range p.InLocal {
 			quota := "no quota"
 			if quotas[node] > 0 {
-				quota = "a quota of " + sizeWithUnit(quotas[node])
+				quota = "a quota of " + incusos.ByteSize(quotas[node])
 			}
 
 			got.Quotas = append(got.Quotas, fmt.Sprintf("the volume %s in local on %s has %s", p.Name, node, quota))
 		}
 	}
-}
-
-// sizeWithUnit is n bytes in the largest binary unit that divides it with nothing left over.
-func sizeWithUnit(n int64) string {
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
-
-	i := 0
-	for n%1024 == 0 && i < len(units)-1 {
-		n /= 1024
-		i++
-	}
-
-	return strconv.FormatInt(n, 10) + units[i]
 }
 
 // DriveNames returns the names that a topology gives the count drives of the
@@ -292,8 +297,8 @@ func driveNames(pool string, count int, taken map[string]bool) []string {
 
 	cut := func(length int) string { return base[:min(len(base), length)] }
 
-	whole := cut(maxDriveName)
-	if count == 1 && !taken[whole] && !slices.Contains(machineDevices, whole) {
+	whole := cut(topology.MaxDriveName)
+	if count == 1 && !taken[whole] && !topology.ReservedDrive(whole) {
 		taken[whole] = true
 
 		return []string{whole}
@@ -304,8 +309,8 @@ func driveNames(pool string, count int, taken map[string]bool) []string {
 	for n := 1; len(names) < count; n++ {
 		number := strconv.Itoa(n)
 
-		name := cut(maxDriveName-len(number)) + number
-		if !taken[name] && !slices.Contains(machineDevices, name) {
+		name := cut(topology.MaxDriveName-len(number)) + number
+		if !taken[name] && !topology.ReservedDrive(name) {
 			taken[name] = true
 			names = append(names, name)
 		}
@@ -313,8 +318,3 @@ func driveNames(pool string, count int, taken map[string]bool) []string {
 
 	return names
 }
-
-// maxDriveName and machineDevices are the rules of a topology for the name of a drive.
-const maxDriveName = 30
-
-var machineDevices = []string{"root", "vtpm", "eth0", "install", "seed"}

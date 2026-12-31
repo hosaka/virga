@@ -345,3 +345,64 @@ func TestImportPassesItsOwnGate(t *testing.T) {
 		}
 	}
 }
+
+func TestImportRefusesAnUnreadPoolThatItWouldLeaveOut(t *testing.T) {
+	c := withPoolsToLeaveOut(t)
+	for _, pool := range []string{"local", "owned", "scratch"} {
+		cluster.From(c).Pools[pool]["node-2"] = cluster.Pool{Unread: "no answer"}
+	}
+
+	got := cluster.Import(c, []string{"owned"})
+
+	var refusals []string
+	for _, err := range got.Refusals {
+		refusals = append(refusals, err.Error())
+	}
+
+	want := []string{
+		"pool local couldn't be read on node-2: no answer",
+		"pool owned couldn't be read on node-2: no answer",
+		"pool scratch couldn't be read on node-2: no answer",
+	}
+
+	if !slices.Equal(refusals, want) {
+		t.Fatalf("the refusals are %q, want %q", refusals, want)
+	}
+
+	if !reflect.DeepEqual(got.LeftOut, []cluster.LeftOutPool{{Name: "linstor", Driver: "linstor"}}) {
+		t.Fatalf("the pools left out are %+v, want linstor alone", got.LeftOut)
+	}
+}
+
+func TestCheckSameDrives(t *testing.T) {
+	one := incusos.Pool{Type: "zfs-raid0", Drives: []string{byID + "a"}}
+	two := incusos.Pool{Type: "zfs-raid1", Drives: []string{byID + "a", byID + "b"}}
+
+	got := cluster.CheckSameDrives("data", map[string]incusos.Pool{"node-2": one, "node-1": one})
+	if got != nil {
+		t.Fatalf("CheckSameDrives of equal pools = %q, want nil", got)
+	}
+
+	got = cluster.CheckSameDrives("data", map[string]incusos.Pool{"node-2": one, "node-1": two})
+	if len(got) != 2 {
+		t.Fatalf("CheckSameDrives = %q, want a refusal for the number and one for the type", got)
+	}
+
+	requireFails(t, got[0], "number of drives from node to node: 2 on node-1, 1 on node-2")
+	requireFails(t, got[1], "type from node to node: zfs-raid1 on node-1, zfs-raid0 on node-2")
+}
+
+func TestTopologyDrives(t *testing.T) {
+	pool := incusos.Pool{Drives: []string{byID + "b", byID + "a"}}
+
+	got := cluster.TopologyDrives(pool, []string{"data1", "data2"})
+	want := []topology.Drive{{Name: "data1", ID: "a"}, {Name: "data2", ID: "b"}}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("TopologyDrives = %+v, want %+v", got, want)
+	}
+
+	if !slices.Equal(pool.Drives, []string{byID + "b", byID + "a"}) {
+		t.Fatalf("TopologyDrives changed the drives of the pool to %q", pool.Drives)
+	}
+}
