@@ -26,7 +26,7 @@ func Print(w io.Writer, remote string, r Result, code Code) error {
 		leftOutLines(r.Report.LeftOut),
 		poolLines(r.Report, code.Roots),
 		{r.Report.Release},
-		outsideLines(r.Report.Outside),
+		outsideLines(r.Report.Outside, r.Report.Nodes),
 		code.lines(),
 		{fmt.Sprintf("next: virga status --cluster %s compares the topology with the cluster, and virga test builds a virtual copy", remote)},
 	} {
@@ -122,12 +122,23 @@ func leftOutPoolLine(p cluster.LeftOutPool) string {
 	return line + ". Its source is " + strings.Join(sources, ", ") + ". Virga refuses a join until a module of this repository answers for the pool"
 }
 
-// outsideLines are what the topology has no place for: paths of IncusOS by node, and under "" the physical networks.
-func outsideLines(paths map[string][]string) []string {
+// outsideLines are what the topology has no place for: paths of IncusOS by node, of a cluster of so many nodes, and under "" the physical networks.
+func outsideLines(paths map[string][]string, nodes int) []string {
 	onNodes := maps.Clone(paths)
 	delete(onNodes, "")
 
-	lines := under("the topology has no place for this configuration of IncusOS, so a new node lacks it:", byNode(onNodes))
+	var named []string
+
+	shared := onEveryNode(onNodes, nodes)
+	for _, path := range shared {
+		named = append(named, "every node: "+path)
+	}
+
+	for node, own := range onNodes {
+		onNodes[node] = slices.DeleteFunc(slices.Clone(own), func(path string) bool { return slices.Contains(shared, path) })
+	}
+
+	lines := under("the topology has no place for this configuration of IncusOS, so a new node lacks it:", append(named, byNode(onNodes)...))
 
 	networks := paths[""]
 
@@ -139,6 +150,20 @@ func outsideLines(paths map[string][]string) []string {
 	default:
 		return append(lines, fmt.Sprintf("the topology has no place for the physical networks %s, so a virtual copy lacks them", cluster.Enumerated(networks)))
 	}
+}
+
+// onEveryNode are the paths that every node of a cluster of so many nodes has, in the order of the first node, and none for a cluster of one node.
+func onEveryNode(paths map[string][]string, nodes int) []string {
+	if nodes < 2 || len(paths) < nodes {
+		return nil
+	}
+
+	shared := slices.Clone(paths[slices.Min(slices.Collect(maps.Keys(paths)))])
+	for _, own := range paths {
+		shared = slices.DeleteFunc(shared, func(path string) bool { return !slices.Contains(own, path) })
+	}
+
+	return shared
 }
 
 // lines are the report on each root, or why there is none.

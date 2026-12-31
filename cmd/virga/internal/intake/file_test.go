@@ -8,11 +8,14 @@ import (
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
+	"go.yaml.in/yaml/v4"
 
 	"hosaka.cc/virga/cluster"
 	"hosaka.cc/virga/cmd/virga/internal/intake"
 	"hosaka.cc/virga/incusos"
+	"hosaka.cc/virga/internal/seed"
 	"hosaka.cc/virga/linstor"
+	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/topology"
 )
 
@@ -156,5 +159,250 @@ func TestYAMLTakesCreatedByWithoutTheHash(t *testing.T) {
 	remote, err := linstor.SettingsOf(top)
 	if err != nil || remote == nil || remote.CreatedBy != linstor.CreatedByCode {
 		t.Errorf("the linstor section is %+v, %v, want the pool created by the code", remote, err)
+	}
+}
+
+// configured is the hardware of a node as IncusOS returns it: every field of each service, most of them at the zero value of their types.
+func configured() topology.Hardware {
+	return topology.Hardware{
+		Install: &osseed.Install{Target: &osseed.InstallTarget{ID: "nvme-root"}},
+		Network: &osseed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{
+			DNS:  &osapi.SystemNetworkDNS{Hostname: "node-1", Nameservers: []string{"10.0.0.1"}},
+			Time: &osapi.SystemNetworkTime{NTPServers: []string{}},
+			Interfaces: []osapi.SystemNetworkInterface{{
+				Name: "lan", Hwaddr: "00:16:3e:12:34:56", Addresses: []string{"dhcp4"},
+				Bridge: &osapi.SystemNetworkBridge{}, Ethernet: &osapi.SystemNetworkEthernet{DisableGRO: true},
+			}},
+			Wireguard: []osapi.SystemNetworkWireguard{{Name: "wg0", PrivateKey: incusos.LeftOut, Peers: []osapi.SystemNetworkWireguardPeer{{PublicKey: "public-1", AllowedIPs: []string{}}}}},
+		}},
+		Update: &osseed.Update{SystemUpdateConfig: osapi.SystemUpdateConfig{
+			Channel:            "stable",
+			CheckFrequency:     "6h",
+			MaintenanceWindows: []osapi.SystemUpdateMaintenanceWindow{{}, {EndHour: 4}},
+		}},
+		Provider: &osseed.Provider{SystemProviderConfig: osapi.SystemProviderConfig{Name: "images", Config: map[string]string{
+			"authentication_by_query_param": "false",
+			"server_url":                    "https://images.test",
+			"token":                         "",
+		}}},
+		Services: &osseed.Services{
+			ISCSI:     &osapi.ServiceISCSIConfig{Targets: []osapi.ServiceISCSITarget{}},
+			LVM:       &osapi.ServiceLVMConfig{SystemID: 3},
+			Multipath: &osapi.ServiceMultipathConfig{WWNs: []string{}},
+			Netbird:   &osapi.ServiceNetbirdConfig{ExternalIPMap: []string{}, ExtraDNSLabels: []string{}},
+			NVME:      &osapi.ServiceNVMEConfig{},
+			OVN:       &osapi.ServiceOVNConfig{Enabled: true, Database: "tcp:10.0.0.11:6642"},
+			Tailscale: &osapi.ServiceTailscaleConfig{AdvertisedRoutes: []string{}},
+			USBIP:     &osapi.ServiceUSBIPConfig{Targets: []osapi.ServiceUSBIPTarget{}},
+		},
+		Applications: &osseed.Applications{Applications: []osseed.Application{}},
+	}
+}
+
+const configuredFile = `name: lab
+domain: ""
+timezone: UTC
+nodes:
+    - name: node-1
+      hardware:
+        install:
+            target:
+                id: nvme-root
+        network:
+            dns:
+                hostname: node-1
+                nameservers:
+                    - 10.0.0.1
+            interfaces:
+                - addresses:
+                    - dhcp4
+                  ethernet:
+                    disable_gro: true
+                  hwaddr: 00:16:3e:12:34:56
+                  name: lan
+            wireguard:
+                - name: wg0
+                  peers:
+                    - public_key: public-1
+                  private_key: ` + leftOut + newKey + `
+        update:
+            channel: stable
+            check_frequency: 6h
+            maintenance_windows:
+                - {}
+                - end_hour: 4
+        provider:
+            name: images
+            config:
+                authentication_by_query_param: "false"
+                server_url: https://images.test
+        services:
+            lvm:
+                system_id: 3
+            ovn:
+                enabled: true
+                database: tcp:10.0.0.11:6642
+`
+
+// labOf is a topology of node-1 with the hardware h.
+func labOf(h topology.Hardware) *topology.Topology {
+	return &topology.Topology{Name: "lab", Timezone: "UTC", Nodes: []topology.Node{{Name: "node-1", Hardware: h}}}
+}
+
+// requireFileOf holds the file of a topology whose node has the hardware h to want, and is what the file reads back as.
+func requireFileOf(t *testing.T, h topology.Hardware, want string) *topology.Topology {
+	t.Helper()
+
+	file, err := intake.YAML(intake.Result{Topology: labOf(h)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(file) != want {
+		t.Errorf("the file is\n%s\nwant\n%s", file, want)
+	}
+
+	top, err := topology.Parse(file)
+	if err != nil {
+		t.Fatalf("%v, of\n%s", err, file)
+	}
+
+	return top
+}
+
+func TestYAMLLeavesZeroValuesOut(t *testing.T) {
+	got := requireFileOf(t, configured(), configuredFile).Nodes[0].Hardware
+	want := configured()
+
+	if !reflect.DeepEqual(filled(got), filled(want)) {
+		t.Errorf("the file reads back as another hardware, %+v, want %+v", got, want)
+	}
+}
+
+// virga incusos media builds the seeds of a node from its hardware. They have to mean the same to IncusOS with the zero values and without them.
+func TestYAMLKeepsTheSeedsOfANode(t *testing.T) {
+	want := seedsOf(t, labOf(configured()))
+	got := seedsOf(t, requireFileOf(t, configured(), configuredFile))
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the seeds of the file are\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// seedsOf are the seeds that the image of node-1 gets, as IncusOS decodes them, by the name of their file.
+func seedsOf(t *testing.T, top *topology.Topology) map[string]any {
+	t.Helper()
+
+	files, err := seed.Real(top, "node-1", "PEM", module.Seeds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seeds := map[string]any{
+		"applications.yaml": decoded[osseed.Applications](t, files),
+		"incus.yaml":        decoded[osseed.Incus](t, files),
+		"install.yaml":      decoded[osseed.Install](t, files),
+		"network.yaml":      decoded[osseed.Network](t, files),
+		"provider.yaml":     decoded[osseed.Provider](t, files),
+		"services.yaml":     decoded[osseed.Services](t, files),
+		"update.yaml":       decoded[osseed.Update](t, files),
+	}
+
+	for name := range files {
+		if seeds[name] == nil {
+			t.Fatalf("the seeds have the file %s, which this test doesn't compare", name)
+		}
+	}
+
+	return seeds
+}
+
+// decoded is the seed of the type T in files as IncusOS decodes it, filled. A file that isn't there is a seed without a value.
+func decoded[T any](t *testing.T, files map[string][]byte) T {
+	t.Helper()
+
+	var s T
+
+	name := strings.ToLower(reflect.TypeFor[T]().Name()) + ".yaml"
+
+	err := yaml.Unmarshal(files[name], &s)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+
+	return filled(s)
+}
+
+// filled is v with an empty value for each nil pointer, list and map in it, and without the empty texts of its maps. Two configurations that mean the same are equal then.
+func filled[T any](v T) T {
+	fill(reflect.ValueOf(&v).Elem())
+
+	return v
+}
+
+func fill(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+
+		fill(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			fill(v.Field(i))
+		}
+
+	case reflect.Slice:
+		if v.IsNil() {
+			v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+		}
+
+		for i := range v.Len() {
+			fill(v.Index(i))
+		}
+
+	case reflect.Map:
+		if v.IsNil() {
+			v.Set(reflect.MakeMap(v.Type()))
+		}
+
+		for _, key := range v.MapKeys() {
+			if v.MapIndex(key).Kind() == reflect.String && v.MapIndex(key).IsZero() {
+				v.SetMapIndex(key, reflect.Value{})
+			}
+		}
+	}
+}
+
+// IncusOS or virga incusos media does something else without one of these parts than with an empty one.
+func TestYAMLKeepsAnEmptyPartThatCounts(t *testing.T) {
+	const node = "name: lab\ndomain: \"\"\ntimezone: UTC\nnodes:\n    - name: node-1\n"
+
+	for _, tc := range []struct {
+		what     string
+		hardware topology.Hardware
+		want     string
+	}{
+		{"install, which media asks for", topology.Hardware{Install: &osseed.Install{}}, "      hardware:\n        install: {}\n"},
+		{"provider, whose default is images", topology.Hardware{Provider: &osseed.Provider{}}, "      hardware:\n        provider: {}\n"},
+		{
+			"proxy, which starts the local one of IncusOS",
+			topology.Hardware{Network: &osseed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{Proxy: &osapi.SystemNetworkProxy{}}}},
+			"      hardware:\n        network:\n            proxy: {}\n",
+		},
+		{
+			"a proxy server, whose name is a value",
+			topology.Hardware{Network: &osseed.Network{SystemNetworkConfig: osapi.SystemNetworkConfig{Proxy: &osapi.SystemNetworkProxy{Servers: map[string]osapi.SystemNetworkProxyServer{"proxy.test": {}}}}}},
+			"      hardware:\n        network:\n            proxy:\n                servers:\n                    proxy.test: {}\n",
+		},
+		{"no other part, and no hardware without a part", topology.Hardware{Network: &osseed.Network{}, Update: &osseed.Update{}, Services: &osseed.Services{OVN: &osapi.ServiceOVNConfig{}}, Applications: &osseed.Applications{}}, ""},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			got := requireFileOf(t, tc.hardware, node+tc.want).Nodes[0].Hardware
+			if !reflect.DeepEqual(filled(got), filled(tc.hardware)) {
+				t.Errorf("the file reads back as another hardware, %+v, want %+v", got, tc.hardware)
+			}
+		})
 	}
 }

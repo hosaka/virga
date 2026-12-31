@@ -281,7 +281,7 @@ func TestInitFromACluster(t *testing.T) {
 		"bootstrap creates the pool data on a virtual copy",
 		"incus_storage_pool resource in main.tf\n",
 		"the members run IncusOS 202612252003. ",
-		"  node-2: logging.syslog.address\n",
+		"  every node: logging.syslog.address\n",
 		"the physical network uplink",
 		"placement file: main.tf:2\n",
 	} {

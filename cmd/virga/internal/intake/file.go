@@ -3,6 +3,7 @@ package intake
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -21,7 +22,14 @@ const (
 	newKeyComment    = leftOutComment + ". Without the field IncusOS makes a new key, which the peers don't know"
 )
 
-// YAML is the topology of r as a file that starts with comment, which has the # of each line and its newline. A field that was left out and a pool that the code can create have a comment of their own.
+// partsThatCount are the parts of the hardware that mean something else when they are empty than when they are absent.
+var partsThatCount = []string{
+	"install",       // virga incusos media refuses a node without it
+	"network.proxy", // an empty one starts the local proxy of IncusOS
+	"provider",      // without it IncusOS takes the provider images
+}
+
+// YAML is the topology of r as a file that starts with comment, which has the # of each line and its newline. The hardware has no field at the zero value of its type, since a seed can't tell it from an absent one, and no empty part beside partsThatCount. A field that was left out and a pool that the code can create have a comment of their own.
 func YAML(r Result, comment string) ([]byte, error) {
 	top, err := inOrder(r.Topology)
 	if err != nil {
@@ -38,7 +46,16 @@ func YAML(r Result, comment string) ([]byte, error) {
 	remove(&doc, "virtual") // so that a copy gets the defaults
 
 	for i, n := range r.Topology.Nodes {
-		hardware := get(get(&doc, "nodes").Content[i], "hardware")
+		node := get(&doc, "nodes").Content[i]
+		hardware := get(node, "hardware")
+
+		if hardware != nil {
+			removeZeros(hardware, "")
+
+			if isZero(hardware) {
+				remove(node, "hardware")
+			}
+		}
 
 		for _, path := range incusos.LeftOutIn(n.Hardware) {
 			field := leftOutAt(hardware, path)
@@ -130,6 +147,51 @@ func remove(n *yaml.Node, key string) {
 			return
 		}
 	}
+}
+
+// removeZeros takes out of n, the part of the hardware at path, each field that has the zero value of its type and each part that is then empty. An element of a list stays, so that the others keep their places.
+func removeZeros(n *yaml.Node, path string) {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		for _, element := range n.Content {
+			removeZeros(element, path)
+		}
+
+	case yaml.MappingNode:
+		var set []*yaml.Node
+
+		for i := 0; i < len(n.Content); i += 2 {
+			key, field := n.Content[i], n.Content[i+1]
+			at := strings.TrimPrefix(path+"."+key.Value, ".")
+
+			removeZeros(field, at)
+
+			if !isZero(field) || field.Kind == yaml.MappingNode && countsEmpty(at) {
+				set = append(set, key, field)
+			}
+		}
+
+		n.Content = set
+	}
+}
+
+// isZero reports whether n has the zero value of its type, or is an empty list or an empty mapping.
+func isZero(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode {
+		return len(n.Content) == 0
+	}
+
+	var value any
+
+	err := n.Decode(&value)
+
+	return err == nil && (value == nil || reflect.ValueOf(value).IsZero())
+}
+
+// countsEmpty reports whether the part of the hardware at path means something else when it is empty than when it is absent.
+func countsEmpty(path string) bool {
+	// The key of a proxy server is its name, which the rules use.
+	return slices.Contains(partsThatCount, path) || strings.HasPrefix(path, "network.proxy.servers.")
 }
 
 // leftOutAt is the field at path under n that was left out, nil when there is none. path is one of incusos.LeftOutIn, whose keys can have dots of their own, such as the name of a proxy server.

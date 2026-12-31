@@ -19,9 +19,11 @@ notes on the pools:
 the members run IncusOS 202612252003. release in the topology is empty, so a copy installs the newest release. Set it to pin a copy to one release
 
 the topology has no place for this configuration of IncusOS, so a new node lacks it:
+  every node: security.custom_ca_certs
+  every node: fallback_listener.listen_address
   node-1: kernel.blacklist_modules
-  node-1: security.custom_ca_certs
   node-2: logging.syslog.address
+  node-3: kernel.blacklist_modules
 the topology has no place for the physical networks dmz and uplink, so a virtual copy lacks them
 
 the infrastructure code in this directory:

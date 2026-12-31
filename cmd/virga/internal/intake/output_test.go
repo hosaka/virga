@@ -58,7 +58,12 @@ func TestPrintWritesEveryPart(t *testing.T) {
 		LINSTOR: []string{"a linstor section with the storage pool linstor doesn't describe the storage pool slow on node-1"},
 		Quotas:  []string{"the volume cache in local on node-1 has a quota of 1GiB"},
 		Release: releases,
-		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}, "node-1": {"kernel.blacklist_modules", "security.custom_ca_certs"}},
+		Outside: map[string][]string{
+			"":       {"dmz", "uplink"},
+			"node-2": {"logging.syslog.address", "security.custom_ca_certs", "fallback_listener.listen_address"},
+			"node-1": {"security.custom_ca_certs", "kernel.blacklist_modules", "fallback_listener.listen_address"},
+			"node-3": {"security.custom_ca_certs", "kernel.blacklist_modules", "fallback_listener.listen_address"},
+		},
 	}
 
 	code := intake.Code{Tracked: true, Roots: []intake.Root{
@@ -115,6 +120,28 @@ func TestPrintSaysWhyThereIsNoReportOnTheCode(t *testing.T) {
 		got := printed(t, report, code)
 		if !strings.Contains(got, "\n\n"+want+"\n\n") {
 			t.Errorf("the output is\n%s\nwant the line %q", got, want)
+		}
+	}
+}
+
+func TestPrintNamesAPathOfEveryNodeOnce(t *testing.T) {
+	const heading = "\n\nthe topology has no place for this configuration of IncusOS, so a new node lacks it:\n"
+
+	shared := []string{"security.custom_ca_certs", "fallback_listener.listen_address"}
+
+	for _, tc := range []struct {
+		what    string
+		nodes   int
+		outside map[string][]string
+		want    string
+	}{
+		{"every node", 2, map[string][]string{"node-2": shared, "node-1": shared}, "  every node: security.custom_ca_certs\n  every node: fallback_listener.listen_address\n\n"},
+		{"a node that has none", 3, map[string][]string{"node-2": shared[:1], "node-1": shared[:1]}, "  node-1: security.custom_ca_certs\n  node-2: security.custom_ca_certs\n\n"},
+		{"one node", 1, map[string][]string{"node-1": shared}, "  node-1: security.custom_ca_certs\n  node-1: fallback_listener.listen_address\n\n"},
+	} {
+		got := printed(t, intake.Report{Nodes: tc.nodes, Release: releases, Outside: tc.outside}, intake.Code{Tracked: true})
+		if !strings.Contains(got, heading+tc.want) {
+			t.Errorf("%s: the output is\n%s\nwant the part\n%s", tc.what, got, tc.want)
 		}
 	}
 }
