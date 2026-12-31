@@ -268,7 +268,7 @@ func TestImportNamesWhatItCantExpress(t *testing.T) {
 
 	got := linstor.Import(c)
 	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
-	requireNotes(t, got, "the storage pool extra on node-2", "LINSTOR lists node-4, which isn't a member")
+	requireNotes(t, got, "a linstor section with the storage pool linstor doesn't describe the storage pool extra on node-2", "LINSTOR lists node-4, which isn't a member")
 
 	// Without a dataset it is no candidate for the section's storage pool, also when the group places anywhere.
 	c = imported(t)
@@ -278,6 +278,46 @@ func TestImportNamesWhatItCantExpress(t *testing.T) {
 	got = linstor.Import(c)
 	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
 	requireNotes(t, got, "the storage pool lvm on node-2")
+
+	c = imported(t)
+	linstor.From(c).PlacesOn = map[string][]string{"remote": {"linstor", "lvm"}}
+
+	got = linstor.Import(c)
+	requireWritten(t, got, linstor.Settings{Pool: "remote", Drives: []string{"linstor"}})
+	requireNotes(t, got, "the resource group of the pool remote also places volumes on the storage pool lvm, which a linstor section can't express")
+}
+
+// A note is also true where the import wrote no section, so none is about the section of the topology.
+func TestImportNotesNoSectionThatIsntThere(t *testing.T) {
+	for _, tc := range []struct {
+		what   string
+		change func(c *model.Cluster)
+		want   []string
+	}{
+		{"two pools", secondPool, []string{"doesn't describe the storage pool extra on node-2"}},
+		{"no pool", func(c *model.Cluster) { delete(cluster.From(c).Drivers, "remote") }, []string{"doesn't describe the storage pool extra on node-2"}},
+		{"more places than nodes", func(c *model.Cluster) {
+			linstor.From(c).PlacesOn = map[string][]string{"remote": {"linstor", "extra"}}
+			linstor.From(c).PlaceCounts["remote"] = 4
+		}, []string{"doesn't describe the storage pool extra on node-2", "also places volumes on the storage pool extra"}},
+	} {
+		c := imported(t)
+		stored(c, "node-2", "extra", "")
+		tc.change(c)
+
+		got := linstor.Import(c)
+		if got.Section != nil || len(got.Refusals) > 0 || got.Unread != nil {
+			t.Errorf("%s: Import() = %+v, want no section and no refusal", tc.what, got)
+		}
+
+		requireNotes(t, got, append(tc.want, byHand)...)
+
+		for _, note := range got.Notes {
+			if strings.Contains(note, "the linstor section") {
+				t.Errorf("%s: the note %q is about a section, and none was written", tc.what, note)
+			}
+		}
+	}
 }
 
 func TestImportWritesNoSectionThatWouldBeWrong(t *testing.T) {

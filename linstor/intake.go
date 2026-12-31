@@ -315,7 +315,7 @@ func alsoPlacesOn(s *State, pool, name string) []string {
 		what = "storage pools"
 	}
 
-	return []string{fmt.Sprintf("the resource group of the pool %s also places volumes on the %s %s, which the linstor section can't express", pool, what, cluster.Enumerated(others))}
+	return []string{fmt.Sprintf("the resource group of the pool %s also places volumes on the %s %s, which a linstor section can't express", pool, what, cluster.Enumerated(others))}
 }
 
 // beyond are the notes on what LINSTOR has that a section with the storage pool name doesn't say. When name is "", that is every storage pool.
@@ -328,7 +328,7 @@ func beyond(c *model.Cluster, s *State, members []string, name string) []string 
 			case name == "":
 				notes = append(notes, fmt.Sprintf("LINSTOR has the storage pool %s on %s", other, member))
 			case other != name:
-				notes = append(notes, fmt.Sprintf("the linstor section doesn't describe the storage pool %s on %s", other, member))
+				notes = append(notes, fmt.Sprintf("a linstor section with the storage pool %s doesn't describe the storage pool %s on %s", name, other, member))
 			}
 		}
 	}
