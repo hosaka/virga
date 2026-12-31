@@ -797,7 +797,7 @@ The import reads the IncusOS configuration of each node and writes it as the nod
 
 ### The secret fields
 
-Of the values in `hardware` only the secrets are left out. The section also holds the install target, the network and the services, and most clusters have few secrets in it or none. These are the fields in IncusOS 202612252003:
+Of the values that are set in `hardware`, only the secrets are left out. The section also holds the install target, the network and the services, and most clusters have few secrets in it or none. These are the fields in IncusOS 202612252003:
 
 - `network`: a WireGuard interface's `private_key`, its peers' `preshared_key`, a proxy server's `password`, and `wakeonlan_password`
 - `provider`: `token` and `server_token` in its `config`
