@@ -53,8 +53,8 @@ type Input struct {
 
 // Manifest is the key of one layer with every input that made the key. [Wanted]
 // computes the manifest that a layer has now. When Virga takes the snapshot of
-// a layer, it stores the manifest with the snapshot as JSON, together with what
-// the modules kept at that moment.
+// a layer, it stores the manifest with the snapshot as JSON, together with the
+// name of the nodes' interface and what the modules kept at that moment.
 //
 // A stored manifest whose Key is the Key of the manifest of now belongs to a
 // current layer.
@@ -77,6 +77,14 @@ type Manifest struct {
 	// Release is the version of the IncusOS release that the layer was
 	// built on. It is "" for the layer empty.
 	Release string `json:"release,omitempty"`
+
+	// Interface is the name of the network interface that the nodes had
+	// when Virga took the snapshot. When Virga goes back to the layer, the
+	// environment gets this name back. It is "" in a manifest that has no
+	// snapshot yet and for the layer empty. An earlier version of Virga
+	// didn't record it, so it is also "" in a manifest from that version.
+	// Virga then takes it for seed.DefaultInterface.
+	Interface string `json:"interface,omitempty"`
 
 	// Inputs are the things that the key is made of, beside the layer's
 	// name and BelowKey.
@@ -210,8 +218,8 @@ var packageOf = func(m module.Module) string {
 // d is the data of the environment, modules are the modules of the setup, and
 // code hashes the Go code. Wanted reads files of the repository and can run go
 // and git, but it doesn't reach the environment and it changes nothing. The
-// manifests have no Kept and no Taken, and every layer above Empty has the
-// Release of d.
+// manifests have no Interface, no Kept and no Taken, and every layer above Empty
+// has the Release of d.
 //
 // In two cases Wanted returns the manifests together with an error, and some of
 // them have no Key. One is an error that wraps [ErrUnknownCode], and the other
@@ -499,8 +507,8 @@ func builders(l layer.Layer, modules []module.Module) []module.Module {
 // command, which has no test.
 //
 // The key is made of name, of the Key of below and of code. The manifest has
-// the Release of below, the inputs of code sorted by name, and no Kept and no
-// Taken. NamedManifest doesn't change code.
+// the Release of below, the inputs of code sorted by name, and no Interface, no
+// Kept and no Taken. NamedManifest doesn't change code.
 func NamedManifest(name string, below Manifest, code []Input) Manifest {
 	inputs := append([]Input{}, code...)
 	slices.SortFunc(inputs, func(a, b Input) int { return cmp.Compare(a.Name, b.Name) })
