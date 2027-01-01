@@ -619,6 +619,8 @@ func TestBuildNamesANetworkThatIsNotCreated(t *testing.T) {
 		"Its parent is br0 on node-1 and isn't set on node-2 and node-3":                     withUplink(t, "br0", "", ""),
 		"Its parent is br0 on node-1, isn't set on node-2 and not read on node-3: timed out": unread,
 		"No member has a parent for it":                                                      withUplink(t, "", "", ""),
+		"Its parent is br0 on node-2 and node-3 and isn't set on node-1":                     withUplink(t, "", "br0", "br0"),
+		"Its parent isn't set on node-1 and node-2 and not read on node-3":                   withUplink(t, "", ""),
 	} {
 		cluster.From(c).NetworkStatuses = map[string]string{"uplink": "Pending"}
 
