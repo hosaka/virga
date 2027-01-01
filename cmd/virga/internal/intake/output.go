@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -26,7 +27,7 @@ func Print(w io.Writer, remote string, r Result, code Code) error {
 		leftOutLines(r.Report.LeftOut),
 		poolLines(r.Report, code.Roots),
 		{r.Report.Release},
-		outsideLines(r.Report.Outside, r.Report.Nodes),
+		append(outsideLines(r.Report.Outside, r.Report.Nodes), leftOutNetworkLines(r.Report.LeftOutNetworks)...),
 		code.lines(),
 		{fmt.Sprintf("next: virga status --cluster %s compares the topology with the cluster, and virga test builds a virtual copy", remote)},
 	} {
@@ -122,10 +123,9 @@ func leftOutPoolLine(p cluster.LeftOutPool) string {
 	return line + ". Its source is " + strings.Join(sources, ", ") + ". Virga refuses a join until a module of this repository answers for the pool"
 }
 
-// outsideLines are what the topology has no place for: paths of IncusOS by node, of a cluster of so many nodes, and under "" the physical networks.
+// outsideLines are the paths of IncusOS that the topology has no place for, by node, of a cluster of so many nodes.
 func outsideLines(paths map[string][]string, nodes int) []string {
 	onNodes := maps.Clone(paths)
-	delete(onNodes, "")
 
 	var named []string
 
@@ -138,18 +138,53 @@ func outsideLines(paths map[string][]string, nodes int) []string {
 		onNodes[node] = slices.DeleteFunc(slices.Clone(own), func(path string) bool { return slices.Contains(shared, path) })
 	}
 
-	lines := under("the topology has no place for this configuration of IncusOS, so a new node lacks it:", append(named, byNode(onNodes)...))
+	return under("the topology has no place for this configuration of IncusOS, so a new node lacks it:", append(named, byNode(onNodes)...))
+}
 
-	networks := paths[""]
+// leftOutNetworkLines name each physical network that the cluster section lacks, with what its members have as the parent.
+func leftOutNetworkLines(networks []cluster.LeftOutNetwork) []string {
+	var lines []string
 
-	switch len(networks) {
-	case 0:
-		return lines
-	case 1:
-		return append(lines, fmt.Sprintf("the topology has no place for the physical network %s, so a virtual copy lacks it", networks[0]))
-	default:
-		return append(lines, fmt.Sprintf("the topology has no place for the physical networks %s, so a virtual copy lacks them", cluster.Enumerated(networks)))
+	for _, n := range networks {
+		parents := onMembers(n.Parents, func(parent, members string) string {
+			return cmp.Or(parent, "no parent") + " on " + members
+		})
+		unread := onMembers(n.Unread, func(why, members string) string {
+			if why == "" {
+				return "not read on " + members
+			}
+
+			return "not read on " + members + ": " + why
+		})
+
+		lines = append(lines, fmt.Sprintf("the topology has no place for the physical network %s, whose parent is %s. Virga refuses a join to the cluster, and a virtual copy lacks the network",
+			n.Name, cluster.Enumerated(append(parents, unread...))))
 	}
+
+	return lines
+}
+
+// onMembers has a phrase for each value of byMember with the members that have it, in the order of the first of them.
+func onMembers(byMember map[string]string, phrase func(value, members string) string) []string {
+	var values []string
+
+	members := map[string][]string{} // by value
+
+	for _, member := range slices.Sorted(maps.Keys(byMember)) {
+		value := byMember[member]
+		if members[value] == nil {
+			values = append(values, value)
+		}
+
+		members[value] = append(members[value], member)
+	}
+
+	phrases := make([]string, len(values))
+	for i, value := range values {
+		phrases[i] = phrase(value, cluster.Enumerated(members[value]))
+	}
+
+	return phrases
 }
 
 // onEveryNode are the paths that every node of a cluster of so many nodes has, in the order of the first node, and none for a cluster of one node.

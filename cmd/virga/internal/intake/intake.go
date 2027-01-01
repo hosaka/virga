@@ -44,14 +44,15 @@ type Result struct {
 
 // Report has the parts of the command's output.
 type Report struct {
-	Nodes        int
-	LeftOut      map[string][]string   // the paths of the secret fields that were left out, by node
-	Pools        []string              // the pools of the sections, for the lines on created_by
-	LeftOutPools []cluster.LeftOutPool // the pools that the cluster section lacks, also the one of a linstor section
-	LINSTOR      []string              // linstor's notes
-	Quotas       []string              // the quota of each volume of a pool whose quotas differ
-	Release      string                // the one line on the release
-	Outside      map[string][]string   // the paths of what hardware has no place for, by node, and under "" the names of the physical networks
+	Nodes           int
+	LeftOut         map[string][]string      // the paths of the secret fields that were left out, by node
+	Pools           []string                 // the pools of the sections, for the lines on created_by
+	LeftOutPools    []cluster.LeftOutPool    // the pools that the cluster section lacks, also the one of a linstor section
+	LeftOutNetworks []cluster.LeftOutNetwork // the physical networks that the cluster section lacks
+	LINSTOR         []string                 // linstor's notes
+	Quotas          []string                 // the quota of each volume of a pool whose quotas differ
+	Release         string                   // the one line on the release
+	Outside         map[string][]string      // the paths of what hardware has no place for, by node
 }
 
 // Build makes the topology named name from c, a model with the parts of incusos, cluster, linstor and ovn, and from what hardware reads of each node without the applications in skip. Its error wraps ErrRefused unless something wasn't read.
@@ -201,8 +202,8 @@ func sameNames(members []string, local, storage map[string][]topology.Drive) []e
 func sections(local cluster.Imported, storage linstor.Imported) map[string]any {
 	sections := map[string]any{}
 
-	if len(local.Pools) > 0 {
-		sections[clusterModule] = cluster.Settings{Pools: local.Pools}
+	if len(local.Pools) > 0 || len(local.Networks) > 0 {
+		sections[clusterModule] = local.Settings
 	}
 
 	if storage.Section != nil {
@@ -230,13 +231,14 @@ func modules(c *model.Cluster, storage linstor.Imported) []string {
 // report is the report without what the nodes' hardware adds to it.
 func report(c *model.Cluster, members []string, local cluster.Imported, storage linstor.Imported) Report {
 	r := Report{
-		Nodes:        len(members),
-		LeftOut:      map[string][]string{},
-		LeftOutPools: local.LeftOut,
-		LINSTOR:      storage.Notes,
-		Quotas:       local.Quotas,
-		Release:      releaseLine(c, members),
-		Outside:      map[string][]string{},
+		Nodes:           len(members),
+		LeftOut:         map[string][]string{},
+		LeftOutPools:    local.LeftOut,
+		LeftOutNetworks: local.LeftOutNetworks,
+		LINSTOR:         storage.Notes,
+		Quotas:          local.Quotas,
+		Release:         releaseLine(c, members),
+		Outside:         map[string][]string{},
 	}
 
 	for _, p := range local.Pools {
@@ -245,11 +247,6 @@ func report(c *model.Cluster, members []string, local cluster.Imported, storage 
 
 	if storage.Section != nil {
 		r.Pools = append(r.Pools, storage.Section.Pool)
-	}
-
-	physical := cluster.From(c).PhysicalNetworks
-	if len(physical) > 0 {
-		r.Outside[""] = physical
 	}
 
 	return r

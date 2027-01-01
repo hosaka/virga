@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -525,7 +526,11 @@ func TestBuildReports(t *testing.T) {
 			"the volume cache in local on node-3 has a quota of 3GiB",
 		},
 		Release: r.Report.Release,
-		Outside: map[string][]string{"": {"dmz", "uplink"}, "node-2": {"logging.syslog.address"}},
+		LeftOutNetworks: []cluster.LeftOutNetwork{
+			{Name: "dmz", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+			{Name: "uplink", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+		},
+		Outside: map[string][]string{"node-2": {"logging.syslog.address"}},
 	}
 
 	if !reflect.DeepEqual(r.Report, want) {
@@ -533,8 +538,71 @@ func TestBuildReports(t *testing.T) {
 	}
 
 	plainReport := build(t, recorded(t, "clustered.json")).Report
-	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.Outside)+len(plainReport.LINSTOR)+len(plainReport.Quotas) > 0 {
+	if len(plainReport.LeftOut)+len(plainReport.LeftOutPools)+len(plainReport.LeftOutNetworks)+len(plainReport.Outside)+len(plainReport.LINSTOR)+len(plainReport.Quotas) > 0 {
 		t.Errorf("the report on a plain cluster is %+v, want nothing left out and no note", plainReport)
+	}
+}
+
+// withUplink is clustered.json with the physical network uplink and its parent on node-1, node-2 and node-3.
+func withUplink(t *testing.T, parents ...string) *model.Cluster {
+	t.Helper()
+
+	c := recorded(t, "clustered.json")
+	s := cluster.From(c)
+	s.PhysicalNetworks = []string{"uplink"}
+	s.PhysicalParents = map[string]map[string]string{"uplink": {}}
+
+	for i, parent := range parents {
+		s.PhysicalParents["uplink"][fmt.Sprintf("node-%d", i+1)] = parent
+	}
+
+	return c
+}
+
+func TestBuildWritesTheNetworks(t *testing.T) {
+	withoutPools := withUplink(t, "br0", "br0", "br0")
+	cluster.From(withoutPools).Pools = nil
+
+	for what, c := range map[string]*model.Cluster{"with a pool": withUplink(t, "br0", "br0", "br0"), "without a pool": withoutPools} {
+		r := build(t, c)
+
+		s, err := cluster.SettingsOf(r.Topology)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+
+		want := []cluster.NetworkSettings{{Name: "uplink", Parent: "br0"}}
+		if !reflect.DeepEqual(s.Networks, want) || len(r.Report.LeftOutNetworks) != 0 {
+			t.Errorf("%s: the networks are %+v and those left out %+v, want %+v", what, s.Networks, r.Report.LeftOutNetworks, want)
+		}
+	}
+}
+
+func TestBuildNamesALeftOutNetwork(t *testing.T) {
+	const (
+		start = "the topology has no place for the physical network uplink, whose parent is "
+		end   = ". Virga refuses a join to the cluster, and a virtual copy lacks the network\n"
+	)
+
+	unread := withUplink(t, "br0", "br0")
+	cluster.From(unread).ParentsUnread = map[string]map[string]string{"uplink": {"node-3": "timed out"}}
+
+	for want, c := range map[string]*model.Cluster{
+		"br0 on node-1 and node-2 and bond0 on node-3":               withUplink(t, "br0", "br0", "bond0"),
+		"br0 on node-1 and node-2 and not read on node-3: timed out": unread,
+		"br0 on node-1 and node-2 and not read on node-3":            withUplink(t, "br0", "br0"),
+	} {
+		r := build(t, c)
+
+		s, err := cluster.SettingsOf(r.Topology)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := printed(t, r.Report, intake.Code{Tracked: true})
+		if len(s.Networks) != 0 || !strings.Contains(got, start+want+end) {
+			t.Errorf("the networks are %+v and the output is\n%s\nwant no network and the line %q", s.Networks, got, start+want+end)
+		}
 	}
 }
 
