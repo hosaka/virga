@@ -13,7 +13,7 @@ import (
 
 const (
 	// recordedServer and recordedChannel are what the nodes of clustered.json follow, and recordedRelease is what they run.
-	recordedServer  = "http://10.171.0.1:35531/os"
+	recordedServer  = "http://10.171.0.1:41875/os"
 	recordedChannel = "virga-pinned"
 	recordedRelease = "202612240411"
 

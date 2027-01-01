@@ -41,6 +41,12 @@
       },
       "modules": {
         "cluster": {
+          "networks": [
+            {
+              "name": "uplink",
+              "parent": "uplink"
+            }
+          ],
           "pools": [
             {
               "driver": "zfs",
@@ -67,19 +73,16 @@
     "server": {
       "version": "7.8",
       "config": {
-        "cluster.https_address": "10.171.0.12:8443",
+        "cluster.https_address": "10.171.0.13:8443",
         "core.https_address": ":8443"
       },
-      "address": "10.171.0.12:8443",
-      "fingerprint": "23a49b90bb744572c2e2ce5f32a56e0917ee12a6f84bafaaa113767187307f6c"
+      "address": "10.171.0.13:8443",
+      "fingerprint": "f51a660f2635672a71363e6731dc5044f66c0759c389f90a6419ed68b6cc0ee8"
     },
     "members": {
       "node-2": {
         "address": "10.171.0.12:8443",
-        "roles": [
-          "database-leader",
-          "database"
-        ],
+        "roles": [],
         "status": "Online",
         "message": "Fully operational",
         "architecture": "x86_64",
@@ -90,7 +93,10 @@
       },
       "node-3": {
         "address": "10.171.0.13:8443",
-        "roles": [],
+        "roles": [
+          "database-leader",
+          "database"
+        ],
         "status": "Online",
         "message": "Fully operational",
         "architecture": "x86_64",
@@ -128,7 +134,7 @@
         "stop_priority": "",
         "autostart_priority": "",
         "host_shutdown_timeout": "",
-        "last_used": "2026-12-31T16:55:06.30252529Z",
+        "last_used": "2027-01-01T11:13:46.158232629Z",
         "pools": [
           "data"
         ],
@@ -155,7 +161,8 @@
     "drivers": {
       "data": {
         "name": "zfs",
-        "remote": false
+        "remote": false,
+        "listed": true
       }
     },
     "volumes": [
@@ -166,27 +173,39 @@
         "member": "node-2"
       }
     ],
+    "physical_networks": [
+      "uplink"
+    ],
+    "network_statuses": {
+      "uplink": "Created"
+    },
+    "physical_parents": {
+      "uplink": {
+        "node-2": "uplink",
+        "node-3": "uplink"
+      }
+    },
     "certificates": [
       {
         "name": "node-2",
         "type": "server",
-        "fingerprint": "b1a242643b7fb6b8385cbb5f2ce8524b6835dc4ac00d4ce49389e57ad701da0e"
+        "fingerprint": "4335977dd1eb49feefa614ae102574d3ab632da93a2b0592e1c6e9f7626b26f8"
       },
       {
         "name": "node-3",
         "type": "server",
-        "fingerprint": "0267b0c85846e8863c8caa1cade95a1f2cfba44e4c67044f865544fa0df350cd"
+        "fingerprint": "ff43c79a76b5242ba705291e0d778b9f2de47b8e51d4663f958cccfb97ff0fcc"
       },
       {
         "name": "virga",
         "type": "client",
-        "fingerprint": "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
+        "fingerprint": "efe2bb4fab5eff046687cd3465664fc8e61dc6020b3079ae2e2f41dd1cb057a4"
       }
     ]
   },
   "incusos": {
     "virtual": true,
-    "client_fingerprint": "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c",
+    "client_fingerprint": "efe2bb4fab5eff046687cd3465664fc8e61dc6020b3079ae2e2f41dd1cb057a4",
     "nodes": {
       "node-1": {
         "unread": "GET /1.0/system/update: no route to node-1 answers: direct 10.171.0.11:8443: dial tcp 10.171.0.11:8443: connect: no route to host, fallback 10.171.0.11:8445: dial tcp 10.171.0.11:8445: connect: no route to host",
@@ -229,10 +248,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 207,
-        "booted": "2026-12-31T16:54:40Z",
+        "uptime": 198,
+        "booted": "2027-01-01T11:13:13Z",
         "boot_spread": 2,
-        "boot_id": "97bf0d1c2a384b40a0649527f022a81a",
+        "boot_id": "ddaf605bccae43dea0486e8815f8bb50",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -245,7 +264,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:41681/os"
+            "server_url": "http://10.171.0.1:46051/os"
           }
         },
         "applications": {
@@ -298,7 +317,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
+            "efe2bb4fab5eff046687cd3465664fc8e61dc6020b3079ae2e2f41dd1cb057a4"
           ]
         }
       },
@@ -307,10 +326,10 @@
         "release": "202612240411",
         "next_release": "",
         "ready": true,
-        "uptime": 207,
-        "booted": "2026-12-31T16:54:40Z",
+        "uptime": 198,
+        "booted": "2027-01-01T11:13:13Z",
         "boot_spread": 2,
-        "boot_id": "e9577109485b45d2afe14c8d7f4bf1ef",
+        "boot_id": "1fce4950f3c542399f113a2943455a56",
         "update": {
           "auto_reboot": false,
           "channel": "virga-pinned",
@@ -323,7 +342,7 @@
         "provider": {
           "name": "images",
           "config": {
-            "server_url": "http://10.171.0.1:41681/os"
+            "server_url": "http://10.171.0.1:46051/os"
           }
         },
         "applications": {
@@ -376,7 +395,7 @@
           "address": ":8445",
           "persistent": false,
           "trusted": [
-            "19cab63f05e80fbca43a58cb3becb28088ab47e4d1d05429748fe432d581c60c"
+            "efe2bb4fab5eff046687cd3465664fc8e61dc6020b3079ae2e2f41dd1cb057a4"
           ]
         }
       }
