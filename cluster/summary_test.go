@@ -63,6 +63,50 @@ func TestTheSummaryOfAJoin(t *testing.T) {
 		"joins node-3 to the cluster of node-1, node-2", "caution: wipes the drive data of node-3 with everything on it")
 }
 
+func TestTheSummaryOfAJoinCautionsOfThePoolsThatItDeletes(t *testing.T) {
+	const (
+		joins   = "joins node-3 to the cluster of node-1"
+		general = "caution: deletes each unused pool in node-3's own Incus that the cluster module answers the join for, which destroys the data there"
+	)
+
+	data, scratch := cluster.OwnPool{Name: "data"}, cluster.OwnPool{Name: "scratch"}
+
+	for name, tc := range map[string]struct {
+		pools    []cluster.OwnPool // nil when they weren't read
+		member   bool
+		resumed  bool
+		finished string
+		want     []string
+	}{
+		"data and scratch":                                {pools: []cluster.OwnPool{data, scratch}, want: []string{joins, "caution: deletes the pool data in node-3's own Incus, which destroys the data there"}},
+		"data and local":                                  {pools: []cluster.OwnPool{data, {Name: "local"}}, want: []string{joins, "caution: deletes the pools data and local in node-3's own Incus, which destroys the data there"}},
+		"scratch alone":                                   {pools: []cluster.OwnPool{scratch}, want: []string{joins}},
+		"pools that weren't read":                         {want: []string{joins, general}},
+		"none before the failed join":                     {pools: []cluster.OwnPool{}, resumed: true, want: []string{joins, general}},
+		"data before the failed join":                     {pools: []cluster.OwnPool{data}, resumed: true, want: []string{joins, general}},
+		"data before a join that an earlier run finished": {pools: []cluster.OwnPool{data}, resumed: true, finished: "join node-3", want: []string{joins}},
+		"none as the node was a member":                   {member: true, resumed: true, want: []string{joins}},
+	} {
+		c := twoPools(t)
+		delete(cluster.From(c).OwnPools, "node-3")
+
+		if tc.pools != nil {
+			cluster.From(c).OwnPools["node-3"] = tc.pools
+		}
+
+		if tc.member {
+			memberAs(c, "node-3", cluster.Online, true)
+		}
+
+		p := plan.New([]module.Module{incusos.Module{}, cluster.Module{}})
+		p.SetResumed(tc.resumed)
+		p.SetFinished(map[string]bool{tc.finished: true})
+		cluster.Join.With(cluster.JoinArgs{Node: "node-3"}).Plan(p, c)
+
+		t.Run(name, func(t *testing.T) { requireSummary(t, p, tc.want...) })
+	}
+}
+
 func TestTheSummaryOfARemoval(t *testing.T) {
 	const removes = "removes node-1 from the cluster by force"
 

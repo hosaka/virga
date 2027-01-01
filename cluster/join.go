@@ -292,7 +292,7 @@ func joinEntries(p *plan.Plan, c *model.Cluster, s scope, a JoinArgs, members []
 		p.Note(presents(a.Node, c.Nodes[a.Node]))
 	}
 
-	p.Step(clearStepOf(p, c, a, members, pools, outside))
+	addClearStep(p, c, a, members, pools, outside)
 
 	for _, h := range plan.Hooks[Joiner](p) {
 		h.BeforeJoin(p, c, a)
@@ -386,8 +386,8 @@ func presents(node string, n model.Node) string {
 	return fmt.Sprintf("%s at %s presents the certificate %s, which nothing has verified", node, n.Address, fingerprint)
 }
 
-// clearStepOf is the clear step of a.Node's join, where the cluster module answers for pools and for those of the keys outside.
-func clearStepOf(p *plan.Plan, c *model.Cluster, a JoinArgs, members []string, pools []PoolSettings, outside []api.ClusterMemberConfigKey) plan.Step {
+// addClearStep adds the clear step of a.Node's join, where the cluster module answers for pools and for those of the keys outside, and a caution of the pools that the step deletes.
+func addClearStep(p *plan.Plan, c *model.Cluster, a JoinArgs, members []string, pools []PoolSettings, outside []api.ClusterMemberConfigKey) {
 	var own []string
 	for _, pool := range pools {
 		own = append(own, pool.Name)
@@ -398,14 +398,23 @@ func clearStepOf(p *plan.Plan, c *model.Cluster, a JoinArgs, members []string, p
 	}
 
 	_, byModule := modulesConfig(p, c, a)
-
+	found, read := From(c).OwnPools[a.Node]
+	known, _ := inTheWay(a.Node, found, own, byModule)
 	step := clearStep(c, a.Node, members, own, byModule)
+
+	// On a resume c is older than the failed join, which can have left pools that c lacks.
 	if p.Resumed() {
-		// c is older than the failed join, which can have left pools that c lacks.
-		step.Say = clearSays(a.Node, nil)
+		known, read, step.Say = nil, false, clearSays(a.Node, nil)
 	}
 
-	return step
+	_, member := c.Members[a.Node]
+	unknown := !read && !member && !p.Finished(joinName(a.Node))
+
+	if len(known) > 0 || unknown {
+		p.Caution(fmt.Sprintf("deletes %s, which destroys the data there", poolsToClear(a.Node, known)))
+	}
+
+	p.Step(step)
 }
 
 // clearStep deletes what an earlier join left of node, unless node is a member: the server certificates named node in the trust store, then the pools in node's own Incus that are in the join's way. own are the pools that the cluster module itself answers the join for, and byModule names the module that answers for a pool.
@@ -454,18 +463,23 @@ func clearStep(c *model.Cluster, node string, members, own []string, byModule ma
 	}
 }
 
-// clearSays is what the clear step of node says, with the names of the pools that it deletes as far as the model has them.
+// clearSays is what the clear step of node says, with pools, the names of those that it deletes as far as the model has them.
 func clearSays(node string, pools []string) string {
-	which, under := "each unused pool in "+node+"'s own Incus that the cluster module answers the join for", "the pool"
-	if len(pools) > 0 {
-		which = poolsNamed(pools) + " in " + node + "'s own Incus"
-	}
-
+	under := "the pool"
 	if len(pools) > 1 {
 		under = "the pools"
 	}
 
-	return fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>, and %s, with DELETE /1.0/storage-pools/<pool>. That destroys what is under %s", node, which, under)
+	return fmt.Sprintf("delete the server certificates named %s that an earlier join left in the cluster's trust store, with DELETE /1.0/certificates/<fingerprint>, and %s, with DELETE /1.0/storage-pools/<pool>. That destroys what is under %s", node, poolsToClear(node, pools), under)
+}
+
+// poolsToClear names pools in node's own Incus, or the kind of pool that the clear step deletes there when pools has none.
+func poolsToClear(node string, pools []string) string {
+	if len(pools) == 0 {
+		return fmt.Sprintf("each unused pool in %s's own Incus that the cluster module answers the join for", node)
+	}
+
+	return fmt.Sprintf("%s in %s's own Incus", poolsNamed(pools), node)
 }
 
 // poolsNamed names pools in a sentence, such as "the pools data and fast".
@@ -685,12 +699,17 @@ func noLeftover(node string) model.Check {
 	}
 }
 
+// joinName is the name of the step that joins node.
+func joinName(node string) string {
+	return "join " + node
+}
+
 // joinStep asks the cluster for a join token for node and joins node with it and its own config. The token lives in Do alone.
 func joinStep(c *model.Cluster, node string, members []string, config []api.ClusterMemberConfigKey) plan.Step {
 	address := c.Nodes[node].Address
 
 	return plan.Step{
-		Name: "join " + node,
+		Name: joinName(node),
 		Say:  fmt.Sprintf("ask the cluster for a join token for %s with POST /1.0/cluster/members, then join the node at %s with it, as member %s, with PUT /1.0/cluster", node, address, node),
 		Do: func(ctx context.Context, a *plan.Action) error {
 			srv, at, err := reach(ctx, a.Target, members)
