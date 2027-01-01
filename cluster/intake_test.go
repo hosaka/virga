@@ -290,6 +290,7 @@ func TestImportWritesTheNetworks(t *testing.T) {
 func TestImportLeavesOutANetworkWhoseParentsDiffer(t *testing.T) {
 	requireLeftOutNetwork(t, cluster.Import(withNetwork(t, "br0", "br0", "bond0"), nil), cluster.LeftOutNetwork{
 		Name:    "uplink",
+		Status:  "Created",
 		Parents: map[string]string{"node-1": "br0", "node-2": "br0", "node-3": "bond0"},
 	})
 }
@@ -297,6 +298,7 @@ func TestImportLeavesOutANetworkWhoseParentsDiffer(t *testing.T) {
 func TestImportLeavesOutANetworkWithAnUnreadParent(t *testing.T) {
 	want := cluster.LeftOutNetwork{
 		Name:    "uplink",
+		Status:  "Created",
 		Parents: map[string]string{"node-1": "br0", "node-2": "br0"},
 		Unread:  map[string]string{"node-3": "timed out"},
 	}
@@ -315,6 +317,7 @@ func TestImportLeavesOutANetworkThatIsNotCreated(t *testing.T) {
 	cluster.From(c).NetworkStatuses["uplink"] = "Errored"
 	requireLeftOutNetwork(t, cluster.Import(c, nil), cluster.LeftOutNetwork{
 		Name:    "uplink",
+		Status:  "Errored",
 		Parents: map[string]string{"node-1": "br0", "node-2": "br0", "node-3": "br0"},
 	})
 }
@@ -322,6 +325,7 @@ func TestImportLeavesOutANetworkThatIsNotCreated(t *testing.T) {
 func TestImportLeavesOutANetworkWithoutAParent(t *testing.T) {
 	requireLeftOutNetwork(t, cluster.Import(withNetwork(t, "", "", ""), nil), cluster.LeftOutNetwork{
 		Name:    "uplink",
+		Status:  "Created",
 		Parents: map[string]string{"node-1": "", "node-2": "", "node-3": ""},
 	})
 }

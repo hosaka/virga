@@ -527,8 +527,8 @@ func TestBuildReports(t *testing.T) {
 		},
 		Release: r.Report.Release,
 		LeftOutNetworks: []cluster.LeftOutNetwork{
-			{Name: "dmz", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
-			{Name: "uplink", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+			{Name: "dmz", Status: "Created", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
+			{Name: "uplink", Status: "Created", Parents: map[string]string{}, Unread: map[string]string{"node-1": "", "node-2": "", "node-3": ""}},
 		},
 		Outside: map[string][]string{"node-2": {"logging.syslog.address"}},
 	}

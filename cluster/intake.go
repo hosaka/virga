@@ -62,6 +62,11 @@ type LeftOutNetwork struct {
 	// Name is the name of the network.
 	Name string
 
+	// Status is the status of the network for the cluster, as
+	// NetworkStatuses of the [State] has it. It is "Created" when the model has
+	// none.
+	Status string
+
 	// Parents has the parent of the network on each member on which it was
 	// read, by the name of the member. It is "" on a member that has none.
 	Parents map[string]string
@@ -122,7 +127,7 @@ func (got *Imported) addNetworks(s *State, members []string) {
 		left := leftOutNetwork(s, name, members)
 		parents := slices.Compact(slices.Sorted(maps.Values(left.Parents)))
 
-		if networkStatus(s, name) == api.NetworkStatusCreated && left.Unread == nil && len(parents) == 1 && parents[0] != "" {
+		if left.Status == api.NetworkStatusCreated && left.Unread == nil && len(parents) == 1 && parents[0] != "" {
 			got.Networks = append(got.Networks, NetworkSettings{Name: name, Parent: parents[0]})
 		} else {
 			got.LeftOutNetworks = append(got.LeftOutNetworks, left)
@@ -132,7 +137,7 @@ func (got *Imported) addNetworks(s *State, members []string) {
 
 // leftOutNetwork is what s has on the parent of the network on each of members.
 func leftOutNetwork(s *State, name string, members []string) LeftOutNetwork {
-	n := LeftOutNetwork{Name: name, Parents: map[string]string{}}
+	n := LeftOutNetwork{Name: name, Status: networkStatus(s, name), Parents: map[string]string{}}
 
 	for _, member := range members {
 		parent, read := s.PhysicalParents[name][member]
