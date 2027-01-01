@@ -116,6 +116,7 @@ import (
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
 	"hosaka.cc/virga/op"
+	"hosaka.cc/virga/topology"
 )
 
 // The types Incus gives a custom volume and an instance's own volumes.
@@ -129,8 +130,8 @@ const (
 // [hosaka.cc/virga.Setup], together with an [incusos.Module].
 //
 // Module implements [module.Module], [module.Observer], [module.Checker],
-// [module.Diagnoser], [module.StatusColumns], [module.Differ], [op.Owner],
-// [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your
+// [module.Diagnoser], [module.StatusColumns], [module.Differ],
+// [module.Seeder], [op.Owner], [op.Power] and [incusos.Rebooter]. Virga calls its methods. A module of your
 // own doesn't call them.
 type Module struct{}
 
@@ -141,6 +142,7 @@ var (
 	_ module.Diagnoser     = Module{}
 	_ module.StatusColumns = Module{}
 	_ module.Differ        = Module{}
+	_ module.Seeder        = Module{}
 	_ op.Owner             = Module{}
 	_ op.Power             = Module{}
 )
@@ -156,6 +158,19 @@ func (Module) Name() string {
 // operations read the part of the incusos module.
 func (Module) Reads() []string {
 	return []string{"incusos"}
+}
+
+// Seeds returns the parents of the networks in the cluster section of t as the
+// interfaces of the node, the same for every node. It returns the zero
+// [module.Seeds] for a topology without networks, and for a section that
+// [SettingsOf] refuses.
+func (Module) Seeds(t *topology.Topology, _ string) module.Seeds {
+	s, err := SettingsOf(t)
+	if err != nil {
+		return module.Seeds{}
+	}
+
+	return module.Seeds{Interfaces: s.Parents()}
 }
 
 // Differences returns a line for each volume of a pool that has another quota

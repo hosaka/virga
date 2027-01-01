@@ -19,6 +19,7 @@ import (
 	"hosaka.cc/virga/internal/fake"
 	"hosaka.cc/virga/model"
 	"hosaka.cc/virga/module"
+	"hosaka.cc/virga/topology"
 )
 
 // server is what a node answers on GET /1.0.
@@ -744,5 +745,23 @@ func TestObserveReadsThePhysicalNetworks(t *testing.T) {
 	got := cluster.From(observe(t, envTarget(t, nodes)))
 	if got.NetworksUnread != "" || !slices.Equal(got.PhysicalNetworks, []string{"dmz", "uplink"}) {
 		t.Errorf("the physical networks are %q, unread %q, want dmz and uplink", got.PhysicalNetworks, got.NetworksUnread)
+	}
+}
+
+func TestClusterSeedsGiveEachParentOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		topology *topology.Topology
+		want     module.Seeds
+	}{
+		{"two parents", withSection(t, "networks: [{name: a, parent: br0}, {name: b, parent: br1}]"), module.Seeds{Interfaces: []string{"br0", "br1"}}},
+		{"one parent twice", withSection(t, "networks: [{name: a, parent: br0}, {name: b, parent: br0}]"), module.Seeds{Interfaces: []string{"br0"}}},
+		{"no section", &topology.Topology{}, module.Seeds{}},
+		{"a refused section", withSection(t, "networks: [{name: a, parent: br0}, {name: b}]"), module.Seeds{}},
+	} {
+		got := cluster.Module{}.Seeds(tc.topology, "node-1")
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: Seeds = %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }
