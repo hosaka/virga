@@ -59,8 +59,8 @@ func TestPrintWritesEveryPart(t *testing.T) {
 		Quotas:  []string{"the volume cache in local on node-1 has a quota of 1GiB"},
 		Release: releases,
 		LeftOutNetworks: []cluster.LeftOutNetwork{
-			{Name: "dmz", Parents: map[string]string{"node-1": "vlan5", "node-2": "", "node-3": "vlan5"}},
-			{Name: "uplink", Parents: map[string]string{"node-1": "br0"}, Unread: map[string]string{"node-2": "timed out", "node-3": "timed out"}},
+			{Name: "dmz", Status: "Created", Parents: map[string]string{"node-1": "vlan5", "node-2": "", "node-3": "vlan5"}},
+			{Name: "uplink", Status: "Created", Parents: map[string]string{"node-1": "br0"}, Unread: map[string]string{"node-2": "timed out", "node-3": "timed out"}},
 		},
 		Outside: map[string][]string{
 			"node-2": {"logging.syslog.address", "security.custom_ca_certs", "fallback_listener.listen_address"},

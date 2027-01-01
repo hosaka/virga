@@ -24,7 +24,7 @@ the topology has no place for this configuration of IncusOS, so a new node lacks
   node-1: kernel.blacklist_modules
   node-2: logging.syslog.address
   node-3: kernel.blacklist_modules
-the topology has no place for the physical network dmz, whose parent is vlan5 on node-1 and node-3 and no parent on node-2. Virga refuses a join to the cluster, and a virtual copy lacks the network
+the topology has no place for the physical network dmz, whose parent is vlan5 on node-1 and node-3 and isn't set on node-2. Virga refuses a join to the cluster, and a virtual copy lacks the network
 the topology has no place for the physical network uplink, whose parent is br0 on node-1 and not read on node-2 and node-3: timed out. Virga refuses a join to the cluster, and a virtual copy lacks the network
 
 the infrastructure code in this directory:

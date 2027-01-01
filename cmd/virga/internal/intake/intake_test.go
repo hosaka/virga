@@ -606,6 +606,29 @@ func TestBuildNamesALeftOutNetwork(t *testing.T) {
 	}
 }
 
+func TestBuildNamesANetworkThatIsNotCreated(t *testing.T) {
+	const (
+		start = "the topology has no place for the physical network uplink, which is Pending for the cluster. "
+		end   = ". A virtual copy lacks the network\n"
+	)
+
+	unread := withUplink(t, "br0", "")
+	cluster.From(unread).ParentsUnread = map[string]map[string]string{"uplink": {"node-3": "timed out"}}
+
+	for want, c := range map[string]*model.Cluster{
+		"Its parent is br0 on node-1 and isn't set on node-2 and node-3":                     withUplink(t, "br0", "", ""),
+		"Its parent is br0 on node-1, isn't set on node-2 and not read on node-3: timed out": unread,
+		"No member has a parent for it":                                                      withUplink(t, "", "", ""),
+	} {
+		cluster.From(c).NetworkStatuses = map[string]string{"uplink": "Pending"}
+
+		got := printed(t, build(t, c).Report, intake.Code{Tracked: true})
+		if !strings.Contains(got, start+want+end) {
+			t.Errorf("the output is\n%s\nwant the line %q", got, start+want+end)
+		}
+	}
+}
+
 func TestBuildPassesItsOwnChecks(t *testing.T) {
 	for what, c := range map[string]*model.Cluster{
 		"clustered.json": recorded(t, "clustered.json"),

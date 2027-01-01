@@ -1,12 +1,13 @@
 package intake
 
 import (
-	"cmp"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/cluster"
 )
@@ -146,22 +147,51 @@ func leftOutNetworkLines(networks []cluster.LeftOutNetwork) []string {
 	var lines []string
 
 	for _, n := range networks {
-		parents := onMembers(n.Parents, func(parent, members string) string {
-			return cmp.Or(parent, "no parent") + " on " + members
-		})
-		unread := onMembers(n.Unread, func(why, members string) string {
-			if why == "" {
-				return "not read on " + members
-			}
-
-			return "not read on " + members + ": " + why
-		})
-
-		lines = append(lines, fmt.Sprintf("the topology has no place for the physical network %s, whose parent is %s. Virga refuses a join to the cluster, and a virtual copy lacks the network",
-			n.Name, cluster.Enumerated(append(parents, unread...))))
+		lines = append(lines, leftOutNetworkLine(n))
 	}
 
 	return lines
+}
+
+// leftOutNetworkLine says that a join is refused for a Created network alone, since a join passes over every other one.
+func leftOutNetworkLine(n cluster.LeftOutNetwork) string {
+	start := "the topology has no place for the physical network " + n.Name
+
+	if n.Status == api.NetworkStatusCreated {
+		return fmt.Sprintf("%s, whose parent is %s. Virga refuses a join to the cluster, and a virtual copy lacks the network", start, parentsOf(n))
+	}
+
+	parents := "Its parent is " + parentsOf(n)
+	if noParent(n) {
+		parents = "No member has a parent for it"
+	}
+
+	return fmt.Sprintf("%s, which is %s for the cluster. %s. A virtual copy lacks the network", start, n.Status, parents)
+}
+
+// noParent holds when every member's parent was read and none is set.
+func noParent(n cluster.LeftOutNetwork) bool {
+	return len(n.Unread) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(n.Parents)), func(parent string) bool { return parent != "" })
+}
+
+// parentsOf names the members by their parent of n, and then those whose parent wasn't read by the reason.
+func parentsOf(n cluster.LeftOutNetwork) string {
+	parents := onMembers(n.Parents, func(parent, members string) string {
+		if parent == "" {
+			return "isn't set on " + members
+		}
+
+		return parent + " on " + members
+	})
+	unread := onMembers(n.Unread, func(why, members string) string {
+		if why == "" {
+			return "not read on " + members
+		}
+
+		return "not read on " + members + ": " + why
+	})
+
+	return cluster.Enumerated(append(parents, unread...))
 }
 
 // onMembers has a phrase for each value of byMember with the members that have it, in the order of the first of them.
