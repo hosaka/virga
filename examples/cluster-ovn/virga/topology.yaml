@@ -22,3 +22,6 @@ modules:
       - name: data
         driver: zfs
         drives: [data]
+    networks:
+      - name: uplink
+        parent: uplink
