@@ -53,8 +53,8 @@ func TestConnectionAddresses(t *testing.T) {
 }
 
 func TestParseStatus(t *testing.T) {
-	northbound := []string{"tcp:10.171.2.101:6643", "tcp:10.171.2.102:6643", "tcp:10.171.2.103:6643"}
-	southbound := []string{"tcp:10.171.2.101:6644", "tcp:10.171.2.102:6644", "tcp:10.171.2.103:6644"}
+	northbound := []string{"tcp:10.171.3.101:6643", "tcp:10.171.3.102:6643", "tcp:10.171.3.103:6643"}
+	southbound := []string{"tcp:10.171.3.101:6644", "tcp:10.171.3.102:6644", "tcp:10.171.3.103:6644"}
 
 	for _, tc := range []struct {
 		name   string

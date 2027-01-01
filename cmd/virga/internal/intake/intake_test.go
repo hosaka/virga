@@ -297,14 +297,14 @@ func TestBuildRefusesADriveNameOfBothSections(t *testing.T) {
 // The checks of the built topology are the ones that a bootstrap's gate runs, and their words are the refusal.
 func TestBuildRefusesWhatVirgaRefuses(t *testing.T) {
 	const (
-		oneAddress = "topology: node-1 and node-2 have the same address 10.171.2.11:8443"
+		oneAddress = "topology: node-1 and node-2 have the same address 10.171.3.11:8443"
 		noVolume   = ` has in_local, and its name must then be a letter, then letters, digits, "_", ".", ":" or "-"`
 		section    = "topology lab: the section of module "
 		onOnePool  = section + "linstor: pool bulk of module cluster and LINSTOR's storage would both be the IncusOS pool bulk on a member"
 	)
 
 	atOneAddress := func(c *model.Cluster) {
-		changeMember(c, "node-2", func(m *model.Member) { m.Address = "10.171.2.11:8443" })
+		changeMember(c, "node-2", func(m *model.Member) { m.Address = "10.171.3.11:8443" })
 	}
 
 	notVolumes := func(c *model.Cluster) {
@@ -406,7 +406,7 @@ func TestBuildNamesTheModules(t *testing.T) {
 	cluster.From(twoPools).Drivers["other"] = cluster.Driver{Name: "linstor", Remote: true}
 
 	both := withLINSTOR(t)
-	ovn.From(both).Connection = "tcp:10.171.2.101:6641"
+	ovn.From(both).Connection = "tcp:10.171.3.101:6641"
 
 	satellite := []string{"incus-linstor"}
 
@@ -472,7 +472,7 @@ func TestBuildReports(t *testing.T) {
 	c := withLINSTOR(t)
 
 	s := cluster.From(c)
-	s.PhysicalNetworks = []string{"dmz", "uplink"}
+	s.PhysicalNetworks, s.PhysicalParents = []string{"dmz", "uplink"}, nil
 	s.Drivers["scratch"] = cluster.Driver{Name: "dir"}
 	s.Pools["scratch"] = map[string]cluster.Pool{"node-1": {Source: "/a"}, "node-2": {Source: "/b"}, "node-3": {Source: "/b"}}
 	s.Drivers["cache"] = cluster.Driver{Name: "zfs"}

@@ -76,7 +76,7 @@ func serveIncus(n *fake.Node, name, fingerprint string, config map[string]string
 	s := api.Server{}
 	s.APIExtensions = []string{"clustering", "container_full", "instance_all_projects", "instances", "network", "network_state", "networks_all_projects", "storage", "storage_volumes_all_projects"}
 	s.Auth = "trusted"
-	s.Config = map[string]string{"network.ovn.northbound_connection": "tcp:10.171.2.101:6641", "network.ovn.client_key": secret + "-1"}
+	s.Config = map[string]string{"network.ovn.northbound_connection": "tcp:10.171.3.101:6641", "network.ovn.client_key": secret + "-1"}
 	maps.Copy(s.Config, config)
 	s.Environment.ServerClustered = true
 	s.Environment.ServerName = name
@@ -85,7 +85,7 @@ func serveIncus(n *fake.Node, name, fingerprint string, config map[string]string
 	// The Observe of the ovn module runs commands in it.
 	central := api.InstanceFull{
 		Instance: api.Instance{Project: "default", Name: "ovn-1", Location: "node-1", Status: "Running", ExpandedDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": "apps"}}},
-		State:    &api.InstanceState{Network: map[string]api.InstanceStateNetwork{"eth0": {Addresses: []api.InstanceStateNetworkAddress{{Address: "10.171.2.101", Scope: "global"}}}}},
+		State:    &api.InstanceState{Network: map[string]api.InstanceStateNetwork{"eth0": {Addresses: []api.InstanceStateNetworkAddress{{Address: "10.171.3.101", Scope: "global"}}}}},
 	}
 
 	data := api.StoragePool{Name: "data", Driver: "zfs", Status: "Created", StoragePoolPut: api.StoragePoolPut{Config: map[string]string{"source": "data/incus"}}}

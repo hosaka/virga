@@ -126,6 +126,9 @@ func TestYAMLHasThePoolsInOrder(t *testing.T) {
               drives:
                 - data
              ` + createdBy + `
+        networks:
+            - name: uplink
+              parent: uplink
     linstor:
         pool: remote
         drives:
