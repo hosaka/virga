@@ -1096,7 +1096,7 @@ func (r *Run) build(ctx context.Context, e *env.Env, l Layers, m layerkey.Manife
 	return nil
 }
 
-// installNodes pins e to the release version and installs it on every node, then stops every machine.
+// installNodes pins e to the release version, installs it on every node, records their interface's name and stops every machine.
 func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store, version string) error {
 	if version != e.Release {
 		err := e.SetRelease(version)
@@ -1110,7 +1110,22 @@ func (r *Run) installNodes(ctx context.Context, e *env.Env, store *release.Store
 		return err
 	}
 
+	err = recordInterface(e, r.modules)
+	if err != nil {
+		return err
+	}
+
 	return eachNode(nodesOf(e), func(node string) error { return e.Machine(node).Stop(ctx, stopGrace) })
+}
+
+// recordInterface stores the interface's name that the nodes of e were installed with, which is one name for all of them.
+func recordInterface(e *env.Env, modules []module.Module) error {
+	name, err := install.Interface(e, e.Topology.Nodes[0].Name, modules)
+	if err != nil || name == e.Interface {
+		return err
+	}
+
+	return e.SetInterface(name)
 }
 
 // runIntents starts e, carries out each intent of l in order and stops e.
