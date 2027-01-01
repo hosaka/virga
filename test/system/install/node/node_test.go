@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	osapi "github.com/lxc/incus-os/incus-osd/api"
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
 
 	"hosaka.cc/virga/incusos"
@@ -197,9 +199,8 @@ func TestInstallNamesTheInterface(t *testing.T) {
 		t.Fatalf("Nodes: %v", err)
 	}
 
-	requireInterface(t, e)
-
 	srv := suite.NodeClient(t, e, "node-1")
+	requireInterface(t, e, srv)
 
 	// IncusOS says interface of a device that Incus sees as the bridge it is.
 	device, _, err := srv.GetNetwork(lan)
@@ -218,8 +219,8 @@ func TestInstallNamesTheInterface(t *testing.T) {
 	}
 }
 
-// requireInterface finds node-1's interface named lan in its IncusOS, and none named as Virga names one by itself.
-func requireInterface(t *testing.T, e *env.Env) {
+// requireInterface finds node-1's interface named lan in its IncusOS, and none named as Virga names one by itself there or in srv, the node's own Incus.
+func requireInterface(t *testing.T, e *env.Env, srv incus.InstanceServer) {
 	t.Helper()
 
 	target := engine.ForEnv(e)
@@ -241,5 +242,10 @@ func requireInterface(t *testing.T, e *env.Env) {
 
 	if !named || byDefault {
 		t.Fatalf("node-1's IncusOS has the interfaces %v, want %s among them and no %s", slices.Sorted(maps.Keys(network.State.Interfaces)), lan, seed.DefaultInterface)
+	}
+
+	device, _, err := srv.GetNetwork(seed.DefaultInterface)
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		t.Fatalf("node-1's own Incus has the device %s as %+v, %v, want none", seed.DefaultInterface, device, err)
 	}
 }
