@@ -109,17 +109,17 @@ A cluster whose members have a `physical` network has no place in a topology tod
 - **The form of the parents and of each network's status in the model,** beside `physical_networks`, and the words of each refusal beyond what this stage's passages in the modules' designs give.
 - **Whether a list without another name than `uplink` keeps the key of `installed`** that it has today. It is wanted, so that the examples aren't installed again for nothing, and it isn't required.
 - **Where the code and the tests assume that a virtual node's interface is `uplink`.** Each such place takes the name from the seed's.
-- **Facts about Incus and IncusOS to try, each with a row in** [Assumptions about upstream](../../UPSTREAM.md):
-  - What the deletion of the node's own pool does for each form of source that Virga sends, a volume in `local` and a pool that IncusOS made of the node's drives. For a whole pool, what IncusOS's own record of that pool says afterwards, and whether the storage step makes it again.
-  - That a node which is joined again after the clear step gets its pools.
-  - A network that a failed join left on the node, once with the list's parent and once with another. The clear step is widened to networks only if the second case blocks a join after a failed join of Virga's own.
+- **Facts about Incus and IncusOS,** which the plan had to try. Each has its row in [Assumptions about upstream](../../UPSTREAM.md):
+  - The deletion of the node's own pool whose source is a dataset, `data/incus` or a volume in `local`, destroys the dataset. The IncusOS pool stays, and the storage step of the join makes the volume again, one in `local` with its quota. The deletion of a pool whose source is a whole pool destroys the IncusOS pool. IncusOS keeps its key and refuses its name until `:delete-pool`, so the storage step can't make it again, and the clear step refuses there.
+  - A node which is joined again after the clear step gets its pools.
+  - A network that a failed join left on the node doesn't block a later join, with the list's parent or with another. With another parent the node joins and keeps it, and the join's postcondition `the networks of the section have their parent on <node>` fails then. So the clear step isn't widened to networks.
 
 **Proven by:**
 
-- `TestClusterRemoveAndRejoin` on a cluster with a `physical` network. The node is lost, removed, installed again and joined with its drive wiped. The test leaves the pool itself first, with a join request of its own that lacks the answer for the network, and sees Incus refuse it. `virga cluster join` then clears the pool and goes through.
-- A system test that installs a virtual node from a topology whose list has a parent that isn't `uplink`. The node has a bridge of that name, and a `physical` network with that parent is created on it.
-- The import's system test, on a cluster with a `physical` network: the topology that it writes has the list, and the output no longer names the network.
-- Decide tests of the join's gate and answer, of the refusal of two names for a virtual node and of the refusal in `virga incusos media`. A test that the key of `installed` changes with the name.
+- `TestClusterRemoveAndRejoin` on a cluster with a `physical` network. The node is lost, removed and installed again, and its first join stops at the old pool on its drive. The test then wipes the drive and makes the pool and its volume ready through the node's IncusOS, and leaves the pool in the node's own Incus with a join request of its own that lacks the answer for the network, which Incus refuses. The resume of the join with `--wipe` deletes that pool, makes the volume again and goes through, and the network has the list's parent on the node.
+- `TestInstallNamesTheInterface` installs a virtual node from a topology whose list has a parent that isn't `uplink`. The node has a bridge of that name, and a `physical` network with that parent is created on it.
+- The import's system test, `TestAdapterInitFromACluster`, on a cluster with a `physical` network: the topology that it writes has the list, and the output no longer names the network.
+- Unit tests of the observation's read of the parents, of the join's gate, answer and postcondition, of the clear step, of the import, of the refusal of two names for a virtual node, of a reinstall under another name and of the refusal in `virga incusos media`. A test that the key of `installed` changes with the name.
 
 ## Phase 13c: a node of a cluster with LINSTOR is replaced
 
@@ -174,7 +174,7 @@ The three sections below are passages from the designs of the modules, and each 
 
 ## From the design of the cluster module
 
-With phase 13b, [Phase 13b: a node of a plain cluster is replaced](#phase-13b-a-node-of-a-plain-cluster-is-replaced): a list `networks` beside `pools` names each `physical` network of the cluster and the device that is its `parent` on every member. A join answers Incus with it for each network that the cluster has, and a gate refuses the join while the cluster has a `physical` network that the list lacks or a member that is `Online` has another parent. The module gives the parents to a node's seeds, so that a virtual node's interface has that name and `virga incusos media` refuses a real node without it. [cluster](2026-12-29-module-cluster-design.md) has the whole of it.
+With phase 13b, [Phase 13b: a node of a plain cluster is replaced](#phase-13b-a-node-of-a-plain-cluster-is-replaced): a list `networks` beside `pools` names each `physical` network of the cluster and the device that is its `parent` on every member. A join answers Incus with it for each network that the cluster has, and a gate refuses the join while the cluster has a `Created` `physical` network that the list lacks or a member that is `Online` has another parent. The module gives the parents to a node's seeds, so that a virtual node's interface has that name and `virga incusos media` refuses a real node without it. [cluster](2026-12-29-module-cluster-design.md) has the whole of it.
 
 ## From the design of the linstor module
 
