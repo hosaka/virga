@@ -37,6 +37,8 @@ import (
 	osseed "github.com/lxc/incus-os/incus-osd/api/seed"
 	incusapi "github.com/lxc/incus/v7/shared/api"
 	"go.yaml.in/yaml/v4"
+
+	"hosaka.cc/virga/topology"
 )
 
 const (
@@ -62,6 +64,23 @@ func Interface(node string, names []string) (string, error) {
 	default:
 		return "", fmt.Errorf("the modules name the interfaces %s and %s for %s, and a virtual node has one interface", strings.Join(names[:last], ", "), names[last], node)
 	}
+}
+
+// SharedInterface returns the one name that the network interface has on each of nodes, the nodes of a virtual environment, from names, which has it by the name of the node.
+func SharedInterface(nodes []topology.Node, names map[string]string) (string, error) {
+	if len(nodes) == 0 {
+		return DefaultInterface, nil
+	}
+
+	first := nodes[0].Name
+
+	for _, n := range nodes {
+		if names[n.Name] != names[first] {
+			return "", fmt.Errorf("the modules name the interface %s for %s and %s for %s, and the nodes of a virtual environment have one name for it", names[first], first, names[n.Name], n.Name)
+		}
+	}
+
+	return names[first], nil
 }
 
 // Node is what [Files] makes the seeds of a virtual node from.
