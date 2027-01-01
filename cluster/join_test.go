@@ -1075,6 +1075,19 @@ func TestJoinHasTheNetworksGate(t *testing.T) {
 		"network uplink has the parent bond0 on node-2, and the topology gives it br0. A parent that differs by node can't be described")
 }
 
+func TestJoinJudgesTheNetworksOfThePlansModel(t *testing.T) {
+	gateOn := func(c *model.Cluster) model.Check {
+		return gateOf(t, joinPlan(c, cluster.JoinArgs{Node: "node-3"}), networksOfJoin)
+	}
+
+	newer := withNetworks(t, "node-3")
+	s := cluster.From(newer)
+	s.PhysicalNetworks, s.NetworkStatuses["dmz"] = []string{"dmz", "uplink"}, api.NetworkStatusCreated
+
+	requireCheck(t, gateOn(withNetworks(t, "node-3"))(newer), "")
+	requireFails(t, gateOn(newer)(newer), "the cluster has the physical network dmz")
+}
+
 // withOwn is c with node held to certificate as its own.
 func withOwn(c *model.Cluster, node, certificate string) *model.Cluster {
 	n := c.Nodes[node]

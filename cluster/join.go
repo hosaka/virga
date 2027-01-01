@@ -226,13 +226,14 @@ func planJoin(p *plan.Plan, c *model.Cluster, a JoinArgs) {
 	p.Gate("release of "+a.Node, releaseOf(a.Node))
 	p.Gate("sources of the pools", onlineSources)
 
+	// The join sends what the model of the plan has, which on a resume is the recorded one, so the next two gates judge that and no newer model.
 	outside, err := outsidePools(p, c, s.settings, a)
 	if len(outside) > 0 || err != nil {
-		// The join sends what the model of the plan has, which on a resume is the recorded one, so the gate judges that and no newer model.
 		p.Gate("sources of the pools outside the topology", func(*model.Cluster) error { return err })
 	}
 
-	p.Gate("networks of the cluster", networksGate(s.settings, modulesConfig(p, c, a)))
+	networksErr := networksGate(s.settings, modulesConfig(p, c, a))(c)
+	p.Gate("networks of the cluster", func(*model.Cluster) error { return networksErr })
 
 	incusos.StorageGates(p, c, a.Node, s.pools(c, a.Node))
 
