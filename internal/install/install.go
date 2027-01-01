@@ -260,7 +260,7 @@ func Interface(e *env.Env, node string, modules []module.Module) (string, error)
 func seeds(e *env.Env, node, mirrorURL string, modules []module.Module) (map[string][]byte, error) {
 	added := module.SeedsOf(modules, e.Topology, node)
 
-	name, err := Interface(e, node, modules)
+	name, err := seed.Interface(node, added.Interfaces)
 	if err != nil {
 		return nil, err
 	}
